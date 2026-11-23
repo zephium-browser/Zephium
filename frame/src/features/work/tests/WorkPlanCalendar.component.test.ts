@@ -3,7 +3,6 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import ObjectsSheet from "./ObjectsSheet.svelte";
-import "../components/objects/Plan.svelte";
 import type { PlanView } from "../lib/board/types";
 
 vi.mock("$shared/ipc/bindings", async () => {

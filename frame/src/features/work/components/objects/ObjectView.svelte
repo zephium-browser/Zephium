@@ -1,33 +1,24 @@
 <script module lang="ts">
   import type { Component } from "svelte";
-  import type { ObjectKind } from "../../lib/board/types";
   type Renderer = Component<Record<string, unknown>>;
+  type Held = "page" | "note" | "file" | "folder";
   /** Each kind's renderer is its own chunk, fetched the first time the canvas shows one. */
-  const LOADERS: Partial<Record<ObjectKind, () => Promise<{ default: unknown }>>> = {
-    plot: () => import("./Plot.svelte"),
-    sheet: () => import("./Sheet.svelte"),
-    picks: () => import("./Picks.svelte"),
-    plan: () => import("./Plan.svelte"),
-    list: () => import("./List.svelte"),
-    diagram: () => import("./Diagram.svelte"),
-    code: () => import("./Code.svelte"),
-    diff: () => import("./Diff.svelte"),
-    document: () => import("./Document.svelte"),
-    draft: () => import("./Draft.svelte"),
-    media: () => import("./Media.svelte"),
+  const LOADERS: Record<Held, () => Promise<{ default: unknown }>> = {
     page: () => import("./Page.svelte"),
     note: () => import("./Note.svelte"),
     file: () => import("./File.svelte"),
     folder: () => import("./Folder.svelte"),
-    project: () => import("./Project.svelte"),
-    subject: () => import("./Subject.svelte"),
   };
-  const loaded: Partial<Record<ObjectKind, Renderer>> = {};
+  const loaded: Partial<Record<Held, Renderer>> = {};
+  const held = (kind: string): kind is Held => kind in LOADERS;
 </script>
 
 <script lang="ts">
+  import { setContext } from "svelte";
+  import { MadeObject, objectFoot, objectPage, type MadeView } from "$features/objects";
   import type { ObjectActions, ObjectView } from "../../lib/board/types";
-  import Reply from "./Reply.svelte";
+  import MakeTasks from "../board/MakeTasks.svelte";
+  import PageFace from "../run/PageFace.svelte";
   /** One canvas object, drawn the same at every zoom. */
   let {
     object,
@@ -39,19 +30,20 @@
     /** The object opened in the centre: its whole reading or editing surface. */
     centre?: boolean;
   } = $props();
+  setContext(objectFoot, foot);
+  setContext(objectPage, page);
   let Drawn = $state.raw<Renderer | null>(null);
   $effect(() => {
     const kind = object.kind;
+    if (!held(kind)) return;
     const known = loaded[kind];
     if (known) {
       Drawn = known;
       return;
     }
     Drawn = null;
-    const load = LOADERS[kind];
-    if (!load) return;
     let current = true;
-    void load().then((module) => {
+    void LOADERS[kind]().then((module) => {
       const renderer = module.default as Renderer;
       loaded[kind] = renderer;
       if (current) Drawn = renderer;
@@ -62,9 +54,12 @@
   });
 </script>
 
-{#if object.kind === "reply"}<Reply {object} {centre} />
-{:else if object.kind === "sheet" && actions.edit}{#await import("./TableBlock.svelte") then block}<block.default
-      {object}
-      {actions}
-    />{/await}
-{:else if Drawn}<Drawn {object} {actions} {centre} />{/if}
+{#snippet foot(id: string)}<MakeTasks {id} />{/snippet}
+{#snippet page(from: { url: string; title: string; frame: string | null })}<PageFace
+    url={from.url}
+    title={from.title}
+    frame={from.frame}
+  />{/snippet}
+
+{#if held(object.kind)}{#if Drawn}<Drawn {object} {actions} {centre} />{/if}
+{:else}<MadeObject object={object as MadeView} {actions} {centre} />{/if}

@@ -2,7 +2,7 @@
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
   import type { FolderView, ObjectActions } from "../../lib/board/types";
-  import { File01Icon, Folder01Icon } from "./icons";
+  import { File01Icon, Folder01Icon } from "$features/objects";
   /** A folder as a small stack: its name, how many it holds, and the first few. */
   let {
     object,

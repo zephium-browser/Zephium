@@ -1,4 +1,4 @@
-import { measure } from "./diagram-text";
+import { measure } from "$features/objects";
 import { WORK_PLACEMENT_PIN } from "$shared/ipc/work-constants";
 import type {
   WorkEnvironmentElement,

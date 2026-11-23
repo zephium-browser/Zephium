@@ -10,6 +10,7 @@
   import LiftHeader, { type LiftAction } from "./LiftHeader.svelte";
   import SourcesRail from "./SourcesRail.svelte";
   import LazyView from "$shared/ui/LazyView";
+  import { DiagramDrawing } from "$features/objects";
   import {
     CheckListIcon,
     Doc01Icon,
@@ -26,7 +27,7 @@
   import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
   /** The diagram's picture and lists load only when a diagram is lifted. */
-  const loadDiagram = () => import("./board/Diagram.svelte");
+  const loadDiagram = () => Promise.resolve({ default: DiagramDrawing });
   let room = $state(720);
   let {
     session,
@@ -268,10 +269,7 @@
           loadingLabel={m.surface_loading()}
           failureLabel={m.work_artifact_unavailable()}
           retryLabel={m.surface_retry()}
-          >{#snippet children(Diagram)}<Diagram
-              block={{ id: view.key, kind: "diagram", emphasis: "hero", state: "ready", diagram }}
-              width={room}
-            />{/snippet}</LazyView
+          >{#snippet children(Diagram)}<Diagram {diagram} width={room} />{/snippet}</LazyView
         >
       </div>
     {:else}<Artifact artifact={view} embedded onevidence={pick} onlink={onopen} />{/if}

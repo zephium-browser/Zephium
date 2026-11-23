@@ -4,7 +4,6 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import ObjectsSheet from "./ObjectsSheet.svelte";
 // Compile the lazy renderer before the interaction readiness deadline starts.
-import "../components/objects/Draft.svelte";
 import type { DraftView } from "../lib/board/types";
 import type {
   WorkCallV1,

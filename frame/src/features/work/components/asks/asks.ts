@@ -6,7 +6,7 @@ import type {
   WorkStepFact,
 } from "$shared/ipc/bindings";
 import { pageFrameUrl } from "$domain/resources";
-import { vendorHost } from "../../lib/vendors";
+import { vendorHost } from "$features/objects";
 import { registrableSite, siteName } from "../../lib/run/site";
 import type { RunTurn } from "../../lib/project-environment-thread";
 

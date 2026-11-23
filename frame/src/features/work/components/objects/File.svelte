@@ -2,9 +2,7 @@
   import Icon from "$shared/ui/Icon";
   import CodeBlock from "$shared/ui/data/Code/CodeBlock.svelte";
   import type { FileView, ObjectActions } from "../../lib/board/types";
-  import { File01Icon } from "./icons";
-  import { size } from "./size-text";
-  import { noteBlocks } from "./markdown";
+  import { File01Icon, noteBlocks, size } from "$features/objects";
   /**
    * A file shown as what it holds: an image is the image, a PDF its first
    * page, text and code a sheet with their first lines, anything else its own

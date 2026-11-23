@@ -19,8 +19,8 @@ export const canvasAreas = Symbol("canvas-areas");
 export const canvasPictures = Symbol("canvas-pictures");
 /** An area's own actions: fit to members, rename in place, remove. */
 export const canvasAreaActions = Symbol("canvas-area-actions");
-/** Asks native once for the icon of an origin no tab has shown. */
-export const canvasProbe = Symbol("canvas-probe");
+/** Asks native once for the icon of an origin no tab has shown; the made things read the same key. */
+export { objectProbe as canvasProbe } from "$features/objects";
 /** The runs behind the canvas, for a helper's own view of a part: `(objective) => projection`. */
 export const canvasWork = Symbol("canvas-work");
 /** What a board's blocks ask of their canvas: see `BoardActions`. */
