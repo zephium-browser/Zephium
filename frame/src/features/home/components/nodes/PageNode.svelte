@@ -28,11 +28,7 @@
   {@attach stop(id)}
 >
   <span class="frame" class:selected={top.selected(id)}>
-    <Sheet
-      picture={page.picture}
-      width={SIZE.page.width}
-      height={SIZE.page.sheet}
-    >
+    <Sheet picture={page.picture} width={SIZE.page.width} height={SIZE.page.sheet}>
       <span class="face"><Mark {image} name={page.host} host={page.host} size={30} /></span>
     </Sheet>
     {#if page.tab}<span class="live" aria-label={m.home_page_open()}></span>{/if}

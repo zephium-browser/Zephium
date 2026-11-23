@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { overlaps } from "$shared/canvas";
-import { COLUMNS, MENU_FIRST, layout, type HomeNode, type Laid, type View } from "../lib/layout";
+import {
+  COLUMNS,
+  MENU_FIRST,
+  SIZE,
+  layout,
+  type HomeNode,
+  type Laid,
+  type View,
+} from "../lib/layout";
 import type { Entry, HomeModel } from "$domain/home";
 import { mapEntries, opened } from "$shared/testing/home-wire";
 import * as fixture from "./fixtures";
@@ -103,27 +111,42 @@ describe("the desk's tree", () => {
   it("grows to the right: every child stands in a column right of its parent, joined by one line", () => {
     const desk = laid(fixture.fullDesk());
     const lines = desk.nodes.flatMap((one) => (one.kind === "lines" ? one.lines : []));
-    const branches = lines.filter((line) => line.to !== null);
-    expect(desk.parents.size).toBe(branches.length);
+    expect(lines).toHaveLength(desk.parents.size);
     for (const [child, parent] of desk.parents) {
       const a = node(desk, parent)!.box;
       const b = node(desk, child)!.box;
       expect(b.x, child).toBeGreaterThanOrEqual(a.x + a.width);
       expect(COLUMNS).toContain(b.x);
-      expect(branches.filter((line) => line.from === parent && line.to === child)).toHaveLength(1);
+      expect(lines.filter((line) => line.from === parent && line.to === child)).toHaveLength(1);
     }
-    // A parent with several children has one trunk; one with a single child, none.
-    const trunks = lines.filter((line) => line.to === null);
-    const families = new Map<string, number>();
-    for (const parent of desk.parents.values())
-      families.set(parent, (families.get(parent) ?? 0) + 1);
-    expect(trunks.map((line) => line.from).sort()).toEqual(
-      [...families]
-        .filter(([, count]) => count > 1)
-        .map(([parent]) => parent)
-        .sort(),
-    );
-    for (const line of lines) expect(line.d).toMatch(/^M [-\d.]+,[-\d.]+ [CLQ] /u);
+    for (const line of lines) expect(line.d).toMatch(/^M [-\d.]+,[-\d.]+ [CL] /u);
+  });
+
+  it("joins pictureless results and sites through their row centres, above any social links", () => {
+    const desk = laid(fixture.home([fixture.large()]));
+    const lane = desk.nodes.find(
+      (one): one is Extract<HomeNode, { kind: "lines" }> => one.kind === "lines",
+    )!;
+    const results = node(desk, "r:q-stripe")!;
+    const site = node(desk, "p:q-stripe/0")!;
+    expect(results).toMatchObject({ kind: "results", search: { results: { picture: null } } });
+    expect(site).toMatchObject({ kind: "site", place: { picture: null } });
+    expect(results.box.height).toBe(SIZE.results.row);
+    expect(site.box.height).toBe(SIZE.site.row + SIZE.site.social);
+
+    for (const [row, height] of [
+      [results, SIZE.results.row],
+      [site, SIZE.site.row],
+    ] as const) {
+      const y = row.box.y - lane.box.y + height / 2;
+      const x = row.box.x - lane.box.x;
+      const incoming = lane.lines.find((line) => line.to === row.id)!;
+      const outgoing = lane.lines.filter((line) => line.from === row.id);
+      expect(incoming.d.endsWith(` ${x},${y}`)).toBe(true);
+      expect(outgoing.length).toBeGreaterThan(0);
+      for (const line of outgoing)
+        expect(line.d.startsWith(`M ${x + row.box.width},${y} `)).toBe(true);
+    }
   });
 
   it("draws request, results page, the site and the results, in that order of columns", () => {

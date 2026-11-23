@@ -9,7 +9,7 @@
   import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
-  import { untrack, type Snippet } from "svelte";
+  import { untrack } from "svelte";
   import { ListMotion } from "$shared/lib/list-motion";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { RowDrag } from "$session/row-drag.svelte";
@@ -31,7 +31,6 @@
     switcher,
     spaces = true,
     roomy = false,
-    kept,
   }: {
     entries: TabView[];
     /** Tabs the expanded list shows a close button for. */
@@ -44,8 +43,6 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
-    /** With a desk, the kept apps follow it at the head of the column. */
-    kept?: Snippet;
   } = $props();
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {
@@ -118,9 +115,7 @@
   });
   let homed = $derived(tabs.homeOn());
   let shown = $derived(homed ? homeRailTabs(entries, tabs.activeId()) : entries);
-  let head = $derived(homed && kept ? shown.filter((tab) => tab.home) : []);
-  let rows = $derived(head.length > 0 ? shown.filter((tab) => !tab.home) : shown);
-  let shape = $derived(rows.map((tab) => tab.id).join(" "));
+  let shape = $derived(shown.map((tab) => tab.id).join(" "));
   $effect.pre(() => {
     void shape;
     untrack(() => {
@@ -136,10 +131,7 @@
 </script>
 
 <!--
-  The rail reads top-down like the expanded list it stands in for. A desk and
-  its kept apps lead it; then come the spaces, which switch from a short stack and take the column in place
-  to be made or edited, and ends
-  the way the list does, with the row that opens a new tab after the last one.
+  The rail starts with the spaces and ends with the row that opens a new tab.
   `title` gives a real OS tooltip, which is the only label that can appear
   outside the chrome WebView's rectangle.
 -->
@@ -211,10 +203,6 @@
   </li>
 {/snippet}
 
-{#if head.length > 0}<ul class="rail-list rail-head" role="list" aria-label={m.desk_name()}>
-    {#each head as tab (tab.id)}{@render row(tab)}{/each}
-  </ul>
-  {@render kept?.()}{/if}
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
   </div>{/if}
@@ -243,7 +231,7 @@
         role="list"
         aria-label={m.open_tabs()}
       >
-        {#each rows as tab (tab.id)}{@render row(tab)}
+        {#each shown as tab (tab.id)}{@render row(tab)}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>
           {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button

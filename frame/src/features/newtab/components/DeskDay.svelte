@@ -150,8 +150,8 @@
   {/if}
   {#if showDue}
     <button type="button" class="figure" class:late={due.overdue > 0} onclick={ontasks}>
-      <Icon icon={CheckListIcon} size={14} /><span class="value">{due.today}</span><span class="name"
-        >{m.ntp_due_today()}</span
+      <Icon icon={CheckListIcon} size={14} /><span class="value">{due.today}</span><span
+        class="name">{m.ntp_due_today()}</span
       >
     </button>
   {/if}

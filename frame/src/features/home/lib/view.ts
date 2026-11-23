@@ -16,9 +16,21 @@ export function clearOfTop(
 ): Viewport {
   const top = (box: Rect) => box.y * view.zoom + view.y;
   const bottom = (box: Rect) => top(box) + box.height * view.zoom;
-  const cut = above.filter((box) => top(box) < edge && bottom(box) > 0);
-  if (!cut.length) return view;
-  const hide = Math.max(...above.map(bottom));
+  let cut = false;
+  let hide = 0;
+  for (const box of above) {
+    const end = bottom(box);
+    hide = Math.max(hide, end);
+    if (top(box) < edge && end > 0) cut = true;
+  }
+  if (!cut) return view;
   if (top(lead) - hide >= floor) return { ...view, y: view.y - hide };
-  return { ...view, y: view.y + Math.max(...cut.map((box) => edge - top(box))) };
+
+  // A shift can bring a hidden box into view. Visit the closest bottoms first.
+  let shift = 0;
+  for (const box of above.toSorted((a, b) => b.y + b.height - (a.y + a.height))) {
+    const needed = edge - top(box);
+    if (shift < needed && bottom(box) + shift > 0) shift = needed;
+  }
+  return { ...view, y: view.y + shift };
 }

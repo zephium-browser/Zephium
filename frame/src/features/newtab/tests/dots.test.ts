@@ -10,142 +10,175 @@ const read = (dots: Float32Array) => {
   return out;
 };
 
-/** The least distance between two dots, read cell by cell. */
-function nearest(dots: Dot[]): number {
-  const grid = new Map<string, Dot[]>();
-  const key = (x: number, y: number) => `${Math.floor(x / 20)},${Math.floor(y / 20)}`;
-  for (const dot of dots)
-    grid.set(key(dot.x, dot.y), [...(grid.get(key(dot.x, dot.y)) ?? []), dot]);
-  let least = Infinity;
-  for (const dot of dots)
-    for (const dx of [-20, 0, 20])
-      for (const dy of [-20, 0, 20])
-        for (const other of grid.get(key(dot.x + dx, dot.y + dy)) ?? [])
-          if (other !== dot) least = Math.min(least, Math.hypot(dot.x - other.x, dot.y - other.y));
-  return least;
-}
-
 const empty = (width: number, height: number): Ground => ({
   width,
   height,
   focus: { x: width / 2, y: height / 2, rx: width * 0.4, ry: height * 0.4 },
 });
 
-const WORK = { x: 0, y: 0, width: 900, height: 500 };
 const desk = (x: number, y: number, zoom = 1): Ground => ({
-  width: 1200,
-  height: 800,
+  ...empty(1200, 800),
   view: { x, y, zoom },
-  work: WORK,
 });
 
+const ink = (dots: Dot[]) => dots.reduce((sum, dot) => sum + dot.a, 0);
+const at = (dots: Dot[], x: number, y: number) =>
+  dots.find((dot) => dot.x === x && dot.y === y)?.a ?? 0;
+
 describe("ground dots", () => {
-  test("an empty or hostile size draws nothing", () => {
-    for (const [w, h] of [
-      [0, 400],
-      [400, 0],
-      [-5, 10],
-      [Number.NaN, 400],
-    ])
-      expect(groundDots(empty(w!, h!))).toHaveLength(0);
+  test.each([
+    [0, 400],
+    [400, 0],
+    [-5, 10],
+    [Number.NaN, 400],
+  ])("draws nothing at %s × %s", (width, height) => {
+    expect(groundDots(empty(width, height))).toHaveLength(0);
   });
 
-  test("dense around the work and dissolving outward", () => {
-    const dots = read(groundDots(empty(1200, 800)));
+  test("the light sets opacity without moving the grid", () => {
+    const ground = empty(1200, 800);
+    const dots = read(groundDots(ground));
     const near = dots.filter((dot) => Math.hypot(dot.x - 600, dot.y - 400) < 160);
     const far = dots.filter((dot) => dot.x < 120 || dot.x > 1080);
-    expect(near.length / (Math.PI * 160 * 160)).toBeGreaterThan((far.length / (2 * 120 * 800)) * 2);
-    const mean = (list: Dot[]) => list.reduce((sum, dot) => sum + dot.a, 0) / list.length;
-    expect(mean(near)).toBeGreaterThan(mean(far));
-    for (const dot of dots) {
-      expect(Number.isInteger(dot.a)).toBe(true);
-      expect(dot.a).toBeGreaterThanOrEqual(1);
-      expect(dot.a).toBeLessThanOrEqual(ALPHA_STEPS);
+    expect(near.length).toBeGreaterThan(0);
+    expect(far.length).toBeGreaterThan(0);
+    expect(ink(near) / near.length).toBeGreaterThan(ink(far) / far.length);
+    for (const { a } of dots) {
+      expect(Number.isInteger(a)).toBe(true);
+      expect(a).toBeGreaterThanOrEqual(1);
+      expect(a).toBeLessThanOrEqual(ALPHA_STEPS);
     }
+    const focus = { x: 369, y: 405, rx: 180, ry: 180 };
+    const left = read(groundDots({ ...ground, focus }));
+    const right = read(groundDots({ ...ground, focus: { ...focus, x: 819 } }));
+    expect(at(left, 369, 405)).toBe(ALPHA_STEPS);
+    expect(at(right, 819, 405)).toBe(ALPHA_STEPS);
+    expect(at(left, 819, 405)).toBeLessThan(at(right, 819, 405));
+    expect(at(right, 369, 405)).toBeLessThan(at(left, 369, 405));
+    expect(groundDots({ ...ground, focus: null })).toHaveLength(0);
   });
 
-  test("no lattice and no clumps: dots stray round their cells' middles", () => {
+  test("dots stand at unique cell centres on an even grid", () => {
     const dots = read(groundDots(empty(1200, 800)));
-    const bins = Array.from({ length: 6 }, () => 0);
-    for (const dot of dots) {
-      const within = (dot.x / 18) % 1;
-      expect(within).toBeGreaterThanOrEqual(0.2 - 1e-3);
-      expect(within).toBeLessThanOrEqual(0.8 + 1e-3);
-      bins[Math.min(5, Math.floor(((within - 0.2) / 0.6) * 6))]! += 1;
+    expect(dots.length).toBeGreaterThan(100);
+    expect(new Set(dots.map(({ x, y }) => `${x},${y}`)).size).toBe(dots.length);
+    for (const { x, y } of dots) {
+      expect(x % 18).toBe(9);
+      expect(y % 18).toBe(9);
     }
-    const each = dots.length / 6;
-    for (const count of bins) expect(Math.abs(count - each)).toBeLessThan(each * 0.25);
-    expect(nearest(dots)).toBeGreaterThanOrEqual(0.4 * 18 - 0.01);
+    for (const x of [567, 585, 603, 621, 639]) expect(at(dots, x, 405)).toBeGreaterThan(0);
   });
 
-  test("zoomed out the spacing stays even, and the finer set fades rather than pops", () => {
-    expect(nearest(read(groundDots(desk(150, 150, 0.25))))).toBeGreaterThanOrEqual(0.4 * 15);
-    const ink = (zoom: number) =>
-      read(groundDots(desk(150, 150, zoom))).reduce((sum, dot) => sum + dot.a, 0);
+  test("zoomed out the coarse grid stays evenly spaced and the finer grid fades", () => {
+    // At this zoom the stride is four, with no finer dots yet contributing.
+    const dots = read(groundDots(desk(150, 150, 0.25)));
+    expect(dots.length).toBeGreaterThan(100);
+    for (const { x, y } of dots) {
+      expect((x - 152.25) / 18).toBe(Math.round((x - 152.25) / 18));
+      expect((y - 152.25) / 18).toBe(Math.round((y - 152.25) / 18));
+    }
     for (const zoom of [0.84, 0.42, 0.21]) {
-      const above = ink(zoom);
-      const below = ink(zoom - 0.02);
+      const above = ink(read(groundDots(desk(150, 150, zoom))));
+      const below = ink(read(groundDots(desk(150, 150, zoom - 0.02))));
       expect(Math.abs(above - below) / above).toBeLessThan(0.15);
     }
   });
 
-  test("no rings: at one distance the field is denser in some directions than others", () => {
-    const dots = read(groundDots(empty(1600, 1600)));
-    const sector = (from: number) =>
-      dots.filter((dot) => {
-        const d = Math.hypot(dot.x - 800, dot.y - 800);
-        const angle = Math.atan2(dot.y - 800, dot.x - 800);
-        return d > 380 && d < 560 && angle >= from && angle < from + Math.PI / 4;
-      }).length;
-    const counts = Array.from({ length: 8 }, (_, k) => sector(-Math.PI + (k * Math.PI) / 4));
-    expect(Math.max(...counts)).toBeGreaterThan(Math.min(...counts) * 1.25);
+  test("light follows an ellipse without alpha rings", () => {
+    const focus = { x: 801, y: 801, rx: 400, ry: 200 };
+    const dots = read(groundDots({ width: 1600, height: 1600, focus }));
+    for (const offset of [72, 144, 216]) {
+      const horizontal = at(dots, focus.x + offset * 2, focus.y);
+      expect(horizontal).toBeGreaterThan(0);
+      expect(at(dots, focus.x - offset * 2, focus.y)).toBe(horizontal);
+      expect(at(dots, focus.x, focus.y + offset)).toBe(horizontal);
+      expect(at(dots, focus.x, focus.y - offset)).toBe(horizontal);
+      expect(horizontal).toBeLessThan(at(dots, focus.x, focus.y + offset - 36));
+    }
   });
 
-  test("the dots belong to the desk: panning moves them with it", () => {
+  test("panning moves the dots with the desk without changing their world positions", () => {
     const inWorld = (dots: Dot[], x: number, y: number) =>
-      new Set(
-        dots
-          .map((dot) => ({ x: dot.x - x, y: dot.y - y }))
-          .filter((dot) => dot.x > 200 && dot.x < 800 && dot.y > 100 && dot.y < 500)
-          .map((dot) => `${Math.round(dot.x)},${Math.round(dot.y)}`),
-      );
+      dots
+        .map((dot) => ({ x: dot.x - x, y: dot.y - y }))
+        .filter((dot) => dot.x > 300 && dot.x < 700 && dot.y > 160 && dot.y < 430);
     const before = inWorld(read(groundDots(desk(100, 100))), 100, 100);
     const after = inWorld(read(groundDots(desk(60, 80))), 60, 80);
-    let shared = 0;
-    for (const key of before) if (after.has(key)) shared += 1;
-    expect(before.size).toBeGreaterThan(50);
-    expect(shared / before.size).toBeGreaterThan(0.9);
+    expect(before.length).toBeGreaterThan(50);
+    expect(after).toEqual(before);
   });
 
-  test("zoomed out the field thins rather than crowding the screen", () => {
-    const near = groundDots(desk(150, 150, 1)).length / 3;
-    const far = groundDots(desk(150, 150, 0.3)).length / 3;
-    expect(far).toBeLessThan(near * 2.5);
-    expect(far).toBeGreaterThan(0);
+  test("at intermediate zoom the extra dots stay fainter than the coarse grid", () => {
+    const near = read(groundDots(desk(150, 150, 1)));
+    const far = read(groundDots(desk(150, 150, 0.3)));
+    const strong = (dots: Dot[]) => dots.filter(({ a }) => a >= ALPHA_STEPS / 2).length;
+    expect(far.length).toBeGreaterThan(near.length);
+    expect(strong(far)).toBeGreaterThan(0);
+    expect(strong(far)).toBeLessThan(strong(near));
+    // With no thinning the count would grow by roughly the inverse square of zoom.
+    expect(far.length).toBeLessThan(near.length / 0.3 ** 2 / 3);
   });
 
-  test("the ground opens round the field and is whole again past its margin", () => {
-    const field = { x: 300, y: 300, width: 400, height: 80 };
-    const dots = read(groundDots({ ...empty(1000, 700), clear: field }));
-    const under = dots.filter((dot) => dot.x > 300 && dot.x < 700 && dot.y > 300 && dot.y < 380);
-    expect(under).toHaveLength(0);
-    const beyond = dots.filter((dot) => dot.y > 280 && dot.y < 400 && dot.x > 780 && dot.x < 900);
-    expect(beyond.length).toBeGreaterThan(0);
+  test("the notch and the day's figures each clear their dots with a soft margin", () => {
+    const ground: Ground = {
+      width: 1000,
+      height: 700,
+      focus: { x: 495, y: 171, rx: 1000, ry: 1000 },
+    };
+    const notch = { x: 297, y: 0, width: 396, height: 54 };
+    const day = { x: 297, y: 189, width: 396, height: 108 };
+    const plain = read(groundDots(ground));
+    const cleared = read(groundDots({ ...ground, clear: [notch, day] }));
+    for (const { x, y, width, height } of [notch, day]) {
+      const inside = (dot: Dot) =>
+        dot.x >= x && dot.x <= x + width && dot.y >= y && dot.y <= y + height;
+      expect(plain.some(inside)).toBe(true);
+      expect(cleared.some(inside)).toBe(false);
+    }
+    for (const y of [63, 315]) {
+      expect(at(cleared, 495, y)).toBeGreaterThan(0);
+      expect(at(cleared, 495, y)).toBeLessThan(at(plain, 495, y));
+    }
+    expect(at(cleared, 495, 369)).toBe(at(plain, 495, 369));
+    expect(at(cleared, 495, 369)).toBeGreaterThan(0);
   });
 
   test("the same ground draws the same dots every time", () => {
-    expect([...groundDots(desk(10, 20, 0.8))]).toEqual([...groundDots(desk(10, 20, 0.8))]);
+    expect(groundDots(desk(10, 20, 0.8))).toEqual(groundDots(desk(10, 20, 0.8)));
   });
 
-  test("a huge window or a hostile camera is bounded", () => {
-    const dots = groundDots({ ...empty(1e6, 1e6), view: { x: 0, y: 0, zoom: 0.02 } });
-    expect(dots.length / 3).toBeLessThanOrEqual(MAX_DOTS);
-    for (const dot of read(dots)) {
-      expect(dot.x).toBeLessThanOrEqual(MAX_SIDE);
-      expect(dot.y).toBeLessThanOrEqual(MAX_SIDE);
+  test("a huge window is capped and no dot leaves the ground at any tested camera", () => {
+    const huge = {
+      width: Infinity,
+      height: 1e6,
+      focus: { x: MAX_SIDE / 2, y: MAX_SIDE / 2, rx: MAX_SIDE, ry: MAX_SIDE },
+    };
+    expect(groundDots(huge)).toHaveLength(MAX_DOTS * 3);
+    for (const ground of [
+      huge,
+      { ...huge, view: { x: 0, y: 0, zoom: 0.02 } },
+      desk(-37, 140, 0.3),
+      desk(31, -19, 1.9),
+    ]) {
+      const dots = read(groundDots(ground));
+      expect(dots.length).toBeGreaterThan(0);
+      expect(dots.length).toBeLessThanOrEqual(MAX_DOTS);
+      expect(
+        dots.every(
+          ({ x, y }) =>
+            x >= 0 &&
+            y >= 0 &&
+            x <= Math.min(ground.width, MAX_SIDE) &&
+            y <= Math.min(ground.height, MAX_SIDE),
+        ),
+      ).toBe(true);
     }
-    expect(
-      groundDots({ ...desk(0, 0), view: { x: Number.NaN, y: Infinity, zoom: -1 } }).length,
-    ).toBeGreaterThan(0);
+  });
+
+  test("an invalid camera falls back to the stationary ground", () => {
+    const fallback = groundDots(empty(1200, 800));
+    expect(fallback.length).toBeGreaterThan(0);
+    expect(groundDots(desk(Number.NaN, Infinity, -1))).toEqual(fallback);
+    expect(groundDots(desk(0, 0, 0.01))).toEqual(fallback);
   });
 });

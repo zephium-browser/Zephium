@@ -4,7 +4,6 @@
   import { accountFoot, accountSession } from "$domain/account";
   import IconButton from "$shared/ui/IconButton";
   import type { Rect, Viewport } from "$shared/canvas";
-  import { fade } from "svelte/transition";
   import * as m from "$shared/i18n/messages";
   import DeskDay from "./DeskDay.svelte";
   import DeskGround from "./DeskGround.svelte";
@@ -27,9 +26,9 @@
   }: {
     /** The one field. */
     search: Snippet;
-    /** What is on the desk, inset from the field's band at the foot. */
+    /** What is on the desk, inset from the field's band. */
     canvas?: Snippet<[DeskStage]>;
-    /** The desk has something on it: the field docks at the foot. */
+    /** The desk has something on it. */
     docked?: boolean;
     /** Why the agent cannot take a request on this desk; null once it can. */
     agentRefusal?: string | null;
@@ -51,8 +50,6 @@
   const NOTCH: Notch = { width: 720, height: 52, radius: 20, flare: 16 };
   /** The band at the top that moves the window. */
   const TOP = NOTCH.height;
-  /** The refusal stays this long once it has been said. */
-  const REFUSAL_MS = 4000;
 
   let width = $state(0);
   let height = $state(0);
@@ -87,22 +84,10 @@
   let camera = $derived<DeskCamera | null>(docked && view && work ? { view, work } : null);
 
   let mode = $state<FieldMode>("search");
-  let refused = $state(false);
-  let refusedTimer: ReturnType<typeof setTimeout> | undefined;
-  function refuse() {
-    refused = true;
-    clearTimeout(refusedTimer);
-    refusedTimer = setTimeout(() => (refused = false), REFUSAL_MS);
-  }
-  $effect(() => () => clearTimeout(refusedTimer));
   // The agent being taken away never leaves the switch on it.
   $effect(() => {
     if (agentRefusal !== null) untrack(() => (mode = "search"));
   });
-  function toggle() {
-    if (mode === "search" && agentRefusal !== null) refuse();
-    else mode = mode === "search" ? "agent" : "search";
-  }
   /*
    * Tab in the field changes what the request is, and only while there is
    * something to change to: with the agent unavailable Tab moves on as
@@ -122,7 +107,7 @@
     )
       return;
     event.preventDefault();
-    toggle();
+    mode = mode === "search" ? "agent" : "search";
   }
 </script>
 
@@ -171,13 +156,8 @@
     <div class="row">{@render search()}</div>
     <!-- The choice is offered once there are two things to choose between. -->
     {#if agentRefusal === null}<div class="mode">
-        <FieldSwitch {mode} {agentRefusal} onchange={(next) => (mode = next)} onrefused={refuse} />
+        <FieldSwitch {mode} onchange={(next) => (mode = next)} />
       </div>{/if}
-    <p class="why" role="status">
-      {#if refused && agentRefusal !== null}<span transition:fade={{ duration: 120 }}
-          >{agentRefusal}</span
-        >{/if}
-    </p>
   </div>
 </section>
 
@@ -241,17 +221,6 @@
   .mode {
     flex: none;
     padding-inline-end: 10px;
-  }
-
-  .why {
-    position: absolute;
-    inset-block-start: calc(100% + 10px);
-    inset-inline: 0;
-    margin: 0;
-    color: var(--color-muted);
-    font-size: var(--text-caption);
-    text-align: center;
-    pointer-events: none;
   }
 
   @media (forced-colors: active) {

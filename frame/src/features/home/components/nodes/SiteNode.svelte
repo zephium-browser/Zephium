@@ -48,11 +48,7 @@
   >
     {#if pictured}
       <span class="frame" class:selected={top.selected(id)}>
-        <Sheet
-          picture={place.picture}
-          width={SIZE.site.width}
-          height={SIZE.site.sheet}
-        >
+        <Sheet picture={place.picture} width={SIZE.site.width} height={SIZE.site.sheet}>
           <span class="blank"><Mark {image} name={place.title} host={place.host} size={30} /></span>
         </Sheet>
       </span>

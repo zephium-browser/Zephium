@@ -174,7 +174,6 @@
     font-weight: 500;
   }
 
-
   .why {
     position: absolute;
     inline-size: 1px;

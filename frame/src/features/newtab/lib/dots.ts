@@ -116,8 +116,7 @@ export function groundDots(ground: Ground): Float32Array {
       const sy = wy * zoom + oy;
       if (sx < 0 || sy < 0 || sx > w || sy > h) continue;
       const edge = smooth(Math.min(1, Math.min(sx, sy, w - sx, h - sy) / EDGE));
-      const strength =
-        nearness(sx, sy, ground) * edge * clearing(sx, sy, ground.clear);
+      const strength = nearness(sx, sy, ground) * edge * clearing(sx, sy, ground.clear);
       const alpha = Math.round(strength * share * ALPHA_STEPS);
       if (alpha < 1) continue;
       out[n++] = sx;

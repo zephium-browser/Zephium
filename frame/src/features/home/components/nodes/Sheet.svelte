@@ -12,14 +12,11 @@
     picture,
     width,
     height,
-    dim = false,
     children,
   }: {
     picture: Picture | null;
     width: number;
     height: number;
-    /** Nothing could be read: the face is drawn quieter. */
-    dim?: boolean;
     children: Snippet;
   } = $props();
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
@@ -29,13 +26,7 @@
   let decoded = $derived(far?.far ? Math.round(width / 2) : width);
 </script>
 
-<span
-  class="sheet"
-  class:dim
-  class:pictured={shown}
-  style:inline-size={`${width}px`}
-  style:block-size={`${height}px`}
->
+<span class="sheet" style:inline-size={`${width}px`} style:block-size={`${height}px`}>
   {#if shown}
     <canvas
       class="picture"
@@ -56,14 +47,6 @@
     background: var(--home-object);
     box-shadow: var(--shadow-home-object);
     isolation: isolate;
-  }
-
-  .pictured {
-    background: var(--home-object);
-  }
-
-  .dim {
-    background: var(--home-object);
   }
 
   .picture {

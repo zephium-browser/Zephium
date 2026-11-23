@@ -40,12 +40,29 @@ test("with no agent to ask, Tab moves on from the field like anywhere else", asy
   await page.viewport(1100, 700);
   const screen = await mount("No agent here.");
   const input = screen.getByRole("textbox", { name: "Search" });
+  await expect
+    .element(screen.getByRole("radiogroup", { name: "What to ask" }))
+    .not.toBeInTheDocument();
   await input.click();
   await userEvent.keyboard("{Tab}");
   await expect.element(input).not.toHaveFocus();
-  expect(document.activeElement?.getAttribute("role")).toBe("radio");
-  expect(checked()).toBe("Search");
-  expect(document.querySelector('[role="status"]')!.textContent).toBe("");
+  expect(checked()).toBeUndefined();
+});
+
+test("refusing an available agent removes the switch and returns the field to Search", async () => {
+  const screen = await mount(null);
+  const group = screen.getByRole("radiogroup", { name: "What to ask" });
+  await group.getByRole("radio", { name: "Agent" }).click();
+  expect(checked()).toBe("Agent");
+
+  await screen.rerender({ agentRefusal: "No agent here." });
+  await expect.element(group).not.toBeInTheDocument();
+  expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("search");
+
+  await screen.rerender({ agentRefusal: null });
+  await expect
+    .element(group.getByRole("radio", { name: "Search" }))
+    .toHaveAttribute("aria-checked", "true");
 });
 
 test("the ground follows the camera the canvas reports, and a still desk draws nothing", async () => {
@@ -91,9 +108,10 @@ test("the ground follows the camera the canvas reports, and a still desk draws n
   expect(draws.mock.calls.length).toBeGreaterThan(still);
   expect(ground()).not.toEqual(before);
 
-  // The canvas gone, the ground gathers round the field again.
+  // Dropping the canvas camera puts the dots back on the stationary grid.
   stage!.onwork(null);
   await frame();
   expect(inked(ground())).toBeGreaterThan(0);
+  expect(ground()).not.toEqual(before);
   draws.mockRestore();
 });

@@ -31,7 +31,7 @@ export const SIZE = {
 
 /** Each column's width: the request, its results page, the results, and what grew from them. */
 const WIDTHS = [184, 224, 256, 192, 184, 168] as const;
-const COLUMN_GAP = 48;
+const COLUMN_GAP = 40;
 /** Where each column of a lane starts. */
 export const COLUMNS: readonly number[] = WIDTHS.map((_, index) =>
   WIDTHS.slice(0, index).reduce((x, width) => x + width + COLUMN_GAP, 0),
@@ -379,13 +379,14 @@ function siteBranch(search: Search, place: Place, view: View): Branch {
       !drawn.has(`o:${search.id}/${page.id}`)
     )
       kids.push(pageBranch(search, page));
+  // With a picture of it a site is that picture over its name; without, one row.
+  const pictured = !!place.picture && !failed;
+  const body = pictured ? sheet + caption : SIZE.site.row;
   return {
     id,
     width,
-    height:
-      (place.picture && !failed ? sheet + caption : SIZE.site.row) +
-      (social.length ? SIZE.site.social : 0),
-    port: place.picture && !failed ? sheet / 2 : SIZE.site.row / 2,
+    height: body + (social.length ? SIZE.site.social : 0),
+    port: pictured ? sheet / 2 : SIZE.site.row / 2,
     gap: PICTURE_GAP,
     line: place.state === "arriving" ? "reading" : failed ? "refused" : "drawn",
     kids,
@@ -395,7 +396,7 @@ function siteBranch(search: Search, place: Place, view: View): Branch {
     extra: (box) =>
       social.map((network, n) => ({
         id: `e:${key}/${network}`,
-        rect: { x: box.x + 2 + n * 30, y: box.y + sheet + caption + 3, width: 28, height: 28 },
+        rect: { x: box.x + 8 + n * 30, y: box.y + body + 6, width: 28, height: 28 },
         activate: { kind: "social", search: search.id, place: place.id, network },
       })),
   };
@@ -630,7 +631,6 @@ export function layout(days: readonly Day[], today: string, view: View): Laid {
           lines: lane.lines.map((line) => ({
             ...line,
             d: shift(line.d, box),
-            full: line.full && shift(line.full, box),
           })),
         });
       nodes.push(...lane.nodes);

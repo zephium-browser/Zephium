@@ -4,22 +4,14 @@
 
   let {
     mode,
-    agentRefusal = null,
     onchange,
-    onrefused,
   }: {
     mode: FieldMode;
-    /** Why the agent cannot take this request; null once it can. */
-    agentRefusal?: string | null;
     onchange: (mode: FieldMode) => void;
-    /** The person asked for the agent while it cannot run here. */
-    onrefused?: () => void;
   } = $props();
 
-  const id = $props.id();
   const choose = (next: FieldMode) => {
-    if (next === "agent" && agentRefusal !== null) onrefused?.();
-    else if (next !== mode) onchange(next);
+    if (next !== mode) onchange(next);
   };
   function key(event: KeyboardEvent) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -50,12 +42,9 @@
     type="button"
     role="radio"
     aria-checked={mode === "agent"}
-    aria-disabled={agentRefusal !== null || undefined}
-    aria-describedby={agentRefusal !== null ? `${id}-why` : undefined}
     tabindex={mode === "agent" ? 0 : -1}
     onclick={() => choose("agent")}>{m.desk_field_agent()}</button
   >
-  {#if agentRefusal !== null}<span id={`${id}-why`} class="sr-only">{agentRefusal}</span>{/if}
 </div>
 
 <style>
@@ -107,15 +96,11 @@
     color: var(--color-text);
   }
 
-  button[aria-disabled="true"] {
-    color: var(--color-faint);
-  }
-
   button:focus-visible {
     outline-offset: 0;
   }
 
-  button:not([aria-checked="true"], [aria-disabled="true"]):hover {
+  button:not([aria-checked="true"]):hover {
     color: var(--color-label-secondary);
   }
 

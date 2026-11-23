@@ -199,10 +199,10 @@ test("the left side heads with the desk, gathers pages under their search and ke
   // The results page is listed only while it is the page in front.
   expect(row("tab-results")).toBeNull();
   await canvasDrawn();
-  // One environment: no way to Work, no Browse | Work switch, no figures on the desk.
   expect(document.querySelector('[aria-label="Work"]')).toBeNull();
-  expect(document.querySelector(".figures")).toBeNull();
-  expect(document.querySelector(".desk")).not.toBeNull();
+  // The day moves to the foot once the canvas says the desk has work.
+  await expect.poll(() => document.querySelector(".desk .day")).toBeNull();
+  expect(document.querySelector(".desk .line")?.textContent).toContain("Ads & trackers blocked");
 });
 
 test("with the desk in front the column has no page controls; a page brings them back", async () => {
@@ -232,15 +232,21 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("the field stands in the middle of an empty desk and docks at the foot once there is work", async () => {
+test("the field stays in the top notch as the day moves to the foot", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
-  await expect.poll(() => document.querySelector(".desk .field")).not.toBeNull();
-  const field = () => document.querySelector<HTMLElement>(".desk .field")!;
-  expect(field().dataset.docked).toBe("false");
-  const middle = field().getBoundingClientRect();
-  expect(middle.top).toBeGreaterThan(200);
-  expect(middle.bottom).toBeLessThan(700);
+  const desk = () => document.querySelector<HTMLElement>(".desk")!;
+  const field = () => desk().querySelector<HTMLElement>(".field")!;
+  await expect.poll(() => document.querySelector(".desk .day")).not.toBeNull();
+  const position = () => {
+    const box = field().getBoundingClientRect();
+    const sheet = desk().getBoundingClientRect();
+    return { top: box.top - sheet.top, center: box.left + box.width / 2 - sheet.left };
+  };
+  const empty = position();
+  expect(empty.top).toBeCloseTo(0);
+  expect(empty.center).toBeCloseTo(desk().getBoundingClientRect().width / 2);
+  expect(desk().dataset.docked).toBe("false");
   screen.unmount();
   tabs.dispose();
   surface.dispose();
@@ -248,55 +254,47 @@ test("the field stands in the middle of an empty desk and docks at the foot once
   native.searches = fixture.todayWire();
   await open();
   await canvasDrawn();
-  await expect.poll(() => field().dataset.docked).toBe("true");
-  await new Promise((done) => setTimeout(done, 600));
-  expect(Math.round(field().getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(
-    window.innerHeight - 1,
-  );
-  // Everything but the field leaves once the desk has work on it.
-  expect(document.querySelector(".desk .kept")).toBeNull();
+  await expect.poll(() => desk()?.dataset.docked).toBe("true");
+  expect(position()).toEqual(empty);
+  expect(desk().querySelector(".day")).toBeNull();
+  const line = desk().querySelector(".line")!;
+  expect(line.textContent).toContain("Ads & trackers blocked");
+  expect(line.getBoundingClientRect().top).toBeGreaterThan(field().getBoundingClientRect().bottom);
 });
 
-test("until the agent can work on a desk, Tab moves on from the field and choosing Agent says why", async () => {
+test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {
   await page.viewport(1440, 900);
   await open({ tabs: [TABS[0]!] });
   await expect.poll(() => document.querySelector(".desk input")).not.toBeNull();
   const input = document.querySelector<HTMLInputElement>(".desk input")!;
+  expect(input.closest(".field")?.getAttribute("data-mode")).toBe("search");
+  expect(document.querySelector('.desk [role="radiogroup"]')).toBeNull();
   input.focus();
   await userEvent.keyboard("{Tab}");
   await expect.poll(() => document.activeElement).not.toBe(input);
-  const checked = () =>
-    document.querySelector('.desk [role="radio"][aria-checked="true"]')?.textContent;
-  expect(checked()).toBe("Search");
-  const agent = document.querySelector<HTMLElement>(
-    '.desk [role="radio"]:not([aria-checked="true"])',
-  )!;
-  expect(agent.getAttribute("aria-disabled")).toBe("true");
-  agent.click();
-  expect(checked()).toBe("Search");
-  await expect
-    .poll(() => document.querySelector('.desk [role="status"]')?.textContent ?? "")
-    .toContain("An agent can't work on a desk yet.");
 });
 
-test("an empty desk holds the kept apps; the left side shows them once there is work", async () => {
-  await page.viewport(1440, 900);
-  const kept = () => document.querySelector<HTMLElement>(".kept-top")!;
-  const screen = await open({ kept: ["wiki"] });
-  await expect
-    .poll(() => document.querySelector(".desk .kept")?.textContent ?? "")
-    .toContain("Wikipedia");
-  expect(kept().hidden).toBe(true);
-  screen.unmount();
-  tabs.dispose();
-  surface.dispose();
+test.each([false, true])(
+  "kept apps stay at the foot with work on the desk: %s",
+  async (withWork) => {
+    await page.viewport(1440, 900);
+    if (withWork) native.searches = fixture.todayWire();
+    const screen = await open({ kept: ["wiki"] });
+    if (withWork) await canvasDrawn();
+    else await expect.poll(() => document.querySelector(".desk .day")).not.toBeNull();
+    const kept = () => row("wiki")?.closest(".browser-sidebar footer.dock");
+    await expect.poll(kept).not.toBeNull();
+    await expect
+      .element(screen.getByRole("button", { name: "Wikipedia", exact: true }))
+      .toBeVisible();
+    expect(one('[data-zephium-tab-id="wiki"]')).toHaveLength(1);
 
-  native.searches = fixture.todayWire();
-  await open({ kept: ["wiki"] });
-  await canvasDrawn();
-  await expect.poll(() => kept().hidden).toBe(false);
-  await expect.poll(() => document.querySelector(".desk .kept")).toBeNull();
-});
+    sidebar.setMode("compact");
+    await expect.poll(() => kept()?.getAttribute("data-compact")).toBe("true");
+    expect(row("wiki")?.closest(".rail-sites")).not.toBeNull();
+    expect(one('[data-zephium-tab-id="wiki"]')).toHaveLength(1);
+  },
+);
 
 test("Open Location puts the keyboard in the field on the desk, and F6 goes round the regions", async () => {
   await page.viewport(1440, 900);
@@ -389,6 +387,7 @@ test("a private window draws Home with a quiet line that nothing is remembered",
     .poll(() => document.body.textContent ?? "")
     .toContain("Nothing you search in a private window is remembered.");
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
+  expect(document.querySelector(".desk .day, .desk .line")).toBeNull();
 });
 
 test("the keyboard goes from the field down into the searches and back", async () => {

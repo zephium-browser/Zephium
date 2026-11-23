@@ -144,7 +144,7 @@ const shots = "../../../../../target/desk-look";
 const settle = () => new Promise((done) => setTimeout(done, 900));
 const drawn = async () => {
   await expect
-    .poll(() => document.querySelector('.desk .field[data-docked="true"]'))
+    .poll(() => document.querySelector('.desk[data-docked="true"] .field'))
     .not.toBeNull();
   await expect
     .poll(() => document.querySelectorAll(".home-canvas [data-canvas-stop]").length, {
@@ -154,15 +154,18 @@ const drawn = async () => {
 };
 const snap = (name: string, theme: string, width: number) =>
   page.screenshot({ path: `${shots}/${name}-${theme}-${width}.png` });
-/** What is drawn on the desk standing across the window's top edge, by id. */
+/** The cards and labels standing in the field band, by id. */
 const cutAtTop = () => {
-  const top = document.querySelector(".home-canvas")!.getBoundingClientRect().top;
-  return [...document.querySelectorAll<HTMLElement>(".svelte-flow__node")]
+  const canvas = document.querySelector<HTMLElement>(".home-canvas")!;
+  const top = canvas.getBoundingClientRect().top;
+  const band = Number.parseFloat(getComputedStyle(canvas).getPropertyValue("--home-top"));
+  expect(band).toBeGreaterThan(0);
+  return [...canvas.querySelectorAll(".svelte-flow__node:not(.svelte-flow__node-lines)")]
     .filter((node) => {
       const box = node.getBoundingClientRect();
-      return box.height > 0 && box.top < top - 0.5 && box.bottom > top + 0.5;
+      return box.height > 0 && box.top < top + band - 0.5 && box.bottom > top + 0.5;
     })
-    .map((node) => node.dataset.id);
+    .map((node) => node.getAttribute("data-id"));
 };
 const close = (screen: { unmount: () => void }) => {
   screen.unmount();
@@ -184,7 +187,15 @@ for (const theme of ["light", "dark"])
       await page.viewport(width, height);
 
       let screen = await open();
-      await expect.poll(() => document.querySelector(".desk .field")).not.toBeNull();
+      await expect.poll(() => document.querySelector(".desk .day")).not.toBeNull();
+      const sheet = document.querySelector(".desk > .sheet")!;
+      const contour = () => getComputedStyle(sheet).clipPath.match(/"([^"]+)"/u)?.[1];
+      await expect.poll(contour).toBeDefined();
+      const clip = new Path2D(contour());
+      const context = document.createElement("canvas").getContext("2d")!;
+      const middle = sheet.getBoundingClientRect().width / 2;
+      expect(context.isPointInPath(clip, middle, 26, "evenodd")).toBe(false);
+      expect(context.isPointInPath(clip, middle, 54, "evenodd")).toBe(true);
       await settle();
       await snap("empty", theme, width);
       close(screen);
@@ -210,7 +221,6 @@ for (const theme of ["light", "dark"])
       screen = await open();
       await drawn();
       await settle();
-      // The neighbour above the lead is never left cut by the window's top edge.
       expect(cutAtTop()).toEqual([]);
       await snap("search", theme, width);
 

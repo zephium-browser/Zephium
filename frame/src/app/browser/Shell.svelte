@@ -243,7 +243,6 @@
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
-  // An empty desk shows the kept apps large under its field; the left side does not repeat them.
   let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
@@ -648,9 +647,9 @@
           foot={inWork ? accountFoot : undefined}
         >
           {#snippet sites()}<EssentialsRail
-                entries={railEssentials}
-                onSelect={selectTab}
-              />{/snippet}
+              entries={railEssentials}
+              onSelect={selectTab}
+            />{/snippet}
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
@@ -776,7 +775,6 @@
                 home={homeShown ? () => homeHeld : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                opens={homeShown && homeSearching ? "up" : "down"}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -921,7 +919,7 @@
     min-height: 0;
   }
 
-  /* The desk reaches the window's foot, where its field docks into the edge. */
+  /* The desk reaches the window's foot. */
   main[data-desk] {
     margin-block-end: -8px;
   }
@@ -933,24 +931,6 @@
 
   .address-slot[hidden] {
     display: none;
-  }
-
-  /* In icons only, the kept apps follow the desk at the head of the column. */
-  .rail-kept {
-    position: relative;
-    flex: none;
-    display: flex;
-    justify-content: center;
-    margin-block: 2px 12px;
-  }
-
-  .rail-kept::after {
-    position: absolute;
-    inset-block-end: -7px;
-    inset-inline: 30%;
-    block-size: 1px;
-    background: var(--color-border);
-    content: "";
   }
 
   .rail-search {

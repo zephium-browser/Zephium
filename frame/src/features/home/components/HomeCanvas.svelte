@@ -194,11 +194,13 @@
       !aboveOf(box).length && box.height <= space
         ? inset.top + EDGE + (space - box.height) / 3
         : inset.top + EDGE;
-    return clear({ x: -box.x, y: y - box.y, zoom: 1 }, box);
+    return clear({ x: EDGE - box.x, y: y - box.y, zoom: 1 }, box);
   }
+  let firstHead: Rect | null = null;
   $effect.pre(() => {
     if (placed || width <= 0) return;
-    view = laid.head ? firstView(laid.head) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
+    firstHead = laid.head;
+    view = firstHead ? firstView(firstHead) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
     placed = true;
   });
 
@@ -231,7 +233,7 @@
   // The desk follows its lead search as it grows, gently, until the person moves the view.
   $effect(() => {
     const box = lead ? laid.lanes[lead]?.box : undefined;
-    if (!box || !placed) return;
+    if (!box || !placed || box === firstHead) return;
     untrack(() => {
       if (touched || !camera) return;
       const next = towards(box);

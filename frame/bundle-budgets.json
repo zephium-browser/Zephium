@@ -2,13 +2,13 @@
   "onboarding": {
     "onboarding": {
       "js": 250526,
-      "css": 130325
+      "css": 129481
     }
   },
   "browser-panel-mini": {
     "browser": {
-      "js": 538740,
-      "css": 166463
+      "js": 536215,
+      "css": 163845
     },
     "lazy:app/browser/WorkWorkspace.svelte": {
       "js": 43873,
@@ -23,7 +23,7 @@
       "css": 0
     },
     "lazy:features/account/components/AccountButton.svelte": {
-      "js": 8542,
+      "js": 8557,
       "css": 7458
     },
     "lazy:features/account/index.ts": {
@@ -67,8 +67,8 @@
       "css": 4565
     },
     "lazy:features/home/components/HomeCanvas.svelte": {
-      "js": 247129,
-      "css": 38506
+      "js": 244161,
+      "css": 36782
     },
     "lazy:features/home/components/HomeFrame.svelte": {
       "js": 17775,
@@ -87,12 +87,12 @@
       "css": 241
     },
     "lazy:features/newtab/components/Desk.svelte": {
-      "js": 9850,
-      "css": 5604
+      "js": 44306,
+      "css": 11424
     },
     "lazy:features/newtab/components/NewTab.svelte": {
-      "js": 52119,
-      "css": 17187
+      "js": 52803,
+      "css": 17200
     },
     "lazy:features/notes/components/editor/NoteEditor.svelte": {
       "js": 452524,
@@ -135,7 +135,7 @@
       "css": 322
     },
     "lazy:features/settings/components/account/AccountHistory.svelte": {
-      "js": 12241,
+      "js": 12246,
       "css": 2717
     },
     "lazy:features/settings/components/account/AccountPlanChange.svelte": {
@@ -155,11 +155,11 @@
       "css": 2383
     },
     "lazy:features/settings/components/sections/AccountPage.svelte": {
-      "js": 71688,
+      "js": 71698,
       "css": 19489
     },
     "lazy:features/settings/components/sections/AiPage.svelte": {
-      "js": 76299,
+      "js": 76304,
       "css": 4109
     },
     "lazy:features/settings/components/sections/AppearancePage.svelte": {
@@ -227,7 +227,7 @@
       "css": 12949
     },
     "lazy:features/settings/components/SettingsIdentity.svelte": {
-      "js": 2214,
+      "js": 2219,
       "css": 611
     },
     "lazy:features/source/components/SourcePage.svelte": {
@@ -439,7 +439,7 @@
       "css": 6727
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 454036,
+      "js": 454033,
       "css": 123632
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
@@ -476,11 +476,11 @@
     },
     "mini": {
       "js": 210168,
-      "css": 52252
+      "css": 51408
     },
     "panel": {
       "js": 137438,
-      "css": 57047
+      "css": 56203
     }
   }
 }

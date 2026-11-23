@@ -23,3 +23,31 @@ test("a view with nothing cut is left as it is, at any zoom", () => {
   expect(clearOfTop(zoomed, lead, [page], 40).y).toBeCloseTo(-151.5);
   expect(clearOfTop(view, lead, [], 40)).toBe(view);
 });
+
+test("a neighbour below the window top but cut by the inset goes fully offscreen", () => {
+  const view = { x: 48, y: -140, zoom: 1 };
+  // The neighbour starts at 20, within the 72 px band, and ends at 163.
+  expect(clearOfTop(view, lead, [page], 90, 72)).toEqual({ ...view, y: -303 });
+  expect(clearOfTop(view, lead, [page], 90, 20)).toBe(view);
+});
+
+test("when the lead cannot rise, the highest cut neighbour starts at the inset", () => {
+  const view = { x: 48, y: -75, zoom: 0.5 };
+  const higher = { ...page, y: 100 };
+  // At this zoom the neighbours start at 5 and -25. The lead would cross the floor.
+  expect(clearOfTop(view, lead, [page, higher], 100, 72)).toEqual({ ...view, y: 22 });
+});
+
+test("bringing cut neighbours down also clears the hidden neighbours it reveals", () => {
+  const view = { x: 48, y: -200, zoom: 0.5 };
+  const head = { ...lead, y: 600 };
+  const cut = { ...page, y: 440, height: 20 };
+  const hidden = { ...page, y: 340, height: 40 };
+  const higher = { ...page, y: 240, height: 40 };
+  const staysHidden = { ...page, y: 120, height: 40 };
+  const above = [higher, cut, staysHidden, hidden];
+
+  const cleared = clearOfTop(view, head, above, 100, 40);
+  expect(cleared).toEqual({ ...view, y: -80 });
+  expect(clearOfTop(cleared, head, above, 100, 40)).toBe(cleared);
+});

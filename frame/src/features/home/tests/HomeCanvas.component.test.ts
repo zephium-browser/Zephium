@@ -92,7 +92,14 @@ test("several things are selected with a key held, light their lines, and Escape
     new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 }),
   );
   await expect.poll(() => selections.at(-1)).toEqual(["p:q-stripe/0/pricing", "a:q-stripe/2"]);
-  expect(document.querySelectorAll(".lines .lit").length).toBe(4);
+  const lit = [...document.querySelectorAll<SVGPathElement>(".lines .lit")];
+  expect(lit).toHaveLength(4);
+  for (const path of lit) {
+    const d = path.getAttribute("d");
+    expect(d).toMatch(/^M [-\d.]+,[-\d.]+ [CL] /u);
+    const strokes = [...path.parentElement!.querySelectorAll("path:not(.lit)")];
+    expect(strokes.filter((stroke) => stroke.getAttribute("d") === d)).toHaveLength(1);
+  }
   stop("a:q-stripe/2")!.dispatchEvent(
     new MouseEvent("click", { bubbles: true, metaKey: true, detail: 1 }),
   );
@@ -269,7 +276,17 @@ test("pages opened from a search grow on the branch they came from", async () =>
   expect(x("o:q-stripe/3")).toBeGreaterThan(x("i:q-stripe/documentation/docs8"));
 });
 
-test("a picture that does not load leaves the node's own face, never a broken image", async () => {
+test("pictureless results and sites show rows without a drawn page face", async () => {
+  await mount(fixture.home([fixture.large()]));
+  for (const id of ["r:q-stripe", "p:q-stripe/0"]) {
+    const row = stop(id)!;
+    expect(row.classList.contains("row")).toBe(true);
+    expect(row.querySelector(".sheet")).toBeNull();
+    expect(row.querySelector(".caption")?.textContent?.trim()).toBeTruthy();
+  }
+});
+
+test("a picture that does not load leaves the site's mark, never a broken image", async () => {
   const model = pictured(fixture.home([fixture.large()]));
   const broken: HomeModel = {
     ...model,
@@ -284,13 +301,13 @@ test("a picture that does not load leaves the node's own face, never a broken im
   };
   await mount(broken, { icon: iconImage });
   const site = stop("p:q-stripe/0")!;
-  await expect.poll(() => site.querySelector(".hero")).not.toBeNull();
+  await expect.poll(() => site.querySelector(".sheet .blank")).not.toBeNull();
   expect(site.querySelector("canvas.picture")).toBeNull();
   for (const image of document.querySelectorAll<HTMLImageElement>(".home-canvas img"))
     expect(image.classList.contains("engine-mark")).toBe(true);
 });
 
-test("a desk with nothing being read runs no timer and no animation", async () => {
+test("a still tree runs no timer and no animation", async () => {
   await mount(fixture.home([fixture.large(), fixture.raycast()]));
   await settle();
   await expect.poll(running, { timeout: 4000 }).toBe(0);
@@ -355,7 +372,8 @@ test("a request or an address is removed with Delete, a request also by its quie
   const { intents } = await mount(fixture.home(todayWire().slice(2, 4)));
   stop("s:q-raycast")!.focus();
   await userEvent.keyboard("{Delete}");
-  stop("t:t-gh")!.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.poll(at).toBe("t:t-gh");
   await userEvent.keyboard("{Backspace}");
   document.querySelector<HTMLElement>('[aria-label="Remove raycast pro from Home"]')!.click();
   expect(intents).toEqual([
@@ -400,11 +418,9 @@ test("page text is shown as text, never as markup", async () => {
   expect(canvas.textContent).not.toContain("‮");
 });
 
-test("the first view never shows a neighbour cut by the window's top edge", async () => {
-  // The desk's own bands too: there the lead was first placed clear, then glided
-  // back under a cut neighbour as the desk followed it.
+test("the first view never leaves a neighbour beneath the field band", async () => {
   const insets = [
-    { top: 52, bottom: 120 },
+    { top: 72, bottom: 28 },
     { top: 40, bottom: 110 },
   ];
   for (const inset of insets)
@@ -412,10 +428,12 @@ test("the first view never shows a neighbour cut by the window's top edge", asyn
       await mount(model, { inset });
       await settle();
       const top = document.querySelector(".home-canvas")!.getBoundingClientRect().top;
-      const cut = [...nodes()].filter((node) => {
-        const box = node.getBoundingClientRect();
-        return box.height > 0 && box.top < top - 0.5 && box.bottom > top + 0.5;
-      });
+      const cut = [...nodes()]
+        .filter((node) => !node.classList.contains("svelte-flow__node-lines"))
+        .filter((node) => {
+          const box = node.getBoundingClientRect();
+          return box.height > 0 && box.top < top + inset.top - 0.5 && box.bottom > top + 0.5;
+        });
       expect(cut.map((node) => node.getAttribute("data-id"))).toEqual([]);
       cleanup();
     }
