@@ -194,7 +194,9 @@ fn records(title: &str, host: &str, text: &str) -> HomeRecords {
             open: true,
             title: title.into(),
             host: host.into(),
+            picture: None,
         }]],
+        marks: Vec::new(),
     }
 }
 
@@ -326,6 +328,8 @@ fn a_full_window_refuses_a_map_until_one_has_finished() {
                 driver: Some(driver),
                 folded: Folded::default(),
                 targets: Targets::default(),
+                ledger: Arc::default(),
+                media: None,
             },
         );
     }
@@ -387,6 +391,7 @@ fn source(dispatch: Dispatch, timeout: Duration) -> ShellResults {
         query: "acme".into(),
         timeout,
         interval: Duration::from_millis(1),
+        elapsed: Arc::default(),
     }
 }
 
@@ -631,6 +636,8 @@ fn live(search: u64, driver: Option<Driver>) -> LiveMap {
         driver,
         folded: Folded::default(),
         targets: Targets::default(),
+        ledger: Arc::default(),
+        media: None,
     }
 }
 

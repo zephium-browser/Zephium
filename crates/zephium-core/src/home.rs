@@ -19,6 +19,15 @@ pub const MAX_SEARCH_TEXT_BYTES: usize = 2048;
 pub const MAX_PAGE_TITLE_BYTES: usize = 1024;
 pub const MAX_PAGE_HOST_BYTES: usize = 253;
 pub const ID_HEX_BYTES: usize = 16;
+/// Places a map reads: its node numbers on Home.
+pub const HOME_PLACE_SLOTS: u8 = 2;
+/// Results a map lists beside its places.
+pub const MAX_HOME_ALSO: u8 = 8;
+/// The largest picture one node keeps: a tab preview's bound.
+pub const MAX_HOME_PICTURE_BYTES: usize = 80 * 1024;
+/// Pictures the searches of one profile keep in memory; past it the oldest
+/// goes first.
+pub const HOME_PICTURE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +156,50 @@ impl Search {
             self.pages.remove(at);
         }
         self.pages.push(page);
+    }
+}
+
+/// A node of a search as Home draws it: its results page, a place the map
+/// read, a result it lists or a page opened from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HomeNode {
+    Results,
+    Place(u8),
+    Also(u8),
+    Page(ItemId),
+}
+
+impl HomeNode {
+    /// `results`, `place-<slot>`, `also-<index>` or `page-<tab>`, exactly as
+    /// [`fmt::Display`] writes them.
+    pub fn parse(value: &str) -> Option<Self> {
+        let index = |raw: &str, bound: u8| {
+            raw.parse::<u8>()
+                .ok()
+                .filter(|index| *index < bound && index.to_string() == raw)
+        };
+        let node = if value == "results" {
+            Self::Results
+        } else if let Some(slot) = value.strip_prefix("place-") {
+            Self::Place(index(slot, HOME_PLACE_SLOTS)?)
+        } else if let Some(at) = value.strip_prefix("also-") {
+            Self::Also(index(at, MAX_HOME_ALSO)?)
+        } else {
+            let tab = value.strip_prefix("page-")?;
+            Self::Page(ItemId::parse(tab).filter(|id| id.to_string() == tab)?)
+        };
+        Some(node)
+    }
+}
+
+impl fmt::Display for HomeNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Results => f.write_str("results"),
+            Self::Place(slot) => write!(f, "place-{slot}"),
+            Self::Also(index) => write!(f, "also-{index}"),
+            Self::Page(tab) => write!(f, "page-{tab}"),
+        }
     }
 }
 
@@ -312,6 +365,40 @@ mod tests {
             open,
             title: String::new(),
             host: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_node_reads_back_exactly_as_it_is_written_and_nothing_else() {
+        let tab = ItemId::generate();
+        for node in [
+            HomeNode::Results,
+            HomeNode::Place(0),
+            HomeNode::Place(HOME_PLACE_SLOTS - 1),
+            HomeNode::Also(0),
+            HomeNode::Also(MAX_HOME_ALSO - 1),
+            HomeNode::Page(tab),
+        ] {
+            assert_eq!(HomeNode::parse(&node.to_string()), Some(node));
+        }
+        let lower = format!("page-{}", tab.to_string().to_lowercase());
+        for refused in [
+            "",
+            "Results",
+            "results ",
+            "place-",
+            &format!("place-{HOME_PLACE_SLOTS}"),
+            "place-01",
+            "place--1",
+            "place-+1",
+            &format!("also-{MAX_HOME_ALSO}"),
+            "also-300",
+            "page-",
+            "page-not-a-tab",
+            &lower,
+            "../results",
+        ] {
+            assert_eq!(HomeNode::parse(refused), None, "{refused}");
         }
     }
 

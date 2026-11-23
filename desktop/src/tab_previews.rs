@@ -1,7 +1,62 @@
 use tauri::Manager;
-use zephium_core::ids::{ItemId, WindowId};
+use zephium_app::home::{HomeCommand, PictureKey, Reply};
+use zephium_core::home::{HomeNode, SearchId};
+use zephium_core::ids::{ItemId, ProfileId, WindowId};
 
 pub(crate) const SCHEME: &str = "zephium-preview";
+/// Longest path either kind of picture is asked for at.
+const MAX_PATH_BYTES: usize = 128;
+const MAX_QUERY_BYTES: usize = 22;
+const HOME_PREFIX: &str = "/home/";
+
+#[cfg(target_os = "windows")]
+const ORIGIN: &str = "http://zephium-preview.localhost";
+#[cfg(not(target_os = "windows"))]
+const ORIGIN: &str = "zephium-preview://localhost";
+
+/// Where the main frame reads a picture Home named.
+pub(crate) fn home_picture_url(key: &PictureKey) -> String {
+    format!(
+        "{ORIGIN}{HOME_PREFIX}{}/{}/{}?v={}",
+        key.profile, key.search, key.node, key.revision
+    )
+}
+
+fn revision(query: Option<&str>) -> Option<u64> {
+    let version = query
+        .filter(|value| value.len() <= MAX_QUERY_BYTES)?
+        .strip_prefix("v=")?;
+    let revision = version.parse::<u64>().ok()?;
+    (revision.to_string() == version).then_some(revision)
+}
+
+/// A Home picture, asked for by the main frame only, in exactly the form
+/// [`home_picture_url`] writes.
+fn home_key(
+    label: &str,
+    method: &tauri::http::Method,
+    path: &str,
+    query: Option<&str>,
+) -> Option<PictureKey> {
+    if label != super::MAIN_LABEL
+        || *method != tauri::http::Method::GET
+        || path.len() > MAX_PATH_BYTES
+    {
+        return None;
+    }
+    let mut parts = path.strip_prefix(HOME_PREFIX)?.split('/');
+    let (profile, search, node) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let key = PictureKey {
+        profile: ProfileId::parse(profile)?,
+        search: SearchId::parse(search)?,
+        node: HomeNode::parse(node)?,
+        revision: revision(query)?,
+    };
+    (key.profile.to_string() == profile).then_some(key)
+}
 
 fn request_key(
     label: &str,
@@ -11,19 +66,15 @@ fn request_key(
 ) -> Option<(WindowId, ItemId, u64)> {
     if label != super::overlay::PANEL_LABEL
         || *method != tauri::http::Method::GET
-        || path.len() > 128
+        || path.len() > MAX_PATH_BYTES
     {
         return None;
     }
     let (window, tab) = path.strip_prefix('/')?.split_once('/')?;
     let window_id = window.parse::<WindowId>().ok()?;
     let tab_id = ItemId::parse(tab)?;
-    let query = query.filter(|value| value.len() <= 22)?;
-    let version = query.strip_prefix("v=")?;
-    let revision = version.parse::<u64>().ok()?;
-    (window_id.to_string() == window
-        && tab_id.to_string() == tab
-        && revision.to_string() == version)
+    let revision = revision(query)?;
+    (window_id.to_string() == window && tab_id.to_string() == tab)
         .then_some((window_id, tab_id, revision))
 }
 
@@ -43,6 +94,15 @@ pub(crate) fn serve(
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
+    if let Some(key) = home_key(
+        context.webview_label(),
+        request.method(),
+        request.uri().path(),
+        request.uri().query(),
+    ) {
+        serve_home(&context, key, responder);
+        return;
+    }
     let Some((window, tab, revision)) = request_key(
         context.webview_label(),
         request.method(),
@@ -76,6 +136,35 @@ pub(crate) fn serve(
     });
 }
 
+fn serve_home(
+    context: &tauri::UriSchemeContext<'_, tauri::Wry>,
+    key: PictureKey,
+    responder: tauri::UriSchemeResponder,
+) {
+    let Some(shell) = context.app_handle().try_state::<zephium_app::Handle>() else {
+        responder.respond(response(None));
+        return;
+    };
+    let (answer, reply) = std::sync::mpsc::sync_channel(1);
+    let done = Reply::new(move |bytes| {
+        let _ = answer.try_send(bytes);
+    });
+    if !shell.dispatch(zephium_app::Command::Home(Box::new(
+        HomeCommand::ReadPicture { key, done },
+    ))) {
+        responder.respond(response(None));
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        responder.respond(response(
+            reply
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .ok()
+                .flatten(),
+        ));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,10 +185,71 @@ mod tests {
         }
         assert!(request_key("panel", &tauri::http::Method::POST, &path, Some("v=3")).is_none());
         assert!(request_key("panel", &tauri::http::Method::GET, "/../2", Some("v=3")).is_none());
+        assert!(home_key("panel", &tauri::http::Method::GET, &path, Some("v=3")).is_none());
         assert_eq!(response(None).status(), 404);
         assert_eq!(
             response(Some(vec![1])).headers()["Cache-Control"],
             "no-store"
         );
+    }
+
+    #[test]
+    fn only_the_main_frame_reads_a_home_picture_named_exactly_as_written() {
+        let key = PictureKey {
+            profile: ProfileId::generate(),
+            search: SearchId(0x2a),
+            node: HomeNode::Page(ItemId::generate()),
+            revision: 7,
+        };
+        let url = tauri::Url::parse(&home_picture_url(&key)).unwrap();
+        let get = tauri::http::Method::GET;
+        assert_eq!(
+            home_key(super::super::MAIN_LABEL, &get, url.path(), url.query()),
+            Some(key)
+        );
+        assert!(url.path().len() <= MAX_PATH_BYTES);
+        for label in ["panel", "content", "main-other", ""] {
+            assert!(
+                home_key(label, &get, url.path(), url.query()).is_none(),
+                "{label}"
+            );
+            assert!(
+                request_key(label, &get, url.path(), url.query()).is_none(),
+                "{label}"
+            );
+        }
+        let main = super::super::MAIN_LABEL;
+        let profile = key.profile.to_string();
+        let lower = profile.to_lowercase();
+        for (path, query) in [
+            (url.path().to_owned(), Some("v=07")),
+            (url.path().to_owned(), None),
+            (url.path().to_owned(), Some("v=7&x=1")),
+            (format!("{}/", url.path()), Some("v=7")),
+            (format!("/home/{profile}/000000000000002a"), Some("v=7")),
+            (
+                format!("/home/{lower}/000000000000002a/results"),
+                Some("v=7"),
+            ),
+            (format!("/home/{profile}/2a/results"), Some("v=7")),
+            (
+                format!("/home/{profile}/000000000000002a/place-2"),
+                Some("v=7"),
+            ),
+            (
+                format!("/home/{profile}/000000000000002a/../results"),
+                Some("v=7"),
+            ),
+            (
+                format!("/home/{profile}/{}", "a".repeat(MAX_PATH_BYTES)),
+                Some("v=7"),
+            ),
+        ] {
+            assert!(
+                home_key(main, &get, &path, query).is_none(),
+                "{path} {query:?}"
+            );
+        }
+        assert!(home_key(main, &tauri::http::Method::POST, url.path(), url.query()).is_none());
     }
 }

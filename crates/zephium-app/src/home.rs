@@ -5,7 +5,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use zephium_core::home::{MapId, Search, SearchId};
+use zephium_core::home::{HomeNode, MapId, Search, SearchId};
 use zephium_core::ids::{ProfileId, SpaceId, WindowId};
 use zephium_core::ports::engine::PageHtml;
 use zephium_core::search::SearchEngine;
@@ -123,6 +123,41 @@ pub struct HomePage {
     pub open: bool,
     pub title: String,
     pub host: String,
+    /// The picture its tab was last captured as.
+    pub picture: Option<PictureRef>,
+}
+
+/// A held picture of a search's node, by the revision it was made at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureRef {
+    pub node: HomeNode,
+    pub revision: u64,
+}
+
+/// What Home draws for a node beside its words, once held: the icon of its
+/// host and its picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeMark {
+    pub icon: Option<zephium_ipc::IconRef>,
+    pub picture: Option<PictureRef>,
+}
+
+/// The marks of one search's nodes: its results page, each place by slot
+/// and each listed result by index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HomeMarks {
+    pub results: Option<PictureRef>,
+    pub places: Vec<HomeMark>,
+    pub also: Vec<HomeMark>,
+}
+
+/// A picture a snapshot named, as the main frame asks for it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureKey {
+    pub profile: ProfileId,
+    pub search: SearchId,
+    pub node: HomeNode,
+    pub revision: u64,
 }
 
 /// The searches on Home of the focused profile and space, newest first.
@@ -133,6 +168,8 @@ pub struct HomeRecords {
     pub searches: Vec<Search>,
     /// Pages of each search, with titles read from the tabs still open.
     pub pages: Vec<Vec<HomePage>>,
+    /// Marks of each search.
+    pub marks: Vec<HomeMarks>,
 }
 
 /// Its `Debug` names the variant only: no address or words reach a log.
@@ -174,6 +211,29 @@ pub enum HomeCommand {
     ForgetSearch {
         search: SearchId,
     },
+    /// The origin of each place and result of a map; answered with those
+    /// whose icon the profile does not hold, to fetch.
+    Marks {
+        map: MapId,
+        icons: Vec<(HomeNode, String)>,
+        done: Reply<Vec<String>>,
+    },
+    /// An icon fetched for a map's nodes, as the fixed raster.
+    Icon {
+        map: MapId,
+        origin: String,
+        rgba: Vec<u8>,
+    },
+    /// A picture made for a node of a map's search.
+    Picture {
+        map: MapId,
+        node: HomeNode,
+        bytes: Vec<u8>,
+    },
+    ReadPicture {
+        key: PictureKey,
+        done: Reply<Option<Vec<u8>>>,
+    },
 }
 
 impl fmt::Debug for HomeCommand {
@@ -188,6 +248,10 @@ impl fmt::Debug for HomeCommand {
             Self::OpenResults { .. } => "Home::OpenResults",
             Self::FocusSearch { .. } => "Home::FocusSearch",
             Self::ForgetSearch { .. } => "Home::ForgetSearch",
+            Self::Marks { .. } => "Home::Marks",
+            Self::Icon { .. } => "Home::Icon",
+            Self::Picture { .. } => "Home::Picture",
+            Self::ReadPicture { .. } => "Home::ReadPicture",
         })
     }
 }

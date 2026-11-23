@@ -294,6 +294,7 @@ impl Shell {
             })
         {
             if let Some(bytes) = bytes {
+                self.home_preview_taken(tab, &bytes);
                 self.tab_previews
                     .windows
                     .entry(window)

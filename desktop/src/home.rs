@@ -5,12 +5,13 @@
 //! here once and never reach the frame as addresses.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use zephium_app::home::{
-    HomeCommand, HomeMaps, HomeMapsAttachment, HomeRecords, MapKind, MapRefusal, MapStart, Reply,
-    ResultsRefusal,
+    HomeCommand, HomeMaps, HomeMapsAttachment, HomeMark, HomeRecords, MapKind, MapRefusal,
+    MapStart, PictureKey, PictureRef, Reply, ResultsRefusal,
 };
 use zephium_core::home::{MapId, SearchId, SearchKind};
 use zephium_core::ids::{ProfileId, WindowId};
@@ -27,10 +28,12 @@ use zephium_map_driver::{
 use super::*;
 
 mod dto;
+mod media;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dto::*;
+use media::{Ledger, Log, MapMedia, SearchLine, SlotClass};
 
 /// Maps a window keeps running at once; a further search loads its results
 /// page as before.
@@ -101,6 +104,15 @@ impl Folded {
 
     pub(crate) fn seq(&self) -> Option<u32> {
         self.seq
+    }
+
+    fn slot_classes(&self) -> [SlotClass; SLOTS as usize] {
+        self.slots.clone().map(|slot| match slot {
+            Some(MapChange::Place { stale: true, .. }) => SlotClass::Stale,
+            Some(MapChange::Place { .. }) => SlotClass::Read,
+            Some(MapChange::PlaceFailed { failure, .. }) => SlotClass::Failed(failure),
+            _ => SlotClass::None,
+        })
     }
 }
 
@@ -190,6 +202,8 @@ struct LiveMap {
     driver: Option<Driver>,
     folded: Folded,
     targets: Targets,
+    ledger: Arc<Ledger>,
+    media: Option<Arc<MapMedia>>,
 }
 
 pub(crate) type Dispatch = Arc<dyn Fn(Command) -> bool + Send + Sync>;
@@ -204,6 +218,9 @@ pub(crate) struct Host {
     reader: Option<zephium_public_fetch::PublicReader>,
     maps: Mutex<HashMap<MapId, LiveMap>>,
     memos: Mutex<HashMap<ProfileId, Arc<MemoryMemo>>>,
+    /// Icon and picture reads in flight across every map.
+    reads: Arc<tokio::sync::Semaphore>,
+    log: Log,
 }
 
 impl Host {
@@ -213,6 +230,22 @@ impl Host {
         runtime: tokio::runtime::Handle,
         reader: Option<zephium_public_fetch::PublicReader>,
     ) -> Arc<Self> {
+        Self::logged(
+            dispatch,
+            emit,
+            runtime,
+            reader,
+            Arc::new(|line| write_diagnostic(format_args!("{line}"))),
+        )
+    }
+
+    pub(crate) fn logged(
+        dispatch: Dispatch,
+        emit: Emit,
+        runtime: tokio::runtime::Handle,
+        reader: Option<zephium_public_fetch::PublicReader>,
+        log: Log,
+    ) -> Arc<Self> {
         Arc::new(Self {
             dispatch,
             emit,
@@ -220,7 +253,13 @@ impl Host {
             reader,
             maps: Mutex::new(HashMap::new()),
             memos: Mutex::new(HashMap::new()),
+            reads: Arc::new(tokio::sync::Semaphore::new(media::MAX_MEDIA_READS)),
+            log,
         })
+    }
+
+    fn has(&self, map: MapId) -> bool {
+        self.maps().contains_key(&map)
     }
 
     fn maps(&self) -> std::sync::MutexGuard<'_, HashMap<MapId, LiveMap>> {
@@ -264,8 +303,8 @@ impl Host {
         true
     }
 
-    fn fold(&self, map: MapId, change: MapChange) {
-        let event = {
+    fn fold(self: &Arc<Self>, map: MapId, change: MapChange) {
+        let (event, job, ended) = {
             let mut maps = self.maps();
             let Some(live) = maps.get_mut(&map) else {
                 return;
@@ -273,17 +312,48 @@ impl Host {
             if !live.folded.fold(&change) && !matches!(change, MapChange::Opened { .. }) {
                 return;
             }
+            let mut job = None;
             if let Some(driver) = &live.driver {
                 live.targets
                     .resolve(&change, |slot, target| driver.target(slot, target));
+                if let Some(media) = &live.media {
+                    job = media::plan(media, driver, &change)
+                        .map(|job| (media.clone(), live.ledger.clone(), job));
+                }
             }
-            HomeMapChangedV1 {
+            let ended = match &change {
+                MapChange::End {
+                    outcome,
+                    elapsed_ms,
+                    ..
+                } => Some((
+                    live.ledger.clone(),
+                    SearchLine {
+                        outcome: *outcome,
+                        slots: live.folded.slot_classes(),
+                        results_ms: 0,
+                        session_ms: *elapsed_ms,
+                        counts: live.driver.as_ref().map(Driver::counts).unwrap_or_default(),
+                        pictures: 0,
+                        icons: 0,
+                    },
+                )),
+                _ => None,
+            };
+            let event = HomeMapChangedV1 {
                 map: map.to_string(),
                 search: live.search.to_string(),
                 change,
-            }
+            };
+            (event, job, ended)
         };
         (self.emit)(EVENT_HOME_MAP_CHANGED, &event);
+        if let Some((media, ledger, job)) = job {
+            media::spawn(self, map, media, ledger, job);
+        }
+        if let Some((ledger, line)) = ended {
+            ledger.ended(line, &self.log);
+        }
     }
 
     pub(crate) fn target(
@@ -362,6 +432,8 @@ impl HomeMaps for HostPort {
         if !Host::make_room(&mut maps, start.window) {
             return Err(MapRefusal::Busy);
         }
+        let ledger = Arc::new(Ledger::default());
+        let public = Arc::new(PublicIo::new(reader));
         let io = Io {
             results: Arc::new(ShellResults {
                 dispatch: self.0.dispatch.clone(),
@@ -370,8 +442,9 @@ impl HomeMaps for HostPort {
                 query: start.query.clone(),
                 timeout: RESULTS_READ_TIMEOUT,
                 interval: RESULTS_REREAD_INTERVAL,
+                elapsed: ledger.results_ms.clone(),
             }),
-            fetch: Arc::new(PublicIo::new(reader)),
+            fetch: public.clone(),
             memo: self.0.memo(start.profile),
             clock: Arc::new(SystemClock::new()),
         };
@@ -392,6 +465,12 @@ impl HomeMaps for HostPort {
                 driver: Some(driver),
                 folded: Folded::default(),
                 targets: Targets::default(),
+                ledger,
+                media: Some(Arc::new(MapMedia::new(
+                    public.clone(),
+                    public,
+                    start.private,
+                ))),
             },
         );
         drop(maps);
@@ -440,6 +519,8 @@ struct ShellResults {
     query: String,
     timeout: Duration,
     interval: Duration,
+    /// Milliseconds spent on results pages, the search's results stage.
+    elapsed: Arc<AtomicU32>,
 }
 
 /// Tells the shell to stop waiting when the driver stops first.
@@ -528,8 +609,9 @@ impl ResultsSource for ShellResults {
             self.engine,
             self.query.clone(),
         );
-        let (timeout, interval) = (self.timeout, self.interval);
+        let (timeout, interval, elapsed) = (self.timeout, self.interval, self.elapsed.clone());
         Box::pin(async move {
+            let started = tokio::time::Instant::now();
             let abandon = Abandon {
                 dispatch: dispatch.clone(),
                 map,
@@ -539,6 +621,10 @@ impl ResultsSource for ShellResults {
                 .await
                 .unwrap_or(Err(Failure::Timeout));
             drop(abandon);
+            let spent = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+            let _ = elapsed.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                Some(held.saturating_add(spent))
+            });
             answer
         })
     }
@@ -546,24 +632,58 @@ impl ResultsSource for ShellResults {
 
 /// The snapshot of Home for the focused profile and space.
 pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
+    let none = zephium_app::home::HomeMarks::default();
     let searches = records
         .searches
         .iter()
         .zip(records.pages.iter())
-        .map(|(search, pages)| HomeSearchV1 {
-            id: search.id.to_string(),
-            text: wire::text(&search.text),
-            at_ms: search.at_ms,
-            kind: match search.kind {
-                SearchKind::Place => HomeSearchKindV1::Place,
-                SearchKind::Compare => HomeSearchKindV1::Compare,
-                SearchKind::Other => HomeSearchKindV1::Other,
-                SearchKind::Address => HomeSearchKindV1::Address,
-            },
-            engine: search.engine,
-            results_open: search.results.is_some(),
-            map: search.map.and_then(|map| host.view(map)),
-            pages: pages.iter().map(page_view).collect(),
+        .enumerate()
+        .map(|(at, (search, pages))| {
+            let marks = records.marks.get(at).unwrap_or(&none);
+            let picture = |held: Option<PictureRef>| {
+                held.map(|held| {
+                    crate::tab_previews::home_picture_url(&PictureKey {
+                        profile: records.profile,
+                        search: search.id,
+                        node: held.node,
+                        revision: held.revision,
+                    })
+                })
+            };
+            let views = |held: &[HomeMark]| {
+                let views: Vec<HomeMarkV1> = held
+                    .iter()
+                    .map(|mark| HomeMarkV1 {
+                        icon: mark.icon.clone(),
+                        picture: picture(mark.picture),
+                    })
+                    .collect();
+                views
+                    .iter()
+                    .any(|view| *view != HomeMarkV1::default())
+                    .then_some(views)
+            };
+            HomeSearchV1 {
+                id: search.id.to_string(),
+                text: wire::text(&search.text),
+                at_ms: search.at_ms,
+                kind: match search.kind {
+                    SearchKind::Place => HomeSearchKindV1::Place,
+                    SearchKind::Compare => HomeSearchKindV1::Compare,
+                    SearchKind::Other => HomeSearchKindV1::Other,
+                    SearchKind::Address => HomeSearchKindV1::Address,
+                },
+                engine: search.engine,
+                results_open: search.results.is_some(),
+                map: search.map.and_then(|map| host.view(map)),
+                pages: pages
+                    .iter()
+                    .map(|page| page_view(page, picture(page.picture)))
+                    .collect(),
+                results_picture: picture(marks.results),
+                places: views(&marks.places),
+                also: views(&marks.also),
+            }
         })
         .collect();
     HomeSnapshotV1 {
@@ -573,7 +693,7 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
     }
 }
 
-fn page_view(page: &zephium_app::home::HomePage) -> HomePageV1 {
+fn page_view(page: &zephium_app::home::HomePage, picture: Option<String>) -> HomePageV1 {
     HomePageV1 {
         tab: page.tab.map(|tab| tab.to_string()),
         slot: page.row.as_ref().map(|row| row.slot),
@@ -581,6 +701,7 @@ fn page_view(page: &zephium_app::home::HomePage) -> HomePageV1 {
         open: page.open,
         title: wire::shown(&page.title).unwrap_or_default(),
         host: shown_host(&page.host),
+        picture,
     }
 }
 

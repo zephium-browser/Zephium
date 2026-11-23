@@ -1560,3 +1560,371 @@ fn one_home_is_left_per_space_when_home_turns_on_or_after_restore() {
     assert_eq!(untouched(&early), vec![blank[0]]);
     assert_eq!(front(&early), tabs[0]);
 }
+
+fn picture_of(shell: &mut Shell, key: crate::home::PictureKey) -> Option<Vec<u8>> {
+    let (send, receive) = std::sync::mpsc::channel();
+    shell.handle(Command::Home(Box::new(HomeCommand::ReadPicture {
+        key,
+        done: Reply::new(move |bytes| {
+            let _ = send.send(bytes);
+        }),
+    })));
+    receive.try_recv().unwrap()
+}
+
+fn key_of(
+    shell: &Shell,
+    search: SearchId,
+    picture: crate::home::PictureRef,
+) -> crate::home::PictureKey {
+    crate::home::PictureKey {
+        profile: shell.windows.focused().unwrap().profile,
+        search,
+        node: picture.node,
+        revision: picture.revision,
+    }
+}
+
+fn marks(shell: &mut Shell, map: MapId, icons: Vec<(HomeNode, &str)>) -> Vec<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    shell.handle(Command::Home(Box::new(HomeCommand::Marks {
+        map,
+        icons: icons
+            .into_iter()
+            .map(|(node, origin)| (node, origin.to_owned()))
+            .collect(),
+        done: Reply::new(move |wanted| {
+            let _ = send.send(wanted);
+        }),
+    })));
+    receive.try_recv().unwrap()
+}
+
+use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_HOME_PICTURE_BYTES};
+
+#[test]
+fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
+    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let queue = CommandQueue::new();
+    shell.self_queue = Some(queue.clone());
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    let map = search.map.unwrap();
+    let url = engine_url("coffee near shibuya");
+    let _answer = read(&mut shell, |done| HomeCommand::ReadResults {
+        map,
+        url: url.clone(),
+        done,
+    });
+    let tab = only_search(&shell).results.unwrap();
+    loaded(&mut shell, tab, url.as_str());
+    answered(
+        &mut shell,
+        tab,
+        read_id(&engine, 0),
+        url.as_str(),
+        "<main>r</main>",
+    );
+    let captures = engine
+        .calls()
+        .iter()
+        .filter(|call| **call == format!("capture-preview {tab}"))
+        .count();
+    if super::super::tab_previews::CAPTURES_ONLY_ON_SCREEN {
+        assert_eq!(captures, 0, "a hidden view is captured once it is shown");
+        return;
+    }
+    assert_eq!(captures, 1);
+    let done = engine.tab_preview_completions.lock().unwrap().remove(0);
+    done(Some(vec![4, 2]));
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    let records = shell.home_records().unwrap();
+    let held = records.marks[0].results.expect("the results are pictured");
+    assert_eq!(held.node, HomeNode::Results);
+    let key = key_of(&shell, search.id, held);
+    assert_eq!(picture_of(&mut shell, key), Some(vec![4, 2]));
+    for wrong in [
+        crate::home::PictureKey {
+            revision: key.revision + 1,
+            ..key
+        },
+        crate::home::PictureKey {
+            profile: ProfileId::generate(),
+            ..key
+        },
+        crate::home::PictureKey {
+            search: SearchId(search.id.0 + 1),
+            ..key
+        },
+        crate::home::PictureKey {
+            node: HomeNode::Place(0),
+            ..key
+        },
+    ] {
+        assert_eq!(picture_of(&mut shell, wrong), None, "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_page_keeps_its_last_picture_after_it_closes_until_its_search_goes() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let home = front(&shell);
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    let page = open_page(&mut shell, search.id, "a1");
+    shell.home_preview_taken(page, &[1]);
+    shell.home_preview_taken(page, &[2]);
+    shell.home_preview_taken(home, &[3]);
+    let _ = shell.handle_operation(Command::Close(page));
+    let records = shell.home_records().unwrap();
+    let held = records.pages[0][0].picture.expect("kept after close");
+    assert!(!records.pages[0][0].open);
+    assert_eq!(held.node, HomeNode::Page(page));
+    let key = key_of(&shell, search.id, held);
+    assert_eq!(picture_of(&mut shell, key), Some(vec![2]));
+    assert_eq!(records.marks[0].results, None, "Home is no page of it");
+    shell.home_preview_taken(page, &[9]);
+    assert_eq!(
+        shell.home_records().unwrap().pages[0][0].picture,
+        Some(held),
+        "a closed page is not captured again"
+    );
+    shell.home_preview_taken(page, &vec![1; MAX_HOME_PICTURE_BYTES + 1]);
+    let _ = shell.handle_operation(Command::Home(Box::new(HomeCommand::ForgetSearch {
+        search: search.id,
+    })));
+    assert_eq!(picture_of(&mut shell, key), None);
+}
+
+#[test]
+fn a_node_wears_only_an_icon_fetched_for_the_origin_it_was_bound_to() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let map = only_search(&shell).map.unwrap();
+    let long = format!("https://{}.example", "a".repeat(260));
+    let wanted = marks(
+        &mut shell,
+        map,
+        vec![
+            (HomeNode::Place(0), "https://acme.com"),
+            (HomeNode::Also(1), "https://other.example"),
+            (HomeNode::Also(2), "https://acme.com"),
+            (HomeNode::Results, "https://results.example"),
+            (HomeNode::Place(HOME_PLACE_SLOTS), "https://slot.example"),
+            (HomeNode::Also(MAX_HOME_ALSO), "https://index.example"),
+            (HomeNode::Also(3), "https://acme.com/path"),
+            (HomeNode::Also(4), "http://plain.example"),
+            (HomeNode::Also(5), "https://port.example:8443"),
+            (HomeNode::Also(6), "https://user@creds.example"),
+        ],
+    );
+    assert_eq!(wanted, ["https://acme.com", "https://other.example"]);
+    assert!(marks(&mut shell, map, vec![(HomeNode::Also(7), &long)]).is_empty());
+    let rgba = vec![7; zephium_core::icon::RGBA32_BYTES];
+    for (origin, rgba) in [
+        ("https://evil.example", rgba.clone()),
+        ("https://other.example", vec![7; 10]),
+        ("https://acme.com", rgba.clone()),
+    ] {
+        shell.handle(Command::Home(Box::new(HomeCommand::Icon {
+            map,
+            origin: origin.into(),
+            rgba,
+        })));
+    }
+    let profile = shell.windows.focused().unwrap().profile;
+    for (origin, held) in [
+        ("https://acme.com", true),
+        ("https://evil.example", false),
+        ("https://other.example", false),
+    ] {
+        assert_eq!(
+            shell
+                .favicons
+                .icon_values
+                .contains_key(&(profile, origin.to_owned())),
+            held,
+            "{origin}"
+        );
+    }
+    let marked = shell.home_records().unwrap().marks[0].clone();
+    assert_eq!(marked.places.len(), usize::from(HOME_PLACE_SLOTS));
+    assert_eq!(
+        marked.places[0]
+            .icon
+            .as_ref()
+            .map(|icon| icon.origin.as_str()),
+        Some("https://acme.com")
+    );
+    assert_eq!(marked.also.len(), 3);
+    assert!(marked.also[1].icon.is_none());
+    assert!(marked.also[2].icon.is_some());
+    assert_eq!(
+        marks(
+            &mut shell,
+            map,
+            vec![(HomeNode::Place(0), "https://acme.com")]
+        ),
+        Vec::<String>::new(),
+        "a held icon is not fetched again"
+    );
+    let too_many = (0..=HOME_PLACE_SLOTS as usize + MAX_HOME_ALSO as usize)
+        .map(|_| (HomeNode::Place(1), "https://more.example"))
+        .collect();
+    assert!(marks(&mut shell, map, too_many).is_empty());
+    assert!(marks(
+        &mut shell,
+        MapId(map.0 + 9),
+        vec![(HomeNode::Place(0), "https://x.example")]
+    )
+    .is_empty());
+}
+
+#[test]
+fn a_place_keeps_the_picture_it_names_and_a_profile_gone_takes_it() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    let map = search.map.unwrap();
+    for (node, bytes) in [
+        (HomeNode::Results, vec![1]),
+        (HomeNode::Page(ItemId::generate()), vec![1]),
+        (HomeNode::Place(HOME_PLACE_SLOTS), vec![1]),
+        (HomeNode::Place(1), vec![1; MAX_HOME_PICTURE_BYTES + 1]),
+        (HomeNode::Place(1), Vec::new()),
+        (HomeNode::Place(0), vec![5; MAX_HOME_PICTURE_BYTES]),
+    ] {
+        shell.handle(Command::Home(Box::new(HomeCommand::Picture {
+            map,
+            node,
+            bytes,
+        })));
+    }
+    let marked = shell.home_records().unwrap().marks[0].clone();
+    assert_eq!(marked.results, None);
+    assert!(marked.places[1].picture.is_none());
+    let held = marked.places[0].picture.expect("the place is pictured");
+    let key = key_of(&shell, search.id, held);
+    assert_eq!(
+        picture_of(&mut shell, key).map(|bytes| bytes.len()),
+        Some(MAX_HOME_PICTURE_BYTES)
+    );
+    let profile = shell.windows.focused().unwrap().profile;
+    shell.home_forget_profile(profile);
+    assert_eq!(
+        shell.home.pictures.revision(search.id, HomeNode::Place(0)),
+        None
+    );
+}
+
+#[test]
+fn a_private_search_fetches_no_media_and_wears_only_icons_of_pages_it_opened() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = shell.windows.focused().unwrap().profile;
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    let map = search.map.unwrap();
+    let page = open_page(&mut shell, search.id, "a1");
+    commit_url(&mut shell, page, "https://a1.example/");
+    present_committed(&mut shell, page, "https://a1.example/");
+    shell.handle(Command::Engine(EngineEvent::FaviconPixels {
+        id: page,
+        page_url: "https://a1.example/".into(),
+        rgba: vec![3; zephium_core::icon::RGBA32_BYTES],
+    }));
+    assert!(shell
+        .favicons
+        .icon_values
+        .contains_key(&(private, "https://a1.example".to_owned())));
+    let wanted = marks(
+        &mut shell,
+        map,
+        vec![
+            (HomeNode::Place(0), "https://a1.example"),
+            (HomeNode::Place(1), "https://never.example"),
+        ],
+    );
+    assert!(wanted.is_empty(), "a private map asks for no icon");
+    let rgba = vec![7; zephium_core::icon::RGBA32_BYTES];
+    shell.handle(Command::Home(Box::new(HomeCommand::Icon {
+        map,
+        origin: "https://never.example".into(),
+        rgba,
+    })));
+    shell.handle(Command::Home(Box::new(HomeCommand::Picture {
+        map,
+        node: HomeNode::Place(1),
+        bytes: vec![5; 8],
+    })));
+    assert!(!shell
+        .favicons
+        .icon_values
+        .contains_key(&(private, "https://never.example".to_owned())));
+    let marked = shell.home_records().unwrap().marks[0].clone();
+    assert_eq!(
+        marked.places[0]
+            .icon
+            .as_ref()
+            .map(|icon| icon.origin.as_str()),
+        Some("https://a1.example"),
+        "an icon already in this window's memory is shown"
+    );
+    assert!(marked.places[1].icon.is_none());
+    assert!(marked.places[1].picture.is_none());
+    shell.home_preview_taken(page, &[1]);
+    let held = shell.home_records().unwrap().pages[0][0]
+        .picture
+        .expect("a page opened in the window is still captured locally");
+    let key = key_of(&shell, search.id, held);
+    assert_eq!(picture_of(&mut shell, key), Some(vec![1]));
+}
+
+#[test]
+fn a_picture_key_for_another_profile_reads_nothing_from_this_window() {
+    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let regular = shell.windows.focused().unwrap().profile;
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    shell.handle(Command::Home(Box::new(HomeCommand::Picture {
+        map: search.map.unwrap(),
+        node: HomeNode::Place(0),
+        bytes: vec![4; 8],
+    })));
+    let held = shell.home_records().unwrap().marks[0].places[0]
+        .picture
+        .expect("the place is pictured");
+    let theirs = key_of(&shell, search.id, held);
+    assert_eq!(theirs.profile, regular);
+    assert_eq!(picture_of(&mut shell, theirs), Some(vec![4; 8]));
+
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = shell.windows.focused().unwrap().profile;
+    assert_ne!(private, regular);
+    run_from_home(&mut shell, "tea near ginza", "search", false);
+    let mine = shell.home_records().unwrap().searches[0].id;
+    let page = open_page(&mut shell, mine, "b1");
+    shell.home_preview_taken(page, &[6]);
+    let own = shell.home_records().unwrap().pages[0][0].picture.unwrap();
+    let own = key_of(&shell, mine, own);
+    assert_eq!(own.profile, private);
+    assert_eq!(picture_of(&mut shell, own), Some(vec![6]));
+    assert_eq!(
+        picture_of(&mut shell, theirs),
+        None,
+        "a well-formed key of another profile is refused"
+    );
+    assert_eq!(
+        picture_of(
+            &mut shell,
+            crate::home::PictureKey {
+                profile: private,
+                ..theirs
+            }
+        ),
+        None,
+        "nor is its search read under this profile"
+    );
+}

@@ -23,6 +23,7 @@ mod fullscreen;
 mod history;
 mod history_list;
 mod home;
+mod home_pictures;
 mod https_first;
 mod media;
 mod mini;

@@ -1,0 +1,457 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+
+use super::*;
+use crate::home::{Folded, LiveMap, Targets};
+use zephium_core::home::{MapId, SearchId};
+use zephium_core::ids::ProfileId;
+use zephium_core::search::SearchEngine;
+use zephium_map::session::{Failure, FetchResult};
+use zephium_map_driver::{
+    FetchRequest, Io, MapRequest, MemoryMemo, Raster, RasterRequest, Reading, ResultsPage,
+    ResultsSource, SystemClock,
+};
+
+const HOSTILE: &str = "secret words https://evil.example/?q=leak \u{202e}<script>";
+
+fn png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        96,
+        64,
+        image::Rgba([0, 90, 200, 255]),
+    ))
+    .write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    bytes
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn wait_for(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "nothing settled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_finished_search_is_one_line_of_classes_and_counts() {
+    let line = SearchLine {
+        outcome: MapOutcome::Failed {
+            failure: MapFailure::Consent,
+        },
+        slots: [SlotClass::Stale, SlotClass::Failed(MapFailure::NoResults)],
+        results_ms: 812,
+        session_ms: 4210,
+        counts: Counts {
+            fetches: 12,
+            bytes: 48_211,
+            render_unavailable: 1,
+            anonymous_unavailable: 2,
+            truncated_results: 0,
+            over_ceiling: 0,
+        },
+        pictures: 1,
+        icons: 9,
+    };
+    assert_eq!(
+        line.text(),
+        "home: search outcome=failed failure=consent slots=stale,no_results results_ms=812 \
+         session_ms=4210 fetches=12 bytes=48211 anonymous_unavailable=2 pictures=1 icons=9"
+    );
+    let done = SearchLine {
+        outcome: MapOutcome::Done,
+        slots: [SlotClass::Read, SlotClass::None],
+        ..line
+    };
+    assert!(done
+        .text()
+        .starts_with("home: search outcome=done failure=none slots=read,none "));
+}
+
+#[test]
+fn the_line_waits_for_every_mark_and_is_written_once() {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let log: Log = Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()));
+    let ledger = Arc::new(Ledger::default());
+    let line = SearchLine {
+        outcome: MapOutcome::Done,
+        slots: [SlotClass::Read, SlotClass::None],
+        results_ms: 0,
+        session_ms: 5,
+        counts: Counts::default(),
+        pictures: 0,
+        icons: 0,
+    };
+    let reading = Pending::new(&ledger, &log);
+    ledger.results_ms.store(30, Ordering::Release);
+    ledger.ended(line, &log);
+    assert!(
+        lines.lock().unwrap().is_empty(),
+        "a mark is still being read"
+    );
+    Ledger::count(&ledger.icons);
+    drop(reading);
+    ledger.ended(line, &log);
+    let written = lines.lock().unwrap().clone();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].contains(" results_ms=30 "), "{}", written[0]);
+    assert!(
+        written[0].ends_with(" pictures=0 icons=1"),
+        "{}",
+        written[0]
+    );
+}
+
+struct Results(String);
+impl ResultsSource for Results {
+    fn load(&self, url: tauri::Url) -> Reading<Result<ResultsPage, Failure>> {
+        let html = self.0.clone();
+        Box::pin(async move {
+            Ok(ResultsPage {
+                html,
+                url,
+                truncated: false,
+            })
+        })
+    }
+}
+
+/// Acme's site, whose words and links are hostile; its pictures are fine.
+struct Site {
+    rasters: AtomicUsize,
+}
+
+impl Fetcher for Site {
+    fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        let body = match (request.url.host_str(), request.url.path()) {
+            (Some("acme.com"), "/") => Some(format!(
+                "<head><title>Acme {HOSTILE}</title>\
+                 <link rel='icon' href='https://acme.com/i.png'>\
+                 <meta property='og:image' content='https://acme.com/og.png'></head>\
+                 <nav><a href='/pricing'>Pricing {HOSTILE}</a></nav>"
+            )),
+            _ => None,
+        };
+        Box::pin(async move {
+            match body {
+                Some(body) => Ok(FetchResult {
+                    final_url: request.url,
+                    content_type: "text/html".into(),
+                    charset: None,
+                    bytes: body.into_bytes(),
+                    truncated: false,
+                }),
+                None => Err(Failure::Missing),
+            }
+        })
+    }
+}
+
+impl RasterFetcher for Site {
+    fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>> {
+        self.rasters.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async move {
+            match request.url.path() {
+                "/i.png" | "/og.png" => Ok(Raster {
+                    final_url: request.url,
+                    bytes: png(),
+                }),
+                _ => Err(Failure::Missing),
+            }
+        })
+    }
+}
+
+type Sent = Arc<Mutex<Vec<(&'static str, Vec<String>)>>>;
+
+/// A shell that wants every icon and records what it is sent.
+fn shell(sent: Sent) -> Dispatch {
+    Arc::new(move |command| {
+        let Command::Home(command) = command else {
+            return false;
+        };
+        match *command {
+            HomeCommand::Marks { icons, done, .. } => {
+                let origins: Vec<String> = icons.into_iter().map(|(_, origin)| origin).collect();
+                sent.lock().unwrap().push(("marks", origins.clone()));
+                done.finish(origins);
+            }
+            HomeCommand::Icon { origin, rgba, .. } => {
+                assert_eq!(rgba.len(), zephium_core::icon::RGBA32_BYTES);
+                sent.lock().unwrap().push(("icon", vec![origin]));
+            }
+            HomeCommand::Picture { node, bytes, .. } => {
+                assert!(bytes.len() <= crate::raster::MAX_PICTURE_BYTES);
+                assert_eq!(
+                    image::guess_format(&bytes).ok(),
+                    Some(image::ImageFormat::Jpeg)
+                );
+                sent.lock()
+                    .unwrap()
+                    .push(("picture", vec![node.to_string()]));
+            }
+            _ => {}
+        }
+        true
+    })
+}
+
+/// What the shell was sent, the lines written and the rasters read.
+type Searched = (Vec<(&'static str, Vec<String>)>, Vec<String>, usize);
+
+fn search_acme(private: bool) -> Searched {
+    let runtime = runtime();
+    let sent: Sent = Arc::default();
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    let host = Host::logged(
+        shell(sent.clone()),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+        Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+    );
+    let site = Arc::new(Site {
+        rasters: AtomicUsize::new(0),
+    });
+    let ledger = Arc::new(Ledger::default());
+    let io = Io {
+        results: Arc::new(Results(format!(
+            "<main><article><h2><a href='https://acme.com/'>Acme {HOSTILE}</a></h2></article></main>"
+        ))),
+        fetch: site.clone(),
+        memo: Arc::new(MemoryMemo::new()),
+        clock: Arc::new(SystemClock::new()),
+    };
+    let request = MapRequest {
+        query: "acme".into(),
+        engine: SearchEngine::DuckDuckGo,
+        session_id: 11,
+        profile: "p".into(),
+        private,
+    };
+    let (driver, changes) = Driver::start(request, io, runtime.handle()).unwrap();
+    host.maps().insert(
+        MapId(11),
+        LiveMap {
+            search: SearchId(11),
+            window: 1,
+            profile: ProfileId::generate(),
+            driver: Some(driver),
+            folded: Folded::default(),
+            targets: Targets::default(),
+            ledger,
+            media: Some(Arc::new(MapMedia::new(site.clone(), site.clone(), private))),
+        },
+    );
+    host.pump(MapId(11), changes);
+    wait_for(|| !lines.lock().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(50));
+    let sent = sent.lock().unwrap().clone();
+    let lines = lines.lock().unwrap().clone();
+    (sent, lines, site.rasters.load(Ordering::Acquire))
+}
+
+#[test]
+fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
+    let (sent, lines, rasters) = search_acme(false);
+    assert!(
+        sent.contains(&("icon", vec!["https://acme.com".into()])),
+        "{sent:?}"
+    );
+    assert!(
+        sent.contains(&("picture", vec!["place-0".into()])),
+        "{sent:?}"
+    );
+    assert!(rasters >= 2);
+    let line = lines[0].clone();
+    assert!(
+        line.starts_with("home: search outcome=done failure=none slots=read,"),
+        "{line}"
+    );
+    assert!(line.ends_with(" pictures=1 icons=1"), "{line}");
+    let keys: Vec<&str> = line
+        .split(' ')
+        .skip(2)
+        .filter_map(|field| field.split_once('=').map(|(key, _)| key))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "outcome",
+            "failure",
+            "slots",
+            "results_ms",
+            "session_ms",
+            "fetches",
+            "bytes",
+            "anonymous_unavailable",
+            "pictures",
+            "icons"
+        ]
+    );
+    for hostile in [
+        "acme", "secret", "evil", "http", "://", "leak", "script", "\u{202e}", "?",
+    ] {
+        assert!(!line.contains(hostile), "{hostile}: {line}");
+    }
+    assert_eq!(lines.len(), 1);
+}
+
+#[test]
+fn a_private_search_reads_no_icon_or_picture_and_still_binds_its_nodes() {
+    let (sent, lines, rasters) = search_acme(true);
+    assert_eq!(rasters, 0, "no raster request leaves a private map");
+    assert!(
+        sent.contains(&("marks", vec!["https://acme.com".into()])),
+        "{sent:?}"
+    );
+    assert!(sent.iter().all(|(kind, _)| *kind == "marks"), "{sent:?}");
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].ends_with(" pictures=0 icons=0"), "{}", lines[0]);
+}
+
+/// Answers robots as missing and never answers a raster.
+struct Stalled {
+    started: AtomicUsize,
+    origins: Mutex<BTreeSet<String>>,
+}
+
+impl Fetcher for Stalled {
+    fn fetch(&self, _: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        Box::pin(async { Err(Failure::Missing) })
+    }
+}
+
+impl RasterFetcher for Stalled {
+    fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>> {
+        self.started.fetch_add(1, Ordering::AcqRel);
+        self.origins
+            .lock()
+            .unwrap()
+            .insert(request.url.origin().ascii_serialization());
+        Box::pin(std::future::pending())
+    }
+}
+
+fn job(hosts: std::ops::Range<usize>) -> MediaJob {
+    let mut job = MediaJob::default();
+    for host in hosts {
+        let origin = format!("https://h{host}.example.com");
+        let node = HomeNode::Also(u8::try_from(host % 8).unwrap());
+        job.binds.push((node, origin.clone()));
+        job.fetch.push(IconAsk {
+            node,
+            candidates: vec![tauri::Url::parse(&format!("{origin}/favicon.ico")).unwrap()],
+            origin,
+        });
+    }
+    job
+}
+
+#[test]
+fn no_more_than_the_hosts_read_bound_of_marks_is_read_at_once() {
+    let runtime = runtime();
+    let host = Host::logged(
+        shell(Arc::default()),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+        Arc::new(|_| {}),
+    );
+    let stalled = Arc::new(Stalled {
+        started: AtomicUsize::new(0),
+        origins: Mutex::default(),
+    });
+    let media = Arc::new(MapMedia::new(stalled.clone(), stalled.clone(), false));
+    for map in [1, 2] {
+        host.maps().insert(
+            MapId(map),
+            LiveMap {
+                search: SearchId(map),
+                window: 1,
+                profile: ProfileId::generate(),
+                driver: None,
+                folded: Folded::default(),
+                targets: Targets::default(),
+                ledger: Arc::default(),
+                media: Some(media.clone()),
+            },
+        );
+    }
+    spawn(&host, MapId(1), media.clone(), Arc::default(), job(0..6));
+    spawn(&host, MapId(2), media.clone(), Arc::default(), job(6..12));
+    wait_for(|| stalled.started.load(Ordering::Acquire) >= MAX_MEDIA_READS);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(stalled.started.load(Ordering::Acquire), MAX_MEDIA_READS);
+    assert_eq!(host.reads.available_permits(), 0);
+}
+
+#[test]
+fn a_map_let_go_reads_nothing_more() {
+    let runtime = runtime();
+    let sent: Sent = Arc::default();
+    let host = Host::logged(
+        shell(sent.clone()),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+        Arc::new(|_| {}),
+    );
+    let stalled = Arc::new(Stalled {
+        started: AtomicUsize::new(0),
+        origins: Mutex::default(),
+    });
+    let media = Arc::new(MapMedia::new(stalled.clone(), stalled.clone(), false));
+    spawn(&host, MapId(9), media, Arc::default(), job(0..3));
+    wait_for(|| !sent.lock().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        stalled.started.load(Ordering::Acquire),
+        0,
+        "no map, no read"
+    );
+}
+
+#[test]
+fn a_change_asks_each_host_of_its_nodes_once_within_the_search_bound() {
+    let media = MapMedia::new(
+        Arc::new(Stalled {
+            started: AtomicUsize::new(0),
+            origins: Mutex::default(),
+        }),
+        Arc::new(Stalled {
+            started: AtomicUsize::new(0),
+            origins: Mutex::default(),
+        }),
+        false,
+    );
+    let mut plan = media.plan.lock().unwrap();
+    let mut asked = 0;
+    for host in 0..zephium_map_driver::media::MAX_ICON_HOSTS_PER_SEARCH + 5 {
+        let origin = format!("https://h{host}.example.com");
+        let ask = IconAsk {
+            node: HomeNode::Also(u8::try_from(host % 8).unwrap()),
+            candidates: icon_candidates(&tauri::Url::parse(&origin).unwrap(), None),
+            origin,
+        };
+        if plan.icon(&ask).is_ok_and(|planned| planned.fetch) {
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, zephium_map_driver::media::MAX_ICON_HOSTS_PER_SEARCH);
+}

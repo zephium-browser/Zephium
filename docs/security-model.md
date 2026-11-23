@@ -1170,6 +1170,32 @@ caching a negative result. Cross-origin/CDN-declared icons are intentionally uns
 until a profile-scoped network broker can preserve the exact proxy, cookie, DNS, and
 shutdown policy; such sites may still show a fallback icon.
 
+**Home icons and pictures.** A Home map's icons and pictures for sites the person did
+not open come through the same anonymous reader as a raster read: an image-only
+`Accept`, a declared PNG, JPEG, GIF, WebP or ICO type confirmed by its leading bytes,
+and at most 2 MiB, where a longer body is refused rather than cut. The map host asks
+only for addresses the reader admits and the site's robots rules allow, re-checking the
+address a redirect lands on. A search reads at most one icon per host for at most 10
+hosts (its two places and eight listed results), two addresses per host (the page's
+declared icon, then `/favicon.ico`), at 256 KiB and 5 seconds each, and one picture per
+place (`og:image`, else `twitter:image`) at 2 MiB and 8 seconds; at most four such reads
+run at once across all maps. A private profile makes none of these reads: its nodes wear
+only icons the window already holds in memory for pages it opened, and its pictures come
+only from its own tab captures. These images are decoded natively in the application
+process on a blocking thread, unlike page favicons. An icon decodes as PNG, ICO, GIF,
+WebP, JPEG or BMP within 1,024 pixels per side and a 16-MiB decoder allocation, and only
+the canonical 32x32 RGBA raster is kept, filed like a page favicon and never persisted
+for a private profile. A picture decodes as PNG, JPEG, WebP or GIF; its header
+dimensions are checked first (at most 8,192 per side and 3,840x2,400 pixels), decoding
+is capped at 48 MiB, and only a re-encoded JPEG of at most 480 pixels per side and
+80 KiB is kept. Pictures, including Home's captures of a search's results and opened
+pages, are held only in application memory, 4 MiB in all, and dropped with their search
+or profile. They are served on `zephium-preview` to the main frame only, for a canonical
+`GET` naming profile, search, node and revision, with `Cache-Control: no-store`,
+`nosniff` and a `sandbox` CSP. As for Work record media, the shell answers only when
+the key's profile is the focused window's profile and its search is that window's;
+any other well-formed key returns nothing.
+
 Future application-owned downloads, including maintained filter lists and signed update
 metadata, are distinct from browsing traffic. They require purpose-built bounded
 components with explicit source, redirect, proxy, integrity, retention, and shutdown

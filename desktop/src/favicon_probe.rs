@@ -12,14 +12,12 @@
 //! page's cookies, or a vector, is the page's to decode. Diagnostics carry
 //! bytes and outcome class, never an address.
 
-use std::io::Cursor;
 use std::time::Duration;
 
 use reqwest::{redirect::Policy, Client, Url};
 use zephium_app::{
     CallbackHandle, Command, FaviconPageSource, FaviconProbe, FaviconProberAttachment,
 };
-use zephium_core::icon::{ICON_SIDE, RGBA32_BYTES};
 use zephium_core::ids::ProfileId;
 
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,8 +32,6 @@ const MAX_ENGINE_ICON_BYTES: usize = 256 * 1024;
 /// What the shell remembers as the source of an icon the engine chose.
 const ENGINE_SOURCE: &str = "engine";
 const MAX_LINKS: usize = 64;
-const MAX_DECODED_SIDE: u32 = 1024;
-const MAX_DECODE_ALLOC: u64 = 16 * 1024 * 1024;
 /// The agent browser's product user agent.
 const WORK_USER_AGENT: &str = "Zephium-Agent-Browser/0.1";
 const REPLY_ATTEMPTS: usize = 20;
@@ -338,54 +334,7 @@ async fn fetch(
     Ok((bytes, landed))
 }
 
-/// Decodes one icon and fits it, centred, into the fixed transparent 32x32
-/// raster, as the renderer's canvas path does.
-pub(crate) fn rasterize(bytes: &[u8]) -> Option<Vec<u8>> {
-    use image::{ImageFormat, ImageReader};
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    if !matches!(
-        reader.format()?,
-        ImageFormat::Png
-            | ImageFormat::Ico
-            | ImageFormat::Gif
-            | ImageFormat::WebP
-            | ImageFormat::Jpeg
-            | ImageFormat::Bmp
-    ) {
-        return None;
-    }
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DECODED_SIDE);
-    limits.max_image_height = Some(MAX_DECODED_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?.into_rgba8();
-    let (width, height) = decoded.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let side = ICON_SIDE as f64;
-    let scale = (side / f64::from(width)).min(side / f64::from(height));
-    let draw_width = ((f64::from(width) * scale).round() as u32).clamp(1, ICON_SIDE as u32);
-    let draw_height = ((f64::from(height) * scale).round() as u32).clamp(1, ICON_SIDE as u32);
-    let scaled = image::imageops::resize(
-        &decoded,
-        draw_width,
-        draw_height,
-        image::imageops::FilterType::Triangle,
-    );
-    let mut canvas = image::RgbaImage::new(ICON_SIDE as u32, ICON_SIDE as u32);
-    image::imageops::overlay(
-        &mut canvas,
-        &scaled,
-        i64::from((ICON_SIDE as u32 - draw_width) / 2),
-        i64::from((ICON_SIDE as u32 - draw_height) / 2),
-    );
-    let raw = canvas.into_raw();
-    (raw.len() == RGBA32_BYTES).then_some(raw)
-}
+pub(crate) use crate::raster::icon as rasterize;
 
 #[derive(Debug, PartialEq, Eq)]
 struct HeadIcon {
@@ -550,8 +499,9 @@ fn attributes(tag: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{Cursor, Read, Write};
     use std::net::TcpListener;
+    use zephium_core::icon::{ICON_SIDE, RGBA32_BYTES};
 
     fn base() -> Url {
         Url::parse("https://example.com/").unwrap()

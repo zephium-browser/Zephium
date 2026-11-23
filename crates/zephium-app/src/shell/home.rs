@@ -6,13 +6,17 @@
 use super::*;
 
 use crate::home::{
-    HomeCommand, HomeMaps, HomePage, HomeRecords, MapKind, MapRefusal, MapStart, ResultsDocument,
-    ResultsRefusal, ResultsReply,
+    HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapRefusal,
+    MapStart, PictureKey, PictureRef, ResultsDocument, ResultsRefusal, ResultsReply,
 };
 use zephium_core::home::{
-    clipped, HomeMode, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind,
-    MAX_PAGE_HOST_BYTES, MAX_PAGE_TITLE_BYTES, MAX_SEARCH_TEXT_BYTES,
+    clipped, HomeMode, HomeNode, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind,
+    HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_PAGE_HOST_BYTES, MAX_PAGE_TITLE_BYTES,
+    MAX_SEARCH_TEXT_BYTES,
 };
+use zephium_ipc::IconSurface;
+
+use super::home_pictures::HomePictures;
 use zephium_core::ports::engine::{DocumentReadId, PageHtml};
 
 use super::tabs::unix_millis;
@@ -21,6 +25,10 @@ use super::tabs::unix_millis;
 pub(super) const MAX_PENDING_READS: usize = 8;
 /// Longest row id of a map page kept with the tab opened from it.
 const MAX_ENTRY_BYTES: usize = 64;
+/// Nodes of one search that wear an icon: its places and listed results.
+pub(super) const MAX_MARKED_NODES: usize = HOME_PLACE_SLOTS as usize + MAX_HOME_ALSO as usize;
+/// An icon's origin: `https://` and a host, never a port or a path.
+pub(super) const MAX_MARK_ORIGIN_BYTES: usize = "https://".len() + MAX_PAGE_HOST_BYTES;
 
 #[derive(Default)]
 pub(super) struct HomeState {
@@ -28,6 +36,9 @@ pub(super) struct HomeState {
     pub(super) searches: zephium_core::home::Searches,
     origins: std::collections::HashMap<ItemId, Origin>,
     pub(super) reads: std::collections::HashMap<MapId, PendingRead>,
+    /// The origin whose icon each place and result of a search wears.
+    marks: std::collections::HashMap<SearchId, std::collections::BTreeMap<HomeNode, String>>,
+    pub(super) pictures: HomePictures,
     /// Spaces left while their Home was in front.
     front: std::collections::HashSet<SpaceId>,
     next: u64,
@@ -124,7 +135,15 @@ impl Shell {
                 self.home_keep_one_per_space();
                 self.project_items();
             }
-            HomeCommand::Records { done } => done.finish(self.home_records()),
+            HomeCommand::Records { done } => {
+                let records = self.home_records();
+                self.publish_icons();
+                done.finish(records);
+            }
+            HomeCommand::Marks { map, icons, done } => done.finish(self.home_marks(map, icons)),
+            HomeCommand::Icon { map, origin, rgba } => self.home_icon(map, &origin, &rgba),
+            HomeCommand::Picture { map, node, bytes } => self.home_place_picture(map, node, bytes),
+            HomeCommand::ReadPicture { key, done } => done.finish(self.home_read_picture(key)),
             HomeCommand::ReadResults { map, url, done } => self.home_read_results(map, url, done),
             HomeCommand::ReadAgain { map, done } => self.home_read_again(map, done),
             HomeCommand::ReadAbandoned { map } => {
@@ -220,19 +239,196 @@ impl Shell {
                 search
                     .pages
                     .iter()
-                    .map(|page| self.home_page(page))
+                    .map(|page| self.home_page(search.id, page))
                     .collect()
             })
+            .collect();
+        let marks = searches
+            .iter()
+            .map(|search| self.home_search_marks(search))
             .collect();
         Some(HomeRecords {
             profile: window.profile,
             space: window.space,
             searches,
             pages,
+            marks,
         })
     }
 
-    fn home_page(&self, page: &Page) -> HomePage {
+    fn home_search_marks(&self, search: &Search) -> HomeMarks {
+        let held = self.home.marks.get(&search.id);
+        let mark = |node: HomeNode| HomeMark {
+            icon: held
+                .and_then(|marks| marks.get(&node))
+                .and_then(|origin| self.icon_ref_for(IconSurface::Chrome, search.profile, origin)),
+            picture: self.home_picture(search.id, node),
+        };
+        let also = held
+            .and_then(|marks| {
+                marks.keys().rev().find_map(|node| match node {
+                    HomeNode::Also(index) => Some(*index),
+                    _ => None,
+                })
+            })
+            .map_or(0, |last| last + 1);
+        HomeMarks {
+            results: self.home_picture(search.id, HomeNode::Results),
+            places: (0..HOME_PLACE_SLOTS)
+                .map(|slot| mark(HomeNode::Place(slot)))
+                .collect(),
+            also: (0..also).map(|index| mark(HomeNode::Also(index))).collect(),
+        }
+    }
+
+    fn home_picture(&self, search: SearchId, node: HomeNode) -> Option<PictureRef> {
+        let revision = self.home.pictures.revision(search, node)?;
+        Some(PictureRef { node, revision })
+    }
+
+    /// Binds each node of the map's search to the origin of its icon and
+    /// answers the origins the profile holds no icon for. A private profile
+    /// is answered none: it wears only icons of pages it opened itself.
+    fn home_marks(&mut self, map: MapId, icons: Vec<(HomeNode, String)>) -> Vec<String> {
+        let Some((search, profile)) = self
+            .home
+            .searches
+            .by_map(map)
+            .map(|search| (search.id, search.profile))
+        else {
+            return Vec::new();
+        };
+        if icons.len() > MAX_MARKED_NODES {
+            return Vec::new();
+        }
+        let private = self.incognito_profile(profile);
+        let mut wanted = Vec::new();
+        for (node, origin) in icons {
+            let node_ok = match node {
+                HomeNode::Place(slot) => slot < HOME_PLACE_SLOTS,
+                HomeNode::Also(index) => index < MAX_HOME_ALSO,
+                HomeNode::Results | HomeNode::Page(_) => false,
+            };
+            if !node_ok || !mark_origin(&origin) {
+                continue;
+            }
+            if !private
+                && !self
+                    .favicons
+                    .icon_values
+                    .contains_key(&(profile, origin.clone()))
+                && !wanted.contains(&origin)
+            {
+                wanted.push(origin.clone());
+            }
+            self.home
+                .marks
+                .entry(search)
+                .or_default()
+                .insert(node, origin);
+        }
+        wanted
+    }
+
+    /// An icon fetched for an origin a node of the map's search wears.
+    fn home_icon(&mut self, map: MapId, origin: &str, rgba: &[u8]) {
+        let Some(search) = self.home.searches.by_map(map) else {
+            return;
+        };
+        let (id, profile, space) = (search.id, search.profile, search.space);
+        if self.incognito_profile(profile) {
+            return;
+        }
+        let wanted = self
+            .home
+            .marks
+            .get(&id)
+            .is_some_and(|marks| marks.values().any(|held| held == origin));
+        if wanted && self.admit_origin_icon(profile, origin, rgba) {
+            self.publish_icons();
+            self.home_changed(profile, space);
+        }
+    }
+
+    /// The picture a place of the map names for itself.
+    fn home_place_picture(&mut self, map: MapId, node: HomeNode, bytes: Vec<u8>) {
+        if !matches!(node, HomeNode::Place(slot) if slot < HOME_PLACE_SLOTS) {
+            return;
+        }
+        let Some(search) = self.home.searches.by_map(map) else {
+            return;
+        };
+        let (id, profile, space) = (search.id, search.profile, search.space);
+        if self.incognito_profile(profile) {
+            return;
+        }
+        if self.home.pictures.keep(profile, id, node, bytes).is_some() {
+            self.home_changed(profile, space);
+        }
+    }
+
+    /// A tab was captured: a search's results tab or a page opened from it
+    /// keeps the picture, past the tab's close, for as long as the search.
+    pub(super) fn home_preview_taken(&mut self, tab: ItemId, bytes: &[u8]) {
+        let nodes: Vec<(SearchId, ProfileId, SpaceId, HomeNode)> = self
+            .home
+            .searches
+            .iter_mut()
+            .filter_map(|search| {
+                let node = if search.results == Some(tab) {
+                    HomeNode::Results
+                } else if search.page(tab).is_some_and(|page| page.open) {
+                    HomeNode::Page(tab)
+                } else {
+                    return None;
+                };
+                Some((search.id, search.profile, search.space, node))
+            })
+            .collect();
+        for (search, profile, space, node) in nodes {
+            if self
+                .home
+                .pictures
+                .keep(profile, search, node, bytes.to_vec())
+                .is_some()
+            {
+                self.home_changed(profile, space);
+            }
+        }
+    }
+
+    fn home_read_picture(&self, key: PictureKey) -> Option<Vec<u8>> {
+        let window = self.windows.focused()?;
+        if window.profile != key.profile || !self.home_search_in_focus(key.search) {
+            return None;
+        }
+        self.home
+            .pictures
+            .read(key.profile, key.search, key.node, key.revision)
+    }
+
+    /// The results were read: their tab is captured as the search's picture.
+    /// A view that captures only on screen is captured when it is first shown.
+    fn home_capture_results(&mut self, map: MapId, tab: ItemId) {
+        let Some(space) = self.home.searches.by_map(map).map(|search| search.space) else {
+            return;
+        };
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.space == space)
+            .map(|window| window.id)
+        else {
+            return;
+        };
+        if tab_previews::CAPTURES_ONLY_ON_SCREEN && !self.home_in_front(tab) {
+            return;
+        }
+        self.queue_tab_preview(window, tab, false);
+        self.capture_tab_preview();
+    }
+
+    fn home_page(&self, search: SearchId, page: &Page) -> HomePage {
         let tab = self.items.tab(page.tab).filter(|_| page.open);
         let (title, host) = tab.map_or_else(
             || (page.title.clone(), page.host.clone()),
@@ -252,6 +448,7 @@ impl Shell {
             open: tab.is_some(),
             title,
             host,
+            picture: self.home_picture(search, HomeNode::Page(page.tab)),
         }
     }
 
@@ -489,6 +686,8 @@ impl Shell {
                 maps.forget(map);
             }
         }
+        self.home.marks.remove(&search.id);
+        self.home.pictures.forget_search(search.id);
         let tabs: Vec<ItemId> = self
             .home
             .origins
@@ -510,6 +709,7 @@ impl Shell {
         {
             self.home_let_go(search, false);
         }
+        self.home.pictures.forget_profile(profile);
         if let Some(maps) = &self.home.maps {
             maps.forget_profile(profile);
         }
@@ -1063,6 +1263,22 @@ impl Shell {
             }),
             _ => Err(ResultsRefusal::Redirected),
         };
+        if answer.is_ok() {
+            self.home_capture_results(map, id);
+        }
         pending.done.finish(answer);
     }
+}
+
+/// An origin a node may wear an icon of: exactly a public HTTPS origin with
+/// no port, as the map's reader may fetch it.
+fn mark_origin(origin: &str) -> bool {
+    origin.len() <= MAX_MARK_ORIGIN_BYTES
+        && url::Url::parse(origin).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && origin_of(&url).as_deref() == Some(origin)
+        })
 }

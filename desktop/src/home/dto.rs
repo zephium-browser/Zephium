@@ -33,6 +33,30 @@ pub(crate) struct HomeSearchV1 {
     pub(crate) results_open: bool,
     pub(crate) map: Option<HomeMapV1>,
     pub(crate) pages: Vec<HomePageV1>,
+    /// The results page as its tab was last captured.
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) results_picture: Option<String>,
+    /// The marks of the map's places, by slot.
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) places: Option<Vec<HomeMarkV1>>,
+    /// The marks of the results the map lists, by index.
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) also: Option<Vec<HomeMarkV1>>,
+}
+
+/// What a node wears once it is held: its host's icon, as an open tab's
+/// icon is named, and its picture's address on the preview scheme.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct HomeMarkV1 {
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) icon: Option<zephium_ipc::IconRef>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) picture: Option<String>,
 }
 
 /// A map as folded so far: replaying `changes` in order gives what the
@@ -55,6 +79,10 @@ pub(crate) struct HomePageV1 {
     pub(crate) open: bool,
     pub(crate) title: String,
     pub(crate) host: String,
+    /// The page as its tab was last captured, kept after it closes.
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) picture: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, Event)]
