@@ -86,12 +86,16 @@ impl DeskSearchBody {
         if body.len() > MAX_DESK_SEARCH_BODY_BYTES {
             return Err(WorkError::Capacity);
         }
-        let object: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&body).map_err(|_| WorkError::Invalid)?;
-        match object.get("v").and_then(serde_json::Value::as_u64) {
-            Some(1..=0xffff_ffff) => Ok(Self(body)),
-            _ => Err(WorkError::Invalid),
+        #[derive(Deserialize)]
+        struct Version {
+            #[serde(rename = "v")]
+            _version: std::num::NonZeroU32,
         }
+        serde_json::from_str::<Version>(&body).map_err(|_| WorkError::Invalid)?;
+        if !body.trim_start().starts_with('{') {
+            return Err(WorkError::Invalid);
+        }
+        Ok(Self(body))
     }
     pub fn as_str(&self) -> &str {
         &self.0

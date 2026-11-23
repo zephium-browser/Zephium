@@ -367,6 +367,21 @@ pub(super) fn configure_validation(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub(super) fn open_inventory_database(path: &Path) -> rusqlite::Result<Option<Connection>> {
+    if !regular_file_exists(path)? {
+        return Ok(None);
+    }
+    let (connection, _) = open_existing_database(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    configure_validation(&connection)?;
+    migrations::validate_current(&connection, migrations::PROFILE)?;
+    Ok(Some(connection))
+}
+
 pub(super) fn harden_registered_profile_files(
     dir: &Path,
     registry: &HashSet<ProfileId>,

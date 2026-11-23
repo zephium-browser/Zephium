@@ -27,7 +27,7 @@ pub(crate) struct ProfileState {
     pub(crate) sweep_held: bool,
     pub(crate) journal_due: bool,
     /// The last erasure journal entry a turn finished, for a fair next turn.
-    pub(crate) journal_cursor: Option<String>,
+    pub(crate) journal_cursor: Option<Vec<u8>>,
     pub(crate) scan: Scan,
 }
 

@@ -32,7 +32,7 @@ mod userscripts;
 mod windows_work_storage;
 mod work_composer;
 mod work_document;
-pub(crate) use work_document::desk_store::backfill as backfill_desks;
+pub(crate) use work_document::desk_store::{backfill as backfill_desks, reconcile_desks_v44};
 #[cfg(feature = "work-execution")]
 mod work_record_media;
 #[cfg(all(windows, feature = "work-execution"))]
@@ -118,6 +118,8 @@ pub struct Hub {
     desk_open_generation: Option<i64>,
     /// The generation the latest committed session carries.
     desk_session_generation: Option<i64>,
+    #[cfg(feature = "work-execution")]
+    desk_media_cursor: HashMap<ProfileId, (Vec<u8>, Vec<u8>)>,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
     registry: HashSet<ProfileId>,
@@ -229,6 +231,8 @@ impl Hub {
             desk_generation: None,
             desk_open_generation: None,
             desk_session_generation: None,
+            #[cfg(feature = "work-execution")]
+            desk_media_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -289,12 +293,18 @@ impl Hub {
             hub.reconcile_completed_profile_deletion_tombstones()?;
             hub.degraded_profiles =
                 harden_registered_profile_files(&dir, &hub.registry, authoritative, authoritative)?;
+            if !hub.degraded_profiles.is_empty() {
+                work_document::desk_store::hold_desk_inventory(&hub.meta)?;
+            }
         }
         hub.legacy_state_purged = authoritative;
         if hub.recovery_required.is_some() {
             return Ok(hub);
         }
         hub.start_desk_generation();
+        if authoritative && hub.reconcile_desk_inventory().is_err() {
+            eprintln!("store: desk inventory reconciliation deferred");
+        }
         let primary = dir.join("default.sqlite");
         let backup = dir.join("default.sqlite.bak");
         let legacy_source = if regular_file_exists(&primary)? {
@@ -358,6 +368,8 @@ impl Hub {
             desk_generation: None,
             desk_open_generation: None,
             desk_session_generation: None,
+            #[cfg(feature = "work-execution")]
+            desk_media_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -440,6 +452,9 @@ impl Hub {
             ));
         }
         use std::collections::hash_map::Entry;
+        let hold = self.pending_session_backup.is_some()
+            || !self.degraded_profiles.is_empty()
+            || work_document::desk_store::desk_inventory_held(&self.meta)?;
         let media = self.media.clone();
         let pictures = self.desk_pictures.clone();
         let frames = self.dir.as_ref().map(|dir| dir.join("work-frames"));
@@ -457,13 +472,15 @@ impl Hub {
                 slot.insert(conn)
             }
         };
-        if let Some(media) = media {
-            if media.reconcile_orphans(id, conn).is_err() {
-                eprintln!("store: media orphan reconciliation deferred");
+        if !hold {
+            if let Some(media) = media {
+                if media.reconcile_orphans(id, conn).is_err() {
+                    eprintln!("store: media orphan reconciliation deferred");
+                }
             }
-        }
-        if let (Some(pictures), Some(frames)) = (pictures, frames) {
-            work_document::desk_store::maintain(&pictures, &frames, id, conn);
+            if let (Some(pictures), Some(frames)) = (pictures, frames) {
+                work_document::desk_store::maintain(&pictures, &frames, id, conn);
+            }
         }
         Ok(conn)
     }

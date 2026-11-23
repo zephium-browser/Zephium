@@ -824,13 +824,19 @@ fn startup_tidying_needs_a_restored_session_and_deletes_only_missing_spaces() {
     let (temp, mut hub) = fixture();
     let kept = new_desk(&mut hub, P1, 3);
     let gone = new_desk(&mut hub, P1, 4);
-    let young = new_desk(&mut hub, P1, 4);
     let theirs = new_desk(&mut hub, P2, 5);
+    drop(hub);
+    let mut hub = open(temp.path());
+    let young = new_desk(&mut hub, P1, 4);
     sql(
         &mut hub,
         P1,
-        "UPDATE work_environments SET created_ms=1 WHERE id IN (?1,?2)",
-        &[&gone.id.to_string(), &kept.id.to_string()],
+        "UPDATE work_environments SET created_ms=1 WHERE id IN (?1,?2,?3)",
+        &[
+            &gone.id.to_string(),
+            &kept.id.to_string(),
+            &young.id.to_string(),
+        ],
     );
     hub.save(&sessions(&[(3, P1), (5, P2)])).unwrap();
 
@@ -1557,6 +1563,8 @@ type DeskRow = (String, i64, i64, bool, bool);
 
 #[test]
 fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
+    use crate::migrations::{apply, validate_current, PROFILE};
+
     let mut conn = v41();
     let shared: WorkId = 80.into();
     legacy_work(&conn, shared, 5_000_000);
@@ -1609,7 +1617,9 @@ fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
         [],
     )
     .unwrap();
-    crate::migrations::apply(&mut conn, crate::migrations::PROFILE).unwrap();
+    let v42 = &PROFILE[..PROFILE.partition_point(|migration| migration.version <= 42)];
+    apply(&mut conn, v42).unwrap();
+    assert_eq!(validate_current(&conn, v42).unwrap(), 42);
     let refs = |conn: &Connection| {
         conn.prepare("SELECT environment_id,kind,target FROM work_environment_refs ORDER BY 1,2,3")
             .unwrap()
@@ -1677,10 +1687,15 @@ fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
     assert_eq!(refs(&conn), derived);
     assert_eq!(rows(&conn), stored);
     assert_eq!(finds(&conn, "kyoto"), 1);
+
+    apply(&mut conn, PROFILE).unwrap();
     assert_eq!(
-        crate::migrations::validate_current(&conn, crate::migrations::PROFILE).unwrap(),
-        43
+        validate_current(&conn, PROFILE).unwrap(),
+        PROFILE.last().unwrap().version
     );
+    assert_eq!(refs(&conn), derived);
+    assert_eq!(rows(&conn), stored);
+    assert_eq!(finds(&conn, "kyoto"), 1);
 }
 
 #[test]
@@ -2117,3 +2132,6 @@ fn an_edited_copy_keeps_the_pictures_it_shows_wherever_it_moved_them() {
 
 #[path = "adversarial_tests.rs"]
 mod adversarial_tests;
+
+#[path = "reconciliation_tests.rs"]
+mod reconciliation_tests;

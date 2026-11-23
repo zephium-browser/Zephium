@@ -22,14 +22,19 @@ fn error(error: ResourceError) -> ResourceResponse {
 
 /// Runs when a profile's database is opened, before any write of this run.
 pub(super) fn prune_receipts(conn: &Connection) -> rusqlite::Result<()> {
-    for table in ["user_resource_receipts", "task_list_receipts"] {
-        conn.execute(
-            &format!(
-                "DELETE FROM {table} WHERE rowid <= (SELECT rowid FROM {table} ORDER BY rowid DESC LIMIT 1 OFFSET ?1)"
-            ),
-            [KEPT_RECEIPTS],
-        )?;
-    }
+    conn.execute(
+        "DELETE FROM user_resource_receipts
+         WHERE rowid <= (SELECT rowid FROM user_resource_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)
+         AND NOT (retained=1 AND EXISTS(
+             SELECT 1 FROM user_resources u WHERE u.id=resource_id AND u.kind='media'
+             AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 1 END))",
+        [KEPT_RECEIPTS],
+    )?;
+    conn.execute(
+        "DELETE FROM task_list_receipts WHERE rowid <= (
+             SELECT rowid FROM task_list_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
+        [KEPT_RECEIPTS],
+    )?;
     Ok(())
 }
 fn kind(value: ResourceKind) -> &'static str {
@@ -68,10 +73,7 @@ fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> 
 }
 /// A live media resource already holding this fetched asset: the same public
 /// URL, or the same bytes fetched from elsewhere. Imported files never merge.
-pub(super) fn existing_fetched_media(
-    conn: &Connection,
-    asset: &MediaAssetV1,
-) -> Option<ResourceRecord> {
+fn existing_fetched_media(conn: &Connection, asset: &MediaAssetV1) -> Option<ResourceRecord> {
     let MediaOrigin::Fetched { url, .. } = &asset.origin else {
         return None;
     };
@@ -88,8 +90,7 @@ pub(super) fn existing_fetched_media(
 }
 /// The listing projection, in one place so every caller reads the same columns
 /// in the same order as `summary_row`.
-const SUMMARY_COLUMNS: &str =
-    "id,revision,title,pinned,updated_at,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time";
+const SUMMARY_COLUMNS: &str = "id,revision,title,pinned,updated_at,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time";
 fn task_status(value: Option<String>) -> Option<TaskStatus> {
     match value.as_deref() {
         Some("open") => Some(TaskStatus::Open),
@@ -463,16 +464,30 @@ pub(super) fn mutate_before_commit(
             record,
         });
     }
-    // A desk erasure removed what this request created; a delayed replay of
-    // it must not bring the record back.
-    if let Some(previous) =
-        super::work_document::desk_store::erased_request(&tx, &command.request_id)?
-    {
-        return Ok(error(if previous == digest {
-            ResourceError::NotFound
-        } else {
-            ResourceError::Conflict
-        }));
+    let fetched = match &command.intent {
+        ResourceIntent::Create {
+            draft:
+                ResourceDraft {
+                    content: ResourceContent::Media { asset },
+                    ..
+                },
+        } if matches!(asset.origin, MediaOrigin::Fetched { .. }) => Some(asset),
+        _ => None,
+    };
+    use super::work_document::desk_store::{erased_request, ErasedRequest};
+    match erased_request(&tx, &command.request_id) {
+        Ok(Some(ErasedRequest::Receipt(previous))) => {
+            return Ok(error(if previous == digest {
+                ResourceError::NotFound
+            } else {
+                ResourceError::Conflict
+            }));
+        }
+        Ok(Some(ErasedRequest::Retired)) if fetched.is_some() => {
+            return Ok(error(ResourceError::NotFound));
+        }
+        Err(_) => return Ok(error(ResourceError::Unavailable)),
+        _ => {}
     }
     let receipt_count: i64 =
         tx.query_row("SELECT count(*) FROM user_resource_receipts", [], |r| {
@@ -480,6 +495,22 @@ pub(super) fn mutate_before_commit(
         })?;
     if receipt_count >= 100_000 {
         return Ok(error(ResourceError::Capacity));
+    }
+    if let Some(record) = fetched.and_then(|asset| existing_fetched_media(&tx, asset)) {
+        let applied = record
+            .revision
+            .parse::<i64>()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        tx.execute(
+            "INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,1)",
+            params![command.request_id, digest, record.id, applied],
+        )?;
+        tx.commit()?;
+        return Ok(ResourceResponse::Applied {
+            request_id: command.request_id,
+            applied_revision: record.revision.clone(),
+            record,
+        });
     }
     let now = now_secs();
     let (id, mut draft, revision, created, trashed) = match command.intent {
@@ -632,6 +663,9 @@ pub(super) fn mutate_before_commit(
     let body = serde_json::to_string(&draft).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let retained:i64=tx.query_row("SELECT bytes-coalesce((SELECT length(CAST(body AS BLOB)) FROM user_resources WHERE id=?1),0) FROM user_resource_usage WHERE id=1",[&id],|r|r.get(0))?;
     if retained + body.len() as i64 > 64 * 1024 * 1024 {
+        return Ok(error(ResourceError::Capacity));
+    }
+    if revision > 1 && !super::work_document::desk_store::reserve_resource_confirmation(&tx, &id)? {
         return Ok(error(ResourceError::Capacity));
     }
     let task = project(&draft);

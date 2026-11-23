@@ -339,9 +339,11 @@ pub(super) fn discard_profile_backup(
         Ok(Some(backup)) => backup,
         Ok(None) => return Ok(false),
         Err(_) => {
-            return meta
-                .execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])
-                .map(|removed| removed > 0);
+            let removed = meta.execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])? > 0;
+            if removed {
+                super::work_document::desk_store::hold_desk_inventory(meta)?;
+            }
+            return Ok(removed);
         }
     };
     let state = (version == SESSION_SCHEMA_VERSION)
@@ -360,6 +362,7 @@ pub(super) fn discard_profile_backup(
             "session backup disposal did not remove its row",
         ));
     }
+    super::work_document::desk_store::hold_desk_inventory(meta)?;
     Ok(true)
 }
 
@@ -436,9 +439,9 @@ impl Hub {
             return Ok(());
         }
         let result = (|| {
-            self.meta
-                .execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])?;
-            let remains: bool = self.meta.query_row(
+            let tx = self.meta.transaction()?;
+            let removed = tx.execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])?;
+            let remains: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_snapshot_backup WHERE id = 1)",
                 [],
                 |row| row.get(0),
@@ -446,6 +449,10 @@ impl Hub {
             if remains {
                 return Err(invalid_data("expired session backup was not removed"));
             }
+            if removed != 0 {
+                super::work_document::desk_store::hold_desk_inventory(&tx)?;
+            }
+            tx.commit()?;
             checkpoint_session_backup(&self.meta)
         })();
         if let Err(error) = result {
@@ -469,6 +476,7 @@ impl Hub {
         let tx = self.meta.transaction()?;
         let removed = discard_profile_backup(&tx, profile)?;
         if let (Some(source), Some(replacement)) = (&self.pending_session_backup, &replacement) {
+            super::work_document::desk_store::hold_desk_inventory(&tx)?;
             // A later load must not turn the just-erased raw source into a
             // pending backup again. Keep the current canonical session.
             if tx.execute(
@@ -1978,6 +1986,7 @@ impl Hub {
         let backup_saved_at = now_secs();
         let mut inserted_backup = false;
         if let Some(source) = &self.pending_session_backup {
+            super::work_document::desk_store::hold_desk_inventory(&tx)?;
             inserted_backup = tx.execute(
                 "INSERT INTO session_snapshot_backup(id, saved_at, schema_version, data)
                  VALUES (1, ?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
@@ -2489,6 +2498,7 @@ impl Hub {
         };
         let mut restarted = restarted_session(&self.registry, preserved.as_deref());
         super::work_composer::recover_spaces(&self.meta, &mut restarted)?;
+        super::work_document::desk_store::hold_desk_inventory(&self.meta)?;
         self.recovery_required = None;
         if let Err(error) = self.save(&restarted) {
             self.recovery_required = Some(reason);

@@ -414,26 +414,20 @@ impl Hub {
             ) => {
                 return ResourceResponse::Error {
                     error: ResourceError::Invalid,
-                }
+                };
             }
             Err(MediaAdmissionError::TooLarge) => {
                 return ResourceResponse::Error {
                     error: ResourceError::Capacity,
-                }
+                };
             }
         };
+        let allow_cleanup = self.require_complete_desk_inventory().is_ok();
         let Ok(conn) = self.profile_conn(profile) else {
             return ResourceResponse::Error {
                 error: ResourceError::Unavailable,
             };
         };
-        if let Some(record) = super::resources::existing_fetched_media(conn, &asset) {
-            return ResourceResponse::Applied {
-                request_id: import.request_id,
-                applied_revision: record.revision.clone(),
-                record,
-            };
-        }
         let digest = asset.digest.clone();
         let title = asset.name.clone();
         let command = ResourceCommand {
@@ -465,7 +459,7 @@ impl Hub {
                 ResourceError::OutcomeUnknown
             },
         });
-        if !matches!(response, ResourceResponse::Applied { .. }) {
+        if allow_cleanup && !matches!(response, ResourceResponse::Applied { .. }) {
             media.retry_orphan_scan(profile);
             // A publication may precede a failed SQLite commit. The Store
             // actor is serialized: reclaim only after proving that no live or

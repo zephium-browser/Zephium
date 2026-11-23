@@ -338,6 +338,13 @@ fn seed_captured_pixels(
 #[cfg(feature = "work-execution")]
 #[test]
 fn the_native_picture_in_a_preserved_object_remains_readable() {
+    with_preserved_picture(|_, _, _, _| {});
+}
+
+#[cfg(feature = "work-execution")]
+fn with_preserved_picture(
+    check: impl FnOnce(&mut Hub, &WorkSnapshot, &str, &zephium_core::work::media::WorkRecordMediaRefV1),
+) {
     use sha2::{Digest, Sha256};
     use zephium_core::resources::*;
     use zephium_core::work::artifact::WorkArtifactV1;
@@ -579,8 +586,9 @@ fn the_native_picture_in_a_preserved_object_remains_readable() {
         }
     };
     assert_eq!(read(&mut hub), Some(pixels.clone()));
-    let _ = delete(&mut hub, &desk);
+    assert_eq!(erased(delete(&mut hub, &desk)).works, vec![work.id]);
     assert_eq!(read(&mut hub), Some(pixels));
+    check(&mut hub, &work, &saved.id, &media);
 }
 
 #[test]
@@ -643,7 +651,7 @@ fn an_unusable_search_body_cannot_replace_a_committed_map() {
 
 #[test]
 fn missing_space_cleanup_can_erase_valid_neighbors_of_an_unreadable_id() {
-    let (_temp, mut hub) = fixture();
+    let (temp, mut hub) = fixture();
     let desk = new_desk(&mut hub, P1, 4);
     sql(
         &mut hub,
@@ -651,9 +659,11 @@ fn missing_space_cleanup_can_erase_valid_neighbors_of_an_unreadable_id() {
         "UPDATE work_environments SET created_ms=1",
         &[],
     );
-    sql(&mut hub, P1, "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,indexed) VALUES (?1,?2,1,1,'{}','{}',1,0)",
+    sql(&mut hub, P1, "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,indexed,created_gen) VALUES (?1,?2,1,1,'{}','{}',1,0,0)",
         &[&"not-a-ulid-but-twenty-six!", &desk.space.to_string()]);
     hub.save(&sessions(&[(3, P1), (5, P2)])).unwrap();
+    drop(hub);
+    let mut hub = open(temp.path());
     let _ = call(&mut hub, P1, DeskCall::ForgetMissingSpaces);
     assert!(!desk_row(&mut hub, P1, desk.id));
 }
@@ -968,3 +978,6 @@ fn picture_reads_check_the_node_binding_used_by_the_picture_list() {
     )
     .is_err());
 }
+
+#[path = "fix_review_tests.rs"]
+mod fix_review_tests;

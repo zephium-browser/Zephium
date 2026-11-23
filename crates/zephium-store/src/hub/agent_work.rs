@@ -272,7 +272,10 @@ impl Hub {
     /// with their results, and makes `room` result bytes available. Results a
     /// Work execution still cites stay. Best effort: nothing waits on it.
     pub(crate) fn prune_agent_work(&mut self, room: usize, limit: usize) {
-        if self.recovery_required.is_some() || limit == 0 {
+        if self.recovery_required.is_some()
+            || limit == 0
+            || self.require_complete_desk_inventory().is_err()
+        {
             return;
         }
         let Ok((settled, bytes)) = self.with_work_connection(|connection| {
@@ -322,6 +325,13 @@ impl Hub {
                 [needle],
                 |row| row.get::<_, bool>(0),
             )
+            .and_then(|cited| {
+                if cited {
+                    Ok(true)
+                } else {
+                    super::work_record_media::extraction_cited_by_object(connection, profile, id)
+                }
+            })
             .unwrap_or(true)
     }
 

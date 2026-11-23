@@ -292,12 +292,7 @@ impl Hub {
                 let conn = self
                     .profile_conn(profile)
                     .map_err(|_| WorkError::Unavailable)?;
-                let projection =
-                    runtime_store::projection(conn, profile, media.work, runtime_session);
-                // A saved object owns the pictures it shows: once its work is
-                // gone, the object is what admits the read.
-                if matches!(projection, Err(WorkError::NotFound))
-                    && matches!(request, WorkRequest::ReadRecordMedia { .. })
+                if matches!(request, WorkRequest::ReadRecordMedia { .. })
                     && super::work_record_media::shown_by_object(conn, media)?
                 {
                     return self
@@ -305,7 +300,8 @@ impl Hub {
                         .map(WorkReply::RecordMedia)
                         .ok_or(WorkError::NotFound);
                 }
-                let projection = projection?;
+                let projection =
+                    runtime_store::projection(conn, profile, media.work, runtime_session)?;
                 let execution = projection
                     .executions
                     .iter()
@@ -468,7 +464,6 @@ impl Hub {
             #[cfg(not(feature = "work-execution"))]
             return Err(WorkError::Unavailable);
         }
-        #[cfg(feature = "work-execution")]
         if let WorkRequest::Create { id, .. } = &request {
             self.fence_reused_work(profile, *id)?;
         }
@@ -801,6 +796,7 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Desk search capacity"
                 | "Desk page capacity"
                 | "Desk erasure capacity"
+                | "Desk confirmation capacity"
         ) {
             return WorkError::Capacity;
         }
