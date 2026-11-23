@@ -163,6 +163,12 @@
 
 <style>
   .desk {
+    /* The field's list is a solid raised panel here: nothing on the desk
+       shows through it. */
+    --sky-card: transparent;
+    --sky-card-edge: transparent;
+    --sky-card-rim: transparent;
+
     position: relative;
     block-size: 100%;
     isolation: isolate;
