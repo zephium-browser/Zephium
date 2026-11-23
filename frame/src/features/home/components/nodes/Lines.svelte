@@ -58,7 +58,7 @@
   path {
     fill: none;
     stroke: var(--home-line);
-    stroke-width: 1.25;
+    stroke-width: 1;
     stroke-linecap: round;
     transition: stroke var(--motion-fast) var(--ease-out);
   }

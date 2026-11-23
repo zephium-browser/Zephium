@@ -428,6 +428,7 @@
      rest on the ground with a soft layered shadow and a surface a step above
      it; controls (the field, the left side) are the material itself, lifted
      only as far as they must be to be found. No plane draws an edge. */
+  --desk-sheet: color-mix(in oklab, #121214 74%, transparent);
   --ground-dot: rgb(255 255 255 / 0.3);
   --ground-light: rgb(255 255 255 / 0.028);
   --object-surface: #2a2a2f;
@@ -828,6 +829,7 @@
   --shine: inset 0 1px 0 0 rgb(255 255 255 / 0.3);
   --shine-top: inset 0 1px 0 0 rgb(255 255 255 / 0.55);
   --shadow-sheet: 0 -10px 40px -20px rgb(24 24 27 / 0.14);
+  --desk-sheet: color-mix(in oklab, #ffffff 62%, transparent);
   --ground-dot: rgb(24 24 27 / 0.26);
   --ground-light: rgb(255 255 255 / 0.4);
   --object-surface: #fdfdfe;

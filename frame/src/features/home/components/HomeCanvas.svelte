@@ -175,7 +175,7 @@
   // Wherever the desk goes by itself, it never leaves a neighbour cut by the
   // window's top edge, whose last line would read as a stray label.
   const clear = (next: Viewport, box: Rect) =>
-    clearOfTop(next, box, aboveOf(box), inset.top + EDGE / 4);
+    clearOfTop(next, box, aboveOf(box), inset.top + EDGE / 4, inset.top);
   const moves = (next: Viewport) =>
     Math.abs(next.x - view.x) >= 1 || Math.abs(next.y - view.y) >= 1 || next.zoom !== view.zoom;
   /** The desk goes to show a box, if it has to move to. */
@@ -194,7 +194,7 @@
       !aboveOf(box).length && box.height <= space
         ? inset.top + EDGE + (space - box.height) / 3
         : inset.top + EDGE;
-    return clear({ x: EDGE - box.x, y: y - box.y, zoom: 1 }, box);
+    return clear({ x: -box.x, y: y - box.y, zoom: 1 }, box);
   }
   $effect.pre(() => {
     if (placed || width <= 0) return;
@@ -422,9 +422,7 @@
 
   /* Selected: a ring of the accent, solid and flush, never a glow. */
   .home-canvas :global(.selected) {
-    box-shadow:
-      0 0 0 2px var(--color-accent),
-      var(--shadow-home-object);
+    box-shadow: 0 0 0 2px var(--color-accent);
   }
 
   .home-canvas :global([data-canvas-stop]:focus-visible) {

@@ -7,4 +7,3 @@ export { sidebarTree } from "./lib/sidebar-model";
 export * as selectionGlide from "./lib/selection-glide";
 export { applySpaceTheme, spaceThemeValues } from "./lib/space-theme";
 export { default as HomeEntry } from "./components/HomeEntry.svelte";
-export { default as KeptApps } from "./components/KeptApps.svelte";

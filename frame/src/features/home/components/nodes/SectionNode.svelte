@@ -92,12 +92,15 @@
     gap: 6px;
     padding: 0 10px 0 14px;
     border-radius: var(--home-row-radius);
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
     color: var(--color-text);
     font-size: var(--text-body);
     line-height: 16px;
     cursor: default;
+  }
+
+  /* A part of a site: words on the ground where its line ends. */
+  .section:hover {
+    background: var(--home-object-soft);
   }
 
   .label {
@@ -157,24 +160,13 @@
   }
 
   .open {
-    background: var(--home-object-open);
+    background: var(--home-object-soft);
   }
 
   /* Seen from far a section has no picture or icon to show: it steps back for those that do. */
-  .far {
-    background: var(--home-object-soft);
-    box-shadow: none;
-  }
-
-  .far.action {
-    background: transparent;
-  }
 
   /* What a site offers to do rather than show: words on the ground, no sheet. */
   .action {
-    padding-inline-start: 12px;
-    background: transparent;
-    box-shadow: none;
     color: var(--color-muted);
   }
 
@@ -182,9 +174,6 @@
     font-weight: 500;
   }
 
-  .action.selected {
-    background: var(--home-object);
-  }
 
   .why {
     position: absolute;

@@ -29,7 +29,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, HomeEntry, KeptApps } from "$features/tabs";
+  import { TabRail, HomeEntry } from "$features/tabs";
   import { loadHome } from "$features/home";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
@@ -244,7 +244,6 @@
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
   // An empty desk shows the kept apps large under its field; the left side does not repeat them.
-  let keptOnDesk = $derived(deskShown && !homeSearching);
   let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
@@ -318,10 +317,6 @@
   // it, so the first frame is already split the way the measured one will be.
   let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
   let beside = $derived(Math.max(1, Math.floor((besideRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP))));
-  // At the top of the column the kept apps have its whole width.
-  let keptColumns = $derived(
-    Math.max(1, Math.floor((sidebarWidth() + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
-  );
   let dockColumns = $derived(
     Math.max(1, Math.floor((besideRoom + SHELF_LEAD + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
   );
@@ -525,35 +520,6 @@
   </div>
 {/snippet}
 
-{#snippet railKept()}<div class="rail-kept">
-    <EssentialsRail entries={railEssentials} onSelect={selectTab} />
-  </div>{/snippet}
-
-{#snippet keptTop()}<div
-    class="dock-sites kept-top"
-    data-essentials-drop
-    data-over={tabDrag.overEssentials()}
-    data-empty={tree.favorites.length === 0}
-    hidden={(tree.favorites.length === 0 || keptOnDesk) && tabDrag.draggedId() === null}
-  >
-    {#if tree.favorites.length === 0 || keptOnDesk}<span class="dock-sites-hint"
-        >{m.essential_drop_hint()}</span
-      >{/if}
-    <TabList
-      entries={tree.favorites}
-      section="favorites"
-      variant="essentials"
-      columns={keptColumns}
-      flow="down"
-      label={m.essentials()}
-      {splitting}
-      onSelect={selectEssential}
-      >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-    >
-  </div>
-  {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-      {m.essential_move_failed()}
-    </p>{/if}{/snippet}
 {#snippet homeCanvas(stage: DeskStage)}<LazyView
     loader={loadHome}
     loadingLabel={m.surface_loading()}
@@ -615,7 +581,6 @@
         <div class="sidebar-head desk-head">
           <HomeEntry onSelect={selectHome} />
         </div>
-        {#if !incognito}{@render keptTop()}{/if}
       {:else if !incognito && preferences.enabled("work")}<div class="sidebar-head">
           <ModeTabs />
         </div>{/if}
@@ -630,9 +595,6 @@
               switcher={besideRail && !inWork ? openSwitcher : undefined}
               spaces={!inWork}
               roomy={besideRail || inWork}
-              kept={homeOn && !inWork && !besideRail && !keptOnDesk && railEssentials.length > 0
-                ? railKept
-                : undefined}
             />
           {:else}
             <!--
@@ -685,14 +647,14 @@
           tools={!inWork}
           foot={inWork ? accountFoot : undefined}
         >
-          {#snippet sites()}{#if !homeOn || besideRail}<EssentialsRail
+          {#snippet sites()}<EssentialsRail
                 entries={railEssentials}
                 onSelect={selectTab}
-              />{/if}{/snippet}
+              />{/snippet}
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else if homeOn}<Dock />{:else}<Dock>
+        <PrivateBar />{:else}<Dock>
           {#snippet above()}
             <div
               class="dock-sites"
@@ -829,11 +791,12 @@
                   search={field}
                   canvas={homeCanvas}
                   docked={homeSearching}
-                  >{#snippet kept()}{#if !incognito}<KeptApps
-                        entries={tree.favorites}
-                        onSelect={selectEssential}
-                      />{/if}{/snippet}</Desk
-                >{/snippet}</LazyView
+                  {incognito}
+                  oncustomize={openSettings}
+                  onaccount={openAccount}
+                  ontasks={() => void browserPage.open("tasks")}
+                  ontime={() => void browserPage.open("time")}
+                />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
               loadingLabel={m.surface_loading()}

@@ -35,7 +35,7 @@
   style:block-size={`${item.box.height}px`}
   {@attach stop(id)}
 >
-  <Mark {image} name={also.host} host={also.host} size={far?.far ? 36 : 22} />
+  <Mark {image} name={also.host} host={also.host} size={far?.far ? 36 : 20} />
   {#if !far?.far}
     <span class="words">
       <span class="title" dir="auto">{also.title}</span>
@@ -47,23 +47,26 @@
   {/if}
   {#if also.picture}
     <span class="thumb">
-      <Sheet picture={also.picture} width={72} height={44} host={also.host}><span></span></Sheet>
+      <Sheet picture={also.picture} width={58} height={36}><span></span></Sheet>
     </span>
   {/if}
 </div>
 
 <style>
+  /* Another result: words on the ground where its line ends. */
   .result {
     box-sizing: border-box;
     display: flex;
     align-items: center;
-    gap: 11px;
-    padding: 0 10px 0 12px;
-    border-radius: var(--home-node-radius);
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
+    gap: 10px;
+    padding: 0 8px 0 10px;
+    border-radius: var(--home-row-radius);
     color: var(--color-text);
     cursor: default;
+  }
+
+  .result:hover {
+    background: var(--home-object-soft);
   }
 
   .far {
@@ -73,19 +76,17 @@
   .words {
     display: grid;
     flex: 1;
-    gap: 2px;
+    gap: 1px;
     min-inline-size: 0;
   }
 
   .title {
-    display: -webkit-box;
     overflow: hidden;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 550;
-    line-height: 16px;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    line-height: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .host {

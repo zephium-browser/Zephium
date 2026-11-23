@@ -9,8 +9,8 @@
   }: {
     /** Where the work is before anything is drawn, as fractions of the ground. */
     focus: GroundFocus;
-    /** Where a control stands on the ground, in its pixels: the dots open round it. */
-    clear?: GroundRect | null;
+    /** What stands on the ground, in its pixels: the dots open round each. */
+    clear?: readonly GroundRect[] | null;
     /** The canvas's camera, once there is one: the dots are the desk's and move with it. */
     camera?: DeskCamera | null;
   } = $props();
@@ -50,7 +50,6 @@
       width: w,
       height: h,
       view: camera?.view,
-      work: camera?.work,
       focus: { x: focus.x * w, y: focus.y * h, rx: focus.rx * w, ry: focus.ry * h },
       clear,
     });
@@ -67,9 +66,12 @@
     context.clearRect(0, 0, w, h);
     context.fillStyle = getComputedStyle(element).color;
     // A grain keeps nearly its size as the desk zooms, so it reads as the desk's surface.
-    const radius = 0.85 * Math.min(1.15, Math.max(0.75, Math.sqrt(camera?.view.zoom ?? 1)));
+    const zoomed = Math.min(1.15, Math.max(0.75, Math.sqrt(camera?.view.zoom ?? 1)));
     for (let step = 1; step <= ALPHA_STEPS; step++) {
-      context.globalAlpha = step / ALPHA_STEPS;
+      const share = step / ALPHA_STEPS;
+      // A halftone: a dot grows as well as brightens toward the work.
+      const radius = (0.55 + 0.6 * share) * zoomed;
+      context.globalAlpha = 0.25 + 0.75 * share;
       context.beginPath();
       for (let index = 0; index < dots.length; index += 3) {
         if (dots[index + 2] !== step) continue;

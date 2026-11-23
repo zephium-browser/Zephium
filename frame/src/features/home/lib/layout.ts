@@ -16,10 +16,10 @@ import type { HomeIntent } from "./intent";
 
 /** Every size a node is drawn at. The nodes read these, so the layout is the drawing. */
 export const SIZE = {
-  request: { width: 224, height: 72 },
-  results: { width: 184, sheet: 115, caption: 36 },
-  site: { width: 256, sheet: 144, caption: 50, social: 34 },
-  result: { width: 256, height: 60 },
+  request: { width: 184, height: 64 },
+  results: { width: 224, sheet: 140, caption: 36, row: 40 },
+  site: { width: 256, sheet: 144, caption: 50, social: 34, row: 56 },
+  result: { width: 256, height: 46 },
   section: { width: 192, height: 36 },
   child: { width: 184, height: 30 },
   page: { width: 168, sheet: 105, caption: 38 },
@@ -30,8 +30,8 @@ export const SIZE = {
 } as const;
 
 /** Each column's width: the request, its results page, the results, and what grew from them. */
-const WIDTHS = [224, 184, 256, 192, 184, 168] as const;
-const COLUMN_GAP = 56;
+const WIDTHS = [184, 224, 256, 192, 184, 168] as const;
+const COLUMN_GAP = 48;
 /** Where each column of a lane starts. */
 export const COLUMNS: readonly number[] = WIDTHS.map((_, index) =>
   WIDTHS.slice(0, index).reduce((x, width) => x + width + COLUMN_GAP, 0),
@@ -42,9 +42,9 @@ const LANE_GAP = 72;
 const FOLDED_GAP = 10;
 const DAY_GAP = 56;
 const AFTER_DAY = 16;
-const SECTION_GAP = 8;
-const CHILD_GAP = 6;
-const RESULT_GAP = 10;
+const SECTION_GAP = 0;
+const CHILD_GAP = 2;
+const RESULT_GAP = 2;
 const PICTURE_GAP = 16;
 /** More room where a column passes from one parent's children to the next's. */
 const GROUP_GAP = 16;
@@ -382,8 +382,10 @@ function siteBranch(search: Search, place: Place, view: View): Branch {
   return {
     id,
     width,
-    height: sheet + caption + (social.length ? SIZE.site.social : 0),
-    port: sheet / 2,
+    height:
+      (place.picture && !failed ? sheet + caption : SIZE.site.row) +
+      (social.length ? SIZE.site.social : 0),
+    port: place.picture && !failed ? sheet / 2 : SIZE.site.row / 2,
     gap: PICTURE_GAP,
     line: place.state === "arriving" ? "reading" : failed ? "refused" : "drawn",
     kids,
@@ -436,8 +438,8 @@ function searchTree(search: Search, day: string, view: View): Branch {
   const results: Branch = {
     id: resultsId,
     width,
-    height: sheet + caption,
-    port: sheet / 2,
+    height: search.results.picture ? sheet + caption : SIZE.results.row,
+    port: search.results.picture ? sheet / 2 : SIZE.results.row / 2,
     gap: PICTURE_GAP,
     line: search.results.state === "reading" ? "reading" : "drawn",
     kids,

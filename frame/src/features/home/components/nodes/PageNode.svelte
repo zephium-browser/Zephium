@@ -5,7 +5,6 @@
   import { homeTop, type HomeTop } from "../../lib/context";
   import { SIZE, type HomeNode } from "../../lib/layout";
   import { nodeStop } from "../../lib/node";
-  import { colourOf } from "../../lib/tint";
   import Mark from "./Mark.svelte";
   import Sheet from "./Sheet.svelte";
 
@@ -15,7 +14,6 @@
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
   let page = $derived(data.item.page);
   let image = $derived(top.icon(page.icon));
-  let colour = $derived(image ? colourOf(image) : null);
 </script>
 
 <div
@@ -34,8 +32,6 @@
       picture={page.picture}
       width={SIZE.page.width}
       height={SIZE.page.sheet}
-      host={page.host}
-      {colour}
     >
       <span class="face"><Mark {image} name={page.host} host={page.host} size={30} /></span>
     </Sheet>

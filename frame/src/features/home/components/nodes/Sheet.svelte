@@ -2,28 +2,22 @@
   import { getContext, type Snippet } from "svelte";
   import { canvasFar, thumbnail } from "$shared/canvas";
   import type { Picture } from "$domain/home";
-  import { softOf } from "../../lib/tint";
 
   /**
    * A page as a sheet on the desk: its picture when native has one, drawn
-   * into a canvas at the size it is seen and let go as it leaves; else its
-   * own face, washed in the colour of its icon or of its host.
+   * into a canvas at the size it is seen and let go as it leaves; else a
+   * quiet face its owner draws its mark on.
    */
   let {
     picture,
     width,
     height,
-    host,
-    colour = null,
     dim = false,
     children,
   }: {
     picture: Picture | null;
     width: number;
     height: number;
-    host: string;
-    /** The icon's own colour, when it has one. */
-    colour?: string | null;
     /** Nothing could be read: the face is drawn quieter. */
     dim?: boolean;
     children: Snippet;
@@ -39,10 +33,8 @@
   class="sheet"
   class:dim
   class:pictured={shown}
-  data-soft={colour ? undefined : softOf(host)}
   style:inline-size={`${width}px`}
   style:block-size={`${height}px`}
-  style:--wash={colour ?? undefined}
 >
   {#if shown}
     <canvas
@@ -61,11 +53,7 @@
     flex: none;
     overflow: hidden;
     border-radius: var(--home-sheet-radius);
-    background: linear-gradient(
-      170deg,
-      color-mix(in oklab, var(--wash) 30%, var(--home-object)) 0%,
-      color-mix(in oklab, var(--wash) 12%, var(--home-object)) 100%
-    );
+    background: var(--home-object);
     box-shadow: var(--shadow-home-object);
     isolation: isolate;
   }
@@ -90,29 +78,5 @@
     position: absolute;
     inset: 0;
     display: block;
-  }
-
-  [data-soft="sky"] {
-    --wash: var(--color-soft-sky);
-  }
-
-  [data-soft="mint"] {
-    --wash: var(--color-soft-mint);
-  }
-
-  [data-soft="lemon"] {
-    --wash: var(--color-soft-lemon);
-  }
-
-  [data-soft="peach"] {
-    --wash: var(--color-soft-peach);
-  }
-
-  [data-soft="rose"] {
-    --wash: var(--color-soft-rose);
-  }
-
-  [data-soft="lilac"] {
-    --wash: var(--color-soft-lilac);
   }
 </style>

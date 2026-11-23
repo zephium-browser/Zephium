@@ -63,28 +63,33 @@
     position: relative;
   }
 
-  /* What was asked, in the person's own words: the root every branch grows from. */
+  /* What was asked, in the person's own words: a heading on the desk, with
+     the thread leaving from where the words end. */
   .request {
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
     justify-content: center;
-    gap: 6px;
-    padding: 0 16px;
+    gap: 3px;
+    padding: 0 12px 0 28px;
     border-radius: var(--home-node-radius);
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
     color: var(--color-text);
+    text-align: end;
     cursor: default;
+  }
+
+  .request:global(.selected) {
+    background: var(--home-object-soft);
   }
 
   .text {
     display: -webkit-box;
     overflow: hidden;
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.005em;
-    line-height: 18px;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    line-height: 20px;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -93,18 +98,17 @@
   .meta {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     color: var(--color-faint);
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
+    line-height: 14px;
   }
 
   /* Seen from far, the words are all a request is drawn by, and larger. */
   .far .text {
     font-size: 24px;
     line-height: 28px;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
   }
 
   .far .meta {
@@ -114,8 +118,8 @@
   /* Taking a search off the desk: there when the pointer or focus is on it. */
   .forget {
     position: absolute;
-    inset-block-start: 6px;
-    inset-inline-end: 6px;
+    inset-block-start: calc(50% - 11px);
+    inset-inline-start: 2px;
     display: grid;
     place-items: center;
     inline-size: 22px;
