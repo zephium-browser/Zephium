@@ -5,13 +5,16 @@ import type {
   IconRef,
   MapEntry_Serialize,
   MapFailure,
+  MapNetwork,
   MapPlace_Serialize,
   TabView,
 } from "$shared/ipc/bindings";
 import { replay, type MapState } from "./fold";
 import {
   clean,
+  fitIcon,
   fitId,
+  fitPicture,
   MAX_ACTIONS,
   MAX_ALSO,
   MAX_CHILDREN,
@@ -28,8 +31,10 @@ import {
   type HomeModel,
   type Inside,
   type Opened,
+  type Origin,
   type Place,
   type Refusal,
+  type ResultsPage,
   type Row,
   type Section,
 } from "./model";
@@ -131,10 +136,11 @@ function place(
   );
   const state = map.places[slot];
   const official = slot === 0 ? map.first?.official : null;
+  const held = search.places?.[slot];
   const base: Place = {
     id: String(slot),
     title: label(official?.title ?? ""),
-    host: "",
+    host: official ? hostOf(official.site) : "",
     state: "arriving",
     thin: false,
     failure: null,
@@ -143,15 +149,19 @@ function place(
     actions: [],
     social: [],
     asked: null,
-    icon: icon(
-      pages.filter((one) => one.slot === slot),
-      local.tabs,
-    ),
+    icon:
+      fitIcon(held?.icon) ??
+      icon(
+        pages.filter((one) => one.slot === slot),
+        local.tabs,
+      ),
+    picture: fitPicture(held?.picture),
   };
   const ended = map.end !== null;
   if (state?.kind === "failed") return { ...base, state: "failed", failure: state.failure };
   if (!state) {
-    if (ended || (map.first && !official))
+    // Only the first place is named by the results; a second is known when it arrives.
+    if (ended || (slot === 0 && map.first && !official))
       return {
         ...base,
         state: "failed",
@@ -182,14 +192,103 @@ function place(
   };
 }
 
-/** The page of a search as Home names it: the tab's own title while it is open. */
-function page(entry: HomePageV1, index: number, tabs: ReadonlyMap<string, TabView>): Opened {
+/** A site's host from its address, as text to show and nothing more. */
+function hostOf(site: string): string {
+  try {
+    return label(new URL(site).hostname);
+  } catch {
+    return "";
+  }
+}
+
+const NETWORKS: Readonly<Record<MapNetwork, true>> = {
+  twitter: true,
+  git_hub: true,
+  you_tube: true,
+  linked_in: true,
+  discord: true,
+  reddit: true,
+  mastodon: true,
+  bluesky: true,
+  instagram: true,
+  facebook: true,
+};
+const network = (name: string): name is MapNetwork => Object.hasOwn(NETWORKS, name);
+
+/** Where a page was opened from, as native names its row: an entry, `site`, `social-<network>` or `also-<index>`. */
+function origin(entry: HomePageV1): Origin | null {
+  const from = entry.entry === null ? null : fitId(entry.entry);
+  if (from === null) return null;
+  const also = /^also-(\d{1,2})$/u.exec(from);
+  if (also) return Number(also[1]) < MAX_ALSO ? { kind: "result", result: also[1]! } : null;
+  const slot = entry.slot;
+  if (slot !== 0 && slot !== 1) return null;
+  const place = String(slot);
+  if (from === "site") return { kind: "site", place };
+  const social = /^social-(\w+)$/u.exec(from)?.[1];
+  if (social !== undefined)
+    return network(social) ? { kind: "social", place, network: social } : null;
+  return { kind: "row", place, row: from };
+}
+
+/**
+ * The page of a search as Home names it: the tab's own title and icon while
+ * it is open; once closed, the icon native holds for its host, if any.
+ */
+function page(
+  entry: HomePageV1,
+  index: number,
+  tabs: ReadonlyMap<string, TabView>,
+  marks: ReadonlyMap<string, IconRef>,
+): Opened {
   const tab = entry.tab ? tabs.get(entry.tab) : undefined;
+  const host = label(entry.host);
   return {
     id: `${index}`,
-    title: clean(entry.open && tab ? tab.title : entry.title) || label(entry.host),
-    host: label(entry.host),
+    title: clean(entry.open && tab ? tab.title : entry.title) || host,
+    host,
     tab: entry.open && tab ? tab.id : null,
+    from: origin(entry),
+    icon: (entry.open ? tab?.icon : null) ?? marks.get(host) ?? null,
+    picture: fitPicture(entry.picture),
+  };
+}
+
+/** The icons native holds for a search's places and results, by host. */
+function marksOf(search: HomeSearchV1_Serialize, map: MapState | null): Map<string, IconRef> {
+  const marks = new Map<string, IconRef>();
+  const keep = (host: string | undefined, ref: IconRef | null) => {
+    const name = host ? label(host) : "";
+    if (name && ref && !marks.has(name)) marks.set(name, ref);
+  };
+  for (const slot of [0, 1] as const) {
+    const state = map?.places[slot];
+    keep(
+      state && state.kind !== "failed" ? state.place.host : undefined,
+      fitIcon(search.places?.[slot]?.icon),
+    );
+  }
+  (map?.first?.also ?? [])
+    .slice(0, MAX_ALSO)
+    .forEach((also, index) => keep(also.host, fitIcon(search.also?.[index]?.icon)));
+  return marks;
+}
+
+/** How the search's results page stands on its map. */
+function results(map: MapState | null, picture: string | null): ResultsPage {
+  const base = { failure: null, organic: 0, picture };
+  if (!map) return { ...base, state: "unmapped" };
+  if (map.first)
+    return {
+      ...base,
+      state: "read",
+      organic: Math.max(0, Math.min(999, Math.trunc(map.first.organic) || 0)),
+    };
+  if (map.end === null && map.live) return { ...base, state: "reading" };
+  return {
+    ...base,
+    state: "failed",
+    failure: map.end?.kind === "failed" ? map.end.failure : "no_results",
   };
 }
 
@@ -213,12 +312,14 @@ function entry(
   const { at } = when(search.at_ms, now);
   const pages = search.pages.slice(0, MAX_PAGES);
   const mark = icon(pages, local.tabs);
+  const marks = marksOf(search, map);
+  const shown = pages.map((one, index) => page(one, index, local.tabs, marks));
   if (search.kind === "address") {
     const first = pages[0];
     const host = label(first?.host || search.text);
     if (!host) return null;
-    const shown = first ? page(first, 0, local.tabs) : null;
-    const title = shown?.title ?? "";
+    const one = first ? shown[0] : undefined;
+    const title = one?.title ?? "";
     return {
       kind: "address",
       id,
@@ -226,7 +327,8 @@ function entry(
       host,
       title: title === host ? "" : title,
       icon: mark,
-      tab: shown?.tab ?? null,
+      tab: one?.tab ?? null,
+      picture: one?.picture ?? null,
     } satisfies Address;
   }
   const asked = {
@@ -234,13 +336,19 @@ function entry(
     text: clean(search.text),
     at,
     engine: search.engine ?? null,
-    icon: mark,
+    results: results(map, fitPicture(search.results_picture)),
     also: (map?.first?.also ?? []).slice(0, MAX_ALSO).map((also, index) => ({
       id: `${index}`,
       title: clean(also.title),
       host: label(also.host),
       kind: also.kind,
+      icon:
+        fitIcon(search.also?.[index]?.icon) ??
+        shown.find((one) => one.from?.kind === "result" && one.from.result === `${index}`)?.icon ??
+        null,
+      picture: fitPicture(search.also?.[index]?.picture),
     })),
+    pages: shown,
   };
   if (!asked.text) return null;
   if (search.kind === "place" && map)
@@ -261,11 +369,7 @@ function entry(
       .slice(0, MAX_ROWS);
     return { ...asked, kind: "compare", places, pairs };
   }
-  return {
-    ...asked,
-    kind: "pages",
-    pages: pages.map((one, index) => page(one, index, local.tabs)),
-  };
+  return { ...asked, kind: "pages" };
 }
 
 /** Home's model from native searches, newest first, grouped by the day each was asked. */

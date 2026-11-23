@@ -170,6 +170,10 @@ test("a launch onto a used work reuses the one empty draft instead of making ano
     name: null,
     requests: empty ? [] : ["Plan my trip"],
     touched_ms: empty ? "1" : "2",
+    opened_ms: empty ? "1" : "2",
+    searches: 0,
+    pages: 0,
+    pictures: 0,
     empty,
   });
   const used = {
@@ -205,6 +209,51 @@ test("a launch onto a used work reuses the one empty draft instead of making ano
   expect(opened).toEqual([id, draft]);
   expect(session.snapshot?.id).toBe(draft);
   session.dispose();
+});
+
+test("a desk holding searches is never taken for an empty work when it opens with no cards", async () => {
+  const { WorkEnvironmentSession } = await import("../environment.svelte");
+  const desk = "00000000000000000000000009";
+  const listed = {
+    id: desk,
+    space,
+    title: "New work",
+    lifecycle: "active" as const,
+    revision: "1",
+    name: null,
+    requests: [],
+    touched_ms: "1",
+    opened_ms: "3",
+    searches: 2,
+    pages: 1,
+    pictures: 1,
+    empty: false,
+  };
+  for (const works of [[listed], []]) {
+    native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+      if (call.kind !== "environment") throw new Error("No objective calls expected");
+      if (call.request.kind === "list")
+        return response({
+          kind: "environment",
+          reply: { kind: "page", works, next: null, selected: desk },
+        });
+      if (call.request.kind !== "open") throw new Error("Nothing should be created");
+      return response({
+        kind: "environment",
+        reply: { kind: "snapshot", snapshot: { ...snapshot(), id: desk, title: "New work" } },
+      });
+    });
+    const session = new WorkEnvironmentSession(profile, space);
+    await session.start("New work");
+    expect(session.snapshot?.id).toBe(desk);
+    // What only the list says is kept from it; a work it has not listed says nothing yet.
+    expect(session.works.find((work) => work.id === desk)).toMatchObject(
+      works.length
+        ? { empty: false, opened_ms: "3", searches: 2, pages: 1, pictures: 1 }
+        : { empty: false, opened_ms: "0", searches: 0, pages: 0, pictures: 0 },
+    );
+    session.dispose();
+  }
 });
 
 test("keeps unknown mutation operands across hide/show and retries their exact command", async () => {

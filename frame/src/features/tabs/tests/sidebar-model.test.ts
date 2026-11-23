@@ -117,6 +117,16 @@ describe("the left side while Home is on", () => {
       "tab:later",
     ]);
     expect(units("plain")[1]).toMatchObject({ kind: "search", text: "words q-a", depth: 0 });
+    // The outline is a tree: a search's pages hang one step under it, plain pages stay level.
+    expect(units("plain").map((unit) => [unit.key, unit.depth])).toEqual([
+      ["tab:plain", 0],
+      ["search:q-a", 0],
+      ["tab:a1", 1],
+      ["tab:a2", 1],
+      ["search:q-b", 0],
+      ["tab:b1", 1],
+      ["tab:later", 0],
+    ]);
   });
 
   it("lists a results page only while it is in front", () => {

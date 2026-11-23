@@ -68,6 +68,10 @@ async function mount() {
     name: null,
     requests: request ? [request as string] : [],
     touched_ms: String(now - (ago as number) * hour),
+    opened_ms: String(now - (ago as number) * hour),
+    searches: 0,
+    pages: 0,
+    pictures: 0,
     empty: !request,
   }));
   const objective = workSession(snapshot.profile)!;

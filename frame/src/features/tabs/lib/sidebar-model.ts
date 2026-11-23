@@ -33,7 +33,7 @@ export type SidebarDisplayUnit =
     }
   | SidebarSearchHead;
 
-/** The quiet title over the pages opened from one search on Home. */
+/** A search on the desk, heading the pages opened from it in the outline. */
 export type SidebarSearchHead = {
   kind: "search";
   key: string;
@@ -257,7 +257,8 @@ export function homeDisplayUnits(
       text: group.text,
       depth: 0,
     };
-    return [head, ...group.members];
+    // The pages hang under their search, one step in: the outline is a tree.
+    return [head, ...group.members.map((member) => ({ ...member, depth: member.depth + 1 }))];
   });
 }
 

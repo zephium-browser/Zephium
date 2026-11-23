@@ -2,7 +2,7 @@
   import { createRawSnippet } from "svelte";
   import LazyView from "$shared/ui/LazyView";
   import { loadHome } from "$features/home";
-  import { loadNewTab } from "$features/newtab";
+  import { loadDesk, loadNewTab } from "$features/newtab";
 
   let { home = false }: { home?: boolean } = $props();
   const search = createRawSnippet(() => ({
@@ -10,13 +10,19 @@
   }));
 </script>
 
-{#snippet canvas()}<LazyView loader={loadHome} loadingLabel="" failureLabel="" retryLabel=""
-    >{#snippet children(Home)}<Home />{/snippet}</LazyView
+{#snippet canvas(inset: { top: number; foot: number })}<LazyView
+    loader={loadHome}
+    loadingLabel=""
+    failureLabel=""
+    retryLabel=""
+    >{#snippet children(Home)}<Home top={inset.top} foot={inset.foot} />{/snippet}</LazyView
   >{/snippet}
 
-{#await loadNewTab() then { default: NewTab }}<NewTab
-    {search}
-    canvas={home ? canvas : undefined}
-    welcome={!home}
-    oncustomize={() => {}}
-  />{/await}
+{#if home}{#await loadDesk() then { default: Desk }}<Desk
+      {search}
+      {canvas}
+      docked
+    />{/await}{:else}{#await loadNewTab() then { default: NewTab }}<NewTab
+      {search}
+      oncustomize={() => {}}
+    />{/await}{/if}

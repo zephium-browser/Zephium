@@ -20,6 +20,7 @@
     home,
     onleave,
     onready,
+    opens = "down",
   }: {
     onsettings?: () => void;
     tabId: string | null;
@@ -32,6 +33,8 @@
     onleave?: () => void;
     /** Hands the page a way to put the keyboard here, or to ask words again. */
     onready?: (field: { focus: () => void; ask: (text: string) => void }) => void;
+    /** Which way the suggestions open: up from a field at the window's foot. */
+    opens?: "down" | "up";
   } = $props();
   const homed = untrack(() => !!home);
 
@@ -114,12 +117,17 @@
     return () => observer.disconnect();
   });
 
+  /** The room above a field that opens up keeps clear of the window's top band. */
+  const TOP_BAND = 56;
   function measure() {
-    available = Math.max(
-      160,
-      Math.min(520, window.innerHeight - root.getBoundingClientRect().bottom - 32),
-    );
+    const box = root.getBoundingClientRect();
+    const room = opens === "up" ? box.top - TOP_BAND : window.innerHeight - box.bottom - 32;
+    available = Math.max(160, Math.min(520, room));
   }
+  $effect(() => {
+    void opens;
+    untrack(measure);
+  });
 
   function keydown(event: KeyboardEvent) {
     // See LauncherPanel: WebKit's committing keydown arrives after compositionend.
@@ -168,6 +176,7 @@
   data-shortcut={surface.activeShortcut?.id}
   data-active={active}
   data-open={visible}
+  data-opens={opens}
   style:--available={`${available}px`}
   onfocusout={(event) => {
     if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
@@ -351,6 +360,13 @@
     will-change: transform;
   }
 
+  /* From a field at the window's foot the sheet rises over the page above. */
+  .dock[data-opens="up"] .sheet {
+    inset-block: auto calc(100% + var(--gap));
+    transform-origin: 50% 100%;
+    animation-name: sheet-up;
+  }
+
   /* The height goes straight for each answer as it lands, longer or
      shorter, in one long settle that picks up from wherever it is when the
      next answer comes mid-way. */
@@ -370,6 +386,18 @@
 
     to {
       clip-path: inset(0 -48px -48px -48px);
+    }
+  }
+
+  @keyframes sheet-up {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+      clip-path: inset(calc(100% - 12px) -48px 0 -48px);
+    }
+
+    to {
+      clip-path: inset(-48px -48px 0 -48px);
     }
   }
 
@@ -413,7 +441,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sheet {
+    .sheet,
+    .dock[data-opens="up"] .sheet {
       animation: none;
     }
 
@@ -422,7 +451,7 @@
     }
   }
 
-  :global(:root[data-reduce-motion="true"]) .sheet {
+  :global(:root[data-reduce-motion="true"]) :is(.sheet, .dock[data-opens="up"] .sheet) {
     animation: none;
   }
 

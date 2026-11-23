@@ -5,6 +5,7 @@ import {
   bounds,
   cameNear,
   centreOn,
+  curvePath,
   digest,
   elbow,
   frameSpan,
@@ -137,6 +138,12 @@ describe("lines", () => {
       elbow({ x: 10, y: 10 }, { x: 200, y: 110 }),
     );
     expect(routedPoints(route)).toBe(route.points);
+  });
+
+  test("a branch curve leaves and arrives level, and is straight when both ends are", () => {
+    expect(curvePath({ x: 0, y: 0 }, { x: 56, y: 40 })).toBe("M 0,0 C 28,0 28,40 56,40");
+    expect(curvePath({ x: 0, y: 0 }, { x: 20, y: 40 })).toBe("M 0,0 C 16,0 4,40 20,40");
+    expect(curvePath({ x: 0, y: 10 }, { x: 56, y: 10.2 })).toBe("M 0,10 L 56,10.2");
   });
 });
 

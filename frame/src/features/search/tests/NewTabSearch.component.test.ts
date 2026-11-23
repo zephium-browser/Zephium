@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 /** The field hangs in a notch whose height it fills, as on the page. */
-async function mount(props: { tabId: string }) {
+async function mount(props: { tabId: string; opens?: "down" | "up" }) {
   const screen = await render(NewTabSearch, {
     ...props,
     loadMenu: () => import("$shared/ui/Menu"),
@@ -162,6 +162,19 @@ test("the field is set into the notch and its results drop below it, best match 
   await page
     .elementLocator(screen.container)
     .screenshot({ path: "../../../../../target/search-newtab-light.png" });
+});
+
+test("a field at the window's foot opens its results upward, in the room above it", async () => {
+  await page.viewport(800, 600);
+  const screen = await mount({ tabId: "tab", opens: "up" });
+  screen.container.style.cssText = "width:620px;block-size:50px;margin-block-start:520px";
+  await screen.getByRole("combobox").fill("rust");
+  await reply("rust", [search("rust"), tab("Rust docs")]);
+  await expect.element(screen.getByRole("option", { name: /Rust docs/u })).toBeInTheDocument();
+  const field = screen.container.querySelector<HTMLElement>(".bar")!.getBoundingClientRect();
+  const sheet = screen.container.querySelector<HTMLElement>(".sheet")!.getBoundingClientRect();
+  expect(sheet.bottom).toBeLessThanOrEqual(field.top);
+  expect(sheet.top).toBeGreaterThanOrEqual(0);
 });
 
 test("the list sizes itself to its content and does not scroll when it fits", async () => {

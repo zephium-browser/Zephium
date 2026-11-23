@@ -34,6 +34,7 @@
     splitting,
     cascadeFrom = 0,
     columns,
+    flow = "up",
     onSelect,
     selection,
     rangeOrder,
@@ -42,6 +43,8 @@
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
+    /** Which way a stack of tiles grows: up from a foot, or down from a head. */
+    flow?: "up" | "down";
     selection?: TabSelection;
     rangeOrder?: readonly string[];
     onVisibleOrder?: (order: string[]) => void;
@@ -234,6 +237,7 @@
     class:dock-row={variant === "essentials" && columns === undefined}
     class:dock-stack={variant === "essentials" && columns !== undefined}
     style:--dock-columns={columns}
+    data-flow={columns !== undefined ? flow : undefined}
     class:flex-col={variant === "list"}
     class:tab-list-rows={variant === "list"}
     data-tab-list-background={variant === "list" || undefined}
@@ -303,6 +307,7 @@
           class={[
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
+            homed && unit.depth > 0 ? "tree-leaf" : "",
           ].join(" ")}
           splitCandidate={splitting && unit.tab.id !== tabs.activeId()}
           onSelect={select}
@@ -357,8 +362,27 @@
     gap: var(--dock-gap);
   }
 
+  .dock-stack[data-flow="down"] {
+    flex-wrap: wrap;
+  }
+
   .dock-stack > :global(li) {
     flex: 0 0 calc((100% - (var(--dock-columns) - 1) * var(--dock-gap)) / var(--dock-columns));
+  }
+
+  /* A search's pages hang from it on one quiet thread, under its glyph. */
+  .tab-list-rows > :global(li.tree-leaf) {
+    position: relative;
+  }
+
+  .tab-list-rows > :global(li.tree-leaf)::before {
+    content: "";
+    position: absolute;
+    inset-block: calc(var(--sidebar-row-gap) / -2);
+    inset-inline-start: 15.5px;
+    inline-size: 1px;
+    background: var(--color-border);
+    pointer-events: none;
   }
 
   /* One pixel between rows read as a stack of stripes rather than a list. */

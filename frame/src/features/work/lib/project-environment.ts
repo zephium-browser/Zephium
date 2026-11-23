@@ -304,6 +304,8 @@ function elementItems(
         status: area,
       };
     }
+    // A search on the desk is drawn by the desk's own tree, never as a card here.
+    if (element.reference.kind === "search") return [];
     const projection = objectives.get(element.reference.objective);
     // A search stage cites many pages; they appear together on one Sources card.
     if (element.reference.kind === "source") return [];

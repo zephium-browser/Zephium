@@ -6,6 +6,7 @@ import {
   comparison,
   ended,
   entry,
+  failedAt,
   first,
   mapEntries,
   menu,
@@ -20,6 +21,8 @@ import {
 import { fromSnapshot } from "../admit";
 import {
   clean,
+  fitIcon,
+  fitPicture,
   MAX_ACTIONS,
   MAX_ALSO,
   MAX_CHILDREN,
@@ -27,6 +30,7 @@ import {
   MAX_LABEL,
   MAX_MORE,
   MAX_PAGES,
+  MAX_PICTURE,
   MAX_ROWS,
   MAX_SEARCHES,
   MAX_SOCIAL,
@@ -340,5 +344,217 @@ describe("Home's model from native state", () => {
     expect(Array.from(long.title)).toHaveLength(MAX_LABEL);
     expect(Array.from(long.rows[0]!.label)).toHaveLength(MAX_LABEL);
     expect(Array.from(clean("😀".repeat(MAX_TEXT + 1))).at(-2)).toBe("😀");
+  });
+
+  it("says how the results page stands: read with its count, being read, or why it was not", () => {
+    const read = wireSearch({ id: "q", text: "p", at: NOW, changes: [first(1, SITE), ended(2)] });
+    expect(drawn(read).results).toMatchObject({ state: "read", failure: null, picture: null });
+    const reading = wireSearch({ id: "q", text: "p", at: NOW, live: true, changes: [] });
+    expect(drawn(reading).results.state).toBe("reading");
+    const blocked = wireSearch({ id: "q", text: "p", at: NOW, changes: [ended(1, "challenge")] });
+    expect(drawn(blocked).results).toMatchObject({ state: "failed", failure: "challenge" });
+    const empty = wireSearch({ id: "q", text: "p", at: NOW, changes: [ended(1)] });
+    expect(drawn(empty).results).toMatchObject({ state: "failed", failure: "no_results" });
+    const changes = read.map!.changes.map((change) =>
+      change.type === "first_layer" ? { ...change, organic: 1e9 } : change,
+    );
+    const huge = drawn({ ...read, map: { ...read.map!, changes } });
+    expect(huge.results.organic).toBe(999);
+    const hostile = drawn({
+      ...read,
+      map: {
+        ...read.map!,
+        changes: changes.map((change) =>
+          change.type === "first_layer" ? { ...change, organic: -5 } : change,
+        ),
+      },
+    });
+    expect(hostile.results.organic).toBe(0);
+  });
+
+  it("knows where each page was opened from, and drops an origin that names nothing", () => {
+    const wire = {
+      ...search([entry("pricing", "Pricing")], { also: 2 }),
+      pages: [
+        opened("pricing", "A", "p.example"),
+        opened("site", "B", "p.example"),
+        opened("social-git_hub", "C", "github.com"),
+        opened("also-1", "D", "h"),
+        opened(`also-${MAX_ALSO}`, "E", "h"),
+        opened("social-myspace", "F", "h"),
+        opened(null, "G", "h"),
+        opened("https://evil.example/", "H", "h"),
+        opened("pricing", "I", "p.example", null, 7),
+      ],
+    };
+    expect(drawn(wire).pages.map((page) => page.from)).toEqual([
+      { kind: "row", place: "0", row: "pricing" },
+      { kind: "site", place: "0" },
+      { kind: "social", place: "0", network: "git_hub" },
+      { kind: "result", result: "1" },
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it("gives a result the icon of a page open from it", () => {
+    const icon = { key: "fav-2" } as unknown as NonNullable<TabView["icon"]>;
+    const wire = {
+      ...search([], { also: 2 }),
+      pages: [opened("also-1", "D", "h", "tab-2")],
+    };
+    const tabs = new Map([["tab-2", tab("tab-2", "D", { icon })]]);
+    const shown = drawn(wire, { tabs });
+    expect(shown.also.map((one) => one.icon)).toEqual([null, icon]);
+    expect(shown.pages[0]!.icon).toBe(icon);
+  });
+
+  it("keeps a comparison side waiting while the other side has no site, and names a failed one by its host", () => {
+    const one = wireSearch({
+      id: "q",
+      text: "a vs b",
+      at: NOW,
+      kind: "compare",
+      live: true,
+      changes: [first(1, null)],
+    });
+    const waiting = drawn(one);
+    expect(waiting.kind === "compare" && waiting.places.map((place) => place.state)).toEqual([
+      "failed",
+      "arriving",
+    ]);
+    const named = drawn(
+      wireSearch({
+        id: "q",
+        text: "p",
+        at: NOW,
+        changes: [first(1, SITE), failedAt(2, "blocked")],
+      }),
+    );
+    expect(placeOf(named)).toMatchObject({
+      state: "failed",
+      failure: "blocked",
+      host: "p.example",
+    });
+  });
+});
+
+describe("the pictures and icons native holds", () => {
+  const PICTURE = (node: string) =>
+    `zephium-preview://localhost/home/01JPROFILE/00000000000000ab/${node}?v=3`;
+  const ref = (origin: string) => ({ origin, revision: "r1" });
+
+  it("draws each picture and icon where native names it, and nothing where it holds none", () => {
+    const wire: Wire = {
+      ...search([], { also: 3 }),
+      results_picture: PICTURE("results"),
+      places: [{ icon: ref("https://p.example"), picture: PICTURE("place-0") }],
+      also: [{ icon: ref("https://h.example") }, {}, { picture: PICTURE("also-2") }],
+      pages: [
+        { ...opened("site", "P", "p.example"), picture: PICTURE("page-01JTAB") },
+        opened("also-0", "T", "h"),
+      ],
+    };
+    const shown = drawn(wire);
+    expect(shown.results.picture).toBe(PICTURE("results"));
+    expect(placeOf(shown)).toMatchObject({
+      icon: ref("https://p.example"),
+      picture: PICTURE("place-0"),
+    });
+    expect(shown.also.map((one) => [one.icon, one.picture])).toEqual([
+      [ref("https://h.example"), null],
+      [null, null],
+      [null, PICTURE("also-2")],
+    ]);
+    // A closed page wears the icon native holds for its host; its picture stays after it closes.
+    expect(shown.pages.map((one) => [one.icon, one.picture])).toEqual([
+      [ref("https://p.example"), PICTURE("page-01JTAB")],
+      [ref("https://h.example"), null],
+    ]);
+
+    const bare = drawn(search([], { also: 1 }));
+    expect([bare.results.picture, placeOf(bare).picture, placeOf(bare).icon]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(bare.also[0]).toMatchObject({ icon: null, picture: null });
+  });
+
+  it("prefers an open page's own icon, and the icon native holds for a site over a tab's", () => {
+    const icon = { origin: "https://p.example/pricing", revision: "t" };
+    const wire: Wire = {
+      ...search([]),
+      places: [{ icon: ref("https://p.example") }],
+      pages: [opened("site", "P", "p.example", "tab-1")],
+    };
+    const tabs = new Map([["tab-1", tab("tab-1", "P", { icon })]]);
+    const shown = drawn(wire, { tabs });
+    expect(shown.pages[0]!.icon).toEqual(icon);
+    expect(placeOf(shown).icon).toEqual(ref("https://p.example"));
+  });
+
+  it("draws an address's picture", () => {
+    const wire = wireSearch({
+      id: "a",
+      text: "p.example",
+      at: NOW,
+      kind: "address",
+      pages: [{ ...opened(null, "P", "p.example"), picture: PICTURE("page-01JTAB") }],
+    });
+    const shown = fromSnapshot(snapshot([wire]), {}, NOW).today.entries[0]!;
+    expect(shown.kind === "address" && shown.picture).toBe(PICTURE("page-01JTAB"));
+  });
+
+  it("takes a picture only as native writes it, on either platform's preview origin, up to its limit", () => {
+    expect(fitPicture(PICTURE("results"))).toBe(PICTURE("results"));
+    const windows = "http://zephium-preview.localhost/home/01JPROFILE/00000000000000ab/results?v=1";
+    expect(fitPicture(windows)).toBe(windows);
+    const sized = (length: number) => {
+      const head = "zephium-preview://localhost/home/";
+      const tail = "/s/results?v=1";
+      return `${head}${"a".repeat(length - head.length - tail.length)}${tail}`;
+    };
+    expect(sized(MAX_PICTURE)).toHaveLength(MAX_PICTURE);
+    expect(fitPicture(sized(MAX_PICTURE))).toBe(sized(MAX_PICTURE));
+    expect(fitPicture(sized(MAX_PICTURE + 1))).toBeNull();
+    for (const hostile of [
+      "https://p.example/og.png",
+      "data:image/png;base64,AAAA",
+      "javascript:alert(1)",
+      "zephium-media://localhost/home/a/b/c?v=1",
+      "zephium-preview://localhost/1/2?v=1",
+      "zephium-preview://localhost/home/a/b/c",
+      "zephium-preview://localhost/home/a/b/c?v=1&w=9",
+      "zephium-preview://localhost/home/a/../c?v=1",
+      "zephium-preview://evil.example/home/a/b/c?v=1",
+      "http://zephium-preview.localhost.evil.example/home/a/b/c?v=1",
+      " zephium-preview://localhost/home/a/b/c?v=1",
+      7,
+      null,
+    ])
+      expect(fitPicture(hostile)).toBeNull();
+  });
+
+  it("refuses an icon name past its bounds or of the wrong shape", () => {
+    expect(fitIcon(ref("https://p.example"))).toEqual(ref("https://p.example"));
+    expect(fitIcon({ origin: "o".repeat(512), revision: "r" })).not.toBeNull();
+    expect(fitIcon({ origin: "o".repeat(513), revision: "r" })).toBeNull();
+    expect(fitIcon({ origin: "o", revision: "r".repeat(64) })).not.toBeNull();
+    expect(fitIcon({ origin: "o", revision: "r".repeat(65) })).toBeNull();
+    expect(fitIcon({ origin: "", revision: "r" })).toBeNull();
+    expect(fitIcon({ origin: 1, revision: "r" } as never)).toBeNull();
+    expect(fitIcon(null)).toBeNull();
+    const wire: Wire = {
+      ...search([], { also: 1 }),
+      places: [{ icon: { origin: "o".repeat(513), revision: "r" } }],
+      also: [{ picture: "https://p.example/x.png" }],
+    };
+    const shown = drawn(wire);
+    expect(placeOf(shown).icon).toBeNull();
+    expect(shown.also[0]!.picture).toBeNull();
   });
 });

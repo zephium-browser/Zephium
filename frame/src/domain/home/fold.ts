@@ -18,7 +18,12 @@ type PlaceState =
 export type MapState = {
   seq: number;
   live: boolean;
-  first: { official: MapOfficial | null; social: MapNetwork[]; also: MapAlso[] } | null;
+  first: {
+    official: MapOfficial | null;
+    social: MapNetwork[];
+    organic: number;
+    also: MapAlso[];
+  } | null;
   places: readonly [PlaceState | null, PlaceState | null];
   compare: MapRow_Serialize[] | null;
   end: MapOutcome | null;
@@ -49,7 +54,12 @@ export function fold(map: MapState, change: MapChange_Serialize): MapState {
     case "first_layer":
       return {
         ...next,
-        first: { official: change.official, social: change.social, also: change.also },
+        first: {
+          official: change.official,
+          social: change.social,
+          organic: change.organic,
+          also: change.also,
+        },
       };
     case "place":
     case "place_failed": {

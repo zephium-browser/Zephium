@@ -4,12 +4,12 @@
   import { tabs } from "$domain/tabs";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
-  import { Add01Icon, Cancel01Icon, GridViewIcon, Home01Icon } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Cancel01Icon, GridViewIcon, DeskIcon } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { ListMotion } from "$shared/lib/list-motion";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { RowDrag } from "$session/row-drag.svelte";
@@ -31,6 +31,7 @@
     switcher,
     spaces = true,
     roomy = false,
+    kept,
   }: {
     entries: TabView[];
     /** Tabs the expanded list shows a close button for. */
@@ -43,6 +44,8 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
+    /** With a desk, the kept apps follow it at the head of the column. */
+    kept?: Snippet;
   } = $props();
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {
@@ -115,7 +118,9 @@
   });
   let homed = $derived(tabs.homeOn());
   let shown = $derived(homed ? homeRailTabs(entries, tabs.activeId()) : entries);
-  let shape = $derived(shown.map((tab) => tab.id).join(" "));
+  let head = $derived(homed && kept ? shown.filter((tab) => tab.home) : []);
+  let rows = $derived(head.length > 0 ? shown.filter((tab) => !tab.home) : shown);
+  let shape = $derived(rows.map((tab) => tab.id).join(" "));
   $effect.pre(() => {
     void shape;
     untrack(() => {
@@ -131,16 +136,89 @@
 </script>
 
 <!--
-  The rail reads top-down like the expanded list it stands in for. It opens
-  with the spaces, which switch from a short stack and take the column in place
+  The rail reads top-down like the expanded list it stands in for. A desk and
+  its kept apps lead it; then come the spaces, which switch from a short stack and take the column in place
   to be made or edited, and ends
   the way the list does, with the row that opens a new tab after the last one.
   `title` gives a real OS tooltip, which is the only label that can appear
   outside the chrome WebView's rectangle.
 -->
+{#snippet row(tab: TabView)}
+  {@const active = tab.id === tabs.activeId()}
+  {@const home = homed && !!tab.home}
+  <!-- Each search's pages start under a hairline, as their title does in the list. -->
+  {@const at = shown.indexOf(tab)}
+  {@const opens = homed && !!tab.search && shown[at - 1]?.search?.id !== tab.search.id && at > 0}
+  <li
+    class:rail-group={opens}
+    data-cascade
+    style:--cascade={at + 1}
+    data-motion-key={`tab:${tab.id}`}
+    data-zephium-tab-id={tab.id}
+    data-zephium-tab-url={tab.url ?? ""}
+    data-zephium-projection-revision={tab.projection_revision}
+    data-audio-host
+  >
+    <button
+      type="button"
+      class="rail-item"
+      data-plate
+      title={home ? m.desk_name() : tab.title || m.untitled_tab()}
+      aria-current={active ? "page" : undefined}
+      aria-label={home ? m.desk_name() : tab.title || m.untitled_tab()}
+      oncontextmenu={(event) => handleContextMenu(event, tab)}
+      onpointerdown={(event) => drag.down(event, tab.id)}
+      onpointermove={(event) => drag.move(event)}
+      onpointerup={(event) => drag.up(event)}
+      onpointercancel={(event) => drag.cancel(event)}
+      onclick={() => !drag.swallowClick() && onSelect(tab.id)}
+      {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
+    >
+      {#if home}<Icon icon={DeskIcon} size={16} />{:else}<FavIcon
+          image={favicons.image(tab.icon)}
+          tone={favicons.tone(tab.icon)}
+          loading={tab.loading}
+          lit={active}
+          size={16}
+          fallback={tabFallbackIcon(tab.content)}
+          notched={!!tab.audio}
+        />{/if}
+      <span data-zephium-tab-label class="sr-only">{tab.title}</span>
+    </button>
+    {#if tab.capture}<span class="rail-capture"
+        ><CaptureControl
+          badge
+          site={tab.url ?? tab.title}
+          capture={tab.capture}
+          onOpen={(x, y) => tabs.openMediaMenu(tab.id, x, y)}
+        /></span
+      >{/if}
+    {#if tab.audio}<AudioControl
+        audio={tab.audio}
+        size={16}
+        onToggle={(muted) => void tabs.setMuted(tab.id, muted)}
+      />{/if}
+    <!-- A rail has no row to put a close control in, so it rides the
+           mark's corner, the way a notification's does. -->
+    {#if !home && !tabs.loneNewTab(tab.id)}<button
+        type="button"
+        class="rail-close"
+        title={m.close_tab()}
+        aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
+        onclick={() => tabs.close(tab.id)}
+        ><Icon icon={Cancel01Icon} size={8} strokeWidth={2.4} /></button
+      >{/if}
+  </li>
+{/snippet}
+
+{#if head.length > 0}<ul class="rail-list rail-head" role="list" aria-label={m.desk_name()}>
+    {#each head as tab (tab.id)}{@render row(tab)}{/each}
+  </ul>
+  {@render kept?.()}{/if}
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
   </div>{/if}
+
 <div
   bind:this={stage}
   class="rail-stage"
@@ -165,72 +243,7 @@
         role="list"
         aria-label={m.open_tabs()}
       >
-        {#each shown as tab, index (tab.id)}
-          {@const active = tab.id === tabs.activeId()}
-          {@const home = homed && !!tab.home}
-          <!-- Each search's pages start under a hairline, as their title does in the list. -->
-          {@const opens =
-            homed && !!tab.search && shown[index - 1]?.search?.id !== tab.search.id && index > 0}
-          <li
-            class:rail-group={opens}
-            data-cascade
-            style:--cascade={index + 1}
-            data-motion-key={`tab:${tab.id}`}
-            data-zephium-tab-id={tab.id}
-            data-zephium-tab-url={tab.url ?? ""}
-            data-zephium-projection-revision={tab.projection_revision}
-            data-audio-host
-          >
-            <button
-              type="button"
-              class="rail-item"
-              data-plate
-              title={home ? m.home_entry() : tab.title || m.untitled_tab()}
-              aria-current={active ? "page" : undefined}
-              aria-label={home ? m.home_entry() : tab.title || m.untitled_tab()}
-              oncontextmenu={(event) => handleContextMenu(event, tab)}
-              onpointerdown={(event) => drag.down(event, tab.id)}
-              onpointermove={(event) => drag.move(event)}
-              onpointerup={(event) => drag.up(event)}
-              onpointercancel={(event) => drag.cancel(event)}
-              onclick={() => !drag.swallowClick() && onSelect(tab.id)}
-              {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
-            >
-              {#if home}<Icon icon={Home01Icon} size={16} />{:else}<FavIcon
-                  image={favicons.image(tab.icon)}
-                  tone={favicons.tone(tab.icon)}
-                  loading={tab.loading}
-                  lit={active}
-                  size={16}
-                  fallback={tabFallbackIcon(tab.content)}
-                  notched={!!tab.audio}
-                />{/if}
-              <span data-zephium-tab-label class="sr-only">{tab.title}</span>
-            </button>
-            {#if tab.capture}<span class="rail-capture"
-                ><CaptureControl
-                  badge
-                  site={tab.url ?? tab.title}
-                  capture={tab.capture}
-                  onOpen={(x, y) => tabs.openMediaMenu(tab.id, x, y)}
-                /></span
-              >{/if}
-            {#if tab.audio}<AudioControl
-                audio={tab.audio}
-                size={16}
-                onToggle={(muted) => void tabs.setMuted(tab.id, muted)}
-              />{/if}
-            <!-- A rail has no row to put a close control in, so it rides the
-             mark's corner, the way a notification's does. -->
-            {#if !home && !tabs.loneNewTab(tab.id)}<button
-                type="button"
-                class="rail-close"
-                title={m.close_tab()}
-                aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
-                onclick={() => tabs.close(tab.id)}
-                ><Icon icon={Cancel01Icon} size={8} strokeWidth={2.4} /></button
-              >{/if}
-          </li>
+        {#each rows as tab (tab.id)}{@render row(tab)}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>
           {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button

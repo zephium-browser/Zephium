@@ -7,6 +7,12 @@ import type {
 } from "$shared/ipc/bindings";
 
 /**
+ * A picture of a page: a media address native serves to this frame and to
+ * nothing else. It is a cache, never data; absent until native has one.
+ */
+export type Picture = string;
+
+/**
  * Home as it is drawn, projected from native state. Everything here is
  * page-derived and untrusted: it is shown as text and never acted on. Nothing
  * holds an address; opening anything names ids, which native resolves.
@@ -61,14 +67,50 @@ export type Place = {
   social: readonly MapNetwork[];
   /** The row the person asked for, selected when the card draws. */
   asked: string | null;
-  /** The icon of this place's page still open in a tab; else its letter is drawn. */
+  /** The site's icon when native holds one; else its letter is drawn. */
   icon: IconRef | null;
+  picture: Picture | null;
 };
 
-export type Also = { id: string; title: string; host: string; kind: MapAlsoKind };
+export type Also = {
+  id: string;
+  title: string;
+  host: string;
+  kind: MapAlsoKind;
+  icon: IconRef | null;
+  picture: Picture | null;
+};
+
+/** Where on a search's tree a page was opened from. */
+export type Origin =
+  | { kind: "row"; place: string; row: string }
+  | { kind: "site"; place: string }
+  | { kind: "social"; place: string; network: MapNetwork }
+  | { kind: "result"; result: string };
 
 /** A page opened from a search; `tab` names it while it is open. */
-export type Opened = { id: string; title: string; host: string; tab: string | null };
+export type Opened = {
+  id: string;
+  title: string;
+  host: string;
+  tab: string | null;
+  /** Null when it was opened from the results page itself, or nothing says where. */
+  from: Origin | null;
+  icon: IconRef | null;
+  picture: Picture | null;
+};
+
+/**
+ * The search's results page as the map read it: still being read, read, or
+ * not readable for a reason; "unmapped" when no map reads it at all.
+ */
+export type ResultsPage = {
+  state: "reading" | "read" | "failed" | "unmapped";
+  failure: MapFailure | null;
+  /** How many results the page held past the official site. */
+  organic: number;
+  picture: Picture | null;
+};
 
 type Pair = { left: string | null; right: string | null };
 
@@ -78,15 +120,16 @@ type Asked = {
   /** Minutes after the day's midnight, in the person's own time. */
   at: number;
   engine: SearchEngine | null;
-  /** The icon of a page of this search still open, for its place's mark. */
-  icon: IconRef | null;
+  results: ResultsPage;
   also: readonly Also[];
+  /** Pages opened from the search, each on the branch it came from. */
+  pages: readonly Opened[];
 };
 
 export type Search =
   | (Asked & { kind: "place"; place: Place })
   | (Asked & { kind: "compare"; places: readonly [Place, Place]; pairs: readonly Pair[] })
-  | (Asked & { kind: "pages"; pages: readonly Opened[] });
+  | (Asked & { kind: "pages" });
 
 export type Address = {
   kind: "address";
@@ -97,6 +140,7 @@ export type Address = {
   icon: IconRef | null;
   /** The page's tab while it is open. */
   tab: string | null;
+  picture: Picture | null;
 };
 
 export type Entry = Search | Address;
@@ -133,6 +177,32 @@ export function clean(text: string, limit = MAX_TEXT): string {
         .join("")
         .trimEnd()}…`
     : flat;
+}
+
+/** Native names no picture or icon longer than this. */
+export const MAX_PICTURE = 512;
+const MAX_ICON_ORIGIN = 512;
+const MAX_ICON_REVISION = 64;
+// Pictures are served to this frame alone, on the preview scheme, under Home's own path.
+const PICTURE =
+  /^(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/home(?:\/[\w-]+){3}\?v=\d{1,20}$/u;
+
+/** A picture's address as native wrote it, or null for anything else. */
+export const fitPicture = (value: unknown): Picture | null =>
+  typeof value === "string" && value.length <= MAX_PICTURE && PICTURE.test(value) ? value : null;
+
+/** An icon's name as native wrote it, bounded; its pixels arrive on their own. */
+export function fitIcon(value: IconRef | null | undefined): IconRef | null {
+  if (!value || typeof value !== "object") return null;
+  const { origin, revision } = value;
+  return typeof origin === "string" &&
+    typeof revision === "string" &&
+    origin.length > 0 &&
+    origin.length <= MAX_ICON_ORIGIN &&
+    revision.length > 0 &&
+    revision.length <= MAX_ICON_REVISION
+    ? { origin, revision }
+    : null;
 }
 
 /** An id fit to key by: bounded, printable, and never an address. */

@@ -1764,6 +1764,15 @@ export type HomeMapV1_Serialize = {
 	changes: MapChange_Serialize[],
 };
 
+/**
+ *  What a node wears once it is held: its host's icon, as an open tab's
+ *  icon is named, and its picture's address on the preview scheme.
+ */
+export type HomeMarkV1 = {
+	icon?: IconRef | null,
+	picture?: string | null,
+};
+
 export type HomePageV1 = {
 	/**  The tab while it is open. */
 	tab: string | null,
@@ -1772,6 +1781,8 @@ export type HomePageV1 = {
 	open: boolean,
 	title: string,
 	host: string,
+	/**  The page as its tab was last captured, kept after it closes. */
+	picture?: string | null,
 };
 
 export type HomeSearchKindV1 = "place" | "compare" | "other" | "address";
@@ -1789,6 +1800,12 @@ export type HomeSearchV1_Deserialize = {
 	results_open: boolean,
 	map: HomeMapV1_Deserialize | null,
 	pages: HomePageV1[],
+	/**  The results page as its tab was last captured. */
+	results_picture?: string | null,
+	/**  The marks of the map's places, by slot. */
+	places?: HomeMarkV1[] | null,
+	/**  The marks of the results the map lists, by index. */
+	also?: HomeMarkV1[] | null,
 };
 
 export type HomeSearchV1_Serialize = {
@@ -1802,6 +1819,12 @@ export type HomeSearchV1_Serialize = {
 	results_open: boolean,
 	map: HomeMapV1_Serialize | null,
 	pages: HomePageV1[],
+	/**  The results page as its tab was last captured. */
+	results_picture?: string | null,
+	/**  The marks of the map's places, by slot. */
+	places?: HomeMarkV1[] | null,
+	/**  The marks of the results the map lists, by index. */
+	also?: HomeMarkV1[] | null,
 };
 
 export type HomeShowV1 = {
@@ -5423,13 +5446,13 @@ export type WorkEnvironmentCall_Deserialize = ({ kind: "composer_read"; space: S
 /**  Revision-scoped presentation save; stale identities never execute again. */
 ({ kind: "checkpoint"; id: WorkEnvironmentId; expected: WorkRevision; view: WorkEnvironmentView_Deserialize }) & { after?: never; command?: never; intent?: never; limit?: never; space?: never; text?: never } |
 /**  Idempotent user selection; updates only the Space's last-opened Work. */
-({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "read"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "list"; space: SpaceId; after: WorkEnvironmentId | null; limit: number }) & { command?: never; expected?: never; id?: never; intent?: never; text?: never; view?: never } | ({ kind: "command"; command: WorkCommandId; intent: WorkEnvironmentIntent }) & { after?: never; expected?: never; id?: never; limit?: never; space?: never; text?: never; view?: never };
+({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "read"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "list"; space: SpaceId; after: WorkEnvironmentId | null; limit: number }) & { command?: never; expected?: never; id?: never; intent?: never; text?: never; view?: never } | ({ kind: "command"; command: WorkCommandId; intent: WorkEnvironmentIntent_Deserialize }) & { after?: never; expected?: never; id?: never; limit?: never; space?: never; text?: never; view?: never };
 
 export type WorkEnvironmentCall_Serialize = ({ kind: "composer_read"; space: SpaceId }) & { after?: never; command?: never; expected?: never; id?: never; intent?: never; limit?: never; text?: never; view?: never } | ({ kind: "composer_save"; space: SpaceId; expected: WorkRevision; text: string }) & { after?: never; command?: never; id?: never; intent?: never; limit?: never; view?: never } |
 /**  Revision-scoped presentation save; stale identities never execute again. */
 ({ kind: "checkpoint"; id: WorkEnvironmentId; expected: WorkRevision; view: WorkEnvironmentView_Serialize }) & { after?: never; command?: never; intent?: never; limit?: never; space?: never; text?: never } |
 /**  Idempotent user selection; updates only the Space's last-opened Work. */
-({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "read"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "list"; space: SpaceId; after: WorkEnvironmentId | null; limit: number }) & { command?: never; expected?: never; id?: never; intent?: never; text?: never; view?: never } | ({ kind: "command"; command: WorkCommandId; intent: WorkEnvironmentIntent }) & { after?: never; expected?: never; id?: never; limit?: never; space?: never; text?: never; view?: never };
+({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "read"; id: WorkEnvironmentId }) & { after?: never; command?: never; expected?: never; intent?: never; limit?: never; space?: never; text?: never; view?: never } | ({ kind: "list"; space: SpaceId; after: WorkEnvironmentId | null; limit: number }) & { command?: never; expected?: never; id?: never; intent?: never; text?: never; view?: never } | ({ kind: "command"; command: WorkCommandId; intent: WorkEnvironmentIntent_Serialize }) & { after?: never; expected?: never; id?: never; limit?: never; space?: never; text?: never; view?: never };
 
 export type WorkEnvironmentChanged = WorkEnvironmentChangedV1;
 
@@ -5438,52 +5461,108 @@ export type WorkEnvironmentChangedV1 = {
 	environment: WorkEnvironmentId,
 };
 
-export type WorkEnvironmentEdit = { kind: "rename"; title: string } | { kind: "set_lifecycle"; lifecycle: WorkLifecycle } | { kind: "add"; reference: WorkEnvironmentReference; area: WorkAreaId | null } | { kind: "remove"; element: WorkElementId } | { kind: "create_area"; title: string } | { kind: "rename_area"; area: WorkAreaId; title: string } | { kind: "remove_area"; area: WorkAreaId } | { kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null } | { kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind } | { kind: "unrelate"; relation: WorkRelationId } |
+export type WorkEnvironmentEdit = WorkEnvironmentEdit_Serialize | WorkEnvironmentEdit_Deserialize;
+
+export type WorkEnvironmentEdit_Deserialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Deserialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; title?: never; to?: never } |
 /**  Records or replaces the user's choice about one element. */
-{ kind: "decide"; element: WorkElementId; choice: string } | { kind: "undecide"; element: WorkElementId } |
+({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } |
 /**
  *  Names a placed link by what its page says it is; a video's title is
  *  followed by its channel on the next line.
  */
-{ kind: "name_link"; element: WorkElementId; title: string };
+({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never };
 
-export type WorkEnvironmentElement = {
+export type WorkEnvironmentEdit_Serialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Serialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; title?: never; to?: never } |
+/**  Records or replaces the user's choice about one element. */
+({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } |
+/**
+ *  Names a placed link by what its page says it is; a video's title is
+ *  followed by its channel on the next line.
+ */
+({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never };
+
+export type WorkEnvironmentElement = WorkEnvironmentElement_Serialize | WorkEnvironmentElement_Deserialize;
+
+export type WorkEnvironmentElement_Deserialize = {
 	id: WorkElementId,
-	reference: WorkEnvironmentReference,
+	reference: WorkEnvironmentReference_Deserialize,
+	area: WorkAreaId | null,
+};
+
+export type WorkEnvironmentElement_Serialize = {
+	id: WorkElementId,
+	reference: WorkEnvironmentReference_Serialize,
 	area: WorkAreaId | null,
 };
 
 /** Persistent working environment, independent of objective execution. */
 export type WorkEnvironmentId = string;
 
-export type WorkEnvironmentIntent = { kind: "create"; space: SpaceId; title: string } | { kind: "edit"; id: WorkEnvironmentId; expected: WorkRevision; edit: WorkEnvironmentEdit };
+export type WorkEnvironmentIntent = WorkEnvironmentIntent_Serialize | WorkEnvironmentIntent_Deserialize;
 
-export type WorkEnvironmentReference = { kind: "browser"; tab: ItemId } | { kind: "resource"; resource: ResourceId } | { kind: "objective"; objective: WorkId } |
+export type WorkEnvironmentIntent_Deserialize = ({ kind: "create"; space: SpaceId; title: string }) & { edit?: never; expected?: never; id?: never } | ({ kind: "edit"; id: WorkEnvironmentId; expected: WorkRevision; edit: WorkEnvironmentEdit_Deserialize }) & { space?: never; title?: never };
+
+export type WorkEnvironmentIntent_Serialize = ({ kind: "create"; space: SpaceId; title: string }) & { edit?: never; expected?: never; id?: never } | ({ kind: "edit"; id: WorkEnvironmentId; expected: WorkRevision; edit: WorkEnvironmentEdit_Serialize }) & { space?: never; title?: never };
+
+export type WorkEnvironmentReference = WorkEnvironmentReference_Serialize | WorkEnvironmentReference_Deserialize;
+
+export type WorkEnvironmentReference_Deserialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A retained result from one historical execution, not a mutable copy or
  *  a capability to rerun its producer.
  */
-{ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId } |
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One subject inside an immutable artifact, addressed by index. */
-{ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number } |
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One finding inside an immutable artifact, addressed by index. */
-{ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number } |
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  One cited source entry inside an immutable sources artifact. A card,
  *  never a navigation grant: opening it goes through the ordinary pane.
  */
-{ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number } |
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A folder the person placed on this canvas. Runs started here may
  *  read and, with approval, change files inside it; the application
  *  admitted the path before it was placed.
  */
-{ kind: "folder"; path: string; name: string } |
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A public link the person placed on this canvas: a card and a page
  *  the agent may read, never a navigation grant by itself.
  */
-{ kind: "link"; url: string; title: string };
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; tab?: never } |
+/**  A search asked on this desk, held in its own record. */
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; tab?: never; title?: never; url?: never };
+
+export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**
+ *  A retained result from one historical execution, not a mutable copy or
+ *  a capability to rerun its producer.
+ */
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**  One subject inside an immutable artifact, addressed by index. */
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**  One finding inside an immutable artifact, addressed by index. */
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**
+ *  One cited source entry inside an immutable sources artifact. A card,
+ *  never a navigation grant: opening it goes through the ordinary pane.
+ */
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**
+ *  A folder the person placed on this canvas. Runs started here may
+ *  read and, with approval, change files inside it; the application
+ *  admitted the path before it was placed.
+ */
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+/**
+ *  A public link the person placed on this canvas: a card and a page
+ *  the agent may read, never a navigation grant by itself.
+ */
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; tab?: never } |
+/**  A search asked on this desk, held in its own record. */
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; tab?: never; title?: never; url?: never };
 
 export type WorkEnvironmentReply = WorkEnvironmentReply_Serialize | WorkEnvironmentReply_Deserialize;
 
@@ -5501,7 +5580,7 @@ export type WorkEnvironmentSnapshot_Deserialize = {
 	title: string,
 	lifecycle: WorkLifecycle,
 	revision: WorkRevision,
-	elements: WorkEnvironmentElement[],
+	elements: WorkEnvironmentElement_Deserialize[],
 	areas: WorkArea[],
 	relations?: WorkRelation[],
 	decisions?: WorkDecision[],
@@ -5516,7 +5595,7 @@ export type WorkEnvironmentSnapshot_Serialize = {
 	title: string,
 	lifecycle: WorkLifecycle,
 	revision: WorkRevision,
-	elements: WorkEnvironmentElement[],
+	elements: WorkEnvironmentElement_Serialize[],
 	areas: WorkArea[],
 	relations?: WorkRelation[],
 	decisions?: WorkDecision[],
@@ -5535,6 +5614,11 @@ export type WorkEnvironmentSummary = {
 	requests: string[],
 	/**  When the work was last worked in, Unix epoch milliseconds as decimal text. */
 	touched_ms: string,
+	/**  When the desk was last opened, Unix epoch milliseconds as decimal text. */
+	opened_ms: string,
+	searches: number,
+	pages: number,
+	pictures: number,
 	/**  It holds nothing yet. */
 	empty: boolean,
 };

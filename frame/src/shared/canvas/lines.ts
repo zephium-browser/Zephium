@@ -152,3 +152,13 @@ export function routedPoints(route: Route, source?: Point, target?: Point): read
     { x: target.x + route.to.x, y: target.y + route.to.y },
   );
 }
+
+/**
+ * A soft curve from a parent's right side to a child's left: level as it
+ * leaves and as it arrives, so a fan of them reads as one branch.
+ */
+export function curvePath(from: Point, to: Point): string {
+  const pull = Math.max(16, (to.x - from.x) * 0.5);
+  if (Math.abs(to.y - from.y) < 0.5) return `M ${from.x},${from.y} L ${to.x},${to.y}`;
+  return `M ${from.x},${from.y} C ${from.x + pull},${from.y} ${to.x - pull},${to.y} ${to.x},${to.y}`;
+}

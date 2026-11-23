@@ -1,0 +1,152 @@
+<script lang="ts">
+  import { getContext } from "svelte";
+  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import { canvasFar } from "$shared/canvas";
+  import EngineMark from "$shared/ui/EngineMark";
+  import Icon from "$shared/ui/Icon";
+  import * as m from "$shared/i18n/messages";
+  import { homeTop, type HomeTop } from "../../lib/context";
+  import type { HomeNode } from "../../lib/layout";
+  import { nodeStop } from "../../lib/node";
+  import { clockOf } from "../../lib/time";
+
+  let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "request" }> } } =
+    $props();
+  const top = getContext<HomeTop>(homeTop);
+  const stop = nodeStop();
+  const far = getContext<{ far: boolean } | undefined>(canvasFar);
+  let search = $derived(data.item.search);
+  function keys(event: KeyboardEvent) {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    event.preventDefault();
+    event.stopPropagation();
+    top.intent({ kind: "forget", search: search.id });
+  }
+</script>
+
+<div class="node" class:arrive={top.arrived(id)}>
+  <div
+    class="request"
+    class:far={far?.far}
+    class:selected={top.selected(id)}
+    role="button"
+    tabindex="-1"
+    aria-label={m.home_request({ text: search.text })}
+    aria-pressed={top.selected(id)}
+    style:inline-size={`${data.item.box.width}px`}
+    style:block-size={`${data.item.box.height}px`}
+    {@attach stop(id)}
+    onkeydown={keys}
+  >
+    <span class="text" dir="auto">{search.text}</span>
+    <span class="meta">
+      {#if search.engine}<EngineMark engine={search.engine} size={14} />{/if}
+      <span class="time">{clockOf(search.at)}</span>
+    </span>
+  </div>
+  {#if !far?.far}
+    <button
+      type="button"
+      class="forget"
+      tabindex="-1"
+      aria-label={m.home_forget({ text: search.text })}
+      onclick={(event) => {
+        event.stopPropagation();
+        top.intent({ kind: "forget", search: search.id });
+      }}><Icon icon={Cancel01Icon} size={12} /></button
+    >
+  {/if}
+</div>
+
+<style>
+  .node {
+    position: relative;
+  }
+
+  /* What was asked, in the person's own words: the root every branch grows from. */
+  .request {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 16px;
+    border-radius: var(--home-node-radius);
+    background: var(--home-object);
+    box-shadow: var(--shadow-home-object);
+    color: var(--color-text);
+    cursor: default;
+  }
+
+  .text {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    line-height: 18px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Seen from far, the words are all a request is drawn by, and larger. */
+  .far .text {
+    font-size: 24px;
+    line-height: 28px;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .far .meta {
+    display: none;
+  }
+
+  /* Taking a search off the desk: there when the pointer or focus is on it. */
+  .forget {
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    display: grid;
+    place-items: center;
+    inline-size: 22px;
+    block-size: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    background: transparent;
+    color: var(--color-faint);
+    cursor: default;
+    opacity: 0;
+    transition: opacity var(--motion-fast) ease;
+  }
+
+  .forget:hover {
+    background: var(--color-fill);
+    color: var(--color-text);
+  }
+
+  .node:hover .forget,
+  .node:focus-within .forget {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .forget {
+      transition: none;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .forget {
+    transition: none;
+  }
+</style>

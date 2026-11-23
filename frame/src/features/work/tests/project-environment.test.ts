@@ -199,3 +199,16 @@ test("catalogue rows enrich the hub a detail read created without becoming cards
     }),
   ]);
 });
+
+test("a search kept on the desk is the desk's to draw, never a card", () => {
+  const kept = {
+    ...snapshot,
+    elements: [
+      ...snapshot.elements,
+      { id: "search-card", area: null, reference: { kind: "search" as const, search: "q-1" } },
+    ],
+  };
+  const items = environmentItems(kept, [], [], new Map([["objective", projection]]));
+  expect(items.map((item) => item.id)).not.toContain("search-card");
+  expect(items.find((item) => item.id === "objective-card")?.kind).toBe("Request");
+});

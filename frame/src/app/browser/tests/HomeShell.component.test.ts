@@ -6,6 +6,7 @@ import type { ItemsState, SidebarNodeView, TabView } from "$shared/ipc/bindings"
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { surface } from "$domain/surface";
+import { uiCommands } from "$domain/ui-commands";
 import { tabs } from "$domain/tabs";
 import { init as showing } from "$session/home-show.svelte";
 import * as sidebar from "$session/sidebar-mode.svelte";
@@ -54,6 +55,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 beforeAll(async () => {
+  await uiCommands.init();
   await showing();
 });
 beforeEach(() => {
@@ -61,6 +63,8 @@ beforeEach(() => {
   native.calls = [];
 });
 afterEach(() => {
+  // A command is the last one seen until another arrives; leave none pending.
+  emitNativeEvent("uiCommand", "test.settled");
   sidebar.setMode("default");
   surface.dispose();
   tabs.dispose();
@@ -113,6 +117,7 @@ async function open(
     home?: boolean;
     incognito?: boolean;
     tabs?: TabView[];
+    kept?: string[];
   } = {},
 ) {
   await surface.init();
@@ -126,7 +131,7 @@ async function open(
   const nodes: SidebarNodeView[] = all.map((tab) => ({
     id: tab.id,
     parent_id: null,
-    section: "today",
+    section: options.kept?.includes(tab.id) ? "favorites" : "today",
     kind: { type: "tab", tab_id: tab.id },
   }));
   const items: ItemsState = {
@@ -157,7 +162,7 @@ const canvasDrawn = () =>
     .poll(() => one(".home-canvas .svelte-flow__node").length, { timeout: 10_000 })
     .toBeGreaterThan(2);
 
-test("the left side heads with Home, gathers pages under their search and keeps plain pages plain", async () => {
+test("the left side heads with the desk, gathers pages under their search and keeps plain pages plain", async () => {
   await page.viewport(1440, 900);
   native.searches = fixture.todayWire();
   await open();
@@ -172,7 +177,7 @@ test("the left side heads with Home, gathers pages under their search and keeps 
 
   expect(heads()).toEqual(["stripe pricing", "best espresso grinder for beginners"]);
   for (const head of document.querySelectorAll(".search-head")) {
-    expect(head.querySelector("[aria-expanded], [draggable='true'], svg")).toBeNull();
+    expect(head.querySelector("[aria-expanded], [draggable='true']")).toBeNull();
   }
   const list = [
     ...document.querySelectorAll<HTMLElement>("nav [data-zephium-tab-id], .search-head"),
@@ -188,10 +193,146 @@ test("the left side heads with Home, gathers pages under their search and keeps 
     "tab-g1",
     "tab-g2",
   ]);
+  // The outline is a tree: a search's pages hang one step under it.
+  expect(row("tab-pricing")!.classList).toContain("tree-leaf");
+  expect(row("wiki")!.classList).not.toContain("tree-leaf");
   // The results page is listed only while it is the page in front.
   expect(row("tab-results")).toBeNull();
   await canvasDrawn();
-  await expect.element(page.getByRole("button", { name: "Work", exact: true })).toBeVisible();
+  // One environment: no way to Work, no Browse | Work switch, no figures on the desk.
+  expect(document.querySelector('[aria-label="Work"]')).toBeNull();
+  expect(document.querySelector(".figures")).toBeNull();
+  expect(document.querySelector(".desk")).not.toBeNull();
+});
+
+test("with the desk in front the column has no page controls; a page brings them back", async () => {
+  await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
+  const screen = await open();
+  await expect.poll(() => row("home")).not.toBeNull();
+  for (const name of ["Back", "Forward", "Reload"])
+    expect(document.querySelector(`.browser-sidebar [aria-label="${name}"]`)).toBeNull();
+  // The address waits out of sight, still there for native to read on return.
+  const address = document.querySelector<HTMLInputElement>("[data-zephium-address]")!;
+  expect(address).not.toBeNull();
+  expect(address.checkVisibility()).toBe(false);
+  expect(address.closest("[inert]")).not.toBeNull();
+  screen.unmount();
+  tabs.dispose();
+  surface.dispose();
+
+  await open({ active: "wiki" });
+  await expect
+    .poll(() => document.querySelector('.browser-sidebar [aria-label="Reload"]'))
+    .not.toBeNull();
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="Reload"]')!.disabled).toBe(false);
+  expect(
+    document.querySelector<HTMLInputElement>("[data-zephium-address]")!.checkVisibility(),
+  ).toBe(true);
+  expect(document.querySelector(".desk")).toBeNull();
+});
+
+test("the field stands in the middle of an empty desk and docks at the foot once there is work", async () => {
+  await page.viewport(1440, 900);
+  const screen = await open({ tabs: [TABS[0]!] });
+  await expect.poll(() => document.querySelector(".desk .field")).not.toBeNull();
+  const field = () => document.querySelector<HTMLElement>(".desk .field")!;
+  expect(field().dataset.docked).toBe("false");
+  const middle = field().getBoundingClientRect();
+  expect(middle.top).toBeGreaterThan(200);
+  expect(middle.bottom).toBeLessThan(700);
+  screen.unmount();
+  tabs.dispose();
+  surface.dispose();
+
+  native.searches = fixture.todayWire();
+  await open();
+  await canvasDrawn();
+  await expect.poll(() => field().dataset.docked).toBe("true");
+  await new Promise((done) => setTimeout(done, 600));
+  expect(Math.round(field().getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(
+    window.innerHeight - 1,
+  );
+  // Everything but the field leaves once the desk has work on it.
+  expect(document.querySelector(".desk .kept")).toBeNull();
+});
+
+test("until the agent can work on a desk, Tab moves on from the field and choosing Agent says why", async () => {
+  await page.viewport(1440, 900);
+  await open({ tabs: [TABS[0]!] });
+  await expect.poll(() => document.querySelector(".desk input")).not.toBeNull();
+  const input = document.querySelector<HTMLInputElement>(".desk input")!;
+  input.focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.poll(() => document.activeElement).not.toBe(input);
+  const checked = () =>
+    document.querySelector('.desk [role="radio"][aria-checked="true"]')?.textContent;
+  expect(checked()).toBe("Search");
+  const agent = document.querySelector<HTMLElement>(
+    '.desk [role="radio"]:not([aria-checked="true"])',
+  )!;
+  expect(agent.getAttribute("aria-disabled")).toBe("true");
+  agent.click();
+  expect(checked()).toBe("Search");
+  await expect
+    .poll(() => document.querySelector('.desk [role="status"]')?.textContent ?? "")
+    .toContain("An agent can't work on a desk yet.");
+});
+
+test("an empty desk holds the kept apps; the left side shows them once there is work", async () => {
+  await page.viewport(1440, 900);
+  const kept = () => document.querySelector<HTMLElement>(".kept-top")!;
+  const screen = await open({ kept: ["wiki"] });
+  await expect
+    .poll(() => document.querySelector(".desk .kept")?.textContent ?? "")
+    .toContain("Wikipedia");
+  expect(kept().hidden).toBe(true);
+  screen.unmount();
+  tabs.dispose();
+  surface.dispose();
+
+  native.searches = fixture.todayWire();
+  await open({ kept: ["wiki"] });
+  await canvasDrawn();
+  await expect.poll(() => kept().hidden).toBe(false);
+  await expect.poll(() => document.querySelector(".desk .kept")).toBeNull();
+});
+
+test("Open Location puts the keyboard in the field on the desk, and F6 goes round the regions", async () => {
+  await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
+  await open();
+  await canvasDrawn();
+  const input = document.querySelector<HTMLInputElement>(".desk input")!;
+  input.blur();
+  emitNativeEvent("uiCommand", "url.focus");
+  await expect.poll(() => document.activeElement).toBe(input);
+
+  await userEvent.keyboard("{F6}");
+  await expect
+    .poll(() => document.querySelector(".browser-sidebar")!.contains(document.activeElement))
+    .toBe(true);
+  await userEvent.keyboard("{F6}");
+  await expect
+    .poll(() => document.querySelector(".home-canvas")!.contains(document.activeElement))
+    .toBe(true);
+  await userEvent.keyboard("{F6}");
+  await expect.poll(() => document.activeElement).toBe(input);
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  await expect
+    .poll(() => document.querySelector(".home-canvas")!.contains(document.activeElement))
+    .toBe(true);
+});
+
+test("icons only is a width the person keeps, with a way back to the full side", async () => {
+  await page.viewport(1440, 900);
+  sidebar.setMode("compact");
+  await open();
+  const full = page.getByRole("button", { name: "Show the full left side" });
+  await expect.element(full).toBeVisible();
+  expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
+  await full.click();
+  await expect.poll(() => sidebar.sidebarMode()).toBe("default");
 });
 
 test("a group's header shows Home at its search, and the Home entry goes back to Home", async () => {
@@ -208,7 +349,7 @@ test("a group's header shows Home at its search, and the Home entry goes back to
   await expect.poll(() => native.calls).toContainEqual(["activate", "home"]);
 });
 
-test("in the compact side the Home tab leads the rail and each group starts on a hairline", async () => {
+test("in icons only the desk leads the column and each group starts on a hairline", async () => {
   await page.viewport(1440, 900);
   native.searches = fixture.todayWire();
   sidebar.setMode("compact");

@@ -95,9 +95,10 @@ export class WorkEnvironmentContext {
     );
     const wanted = [
       ...new SvelteSet(
-        ordered.flatMap((element) =>
-          "objective" in element.reference ? [element.reference.objective] : [],
-        ),
+        ordered.flatMap((element) => {
+          const objective = element.reference.objective;
+          return objective === undefined ? [] : [objective];
+        }),
       ),
     ].slice(0, 32);
     this.wanted = wanted;

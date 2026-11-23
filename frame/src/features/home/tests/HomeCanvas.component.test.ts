@@ -3,17 +3,11 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { HomeModel } from "$domain/home";
-import {
-  ended,
-  entry,
-  first,
-  mapEntries,
-  placed,
-  wirePlace,
-  wireSearch,
-} from "$shared/testing/home-wire";
+import { todayWire } from "$shared/testing/home-scenes";
+import { entry, first, mapEntries, placed, wirePlace, wireSearch } from "$shared/testing/home-wire";
 import CanvasStage from "./CanvasStage.svelte";
 import * as fixture from "./fixtures";
+import { iconImage, pictured } from "./pictures";
 import type { HomeIntent } from "../lib/intent";
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -29,11 +23,13 @@ afterEach(() => {
 const nodes = () => document.querySelectorAll(".svelte-flow__node");
 const stop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
+const at = () => document.activeElement?.getAttribute("data-canvas-stop");
 
 async function mount(home: HomeModel, props: Record<string, unknown> = {}) {
   await page.viewport(1440, 900);
   const intents: HomeIntent[] = [];
   let enter: (() => void) | undefined;
+  const selections: (readonly string[])[] = [];
   const screen = await render(CanvasStage, {
     home,
     onintent: (intent: HomeIntent) => intents.push(intent),
@@ -41,89 +37,159 @@ async function mount(home: HomeModel, props: Record<string, unknown> = {}) {
     ...props,
   });
   await expect.poll(() => nodes().length, { timeout: 10_000 }).toBeGreaterThan(2);
-  return { screen, intents, enter: () => enter?.() };
+  return { screen, intents, selections, enter: () => enter?.() };
 }
 
 const settle = () => new Promise((done) => setTimeout(done, 600));
 const running = () =>
   document.getAnimations().filter((motion) => motion.playState === "running").length;
+const twice = (element: HTMLElement) =>
+  element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
 const docs = new Set(["q-stripe/documentation"]);
 
-test("every click is an intent naming ids, and nothing opens by itself", async () => {
+test("a click selects, a double click opens, and every intent names ids only", async () => {
   const { intents } = await mount(
     fixture.home([fixture.large(), fixture.grinders()], { unfolded: docs }),
   );
   expect(intents).toEqual([]);
-  stop("p:q-stripe/0/pricing")!.click();
-  stop("p:q-stripe/0")!.click();
-  stop("s:q-stripe")!.click();
-  stop("a:q-stripe/1")!.click();
-  stop("e:q-stripe/0/git_hub")!.click();
-  stop("p:q-stripe/0/action:act1")!.click();
-  stop("i:q-stripe/documentation/docs3")!.click();
+  for (const id of ["p:q-stripe/0/pricing", "p:q-stripe/0", "s:q-stripe", "a:q-stripe/1"])
+    stop(id)!.click();
+  expect(intents).toEqual([]);
+  await expect.poll(() => stop("a:q-stripe/1")!.getAttribute("aria-pressed")).toBe("true");
+  expect(stop("p:q-stripe/0")!.getAttribute("aria-pressed")).toBe("false");
+  for (const id of [
+    "p:q-stripe/0/pricing",
+    "p:q-stripe/0",
+    "r:q-stripe",
+    "a:q-stripe/1",
+    "p:q-stripe/0/action:act1",
+    "i:q-stripe/documentation/docs3",
+  ])
+    twice(stop(id)!);
+  // "More" is a plain control: one click does what it says.
   stop("i:q-stripe/documentation/more")!.click();
-  document.querySelector<HTMLElement>('[aria-label="Show what is in Payments"]')!.click();
-  document.querySelector<HTMLElement>('[aria-label="Hide what is in Documentation"]')!.click();
+  stop("e:q-stripe/0/git_hub")!.click();
   expect(intents).toEqual([
     { kind: "row", search: "q-stripe", row: "pricing" },
     { kind: "site", search: "q-stripe", place: "0" },
     { kind: "results", search: "q-stripe" },
     { kind: "result", search: "q-stripe", result: "1" },
-    { kind: "social", search: "q-stripe", place: "0", network: "git_hub" },
     { kind: "row", search: "q-stripe", row: "act1" },
     { kind: "row", search: "q-stripe", row: "docs3" },
     { kind: "row", search: "q-stripe", row: "documentation" },
-    { kind: "inside", search: "q-stripe", row: "payments" },
-    { kind: "fold", search: "q-stripe", row: "documentation" },
+    { kind: "social", search: "q-stripe", place: "0", network: "git_hub" },
   ]);
   expect(JSON.stringify(intents)).not.toMatch(/https?:|\.com/u);
 });
 
-test("the known sections show without asking for anything", async () => {
-  const { intents } = await mount(fixture.home([fixture.large()]));
-  expect(stop("p:q-stripe/0/more:m0")).toBeNull();
-  stop("p:q-stripe/0/more")!.click();
-  await expect.poll(() => stop("p:q-stripe/0/more:m19")).not.toBeNull();
+test("several things are selected with a key held, light their lines, and Escape lets go first", async () => {
+  const selections: (readonly string[])[] = [];
+  const { intents } = await mount(fixture.home([fixture.large()]), {
+    onselect: (ids: readonly string[]) => selections.push(ids),
+  });
+  stop("p:q-stripe/0/pricing")!.click();
+  stop("a:q-stripe/2")!.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 }),
+  );
+  await expect.poll(() => selections.at(-1)).toEqual(["p:q-stripe/0/pricing", "a:q-stripe/2"]);
+  expect(document.querySelectorAll(".lines .lit").length).toBe(4);
+  stop("a:q-stripe/2")!.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, metaKey: true, detail: 1 }),
+  );
+  await expect.poll(() => selections.at(-1)).toEqual(["p:q-stripe/0/pricing"]);
+  stop("p:q-stripe/0/pricing")!.focus();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => selections.at(-1)).toEqual([]);
   expect(intents).toEqual([]);
-  stop("p:q-stripe/0/more:m5")!.click();
-  expect(intents).toEqual([{ kind: "row", search: "q-stripe", row: "m5" }]);
+  await userEvent.keyboard("{Escape}");
+  expect(intents).toEqual([{ kind: "field" }]);
 });
 
-test("other results show four, and the rest only when asked", async () => {
+test("the arrows walk the tree: right to children, left to the parent, up and down among siblings", async () => {
+  const { intents, enter } = await mount(
+    fixture.home([fixture.large(), fixture.raycast()], { unfolded: docs }),
+  );
+  expect(stop("p:q-stripe/0/pricing")!.tabIndex).toBe(0);
+  enter();
+  await expect.poll(at).toBe("p:q-stripe/0/pricing");
+
+  await userEvent.keyboard("{ArrowRight}");
+  expect(intents.at(-1)).toEqual({ kind: "inside", search: "q-stripe", row: "pricing" });
+  // Pricing has an opened page beside it: right goes to it once its inside is asked.
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(at).toBe("p:q-stripe/0/documentation");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(at).toBe("i:q-stripe/documentation/docs0");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(at).toBe("i:q-stripe/documentation/docs1");
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(at).toBe("p:q-stripe/0/documentation");
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(intents.at(-1)).toEqual({ kind: "fold", search: "q-stripe", row: "documentation" });
+  await userEvent.keyboard("{Enter}");
+  expect(intents.at(-1)).toEqual({ kind: "row", search: "q-stripe", row: "documentation" });
+
+  stop("p:q-stripe/0/payments")!.focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(at).toBe("p:q-stripe/0");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(at).toBe("e:q-stripe/0/twitter");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(at).toBe("e:q-stripe/0/git_hub");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(at).toBe("a:q-stripe/0");
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(at).toBe("r:q-stripe");
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(at).toBe("s:q-stripe");
+  // Up from a request goes to the request asked before it.
+  await userEvent.keyboard("{ArrowUp}");
+  await expect.poll(at).toBe("s:q-raycast");
+  await userEvent.keyboard("{Escape}");
+  expect(intents.at(-1)).toEqual({ kind: "field" });
+});
+
+test("a menu section shows what the site holds under it, asking for nothing", async () => {
   const { intents } = await mount(fixture.today());
-  expect(stop("a:q-payments/3")).not.toBeNull();
-  expect(stop("a:q-payments/4")).toBeNull();
-  expect(stop("a:q-payments/more")!.textContent).toContain("4 more");
-  stop("a:q-payments/more")!.click();
-  await expect.poll(() => stop("a:q-payments/7")).not.toBeNull();
-  expect(stop("a:q-payments/more")).toBeNull();
-  expect(intents).toEqual([]);
+  const developers = stop("p:q-payments/0/developers")!;
+  expect(stop("i:q-payments/developers/developers0")).toBeNull();
+  expect(developers.getAttribute("aria-expanded")).toBe("false");
+  twice(developers);
+  await expect.poll(() => stop("i:q-payments/developers/developers6")).not.toBeNull();
+  expect(stop("i:q-payments/developers/developers7")).toBeNull();
+  expect(developers.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector(".lines .reading")).toBeNull();
+  stop("i:q-payments/developers/more")!.click();
+  await expect.poll(() => stop("i:q-payments/developers/developers7")).not.toBeNull();
+  twice(stop("i:q-payments/developers/developers1")!);
+  expect(intents).toEqual([{ kind: "row", search: "q-payments", row: "developers1" }]);
+  developers.focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => stop("i:q-payments/developers/developers0")).toBeNull();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => stop("i:q-payments/developers/developers0")).not.toBeNull();
+  expect(intents).toHaveLength(1);
 });
 
-test("resting on a row shows only what is held, and asks for nothing", async () => {
+test("the sections past the main ones show in place, asking for nothing", async () => {
   const { intents } = await mount(fixture.home([fixture.large()]));
-  stop("p:q-stripe/0/pricing")!.dispatchEvent(new PointerEvent("pointerenter"));
-  await expect
-    .poll(() => document.querySelector(".hover")?.textContent ?? "")
-    .toContain("Standard");
-  stop("p:q-stripe/0/pricing")!.dispatchEvent(new PointerEvent("pointerleave"));
-  await expect.poll(() => document.querySelector(".hover")).toBeNull();
-  // A row with nothing more to say shows nothing.
-  stop("p:q-stripe/0/radar")!.dispatchEvent(new PointerEvent("pointerenter"));
-  await settle();
-  expect(document.querySelector(".hover")).toBeNull();
+  expect(stop("p:q-stripe/0/m0")).toBeNull();
+  expect(stop("p:q-stripe/0/more")!.textContent).toContain("20 more");
+  stop("p:q-stripe/0/more")!.click();
+  await expect.poll(() => stop("p:q-stripe/0/m19")).not.toBeNull();
+  expect(stop("p:q-stripe/0/more")!.textContent).toContain("Fewer");
   expect(intents).toEqual([]);
 });
 
-test("a row being read says so, then shows its inside or why it could not", async () => {
+test("a section being read shows the one thinking motion, then its children or why it could not be", async () => {
   const unread = mapEntries(fixture.large(), (one) =>
     one.id === "documentation" ? { ...one, read: null } : one,
   );
   const { screen } = await mount(fixture.home([unread], { unfolded: docs, waiting: docs }));
-  const inside = () => document.querySelector('[aria-label="Documentation"]');
-  await expect.poll(() => inside()?.querySelector('[role="status"]')).not.toBeNull();
-  expect(stop("i:q-stripe/documentation/docs0")).toBeNull();
-  expect(document.querySelector(".lines .opening")).not.toBeNull();
+  const section = () => stop("p:q-stripe/0/documentation")!;
+  await expect.poll(() => section().getAttribute("aria-busy")).toBe("true");
+  expect(section().querySelector(".shimmer")).not.toBeNull();
+  expect(document.querySelector(".lines .reading")).not.toBeNull();
 
   await screen.rerender({
     home: fixture.home([unread], {
@@ -131,115 +197,183 @@ test("a row being read says so, then shows its inside or why it could not", asyn
       refused: new Map([["q-stripe/documentation", "blocked"]]),
     }),
   });
-  await expect.poll(() => inside()?.textContent ?? "").toContain("does not allow");
-  expect(inside()!.querySelector('[role="status"]')).toBeNull();
+  await expect.poll(() => section().getAttribute("aria-busy")).toBe("false");
+  const why = document.getElementById(section().getAttribute("aria-describedby")!);
+  expect(why?.textContent).toContain("does not allow");
   expect(document.querySelector(".lines .refused")).not.toBeNull();
-  expect(stop("i:q-stripe/documentation/docs0")).toBeNull();
+  section().dispatchEvent(new PointerEvent("pointerenter"));
+  await expect
+    .poll(() => document.querySelector(".hover")?.textContent ?? "")
+    .toContain("does not allow");
 
   await screen.rerender({ home: fixture.largeOpen() });
   await expect.poll(() => stop("i:q-stripe/documentation/docs11")).not.toBeNull();
-  expect(document.querySelector(".lines .opening, .lines .refused")).toBeNull();
+  expect(document.querySelector(".lines .reading, .lines .refused")).toBeNull();
 });
 
-test("the keyboard starts on the asked row and walks rows, insides and cards", async () => {
-  const { intents, enter } = await mount(
-    fixture.home([fixture.large(), fixture.raycast()], { unfolded: docs }),
-  );
-  expect(stop("p:q-stripe/0/pricing")!.tabIndex).toBe(0);
-  enter();
-  await expect.poll(() => document.activeElement).toBe(stop("p:q-stripe/0/pricing"));
-
-  await userEvent.keyboard("{ArrowRight}");
-  expect(intents.at(-1)).toEqual({ kind: "inside", search: "q-stripe", row: "pricing" });
-
-  await userEvent.keyboard("{ArrowDown}");
-  await expect.poll(() => document.activeElement).toBe(stop("p:q-stripe/0/documentation"));
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.poll(() => document.activeElement).toBe(stop("i:q-stripe/documentation/docs0"));
-  await userEvent.keyboard("{ArrowDown}");
-  await expect.poll(() => document.activeElement).toBe(stop("i:q-stripe/documentation/docs1"));
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.poll(() => document.activeElement).toBe(stop("p:q-stripe/0/documentation"));
-  await userEvent.keyboard("{ArrowLeft}");
-  expect(intents.at(-1)).toEqual({ kind: "fold", search: "q-stripe", row: "documentation" });
-
-  await userEvent.keyboard("{Enter}");
-  expect(intents.at(-1)).toEqual({ kind: "row", search: "q-stripe", row: "documentation" });
-  await userEvent.keyboard("{Escape}");
-  expect(intents.at(-1)).toEqual({ kind: "field" });
-});
-
-test("returning to a search marks the row its page was opened from", async () => {
-  const { enter } = await mount(fixture.today(), {
-    marked: { search: "q-payments", entry: "developers" },
-  });
-  const developers = stop("p:q-payments/0/developers")!;
-  expect(developers.getAttribute("aria-current")).toBe("true");
-  // The asked row steps aside for the one the page came from.
-  expect(stop("p:q-payments/0/pricing")!.getAttribute("aria-current")).toBeNull();
-  enter();
-  await expect.poll(() => document.activeElement).toBe(developers);
-});
-
-test("a search native shows comes to the front without a click", async () => {
-  const { screen, intents } = await mount(fixture.today());
-  expect(stop("p:q-raycast/0")).toBeNull();
-  await screen.rerender({ show: "q-raycast" });
-  await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
+test("resting on a node says what it is from what is held, and asks for nothing", async () => {
+  const { intents } = await mount(fixture.home([fixture.large()]));
+  stop("p:q-stripe/0/pricing")!.dispatchEvent(new PointerEvent("pointerenter"));
+  await expect
+    .poll(() => document.querySelector(".hover")?.textContent ?? "")
+    .toContain("Standard");
+  stop("p:q-stripe/0/pricing")!.dispatchEvent(new PointerEvent("pointerleave"));
+  await expect.poll(() => document.querySelector(".hover")).toBeNull();
+  // Moving on while one was just showing shows the next at once.
+  stop("a:q-stripe/3")!.dispatchEvent(new PointerEvent("pointerenter"));
+  await expect
+    .poll(() => document.querySelector(".hover")?.textContent ?? "", { timeout: 100, interval: 10 })
+    .toContain("youtube.com");
   expect(intents).toEqual([]);
 });
 
-const vercelDone = () =>
-  wireSearch({
-    id: "q-vercel",
-    text: "vercel",
-    at: fixture.NOW - 60_000,
-    changes: fixture.vercelStream(),
-  });
-
-test("rows that come in after the card is drawn arrive; the rest are simply there", async () => {
-  const { screen } = await mount(fixture.home([fixture.arriving(2)]));
-  expect(document.querySelector('[role="status"]')?.textContent).toContain("vercel.com");
-  expect(document.querySelectorAll(".row.arriving")).toHaveLength(0);
-  await screen.rerender({ home: fixture.home([fixture.arriving(5)]) });
-  await expect.poll(() => document.querySelectorAll(".row.arriving").length).toBe(3);
-  expect(stop("p:q-vercel/0/v-products")!.closest(".row")!.classList).not.toContain("arriving");
-  await screen.rerender({ home: fixture.home([vercelDone()]) });
-  await expect.poll(() => document.querySelector('[role="status"]')).toBeNull();
-  await expect.poll(running, { timeout: 4000 }).toBe(0);
+test("never a node with no name: a side with no site is not drawn, its results are", async () => {
+  await mount(fixture.quietFailures());
+  expect(stop("p:q-browsers/0")).toBeNull();
+  expect(stop("p:q-browsers/1")).toBeNull();
+  expect(stop("a:q-browsers/2")).not.toBeNull();
+  for (const element of document.querySelectorAll("[data-canvas-stop]"))
+    expect(
+      element.getAttribute("aria-label")?.trim() || element.textContent?.trim(),
+      element.getAttribute("data-canvas-stop")!,
+    ).toBeTruthy();
 });
 
-test("a settled Home runs no timer and no animation", async () => {
-  await mount(fixture.today());
+test("a site that could not be read says so quietly, with why and a way to open it", async () => {
+  const { intents } = await mount(fixture.quietFailures());
+  const site = stop("p:q-failed/0")!;
+  expect(site.textContent).toContain("Could not be read");
+  expect(document.getElementById(site.getAttribute("aria-describedby")!)?.textContent).toContain(
+    "does not allow",
+  );
+  site.parentElement!.querySelector<HTMLElement>(".open")!.click();
+  expect(intents).toEqual([{ kind: "site", search: "q-failed", place: "0" }]);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+test("results that could not be read say why on their own node", async () => {
+  await mount(fixture.quietFailures());
+  const results = stop("r:q-blocked")!;
+  expect(results.textContent).toContain("could not be read");
+  results.dispatchEvent(new PointerEvent("pointerenter"));
+  await expect.poll(() => document.querySelector(".hover")?.textContent ?? "").toContain("person");
+});
+
+test("pages opened from a search grow on the branch they came from", async () => {
+  await mount(fixture.openedPages());
+  const parent = (id: string) => stop(id)!.closest(".svelte-flow__node")!;
+  const x = (id: string) => parent(id).getBoundingClientRect().x;
+  expect(x("o:q-stripe/1")).toBeGreaterThan(x("p:q-stripe/0"));
+  expect(x("o:q-stripe/0")).toBeGreaterThan(x("p:q-stripe/0/pricing"));
+  expect(x("o:q-stripe/2")).toBeGreaterThan(x("a:q-stripe/1"));
+  expect(x("o:q-stripe/3")).toBeGreaterThan(x("i:q-stripe/documentation/docs8"));
+});
+
+test("a picture that does not load leaves the node's own face, never a broken image", async () => {
+  const model = pictured(fixture.home([fixture.large()]));
+  const broken: HomeModel = {
+    ...model,
+    today: {
+      ...model.today,
+      entries: model.today.entries.map((one) =>
+        one.kind === "place"
+          ? { ...one, place: { ...one.place, picture: "data:image/png;base64,AAAA" } }
+          : one,
+      ),
+    },
+  };
+  await mount(broken, { icon: iconImage });
+  const site = stop("p:q-stripe/0")!;
+  await expect.poll(() => site.querySelector(".hero")).not.toBeNull();
+  expect(site.querySelector("canvas.picture")).toBeNull();
+  for (const image of document.querySelectorAll<HTMLImageElement>(".home-canvas img"))
+    expect(image.classList.contains("engine-mark")).toBe(true);
+});
+
+test("a desk with nothing being read runs no timer and no animation", async () => {
+  await mount(fixture.home([fixture.large(), fixture.raycast()]));
   await settle();
   await expect.poll(running, { timeout: 4000 }).toBe(0);
   const timers = vi.spyOn(window, "setTimeout");
   const intervals = vi.spyOn(window, "setInterval");
   const frames = vi.spyOn(window, "requestAnimationFrame");
   await new Promise((done) => setTimeout(done, 1500));
-  // The spy saw this test's own wait, and nothing else.
   expect(timers).toHaveBeenCalledTimes(1);
   expect(intervals).not.toHaveBeenCalled();
   expect(frames).not.toHaveBeenCalled();
-  expect(running()).toBe(0);
 });
 
-test("only what is near the view is in the page, and earlier days come in as they are reached", async () => {
-  await mount(fixture.busy());
-  const total = 32;
-  await expect
-    .poll(
-      () => document.querySelectorAll('[data-canvas-stop^="s:"], [data-canvas-stop^="t:"]').length,
-    )
-    .toBeLessThan(total / 3);
-  expect(stop("s:s-3")).toBeNull();
-  const pane = document.querySelector(".svelte-flow__pane")!;
-  for (let step = 0; step < 12 && !stop("s:s-3"); step++) {
-    pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 200, bubbles: true, cancelable: true }));
-    await new Promise((done) => setTimeout(done, 120));
+test("what arrives after the desk is drawn rises in and its line draws once; reduced motion keeps it still", async () => {
+  const { screen } = await mount(fixture.home([fixture.arriving(2)]));
+  expect(document.querySelector('[role="status"]')?.textContent).toContain("vercel.com");
+  expect(document.querySelectorAll(".arrive")).toHaveLength(0);
+  await screen.rerender({ home: fixture.home([fixture.arriving(5)]) });
+  await expect.poll(() => document.querySelectorAll(".section.arrive").length).toBe(3);
+  expect(document.querySelectorAll(".lines .grow").length).toBe(3);
+  const moving = () =>
+    document
+      .getAnimations()
+      .filter(
+        (motion) =>
+          motion.playState === "running" &&
+          !((motion.effect as KeyframeEffect | null)?.target as Element | null)?.closest(
+            ".shimmer",
+          ),
+      ).length;
+  await expect.poll(moving, { timeout: 4000 }).toBe(0);
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    await screen.rerender({ home: fixture.home([fixture.arriving(7)]) });
+    await expect.poll(() => document.querySelectorAll(".section").length).toBe(7);
+    await expect.poll(running).toBe(0);
+  } finally {
+    delete document.documentElement.dataset.reduceMotion;
   }
-  await expect.poll(() => stop("s:s-3")).not.toBeNull();
-  expect(stop("s:t-2")).toBeNull();
+});
+
+test("only what is near the view is in the page", async () => {
+  await mount(fixture.busy());
+  await expect.poll(() => stop("s:t-21")).toBeNull();
+  const drawn = document.querySelectorAll("[data-canvas-stop]").length;
+  expect(drawn).toBeGreaterThan(5);
+  expect(drawn).toBeLessThan(150);
+  expect(stop("s:q-payments")).not.toBeNull();
+});
+
+test("an earlier day's search is one line until it is opened; today's are trees", async () => {
+  const { intents } = await mount(fixture.today());
+  expect(stop("p:q-payments/0")).not.toBeNull();
+  expect(stop("p:q-raycast/0")).not.toBeNull();
+  const line = stop("s:q-compare")!;
+  expect(line.getAttribute("aria-expanded")).toBe("false");
+  line.click();
+  await expect.poll(() => stop("p:q-compare/0")).not.toBeNull();
+  expect(intents).toEqual([]);
+});
+
+test("a request or an address is removed with Delete, a request also by its quiet control", async () => {
+  const { intents } = await mount(fixture.home(todayWire().slice(2, 4)));
+  stop("s:q-raycast")!.focus();
+  await userEvent.keyboard("{Delete}");
+  stop("t:t-gh")!.focus();
+  await userEvent.keyboard("{Backspace}");
+  document.querySelector<HTMLElement>('[aria-label="Remove raycast pro from Home"]')!.click();
+  expect(intents).toEqual([
+    { kind: "forget", search: "q-raycast" },
+    { kind: "forget", search: "t-gh" },
+    { kind: "forget", search: "q-raycast" },
+  ]);
+});
+
+test("returning to a search marks the section its page was opened from and starts there", async () => {
+  const { enter } = await mount(fixture.today(), {
+    marked: { search: "q-payments", entry: "developers" },
+  });
+  const developers = stop("p:q-payments/0/developers")!;
+  expect(developers.getAttribute("aria-current")).toBe("true");
+  expect(stop("p:q-payments/0/pricing")!.getAttribute("aria-current")).toBeNull();
+  enter();
+  await expect.poll(() => document.activeElement).toBe(developers);
 });
 
 test("page text is shown as text, never as markup", async () => {
@@ -257,7 +391,6 @@ test("page text is shown as text, never as markup", async () => {
           rows: [entry("x", '<a href="https://evil.example">Click</a>‮epyt')],
         }),
       ),
-      ended(3),
     ],
   });
   await mount(fixture.home([hostile]));
@@ -267,145 +400,35 @@ test("page text is shown as text, never as markup", async () => {
   expect(canvas.textContent).not.toContain("‮");
 });
 
-test("one search is open at a time; another comes to the front when its line is chosen", async () => {
-  const { intents } = await mount(fixture.today());
-  expect(stop("p:q-payments/0")).not.toBeNull();
-  expect(stop("p:q-raycast/0")).toBeNull();
-  expect(stop("s:q-raycast")!.getAttribute("aria-expanded")).toBe("false");
-  expect(stop("s:q-raycast")!.textContent).toContain("Store, Pro, Teams");
-
-  stop("s:q-raycast")!.click();
-  await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
-  expect(stop("p:q-payments/0")).toBeNull();
-  expect(stop("s:q-payments")!.getAttribute("aria-expanded")).toBe("false");
-  // Bringing a search to the front opens nothing and asks for nothing.
-  expect(intents).toEqual([]);
-  stop("p:q-raycast/0/action:act0")!.click();
-  expect(intents).toEqual([{ kind: "row", search: "q-raycast", row: "act0" }]);
+test("the first view never shows a neighbour cut by the window's top edge", async () => {
+  // The desk's own bands too: there the lead was first placed clear, then glided
+  // back under a cut neighbour as the desk followed it.
+  const insets = [
+    { top: 52, bottom: 120 },
+    { top: 40, bottom: 110 },
+  ];
+  for (const inset of insets)
+    for (const model of [fixture.today(), fixture.busy(), fixture.fullDesk()]) {
+      await mount(model, { inset });
+      await settle();
+      const top = document.querySelector(".home-canvas")!.getBoundingClientRect().top;
+      const cut = [...nodes()].filter((node) => {
+        const box = node.getBoundingClientRect();
+        return box.height > 0 && box.top < top - 0.5 && box.bottom > top + 0.5;
+      });
+      expect(cut.map((node) => node.getAttribute("data-id"))).toEqual([]);
+      cleanup();
+    }
 });
 
-test("a search opened by hand stays open when a newer one arrives", async () => {
-  const { screen } = await mount(fixture.today());
-  stop("s:q-raycast")!.click();
-  await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
-  await screen.rerender({ home: fixture.home([fixture.studio(), ...fixture.todayWire()]) });
-  await expect.poll(() => stop("p:q-studio/0")).not.toBeNull();
-  expect(stop("p:q-raycast/0")).not.toBeNull();
-  expect(stop("p:q-payments/0")).toBeNull();
-});
-
-test("a line is removed from its quiet button or with Delete, and nothing else is asked", async () => {
-  const { intents } = await mount(fixture.today());
-  const remove = document.querySelector<HTMLElement>(
-    '[aria-label="Remove raycast pro from Home"]',
-  )!;
-  expect(getComputedStyle(remove).opacity).toBe("0");
-  expect(remove.tabIndex).toBe(-1);
-  remove.click();
-  expect(intents).toEqual([{ kind: "forget", search: "q-raycast" }]);
-
-  stop("s:q-grinders")!.focus();
-  await expect
-    .poll(() => document.activeElement?.getAttribute("data-canvas-stop"))
-    .toBe("s:q-grinders");
-  await userEvent.keyboard("{Delete}");
-  expect(intents.at(-1)).toEqual({ kind: "forget", search: "q-grinders" });
-  stop("t:t-gh")!.focus();
-  await userEvent.keyboard("{Backspace}");
-  expect(intents.at(-1)).toEqual({ kind: "forget", search: "t-gh" });
-  expect(intents).toHaveLength(3);
-});
-
-test("the keyboard walks through the day's searches, each opening as it is reached", async () => {
-  await mount(fixture.home([fixture.large(), fixture.grinders(), fixture.raycast()]));
-  stop("s:q-grinders")!.focus();
-  await expect.poll(() => stop("o:q-grinders/0")).not.toBeNull();
-  await expect.poll(() => document.activeElement).toBe(stop("s:q-grinders"));
-  expect(stop("p:q-stripe/0")).toBeNull();
-
-  // Down goes through what the search in front holds, then on to the next line.
-  const at = () => document.activeElement?.getAttribute("data-canvas-stop");
-  const walked: (string | null | undefined)[] = [];
-  for (let step = 0; step < 4 && !stop("p:q-raycast/0"); step++) {
-    await userEvent.keyboard("{ArrowDown}");
-    await settle();
-    walked.push(at());
-  }
-  expect(walked).toEqual(["o:q-grinders/1", "o:q-grinders/2", "s:q-raycast"]);
-  await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
-  await expect.poll(() => document.activeElement).toBe(stop("s:q-raycast"));
-  expect(stop("o:q-grinders/0")).toBeNull();
-
-  await userEvent.keyboard("{ArrowUp}");
-  await expect.poll(() => stop("o:q-grinders/0")).not.toBeNull();
-  await expect.poll(() => document.activeElement).toBe(stop("s:q-grinders"));
-});
-
-test("with reduced motion a search opens and closes without moving", async () => {
-  document.documentElement.dataset.reduceMotion = "true";
-  try {
-    await mount(fixture.today());
-    stop("s:q-raycast")!.click();
-    await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
-    expect(running()).toBe(0);
-  } finally {
-    delete document.documentElement.dataset.reduceMotion;
-  }
-});
-
-test("a place too small for a card is a line whose links are intents", async () => {
-  const { intents } = await mount(fixture.thinPlaces());
-  expect(document.querySelector('[aria-label="Ana Clay Studio"]')!.classList).toContain("thin");
-  stop("p:q-studio/0/s-visit")!.click();
-  stop("p:q-studio/0/action:act0")!.click();
-  stop("p:q-studio/0")!.click();
-  expect(intents).toEqual([
-    { kind: "row", search: "q-studio", row: "s-visit" },
-    { kind: "row", search: "q-studio", row: "act0" },
-    { kind: "site", search: "q-studio", place: "0" },
-  ]);
-});
-
-test("a place with no tab open is drawn by its letter, never by asking its address", async () => {
-  await mount(fixture.thinPlaces(), { mark: () => null });
-  const studio = document.querySelector('[aria-label="Ana Clay Studio"]')!;
-  expect(studio.querySelector(".letter")?.textContent).toBe("A");
-});
-
-test("a menu row shows what the site already holds under it, asking for nothing", async () => {
-  const { intents } = await mount(fixture.today());
-  const developers = stop("p:q-payments/0/developers")!;
-  expect(stop("i:q-payments/developers/developers0")).toBeNull();
-  const row = developers.closest(".row")!;
-  expect(row.querySelector(".host")).toBeNull();
-  expect(row.querySelector('[aria-label="Show what is in Developers"]')).not.toBeNull();
-  expect(developers.getAttribute("aria-expanded")).toBe("false");
-
-  developers.click();
-  await expect.poll(() => stop("i:q-payments/developers/developers6")).not.toBeNull();
-  expect(stop("i:q-payments/developers/developers7")).toBeNull();
-  expect(document.querySelector('[aria-label="Developers"] [role="status"]')).toBeNull();
-  expect(document.querySelector(".lines .opening")).toBeNull();
-  expect(developers.getAttribute("aria-expanded")).toBe("true");
-  expect(intents).toEqual([]);
-
-  stop("i:q-payments/developers/developers1")!.click();
-  stop("i:q-payments/developers/more")!.click();
-  await expect.poll(() => stop("i:q-payments/developers/developers7")).not.toBeNull();
-  stop("p:q-payments/0/pricing")!.click();
-  expect(intents).toEqual([
-    { kind: "row", search: "q-payments", row: "developers1" },
-    { kind: "row", search: "q-payments", row: "pricing" },
-  ]);
-
-  developers.focus();
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.poll(() => document.activeElement).toBe(stop("i:q-payments/developers/developers0"));
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.poll(() => document.activeElement).toBe(developers);
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.poll(() => stop("i:q-payments/developers/developers0")).toBeNull();
-  await userEvent.keyboard("{Enter}");
-  await expect.poll(() => stop("i:q-payments/developers/developers0")).not.toBeNull();
-  expect(intents).toHaveLength(2);
+test("the stage can follow where the desk is seen from as it pans", async () => {
+  const views: { x: number; y: number; zoom: number }[] = [];
+  await mount(fixture.home([fixture.large()]), { onviewport: (view: never) => views.push(view) });
+  await expect.poll(() => views.length).toBeGreaterThan(0);
+  const before = views.at(-1)!;
+  document
+    .querySelector(".svelte-flow__pane")!
+    .dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+  await expect.poll(() => views.at(-1)!.y).not.toBe(before.y);
+  expect(views.at(-1)!.zoom).toBe(before.zoom);
 });

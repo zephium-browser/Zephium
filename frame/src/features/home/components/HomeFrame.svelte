@@ -2,6 +2,7 @@
   import { onMount, untrack, type Component, type ComponentProps } from "svelte";
   import * as m from "$shared/i18n/messages";
   import type { MapTarget } from "$shared/ipc/bindings";
+  import type { Rect, Viewport } from "$shared/canvas";
   import {
     home,
     suggest,
@@ -30,6 +31,8 @@
     onsearching,
     onheld,
     onready,
+    onviewport,
+    onwork,
   }: {
     /** How much of the top the field's band covers. */
     top?: number;
@@ -48,6 +51,10 @@
     onheld?: (held: HomeField | null) => void;
     /** Hands over the way in from the field. */
     onready?: (enter: () => void) => void;
+    /** Where the desk is seen from, as it pans and zooms. */
+    onviewport?: (view: Readonly<Viewport>) => void;
+    /** Where what is drawn stands on the desk; null once nothing is. */
+    onwork?: (work: Readonly<Rect> | null) => void;
   } = $props();
 
   onMount(() => home.retain());
@@ -246,6 +253,8 @@
           {mark}
           inset={{ top, bottom: foot }}
           onready={ready}
+          {onviewport}
+          {onwork}
         />{/if}
     </div>
   {/if}

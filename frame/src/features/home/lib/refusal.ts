@@ -21,3 +21,7 @@ export function refusal(reason: Refusal): string {
       return m.home_refused_unavailable();
   }
 }
+
+/** Why a section could not be read, and, when its search has ended, what opening it does. */
+export const sectionRefusal = (reason: Refusal): string =>
+  reason === "gone" ? `${refusal(reason)} ${m.home_search_again()}` : refusal(reason);

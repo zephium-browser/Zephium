@@ -39,8 +39,6 @@
 
   let {
     search,
-    canvas,
-    welcome = true,
     oncustomize,
     onaccount,
     ontasks,
@@ -48,10 +46,6 @@
   }: {
     /** The field that hangs in the notch. */
     search: Snippet;
-    /** What is drawn between the field and the figures: Home's searches. */
-    canvas?: Snippet;
-    /** The name and the time show; they leave once there are searches to draw. */
-    welcome?: boolean;
     /** Opens this page's settings. */
     oncustomize?: () => void;
     /** Opens the account in Settings, or straight onto buying credits. */
@@ -91,10 +85,10 @@
         })
       : null;
   });
-  let showWordmark = $derived(welcome && preferences.value("ui.newtab-wordmark") !== "false");
+  let showWordmark = $derived(preferences.value("ui.newtab-wordmark") !== "false");
   let showTrackers = $derived(preferences.value("ui.newtab-trackers") !== "false");
-  let showGreeting = $derived(welcome && preferences.value("ui.newtab-greeting") === "true");
-  let showClock = $derived(welcome && preferences.value("ui.newtab-clock") === "true");
+  let showGreeting = $derived(preferences.value("ui.newtab-greeting") === "true");
+  let showClock = $derived(preferences.value("ui.newtab-clock") === "true");
   let showDue = $derived(
     !incognito && preferences.enabled("tasks") && preferences.value("ui.newtab-tasks") === "true",
   );
@@ -440,8 +434,6 @@
     </svg>
   {/if}
 
-  {#if canvas}<div class="canvas" style:top={`${page.notch.height}px`}>{@render canvas()}</div>{/if}
-
   <!-- The band the field hangs in is the window's title bar: beside the
        field, it moves the window. -->
   <div
@@ -630,13 +622,6 @@
   .sky {
     position: absolute;
     inset: 0;
-  }
-
-  /* Home's searches, between the field and the figures. */
-  .canvas {
-    position: absolute;
-    inset-inline: 0;
-    inset-block-end: 0;
   }
 
   .page {

@@ -29,7 +29,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, HomeEntry } from "$features/tabs";
+  import { TabRail, HomeEntry, KeptApps } from "$features/tabs";
   import { loadHome } from "$features/home";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
@@ -59,7 +59,7 @@
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
   import { loadNewTabSearch } from "$features/search";
-  import { loadNewTab } from "$features/newtab";
+  import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
     ModeTabs,
     PrivateBar,
@@ -68,7 +68,6 @@
     SidebarSearch,
     SidebarNotice,
     UtilityTray,
-    WorkEntry,
   } from "$features/sidebar";
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
@@ -241,13 +240,51 @@
   // tab that is the space's Home draws its searches.
   let homeOn = $derived(tabs.homeOn());
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
+  // The desk is in front: no page, so nothing in the column acts on one.
+  let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
+  // An empty desk shows the kept apps large under its field; the left side does not repeat them.
+  let keptOnDesk = $derived(deskShown && !homeSearching);
   let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
   function selectHome(id: string) {
     if (inWork) void browserPage.open(null);
     tabs.activate(id);
+  }
+  // F6 takes the keyboard round the window's regions on the desk: the left
+  // side, what is on the desk, the field. Only the chrome hears it, so a page
+  // keeps the key.
+  type Region = { holds: (at: Element) => boolean; enter: () => void };
+  function regions(): Region[] {
+    const side = document.querySelector<HTMLElement>(".browser-sidebar");
+    const canvas = document.querySelector<HTMLElement>("[data-desk] .home-canvas");
+    const plate = document.querySelector<HTMLElement>("[data-desk] .field");
+    const list: Region[] = [];
+    if (side)
+      list.push({
+        holds: (at) => side.contains(at),
+        enter: () =>
+          side
+            .querySelector<HTMLElement>('[aria-current="page"], button:not(:disabled), input')
+            ?.focus(),
+      });
+    if (canvas && homeSearching)
+      list.push({ holds: (at) => canvas.contains(at), enter: () => homeEnter?.() });
+    if (plate) list.push({ holds: (at) => plate.contains(at), enter: () => homeField?.focus() });
+    return list;
+  }
+  function cycleRegion(event: KeyboardEvent) {
+    if (event.key !== "F6" || event.defaultPrevented || !deskShown) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const list = regions();
+    if (list.length === 0) return;
+    event.preventDefault();
+    const active = document.activeElement;
+    const at = active ? list.findIndex((region) => region.holds(active)) : -1;
+    const step = event.shiftKey ? -1 : 1;
+    const next = at === -1 ? (step > 0 ? 0 : list.length - 1) : at + step;
+    list[(next + list.length) % list.length]!.enter();
   }
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(
@@ -281,6 +318,10 @@
   // it, so the first frame is already split the way the measured one will be.
   let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
   let beside = $derived(Math.max(1, Math.floor((besideRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP))));
+  // At the top of the column the kept apps have its whole width.
+  let keptColumns = $derived(
+    Math.max(1, Math.floor((sidebarWidth() + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
+  );
   let dockColumns = $derived(
     Math.max(1, Math.floor((besideRoom + SHELF_LEAD + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
   );
@@ -352,6 +393,7 @@
     handledCommand = command.seq;
     untrack(() => {
       if (command.id === "split.choose") chooseSplit();
+      if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
@@ -453,18 +495,75 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={escapeSplit} />
+<svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
 
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
-{#snippet workBeside()}<WorkEntry />{/snippet}
-{#snippet workBesideRail()}<WorkEntry compact />{/snippet}
-{#snippet homeCanvas()}<LazyView
+<!-- Under the desk's name, the apps a person keeps: every one, in even rows. -->
+{#snippet pageAddress()}<div class="address-slot" hidden={deskShown} inert={deskShown}>
+    <AddressField compact={false}>
+      {#snippet trailing(page)}
+        <UtilityTray
+          label={page === null
+            ? m.utilities()
+            : page.warning
+              ? m.site_info_label_status({ status: page.warning })
+              : m.site_info_label()}
+          warning={page?.warning}
+        >
+          {#snippet children(open)}
+            {#snippet siteHead(name: string | null, control?: Snippet)}
+              <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
+            {/snippet}
+            <BlockerShield {open} head={page ? siteHead : undefined} />
+            <ExtensionsSection />
+            <SiteDetails {page} {open} />
+          {/snippet}
+        </UtilityTray>
+      {/snippet}
+    </AddressField>
+  </div>
+{/snippet}
+
+{#snippet railKept()}<div class="rail-kept">
+    <EssentialsRail entries={railEssentials} onSelect={selectTab} />
+  </div>{/snippet}
+
+{#snippet keptTop()}<div
+    class="dock-sites kept-top"
+    data-essentials-drop
+    data-over={tabDrag.overEssentials()}
+    data-empty={tree.favorites.length === 0}
+    hidden={(tree.favorites.length === 0 || keptOnDesk) && tabDrag.draggedId() === null}
+  >
+    {#if tree.favorites.length === 0 || keptOnDesk}<span class="dock-sites-hint"
+        >{m.essential_drop_hint()}</span
+      >{/if}
+    <TabList
+      entries={tree.favorites}
+      section="favorites"
+      variant="essentials"
+      columns={keptColumns}
+      flow="down"
+      label={m.essentials()}
+      {splitting}
+      onSelect={selectEssential}
+      >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+    >
+  </div>
+  {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+      {m.essential_move_failed()}
+    </p>{/if}{/snippet}
+{#snippet homeCanvas(stage: DeskStage)}<LazyView
     loader={loadHome}
     loadingLabel={m.surface_loading()}
     failureLabel={m.surface_render_failed()}
     retryLabel={m.surface_retry()}
     >{#snippet children(Home)}<Home
+        top={stage.top}
+        foot={stage.foot}
+        onviewport={stage.onviewport}
+        onwork={stage.onwork}
         kept={!incognito}
         onfield={() => homeField?.focus()}
         onask={(text) => homeField?.ask(text)}
@@ -495,13 +594,28 @@
   <Sidebar
     >{#snippet browserBody(compact)}
       {#if compact && (inWork || besideRail)}
-        {#if !inWork && !(toolPage && !paneled)}<AddressField {compact} /><StoreInstallRail />{/if}
+        {#if !inWork && !(toolPage && !paneled)}<div
+            class="address-slot"
+            hidden={deskShown}
+            inert={deskShown}
+          >
+            <AddressField {compact} /><StoreInstallRail />
+          </div>{/if}
         {#if paneled && IS_WINDOWS}
-          {#if browserPage.currentPage() === "settings"}<ModeTabs compact standalone />{/if}
+          {#if browserPage.currentPage() === "settings" && !homeOn}<ModeTabs
+              compact
+              standalone
+            />{/if}
           <div class="rail-search"><SidebarSearch /></div>
-        {:else if paneled}<ModeTabs compact standalone />{/if}
-      {:else if compact}<AddressField {compact} /><StoreInstallRail />
-      {:else if homeOn}<div class="sidebar-head"><HomeEntry onSelect={selectHome} /></div>
+        {:else if paneled && !homeOn}<ModeTabs compact standalone />{/if}
+      {:else if compact}<div class="address-slot" hidden={deskShown} inert={deskShown}>
+          <AddressField {compact} /><StoreInstallRail />
+        </div>
+      {:else if homeOn}{@render pageAddress()}
+        <div class="sidebar-head desk-head">
+          <HomeEntry onSelect={selectHome} />
+        </div>
+        {#if !incognito}{@render keptTop()}{/if}
       {:else if !incognito && preferences.enabled("work")}<div class="sidebar-head">
           <ModeTabs />
         </div>{/if}
@@ -516,6 +630,9 @@
               switcher={besideRail && !inWork ? openSwitcher : undefined}
               spaces={!inWork}
               roomy={besideRail || inWork}
+              kept={homeOn && !inWork && !besideRail && !keptOnDesk && railEssentials.length > 0
+                ? railKept
+                : undefined}
             />
           {:else}
             <!--
@@ -523,27 +640,7 @@
             whole column, field included; the tray rides the field itself,
             because everything in it acts on the page the field names.
           -->
-            <AddressField {compact}>
-              {#snippet trailing(page)}
-                <UtilityTray
-                  label={page === null
-                    ? m.utilities()
-                    : page.warning
-                      ? m.site_info_label_status({ status: page.warning })
-                      : m.site_info_label()}
-                  warning={page?.warning}
-                >
-                  {#snippet children(open)}
-                    {#snippet siteHead(name: string | null, control?: Snippet)}
-                      <SiteHead {page} label={name}>{@render control?.()}</SiteHead>
-                    {/snippet}
-                    <BlockerShield {open} head={page ? siteHead : undefined} />
-                    <ExtensionsSection />
-                    <SiteDetails {page} {open} />
-                  {/snippet}
-                </UtilityTray>
-              {/snippet}
-            </AddressField>
+            {#if !homeOn}{@render pageAddress()}{/if}
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 
@@ -587,16 +684,15 @@
           roomy={besideRail}
           tools={!inWork}
           foot={inWork ? accountFoot : undefined}
-          beside={homeOn ? workBesideRail : undefined}
         >
-          {#snippet sites()}<EssentialsRail
-              entries={railEssentials}
-              onSelect={selectTab}
-            />{/snippet}
+          {#snippet sites()}{#if !homeOn || besideRail}<EssentialsRail
+                entries={railEssentials}
+                onSelect={selectTab}
+              />{/if}{/snippet}
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock beside={homeOn ? workBeside : undefined}>
+        <PrivateBar />{:else if homeOn}<Dock />{:else}<Dock>
           {#snippet above()}
             <div
               class="dock-sites"
@@ -706,37 +802,51 @@
       page and the new tab never changes the window's shape. The inline start
       inset matches the core layout gap between chrome and content.
     -->
-      <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab>
-        <!-- New Tab paints its own ground, so its dock can open onto the frame. -->
-        <div class="content-pane h-full w-full overflow-hidden" data-ground="own">
-          <LazyView
-            loader={loadNewTab}
+      {#snippet field()}{#key tabs.activeId()}<LazyView
+            loader={loadNewTabSearch}
             loadingLabel={m.surface_loading()}
             failureLabel={m.surface_render_failed()}
             retryLabel={m.surface_retry()}
-            >{#snippet children(NewTab)}<NewTab
-                canvas={homeShown ? homeCanvas : undefined}
-                welcome={!(homeShown && homeSearching)}
-                oncustomize={openSettings}
-                onaccount={openAccount}
-                ontasks={() => void browserPage.open("tasks")}
-                ontime={() => void browserPage.open("time")}
-                >{#snippet search()}{#key tabs.activeId()}<LazyView
-                      loader={loadNewTabSearch}
-                      loadingLabel={m.surface_loading()}
-                      failureLabel={m.surface_render_failed()}
-                      retryLabel={m.surface_retry()}
-                      >{#snippet children(Search)}<Search
-                          tabId={tabs.activeId()}
-                          {loadMenu}
-                          onsettings={openSearchSettings}
-                          home={homeShown ? () => homeHeld : undefined}
-                          onleave={homeShown ? () => homeEnter?.() : undefined}
-                          onready={(field) => (homeField = field)}
-                        />{/snippet}</LazyView
-                    >{/key}{/snippet}</NewTab
-              >{/snippet}</LazyView
-          >
+            >{#snippet children(Search)}<Search
+                tabId={tabs.activeId()}
+                {loadMenu}
+                onsettings={openSearchSettings}
+                home={homeShown ? () => homeHeld : undefined}
+                onleave={homeShown ? () => homeEnter?.() : undefined}
+                onready={(next) => (homeField = next)}
+                opens={homeShown && homeSearching ? "up" : "down"}
+              />{/snippet}</LazyView
+          >{/key}{/snippet}
+      <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
+        <!-- New Tab paints its own ground, so its dock can open onto the frame. -->
+        <div class="content-pane h-full w-full overflow-hidden" data-ground="own">
+          {#if homeShown}<LazyView
+              loader={loadDesk}
+              loadingLabel={m.surface_loading()}
+              failureLabel={m.surface_render_failed()}
+              retryLabel={m.surface_retry()}
+              >{#snippet children(Desk)}<Desk
+                  search={field}
+                  canvas={homeCanvas}
+                  docked={homeSearching}
+                  >{#snippet kept()}{#if !incognito}<KeptApps
+                        entries={tree.favorites}
+                        onSelect={selectEssential}
+                      />{/if}{/snippet}</Desk
+                >{/snippet}</LazyView
+            >{:else}<LazyView
+              loader={loadNewTab}
+              loadingLabel={m.surface_loading()}
+              failureLabel={m.surface_render_failed()}
+              retryLabel={m.surface_retry()}
+              >{#snippet children(NewTab)}<NewTab
+                  oncustomize={openSettings}
+                  onaccount={openAccount}
+                  ontasks={() => void browserPage.open("tasks")}
+                  ontime={() => void browserPage.open("time")}
+                  search={field}
+                />{/snippet}</LazyView
+            >{/if}
         </div>
       </main>
     {/if}
@@ -846,6 +956,38 @@
   .stage-column > :global(main) {
     flex: 1;
     min-height: 0;
+  }
+
+  /* The desk reaches the window's foot, where its field docks into the edge. */
+  main[data-desk] {
+    margin-block-end: -8px;
+  }
+
+  /* The address stays mounted behind the desk, where native still reads it. */
+  .address-slot {
+    display: contents;
+  }
+
+  .address-slot[hidden] {
+    display: none;
+  }
+
+  /* In icons only, the kept apps follow the desk at the head of the column. */
+  .rail-kept {
+    position: relative;
+    flex: none;
+    display: flex;
+    justify-content: center;
+    margin-block: 2px 12px;
+  }
+
+  .rail-kept::after {
+    position: absolute;
+    inset-block-end: -7px;
+    inset-inline: 30%;
+    block-size: 1px;
+    background: var(--color-border);
+    content: "";
   }
 
   .rail-search {

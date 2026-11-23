@@ -23,6 +23,9 @@ for (const file of files) {
         "--shadow-float",
         "--shadow-thumb",
         "--shadow-thumb-grab",
+        // The desk's objects and its free-standing field rest on the ground.
+        "--shadow-object",
+        "--shadow-control-plane",
       ].includes(prop)
     )
       return;

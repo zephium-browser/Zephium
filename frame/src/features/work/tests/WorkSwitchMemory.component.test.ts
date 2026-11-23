@@ -286,6 +286,10 @@ function admit(part: Raw, id: string, title: string, touched: number) {
     name: title,
     requests: [],
     touched_ms: String(touched),
+    opened_ms: String(touched),
+    searches: 0,
+    pages: 0,
+    pictures: 0,
     empty: !snapshot.elements.length,
   };
   native.summaries.push(summary);

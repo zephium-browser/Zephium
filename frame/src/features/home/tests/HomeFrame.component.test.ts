@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
@@ -68,6 +68,8 @@ afterEach(() => cleanup());
 const nodes = () => document.querySelectorAll(".svelte-flow__node").length;
 const stop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
+const twice = (element: HTMLElement) =>
+  element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
 const drawn = () => expect.poll(nodes, { timeout: 10_000 }).toBeGreaterThan(2);
 const named = (name: string) => harness.calls.filter((call) => call[0] === name);
 const changed = () => emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
@@ -166,10 +168,13 @@ test("clicks go to native by ids, and a refusal is said quietly", async () => {
   harness.searches = fixture.todayWire();
   await mount();
   await drawn();
+  // A click selects; a double click opens. A profile is a plain control.
   stop("p:q-payments/0/pricing")!.click();
-  stop("a:q-payments/1")!.click();
+  expect(harness.calls).toEqual([]);
+  twice(stop("p:q-payments/0/pricing")!);
+  twice(stop("a:q-payments/1")!);
   stop("e:q-payments/0/git_hub")!.click();
-  stop("s:q-payments")!.click();
+  twice(stop("s:q-payments")!);
   await expect.poll(() => harness.calls.length).toBe(4);
   expect(harness.calls).toEqual([
     ["open", "q-payments", 0, { kind: "entry", id: "pricing" }],
@@ -179,7 +184,7 @@ test("clicks go to native by ids, and a refusal is said quietly", async () => {
   ]);
   expect(JSON.stringify(harness.calls)).not.toMatch(/https?:|\.com/u);
   harness.settled = { outcome: "rejected", disposition: { reason: "home_search_unknown" } };
-  stop("p:q-payments/0")!.click();
+  twice(stop("p:q-payments/0")!);
   await expect
     .poll(() => document.querySelector('[role="status"]')?.textContent ?? "")
     .toContain("This search has ended.");
@@ -190,9 +195,10 @@ test("a row whose map has gone offers to search again with the same words", asyn
   harness.inside = { accepted: false, refusal: "map_gone" };
   const { asked } = await mount();
   await drawn();
-  document.querySelector<HTMLElement>('[aria-label="Show what is in Payments"]')!.click();
+  stop("p:q-stripe/0/payments")!.focus();
+  await userEvent.keyboard("{ArrowRight}");
   await expect.poll(() => document.body.textContent ?? "").toContain("Search again");
-  stop("i:q-stripe/payments")!.click();
+  twice(stop("p:q-stripe/0/payments")!);
   expect(asked).toEqual(["stripe pricing"]);
 });
 
@@ -227,12 +233,9 @@ test("forgetting the last search brings the welcome back", async () => {
   harness.searches = [fixture.raycast(), fixture.grinders()];
   const { said } = await mount();
   await drawn();
-  document
-    .querySelector<HTMLElement>(
-      '[aria-label="Remove best espresso grinder for beginners from Home"]',
-    )!
-    .click();
-  await expect.poll(() => named("forget")).toEqual([["forget", "q-grinders"]]);
+  stop("s:q-raycast")!.focus();
+  await userEvent.keyboard("{Delete}");
+  await expect.poll(() => named("forget")).toEqual([["forget", "q-raycast"]]);
   harness.searches = [];
   changed();
   await expect.poll(() => said.at(-1)).toBe(false);

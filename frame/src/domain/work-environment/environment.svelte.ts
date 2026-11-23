@@ -257,18 +257,31 @@ export class WorkEnvironmentSession {
     this.snapshot = snapshot;
     this.selected = snapshot.id;
     const known = this.works.find((work) => work.id === snapshot.id);
+    // What only the list says (its runs, when the desk was opened, the desk's
+    // searches and pages) is kept from the last list until the change event
+    // reads it again. A work not listed yet says none of it, and is never
+    // taken for an empty one, since its desk may hold searches.
     this.works = [
       {
         name: null,
         requests: [],
         touched_ms: "0",
+        opened_ms: "0",
+        searches: 0,
+        pages: 0,
+        pictures: 0,
         ...known,
         id: snapshot.id,
         space: snapshot.space,
         title: snapshot.title,
         lifecycle: snapshot.lifecycle,
         revision: snapshot.revision,
-        empty: !snapshot.elements.length && !snapshot.areas.length,
+        empty:
+          !!known &&
+          !snapshot.elements.length &&
+          !snapshot.areas.length &&
+          known.searches === 0 &&
+          known.pages === 0,
       },
       ...this.works.filter((work) => work.id !== snapshot.id),
     ].slice(0, 256);

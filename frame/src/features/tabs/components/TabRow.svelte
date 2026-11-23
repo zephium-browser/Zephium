@@ -6,7 +6,7 @@
 
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Cancel01Icon, Home01Icon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon, DeskIcon } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import type { TabView } from "$shared/ipc/bindings";
   import FavIcon from "$shared/ui/FavIcon";
@@ -90,7 +90,7 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
-    aria-label={home ? m.home_entry() : tab.title || m.untitled_tab()}
+    aria-label={home ? m.desk_name() : tab.title || m.untitled_tab()}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -99,9 +99,9 @@
     onclick={(event) => onSelect(tab.id, event)}
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
-    {#if home}<span class="home-mark"><Icon icon={Home01Icon} size={16} /></span><span
+    {#if home}<span class="home-mark"><Icon icon={DeskIcon} size={16} /></span><span
         class="tab-label"
-        aria-hidden="true">{m.home_entry()}</span
+        aria-hidden="true">{m.desk_name()}</span
       >{:else}<FavIcon
         image={favicons.image(tab.icon)}
         tone={favicons.tone(tab.icon)}

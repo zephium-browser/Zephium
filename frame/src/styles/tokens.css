@@ -423,6 +423,41 @@
   /* Light crossing the name on the new tab as it arrives. */
   --color-glint: rgb(255 255 255 / 0.34);
 
+  /* The desk's three planes. The ground is the window's own material with a
+     field of dots on it, and a breath of light where the work is; objects
+     rest on the ground with a soft layered shadow and a surface a step above
+     it; controls (the field, the left side) are the material itself, lifted
+     only as far as they must be to be found. No plane draws an edge. */
+  --ground-dot: rgb(255 255 255 / 0.3);
+  --ground-light: rgb(255 255 255 / 0.028);
+  --object-surface: #2a2a2f;
+  --shadow-object:
+    0 0.5px 1px rgb(0 0 0 / 0.3), 0 3px 8px -2px rgb(0 0 0 / 0.26),
+    0 14px 32px -12px rgb(0 0 0 / 0.4);
+  --control-plane: rgb(255 255 255 / 0.058);
+  --control-plane-top: rgb(255 255 255 / 0.082);
+  --control-plane-focus: rgb(255 255 255 / 0.075);
+  --shadow-control-plane:
+    0 1px 1.5px rgb(0 0 0 / 0.28), 0 4px 10px -4px rgb(0 0 0 / 0.3),
+    0 18px 40px -16px rgb(0 0 0 / 0.6);
+
+  /* What the desk's tree draws on the object plane: its nodes, the paper of
+     a page drawn from what was read, and the lines between them. */
+  --home-object: var(--color-surface);
+  --home-object-open: color-mix(in oklab, var(--color-surface) 92%, var(--color-text));
+  --home-object-soft: color-mix(in oklab, var(--color-surface) 70%, transparent);
+  --home-paper: var(--color-raised);
+  --home-paper-field: var(--color-fill);
+  --home-line: color-mix(in oklab, var(--color-text) 15%, transparent);
+  --home-line-lit: color-mix(in oklab, var(--color-text) 60%, transparent);
+  --home-node-radius: var(--radius-control);
+  --home-row-radius: var(--radius-row);
+  --home-child-radius: var(--radius-inset);
+  --home-sheet-radius: var(--radius-row);
+  --shadow-home-object:
+    0 1px 1px var(--black-a22), 0 2px 3px var(--black-a18), 0 4px 3px -2px var(--black-a14);
+  --shadow-home-soft: 0 1px 1px var(--black-a14);
+
   /* A small control riding the corner of something else. */
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(0 0 0 / 0.18);
 
@@ -793,6 +828,26 @@
   --shine: inset 0 1px 0 0 rgb(255 255 255 / 0.3);
   --shine-top: inset 0 1px 0 0 rgb(255 255 255 / 0.55);
   --shadow-sheet: 0 -10px 40px -20px rgb(24 24 27 / 0.14);
+  --ground-dot: rgb(24 24 27 / 0.26);
+  --ground-light: rgb(255 255 255 / 0.4);
+  --object-surface: #fdfdfe;
+  --shadow-object:
+    0 0.5px 1px rgb(24 24 27 / 0.08), 0 3px 8px -2px rgb(24 24 27 / 0.07),
+    0 14px 32px -12px rgb(24 24 27 / 0.14);
+  --control-plane: rgb(255 255 255 / 0.66);
+  --control-plane-top: rgb(255 255 255 / 0.8);
+  --control-plane-focus: rgb(255 255 255 / 0.84);
+  --shadow-control-plane:
+    0 1px 1.5px rgb(24 24 27 / 0.06), 0 4px 10px -4px rgb(24 24 27 / 0.06),
+    0 18px 40px -16px rgb(24 24 27 / 0.18);
+  --home-object-open: color-mix(in oklab, var(--color-surface) 96%, var(--color-text));
+  --home-object-soft: color-mix(in oklab, var(--color-surface) 78%, transparent);
+  --home-paper: var(--color-surface);
+  --home-line: color-mix(in oklab, var(--color-text) 17%, transparent);
+  --home-line-lit: color-mix(in oklab, var(--color-text) 55%, transparent);
+  --shadow-home-object:
+    0 0.5px 1px var(--ink-a9), 0 1px 3px var(--ink-a7), 0 4px 3px -2px var(--ink-a5);
+  --shadow-home-soft: 0 0.5px 1px var(--ink-a7);
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(24 24 27 / 0.14);
   --color-glint: rgb(255 255 255 / 0.62);
 

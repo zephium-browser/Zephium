@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Home01Icon } from "@hugeicons/core-free-icons";
+  import { DeskIcon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import { tabs } from "$domain/tabs";
   import TabRow from "./TabRow.svelte";
@@ -11,7 +11,7 @@
   const none = () => {};
 </script>
 
-<ul class="home-entry" role="list" aria-label={m.home_entry()}>
+<ul class="home-entry" role="list" aria-label={m.desk_name()}>
   {#if home}
     <TabRow
       tab={home}
@@ -33,7 +33,7 @@
   {:else}
     <li class="open">
       <button type="button" onclick={tabs.open}
-        ><Icon icon={Home01Icon} size={16} /><span>{m.home_entry()}</span></button
+        ><Icon icon={DeskIcon} size={16} /><span>{m.desk_name()}</span></button
       >
     </li>
   {/if}

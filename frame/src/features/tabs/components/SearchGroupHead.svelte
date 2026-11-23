@@ -2,6 +2,8 @@
   import * as m from "$shared/i18n/messages";
   import { commands } from "$shared/ipc/bindings";
   import { settle } from "$domain/operations";
+  import { Search01Icon } from "@hugeicons/core-free-icons";
+  import Icon from "$shared/ui/Icon";
 
   let {
     search,
@@ -11,21 +13,25 @@
   }: { search: string; text: string; motionKey?: string; class?: string } = $props();
 </script>
 
-<!-- What the pages under it were found by. It takes nothing dropped on it and
-     folds nothing; it shows Home at that search, which native settles. -->
+<!-- A branch of the desk's outline: the search, with the pages found by it
+     hanging under it. It takes nothing dropped on it; it shows the desk at
+     that search, which native settles. -->
 <li class={["search-head", className]} data-motion-key={motionKey}>
   <button
     type="button"
     aria-label={m.home_search_group({ text })}
     onclick={() => void settle(commands.homeFocusSearch(search))}
-    ><span dir="auto">{text}</span></button
+    ><span class="glyph" aria-hidden="true"><Icon icon={Search01Icon} size={14} /></span><span
+      class="text"
+      dir="auto">{text}</span
+    ></button
   >
 </li>
 
 <style>
   .search-head {
     display: flex;
-    margin-block-start: 6px;
+    margin-block-start: 4px;
   }
 
   .search-head:first-child {
@@ -37,22 +43,35 @@
     flex: 1;
     align-items: center;
     min-width: 0;
-    height: 24px;
-    padding-inline: 10px;
+    gap: 10px;
+    height: 30px;
+    padding-inline: 9px 8px;
     border: 0;
     border-radius: var(--radius-row);
     background: transparent;
-    color: var(--color-faint);
+    color: var(--color-label-secondary);
     font: inherit;
-    font-size: var(--text-caption);
+    font-size: 12.5px;
     font-weight: 600;
+    letter-spacing: -0.003em;
     text-align: start;
     cursor: default;
-    transition: color var(--motion-fast) var(--ease-out);
+    transition:
+      color var(--motion-fast) var(--ease-out),
+      background-color var(--motion-fast) var(--ease-out);
   }
 
   button:hover {
+    background: var(--row-hover);
     color: var(--color-text);
+  }
+
+  .glyph {
+    display: grid;
+    flex: none;
+    place-items: center;
+    inline-size: 14px;
+    color: var(--color-faint);
   }
 
   button:focus-visible {
@@ -60,7 +79,7 @@
   }
 
   /* The fade sits at the column's edge, so only words that reach it fade. */
-  span {
+  .text {
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -68,7 +87,7 @@
     mask-image: var(--mask-fade-end);
   }
 
-  span:dir(rtl) {
+  .text:dir(rtl) {
     mask-image: var(--mask-fade-end-rtl);
   }
 
@@ -83,7 +102,7 @@
   }
 
   @media (forced-colors: active) {
-    span {
+    .text {
       mask-image: none;
     }
   }

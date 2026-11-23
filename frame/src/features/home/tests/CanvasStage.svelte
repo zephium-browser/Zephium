@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import type { IconRef } from "$shared/ipc/bindings";
   import type { HomeModel, Place } from "$domain/home";
   import HomeCanvas from "../components/HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
@@ -12,6 +13,10 @@
     marked = null,
     show = null,
     mark,
+    icon,
+    onselect,
+    inset,
+    onviewport,
   }: {
     home: HomeModel;
     onintent?: (intent: HomeIntent) => void;
@@ -20,6 +25,10 @@
     /** A search to show, as native asks after a page of it closes. */
     show?: string | null;
     mark?: (place: Place) => ImageData | null;
+    icon?: (ref: IconRef) => ImageData | null;
+    onselect?: (selected: readonly string[]) => void;
+    inset?: { top: number; bottom: number };
+    onviewport?: (view: Readonly<{ x: number; y: number; zoom: number }>) => void;
   } = $props();
 
   // The canvas as the stage holds it: which searches are open is the stage's to say.
@@ -47,6 +56,10 @@
     {onintent}
     {onready}
     {mark}
+    {icon}
+    {onselect}
+    {inset}
+    {onviewport}
   />
 </div>
 

@@ -1,26 +1,29 @@
 <script lang="ts">
-  import type { Row } from "$domain/home";
-  let { row, x, y }: { row: Row; x: number; y: number } = $props();
+  import type { Tip } from "../lib/tip";
+
+  let { tip, x, y }: { tip: Tip; x: number; y: number } = $props();
 </script>
 
 <div class="hover" role="tooltip" style:left={`${x}px`} style:top={`${y}px`}>
-  <p class="title" dir="auto">{row.label}</p>
-  {#if row.host}<p class="host" dir="auto">{row.host}</p>{/if}
-  {#if row.known.length}
+  <p class="kind">{tip.kind}</p>
+  <p class="title" dir="auto">{tip.title}</p>
+  {#if tip.host}<p class="host" dir="auto">{tip.host}</p>{/if}
+  {#if tip.note}<p class="note">{tip.note}</p>{/if}
+  {#if tip.known.length}
     <ul>
-      {#each row.known as section (section.id)}<li dir="auto">{section.label}</li>{/each}
+      {#each tip.known as section (section.id)}<li dir="auto">{section.label}</li>{/each}
     </ul>
   {/if}
 </div>
 
 <style>
-  /* Only what is already held about the row: nothing here asks for more. */
   .hover {
     position: absolute;
     z-index: 4;
     box-sizing: border-box;
-    inline-size: 260px;
-    padding: 12px 14px;
+    inline-size: max-content;
+    max-inline-size: 280px;
+    padding: 10px 13px 11px;
     border-radius: var(--radius-card);
     background: var(--color-raised);
     box-shadow: var(--shadow-popover);
@@ -33,24 +36,43 @@
     margin: 0;
   }
 
+  .kind {
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    line-height: 15px;
+  }
+
   .title {
+    display: -webkit-box;
     overflow: hidden;
     font-size: var(--text-body);
     font-weight: 600;
+    line-height: 17px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  .host {
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: var(--text-label);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .host {
-    color: var(--color-faint);
+  .note {
+    margin-block-start: 6px;
+    color: var(--color-muted);
     font-size: var(--text-label);
+    line-height: 16px;
   }
 
   ul {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    margin: 10px 0 0;
+    margin: 8px 0 0;
     padding: 0;
     list-style: none;
   }

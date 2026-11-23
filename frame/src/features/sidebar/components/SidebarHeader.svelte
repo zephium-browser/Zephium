@@ -28,6 +28,8 @@
     pageControls = true,
     launcher = false,
     search = true,
+    modes = true,
+    onexpand,
   }: {
     compact: boolean;
     ontoggle: () => void;
@@ -37,6 +39,10 @@
     launcher?: boolean;
     /** Tab search in the rail's head; a tool in full has no tabs to search. */
     search?: boolean;
+    /** The Browse | Work switch; the one environment has none. */
+    modes?: boolean;
+    /** Set when icons only is the person's own width: the way back to the full side. */
+    onexpand?: () => void;
   } = $props();
 
   let active = $derived(tabs.activeTab());
@@ -121,7 +127,13 @@
     {:else if IS_MAC}
       <div style:height="8px" aria-hidden="true"></div>
     {/if}
-    <ModeTabs compact />
+    {#if onexpand}<IconButton
+        icon={SidebarLeftIcon}
+        label={m.sidebar_show_full()}
+        size={15}
+        buttonSize={26}
+        onclick={onexpand}
+      />{:else if modes}<ModeTabs compact />{/if}
     {#if pageControls || search}<div class="flex items-center gap-0.5">
         <!-- Its menu acts on the page and the column's shape; Work has neither. -->
         {#if pageControls}<IconButton
@@ -151,7 +163,7 @@
          column back, so a second way to the same shape would only crowd the
          lights; search stands there instead. -->
     {#if launcher && IS_WINDOWS}<span class="flex w-14 shrink-0 justify-center"
-        ><ModeTabs compact /></span
+        >{#if modes}<ModeTabs compact />{/if}</span
       >{:else if launcher}<span class="ms-1.5 flex"><SidebarSearch /></span>{:else}<IconButton
         icon={SidebarLeftIcon}
         label={m.ui_compact_mode()}
@@ -189,7 +201,7 @@
           shape="rounded"
           buttonSize={28}
           size={16}
-          disabled={active === undefined}
+          disabled={!active?.url}
           onclick={tabs.reloadActive}
         />
       </div>{/if}

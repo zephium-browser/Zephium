@@ -17,6 +17,7 @@
     isHidden,
     sidebarResizeActive,
     sidebarResizeSettlement,
+    setMode,
     toggleMode,
   } from "$session/sidebar-mode.svelte";
   import { commands } from "$shared/ipc/bindings";
@@ -489,6 +490,12 @@
     });
   });
   let width = $derived(railed ? COMPACT_WIDTH : effectiveWidth());
+  // With the desk in front there is no page for back, forward or reload to act on.
+  let deskInFront = $derived(
+    tabs.homeOn() && !!tabs.activeTab()?.home && browserPage.currentPage() === null,
+  );
+  // Icons only, as the person's own width, offers the way back to the full side.
+  let chosenCompact = $derived(isCompact() && !railed && tool === null && !fullColumnShown());
 
   // Dispatch runs untracked and behind a sequence guard. Handlers read the
   // state they mutate (the sidebar shape, the tab projection), so a tracked
@@ -596,8 +603,10 @@
       compact={headerCompact}
       launcher={tool !== null && !fullColumnShown()}
       ontoggle={toggleShape}
-      pageControls={!railed}
+      pageControls={!railed && !deskInFront}
       search={!railed || inWork}
+      modes={!tabs.homeOn()}
+      onexpand={chosenCompact ? () => setMode("default") : undefined}
     />{/if}
   <div
     bind:this={columns}
