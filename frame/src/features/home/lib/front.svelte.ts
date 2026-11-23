@@ -1,5 +1,5 @@
 /**
- * Which search Home draws open: one at a time. The newest opens of itself;
+ * Which search Home draws open: one at a time. Today's newest opens of itself;
  * one the person opened, or native showed, takes its place until a newer
  * search arrives or they open another.
  */
@@ -10,6 +10,8 @@ export class Front {
   manual = $state<string | null>(null);
   /** The search the view last went to, counted so the same one can be asked for again. */
   centre = $state.raw<{ search: string; serial: number } | null>(null);
+  /** Counted each time the person asks for the desk as it rests. */
+  rested = $state(0);
   private newest: string | null | undefined = undefined;
   private serial = 0;
 
@@ -26,6 +28,8 @@ export class Front {
     }
     const first = this.newest === undefined;
     this.newest = newest;
+    // The day turning over leaves the search in front where it is.
+    if (newest === null && this.auto !== null && held.has(this.auto)) return false;
     this.auto = newest;
     // Asking something new is the person's latest word on what is in front.
     if (!first) this.manual = null;
@@ -35,6 +39,12 @@ export class Front {
   /** The person opened a search: it is the one open. */
   choose(search: string) {
     this.manual = search === this.auto ? null : search;
+  }
+
+  /** The person asked for the desk itself: nothing they opened stays open. */
+  rest() {
+    this.manual = null;
+    this.rested++;
   }
 
   /** Native asked for a search to be shown: open it and go to it. */

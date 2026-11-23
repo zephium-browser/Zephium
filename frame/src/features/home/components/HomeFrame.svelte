@@ -24,6 +24,8 @@
   let {
     top = 0,
     foot = 82,
+    rest = null,
+    rested = 0,
     kept = true,
     load = () => import("./HomeCanvas.svelte"),
     onfield,
@@ -38,6 +40,10 @@
     top?: number;
     /** How much of the foot the page's figures cover. */
     foot?: number;
+    /** Where the trail starts on a day with no searches yet, under the day's words. */
+    rest?: number | null;
+    /** Counted each time the person asks for the desk while it is in front. */
+    rested?: number;
     /** False in a private window, where nothing searched is remembered. */
     kept?: boolean;
     load?: () => Promise<{ default: Canvas }>;
@@ -45,8 +51,8 @@
     onfield?: () => void;
     /** Asks the same words again, as the field would. */
     onask?: (text: string) => void;
-    /** Whether there are searches to draw, so the welcome can leave. */
-    onsearching?: (searching: boolean) => void;
+    /** Whether there are searches to draw, and whether the day is still untouched with none open. */
+    onsearching?: (searching: boolean, fresh: boolean) => void;
     /** What the field may offer from Home: the rows of the search in front first. */
     onheld?: (held: HomeField | null) => void;
     /** Hands over the way in from the field. */
@@ -65,17 +71,23 @@
   );
   let searched = $derived(entries.length > 0);
   // Said once native has answered, so the welcome does not flash back while Home is read again.
-  $effect(() => {
-    if (home.ready()) onsearching?.(searched);
-  });
-
   const front = new Front();
+  $effect(() => {
+    if (home.ready())
+      onsearching?.(searched, model.today.entries.length === 0 && front.lead === null);
+  });
+  let asked: number | null = null;
+  $effect(() => {
+    const now = rested;
+    if (asked !== null && now !== asked) untrack(() => front.rest());
+    asked = now;
+  });
   // A search that arrived while Home was drawn: its results page may stand in for it, once.
   let fresh = $state.raw<{ search: string; acted: boolean } | null>(null);
   const resulted: Record<string, true> = {};
   $effect.pre(() => {
     if (!home.ready()) return;
-    const newest = entries.find((entry) => entry.kind !== "address")?.id ?? null;
+    const newest = model.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
     const held = new Set(entries.map((entry) => entry.id));
     untrack(() => {
       if (front.follow(newest, held) && newest) fresh = { search: newest, acted: false };
@@ -252,6 +264,8 @@
           onintent={act}
           {mark}
           inset={{ top, bottom: foot }}
+          {rest}
+          rested={front.rested}
           onready={ready}
           {onviewport}
           {onwork}

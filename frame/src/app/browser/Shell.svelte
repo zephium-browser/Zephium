@@ -234,11 +234,15 @@
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
+  let homeFresh = $state(false);
+  let homeRested = $state(0);
   let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
   function selectHome(id: string) {
     if (inWork) void browserPage.open(null);
+    // Asked for while it is in front, the desk goes back to how it rests.
+    else if (tabs.activeId() === id) homeRested++;
     tabs.activate(id);
   }
   // F6 takes the keyboard round the window's regions on the desk: the left
@@ -523,7 +527,12 @@
         kept={!incognito}
         onfield={() => homeField?.focus()}
         onask={(text) => homeField?.ask(text)}
-        onsearching={(searching) => (homeSearching = searching)}
+        rest={stage.rest}
+        rested={homeRested}
+        onsearching={(searching, fresh) => {
+          homeSearching = searching;
+          homeFresh = fresh;
+        }}
         onheld={(held) => (homeHeld = held)}
         onready={(enter) => (homeEnter = enter)}
       />{/snippet}</LazyView
@@ -568,9 +577,6 @@
           <AddressField {compact} /><StoreInstallRail />
         </div>
       {:else if homeOn}{@render pageAddress()}
-        <div class="sidebar-head desk-head">
-          <HomeEntry onSelect={selectHome} />
-        </div>
       {:else if !incognito && preferences.enabled("work")}<div class="sidebar-head">
           <ModeTabs />
         </div>{/if}
@@ -611,6 +617,9 @@
               onSelect={selectTab}
             >
               {#snippet extras()}<PinnedExtensions />{/snippet}
+              {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
+                    <HomeEntry onSelect={selectHome} />
+                  </div>{/if}{/snippet}
             </SidebarBody>
             <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
             <SidebarNotice />
@@ -780,6 +789,7 @@
                   search={field}
                   canvas={homeCanvas}
                   docked={homeSearching}
+                  fresh={homeSearching && homeFresh}
                   {incognito}
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}

@@ -11,7 +11,7 @@
   import type { HomeModel, Place } from "$domain/home";
   import { homeTop, type HomeTop } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { layout, type HomeNode } from "../lib/layout";
+  import { AXIS, layout, type HomeNode } from "../lib/layout";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
   import { clearOfTop } from "../lib/view";
@@ -44,6 +44,8 @@
     onviewport,
     onwork,
     inset = { top: 0, bottom: 0 },
+    rest = null,
+    rested = 0,
     onready,
   }: {
     home: HomeModel;
@@ -69,6 +71,10 @@
     onwork?: (work: Readonly<Rect> | null) => void;
     /** How much of the canvas's top and foot the window around it covers. */
     inset?: { top: number; bottom: number };
+    /** Where the trail starts while nothing is open, under the day's words. */
+    rest?: number | null;
+    /** Counted each time the desk is asked to stand as it rests. */
+    rested?: number;
     /** The way in from the field: the keyboard goes to the search in front. */
     onready?: (enter: () => void) => void;
   } = $props();
@@ -200,11 +206,32 @@
     return foot <= height - inset.bottom ? cleared : next;
   }
   let firstHead: Rect | null = null;
+  // Where the desk rests: on the search in front, or with its trail under the day's words.
+  function atRest(head: Rect | null): Viewport {
+    const all = lead || rest === null ? null : bounds(laid.nodes.map((node) => node.box));
+    if (all) return { x: Math.max(EDGE, width / 2 - AXIS) - all.x, y: rest! - all.y, zoom: 1 };
+    return head ? frame(head) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
+  }
   $effect.pre(() => {
     if (placed || width <= 0) return;
     firstHead = laid.head;
-    view = firstHead ? frame(firstHead) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
+    view = atRest(firstHead);
     placed = true;
+  });
+  let rests: number | null = null;
+  $effect(() => {
+    const now = rested;
+    const again = rests !== null && now !== rests && placed;
+    rests = now;
+    if (!again) return;
+    untrack(
+      () =>
+        void tick().then(() => {
+          touched = false;
+          const next = atRest(laid.head);
+          if (camera && moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("base"));
+        }),
+    );
   });
 
   // What the person is looking at stays where it is when something before it grows.

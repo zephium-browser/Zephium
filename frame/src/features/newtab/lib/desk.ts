@@ -4,6 +4,8 @@ import type { Rect, Viewport } from "$shared/canvas";
 export type DeskStage = {
   top: number;
   foot: number;
+  /** Where the trail starts under the day's words, from the desk's top. */
+  rest: number | null;
   onviewport: (view: Readonly<Viewport>) => void;
   onwork: (work: Readonly<Rect> | null) => void;
 };

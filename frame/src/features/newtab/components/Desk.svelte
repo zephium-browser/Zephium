@@ -13,6 +13,7 @@
     search,
     canvas,
     docked = false,
+    fresh = false,
     agentRefusal = m.desk_agent_not_yet(),
     incognito = false,
     ontasks,
@@ -24,6 +25,8 @@
     canvas?: Snippet<[DeskStage]>;
     /** The desk has something on it. */
     docked?: boolean;
+    /** The desk holds earlier days only: the day's words stand over their trail. */
+    fresh?: boolean;
     /** Why the agent cannot take a request on this desk; null once it can. */
     agentRefusal?: string | null;
     /** A private window keeps nothing, and counts nothing. */
@@ -43,14 +46,6 @@
   let sheet = $derived(groundPath(width, height, NOTCH));
   // The frame the grain's pools stand in: the desk's own middle.
   const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
-  // The dots open round the field and, on an empty desk, round the day's words.
-  let clear = $derived([
-    { x: (width - fieldWidth) / 2, y: 0, width: fieldWidth, height: NOTCH.height },
-    ...(docked || incognito
-      ? []
-      : [{ x: width / 2 - 240, y: height * 0.34 - 12, width: 480, height: 116 }]),
-  ]);
-
   // The dots are the desk's: they follow the camera the canvas reports, and
   // only a change is taken, so a still desk draws nothing.
   let view = $state.raw<Viewport | null>(null);
@@ -60,6 +55,9 @@
   const stage: DeskStage = {
     top: TOP + 20,
     foot: 28,
+    get rest() {
+      return height > 0 ? Math.round(height * 0.34 + 156) : null;
+    },
     onviewport(next) {
       if (!same(view, next)) view = { x: next.x, y: next.y, zoom: next.zoom };
     },
@@ -68,6 +66,32 @@
     },
   };
   let camera = $derived<DeskCamera | null>(docked && view && work ? { view, work } : null);
+  // The day's words stand on an empty desk, and over the trail of earlier
+  // days until the person travels into it.
+  let worded = $derived(!incognito && (!docked || fresh));
+  const afar = (at: Viewport, of: Rect, start: number) =>
+    Math.abs(of.y * at.zoom + at.y - start) + Math.abs(at.zoom - 1) * 1400;
+  // Where the view stood sideways when it was last seen at rest.
+  let restX = $state<number | null>(null);
+  $effect(() => {
+    const start = stage.rest;
+    if (!fresh || !view || !work || start === null) restX = null;
+    else if (untrack(() => restX) === null && afar(view, work, start) < 0.5) restX = view.x;
+  });
+  let near = $derived.by(() => {
+    if (!docked) return 1;
+    const start = stage.rest;
+    if (!view || !work || start === null) return 0;
+    const off = afar(view, work, start) + (restX === null ? 0 : Math.abs(view.x - restX));
+    return Math.max(0, 1 - off / 140);
+  });
+  // The dots open round the field and, on an empty desk, round the day's words.
+  let clear = $derived([
+    { x: (width - fieldWidth) / 2, y: 0, width: fieldWidth, height: NOTCH.height },
+    ...(worded && near > 0.5
+      ? [{ x: width / 2 - 240, y: height * 0.34 - 12, width: 480, height: 116 }]
+      : []),
+  ]);
 
   let mode = $state<FieldMode>("search");
   // The agent being taken away never leaves the switch on it.
@@ -114,7 +138,9 @@
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}
-    {#if !docked && !incognito}<DeskDay {ontasks} {ontime} />{/if}
+    {#if worded}<div class="day-words" style:opacity={near} inert={near < 0.5}>
+        <DeskDay {ontasks} {ontime} />
+      </div>{/if}
   </div>
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
@@ -162,6 +188,16 @@
     position: absolute;
     inset: 0;
     mask-image: linear-gradient(to bottom, transparent 30px, black 78px);
+  }
+
+  .day-words {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .day-words > :global(*) {
+    pointer-events: auto;
   }
 
   .drag {

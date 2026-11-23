@@ -49,13 +49,13 @@
 >
   <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{search.text}</span>
   <span class="trail">
+    <span class="time">{clockOf(search.at)}</span>
     {#each marks as mark (mark.key)}<Mark
         image={mark.image}
         name={mark.host}
         host={mark.host}
         size={16}
       />{/each}
-    <span class="time">{clockOf(search.at)}</span>
   </span>
 </button>
 
@@ -105,7 +105,9 @@
   }
 
   .time {
-    margin-inline-start: 5px;
+    min-inline-size: 58px;
+    text-align: end;
+    margin-inline-end: 3px;
     color: var(--color-faint);
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;

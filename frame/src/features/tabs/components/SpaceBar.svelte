@@ -94,13 +94,14 @@
   </button>
   <div class="space-end">
     {@render extras?.()}
-    <button
-      type="button"
-      class="space-new-tab"
-      title={m.new_tab()}
-      aria-label={m.new_tab()}
-      onclick={tabs.open}><Icon icon={Add01Icon} size={16} /></button
-    >
+    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
+    {#if !tabs.homeOn()}<button
+        type="button"
+        class="space-new-tab"
+        title={m.new_tab()}
+        aria-label={m.new_tab()}
+        onclick={tabs.open}><Icon icon={Add01Icon} size={16} /></button
+      >{/if}
   </div>
   <div
     bind:this={panel}

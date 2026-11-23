@@ -32,12 +32,11 @@
   h2 {
     display: inline-flex;
     align-items: baseline;
-    justify-self: start;
+    justify-self: center;
     gap: 8px;
     margin: 0;
-    padding: 7px 14px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-surface);
+    padding-block: 7px;
+    color: var(--color-label-secondary);
     font-size: var(--text-label);
     font-weight: 600;
     line-height: 18px;

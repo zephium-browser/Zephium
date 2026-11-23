@@ -21,6 +21,7 @@
     splitting,
     onSelect,
     extras,
+    head,
   }: {
     pinned: SidebarEntry[];
     today: SidebarEntry[];
@@ -28,6 +29,8 @@
     onSelect: (id: string) => void;
     /** Set beside the way to open a tab: pinned extensions. */
     extras?: Snippet;
+    /** What heads the list under the space's name and stays put as it scrolls. */
+    head?: Snippet;
   } = $props();
 
   const selection = new TabSelection();
@@ -93,12 +96,14 @@
     data-cascade
     style:--cascade={0}
   >
-    <button type="button" class="new-tab" onclick={tabs.open}>
-      <Icon icon={Add01Icon} size={16} />
-      <span>{m.new_tab()}</span>
-    </button>
+    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
+    {#if !tabs.homeOn()}<button type="button" class="new-tab" onclick={tabs.open}>
+        <Icon icon={Add01Icon} size={16} />
+        <span>{m.new_tab()}</span>
+      </button>{/if}
     {@render extras?.()}
   </div>{/if}
+{@render head?.()}
 
 <div
   bind:this={stage}

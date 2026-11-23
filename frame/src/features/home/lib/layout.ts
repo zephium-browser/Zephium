@@ -53,6 +53,9 @@ export const MENU_FIRST = 7;
 
 type Box = { x: number; y: number; width: number; height: number };
 
+/** Where a trail's words end and its marks begin; a day's name stands on it. */
+export const AXIS = SIZE.request.width + 8;
+
 type OnPlace = { search: Search; place: Place };
 
 export type HomeNode =
@@ -643,7 +646,8 @@ export function layout(days: readonly Day[], today: string, view: View): Laid {
     if (!day.entries.length) continue;
     if (day.key !== today) {
       const y: number = bottom === null ? 0 : snap(bottom + DAY_GAP);
-      nodes.push({ kind: "day", id: `d:${day.key}`, box: { x: 0, y, ...SIZE.day }, day, today });
+      const x = AXIS - SIZE.day.width / 2;
+      nodes.push({ kind: "day", id: `d:${day.key}`, box: { x, y, ...SIZE.day }, day, today });
       bottom = y + SIZE.day.height;
       after = "day";
     }
