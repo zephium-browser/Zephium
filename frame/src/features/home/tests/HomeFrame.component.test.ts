@@ -76,10 +76,10 @@ const changed = () => emitNativeEvent("homeChanged", { profile: "profile-a", spa
 
 async function mount(props: Record<string, unknown> = {}) {
   await page.viewport(1440, 900);
-  const said: boolean[] = [];
+  const said: [searching: boolean, fresh: boolean][] = [];
   const asked: string[] = [];
   const screen = await render(HomeFrame, {
-    onsearching: (searching: boolean) => said.push(searching),
+    onsearching: (searching: boolean, fresh: boolean) => said.push([searching, fresh]),
     onask: (text: string) => asked.push(text),
     ...props,
   });
@@ -100,17 +100,37 @@ test("Home's canvas code is asked for after the first paint, once there is somet
   await expect.poll(() => load.mock.calls.length).toBe(1);
   expect(seen).toEqual([true]);
   await drawn();
-  expect(said.at(-1)).toBe(true);
+  expect(said.at(-1)).toEqual([true, false]);
 });
 
 test("with no searches Home loads no canvas and says there is nothing to draw", async () => {
   const load = vi.fn(async () => import("../components/HomeCanvas.svelte"));
   const { said } = await mount({ load });
-  await expect.poll(() => said.at(-1)).toBe(false);
-  expect(said).not.toContain(true);
+  await expect.poll(() => said.at(-1)).toEqual([false, true]);
+  expect(said.some(([searching]) => searching)).toBe(false);
   await new Promise((done) => setTimeout(done, 300));
   expect(load).not.toHaveBeenCalled();
   expect(document.querySelector(".svelte-flow")).toBeNull();
+});
+
+test("earlier days stay folded until a search is opened, and resting folds it again", async () => {
+  harness.searches = fixture.earlierWire();
+  const { screen, said } = await mount({ rest: 462 });
+  const folded = (id: string) => stop(`s:${id}`)?.getAttribute("aria-expanded");
+  await expect.poll(() => [folded("q-compare"), folded("q-raycast")]).toEqual(["false", "false"]);
+  expect(stop("p:q-compare/0")).toBeNull();
+  expect(stop("p:q-raycast/0")).toBeNull();
+  expect(said.at(-1)).toEqual([true, true]);
+
+  stop("s:q-compare")!.click();
+  await expect.poll(() => stop("p:q-compare/0")).not.toBeNull();
+  await expect.poll(() => said.at(-1)).toEqual([true, false]);
+  expect(stop("p:q-raycast/0")).toBeNull();
+
+  await screen.rerender({ rested: 1 });
+  await expect.poll(() => folded("q-compare")).toBe("false");
+  await expect.poll(() => said.at(-1)).toEqual([true, true]);
+  expect(stop("p:q-compare/0")).toBeNull();
 });
 
 test("Home's public entry is lazy and leads to its frame", async () => {
@@ -239,6 +259,6 @@ test("forgetting the last search brings the welcome back", async () => {
   await expect.poll(() => named("forget")).toEqual([["forget", "q-raycast"]]);
   harness.searches = [];
   changed();
-  await expect.poll(() => said.at(-1)).toBe(false);
+  await expect.poll(() => said.at(-1)).toEqual([false, true]);
   expect(document.querySelector(".svelte-flow")).toBeNull();
 });

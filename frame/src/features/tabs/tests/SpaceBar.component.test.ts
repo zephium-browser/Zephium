@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
+import { createRawSnippet } from "svelte";
 import "$styles/global.css";
 import type { ItemsState, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
@@ -68,11 +69,12 @@ function project(state: Partial<ItemsState>) {
     tabs: open,
     active: "a",
     split_group: null,
+    home: false,
     ...state,
   });
 }
 
-async function mount(empty = false) {
+async function mount(empty = false, head?: ReturnType<typeof createRawSnippet>) {
   await page.viewport(420, 760);
   await tabs.init();
   await uiCommands.init();
@@ -83,6 +85,7 @@ async function mount(empty = false) {
     today: tree.today,
     splitting: false,
     onSelect: () => {},
+    head,
   });
 }
 
@@ -90,6 +93,33 @@ afterEach(() => {
   tabs.dispose();
   uiCommands.dispose();
   vi.clearAllMocks();
+});
+
+test("the Space bar plus is hidden only while home is enabled", async () => {
+  const screen = await mount();
+  const plus = screen.getByRole("button", { name: "New tab", exact: true });
+  const space = screen.getByRole("button", { name: "Spaces — Home" });
+  await expect.element(plus).toBeVisible();
+
+  project({ home: true });
+  await expect.element(plus).not.toBeInTheDocument();
+  await expect.element(space).toBeVisible();
+
+  project({ home: false });
+  await expect.element(plus).toBeVisible();
+});
+
+test("the head snippet sits between the Space bar and the scrolling tab list", async () => {
+  const head = createRawSnippet(() => ({ render: () => "<div data-test-head>Desk</div>" }));
+  const screen = await mount(false, head);
+  const heading = screen.container.querySelector("[data-test-head]");
+  expect(heading?.previousElementSibling).toBe(screen.container.querySelector(".space-bar"));
+  expect(heading?.nextElementSibling).toBe(screen.container.querySelector(".space-stage"));
+  expect(
+    heading?.nextElementSibling?.contains(
+      screen.getByRole("button", { name: "Alpha", exact: true }).element(),
+    ),
+  ).toBe(true);
 });
 
 test("the row names the space and its plus opens a tab, with no pager beside them", async () => {

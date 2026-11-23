@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import type { Viewport } from "$shared/canvas";
+import type { Rect, Viewport } from "$shared/canvas";
 import type { HomeModel } from "$domain/home";
 import { todayWire } from "$shared/testing/home-scenes";
 import { entry, first, mapEntries, placed, wirePlace, wireSearch } from "$shared/testing/home-wire";
@@ -10,7 +10,7 @@ import CanvasStage from "./CanvasStage.svelte";
 import * as fixture from "./fixtures";
 import { iconImage, pictured } from "./pictures";
 import type { HomeIntent } from "../lib/intent";
-import { layout } from "../lib/layout";
+import { AXIS, layout } from "../lib/layout";
 import { clearOfTop } from "../lib/view";
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -28,8 +28,13 @@ const stop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
 const at = () => document.activeElement?.getAttribute("data-canvas-stop");
 
-async function mount(home: HomeModel, props: Record<string, unknown> = {}, height = 900) {
-  await page.viewport(1440, height);
+async function mount(
+  home: HomeModel,
+  props: Record<string, unknown> = {},
+  height = 900,
+  width = 1440,
+) {
+  await page.viewport(width, height);
   const intents: HomeIntent[] = [];
   let enter: (() => void) | undefined;
   const selections: (readonly string[])[] = [];
@@ -385,7 +390,7 @@ test("opening a folded search replaces the tree in front, whether it was asked t
   expect(intents).toEqual([]);
 });
 
-test("a folded row puts its words first, then opened-page marks or a site mark, then the time", async () => {
+test("a folded row puts its words first, then the time, then opened-page marks or a site mark", async () => {
   const newest = { ...fixture.arriving(2), at_ms: fixture.NOW - 60_000 };
   const grinders = fixture.grinders();
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -402,8 +407,8 @@ test("a folded row puts its words first, then opened-page marks or a site mark, 
     expect(row.style.inlineSize).toBe("448px");
     expect(row.style.blockSize).toBe("40px");
     expect([...trail!.children].map((part) => part.textContent?.trim())).toEqual([
-      ...marks,
       clock.format(new Date(wire.at_ms!)),
+      ...marks,
     ]);
   }
 });
@@ -483,18 +488,87 @@ function lanesOf(model: HomeModel, lead: string) {
   }).lanes;
 }
 
-test("the first view places the lead 40 percent down the spare room at full size", async () => {
+test("the first view ignores rest with a lead and places it 40 percent down the spare room", async () => {
   const model = fixture.home([fixture.raycast()]);
   const { box } = lanesOf(model, "q-raycast")["q-raycast"]!;
   const inset = { top: 72, bottom: 28 };
   const height = 900;
   const views: Viewport[] = [];
-  await mount(model, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  await mount(
+    model,
+    { inset, rest: 462, onviewport: (view: Viewport) => views.push(view) },
+    height,
+  );
   const top = inset.top + 24;
   const space = height - inset.bottom - 24 - top;
   await expect.poll(() => views.at(-1)!.zoom).toBe(1);
   await expect.poll(() => views.at(-1)!.y + box.y).toBeCloseTo(top + (space - box.height) * 0.4);
   expect(views.at(-1)!.y + box.y + box.height).toBeLessThanOrEqual(height - inset.bottom);
+});
+
+test.each([
+  { width: 1440, left: 720 - AXIS },
+  { width: 400, left: 48 },
+])(
+  "the first view puts the folded trail at rest and clamps its left edge at $width px",
+  async ({ width, left }) => {
+    const rest = 360;
+    const height = 600;
+    const views: Viewport[] = [];
+    const work: (Rect | null)[] = [];
+    const { screen } = await mount(
+      fixture.home(fixture.earlierWire()),
+      {
+        rest,
+        onviewport: (view: Viewport) => views.push(view),
+        onwork: (box: Rect | null) => work.push(box),
+      },
+      height,
+      width,
+    );
+    await expect.poll(() => (views.at(-1)?.y ?? 0) + (work.at(-1)?.y ?? 0)).toBe(rest);
+    expect(views.at(-1)!.zoom).toBe(1);
+    expect(views.at(-1)!.x + work.at(-1)!.x).toBe(left);
+
+    const canvas = screen.container.querySelector<HTMLElement>(".home-canvas")!;
+    const heading = canvas.querySelector<HTMLElement>(".day h2")!;
+    await expect
+      .poll(() => {
+        const box = heading.getBoundingClientRect();
+        return box.x + box.width / 2 - canvas.getBoundingClientRect().x;
+      })
+      .toBeCloseTo(left + AXIS, 0);
+    expect(getComputedStyle(heading).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  },
+);
+
+function panCanvas() {
+  document
+    .querySelector(".svelte-flow__pane")!
+    .dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+}
+
+test("resting returns the panned camera to the trail and lets it follow the next lead", async () => {
+  const earlier = fixture.earlierWire();
+  const rest = 360;
+  const views: Viewport[] = [];
+  const { screen } = await mount(fixture.home(earlier), {
+    rest,
+    onviewport: (view: Viewport) => views.push(view),
+  });
+  const lastView = () => views.at(-1);
+  await expect.poll(() => lastView()?.y).toBe(rest);
+  const resting = lastView()!;
+  panCanvas();
+  await expect.poll(() => lastView()?.y).not.toBe(resting.y);
+
+  await screen.rerender({ rested: 1 });
+  await expect.poll(lastView).toEqual(resting);
+
+  const home = fixture.home([fixture.stripe(), ...earlier]);
+  const { box } = lanesOf(home, "q-payments")["q-payments"]!;
+  await screen.rerender({ home });
+  await expect.poll(() => lastView()!.x + box.x * lastView()!.zoom).toBeCloseTo(48);
 });
 
 test("framing clears a neighbour from the field band when the lead's foot still fits", async () => {
@@ -569,12 +643,12 @@ test("the camera stops zooming out at 0.8 when a tree cannot fit at that scale",
 
 test("the stage can follow where the desk is seen from as it pans", async () => {
   const views: { x: number; y: number; zoom: number }[] = [];
-  await mount(fixture.home([fixture.large()]), { onviewport: (view: never) => views.push(view) });
+  await mount(fixture.home([fixture.large()]), {
+    onviewport: (view: Viewport) => views.push(view),
+  });
   await expect.poll(() => views.length).toBeGreaterThan(0);
   const before = views.at(-1)!;
-  document
-    .querySelector(".svelte-flow__pane")!
-    .dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+  panCanvas();
   await expect.poll(() => views.at(-1)!.y).not.toBe(before.y);
   expect(views.at(-1)!.zoom).toBe(before.zoom);
 });

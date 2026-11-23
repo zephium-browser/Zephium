@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { overlaps, type Point } from "$shared/canvas";
 import {
+  AXIS,
   COLUMNS,
   MENU_FIRST,
   SIZE,
@@ -328,7 +329,7 @@ describe("the desk's tree", () => {
     expect(earlier.box.y).toBeGreaterThan(desk.lanes["q-stripe"]!.box.height);
   });
 
-  it("puts earlier days below today, each under its own mark", () => {
+  it("puts earlier days below today, each under its own mark centred on the trail axis", () => {
     const model = fixture.busy();
     const desk = laid(model, { lead: "q-payments" });
     let bottom = Math.max(
@@ -340,6 +341,7 @@ describe("the desk's tree", () => {
     expect(model.earlier).toHaveLength(2);
     for (const day of model.earlier) {
       const mark = node(desk, `d:${day.key}`)!;
+      expect(mark.box.x).toBe(AXIS - SIZE.day.width / 2);
       expect(mark.box.y).toBeGreaterThan(bottom);
       bottom = mark.box.y + mark.box.height;
       for (const entry of day.entries) {
@@ -351,6 +353,18 @@ describe("the desk's tree", () => {
         if (folded) expect(stopOf(desk, `s:${id}`)!.activate).toEqual({ kind: "open", search: id });
       }
     }
+  });
+
+  it("draws only day marks and folded lines when the trail has no open search", () => {
+    const model = fixture.home(fixture.earlierWire());
+    const desk = laid(model, { open: [], lead: null });
+    expect(model.today.entries).toEqual([]);
+    expect(desk.nodes.map(({ kind, id }) => [kind, id])).toEqual(
+      model.earlier.flatMap((day) => [
+        ["day", `d:${day.key}`],
+        ...day.entries.map(({ id }) => ["folded", `c:${id}`]),
+      ]),
+    );
   });
 
   it.each([null, "q-payments", "q-raycast", "q-compare"])(

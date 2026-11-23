@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { untrack, type ComponentProps } from "svelte";
   import type { IconRef } from "$shared/ipc/bindings";
   import type { HomeModel, Place } from "$domain/home";
   import HomeCanvas from "../components/HomeCanvas.svelte";
@@ -17,6 +17,9 @@
     onselect,
     inset,
     onviewport,
+    onwork,
+    rest,
+    rested,
   }: {
     home: HomeModel;
     onintent?: (intent: HomeIntent) => void;
@@ -29,13 +32,13 @@
     onselect?: (selected: readonly string[]) => void;
     inset?: { top: number; bottom: number };
     onviewport?: (view: Readonly<{ x: number; y: number; zoom: number }>) => void;
-  } = $props();
+  } & Pick<ComponentProps<typeof HomeCanvas>, "onwork" | "rest" | "rested"> = $props();
 
   // The canvas as the stage holds it: which searches are open is the stage's to say.
   const front = new Front();
   $effect.pre(() => {
     const entries = [home.today, ...home.earlier].flatMap((day) => day.entries);
-    const newest = entries.find((entry) => entry.kind !== "address")?.id ?? null;
+    const newest = home.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
     const held = new Set(entries.map((entry) => entry.id));
     untrack(() => front.follow(newest, held));
   });
@@ -60,6 +63,9 @@
     {onselect}
     {inset}
     {onviewport}
+    {onwork}
+    {rest}
+    {rested}
   />
 </div>
 

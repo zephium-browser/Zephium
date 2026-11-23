@@ -549,6 +549,8 @@ const address = (id: string, when: number, host: string, title: string, tab: str
 
 const raycastOn = (daysAgo: number) => ({ ...raycast(), at_ms: at(13, 5, daysAgo) });
 
+export const earlierWire = (): Wire[] => [compare(1), raycastOn(2)];
+
 const QUERIES = [
   "linear changelog",
   "rust async book",

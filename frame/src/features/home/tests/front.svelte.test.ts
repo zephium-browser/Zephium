@@ -32,5 +32,53 @@ it("keeps a single open search when a newer one arrives after a manual choice", 
   front.follow("new", new Set(["new", "old"]));
   front.choose("old");
   front.follow("newer", new Set(["newer", "new", "old"]));
-  expect(front.open).toEqual([front.lead]);
+  expect(front.open).toEqual(["newer"]);
+});
+
+it("keeps the automatic search at day rollover until it is no longer held", () => {
+  const front = new Front();
+  const held = new Set(["yesterday", "older"]);
+  front.follow("yesterday", held);
+
+  expect(front.follow(null, held)).toBe(false);
+  expect(front.auto).toBe("yesterday");
+  expect(front.open).toEqual(["yesterday"]);
+
+  expect(front.follow(null, new Set(["older"]))).toBe(false);
+  expect(front.auto).toBeNull();
+  expect(front.open).toEqual([]);
+});
+
+it("replaces the held automatic search and a manual choice when the first new search arrives", () => {
+  const front = new Front();
+  const held = new Set(["yesterday", "older"]);
+  front.follow("yesterday", held);
+  front.follow(null, held);
+  front.choose("older");
+
+  expect(front.follow("today", new Set(["today", ...held]))).toBe(true);
+  expect(front.auto).toBe("today");
+  expect(front.manual).toBeNull();
+  expect(front.open).toEqual(["today"]);
+});
+
+it("rest folds the manual choice and counts each request even when nothing is open", () => {
+  const front = new Front();
+  const held = new Set(["yesterday", "older"]);
+  front.follow(null, held);
+  front.choose("older");
+  expect(front.open).toEqual(["older"]);
+
+  front.rest();
+  expect(front.manual).toBeNull();
+  expect(front.open).toEqual([]);
+  expect(front.rested).toBe(1);
+  front.rest();
+  expect(front.rested).toBe(2);
+
+  front.follow("today", new Set(["today", ...held]));
+  front.choose("older");
+  front.rest();
+  expect(front.open).toEqual(["today"]);
+  expect(front.rested).toBe(3);
 });
