@@ -69,11 +69,15 @@ impl Doc {
 fn tag_is(node: &NodeRef, tag: &str) -> bool {
     node.tag() == tag
 }
+fn aria_hidden(n: &NodeRef) -> bool {
+    n.attr("aria-hidden")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
 fn hidden(n: &NodeRef) -> bool {
     n.hidden_by_lift()
         || n.has_attr("hidden")
-        || n.attr("aria-hidden")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        || aria_hidden(n)
         || tag_is(n, "input")
             && n.attr("type")
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
@@ -81,6 +85,81 @@ fn hidden(n: &NodeRef) -> bool {
 
 fn excluded(marks: Marks) -> bool {
     marks.has(Marks::GENERATED) || marks.has(Marks::SPONSORED)
+}
+
+fn marked_action(n: &NodeRef) -> bool {
+    n.has_attr("download")
+        || n.attr("class").is_some_and(|v| {
+            v.split_ascii_whitespace()
+                .any(|t| t.eq_ignore_ascii_case("cta"))
+        })
+}
+
+fn ancillary(n: &NodeRef, in_link: impl FnOnce() -> bool) -> bool {
+    matches!(n.tag(), "caption" | "figcaption")
+        || tag_is(n, "cite") && !in_link()
+        || ["id", "class", "role"]
+            .iter()
+            .filter_map(|a| n.attr(a))
+            .flat_map(str::split_ascii_whitespace)
+            .any(|s| {
+                matches!(
+                    s,
+                    "hatnote"
+                        | "disambig"
+                        | "navbox"
+                        | "toc"
+                        | "reflist"
+                        | "references"
+                        | "doc-noteref"
+                        | "doc-bibliography"
+                        | "thumbcaption"
+                ) || s == "reference"
+                    && !(n.tag() == "a"
+                        && n.has_attr("href")
+                        && !n.attr("href").is_some_and(|v| v.starts_with("#cite")))
+            })
+}
+
+fn omitted_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "script" | "style" | "template" | "noscript" | "svg" | "head"
+    )
+}
+
+fn disclosure_content(n: &NodeRef<'_>) -> bool {
+    !omitted_tag(n.tag()) && !excluded(marks(n)) && !excluded(n.lifted_marks())
+}
+
+fn disclosure_text(anchor: NodeRef<'_>) -> impl Iterator<Item = &str> {
+    let mut pending: Vec<_> = anchor.children().next().map(Some).into_iter().collect();
+    std::iter::from_fn(move || {
+        while let Some(step) = pending.pop() {
+            let Some(n) = step else { return Some(" ") };
+            pending.extend(n.sibling().map(Some));
+            if hidden(&n) || !disclosure_content(&n) {
+                continue;
+            }
+            if n.is_text() {
+                return Some(n.text());
+            }
+            if ancillary(&n, || true) || classify(&n, n.tag(), true) == Some(Role::Link) {
+                continue;
+            }
+            let formatting = FORMATTING_TAGS.contains(&n.tag());
+            if let Some(child) = n.children().next() {
+                if !formatting {
+                    pending.push(None);
+                }
+                pending.push(Some(child));
+            }
+            if !formatting {
+                return Some(" ");
+            }
+        }
+        None
+    })
 }
 
 impl DocBuilder {
@@ -130,7 +209,7 @@ impl DocBuilder {
                     .children()
                     .find(|c| c.is_text())
                     .map_or("", |c| c.text());
-                let value = self.words(raw);
+                let value = self.words(raw.chars());
                 self.doc.head.title = self.head_text(&value, limit);
             }
             "meta"
@@ -140,7 +219,7 @@ impl DocBuilder {
                         .is_some_and(|v| v.eq_ignore_ascii_case("og:site_name")) =>
             {
                 if let Some(value) = node.attr("content").filter(|_| !node.clipped("content")) {
-                    let text = self.words(value);
+                    let text = self.words(value.chars());
                     self.doc.head.site_name = self.head_text(&text, limit);
                 }
             }
@@ -151,7 +230,7 @@ impl DocBuilder {
                         .is_some_and(|s| s.eq_ignore_ascii_case("application-name")) =>
             {
                 if let Some(value) = node.attr("content").filter(|_| !node.clipped("content")) {
-                    let text = self.words(value);
+                    let text = self.words(value.chars());
                     self.doc.head.application_name = self.head_text(&text, limit);
                 }
             }
@@ -230,26 +309,28 @@ impl DocBuilder {
         }
     }
 
-    fn words(&mut self, raw: &str) -> String {
+    fn words(&mut self, chars: impl Iterator<Item = char>) -> String {
+        self.words_with_room(chars, self.limits.node_text_bytes as usize)
+    }
+
+    fn words_with_room(&mut self, chars: impl Iterator<Item = char>, room: usize) -> String {
         let mut out = String::new();
-        let cap = (self.limits.node_text_bytes as usize)
-            .min(self.limits.text_bytes as usize - self.text_bytes);
-        for word in raw
-            .split(|c: char| c.is_control() || c.is_whitespace())
-            .filter(|word| !word.is_empty())
-        {
-            let gap = usize::from(!out.is_empty());
-            let end = word.floor_char_boundary(cap.saturating_sub(out.len() + gap));
-            if end != 0 {
-                if gap != 0 {
-                    out.push(' ')
-                }
-                out.push_str(&word[..end]);
+        let cap = room.min(self.limits.text_bytes as usize - self.text_bytes);
+        let mut gap = false;
+        for c in chars {
+            if c.is_control() || c.is_whitespace() {
+                gap = !out.is_empty();
+                continue;
             }
-            if end < word.len() {
+            if out.len() + usize::from(gap) + c.len_utf8() > cap {
                 self.mark_truncated();
                 break;
             }
+            if gap {
+                out.push(' ');
+                gap = false;
+            }
+            out.push(c);
         }
         out
     }
@@ -266,7 +347,7 @@ impl DocBuilder {
         let words = if verbatim {
             Cow::Borrowed(raw)
         } else {
-            Cow::Owned(self.words(raw))
+            Cow::Owned(self.words(raw.chars()))
         };
         if words.is_empty() {
             self.gap |= !raw.is_empty();
@@ -376,10 +457,11 @@ impl DocBuilder {
         if panel.attr("id") != Some(id)
             || panel.clipped("id")
             || panel.hidden_by_lift()
-            || excluded(marks(&panel))
-            || excluded(panel.lifted_marks())
+            || !disclosure_content(&panel)
+            || classify(&panel, panel.tag(), false).is_some_and(Role::outside_menu)
             || panel.has_attr("hidden")
-            || panel.attr("aria-hidden") != Some("true")
+            || !aria_hidden(&panel)
+            || !crate::visible(&self.doc.nodes, index)
             || !super::super::ancestors(&self.doc.nodes, index).any(|a| {
                 matches!(
                     self.doc.nodes[a].role,
@@ -392,64 +474,63 @@ impl DocBuilder {
             return;
         }
         // Collapsed panel links belong to the control. Its hidden text never enters the document.
+        if panel.loss() {
+            self.mark_truncated();
+        }
         let mut links = Vec::new();
-        let mut pending = panel
-            .children()
-            .next()
-            .map(|n| (n, None))
-            .into_iter()
-            .collect::<Vec<_>>();
-        while let Some((n, anchor)) = pending.pop() {
-            if let Some(next) = n.sibling() {
-                pending.push((next, anchor));
-            }
-            if hidden(&n)
-                || excluded(marks(&n))
-                || excluded(n.lifted_marks())
-                || matches!(
-                    n.tag(),
-                    "script" | "style" | "template" | "noscript" | "svg"
-                )
-            {
+        let mut pending: Vec<_> = panel.children().next().into_iter().collect();
+        while let Some(n) = pending.pop() {
+            pending.extend(n.sibling());
+            if n.is_text() || hidden(&n) || !disclosure_content(&n) {
                 continue;
             }
-            let mut anchor: Option<usize> = anchor;
-            if n.tag() == "a" {
-                anchor = None;
-                if let Some(url) = self
-                    .resolve(&n, "href", base)
-                    .filter(|_| !n.has_attr("download"))
-                {
-                    let size = url.as_str().len();
-                    if size > self.limits.text_bytes as usize - self.text_bytes {
-                        self.mark_truncated();
-                        break;
-                    }
-                    self.text_bytes += size;
-                    let label = self.head_text(
-                        n.attr("aria-label").unwrap_or_default(),
-                        self.limits.node_text_bytes as usize,
-                    );
-                    anchor = Some(links.len());
-                    let language = link_language(&n)
-                        .filter(|s| s.len() <= self.limits.text_bytes as usize - self.text_bytes)
-                        .map(str::to_ascii_lowercase);
-                    self.text_bytes += language.as_deref().map_or(0, str::len);
-                    links.push(MenuLink {
-                        url,
-                        label,
-                        language,
-                    });
-                }
-            } else if let Some(i) = anchor {
-                let label = &mut links[i].label;
-                if label.is_empty() && n.is_text() && !n.text().trim().is_empty() {
-                    *label = self.head_text(n.text().trim(), self.limits.node_text_bytes as usize);
-                }
+            if n.loss() {
+                self.mark_truncated();
             }
-            if let Some(child) = n.children().next() {
-                pending.push((child, anchor));
+            let role = classify(&n, n.tag(), false);
+            if role.is_some_and(Role::outside_menu) {
+                continue;
             }
+            pending.extend(n.children().next());
+            if role != Some(Role::Link) || ancillary(&n, || false) {
+                continue;
+            }
+            let Some(url) = self.resolve(&n, "href", base) else {
+                continue;
+            };
+            let size = url.as_str().len();
+            if size > self.limits.text_bytes as usize - self.text_bytes {
+                self.mark_truncated();
+                break;
+            }
+            self.text_bytes += size;
+            let name = self.words(
+                n.attr("aria-label")
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|&c| crate::visible_char(c)),
+            );
+            self.text_bytes += name.len();
+            let room = self.limits.node_text_bytes as usize - name.len();
+            let text = self.words_with_room(
+                disclosure_text(n)
+                    .flat_map(str::chars)
+                    .filter(|&c| crate::visible_char(c)),
+                room,
+            );
+            self.text_bytes += text.len();
+            let room = (room - text.len()).min(self.limits.text_bytes as usize - self.text_bytes);
+            let language = link_language(&n)
+                .filter(|s| s.len() <= room)
+                .map(str::to_ascii_lowercase);
+            self.text_bytes += language.as_deref().map_or(0, str::len);
+            links.push(MenuLink {
+                url,
+                name,
+                text,
+                language,
+                action: marked_action(&n),
+            });
         }
         if !links.is_empty() {
             self.doc.menu_links.insert(index, links);
@@ -491,12 +572,7 @@ impl DocBuilder {
                 self.doc.head.truncated |= std::mem::replace(&mut self.doc.truncated, body_loss);
                 continue;
             }
-            if hidden(&n)
-                || matches!(
-                    n.tag(),
-                    "script" | "style" | "template" | "noscript" | "svg" | "head"
-                )
-            {
+            if hidden(&n) || omitted_tag(n.tag()) {
                 continue;
             }
             let mut node_marks = marks(&n);
@@ -522,31 +598,10 @@ impl DocBuilder {
                             | Role::CodeBlock
                     )
                 });
-            let ancillary = matches!(n.tag(), "caption" | "figcaption")
-                || tag_is(&n, "cite")
-                    && !std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index())
-                        .any(|at| self.doc.nodes[at].role == Role::Link)
-                || ["id", "class", "role"]
-                    .iter()
-                    .filter_map(|a| n.attr(a))
-                    .flat_map(str::split_ascii_whitespace)
-                    .any(|s| {
-                        matches!(
-                            s,
-                            "hatnote"
-                                | "disambig"
-                                | "navbox"
-                                | "toc"
-                                | "reflist"
-                                | "references"
-                                | "doc-noteref"
-                                | "doc-bibliography"
-                                | "thumbcaption"
-                        ) || s == "reference"
-                            && !(n.tag() == "a"
-                                && n.has_attr("href")
-                                && !n.attr("href").is_some_and(|v| v.starts_with("#cite")))
-                    });
+            let ancillary = ancillary(&n, || {
+                std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index())
+                    .any(|at| self.doc.nodes[at].role == Role::Link)
+            });
             let role = if ancillary {
                 Some(Role::Group)
             } else if tag_is(&n, "code") && in_sink && !verbatim {
@@ -570,12 +625,7 @@ impl DocBuilder {
                     node.marks.insert(Marks::ANCILLARY);
                 }
                 if role == Role::Link {
-                    if n.has_attr("download")
-                        || n.attr("class").is_some_and(|v| {
-                            v.split_ascii_whitespace()
-                                .any(|t| t.eq_ignore_ascii_case("cta"))
-                        })
-                    {
+                    if marked_action(&n) {
                         node.marks.insert(Marks::ACTION);
                     }
                     node.destination = self.resolve(&n, "href", base);
@@ -588,7 +638,7 @@ impl DocBuilder {
                     .filter(|v| !v.is_empty())
                     .or_else(|| (role == Role::Image).then(|| n.attr("alt")).flatten());
                 if let Some(name) = name {
-                    node.name = self.words(name);
+                    node.name = self.words(name.chars());
                 }
                 if let Some(id) = n.attr("id") {
                     if !n.clipped("id")

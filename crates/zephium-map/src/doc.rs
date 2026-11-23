@@ -164,6 +164,20 @@ pub enum Role {
     FrameBoundary,
 }
 
+impl Role {
+    pub(crate) fn outside_menu(self) -> bool {
+        matches!(
+            self,
+            Self::Document
+                | Self::Landmark {
+                    landmark: Some(
+                        Landmark::Main | Landmark::Complementary | Landmark::Contentinfo
+                    )
+                }
+        )
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Marks(u16);
 impl Marks {
@@ -265,8 +279,10 @@ pub struct Doc {
 }
 pub(crate) struct MenuLink {
     pub url: Url,
-    pub label: String,
+    pub name: String,
+    pub text: String,
     pub language: Option<String>,
+    pub action: bool,
 }
 impl Doc {
     pub fn page(&self) -> &Url {
