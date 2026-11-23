@@ -7,7 +7,8 @@ use super::*;
 
 use crate::home::{
     HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapRefusal,
-    MapStart, PictureKey, PictureRef, ResultsDocument, ResultsRefusal, ResultsReply,
+    MapStart, MarkRequests, PictureKey, PictureRef, Reply, ResultsDocument, ResultsRefusal,
+    ResultsReply,
 };
 use zephium_core::home::{
     clipped, HomeMode, HomeNode, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind,
@@ -17,7 +18,7 @@ use zephium_core::home::{
 use zephium_ipc::IconSurface;
 
 use super::home_pictures::HomePictures;
-use zephium_core::ports::engine::{DocumentReadId, PageHtml};
+use zephium_core::ports::engine::{DocumentReadId, DocumentReadRefusal, DocumentSnapshot};
 
 use super::tabs::unix_millis;
 
@@ -48,6 +49,7 @@ pub(super) struct PendingRead {
     tab: ItemId,
     /// Set once the document is asked for; until then the page loads.
     read: Option<DocumentReadId>,
+    ready: Option<Reply<()>>,
     done: ResultsReply,
 }
 
@@ -144,7 +146,14 @@ impl Shell {
             HomeCommand::Icon { map, origin, rgba } => self.home_icon(map, &origin, &rgba),
             HomeCommand::Picture { map, node, bytes } => self.home_place_picture(map, node, bytes),
             HomeCommand::ReadPicture { key, done } => done.finish(self.home_read_picture(key)),
-            HomeCommand::ReadResults { map, url, done } => self.home_read_results(map, url, done),
+            HomeCommand::ReadResults {
+                map,
+                url,
+                ready,
+                done,
+            } => {
+                self.home_read_results(map, url, ready, done);
+            }
             HomeCommand::ReadAgain { map, done } => self.home_read_again(map, done),
             HomeCommand::ReadAbandoned { map } => {
                 self.home.reads.remove(&map);
@@ -287,22 +296,22 @@ impl Shell {
     }
 
     /// Binds each node of the map's search to the origin of its icon and
-    /// answers the origins the profile holds no icon for. A private profile
-    /// is answered none: it wears only icons of pages it opened itself.
-    fn home_marks(&mut self, map: MapId, icons: Vec<(HomeNode, String)>) -> Vec<String> {
+    /// reports cached icons and origins that may be fetched. A private profile
+    /// only uses icons already held in that profile.
+    fn home_marks(&mut self, map: MapId, icons: Vec<(HomeNode, String)>) -> MarkRequests {
         let Some((search, profile)) = self
             .home
             .searches
             .by_map(map)
             .map(|search| (search.id, search.profile))
         else {
-            return Vec::new();
+            return MarkRequests::default();
         };
         if icons.len() > MAX_MARKED_NODES {
-            return Vec::new();
+            return MarkRequests::default();
         }
         let private = self.incognito_profile(profile);
-        let mut wanted = Vec::new();
+        let mut requests = MarkRequests::default();
         for (node, origin) in icons {
             let node_ok = match node {
                 HomeNode::Place(slot) => slot < HOME_PLACE_SLOTS,
@@ -312,14 +321,16 @@ impl Shell {
             if !node_ok || !mark_origin(&origin) {
                 continue;
             }
-            if !private
-                && !self
-                    .favicons
-                    .icon_values
-                    .contains_key(&(profile, origin.clone()))
-                && !wanted.contains(&origin)
+            if self
+                .favicons
+                .icon_values
+                .contains_key(&(profile, origin.clone()))
             {
-                wanted.push(origin.clone());
+                if !requests.held.contains(&origin) {
+                    requests.held.push(origin.clone());
+                }
+            } else if !private && !requests.wanted.contains(&origin) {
+                requests.wanted.push(origin.clone());
             }
             self.home
                 .marks
@@ -327,7 +338,7 @@ impl Shell {
                 .or_default()
                 .insert(node, origin);
         }
-        wanted
+        requests
     }
 
     /// An icon fetched for an origin a node of the map's search wears.
@@ -1083,7 +1094,13 @@ impl Shell {
             .is_some_and(|search| search.engine.shows_results_for(url, &search.text))
     }
 
-    fn home_read_results(&mut self, map: MapId, url: url::Url, done: ResultsReply) {
+    fn home_read_results(
+        &mut self,
+        map: MapId,
+        url: url::Url,
+        ready: Reply<()>,
+        done: ResultsReply,
+    ) {
         let Some(search) = self.home.searches.by_map(map) else {
             return done.finish(Err(ResultsRefusal::Unknown));
         };
@@ -1138,6 +1155,7 @@ impl Shell {
             PendingRead {
                 tab,
                 read: None,
+                ready: Some(ready),
                 done,
             },
         );
@@ -1171,6 +1189,7 @@ impl Shell {
             PendingRead {
                 tab,
                 read: None,
+                ready: None,
                 done,
             },
         );
@@ -1193,10 +1212,13 @@ impl Shell {
         let read = DocumentReadId(self.home.next());
         if let Some(pending) = self.home.reads.get_mut(&map) {
             pending.read = Some(read);
+            if let Some(ready) = pending.ready.take() {
+                ready.finish(());
+            }
         }
         if self.engine.read_document(tab, read) != NativeDispatch::Scheduled {
             if let Some(pending) = self.home.reads.remove(&map) {
-                pending.done.finish(Err(ResultsRefusal::Unavailable));
+                pending.done.finish(Err(ResultsRefusal::Dispatch));
             }
         }
     }
@@ -1236,9 +1258,7 @@ impl Shell {
         &mut self,
         id: ItemId,
         read: DocumentReadId,
-        url: String,
-        html: PageHtml,
-        truncated: bool,
+        result: Result<DocumentSnapshot, DocumentReadRefusal>,
     ) {
         let Some(map) = self
             .home
@@ -1255,14 +1275,19 @@ impl Shell {
         if self.home.searches.by_map(map).is_none() {
             return pending.done.finish(Err(ResultsRefusal::Unknown));
         }
-        let answer = match url::Url::parse(&url) {
-            Ok(url) if self.home_shows_results(map, &url) => Ok(ResultsDocument {
-                url,
-                html,
-                truncated,
-            }),
-            _ => Err(ResultsRefusal::Redirected),
-        };
+        let answer = result
+            .map_err(ResultsRefusal::Document)
+            .and_then(|document| {
+                let url = url::Url::parse(&document.url).map_err(|_| ResultsRefusal::Redirected)?;
+                if !self.home_shows_results(map, &url) {
+                    return Err(ResultsRefusal::Redirected);
+                }
+                Ok(ResultsDocument {
+                    url,
+                    html: document.html,
+                    truncated: document.truncated,
+                })
+            });
         if answer.is_ok() {
             self.home_capture_results(map, id);
         }

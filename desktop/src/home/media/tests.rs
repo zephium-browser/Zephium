@@ -53,7 +53,7 @@ fn a_finished_search_is_one_line_of_classes_and_counts() {
             failure: MapFailure::Consent,
         },
         slots: [SlotClass::Stale, SlotClass::Failed(MapFailure::NoResults)],
-        results_ms: 812,
+        results: ResultDelivery::default(),
         session_ms: 4210,
         counts: Counts {
             fetches: 12,
@@ -63,21 +63,37 @@ fn a_finished_search_is_one_line_of_classes_and_counts() {
             truncated_results: 0,
             over_ceiling: 0,
         },
-        pictures: 1,
-        icons: 9,
     };
-    assert_eq!(
-        line.text(),
-        "home: search outcome=failed failure=consent slots=stale,no_results results_ms=812 \
-         session_ms=4210 fetches=12 bytes=48211 anonymous_unavailable=2 pictures=1 icons=9"
-    );
+    let reads = ReadStats {
+        results_ms: 812,
+        asked: 1,
+        dropped: [("callback_dropped", 1)].into(),
+        parse_limits: [("node_text_bytes", 1)].into(),
+        ..ReadStats::default()
+    };
+    let media = MarkOutcomes {
+        icons: [(MarkClass::Held, 9), (MarkClass::Robots, 1)].into(),
+        pictures: [(MarkClass::NoImageLink, 1), (MarkClass::Timeout, 1)].into(),
+    };
+    let text = line.text(&reads, &media);
+    assert!(text.starts_with(
+        "home: search outcome=failed failure=consent slots=stale,no_results results_ms=812 "
+    ));
+    for field in [
+        " reads_dropped=callback_dropped:1 ",
+        " parse_limits=node_text_bytes:1 ",
+        " picture_outcomes=timeout:1,no_image_link:1 ",
+        " icon_outcomes=held:9,robots:1 ",
+    ] {
+        assert!(text.contains(field), "{text}");
+    }
     let done = SearchLine {
         outcome: MapOutcome::Done,
         slots: [SlotClass::Read, SlotClass::None],
         ..line
     };
     assert!(done
-        .text()
+        .text(&reads, &media)
         .starts_with("home: search outcome=done failure=none slots=read,none "));
 }
 
@@ -90,20 +106,18 @@ fn the_line_waits_for_every_mark_and_is_written_once() {
     let line = SearchLine {
         outcome: MapOutcome::Done,
         slots: [SlotClass::Read, SlotClass::None],
-        results_ms: 0,
+        results: ResultDelivery::default(),
         session_ms: 5,
         counts: Counts::default(),
-        pictures: 0,
-        icons: 0,
     };
     let reading = Pending::new(&ledger, &log);
-    ledger.results_ms.store(30, Ordering::Release);
+    ledger.reads.lock().unwrap().results_ms = 30;
     ledger.ended(line, &log);
     assert!(
         lines.lock().unwrap().is_empty(),
         "a mark is still being read"
     );
-    Ledger::count(&ledger.icons);
+    ledger.icon_outcome(MarkClass::Fetched);
     drop(reading);
     ledger.ended(line, &log);
     let written = lines.lock().unwrap().clone();
@@ -188,7 +202,10 @@ fn shell(sent: Sent) -> Dispatch {
             HomeCommand::Marks { icons, done, .. } => {
                 let origins: Vec<String> = icons.into_iter().map(|(_, origin)| origin).collect();
                 sent.lock().unwrap().push(("marks", origins.clone()));
-                done.finish(origins);
+                done.finish(MarkRequests {
+                    wanted: origins,
+                    held: Vec::new(),
+                });
             }
             HomeCommand::Icon { origin, rgba, .. } => {
                 assert_eq!(rgba.len(), zephium_core::icon::RGBA32_BYTES);
@@ -296,10 +313,23 @@ fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
             "failure",
             "slots",
             "results_ms",
+            "load_ms",
+            "first_read_ms",
+            "reads_asked",
+            "reads_answered",
+            "reads_dropped",
+            "rereads",
+            "parse_limits",
+            "truncated_results",
+            "results_found",
+            "results_sent",
+            "results_dropped",
             "session_ms",
             "fetches",
             "bytes",
             "anonymous_unavailable",
+            "picture_outcomes",
+            "icon_outcomes",
             "pictures",
             "icons"
         ]

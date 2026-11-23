@@ -81,6 +81,8 @@ pub enum ResultsRefusal {
     Unavailable,
     /// The page left the engine's results, for a consent or sign-in page.
     Redirected,
+    Dispatch,
+    Document(zephium_core::ports::engine::DocumentReadRefusal),
 }
 
 type Done<T> = Arc<Mutex<Option<Box<dyn FnOnce(T) + Send>>>>;
@@ -172,6 +174,12 @@ pub struct HomeRecords {
     pub marks: Vec<HomeMarks>,
 }
 
+#[derive(Default)]
+pub struct MarkRequests {
+    pub wanted: Vec<String>,
+    pub held: Vec<String>,
+}
+
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
 pub enum HomeCommand {
@@ -183,6 +191,7 @@ pub enum HomeCommand {
     ReadResults {
         map: MapId,
         url: url::Url,
+        ready: Reply<()>,
         done: ResultsReply,
     },
     /// The page read had no results drawn yet: read it again as it is now.
@@ -216,7 +225,7 @@ pub enum HomeCommand {
     Marks {
         map: MapId,
         icons: Vec<(HomeNode, String)>,
-        done: Reply<Vec<String>>,
+        done: Reply<MarkRequests>,
     },
     /// An icon fetched for a map's nodes, as the fixed raster.
     Icon {

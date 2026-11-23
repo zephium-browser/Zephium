@@ -544,12 +544,24 @@ pub(crate) fn place(
     (place, targets)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResultDelivery {
+    pub found: usize,
+    pub sent: usize,
+    pub official_site: usize,
+    pub social: usize,
+    pub repeat: usize,
+    pub limit: usize,
+    pub invalid: usize,
+}
+
 pub(crate) struct Layer {
     pub official: Option<Official>,
     pub social: Vec<Network>,
     pub organic: u8,
     pub also: Vec<Also>,
     pub targets: Vec<Url>,
+    pub delivery: ResultDelivery,
 }
 
 pub(crate) fn first_layer(layer: &FirstLayer, places: &[(&PlaceKey, SiteKey)]) -> Layer {
@@ -563,64 +575,82 @@ pub(crate) fn first_layer(layer: &FirstLayer, places: &[(&PlaceKey, SiteKey)]) -
     let mut social_targets = BTreeMap::new();
     let social = networks(&layer.social, &mut social_targets);
     let organic = u8::try_from(layer.organic.len()).unwrap_or(u8::MAX);
-    let mut seen: BTreeSet<_> = social_targets
+    let social_keys: BTreeSet<_> = social_targets
         .values()
         .filter_map(|url| Some(PageKey::from_url(url).ok()?.page_match()))
         .collect();
-    let (also, targets) = layer
-        .organic
+    let mut seen = BTreeSet::new();
+    let mut delivery = ResultDelivery {
+        found: layer.organic.len() + layer.video.len(),
+        ..ResultDelivery::default()
+    };
+    let mut also = Vec::new();
+    let mut targets = Vec::new();
+    let hits = layer.organic.iter().map(|hit| {
+        let kind = if hit.discussion {
+            AlsoKind::Discussion
+        } else {
+            AlsoKind::Page
+        };
+        (&hit.url, &hit.title, kind, hit.official.is_some())
+    });
+    let videos = layer
+        .video
         .iter()
-        .filter(|hit| hit.official.is_none())
-        .map(|hit| {
-            (
-                &hit.url,
-                &hit.title,
-                if hit.discussion {
-                    AlsoKind::Discussion
-                } else {
-                    AlsoKind::Page
-                },
-            )
-        })
-        .chain(
-            layer
-                .video
-                .iter()
-                .map(|hit| (&hit.url, &hit.title, AlsoKind::Video)),
-        )
-        .filter_map(|(url, title, kind)| {
-            let host = hostname(url)?;
-            let key = PageKey::from_url(url).ok()?.page_match();
-            if places.iter().any(|(place, site)| {
-                if place.tenant.is_some() {
-                    PlaceKey::from_url(url).as_ref() == Some(*place)
-                } else {
-                    SiteKey::from_url(url).as_ref() == Some(site)
-                }
-            }) || !seen.insert(key)
-            {
-                return None;
+        .map(|hit| (&hit.url, &hit.title, AlsoKind::Video, false));
+    for (url, title, kind, official) in hits.chain(videos) {
+        if official {
+            delivery.official_site += 1;
+            continue;
+        }
+        let (Some(host), Ok(key)) = (hostname(url), PageKey::from_url(url)) else {
+            delivery.invalid += 1;
+            continue;
+        };
+        if places.iter().any(|(place, site)| {
+            if place.tenant.is_some() {
+                PlaceKey::from_url(url).as_ref() == Some(*place)
+            } else {
+                SiteKey::from_url(url).as_ref() == Some(site)
             }
-            let title = shown(title)
-                .filter(|text| {
-                    !text.split_whitespace().any(|word| {
-                        word.starts_with('/')
-                            || word
-                                .split_once('/')
-                                .is_some_and(|(head, _)| head.contains('.'))
-                    })
+        }) {
+            delivery.official_site += 1;
+            continue;
+        }
+        let key = key.page_match();
+        if social_keys.contains(&key) {
+            delivery.social += 1;
+            continue;
+        }
+        if !seen.insert(key) {
+            delivery.repeat += 1;
+            continue;
+        }
+        if also.len() >= MAX_ALSO {
+            delivery.limit += 1;
+            continue;
+        }
+        let title = shown(title)
+            .filter(|text| {
+                !text.split_whitespace().any(|word| {
+                    word.starts_with('/')
+                        || word
+                            .split_once('/')
+                            .is_some_and(|(head, _)| head.contains('.'))
                 })
-                .unwrap_or_else(|| host.clone());
-            Some((Also { title, host, kind }, url.clone()))
-        })
-        .take(MAX_ALSO)
-        .unzip();
+            })
+            .unwrap_or_else(|| host.clone());
+        also.push(Also { title, host, kind });
+        targets.push(url.clone());
+    }
+    delivery.sent = also.len();
     Layer {
         official,
         social,
         organic,
         also,
         targets,
+        delivery,
     }
 }
 

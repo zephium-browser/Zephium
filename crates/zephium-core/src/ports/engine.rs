@@ -1026,8 +1026,7 @@ pub trait Engine {
     /// Result arrives as `EngineEvent::HtmlExtracted`.
     fn extract_html(&self, id: ItemId) -> NativeDispatch;
     /// Reads the committed document of `id` for the shell itself, never for
-    /// display. The result arrives as `EngineEvent::DocumentRead` only when
-    /// the same document is still committed once the read returns.
+    /// display. A scheduled read settles through `EngineEvent::DocumentRead`.
     fn read_document(&self, _id: ItemId, _read: DocumentReadId) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
@@ -1378,6 +1377,34 @@ pub struct NavigationRequestId(pub u64);
 /// Process-local correlation identity for one shell read of a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DocumentReadId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentReadRefusal {
+    NoView,
+    NotCommitted,
+    DocumentChanged,
+    Evaluation,
+    Empty,
+    Invalid,
+    Limit,
+    CallbackDropped,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DocumentSnapshot {
+    pub url: String,
+    pub html: PageHtml,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for DocumentSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentSnapshot")
+            .field("html", &self.html)
+            .field("truncated", &self.truncated)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A page's markup. Its `Debug` names only its length, so no page text reaches
 /// a log through an event.
@@ -2059,9 +2086,7 @@ pub enum EngineEvent {
     DocumentRead {
         id: ItemId,
         read: DocumentReadId,
-        url: String,
-        html: PageHtml,
-        truncated: bool,
+        result: Result<DocumentSnapshot, DocumentReadRefusal>,
     },
     /// Where a find in `id` landed. `query` names the search it answers, so a
     /// result for text since replaced can be told apart.

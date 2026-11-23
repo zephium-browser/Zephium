@@ -664,13 +664,9 @@ impl Shell {
                 html,
                 truncated,
             } => self.on_html_extracted(id, html, truncated),
-            EngineEvent::DocumentRead {
-                id,
-                read,
-                url,
-                html,
-                truncated,
-            } => self.on_document_read(id, read, url, html, truncated),
+            EngineEvent::DocumentRead { id, read, result } => {
+                self.on_document_read(id, read, result)
+            }
             EngineEvent::HistoryEntries {
                 id,
                 request,

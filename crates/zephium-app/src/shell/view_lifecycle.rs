@@ -686,6 +686,7 @@ impl Shell {
         }
     }
     pub(super) fn on_view_creation_failed(&mut self, id: ItemId) {
+        self.home_results_failed(id);
         self.record_view_retirement(id);
         crate::diagnostic!("view-create: native failure or presentation retirement");
         self.zoom.pending.remove(&id);
@@ -1414,6 +1415,7 @@ impl Shell {
     /// A shown tab's crash is said in its pane. A hidden one (often reclaimed
     /// by the system for memory) just sleeps and reloads when opened.
     fn retire_crashed_view(&mut self, id: ItemId, shown: bool) {
+        self.home_results_failed(id);
         // Renderer death is physical retirement proof and supersedes an
         // unfinished discard. Its old terminal callback may never arrive.
         self.clear_discard_after_retirement(id);

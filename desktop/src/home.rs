@@ -5,45 +5,35 @@
 //! here once and never reach the frame as addresses.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use zephium_app::home::{
     HomeCommand, HomeMaps, HomeMapsAttachment, HomeMark, HomeRecords, MapKind, MapRefusal,
-    MapStart, PictureKey, PictureRef, Reply, ResultsRefusal,
+    MapStart, PictureKey, PictureRef, Reply,
 };
 use zephium_core::home::{MapId, SearchId, SearchKind};
 use zephium_core::ids::{ProfileId, WindowId};
-use zephium_core::search::SearchEngine;
 use zephium_map::query::Confidence;
-use zephium_map::session::Failure;
 use zephium_map::QueryKind;
 use zephium_map_driver::wire::{self, MapChange, MapOpenRefusal, MapStartRefusal, MapTarget};
-use zephium_map_driver::{
-    awaits_results, Driver, Io, MapRequest, MemoryMemo, PublicIo, Reading, ResultsPage,
-    ResultsSource, SystemClock,
-};
+use zephium_map_driver::{Driver, Io, MapRequest, MemoryMemo, PublicIo, SystemClock};
 
 use super::*;
 
 mod dto;
 mod media;
+mod results;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use dto::*;
 use media::{Ledger, Log, MapMedia, SearchLine, SlotClass};
+use results::ShellResults;
 
 /// Maps a window keeps running at once; a further search loads its results
 /// page as before.
 pub(crate) const MAX_LIVE_MAPS_PER_WINDOW: usize = 4;
-/// Longest a map waits for its results page, re-reads included.
-pub(crate) const RESULTS_READ_TIMEOUT: Duration = Duration::from_secs(12);
-/// Wait between reads of a results page that has not drawn its results yet.
-pub(crate) const RESULTS_REREAD_INTERVAL: Duration = Duration::from_millis(750);
-/// Reads after the first of a page that has not drawn its results yet.
-pub(crate) const MAX_RESULTS_REREADS: u32 = 8;
 /// Longest a snapshot waits for the shell's records.
 const RECORDS_TIMEOUT: Duration = Duration::from_secs(4);
 const SLOTS: u8 = 2;
@@ -317,7 +307,7 @@ impl Host {
                 live.targets
                     .resolve(&change, |slot, target| driver.target(slot, target));
                 if let Some(media) = &live.media {
-                    job = media::plan(media, driver, &change)
+                    job = media::plan(media, driver, &change, &live.ledger)
                         .map(|job| (media.clone(), live.ledger.clone(), job));
                 }
             }
@@ -331,11 +321,13 @@ impl Host {
                     SearchLine {
                         outcome: *outcome,
                         slots: live.folded.slot_classes(),
-                        results_ms: 0,
+                        results: live
+                            .driver
+                            .as_ref()
+                            .map(Driver::result_delivery)
+                            .unwrap_or_default(),
                         session_ms: *elapsed_ms,
                         counts: live.driver.as_ref().map(Driver::counts).unwrap_or_default(),
-                        pictures: 0,
-                        icons: 0,
                     },
                 )),
                 _ => None,
@@ -440,9 +432,8 @@ impl HomeMaps for HostPort {
                 map: start.map,
                 engine: start.engine,
                 query: start.query.clone(),
-                timeout: RESULTS_READ_TIMEOUT,
-                interval: RESULTS_REREAD_INTERVAL,
-                elapsed: ledger.results_ms.clone(),
+                budgets: results::Budgets::default(),
+                stats: ledger.reads.clone(),
             }),
             fetch: public.clone(),
             memo: self.0.memo(start.profile),
@@ -508,125 +499,6 @@ pub(crate) fn map_request(start: &MapStart) -> MapRequest {
         session_id: start.map.0,
         profile: start.profile.to_string(),
         private: start.private,
-    }
-}
-
-/// A map's results page, read by the shell from a background tab.
-struct ShellResults {
-    dispatch: Dispatch,
-    map: MapId,
-    engine: SearchEngine,
-    query: String,
-    timeout: Duration,
-    interval: Duration,
-    /// Milliseconds spent on results pages, the search's results stage.
-    elapsed: Arc<AtomicU32>,
-}
-
-/// Tells the shell to stop waiting when the driver stops first.
-struct Abandon {
-    dispatch: Dispatch,
-    map: MapId,
-}
-
-impl Drop for Abandon {
-    fn drop(&mut self) {
-        let _ = (self.dispatch)(Command::Home(Box::new(HomeCommand::ReadAbandoned {
-            map: self.map,
-        })));
-    }
-}
-
-async fn ask(
-    dispatch: &Dispatch,
-    command: impl FnOnce(zephium_app::home::ResultsReply) -> HomeCommand,
-) -> Result<ResultsPage, Failure> {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    let reply = Reply::new(move |answer| {
-        let _ = send.send(answer);
-    });
-    if !dispatch(Command::Home(Box::new(command(reply)))) {
-        return Err(Failure::Unavailable);
-    }
-    match receive.await {
-        Ok(Ok(document)) => Ok(ResultsPage {
-            html: document.html.0,
-            url: document.url,
-            truncated: document.truncated,
-        }),
-        Ok(Err(ResultsRefusal::Redirected)) => Err(Failure::Consent),
-        Ok(Err(ResultsRefusal::Unknown | ResultsRefusal::Unavailable)) | Err(_) => {
-            Err(Failure::Unavailable)
-        }
-    }
-}
-
-async fn still_drawing(
-    page: ResultsPage,
-    engine: SearchEngine,
-    query: String,
-) -> Result<(ResultsPage, bool), Failure> {
-    tokio::task::spawn_blocking(move || {
-        let waits = awaits_results(&page, engine, &query);
-        (page, waits)
-    })
-    .await
-    .map_err(|_| Failure::Unavailable)
-}
-
-impl ShellResults {
-    async fn read(
-        dispatch: Dispatch,
-        map: MapId,
-        url: tauri::Url,
-        engine: SearchEngine,
-        query: String,
-        interval: Duration,
-    ) -> Result<ResultsPage, Failure> {
-        let mut page = ask(&dispatch, |done| HomeCommand::ReadResults {
-            map,
-            url,
-            done,
-        })
-        .await?;
-        for _ in 0..MAX_RESULTS_REREADS {
-            let (read, waits) = still_drawing(page, engine, query.clone()).await?;
-            if !waits {
-                return Ok(read);
-            }
-            tokio::time::sleep(interval).await;
-            page = ask(&dispatch, |done| HomeCommand::ReadAgain { map, done }).await?;
-        }
-        Ok(page)
-    }
-}
-
-impl ResultsSource for ShellResults {
-    fn load(&self, url: tauri::Url) -> Reading<Result<ResultsPage, Failure>> {
-        let (dispatch, map, engine, query) = (
-            self.dispatch.clone(),
-            self.map,
-            self.engine,
-            self.query.clone(),
-        );
-        let (timeout, interval, elapsed) = (self.timeout, self.interval, self.elapsed.clone());
-        Box::pin(async move {
-            let started = tokio::time::Instant::now();
-            let abandon = Abandon {
-                dispatch: dispatch.clone(),
-                map,
-            };
-            let read = Self::read(dispatch, map, url, engine, query, interval);
-            let answer = tokio::time::timeout(timeout, read)
-                .await
-                .unwrap_or(Err(Failure::Timeout));
-            drop(abandon);
-            let spent = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-            let _ = elapsed.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                Some(held.saturating_add(spent))
-            });
-            answer
-        })
     }
 }
 

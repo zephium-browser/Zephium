@@ -365,6 +365,10 @@ impl Session {
         .bounded()
     }
 
+    pub fn result_stats(&self) -> &results::ResultStats {
+        &self.stats.results
+    }
+
     pub fn result_places(&self) -> impl Iterator<Item = (&PlaceKey, SiteKey)> {
         self.sites
             .iter()

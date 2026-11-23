@@ -4,7 +4,9 @@ use crate::home::{
     ResultsDocument, ResultsRefusal,
 };
 use zephium_core::home::{HomeMode, MapId, Origin, SearchId, SearchKind, MAX_SEARCHES_PER_PROFILE};
-use zephium_core::ports::engine::{DocumentReadId, PageHtml};
+use zephium_core::ports::engine::{
+    DocumentReadId, DocumentReadRefusal, DocumentSnapshot, PageHtml,
+};
 use zephium_core::search::SearchEngine;
 
 #[derive(Default)]
@@ -170,9 +172,11 @@ fn answered(shell: &mut Shell, tab: ItemId, read: DocumentReadId, url: &str, htm
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read,
-        url: url.into(),
-        html: PageHtml(html.into()),
-        truncated: false,
+        result: Ok(DocumentSnapshot {
+            url: url.into(),
+            html: PageHtml(html.into()),
+            truncated: false,
+        }),
     }));
 }
 
@@ -316,12 +320,14 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
 
     let other = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url("tea near shibuya"),
         done,
     });
     assert_eq!(other.try_recv().unwrap(), Err(ResultsRefusal::Unknown));
     let unknown = read(&mut shell, |done| HomeCommand::ReadResults {
         map: MapId(map.0 + 99),
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -329,6 +335,7 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
 
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -346,24 +353,23 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
     assert_eq!(asked.len(), 1);
     let id: u64 = asked[0].rsplit(' ').next().unwrap().parse().unwrap();
 
-    // A read answered for another request is not this one's.
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read: DocumentReadId(id + 1),
-        url: url.to_string(),
-        html: PageHtml("<main>late</main>".into()),
-        truncated: false,
+        result: Err(DocumentReadRefusal::CallbackDropped),
     }));
     assert!(answer.try_recv().is_err());
-    shell.handle(Command::Engine(EngineEvent::DocumentRead {
-        id: tab,
-        read: DocumentReadId(id),
-        url: url.to_string(),
-        html: PageHtml("<main>results</main>".into()),
-        truncated: false,
-    }));
+    let mut rewritten = url;
+    rewritten.query_pairs_mut().append_pair("source", "history");
+    answered(
+        &mut shell,
+        tab,
+        DocumentReadId(id),
+        rewritten.as_str(),
+        "<main>results</main>",
+    );
     let document = answer.try_recv().unwrap().unwrap();
-    assert_eq!(document.url, url);
+    assert_eq!(document.url, rewritten);
     assert_eq!(document.html.0, "<main>results</main>");
     assert_ne!(front(&shell), tab);
     assert!(
@@ -383,11 +389,27 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read: DocumentReadId(id),
-        url: "https://consent.google.com/ml?continue=x".into(),
-        html: PageHtml("<form></form>".into()),
-        truncated: false,
+        result: Ok(DocumentSnapshot {
+            url: "https://consent.google.com/ml?continue=x".into(),
+            html: PageHtml("<form></form>".into()),
+            truncated: false,
+        }),
     }));
     assert_eq!(again.try_recv().unwrap(), Err(ResultsRefusal::Redirected));
+
+    let refused = read(&mut shell, |done| HomeCommand::ReadAgain { map, done });
+    shell.handle(Command::Engine(EngineEvent::DocumentRead {
+        id: tab,
+        read: read_id(&engine, 2),
+        result: Err(DocumentReadRefusal::CallbackDropped),
+    }));
+    assert_eq!(
+        refused.try_recv().unwrap(),
+        Err(ResultsRefusal::Document(
+            DocumentReadRefusal::CallbackDropped
+        ))
+    );
+    assert!(shell.home.reads.is_empty());
 }
 
 #[test]
@@ -398,6 +420,7 @@ fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
     let url = engine_url("coffee near shibuya");
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -408,6 +431,7 @@ fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
 
     let abandoned = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url,
         done,
     });
@@ -636,6 +660,7 @@ fn home_commands_and_documents_log_no_address() {
     let url = engine_url("coffee near shibuya");
     let command = HomeCommand::ReadResults {
         map: MapId(1),
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done: Reply::new(|_| {}),
     };
@@ -900,6 +925,7 @@ fn kept_search(shell: &mut Shell, home: ItemId, text: &str) -> zephium_core::hom
 fn results_tab(shell: &mut Shell, map: MapId, text: &str) -> ItemId {
     let _answer = read(shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url(text),
         done,
     });
@@ -948,6 +974,7 @@ fn at_most_eight_results_reads_wait_at_once() {
         let map = kept_search(&mut shell, home, &text).map.unwrap();
         waiting.push(read(&mut shell, |done| HomeCommand::ReadResults {
             map,
+            ready: Reply::new(|_| {}),
             url: engine_url(&text),
             done,
         }));
@@ -958,6 +985,7 @@ fn at_most_eight_results_reads_wait_at_once() {
     let tabs = tabs + 1;
     let refused = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url(&text),
         done,
     });
@@ -980,6 +1008,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let rewritten = format!("{url}&ia=web");
     let first = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1002,6 +1031,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     // The engine rewrote the address: the same tab is read as it is.
     let again = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1026,6 +1056,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let navigated = navigations(&engine, tab);
     let back = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1050,6 +1081,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let _ = shell.handle_operation(Command::Close(tab));
     let _fresh = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1077,6 +1109,7 @@ fn a_results_tab_showing_another_page_is_never_read() {
     for (at, shown) in elsewhere.iter().enumerate() {
         let answer = read(&mut shell, |done| HomeCommand::ReadResults {
             map,
+            ready: Reply::new(|_| {}),
             url: url.clone(),
             done,
         });
@@ -1104,6 +1137,7 @@ fn a_results_tab_showing_another_page_is_never_read() {
     // A document that comes back as another search's is not this one's.
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1129,6 +1163,7 @@ fn view_source_still_works_while_home_reads_a_results_page() {
     let url = engine_url("coffee near shibuya");
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1211,6 +1246,7 @@ fn asking_again_restarts_a_map_whose_driver_is_gone_and_reuses_one_still_held() 
     // The host gave up its driver: a new map for the same search.
     let waiting = read(&mut shell, |done| HomeCommand::ReadResults {
         map: first,
+        ready: Reply::new(|_| {}),
         url: engine_url("coffee near shibuya"),
         done,
     });
@@ -1446,6 +1482,7 @@ fn forgetting_a_search_closes_its_results_tab_only_if_never_in_front() {
     let map = unseen.map.unwrap();
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url("unseen"),
         done,
     });
@@ -1593,8 +1630,8 @@ fn marks(shell: &mut Shell, map: MapId, icons: Vec<(HomeNode, &str)>) -> Vec<Str
             .into_iter()
             .map(|(node, origin)| (node, origin.to_owned()))
             .collect(),
-        done: Reply::new(move |wanted| {
-            let _ = send.send(wanted);
+        done: Reply::new(move |requests: crate::home::MarkRequests| {
+            let _ = send.send(requests.wanted);
         }),
     })));
     receive.try_recv().unwrap()
@@ -1613,6 +1650,7 @@ fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
     let url = engine_url("coffee near shibuya");
     let _answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });

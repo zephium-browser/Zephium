@@ -1,9 +1,13 @@
+use super::results::{Budgets, MAX_RESULTS_REREADS, RESULTS_READ_TIMEOUT};
 use super::*;
-use zephium_app::home::{HomePage, ResultsDocument};
+use zephium_app::home::{HomePage, ResultsDocument, ResultsRefusal};
 use zephium_core::home::{PageRow, Search};
 use zephium_core::ids::{ItemId, SpaceId};
 use zephium_core::ports::engine::PageHtml;
+use zephium_core::search::SearchEngine;
+use zephium_map::session::Failure;
 use zephium_map_driver::wire::{MapAlso, MapAlsoKind, MapEntry, MapNetwork, MapNotes, MapPlace};
+use zephium_map_driver::{Reading, ResultsPage, ResultsSource};
 
 fn place(seq: u32, slot: u8, title: &str) -> MapChange {
     MapChange::Place {
@@ -357,7 +361,10 @@ fn shell(answers: Answers, sent: Arc<Mutex<Vec<&'static str>>>) -> Dispatch {
             return false;
         };
         let (name, done) = match *command {
-            HomeCommand::ReadResults { done, .. } => ("results", Some(done)),
+            HomeCommand::ReadResults { ready, done, .. } => {
+                ready.finish(());
+                ("results", Some(done))
+            }
             HomeCommand::ReadAgain { done, .. } => ("again", Some(done)),
             HomeCommand::ReadAbandoned { .. } => ("abandoned", None),
             _ => ("other", None),
@@ -389,9 +396,12 @@ fn source(dispatch: Dispatch, timeout: Duration) -> ShellResults {
         map: MapId(3),
         engine: SearchEngine::DuckDuckGo,
         query: "acme".into(),
-        timeout,
-        interval: Duration::from_millis(1),
-        elapsed: Arc::default(),
+        budgets: Budgets {
+            read: timeout,
+            interval: Duration::from_millis(1),
+            ..Budgets::default()
+        },
+        stats: Arc::default(),
     }
 }
 
@@ -408,7 +418,7 @@ fn a_results_page_is_read_again_until_it_has_drawn_its_results() {
     let drawn = "<main><article><h2><a href='https://acme.com/'>Acme</a></h2></article></main>";
     let answers: Answers = Arc::new(Mutex::new(vec![
         document("<main></main>"),
-        document("<main><script>draw()</script></main>"),
+        document("<main><p>Loading…</p></main>"),
         document(drawn),
     ]));
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -454,6 +464,107 @@ fn an_unanswered_read_times_out_and_tells_the_shell() {
     let results = source(refused, RESULTS_READ_TIMEOUT);
     let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
     assert_eq!(run(results.load(url)).err(), Some(Failure::Unavailable));
+}
+
+#[test]
+fn an_unchanged_draw_stops_after_the_second_read() {
+    let answers = Arc::new(Mutex::new(vec![
+        document("<main><p>Loading…</p><script>change(1)</script></main>"),
+        document("<main><p>Loading…</p><script>change(2)</script></main>"),
+    ]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers, sent.clone()), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert!(run(results.load(url)).is_ok());
+    assert_eq!(*sent.lock().unwrap(), ["results", "again", "abandoned"]);
+    let stats = results.stats.lock().unwrap();
+    assert_eq!((stats.asked, stats.answered, stats.rereads), (2, 2, 1));
+}
+
+#[test]
+fn changing_draws_stop_at_the_retry_limit() {
+    let answers = Arc::new(Mutex::new(
+        (0..=MAX_RESULTS_REREADS)
+            .map(|n| document(&format!("<main><p>Loading {n}</p></main>")))
+            .collect(),
+    ));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers.clone(), sent), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert!(run(results.load(url)).is_ok());
+    assert!(answers.lock().unwrap().is_empty());
+    let stats = results.stats.lock().unwrap();
+    assert_eq!(stats.rereads, MAX_RESULTS_REREADS);
+    assert_eq!(stats.asked, MAX_RESULTS_REREADS + 1);
+}
+
+#[test]
+fn a_native_refusal_returns_its_class_without_waiting_or_retrying() {
+    use zephium_core::ports::engine::DocumentReadRefusal;
+
+    let answers = Arc::new(Mutex::new(vec![Err(ResultsRefusal::Document(
+        DocumentReadRefusal::CallbackDropped,
+    ))]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers, sent.clone()), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Unavailable));
+    assert_eq!(*sent.lock().unwrap(), ["results", "abandoned"]);
+    let stats = results.stats.lock().unwrap();
+    assert_eq!((stats.asked, stats.answered, stats.rereads), (1, 0, 0));
+    assert_eq!(stats.dropped, [("callback_dropped", 1)].into());
+}
+
+#[test]
+fn load_and_read_timeouts_have_independent_budgets() {
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    let silent: Dispatch = Arc::new(move |command| {
+        retained.lock().unwrap().push(command);
+        true
+    });
+    let mut results = source(silent, RESULTS_READ_TIMEOUT);
+    results.budgets.load = Duration::from_millis(20);
+    assert_eq!(run(results.load(url.clone())).err(), Some(Failure::Timeout));
+    {
+        let stats = results.stats.lock().unwrap();
+        assert_eq!(stats.asked, 0);
+        assert_eq!(stats.dropped, [("load_timeout", 1)].into());
+    }
+
+    let slow: Dispatch = Arc::new(move |command| {
+        if let Command::Home(command) = command {
+            if let HomeCommand::ReadResults { ready, done, .. } = *command {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    ready.finish(());
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    done.finish(document("<main></main>"));
+                });
+            }
+        }
+        true
+    });
+    let results = source(slow, Duration::from_millis(10));
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Timeout));
+    let stats = results.stats.lock().unwrap();
+    assert_eq!(stats.asked, 1);
+    assert_eq!(stats.dropped, [("read_timeout", 1)].into());
+}
+
+#[test]
+fn a_retry_cannot_start_after_the_read_budget() {
+    let answers = Arc::new(Mutex::new(vec![document("<main></main>")]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut results = source(shell(answers, sent.clone()), Duration::from_millis(250));
+    results.budgets.interval = Duration::from_secs(1);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Timeout));
+    assert_eq!(*sent.lock().unwrap(), ["results", "abandoned"]);
+    assert_eq!(
+        results.stats.lock().unwrap().dropped,
+        [("retry_timeout", 1)].into()
+    );
 }
 
 #[test]
