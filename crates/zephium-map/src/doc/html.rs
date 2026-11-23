@@ -240,6 +240,10 @@ impl DocBuilder {
                     rel.split_ascii_whitespace()
                         .any(|v| v.eq_ignore_ascii_case(word))
                 };
+                let touch = has("apple-touch-icon") || has("apple-touch-icon-precomposed");
+                if touch || has("icon") {
+                    self.head_icon(node, base, touch);
+                }
                 if has("canonical") && self.doc.head.canonical.is_none() {
                     self.doc.head.canonical = self.resolve(node, "href", base);
                 }
@@ -280,7 +284,63 @@ impl DocBuilder {
                     self.doc.head.linked_data.push(raw.to_string());
                 }
             }
+            "meta" => self.head_image(node, base),
             _ => (),
+        }
+    }
+
+    /// An address the head names, resolved without touching the page's
+    /// truncation or text budget: HTTPS only, never clipped, never data.
+    fn head_address(&self, node: &NodeRef, attr: &str, base: &Url) -> Option<Url> {
+        let raw = node.attr(attr)?.trim();
+        if node.clipped(attr) || raw.is_empty() || raw.len() > self.limits.url_bytes as usize {
+            return None;
+        }
+        let url = base.join(raw).ok()?;
+        (url.scheme() == "https" && check_url(&url, self.limits.url_bytes as usize).is_ok())
+            .then_some(url)
+    }
+
+    /// Keeps the best raster icon: a touch icon before a plain one, the
+    /// first of each. Declared sizes are not among the attributes the
+    /// bounded tree keeps, so they cannot rank.
+    fn head_icon(&mut self, node: &NodeRef, base: &Url, touch: bool) {
+        let svg = node
+            .attr("type")
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("image/svg+xml"))
+            || node.attr("href").is_some_and(|href| {
+                href.split(['?', '#'])
+                    .next()
+                    .is_some_and(|path| path.trim().to_ascii_lowercase().ends_with(".svg"))
+            });
+        if svg || self.icon_rank.is_some_and(|held| held || !touch) {
+            return;
+        }
+        if let Some(url) = self.head_address(node, "href", base) {
+            self.icon_rank = Some(touch);
+            self.doc.head.icon = Some(url);
+        }
+    }
+
+    /// The page's picture: `og:image` wins over `twitter:image`, the first of
+    /// each kind is kept.
+    fn head_image(&mut self, node: &NodeRef, base: &Url) {
+        let named = |attr: &str, names: &[&str]| {
+            node.attr(attr)
+                .is_some_and(|value| names.iter().any(|name| value.eq_ignore_ascii_case(name)))
+        };
+        let og = named(
+            "property",
+            &["og:image", "og:image:url", "og:image:secure_url"],
+        );
+        let twitter = named("name", &["twitter:image", "twitter:image:src"])
+            || named("property", &["twitter:image"]);
+        if !(og && !self.image_from_og || twitter && self.doc.head.image.is_none()) {
+            return;
+        }
+        if let Some(url) = self.head_address(node, "content", base) {
+            self.image_from_og = og;
+            self.doc.head.image = Some(url);
         }
     }
 

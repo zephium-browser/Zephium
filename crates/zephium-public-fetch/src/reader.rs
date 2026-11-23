@@ -19,7 +19,7 @@ use crate::content::{self, Admission};
 use crate::decode::{Coding, Pipeline};
 use crate::guard::{self, ResolverSlots};
 use crate::limits::{
-    ReaderLimits, MAX_LOCATION_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
+    ReaderLimits, MAX_LOCATION_BYTES, MAX_RASTER_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
     SESSION_IDLE_PER_HOST, SESSION_IDLE_TIMEOUT, SNIFF_BYTES,
 };
 use crate::probe::{ConnectTiming, ReadProbe};
@@ -340,6 +340,9 @@ fn accept(expect: Expect) -> &'static str {
         Expect::Html => "text/html,application/xhtml+xml;q=0.9",
         Expect::Xml => "application/xml,text/xml;q=0.9,application/gzip;q=0.8",
         Expect::Text => "text/plain,text/markdown;q=0.9",
+        Expect::Raster => {
+            "image/png,image/jpeg,image/webp,image/gif,image/x-icon;q=0.9,image/vnd.microsoft.icon;q=0.9"
+        }
     }
 }
 
@@ -505,7 +508,11 @@ impl ReadSession {
         }
         let (generation, route) = admission;
         let client = self.client(generation, &route)?;
-        let cap = request.max_bytes.clamp(1, limits.max_decoded_bytes);
+        let ceiling = match request.expect {
+            Expect::Raster => limits.max_decoded_bytes.min(MAX_RASTER_BYTES),
+            _ => limits.max_decoded_bytes,
+        };
+        let cap = request.max_bytes.clamp(1, ceiling);
         let mut host = host_permit(inner, &current).await?;
         let mut global = inner
             .global
@@ -629,6 +636,9 @@ impl ReadSession {
         if request.max_bytes == 0 && !bytes.is_empty() {
             bytes.clear();
             truncated = true;
+        }
+        if truncated && request.expect == Expect::Raster {
+            return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
         }
         let (media_type, charset) = declared
             .map(|declared| (Some(declared.essence), declared.charset))

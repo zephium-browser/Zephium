@@ -1139,6 +1139,7 @@ fn memo_replay_stale_and_invalid_versions() {
         vec![b' '; MAX_MEMO_BYTES + 1],
         br#"{"version":0}"#.to_vec(),
         br#"{"version":2}"#.to_vec(),
+        br#"{"version":7}"#.to_vec(),
         b"null".to_vec(),
     ] {
         assert_eq!(answer(cfg(), &invalid).trace, base.trace);

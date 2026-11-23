@@ -6,7 +6,7 @@ use zephium_public_fetch::{
     StatusRefusal,
 };
 
-use crate::io::{FetchRequest, Fetcher, Reading};
+use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest, Reading};
 
 /// One per map: reads share connections only within it.
 pub struct PublicIo {
@@ -41,6 +41,29 @@ impl Fetcher for PublicIo {
                 .await
                 .map(|body| fetch_result(body, request.expect))
                 .map_err(failure)
+        })
+    }
+}
+
+impl RasterFetcher for PublicIo {
+    fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>> {
+        let session = Arc::clone(&self.session);
+        Box::pin(async move {
+            let now = Instant::now();
+            let read = ReadRequest {
+                url: request.url,
+                expect: PublicExpect::Raster,
+                max_bytes: request.max_bytes,
+                deadline: now.checked_add(request.timeout).unwrap_or(now),
+            };
+            let body = session.read(read).await.map_err(failure)?;
+            if body.truncated {
+                return Err(Failure::Limit);
+            }
+            Ok(Raster {
+                final_url: body.final_url,
+                bytes: body.bytes,
+            })
         })
     }
 }

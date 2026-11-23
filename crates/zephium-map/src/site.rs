@@ -194,6 +194,12 @@ pub struct Place {
     pub focus: Option<EntryId>,
     pub social: Vec<Profile>,
     pub notes: PlaceNotes,
+    /// The icon the page read for the place links; Home's mark, not its map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Box<Url>>,
+    /// The picture that page names for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Box<Url>>,
 }
 
 #[derive(Default)]
@@ -1318,6 +1324,8 @@ pub(crate) fn read_site_for(
             focus: None,
             social: Vec::new(),
             notes: PlaceNotes::default(),
+            icon: doc.head().icon.clone().map(Box::new),
+            picture: doc.head().image.clone().map(Box::new),
         },
     };
     place.notes.wall = challenge(doc);

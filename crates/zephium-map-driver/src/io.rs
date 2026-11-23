@@ -34,6 +34,22 @@ pub trait Fetcher: Send + Sync {
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>>;
 }
 
+/// One raster image, read anonymously under its own type and size rules.
+pub struct RasterRequest {
+    pub url: Url,
+    pub max_bytes: usize,
+    pub timeout: Duration,
+}
+
+pub struct Raster {
+    pub final_url: Url,
+    pub bytes: Vec<u8>,
+}
+
+pub trait RasterFetcher: Send + Sync {
+    fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>>;
+}
+
 pub trait Clock: Send + Sync {
     /// Monotonic time since an arbitrary origin.
     fn now(&self) -> Duration;

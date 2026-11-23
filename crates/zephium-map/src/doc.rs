@@ -262,6 +262,10 @@ pub struct Head {
     pub application_name: String,
     pub alternates: Vec<Alternate>,
     pub linked_data: Vec<String>,
+    /// The best raster icon the head links, over HTTPS.
+    pub icon: Option<Url>,
+    /// The page's `og:image`, else its `twitter:image`, over HTTPS.
+    pub image: Option<Url>,
 }
 pub struct Alternate {
     pub url: Url,
@@ -308,6 +312,8 @@ pub struct DocBuilder {
     text_bytes: usize,
     path: Vec<usize>,
     gap: bool,
+    icon_rank: Option<bool>,
+    image_from_og: bool,
 }
 impl DocBuilder {
     pub fn new(page: &Url, limits: DocLimits) -> Result<Self, DocError> {
@@ -325,6 +331,8 @@ impl DocBuilder {
             text_bytes: 0,
             path: Vec::new(),
             gap: false,
+            icon_rank: None,
+            image_from_og: false,
         })
     }
 

@@ -23,6 +23,7 @@ use zephium_map::{
 
 use crate::{
     io::{FetchRequest, Io},
+    media::PlaceMedia,
     page,
     wire::{self, Change, OpenRefusal, OpenResult, StartRefusal, Target, Targets},
 };
@@ -87,6 +88,7 @@ struct Published {
 struct PublishedPlace {
     targets: Targets,
     held: Option<Arc<HeldSite>>,
+    media: PlaceMedia,
     confidence: Confidence,
     stale: bool,
 }
@@ -224,6 +226,24 @@ impl Driver {
             .as_ref()?
             .targets
             .resolve(target)
+    }
+
+    /// What the place in `slot` offers for its marks, once it was read.
+    pub fn media(&self, slot: u8) -> Option<PlaceMedia> {
+        let published = self.shared.published();
+        Some(
+            published
+                .slots
+                .get(usize::from(slot))?
+                .as_ref()?
+                .media
+                .clone(),
+        )
+    }
+
+    /// The first layer's results, in the order the wire lists them.
+    pub fn also(&self) -> Vec<Url> {
+        self.shared.published().also.clone()
     }
 
     pub fn counts(&self) -> Counts {
@@ -785,12 +805,22 @@ impl Run {
                     .session
                     .as_ref()
                     .and_then(|session| session.hold_place(slot, place.clone()));
+                let media = PlaceMedia {
+                    entry: Some(place.entry.as_url().clone()),
+                    icon: place.icon.as_deref().cloned(),
+                    picture: place.picture.as_deref().cloned(),
+                    robots: held
+                        .as_ref()
+                        .map(|held| held.robots().clone())
+                        .unwrap_or_default(),
+                };
                 let (place, targets) = wire::place(&place, held.as_ref().map(HeldSite::robots));
                 self.unsent = Some(Publication::Place(
                     index,
                     Box::new(PublishedPlace {
                         targets,
                         held: held.map(Arc::new),
+                        media,
                         confidence,
                         stale,
                     }),

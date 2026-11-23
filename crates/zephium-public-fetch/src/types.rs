@@ -5,6 +5,10 @@ pub enum Expect {
     Html,
     Xml,
     Text,
+    /// A PNG, JPEG, GIF, WebP or ICO image, never a vector; the bytes must
+    /// identify themselves whatever type is declared, and a body over its
+    /// cap is refused rather than cut.
+    Raster,
 }
 
 #[derive(Clone, Debug)]
