@@ -96,7 +96,6 @@
   "menu_new_incognito_window": "Новое окно инкогнито",
   "ntp_due_today": "На сегодня",
   "ntp_trackers_blocked": "Заблокировано рекламы и трекеров",
-  "ntp_today": "Сегодня",
   "ntp_focused": "В фокусе",
   "ntp_focus_goal": "из цели {goal}",
   "ntp_overdue": "Просрочено: {count}",

@@ -96,7 +96,7 @@
           onclick={(event) => {
             event.stopPropagation();
             top.intent({ kind: "social", search: item.search.id, place: place.id, network });
-          }}><Icon icon={NETWORK_MARK[network]} size={15} /></button
+          }}><Icon icon={NETWORK_MARK[network]} size={17} /></button
         >
       {/each}
     </span>
@@ -242,7 +242,7 @@
     border: 0;
     border-radius: var(--radius-control-compact);
     background: transparent;
-    color: var(--color-muted);
+    color: var(--color-label-secondary);
     cursor: default;
   }
 

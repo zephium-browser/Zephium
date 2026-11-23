@@ -23,14 +23,17 @@
   height={item.box.height}
   viewBox={`0 0 ${item.box.width} ${item.box.height}`}
 >
-  {#each item.lines as line (line.to)}
-    <path
-      d={line.d}
-      class={line.state}
-      class:grow={line.state === "drawn" && growing.has(line.to)}
-      pathLength={line.state === "drawn" ? 1 : undefined}
-    />
-  {/each}
+  <!-- Routes of one parent run over each other: drawn solid and dimmed together, they are one cable. -->
+  <g class="cable">
+    {#each item.lines as line (line.to)}
+      <path
+        d={line.d}
+        class={line.state}
+        class:grow={line.state === "drawn" && growing.has(line.to)}
+        pathLength={line.state === "drawn" ? 1 : undefined}
+      />
+    {/each}
+  </g>
   {#each lit as line (line.to)}
     <path d={line.d} class="lit" />
   {/each}
@@ -45,10 +48,14 @@
 
   path {
     fill: none;
-    stroke: var(--home-line);
-    stroke-width: 1;
+    stroke: var(--color-text);
+    stroke-width: 1.25;
     stroke-linecap: round;
-    transition: stroke var(--motion-fast) var(--ease-out);
+    stroke-linejoin: round;
+  }
+
+  .cable {
+    opacity: var(--home-line-strength);
   }
 
   .lit {

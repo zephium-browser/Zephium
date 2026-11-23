@@ -40,18 +40,31 @@ const IDENTITY: GroundView = { x: 0, y: 0, zoom: 1 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
+/** Soft pools of grain, as fractions of the light's own ellipse: where, how wide, how strong. */
+const POOLS = [
+  { x: -0.62, y: -0.5, r: 0.62, a: 1 },
+  { x: 0.7, y: 0.42, r: 0.7, a: 0.9 },
+  { x: -0.1, y: 0.78, r: 0.42, a: 0.55 },
+  { x: 0.5, y: -0.7, r: 0.36, a: 0.5 },
+] as const;
+
 /**
- * How lit a point of the ground is, from 0 to 1: the light stands over the
- * middle of what is seen and is gone toward the corners, wherever the desk
- * has been moved to. The dots are the desk's; the light is the window's.
+ * How much grain a point of the ground shows, from 0 to 1. The grid is even
+ * everywhere; what varies is where it can be seen: a few soft pools that
+ * stand in the window, not on the desk, so the grain comes and goes under
+ * the work as the desk moves and is never a sheet of dots.
  */
 function nearness(sx: number, sy: number, ground: Ground): number {
   const focus = ground.focus;
   if (!focus) return 0;
-  const dx = (sx - focus.x) / Math.max(1, focus.rx);
-  const dy = (sy - focus.y) / Math.max(1, focus.ry);
-  const d = Math.hypot(dx, dy);
-  return Math.exp(-d * d * 1.15);
+  const px = (sx - focus.x) / Math.max(1, focus.rx);
+  const py = (sy - focus.y) / Math.max(1, focus.ry);
+  let shown = 0;
+  for (const pool of POOLS) {
+    const d = Math.hypot(px - pool.x, py - pool.y) / pool.r;
+    shown = Math.max(shown, pool.a * Math.exp(-d * d * 1.6));
+  }
+  return shown;
 }
 
 /** The ground opens round a control on it: no dots under it, a soft margin beside it. */
@@ -69,8 +82,7 @@ function clearing(x: number, y: number, clear: readonly GroundRect[] | null | un
  * The dots of a ground, as runs of screen x, screen y and an alpha step from
  * 1 to ALPHA_STEPS. Each dot belongs to a place on the desk, so the field
  * pans and zooms with the camera; zoomed out it thins rather than crowding.
- * The dots stand on an even grid and are lit as a halftone: whole under
- * the light, smaller and fainter away from it.
+ * The dots stand on an even grid and show in soft pools.
  * Bounded by MAX_DOTS.
  */
 export function groundDots(ground: Ground): Float32Array {

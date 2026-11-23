@@ -27,18 +27,6 @@
     return () => watch.disconnect();
   });
 
-  // The breath of light stands over the work on screen, kept off the edges.
-  let light = $derived.by(() => {
-    const work = camera?.work;
-    if (!camera || !work || width <= 0 || height <= 0) return { x: focus.x, y: focus.y };
-    const { view } = camera;
-    const clamp = (value: number) => Math.min(0.8, Math.max(0.2, value));
-    return {
-      x: clamp(((work.x + work.width / 2) * view.zoom + view.x) / width),
-      y: clamp(((work.y + work.height / 2) * view.zoom + view.y) / height),
-    };
-  });
-
   // Drawn when the ground, the camera or the theme changes: never while all three are still.
   $effect(() => {
     void theme;
@@ -69,9 +57,9 @@
     const zoomed = Math.min(1.15, Math.max(0.75, Math.sqrt(camera?.view.zoom ?? 1)));
     for (let step = 1; step <= ALPHA_STEPS; step++) {
       const share = step / ALPHA_STEPS;
-      // A halftone: a dot grows as well as brightens toward the work.
-      const radius = (0.55 + 0.6 * share) * zoomed;
-      context.globalAlpha = 0.25 + 0.75 * share;
+      // One size everywhere: only how much of a dot shows changes.
+      const radius = 0.8 * zoomed;
+      context.globalAlpha = share;
       context.beginPath();
       for (let index = 0; index < dots.length; index += 3) {
         if (dots[index + 2] !== step) continue;
@@ -85,15 +73,8 @@
   });
 </script>
 
-<!-- The window's material, lit faintly where the work is, with its grain of dots. -->
-<div
-  class="ground"
-  aria-hidden="true"
-  bind:clientWidth={width}
-  bind:clientHeight={height}
-  style:--focus-x={`${light.x * 100}%`}
-  style:--focus-y={`${light.y * 100}%`}
->
+<!-- The desk's grain: dots on the window's material, and nothing else. -->
+<div class="ground" aria-hidden="true" bind:clientWidth={width} bind:clientHeight={height}>
   <canvas bind:this={canvas}></canvas>
 </div>
 
@@ -101,14 +82,6 @@
   .ground {
     position: absolute;
     inset: 0;
-
-    /* Closest-side, so the light is gone before any edge: the ground never
-       steps where it meets the left side or the window's foot. */
-    background: radial-gradient(
-      closest-side at var(--focus-x) var(--focus-y),
-      var(--ground-light),
-      transparent
-    );
     pointer-events: none;
   }
 

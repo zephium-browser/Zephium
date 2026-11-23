@@ -1,7 +1,7 @@
 /**
- * Which searches Home draws open. The newest opens of itself and closes
- * again when a newer one arrives; one the person opened stays open until
- * they open another. Showing a search centres it and opens it.
+ * Which search Home draws open: one at a time. The newest opens of itself;
+ * one the person opened, or native showed, takes its place until a newer
+ * search arrives or they open another.
  */
 export class Front {
   /** The newest search, open because it is the newest. */
@@ -13,9 +13,9 @@ export class Front {
   private newest: string | null | undefined = undefined;
   private serial = 0;
 
-  open = $derived([this.auto, this.manual].filter((id): id is string => id !== null));
   /** Where the keyboard and the first view go. */
   lead = $derived(this.manual ?? this.auto);
+  open = $derived(this.lead === null ? [] : [this.lead]);
 
   /** The newest search as native lists it now; `held` names every search still drawn. */
   follow(newest: string | null, held: ReadonlySet<string>) {
@@ -27,19 +27,19 @@ export class Front {
     const first = this.newest === undefined;
     this.newest = newest;
     this.auto = newest;
+    // Asking something new is the person's latest word on what is in front.
+    if (!first) this.manual = null;
     return !first && newest !== null;
   }
 
-  /** The person opened a search: it is the one open, with the newest only while it stays newest. */
+  /** The person opened a search: it is the one open. */
   choose(search: string) {
-    this.manual = search;
-    if (this.auto !== search) this.auto = null;
+    this.manual = search === this.auto ? null : search;
   }
 
   /** Native asked for a search to be shown: open it and go to it. */
   show(search: string) {
-    if (search !== this.newest) this.manual = search;
-    else this.auto = search;
+    this.choose(search);
     this.centre = { search, serial: ++this.serial };
   }
 }

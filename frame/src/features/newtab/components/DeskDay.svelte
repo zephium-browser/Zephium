@@ -8,19 +8,23 @@
   import { tabs } from "$domain/tabs";
   import { focus, localDay } from "$domain/time";
   import Icon from "$shared/ui/Icon";
+  import { WORDMARK } from "$shared/lib/wordmark";
   import { greetingFor } from "../lib/greeting";
   import { dayKey, focusSpan, untilNextMinute } from "../lib/clock";
 
   let {
-    open,
     ontasks,
     ontime,
   }: {
-    /** Nothing is on the desk: the day stands in the middle of it. Else it is one line at the foot. */
-    open: boolean;
     ontasks?: () => void;
     ontime?: () => void;
   } = $props();
+
+  /** The name's width on the desk. */
+  const NAME = 248;
+  const letters =
+    `scale(${NAME / WORDMARK.width}) translate(${-WORDMARK.x} ${-WORDMARK.y}) ` +
+    `scale(${WORDMARK.scaleX} ${WORDMARK.scaleY})`;
 
   let now = $state(new Date());
   $effect(() => {
@@ -40,17 +44,15 @@
   );
   let showDue = $derived(preferences.enabled("tasks"));
   let firstName = $derived((tabs.profile()?.name ?? "").trim().split(/\s+/u)[0] ?? "");
+  let showName = $derived(preferences.value("ui.newtab-wordmark") !== "false");
+  // Said only when the person asked for it, as on the new tab before the desk.
   let greeting = $derived.by(() => {
+    if (preferences.value("ui.newtab-greeting") !== "true") return null;
     const words = greetingFor(now);
     return preferences.value("ui.newtab-name") === "true" && firstName
       ? m.ntp_greeting_named({ greeting: words, name: firstName })
       : words;
   });
-  let date = $derived(
-    new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(
-      now,
-    ),
-  );
   const number = new Intl.NumberFormat();
 
   // Read when the desk opens and with the minute's redraw, so it keeps up
@@ -157,43 +159,44 @@
   {/if}
 {/snippet}
 
-{#if open}
-  <div class="day">
-    <p class="greeting">{greeting}</p>
-    <p class="date">{date}</p>
-    <div class="figures">{@render figures()}</div>
-  </div>
-{:else}
-  <div class="line">{@render figures()}</div>
-{/if}
+<!-- An empty desk: the name, and the day's figures under it. -->
+<div class="day">
+  {#if greeting}<p class="greeting">{greeting}</p>{/if}
+  {#if showName}<svg
+      class="name"
+      role="img"
+      aria-label="Zephium"
+      width={NAME}
+      height={(NAME * WORDMARK.height) / WORDMARK.width}
+    >
+      <path d={WORDMARK.d} transform={letters} />
+    </svg>{/if}
+  <div class="figures">{@render figures()}</div>
+</div>
 
 <style>
-  /* The day on an empty desk: said once, in the middle, then its figures. */
   .day {
     position: absolute;
     inset-inline: 24px;
     inset-block-start: 34%;
     display: grid;
     justify-items: center;
-    gap: 6px;
     pointer-events: none;
     animation: day-in var(--motion-page) var(--ease-emphasized) 60ms backwards;
   }
 
   .greeting {
-    margin: 0;
-    color: var(--color-text);
-    font-size: 30px;
-    font-weight: 600;
-    letter-spacing: -0.022em;
-    line-height: 36px;
-  }
-
-  .date {
-    margin: 0;
+    margin: 0 0 14px;
     color: var(--color-muted);
     font-size: 14px;
     line-height: 20px;
+  }
+
+  .name {
+    display: block;
+    overflow: visible;
+    fill: var(--color-text);
+    opacity: 0.94;
   }
 
   .figures {
@@ -201,18 +204,8 @@
     flex-wrap: wrap;
     justify-content: center;
     gap: 4px;
-    margin-block-start: 22px;
+    margin-block-start: 26px;
     pointer-events: auto;
-  }
-
-  /* With work on the desk the day is one quiet line along its foot. */
-  .line {
-    position: absolute;
-    z-index: 2;
-    inset-block-end: 8px;
-    inset-inline-start: 10px;
-    display: flex;
-    gap: 2px;
   }
 
   .figure {
@@ -231,13 +224,6 @@
     white-space: nowrap;
   }
 
-  .line .figure {
-    block-size: 26px;
-    padding: 0 8px;
-    color: var(--color-faint);
-    font-size: var(--text-caption);
-  }
-
   .figure :global(svg) {
     flex: none;
     color: var(--color-faint);
@@ -247,10 +233,6 @@
     color: var(--color-text);
     font-variant-numeric: tabular-nums;
     font-weight: 600;
-  }
-
-  .line .value {
-    color: var(--color-label-secondary);
   }
 
   .late .value {

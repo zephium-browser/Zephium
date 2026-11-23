@@ -1,13 +1,9 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from "svelte";
-  import { Settings01Icon } from "@hugeicons/core-free-icons";
-  import { accountFoot, accountSession } from "$domain/account";
-  import IconButton from "$shared/ui/IconButton";
+  import { untrack, type Snippet } from "svelte";
   import type { Rect, Viewport } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
   import DeskDay from "./DeskDay.svelte";
   import DeskGround from "./DeskGround.svelte";
-  import NewTabAccount from "./NewTabAccount.svelte";
   import FieldSwitch from "./FieldSwitch.svelte";
   import type { FieldMode } from "../lib/field";
   import type { DeskCamera, DeskStage } from "../lib/desk";
@@ -19,8 +15,6 @@
     docked = false,
     agentRefusal = m.desk_agent_not_yet(),
     incognito = false,
-    oncustomize,
-    onaccount,
     ontasks,
     ontime,
   }: {
@@ -32,19 +26,11 @@
     docked?: boolean;
     /** Why the agent cannot take a request on this desk; null once it can. */
     agentRefusal?: string | null;
-    /** A private window keeps nothing: no day, no account. */
+    /** A private window keeps nothing, and counts nothing. */
     incognito?: boolean;
-    oncustomize?: () => void;
-    onaccount?: (intent: "account" | "credits") => void;
     ontasks?: () => void;
     ontime?: () => void;
   } = $props();
-
-  const account = accountFoot({ private: () => incognito });
-  onMount(() => {
-    void accountSession.retain();
-    return () => accountSession.release();
-  });
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */
   const NOTCH: Notch = { width: 720, height: 52, radius: 20, flare: 16 };
@@ -55,14 +41,14 @@
   let height = $state(0);
   let fieldWidth = $derived(notchWidth(width, NOTCH));
   let sheet = $derived(groundPath(width, height, NOTCH));
-  // With nothing on the desk the grain gathers in the middle; with work, round it.
-  let focus = $derived({ x: 0.5, y: 0.46, rx: docked ? 0.6 : 0.42, ry: docked ? 0.62 : 0.5 });
+  // The frame the grain's pools stand in: the desk's own middle.
+  const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
   // The dots open round the field and, on an empty desk, round the day's words.
   let clear = $derived([
     { x: (width - fieldWidth) / 2, y: 0, width: fieldWidth, height: NOTCH.height },
     ...(docked || incognito
       ? []
-      : [{ x: width / 2 - 250, y: height * 0.34 - 4, width: 500, height: 118 }]),
+      : [{ x: width / 2 - 240, y: height * 0.34 - 12, width: 480, height: 116 }]),
   ]);
 
   // The dots are the desk's: they follow the camera the canvas reports, and
@@ -128,20 +114,7 @@
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}
-    {#if !incognito}<DeskDay open={!docked} {ontasks} {ontime} />{/if}
-  </div>
-
-  <!-- The person's account and the window's settings: the desk's own corner. -->
-  <div class="corner" style:block-size={`${TOP}px`}>
-    {#if onaccount && account.available}<NewTabAccount {account} {onaccount} />{/if}
-    {#if oncustomize}<IconButton
-        icon={Settings01Icon}
-        label={m.settings_title()}
-        shape="circle"
-        size={16}
-        buttonSize={30}
-        onclick={oncustomize}
-      />{/if}
+    {#if !docked && !incognito}<DeskDay {ontasks} {ontime} />{/if}
   </div>
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
@@ -183,9 +156,12 @@
     background: var(--desk-sheet);
   }
 
+  /* What is on the desk dissolves before it reaches the band the field
+     stands in, so nothing is ever read cut by the window's top. */
   .canvas {
     position: absolute;
     inset: 0;
+    mask-image: linear-gradient(to bottom, transparent 30px, black 78px);
   }
 
   .drag {
@@ -193,16 +169,6 @@
     z-index: 1;
     inset-block-start: 0;
     inset-inline: 0;
-  }
-
-  .corner {
-    position: absolute;
-    z-index: 3;
-    inset-block-start: 0;
-    inset-inline-end: 12px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
   }
 
   /* The field is the window's, not the desk's: it stands in the notch with

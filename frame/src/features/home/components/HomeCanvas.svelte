@@ -2,7 +2,7 @@
   import type { Node } from "@xyflow/svelte";
   import { onDestroy, setContext, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { arrivals, bounds, reveal, type Rect, type Viewport } from "$shared/canvas";
+  import { arrivals, bounds, type Rect, type Viewport } from "$shared/canvas";
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
   import { duration, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
@@ -165,7 +165,6 @@
   let camera: CanvasCamera | undefined;
   /** The person moved the view since the desk last went somewhere by itself. */
   let touched = false;
-  const room = () => ({ width, height, ...inset });
 
   /** What is drawn above a box on the desk, lines aside. */
   const aboveOf = (box: Rect) =>
@@ -178,29 +177,33 @@
     clearOfTop(next, box, aboveOf(box), inset.top + EDGE / 4, inset.top);
   const moves = (next: Viewport) =>
     Math.abs(next.x - view.x) >= 1 || Math.abs(next.y - view.y) >= 1 || next.zoom !== view.zoom;
-  /** The desk goes to show a box, if it has to move to. */
-  function towards(box: Rect): Viewport | null {
-    const next = reveal(box, view, room(), EDGE);
-    if (!next) return null;
-    const cleared = clear(next, box);
-    return moves(cleared) ? cleared : null;
-  }
-
-  // The lead search stands at the window's start: a little above the middle of the room
-  // when it is the first thing on the desk, else at the top.
-  function firstView(box: Rect) {
-    const space = height - inset.top - inset.bottom - EDGE * 2;
+  // A search stands with its request near the middle of the room, since that
+  // is where its tree grows from, a little high so the trail under it shows;
+  // a tree taller than the room is seen from a little further off, never so
+  // far that its words stop reading.
+  const FURTHEST = 0.8;
+  function frame(box: Rect): Viewport {
+    const top = inset.top + EDGE / 2;
+    const space = height - inset.bottom - EDGE / 2 - top;
+    const zoom = Math.min(1, Math.max(FURTHEST, space / Math.max(1, box.height)));
+    const tall = box.height * zoom;
+    // With air to spare it stands a little high; without, it is centred in
+    // all the room there is, so its foot is cut only when nothing else fits.
     const y =
-      !aboveOf(box).length && box.height <= space
-        ? inset.top + EDGE + (space - box.height) / 3
-        : inset.top + EDGE;
-    return clear({ x: EDGE - box.x, y: y - box.y, zoom: 1 }, box);
+      tall <= space
+        ? top + (space - tall) * 0.4
+        : inset.top + (height - inset.top - inset.bottom - tall) / 2;
+    const next = { x: EDGE - box.x * zoom, y: y - box.y * zoom, zoom };
+    // Tidying what stands above it never costs the search its own foot.
+    const cleared = clear(next, box);
+    const foot = (box.y + box.height) * zoom + cleared.y;
+    return foot <= height - inset.bottom ? cleared : next;
   }
   let firstHead: Rect | null = null;
   $effect.pre(() => {
     if (placed || width <= 0) return;
     firstHead = laid.head;
-    view = firstHead ? firstView(firstHead) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
+    view = firstHead ? frame(firstHead) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
     placed = true;
   });
 
@@ -236,8 +239,8 @@
     if (!box || !placed || box === firstHead) return;
     untrack(() => {
       if (touched || !camera) return;
-      const next = towards(box);
-      if (next) camera.glide(next, reducedMotion() ? 0 : duration("page"));
+      const next = frame(box);
+      if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("page"));
     });
   });
 
@@ -271,8 +274,8 @@
     if (!lane || !camera) return;
     touched = false;
     if (keyed) camera.focus(lane.first ?? `s:${search}`);
-    const next = towards(lane.box);
-    if (next) camera.glide(next, reducedMotion() ? 0 : duration("base"));
+    const next = frame(lane.box);
+    if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("base"));
   }
   function openSearch(search: string) {
     if (opened.includes(search)) return;

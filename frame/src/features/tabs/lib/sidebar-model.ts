@@ -217,8 +217,8 @@ export function collapsedSidebarUnits(
 
 /**
  * Today's rows while Home is on. The space's Home tab is drawn at the head of
- * the column, not here. Pages opened from a search follow one quiet title,
- * where the first of them stood; a search's results page shows among them
+ * the column, not here. Two or more pages opened from one search follow one
+ * quiet title, where the first of them stood; a search's results page shows among them
  * only while it is in front. Nothing is reordered past its group, and a page
  * inside a folder or a split stays where it is.
  */
@@ -250,6 +250,8 @@ export function homeDisplayUnits(
   return order.flatMap((item) => {
     if (typeof item !== "string") return [item];
     const group = groups.get(item)!;
+    // One page is just a page: a search is named only once it holds several.
+    if (group.members.length < 2) return group.members;
     const head: SidebarSearchHead = {
       kind: "search",
       key: `search:${item}`,

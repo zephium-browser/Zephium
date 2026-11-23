@@ -25,7 +25,7 @@ export const SIZE = {
   page: { width: 168, sheet: 105, caption: 38 },
   more: { width: 112, height: 28 },
   address: { width: 224, height: 60 },
-  folded: { width: 224, height: 52 },
+  folded: { width: 448, height: 40 },
   day: { width: 224, height: 32 },
 } as const;
 
@@ -38,8 +38,8 @@ export const COLUMNS: readonly number[] = WIDTHS.map((_, index) =>
 );
 const DEEPEST = WIDTHS.length - 1;
 
-const LANE_GAP = 72;
-const FOLDED_GAP = 10;
+const LANE_GAP = 56;
+const FOLDED_GAP = 2;
 const DAY_GAP = 56;
 const AFTER_DAY = 16;
 const SECTION_GAP = 0;
@@ -129,7 +129,7 @@ export type Laid = {
 export type View = {
   /** Places showing their sections past the main ones, by `search/place`. */
   expanded: ReadonlySet<string>;
-  /** Searches drawn as trees though they are not today's. */
+  /** The searches drawn as trees. */
   open: readonly string[];
   /** The search the keyboard and the first view go to. */
   lead: string | null;
@@ -471,28 +471,43 @@ type Lane = {
 type Parent = { id: string; stop: string | null; box: Box; port: number };
 
 /**
- * Places a tree from `top`, depth first: each node level with its parent where
- * its column has room, else just under what its column already holds. Order
- * down a column follows order down the one before it, so no two lines cross,
- * and what is added to a tree only ever goes under what is already there.
+ * Places a tree whose top is `top`, depth first. A parent stands at the
+ * middle of its children, so a search is the centre of what grew from it;
+ * where a column has no room there, the children go just under what it
+ * already holds. Order down a column follows order down the one before it,
+ * so no two cables cross.
  */
 function placeTree(root: Branch, top: number): Lane {
   const lane: Lane = { nodes: [], stops: [], lines: [], parents: [], first: null };
-  const floor = COLUMNS.map(() => top);
+  const floor = COLUMNS.map(() => -Infinity);
   const last = COLUMNS.map((): string | null => null);
   let asked: string | null = null;
   const rows: [string, string[]][] = [];
+  const boxes: Box[] = [];
+  const fans: { id: string; from: Point; kids: Kid[] }[] = [];
   const room = (column: number, parent: string | null) =>
     floor[column]! + (last[column] !== null && last[column] !== parent ? GROUP_GAP : 0);
+  /** From the first child's top to the middle of the children, standing one under the other. */
+  const middle = (kids: readonly Branch[]) => {
+    let at = 0;
+    let end = 0;
+    kids.forEach((kid, index) => {
+      end = at + kid.port;
+      if (index < kids.length - 1) at += kid.height + kid.gap;
+    });
+    return (kids[0]!.port + end) / 2;
+  };
   const visit = (branch: Branch, depth: number, want: number, parent: Parent | null): Point => {
     const column = Math.min(depth, DEEPEST);
-    const first = branch.kids[0];
     const deeper = Math.min(depth + 1, DEEPEST);
+    const centre = branch.kids.length ? middle(branch.kids) : 0;
     let y = Math.max(want, room(column, parent?.id ?? null));
-    if (branch.align && first && last[deeper] !== null)
-      y = Math.max(y, room(deeper, branch.id) - (branch.port - first.port));
+    if (branch.align && branch.kids.length && last[deeper] !== null)
+      y = Math.max(y, room(deeper, branch.id) + centre - branch.port);
+    y = Math.round(y);
     last[column] = parent?.id ?? null;
     const box = { x: COLUMNS[column]!, y, width: branch.width, height: branch.height };
+    boxes.push(box);
     floor[column] = y + branch.height + branch.gap;
     lane.nodes.push(branch.make(box));
     if (parent) lane.parents.push([branch.id, parent.id]);
@@ -501,15 +516,19 @@ function placeTree(root: Branch, top: number): Lane {
     if (id && branch.start === "marked") lane.first = id;
     if (id && branch.start === "asked") asked ??= id;
     const extras = branch.extra?.(box) ?? [];
-    for (const extra of extras) lane.stops.push({ ...extra, node: branch.id, moves: {} });
-    let next = y + branch.port - (branch.kids[0]?.port ?? 0);
+    for (const extra of extras) {
+      boxes.push(extra.rect);
+      lane.stops.push({ ...extra, node: branch.id, moves: {} });
+    }
+    let next = y + branch.port - centre;
     const kids: Kid[] = [];
     for (const kid of branch.kids) {
       const at = visit(kid, depth + 1, next, { id: branch.id, stop: id, box, port: branch.port });
       kids.push({ id: kid.id, at, state: kid.line });
       next = -Infinity;
     }
-    lane.lines.push(...fan(branch.id, { x: box.x + box.width, y: y + branch.port }, kids));
+    if (kids.length)
+      fans.push({ id: branch.id, from: { x: box.x + box.width, y: y + branch.port }, kids });
     if (id)
       link(
         lane.stops,
@@ -520,7 +539,19 @@ function placeTree(root: Branch, top: number): Lane {
     if (id && extras.length) rows.push([id, extras.map((extra) => extra.id)]);
     return { x: box.x, y: y + branch.port };
   };
-  visit(root, 0, top, null);
+  visit(root, 0, 0, null);
+  // Children stood above their parent's top: the whole tree comes down to start at `top`.
+  const highest = Math.min(...lane.nodes.map((node) => node.box.y));
+  const down = top - highest;
+  for (const box of boxes) box.y += down;
+  for (const { id, from, kids } of fans)
+    lane.lines.push(
+      ...fan(
+        id,
+        { x: from.x, y: from.y + down },
+        kids.map((kid) => ({ ...kid, at: { x: kid.at.x, y: kid.at.y + down } })),
+      ),
+    );
   for (const [id, row] of rows) linkRow(lane.stops, id, row);
   lane.first ??= asked;
   return lane;
@@ -566,11 +597,11 @@ const single = (node: HomeNode, stop: string, activate: Activate): Lane => ({
   first: null,
 });
 
-/** An earlier day's entry that is not opened is drawn as one line; today's always as its tree. */
-const isFolded = (entry: Entry, day: string, today: string, view: View) =>
-  entry.kind === "address" || (day !== today && !view.open.includes(entry.id));
+/** One search is open at a time, as its tree; every other is one line of the trail. */
+const isFolded = (entry: Entry, view: View) =>
+  entry.kind === "address" || !view.open.includes(entry.id);
 
-function laidEntry(entry: Entry, top: number, day: string, today: string, view: View): Lane {
+function laidEntry(entry: Entry, top: number, day: string, view: View): Lane {
   if (entry.kind === "address") {
     const id = `t:${entry.id}`;
     return single({ kind: "address", id, box: { x: 0, y: top, ...SIZE.address }, entry }, id, {
@@ -578,7 +609,7 @@ function laidEntry(entry: Entry, top: number, day: string, today: string, view: 
       entry: entry.id,
     });
   }
-  if (isFolded(entry, day, today, view))
+  if (isFolded(entry, view))
     return single(
       {
         kind: "folded",
@@ -594,10 +625,9 @@ function laidEntry(entry: Entry, top: number, day: string, today: string, view: 
 }
 
 /**
- * The desk from its model: the oldest at the top and the newest at the foot,
- * where the field is, so a new request adds to the desk and moves nothing
- * already on it. Earlier days stand above today, each under its mark. The
- * same model and view always give the same canvas.
+ * The desk from its model: the newest at the top, under the field it was
+ * asked in, and everything earlier below it as a trail, each earlier day
+ * under its mark. The same model and view always give the same canvas.
  */
 export function layout(days: readonly Day[], today: string, view: View): Laid {
   const nodes: HomeNode[] = [];
@@ -609,7 +639,7 @@ export function layout(days: readonly Day[], today: string, view: View): Laid {
   let head: Box | null = null;
   let bottom: number | null = null;
   let after: "day" | "folded" | "lane" = "lane";
-  for (const day of [...days].reverse()) {
+  for (const day of days) {
     if (!day.entries.length) continue;
     if (day.key !== today) {
       const y: number = bottom === null ? 0 : snap(bottom + DAY_GAP);
@@ -617,11 +647,11 @@ export function layout(days: readonly Day[], today: string, view: View): Laid {
       bottom = y + SIZE.day.height;
       after = "day";
     }
-    for (const entry of [...day.entries].reverse()) {
-      const folded = isFolded(entry, day.key, today, view);
+    for (const entry of day.entries) {
+      const folded = isFolded(entry, view);
       const gap =
         after === "day" ? AFTER_DAY : folded && after === "folded" ? FOLDED_GAP : LANE_GAP;
-      const lane = laidEntry(entry, bottom === null ? 0 : snap(bottom + gap), day.key, today, view);
+      const lane = laidEntry(entry, bottom === null ? 0 : snap(bottom + gap), day.key, view);
       const box = bounds(lane.nodes.map((node) => node.box))!;
       if (lane.lines.length)
         nodes.push({
@@ -663,9 +693,9 @@ export function layout(days: readonly Day[], today: string, view: View): Laid {
   });
   // With no lead, the newest is in front.
   if (!head) {
-    const last = Object.values(lanes).at(-1);
-    head = last?.box ?? null;
-    first = last?.first ?? null;
+    const newest = Object.values(lanes)[0];
+    head = newest?.box ?? null;
+    first = newest?.first ?? null;
   }
   first ??= stops[0]?.id ?? null;
   return { nodes, stops, first, head, lanes, parents, height: bottom ?? 0 };

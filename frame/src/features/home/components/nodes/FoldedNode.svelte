@@ -3,7 +3,7 @@
   import { focusStop } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
-  import { namedPlaces, type HomeNode } from "../../lib/layout";
+  import { namedPlaces, SIZE, type HomeNode } from "../../lib/layout";
   import { clockOf } from "../../lib/time";
   import Mark from "./Mark.svelte";
 
@@ -12,25 +12,20 @@
   const top = getContext<HomeTop>(homeTop);
   const at = focusStop();
   let search = $derived(data.item.search);
-  // What grew from it, by its marks: its sites, then its results.
+  // Where the person went from it; before they went anywhere, the site it found.
   let marks = $derived(
-    [
-      ...namedPlaces(search).map((place) => ({
-        key: `p${place.id}`,
-        host: place.host,
-        image: top.mark(place) ?? top.icon(place.icon),
-      })),
-      ...search.also.map((also) => ({
-        key: `a${also.id}`,
-        host: also.host,
-        image: top.icon(also.icon),
-      })),
-      ...search.pages.map((page) => ({
-        key: `o${page.id}`,
-        host: page.host,
-        image: top.icon(page.icon),
-      })),
-    ].slice(0, 5),
+    (search.pages.length
+      ? search.pages.map((page) => ({
+          key: `o${page.id}`,
+          host: page.host,
+          image: top.icon(page.icon),
+        }))
+      : namedPlaces(search).map((place) => ({
+          key: `p${place.id}`,
+          host: place.host,
+          image: top.mark(place) ?? top.icon(place.icon),
+        }))
+    ).slice(0, 6),
   );
   function keys(event: KeyboardEvent) {
     if (event.key !== "Delete" && event.key !== "Backspace") return;
@@ -52,65 +47,77 @@
   onclick={() => top.activate(`s:${search.id}`)}
   onkeydown={keys}
 >
-  <span class="words">
-    <span class="text" dir="auto">{search.text}</span>
-    <span class="time">{clockOf(search.at)}</span>
-  </span>
-  <span class="marks">
+  <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{search.text}</span>
+  <span class="trail">
     {#each marks as mark (mark.key)}<Mark
         image={mark.image}
         name={mark.host}
         host={mark.host}
         size={16}
       />{/each}
+    <span class="time">{clockOf(search.at)}</span>
   </span>
 </button>
 
 <style>
-  /* An earlier search, closed: its words and the marks of what grew from it. */
+  /* A search that is not the one open: its words where a request's words
+     stand, and the marks of what grew from it where its tree would start. */
   .folded {
     box-sizing: border-box;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 12px 0 16px;
+    gap: 28px;
+    padding: 0;
     border: 0;
     border-radius: var(--home-node-radius);
-    background: var(--home-object-soft);
-    box-shadow: var(--shadow-home-soft);
-    color: var(--color-text);
+    background: transparent;
+    color: var(--color-muted);
     font: inherit;
-    text-align: start;
     cursor: default;
+    transition:
+      background-color var(--motion-instant) var(--ease-smooth),
+      color var(--motion-instant) var(--ease-smooth);
   }
 
   .folded:hover {
-    background: var(--home-object);
-  }
-
-  .words {
-    display: grid;
-    flex: 1;
-    min-inline-size: 0;
+    background: var(--home-object-soft);
+    color: var(--color-text);
   }
 
   .text {
+    box-sizing: border-box;
+    flex: none;
     overflow: hidden;
-    font-size: var(--text-body);
-    font-weight: 550;
+    padding-inline: 28px 12px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-align: end;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .trail {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-inline-size: 0;
+  }
+
   .time {
+    margin-inline-start: 5px;
     color: var(--color-faint);
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
   }
 
-  .marks {
-    display: flex;
-    flex: none;
-    gap: 3px;
+  @media (prefers-reduced-motion: reduce) {
+    .folded {
+      transition: none;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .folded {
+    transition: none;
   }
 </style>

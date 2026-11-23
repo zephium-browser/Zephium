@@ -44,7 +44,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import Button from "$shared/ui/Button";
   import { events } from "$shared/ipc/native-events";
-  import { askSettings, handleNativeSection } from "$features/settings";
+  import { handleNativeSection } from "$features/settings";
   import * as m from "$shared/i18n/messages";
   import { surface as browserPage } from "$domain/surface";
   import { loadToolSlot } from "$features/tools";
@@ -86,15 +86,6 @@
     await noteSession(profile, page ? "page" : "sidebar")?.create();
   }
   // Settings opened from a page lands on the section that page asked for.
-  function openSettings() {
-    handleNativeSection("settings.section.general");
-    void browserPage.open("settings");
-  }
-  function openAccount(intent: "account" | "credits") {
-    askSettings(intent === "credits" ? "credits" : null);
-    handleNativeSection("settings.section.account");
-    void browserPage.open("settings");
-  }
   function openSearchSettings() {
     handleNativeSection("settings.section.search");
     void browserPage.open("settings");
@@ -790,8 +781,6 @@
                   canvas={homeCanvas}
                   docked={homeSearching}
                   {incognito}
-                  oncustomize={openSettings}
-                  onaccount={openAccount}
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}
                 />{/snippet}</LazyView
@@ -801,8 +790,6 @@
               failureLabel={m.surface_render_failed()}
               retryLabel={m.surface_retry()}
               >{#snippet children(NewTab)}<NewTab
-                  oncustomize={openSettings}
-                  onaccount={openAccount}
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}
                   search={field}

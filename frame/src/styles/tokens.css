@@ -425,13 +425,12 @@
 
   /* The desk's sheet, its grain and its light. */
   --desk-sheet: color-mix(in oklab, #121214 74%, transparent);
-  --ground-dot: rgb(255 255 255 / 0.3);
-  --ground-light: rgb(255 255 255 / 0.028);
+  --ground-dot: rgb(255 255 255 / 0.2);
 
   /* The desk's nodes and the lines between them. */
   --home-object: var(--color-surface);
   --home-object-soft: color-mix(in oklab, var(--color-surface) 70%, transparent);
-  --home-line: color-mix(in oklab, var(--color-text) 15%, transparent);
+  --home-line-strength: 0.2;
   --home-line-lit: color-mix(in oklab, var(--color-text) 60%, transparent);
   --home-node-radius: var(--radius-control);
   --home-row-radius: var(--radius-row);
@@ -439,7 +438,6 @@
   --home-sheet-radius: var(--radius-row);
   --shadow-home-object:
     0 1px 1px var(--black-a22), 0 2px 3px var(--black-a18), 0 4px 3px -2px var(--black-a14);
-  --shadow-home-soft: 0 1px 1px var(--black-a14);
 
   /* A small control riding the corner of something else. */
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(0 0 0 / 0.18);
@@ -812,14 +810,12 @@
   --shine-top: inset 0 1px 0 0 rgb(255 255 255 / 0.55);
   --shadow-sheet: 0 -10px 40px -20px rgb(24 24 27 / 0.14);
   --desk-sheet: color-mix(in oklab, #ffffff 62%, transparent);
-  --ground-dot: rgb(24 24 27 / 0.26);
-  --ground-light: rgb(255 255 255 / 0.4);
+  --ground-dot: rgb(24 24 27 / 0.2);
   --home-object-soft: color-mix(in oklab, var(--color-surface) 78%, transparent);
-  --home-line: color-mix(in oklab, var(--color-text) 17%, transparent);
+  --home-line-strength: 0.2;
   --home-line-lit: color-mix(in oklab, var(--color-text) 55%, transparent);
   --shadow-home-object:
     0 0.5px 1px var(--ink-a9), 0 1px 3px var(--ink-a7), 0 4px 3px -2px var(--ink-a5);
-  --shadow-home-soft: 0 0.5px 1px var(--ink-a7);
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(24 24 27 / 0.14);
   --color-glint: rgb(255 255 255 / 0.62);
 

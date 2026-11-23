@@ -168,7 +168,7 @@
         icon={SidebarLeftIcon}
         label={m.ui_compact_mode()}
         onclick={ontoggle}
-      />{/if}<span class="flex-1" aria-hidden="true"></span>
+      />{#if search}<SidebarSearch />{/if}{/if}<span class="flex-1" aria-hidden="true"></span>
 
     {#if pageControls}<div
         class="flex items-center gap-0.5"
