@@ -2,6 +2,7 @@
 
 mod actor;
 mod bounded_json;
+mod desk_pictures;
 mod essentials;
 mod hub;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};

@@ -10,6 +10,8 @@ use zephium_core::{
 const MAX_BODY_BYTES: usize = 131072;
 #[path = "work_authoring_commands.rs"]
 mod authoring_store;
+#[path = "desk.rs"]
+pub(super) mod desk_store;
 #[path = "work_environment.rs"]
 mod environment_store;
 #[path = "work_personal.rs"]
@@ -133,6 +135,22 @@ impl Hub {
         if self.recovery_required.is_some() {
             return Err(WorkError::Unavailable);
         }
+        if let WorkRequest::Desk {
+            call,
+            space_available,
+        } = request
+        {
+            return self
+                .desk(profile, call, space_available)
+                .map(WorkReply::Desk);
+        }
+        let opening = matches!(
+            &request,
+            WorkRequest::Environment {
+                call: environment::WorkEnvironmentCall::Open { .. },
+                ..
+            }
+        );
         if let WorkRequest::Environment {
             call:
                 call @ (environment::WorkEnvironmentCall::ComposerRead { .. }
@@ -265,7 +283,10 @@ impl Hub {
             &request
         {
             #[cfg(not(feature = "work-execution"))]
-            return Err(WorkError::Unavailable);
+            {
+                let _ = media;
+                return Err(WorkError::Unavailable);
+            }
             #[cfg(feature = "work-execution")]
             {
                 let conn = self
@@ -451,6 +472,9 @@ impl Hub {
         if let WorkReply::Deleted { id } = &reply {
             self.remove_record_media(profile, *id);
         }
+        if opening {
+            self.desk_opened(profile);
+        }
         #[cfg(test)]
         if write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false)) {
             return Err(WorkError::OutcomeUnknown);
@@ -485,6 +509,7 @@ fn apply(
             authoring_store::command(tx, profile, runtime_session, command, intent)?
         }
         WorkRequest::ReadEvidence { .. }
+        | WorkRequest::Desk { .. }
         | WorkRequest::PutRecordMedia { .. }
         | WorkRequest::ReadRecordMedia { .. }
         | WorkRequest::ReadMediaContext { .. }
@@ -725,6 +750,11 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Work execution capacity exceeded"
                 | "Work command capacity exceeded"
                 | "Work authoring command capacity exceeded"
+                | "Work environment capacity"
+                | "CHECK constraint failed: desk_payload_budget"
+                | "Desk search capacity"
+                | "Desk page capacity"
+                | "Desk erasure capacity"
         ) {
             return WorkError::Capacity;
         }

@@ -42,8 +42,8 @@ impl Hub {
         &mut self,
         profile: ProfileId,
         work: zephium_core::work::WorkId,
-    ) {
-        let _ = self.with_work_connection(|connection| {
+    ) -> bool {
+        self.with_work_connection(|connection| {
             connection
                 .execute(
                     "DELETE FROM work_record_media WHERE profile_id=?1 AND work_id=?2",
@@ -51,7 +51,8 @@ impl Hub {
                 )
                 .map_err(|_| zephium_agentic::AgentWorkJournalError::Uncertain)?;
             Ok(())
-        });
+        })
+        .is_ok()
     }
 }
 

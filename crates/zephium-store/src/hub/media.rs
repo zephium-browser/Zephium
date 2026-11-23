@@ -303,7 +303,7 @@ impl MediaStore {
         Ok(())
     }
 
-    fn retry_orphan_scan(&self, profile: ProfileId) {
+    pub(super) fn retry_orphan_scan(&self, profile: ProfileId) {
         self.scans
             .lock()
             .unwrap_or_else(|p| p.into_inner())

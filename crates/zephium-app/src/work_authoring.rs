@@ -220,6 +220,7 @@ impl WorkDocumentSubmission {
             | WorkRequest::Delete { id, .. } => Some(*id),
             WorkRequest::List { .. }
             | WorkRequest::Environment { .. }
+            | WorkRequest::Desk { .. }
             | WorkRequest::ReadMediaContext { .. }
             | WorkRequest::SiteAccess { .. }
             | WorkRequest::ScreenshotAccess { .. }

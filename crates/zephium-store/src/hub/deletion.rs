@@ -411,6 +411,9 @@ impl Hub {
                 .retire_profile(profile)
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
+        if let Some(pictures) = &self.desk_pictures {
+            pictures.forget_profile(profile);
+        }
         if let Some(dir) = &self.dir {
             // Only this exact durable row authorizes unlinking. Arbitrary
             // profile-shaped orphans are never discovered or removed here.
@@ -480,7 +483,7 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
     // physical secure erasure on copy-on-write filesystems or SSD media.
     // Notes go first: if erasing them fails, the database and its journal
     // authorization remain and the whole cleanup is retried.
-    for owner in ["notes", "media", "work-frames"] {
+    for owner in ["notes", "media", "work-frames", "desk-pictures"] {
         remove_profile_directory(dir, profile, owner)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -608,12 +611,21 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
     tx.execute_batch(
         "INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO work_memories_fts(work_memories_fts, rank) VALUES('secure-delete', 1);
+         INSERT INTO desk_fts(desk_fts, rank) VALUES('secure-delete', 1);
          DELETE FROM work_memories;
          DELETE FROM work_context_consent;
          DELETE FROM work_environment_checkpoints;
          DELETE FROM work_environment_commands;
          DELETE FROM work_environment_selection;
+         DELETE FROM desk_pictures;
+         DELETE FROM desk_pages;
+         DELETE FROM desk_searches;
+         DELETE FROM work_environment_refs;
          DELETE FROM work_environments;
+         DELETE FROM desk_fts;
+         DELETE FROM desk_payload_usage;
+         DELETE FROM desk_erasure_works;
+         DELETE FROM desk_erasure;
          DELETE FROM work_authoring_commands;
          DELETE FROM works;
          DELETE FROM work_payload_usage;
@@ -688,7 +700,7 @@ mod tests {
     fn profile_erasure_inventory_and_purge_include_external_file_owners() {
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(71);
-        for owner in ["media", "work-frames"] {
+        for owner in ["media", "work-frames", "desk-pictures"] {
             let dir = temp.path().join(owner).join(profile.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("private-content"), b"private").unwrap();
@@ -836,6 +848,17 @@ mod tests {
         conn.execute("INSERT INTO work_environment_selection(space_id,environment_id) VALUES ('00000000000000000000000008','00000000000000000000000007')", []).unwrap();
         conn.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES ('00000000000000000000000007',1,zeroblob(32),2)", []).unwrap();
         conn.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES ('00000000000000000000000009',zeroblob(32),'00000000000000000000000007',1,1)", []).unwrap();
+        conn.execute("INSERT INTO work_environment_refs(environment_id,kind,target) VALUES ('00000000000000000000000007','objective','00000000000000000000000001')", []).unwrap();
+        conn.execute("INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES ('00000000000000a1','00000000000000000000000007',?1,'other','duckduckgo',1,'{\"v\":1}')", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_pages(id,environment_id,search_id,url,title,host,opened_ms) VALUES ('0000000000000000000000000B','00000000000000000000000007','00000000000000a1','https://private.example/',?1,'private.example',1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) VALUES ('00000000000000000000000007','0123456789abcdef0123456789abcdef',?1,'image/png',1,1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute(
+            "INSERT INTO desk_fts(environment,text) VALUES ('00000000000000000000000007',?1)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES ('0000000000000000000000000C',1,0,0)", []).unwrap();
+        conn.execute("INSERT INTO desk_erasure_works(environment_id,work_id) VALUES ('0000000000000000000000000C','0000000000000000000000000D')", []).unwrap();
         conn.execute("INSERT INTO work_memories(id,text,kind,work,execution,created_ms) VALUES ('0000000000000000000000000A',?1,'fact','00000000000000000000000001',NULL,1)", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO work_context_consent(work,source,allowed) VALUES ('00000000000000000000000001','history',1)", []).unwrap();
         let body = serde_json::to_string(&zephium_core::resources::ResourceDraft {
@@ -908,6 +931,18 @@ mod tests {
             "blocker_statistics",
             "bookmarks",
             "chats",
+            "desk_erasure",
+            "desk_erasure_works",
+            "desk_fts",
+            "desk_fts_config",
+            "desk_fts_content",
+            "desk_fts_data",
+            "desk_fts_docsize",
+            "desk_fts_idx",
+            "desk_pages",
+            "desk_payload_usage",
+            "desk_pictures",
+            "desk_searches",
             "download_cleanup",
             "download_preferences",
             "download_sites",
@@ -950,6 +985,7 @@ mod tests {
             "work_context_consent",
             "work_environment_checkpoints",
             "work_environment_commands",
+            "work_environment_refs",
             "work_environment_selection",
             "work_environments",
             "work_events",
@@ -1016,6 +1052,14 @@ mod tests {
             "work_environment_commands",
             "work_environment_selection",
             "work_environments",
+            "work_environment_refs",
+            "desk_searches",
+            "desk_pages",
+            "desk_pictures",
+            "desk_fts",
+            "desk_payload_usage",
+            "desk_erasure",
+            "desk_erasure_works",
             "work_memories",
             "work_context_consent",
         ] {
@@ -1045,6 +1089,14 @@ mod tests {
             retained_memory_terms, 0,
             "profile scrub retained memory terms"
         );
+        let retained_desk_terms: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM desk_fts WHERE desk_fts MATCH ?1",
+                [PROFILE_SCRUB_MARKER],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained_desk_terms, 0, "profile scrub retained desk terms");
         let history_sequence: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_sequence WHERE name = 'history'",

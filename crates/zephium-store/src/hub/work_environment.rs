@@ -4,10 +4,10 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use zephium_core::{
     ids::ProfileId,
-    work::{artifact::WorkArtifactDataV1, environment::*, *},
+    work::{artifact::WorkArtifactDataV1, desk::MAX_DESKS_PER_PROFILE, environment::*, *},
 };
 
-fn read(
+pub(super) fn read(
     tx: &Transaction<'_>,
     profile: ProfileId,
     id: WorkEnvironmentId,
@@ -56,38 +56,37 @@ fn write(
         let count: usize = tx
             .query_row("SELECT count(*) FROM work_environments", [], |r| r.get(0))
             .map_err(db)?;
-        if count >= MAX_WORKS_PER_PROFILE {
+        if count >= MAX_DESKS_PER_PROFILE {
             return Err(WorkError::Capacity);
         }
     }
-    let sql = if creating {
-        "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES (?1,?2,?3,?4,?5,?6)"
-    } else {
-        "UPDATE work_environments SET space_id=?2,revision=?3,view_revision=?4,body=?5,view=?6 WHERE id=?1"
-    };
-    if tx
-        .execute(
-            sql,
-            params![
-                snapshot.id.to_string(),
-                snapshot.space.to_string(),
-                snapshot.revision.get() as i64,
-                snapshot.view.revision.get() as i64,
-                body,
-                view
-            ],
+    let id = snapshot.id.to_string();
+    let space = snapshot.space.to_string();
+    let revision = snapshot.revision.get() as i64;
+    let view_revision = snapshot.view.revision.get() as i64;
+    let changed = if creating {
+        let now = super::desk_store::now_ms()?;
+        tx.execute(
+            "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,opened_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)",
+            params![id, space, revision, view_revision, body, view, now],
         )
-        .map_err(db)?
-        != 1
-    {
+    } else {
+        tx.execute(
+            "UPDATE work_environments SET space_id=?2,revision=?3,view_revision=?4,body=?5,view=?6 WHERE id=?1",
+            params![id, space, revision, view_revision, body, view],
+        )
+    }
+    .map_err(db)?;
+    if changed != 1 {
         return Err(WorkError::Conflict);
     }
-    Ok(())
+    super::desk_store::index_refs(tx, snapshot)
 }
 
 fn validate_reference(
     tx: &Transaction<'_>,
     profile: ProfileId,
+    environment: WorkEnvironmentId,
     reference: &WorkEnvironmentReference,
     note_available: bool,
 ) -> Result<(), WorkError> {
@@ -108,6 +107,15 @@ fn validate_reference(
         }
         WorkEnvironmentReference::Objective { objective } => {
             read_objective(tx, profile, *objective)?;
+            // One desk owns an objective, so deleting a desk is never ambiguous.
+            if super::desk_store::held_elsewhere(tx, *objective, environment)? {
+                return Err(WorkError::Conflict);
+            }
+        }
+        WorkEnvironmentReference::Search { search } => {
+            if !super::desk_store::search_on_desk(tx, environment, *search)? {
+                return Err(WorkError::NotFound);
+            }
         }
         WorkEnvironmentReference::Artifact {
             objective,
@@ -204,6 +212,7 @@ pub(super) fn apply(
                 return Err(WorkError::Conflict);
             }
             select(tx, &snapshot)?;
+            super::desk_store::opened(tx, id)?;
             Ok((
                 WorkEnvironmentReply::Snapshot {
                     snapshot: Box::new(snapshot),
@@ -225,12 +234,28 @@ pub(super) fn apply(
             if !space_available {
                 return Err(WorkError::NotFound);
             }
-            let mut query = tx.prepare("SELECT id FROM work_environments WHERE space_id=?1 AND (?2 IS NULL OR id>?2) ORDER BY id LIMIT ?3").map_err(db)?;
+            // Most recently opened first. The cursor is the last desk of the
+            // previous page; a desk opened meanwhile moves ahead of it.
+            let cursor: Option<(i64, String)> = match after {
+                None => None,
+                Some(after) => Some(
+                    tx.query_row(
+                        "SELECT opened_ms,id FROM work_environments WHERE id=?1 AND space_id=?2",
+                        params![after.to_string(), space.to_string()],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db)?
+                    .ok_or(WorkError::Conflict)?,
+                ),
+            };
+            let mut query = tx.prepare("SELECT id FROM work_environments WHERE space_id=?1 AND (?2 IS NULL OR opened_ms<?2 OR (opened_ms=?2 AND id<?3)) ORDER BY opened_ms DESC,id DESC LIMIT ?4").map_err(db)?;
             let ids = query
                 .query_map(
                     params![
                         space.to_string(),
-                        after.map(|id| id.to_string()),
+                        cursor.as_ref().map(|c| c.0),
+                        cursor.as_ref().map(|c| c.1.clone()),
                         i64::from(limit) + 1
                     ],
                     |r| r.get::<_, String>(0),
@@ -240,16 +265,17 @@ pub(super) fn apply(
                 .map_err(db)?;
             let more = ids.len() > usize::from(limit);
             let mut works = vec![];
+            let mut last = None;
             for id in ids.into_iter().take(usize::from(limit)) {
                 let id = WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable)?;
-                let snapshot = read(tx, profile, id)?;
+                last = Some(id);
+                // A desk whose body cannot be read is left out, not fatal.
+                let Ok(snapshot) = read(tx, profile, id) else {
+                    continue;
+                };
                 works.push(summary(tx, snapshot)?);
             }
-            let next = if more {
-                works.last().map(|w| w.id)
-            } else {
-                None
-            };
+            let next = if more { last } else { None };
             let selected: Option<String> = tx
                 .query_row(
                     "SELECT environment_id FROM work_environment_selection WHERE space_id=?1",
@@ -289,11 +315,11 @@ pub(super) fn apply(
 }
 
 /// A work as its list shows it: what its runs asked and were called, and when it was last worked in.
-fn summary(
+pub(super) fn summary(
     tx: &Transaction<'_>,
     snapshot: WorkEnvironmentSnapshot,
 ) -> Result<WorkEnvironmentSummary, WorkError> {
-    let mut requests: Vec<String> = vec![];
+    let mut asked: Vec<(i64, String)> = super::desk_store::asked(tx, snapshot.id)?;
     let mut titled: Option<String> = None;
     let mut replied: Option<String> = None;
     let mut touched = 0_i64;
@@ -332,17 +358,21 @@ fn summary(
             .collect::<Result<Vec<Run>, _>>()
             .map_err(db)?;
         if rows.is_empty() {
-            push_request(&mut requests, &text);
+            asked.push((updated, text.clone()));
         }
         for (index, (request, title, reply, approved)) in rows.into_iter().enumerate() {
             touched = touched.max(approved);
-            let asked = request.filter(|request| !request.trim().is_empty());
-            push_request(
-                &mut requests,
-                asked
-                    .as_deref()
-                    .unwrap_or(if index == 0 { &text } else { "" }),
-            );
+            let request = request.filter(|request| !request.trim().is_empty());
+            asked.push((
+                approved,
+                request.unwrap_or_else(|| {
+                    if index == 0 {
+                        text.clone()
+                    } else {
+                        String::new()
+                    }
+                }),
+            ));
             // The work's first request names it: the first of its runs to give a
             // title, else what its first run's reply was called.
             if seen.len() == 1 {
@@ -359,10 +389,23 @@ fn summary(
             }
         }
     }
+    asked.sort_by_key(|(at, _)| *at);
+    let mut requests: Vec<String> = vec![];
+    for (_, text) in &asked {
+        push_request(&mut requests, text);
+    }
+    let (opened, searches, pages, pictures) = super::desk_store::counts(tx, snapshot.id)?;
     Ok(WorkEnvironmentSummary {
         id: snapshot.id,
         space: snapshot.space,
-        empty: snapshot.elements.is_empty() && snapshot.areas.is_empty(),
+        empty: snapshot.elements.is_empty()
+            && snapshot.areas.is_empty()
+            && searches == 0
+            && pages == 0,
+        opened_ms: opened.max(0).to_string(),
+        searches,
+        pages,
+        pictures,
         title: snapshot.title,
         lifecycle: snapshot.lifecycle,
         revision: snapshot.revision,
@@ -439,6 +482,14 @@ fn command_apply(
         return Err(WorkError::Capacity);
     }
     let creating = matches!(intent, WorkEnvironmentIntent::Create { .. });
+    let retitled = creating
+        || matches!(
+            &intent,
+            WorkEnvironmentIntent::Edit {
+                edit: WorkEnvironmentEdit::Rename { .. },
+                ..
+            }
+        );
     let snapshot = match intent {
         WorkEnvironmentIntent::Create { space, title } => {
             if !space_available {
@@ -457,7 +508,7 @@ fn command_apply(
                 {
                     return Err(WorkError::NotFound);
                 }
-                validate_reference(tx, profile, reference, note_available)?;
+                validate_reference(tx, profile, id, reference, note_available)?;
             }
             current.edit(
                 edit,
@@ -468,6 +519,9 @@ fn command_apply(
         }
     };
     write(tx, &snapshot, creating)?;
+    if retitled {
+        super::desk_store::index_text(tx, snapshot.id, &snapshot.title)?;
+    }
     if creating {
         select(tx, &snapshot)?;
     }

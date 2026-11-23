@@ -93,6 +93,27 @@ fn edit(
         .0,
     )
 }
+/// A desk as a release before desks wrote it, for upgrade tests.
+fn legacy_desk(conn: &Connection, profile: u128, space: u128) -> WorkEnvironmentSnapshot {
+    let snapshot = WorkEnvironmentSnapshot::create(
+        WorkEnvironmentId::generate(),
+        profile.into(),
+        space.into(),
+        "Manual Work".into(),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES (?1,?2,1,1,?3,?4)",
+        params![
+            snapshot.id.to_string(),
+            snapshot.space.to_string(),
+            serde_json::to_string(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot.view).unwrap()
+        ],
+    )
+    .unwrap();
+    snapshot
+}
 fn selected(conn: &mut Connection, space: u128) -> Option<WorkEnvironmentId> {
     let (WorkEnvironmentReply::Page { selected, .. }, changed) = call(
         conn,
@@ -955,7 +976,7 @@ fn schema19_upgrade_retains_old_receipts_and_checkpoint_cas_survives_reopen() {
     let mut conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     crate::migrations::apply(&mut conn, &crate::migrations::PROFILE[..29]).unwrap();
-    let initial = create(&mut conn, 1, 1, 3);
+    let initial = legacy_desk(&conn, 1, 3);
     // A provisional schema19 checkpoint receipt is historical metadata. Upgrade
     // retains its digest verbatim; no old random ID becomes a new checkpoint.
     let old_digest = vec![7_u8; 32];

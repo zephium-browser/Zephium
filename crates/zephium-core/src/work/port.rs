@@ -31,6 +31,12 @@ pub enum WorkRequest {
         resource: String,
         revision: String,
     },
+    /// Host-only desk records, pictures and erasure; never decoded from IPC.
+    Desk {
+        call: desk::DeskCall,
+        /// Application-actor observation that the call's Space is live.
+        space_available: bool,
+    },
     Environment {
         call: environment::WorkEnvironmentCall,
         /// Application-actor observations, never decoded from IPC. Store checks
@@ -169,6 +175,7 @@ impl WorkRequest {
                 super::screenshots::validate_origin(origin)
             }),
             Self::Environment { call, .. } => call.validate(),
+            Self::Desk { call, .. } => call.validate(),
             Self::AuthoringCommand { intent, .. } => intent.validate(),
             Self::RuntimeCommand {
                 intent: runtime::WorkRuntimeIntent::EditArtifact { data, evidence, .. },
@@ -345,6 +352,7 @@ pub enum WorkReply {
     ScreenshotAccess(Vec<super::screenshots::WorkScreenshotSiteV1>),
     MediaContext(WorkMediaContext),
     Environment(environment::WorkEnvironmentReply),
+    Desk(desk::DeskReply),
     AuthoringCommand(authoring::WorkAuthoringReceipt),
     Evidence(artifact::WorkEvidencePreviewV1),
     /// Returned only to the original successful Begin observer, never by read

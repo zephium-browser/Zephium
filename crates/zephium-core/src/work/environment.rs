@@ -93,6 +93,12 @@ pub enum WorkEnvironmentReference {
         url: String,
         title: String,
     },
+    /// A search asked on this desk, held in its own record.
+    Search {
+        #[serde(with = "super::desk::search_hex")]
+        #[cfg_attr(feature = "ipc-types", specta(type = String))]
+        search: crate::home::SearchId,
+    },
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -724,6 +730,11 @@ pub struct WorkEnvironmentSummary {
     pub requests: Vec<String>,
     /// When the work was last worked in, Unix epoch milliseconds as decimal text.
     pub touched_ms: String,
+    /// When the desk was last opened, Unix epoch milliseconds as decimal text.
+    pub opened_ms: String,
+    pub searches: u16,
+    pub pages: u16,
+    pub pictures: u16,
     /// It holds nothing yet.
     pub empty: bool,
 }

@@ -520,6 +520,7 @@ impl WorkResponseV1 {
                 | port::WorkReply::SiteAccess(_)
                 | port::WorkReply::ScreenshotAccess(_)
                 | port::WorkReply::Personal(_)
+                | port::WorkReply::Desk(_)
                 | port::WorkReply::MediaContext(_)
                 | port::WorkReply::RecordMedia(_)
                 | port::WorkReply::RecordMediaStored(_),

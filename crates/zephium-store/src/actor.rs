@@ -2467,7 +2467,18 @@ fn actor(
                         ..
                     }
                 );
-                let result = if composer && !flush(&mut hub, &mut pending) {
+                // Startup tidying judges Spaces by the session, so it must
+                // see the latest one.
+                let session_bound = composer
+                    || matches!(
+                        request.as_ref(),
+                        zephium_core::work::port::WorkRequest::Desk {
+                            call: zephium_core::work::desk::DeskCall::ForgetMissingSpaces
+                                | zephium_core::work::desk::DeskCall::DeleteSpace { .. },
+                            ..
+                        }
+                    );
+                let result = if session_bound && !flush(&mut hub, &mut pending) {
                     Err(zephium_core::work::WorkError::Unavailable)
                 } else {
                     hub.work_document(profile, *request)

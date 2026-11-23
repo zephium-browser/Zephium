@@ -32,6 +32,7 @@ mod userscripts;
 mod windows_work_storage;
 mod work_composer;
 mod work_document;
+pub(crate) use work_document::desk_store::backfill as backfill_desks;
 #[cfg(feature = "work-execution")]
 mod work_record_media;
 #[cfg(all(windows, feature = "work-execution"))]
@@ -106,6 +107,9 @@ pub struct Hub {
     windows_work_database: Option<windows_work_storage::WindowsWorkDatabase>,
     dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
+    desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
+    /// When this Hub opened; startup tidying leaves younger desks alone.
+    desk_epoch_ms: i64,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
     registry: HashSet<ProfileId>,
@@ -210,6 +214,10 @@ impl Hub {
             windows_work_database: None,
             dir: Some(dir.clone()),
             media: Some(media::MediaStore::new(dir.join("media"))),
+            desk_pictures: Some(crate::desk_pictures::DeskPictureStore::new(
+                dir.join("desk-pictures"),
+            )),
+            desk_epoch_ms: now_ms(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -333,6 +341,8 @@ impl Hub {
             windows_work_database: None,
             dir: None,
             media: None,
+            desk_pictures: None,
+            desk_epoch_ms: now_ms(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -406,6 +416,8 @@ impl Hub {
         }
         use std::collections::hash_map::Entry;
         let media = self.media.clone();
+        let pictures = self.desk_pictures.clone();
+        let frames = self.dir.as_ref().map(|dir| dir.join("work-frames"));
         let conn = match self.profiles.entry(id) {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => {
@@ -425,6 +437,9 @@ impl Hub {
                 eprintln!("store: media orphan reconciliation deferred");
             }
         }
+        if let (Some(pictures), Some(frames)) = (pictures, frames) {
+            work_document::desk_store::maintain(&pictures, &frames, id, conn);
+        }
         Ok(conn)
     }
 
@@ -442,6 +457,14 @@ impl Hub {
         profiles.sort_unstable_by_key(ToString::to_string);
         profiles
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn now_secs() -> i64 {
