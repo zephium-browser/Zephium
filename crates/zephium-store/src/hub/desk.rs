@@ -278,12 +278,13 @@ fn reindex(
 }
 
 /// v42: derives every desk's references, times and Find rows from what is
-/// stored. A body that cannot be read keeps its desk, gets no references and
-/// is marked unindexed, which makes every erasure keep all shared records.
+/// stored. A body that cannot be read (oversized, not UTF-8, not a desk)
+/// keeps its desk and its bytes, gets no references and is marked
+/// unindexed, which makes every erasure keep all shared records.
 pub(crate) fn backfill(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let rows = tx
         .prepare(
-            "SELECT CASE WHEN length(CAST(id AS BLOB))=26 THEN id END, CASE WHEN length(CAST(body AS BLOB))<=?1 THEN body END, rowid FROM work_environments ORDER BY rowid LIMIT ?2",
+            "SELECT CASE WHEN length(CAST(id AS BLOB))=26 THEN CAST(id AS BLOB) END, CASE WHEN length(CAST(body AS BLOB))<=?1 THEN CAST(body AS BLOB) END, rowid FROM work_environments ORDER BY rowid LIMIT ?2",
         )?
         .query_map(
             params![
@@ -292,8 +293,8 @@ pub(crate) fn backfill(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             ],
             |r| {
                 Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(0)?,
+                    r.get::<_, Option<Vec<u8>>>(1)?,
                     r.get::<_, i64>(2)?,
                 ))
             },
@@ -303,7 +304,10 @@ pub(crate) fn backfill(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     for (id, body, rowid) in rows {
-        let id = id.as_deref().and_then(WorkEnvironmentId::parse);
+        let id = id
+            .and_then(|id| String::from_utf8(id).ok())
+            .and_then(|id| WorkEnvironmentId::parse(&id).filter(|parsed| parsed.to_string() == id));
+        let body = body.and_then(|body| String::from_utf8(body).ok());
         let created = id
             .map(|id| i64::try_from(id.timestamp_ms()).unwrap_or(0))
             .unwrap_or(0);
@@ -348,21 +352,28 @@ fn desk_exists(conn: &Connection, id: WorkEnvironmentId) -> Result<bool, WorkErr
         .map_err(db)
 }
 
-fn picture_row(
-    conn: &Connection,
-    desk: WorkEnvironmentId,
-    name: &DeskPictureName,
-    mime: DeskPictureMime,
-) -> Result<bool, WorkError> {
+/// Whether a row holds exactly this file.
+fn picture_row(conn: &Connection, picture: &Picture) -> Result<bool, WorkError> {
     conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM desk_pictures WHERE environment_id=?1 AND name=?2 AND mime=?3)",
+        "SELECT EXISTS(SELECT 1 FROM desk_pictures WHERE environment_id=?1 AND name=?2 AND mime=?3 AND version=?4)",
     )
     .map_err(db)?
     .query_row(
-        params![desk.to_string(), name.as_str(), mime.as_str()],
+        params![
+            picture.desk.to_string(),
+            picture.name.as_str(),
+            picture.mime.as_str(),
+            picture.version
+        ],
         |r| r.get(0),
     )
     .map_err(db)
+}
+
+/// The node a row is bound to, when it parses and names the row.
+fn bound_node(name: &DeskPictureName, node: Option<&str>) -> Option<DeskPictureNode> {
+    let node: DeskPictureNode = crate::bounded_json::from_str(node?).ok()?;
+    (DeskPictureName::of(&node).ok()? == *name).then_some(node)
 }
 
 fn dimensions(mime: DeskPictureMime, bytes: &[u8]) -> Result<(), WorkError> {
@@ -415,23 +426,49 @@ struct Picture {
     desk: WorkEnvironmentId,
     name: DeskPictureName,
     mime: DeskPictureMime,
+    version: u32,
 }
 
-fn picture_of(desk: &str, name: &str, mime: &str) -> Option<Picture> {
+/// A row as (desk, name, mime, bytes, version).
+type PictureRow = (String, String, String, i64, i64);
+
+fn picture_of(row: &PictureRow) -> Option<Picture> {
     Some(Picture {
-        desk: WorkEnvironmentId::parse(desk)?,
-        name: DeskPictureName::parse(name)?,
-        mime: DeskPictureMime::parse(mime)?,
+        desk: WorkEnvironmentId::parse(&row.0)?,
+        name: DeskPictureName::parse(&row.1)?,
+        mime: DeskPictureMime::parse(&row.2)?,
+        version: u32::try_from(row.4).ok()?,
     })
+}
+
+fn picture_rows(
+    tx: &Transaction<'_>,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<PictureRow>, WorkError> {
+    tx.prepare(sql)
+        .map_err(db)?
+        .query_map(args, |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)
 }
 
 /// Unlinks files whose rows are gone; a file that has a row stays.
 fn unlink(pictures: &DeskPictureStore, profile: ProfileId, conn: &Connection, gone: &[Picture]) {
     for picture in gone {
-        let held = picture_row(conn, picture.desk, &picture.name, picture.mime).unwrap_or(true);
+        let held = picture_row(conn, picture).unwrap_or(true);
         if !held
             && pictures
-                .remove(profile, picture.desk, &picture.name, picture.mime)
+                .remove(
+                    profile,
+                    picture.desk,
+                    &picture.name,
+                    picture.mime,
+                    picture.version,
+                )
                 .is_err()
         {
             pictures.restart_scan(profile);
@@ -460,17 +497,11 @@ fn sweep(
 ) -> Result<bool, WorkError> {
     let stale_before = now_ms()?.saturating_sub(DESK_PICTURE_RETENTION_MS as i64);
     let tx = conn.transaction().map_err(unavailable)?;
-    let mut victims: Vec<(String, String, String, i64)> = tx
-        .prepare(
-            "SELECT p.environment_id,p.name,p.mime,p.bytes FROM desk_pictures p JOIN work_environments e ON e.id=p.environment_id WHERE e.opened_ms<?1 ORDER BY p.seen_ms,p.environment_id,p.name LIMIT ?2",
-        )
-        .map_err(db)?
-        .query_map(params![stale_before, MAX_SWEEP_VICTIMS as i64 + 1], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .map_err(db)?
-        .collect::<Result<_, _>>()
-        .map_err(db)?;
+    let mut victims = picture_rows(
+        &tx,
+        "SELECT p.environment_id,p.name,p.mime,p.bytes,p.version FROM desk_pictures p JOIN work_environments e ON e.id=p.environment_id WHERE e.opened_ms<?1 ORDER BY p.seen_ms,p.environment_id,p.name LIMIT ?2",
+        &[&stale_before, &(MAX_SWEEP_VICTIMS as i64 + 1)],
+    )?;
     let mut more = victims.len() > MAX_SWEEP_VICTIMS;
     victims.truncate(MAX_SWEEP_VICTIMS);
     for (desk, name, ..) in &victims {
@@ -485,53 +516,76 @@ fn sweep(
         )
         .map_err(db)?;
     }
-    if !more {
-        let (mut count, mut total): (i64, i64) = tx
-            .query_row(
-                "SELECT count(*),coalesce(sum(bytes),0) FROM desk_pictures",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(db)?;
-        let over = |count: i64, total: i64| {
-            count > MAX_PROFILE_PICTURES as i64 || total > MAX_PROFILE_PICTURE_BYTES as i64
-        };
-        if over(count, total) {
-            let budget = MAX_SWEEP_VICTIMS - victims.len();
-            let oldest: Vec<(String, String, String, i64)> = tx
-                .prepare(
-                    "SELECT environment_id,name,mime,bytes FROM desk_pictures ORDER BY seen_ms,environment_id,name LIMIT ?1",
-                )
-                .map_err(db)?
-                .query_map([budget as i64], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?;
-            for victim in oldest {
-                if !over(count, total) {
-                    break;
-                }
-                tx.execute(
-                    "DELETE FROM desk_pictures WHERE environment_id=?1 AND name=?2",
-                    params![victim.0, victim.1],
-                )
-                .map_err(db)?;
-                count -= 1;
-                total -= victim.3;
-                victims.push(victim);
-            }
-            more = over(count, total);
-        }
+    if !more && over_ceiling(&tx)? {
+        let budget = MAX_SWEEP_VICTIMS - victims.len();
+        let mut room = make_room(&tx, None, 0, budget)?;
+        more = room.more;
+        victims.append(&mut room.victims);
     }
     tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
-    let gone: Vec<Picture> = victims
-        .iter()
-        .filter_map(|(desk, name, mime, _)| picture_of(desk, name, mime))
-        .collect();
+    let gone: Vec<Picture> = victims.iter().filter_map(picture_of).collect();
     unlink(pictures, profile, conn, &gone);
     Ok(more)
+}
+
+struct Room {
+    victims: Vec<PictureRow>,
+    /// Still over the ceiling when the budget ran out.
+    more: bool,
+}
+
+/// Deletes the least recently seen rows until the profile holds `adding`
+/// more bytes in one more picture (or, with no picture to add, until it is
+/// under its ceiling). `keep` is the row being written. At most `budget` rows.
+fn make_room(
+    tx: &Transaction<'_>,
+    keep: Option<(&str, &str)>,
+    adding: i64,
+    budget: usize,
+) -> Result<Room, WorkError> {
+    let (keep_desk, keep_name) = keep.unzip();
+    let (mut count, mut total): (i64, i64) = tx
+        .query_row(
+            "SELECT count(*),coalesce(sum(bytes),0) FROM desk_pictures WHERE NOT (environment_id IS ?1 AND name IS ?2)",
+            params![keep_desk, keep_name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(db)?;
+    if keep.is_some() {
+        count += 1;
+        total += adding;
+    }
+    let over = |count: i64, total: i64| {
+        count > MAX_PROFILE_PICTURES as i64 || total > MAX_PROFILE_PICTURE_BYTES as i64
+    };
+    let mut victims = vec![];
+    while over(count, total) && victims.len() < budget {
+        let batch = picture_rows(
+            tx,
+            "SELECT environment_id,name,mime,bytes,version FROM desk_pictures WHERE NOT (environment_id IS ?1 AND name IS ?2) ORDER BY seen_ms,environment_id,name LIMIT ?3",
+            &[&keep_desk, &keep_name, &(MAX_SWEEP_VICTIMS as i64)],
+        )?;
+        if batch.is_empty() {
+            break;
+        }
+        for victim in batch {
+            if !over(count, total) || victims.len() == budget {
+                break;
+            }
+            tx.execute(
+                "DELETE FROM desk_pictures WHERE environment_id=?1 AND name=?2",
+                params![victim.0, victim.1],
+            )
+            .map_err(db)?;
+            count -= 1;
+            total -= victim.3;
+            victims.push(victim);
+        }
+    }
+    Ok(Room {
+        more: over(count, total),
+        victims,
+    })
 }
 
 /// Old agent frames of works that no longer exist; frames of live works stay.
@@ -568,14 +622,19 @@ fn remove_frames(
             continue;
         };
         if gone.contains(&record.work) {
-            failed |= remove_entry(&dir.join(format!("{stem}.png"))).is_err();
-            failed |= remove_entry(&entry.path()).is_err();
+            failed |= remove_frame(&dir, &stem, &entry.path()).is_err();
         }
     }
     if failed {
         return Err(std::io::Error::other("frame removal incomplete"));
     }
     Ok(())
+}
+
+/// Removes one old frame; its sidecar names it, so it goes only after the PNG.
+fn remove_frame(dir: &Path, stem: &str, sidecar: &Path) -> std::io::Result<()> {
+    remove_entry(&dir.join(format!("{stem}.png")))?;
+    remove_entry(sidecar)
 }
 
 /// A bounded, well-formed `<attempt>-<step>.json` sidecar of the old store.
@@ -647,45 +706,69 @@ fn forget_finished(conn: &Connection) -> Result<(), WorkError> {
     Ok(())
 }
 
-/// Store-turn upkeep on a profile connection: once per process the erasure
-/// journal resumes and a sweep runs; each turn scans a bounded slice of the
-/// picture folders. Failures wait for a later turn and log no path.
+/// One fair turn of the file journal: up to one batch after the cursor.
+/// Returns whether the pass over every pending entry is complete.
+fn journal_turn(
+    pictures: &DeskPictureStore,
+    frames: &Path,
+    profile: ProfileId,
+    conn: &Connection,
+) -> Result<bool, WorkError> {
+    let cursor = pictures.with_state(profile, |state| state.journal_cursor.clone());
+    let pending = conn
+        .prepare(
+            "SELECT environment_id FROM desk_erasure WHERE files_done=0 AND (?1 IS NULL OR environment_id>?1) ORDER BY environment_id LIMIT ?2",
+        )
+        .map_err(db)?
+        .query_map(params![cursor, MAX_DESKS_PER_ERASURE as i64], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    let complete = pending.len() < MAX_DESKS_PER_ERASURE;
+    for key in &pending {
+        if let Some(desk) = WorkEnvironmentId::parse(key) {
+            if finish_files(Some((pictures, frames)), profile, conn, desk).is_err() {
+                eprintln!("store: desk erasure files deferred");
+            }
+        }
+    }
+    let next = if complete {
+        None
+    } else {
+        pending.last().cloned()
+    };
+    pictures.with_state(profile, |state| state.journal_cursor = next);
+    forget_finished(conn)?;
+    Ok(complete)
+}
+
+/// Store-turn upkeep on a profile connection: the erasure journal makes one
+/// fair pass per process (and after each erasure) a batch per turn, a sweep
+/// runs when due unless a foreground open holds it, and each turn scans a
+/// bounded slice of the picture folders. Failures wait and log no path.
 pub(in crate::hub) fn maintain(
     pictures: &DeskPictureStore,
     frames: &Path,
     profile: ProfileId,
     conn: &mut Connection,
 ) {
-    let resume = pictures.with_state(profile, |state| {
-        let first = !state.resumed;
-        if first {
+    pictures.with_state(profile, |state| {
+        if !state.resumed {
             state.resumed = true;
             state.sweep_due = true;
+            state.journal_due = true;
         }
-        first
     });
-    if resume {
-        let resumed = (|| {
-            let pending = conn
-                .prepare(
-                    "SELECT environment_id FROM desk_erasure WHERE files_done=0 ORDER BY recorded_ms,environment_id LIMIT ?1",
-                )
-                .map_err(db)?
-                .query_map([MAX_DESKS_PER_ERASURE as i64], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(db)?;
-            for desk in pending {
-                let desk = WorkEnvironmentId::parse(&desk).ok_or(WorkError::Unavailable)?;
-                finish_files(Some((pictures, frames)), profile, conn, desk)?;
-            }
-            forget_finished(conn)
-        })();
-        if resumed.is_err() {
+    if pictures.with_state(profile, |state| state.journal_due) {
+        let complete = journal_turn(pictures, frames, profile, conn).unwrap_or_else(|_| {
             eprintln!("store: desk erasure resume deferred");
-        }
+            true
+        });
+        pictures.with_state(profile, |state| state.journal_due = !complete);
     }
-    if pictures.with_state(profile, |state| state.sweep_due) {
+    if pictures.with_state(profile, |state| state.sweep_due && !state.sweep_held) {
         match sweep(pictures, profile, conn) {
             Ok(more) => pictures.with_state(profile, |state| state.sweep_due = more),
             Err(_) => eprintln!("store: desk picture sweep deferred"),
@@ -696,8 +779,21 @@ pub(in crate::hub) fn maintain(
         let removable = match found {
             Found::Desk(desk) => desk_exists(rows, *desk).map(|exists| !exists),
             Found::File {
-                desk, name, mime, ..
-            } => picture_row(rows, *desk, name, *mime).map(|held| !held),
+                desk,
+                name,
+                mime,
+                version,
+                ..
+            } => picture_row(
+                rows,
+                &Picture {
+                    desk: *desk,
+                    name: name.clone(),
+                    mime: *mime,
+                    version: *version,
+                },
+            )
+            .map(|held| !held),
             Found::Temporary(_) => Ok(true),
         };
         removable.map_err(|_| std::io::Error::other("desk rows unavailable"))
@@ -707,23 +803,32 @@ pub(in crate::hub) fn maintain(
     }
 }
 
-/// Which desks one erasure removes.
+/// Which desks one erasure removes. Generations come from the meta counter
+/// that every process start and session commit advances; the clock only
+/// ever withholds a desk, never admits one.
 enum Doomed {
     One {
         id: WorkEnvironmentId,
         space: SpaceId,
+        /// `revision + content_writes` as the person confirmed it.
         expected: WorkRevision,
     },
-    Space(SpaceId),
-    /// Spaces the restored session no longer has; desks made before this open.
+    /// A Space the latest committed session no longer holds; desks created
+    /// before that commit.
+    Space { space: SpaceId, session: i64 },
+    /// Spaces the latest committed session no longer holds; desks created
+    /// before that commit and before this process opened.
     Missing {
         kept: Vec<SpaceId>,
+        session: i64,
         before_ms: i64,
     },
+    /// Empty desks no window shows. `older` limits automatic tidying to
+    /// desks made before this process opened.
     Untouched {
         only: Option<WorkEnvironmentId>,
         keep: Vec<WorkEnvironmentId>,
-        before_ms: Option<i64>,
+        older: Option<(i64, i64)>,
     },
 }
 
@@ -732,34 +837,46 @@ fn id_list<T: ToString>(ids: &[T]) -> Result<String, WorkError> {
         .map_err(|_| WorkError::Invalid)
 }
 
-fn ids_of(rows: Vec<String>) -> Result<Vec<WorkEnvironmentId>, WorkError> {
-    rows.iter()
-        .map(|id| WorkEnvironmentId::parse(id).ok_or(WorkError::Unavailable))
-        .collect()
+/// Stored desk ids, read as bytes; one that does not parse is held back and
+/// counted, never fatal to its neighbours.
+fn parse_ids(rows: Vec<Vec<u8>>) -> (Vec<WorkEnvironmentId>, u16) {
+    let mut held = 0_u16;
+    let mut ids = vec![];
+    for row in rows {
+        match std::str::from_utf8(&row)
+            .ok()
+            .and_then(WorkEnvironmentId::parse)
+            .filter(|id| id.to_string().as_bytes() == row.as_slice())
+        {
+            Some(id) => ids.push(id),
+            None => held = held.saturating_add(1),
+        }
+    }
+    (ids, held)
 }
 
 fn select_doomed(
     tx: &Transaction<'_>,
     doomed: &Doomed,
-) -> Result<(Vec<WorkEnvironmentId>, bool), WorkError> {
+) -> Result<(Vec<WorkEnvironmentId>, bool, u16), WorkError> {
     let limit = MAX_DESKS_PER_ERASURE as i64 + 1;
-    let strings = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Result<Vec<String>, WorkError> {
+    let rows = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Result<Vec<Vec<u8>>, WorkError> {
         tx.prepare(sql)
             .map_err(db)?
-            .query_map(args, |r| r.get::<_, String>(0))
+            .query_map(args, |r| r.get::<_, Vec<u8>>(0))
             .map_err(db)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db)
     };
-    let mut ids = match doomed {
+    let selected = match doomed {
         Doomed::One {
             id,
             space,
             expected,
         } => {
-            let (stored_space, stored_revision): (String, i64) = tx
+            let (stored_space, confirmed): (String, i64) = tx
                 .query_row(
-                    "SELECT space_id,revision FROM work_environments WHERE id=?1",
+                    "SELECT space_id,revision+content_writes FROM work_environments WHERE id=?1",
                     [id.to_string()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -769,50 +886,137 @@ fn select_doomed(
             if stored_space != space.to_string() {
                 return Err(WorkError::NotFound);
             }
-            if stored_revision != expected.get() as i64 {
+            if confirmed != expected.get() as i64 {
                 return Err(WorkError::Conflict);
             }
-            return Ok((vec![*id], false));
+            return Ok((vec![*id], false, 0));
         }
-        Doomed::Space(space) => ids_of(strings(
-            "SELECT id FROM work_environments WHERE space_id=?1 ORDER BY id LIMIT ?2",
-            &[&space.to_string(), &limit],
-        )?)?,
-        Doomed::Missing { kept, before_ms } => ids_of(strings(
-            "SELECT id FROM work_environments WHERE space_id NOT IN (SELECT value FROM json_each(?1)) AND created_ms<?2 ORDER BY id LIMIT ?3",
-            &[&id_list(kept)?, before_ms, &limit],
-        )?)?,
-        Doomed::Untouched {
-            only,
-            keep,
+        Doomed::Space { space, session } => rows(
+            "SELECT CAST(id AS BLOB) FROM work_environments WHERE space_id=?1 AND created_gen<?2 ORDER BY id LIMIT ?3",
+            &[&space.to_string(), session, &limit],
+        )?,
+        Doomed::Missing {
+            kept,
+            session,
             before_ms,
-        } => ids_of(strings(
-            "SELECT id FROM work_environments e WHERE revision=1 AND indexed=1
+        } => rows(
+            "SELECT CAST(id AS BLOB) FROM work_environments WHERE space_id NOT IN (SELECT value FROM json_each(?1)) AND created_gen<?2 AND created_ms<?3 ORDER BY id LIMIT ?4",
+            &[&id_list(kept)?, session, before_ms, &limit],
+        )?,
+        Doomed::Untouched { only, keep, older } => rows(
+            "SELECT CAST(id AS BLOB) FROM work_environments e WHERE revision=1 AND content_writes=0 AND indexed=1
                 AND (?1 IS NULL OR id=?1) AND id NOT IN (SELECT value FROM json_each(?2))
-                AND (?3 IS NULL OR created_ms<?3)
+                AND (?3 IS NULL OR (created_gen<?3 AND created_ms<?4))
+                AND NOT EXISTS (SELECT 1 FROM work_environment_selection s WHERE s.environment_id=e.id)
                 AND CASE WHEN json_valid(body) THEN json_array_length(body,'$.elements')=0 AND json_array_length(body,'$.areas')=0 ELSE 0 END
                 AND NOT EXISTS (SELECT 1 FROM work_environment_refs r WHERE r.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_searches s WHERE s.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pages p WHERE p.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pictures p WHERE p.environment_id=e.id)
-             ORDER BY id LIMIT ?4",
-            &[&only.map(|id| id.to_string()), &id_list(keep)?, before_ms, &limit],
-        )?)?,
+             ORDER BY id LIMIT ?5",
+            &[
+                &only.map(|id| id.to_string()),
+                &id_list(keep)?,
+                &older.map(|o| o.0),
+                &older.map(|o| o.1),
+                &limit,
+            ],
+        )?,
     };
-    let more = ids.len() > MAX_DESKS_PER_ERASURE;
+    let more = selected.len() > MAX_DESKS_PER_ERASURE;
+    let (mut ids, held) = parse_ids(selected);
     ids.truncate(MAX_DESKS_PER_ERASURE);
-    Ok((ids, more))
+    Ok((ids, more, held))
+}
+
+/// Erased create requests, kept so a delayed replay cannot bring a record
+/// back. The newest `MAX_ERASED_REQUESTS` stay.
+const ERASED_REQUESTS_KEY: &str = "desk_erased_resource_requests";
+const MAX_ERASED_REQUESTS: usize = 1000;
+
+pub(in crate::hub) fn erased_request(
+    conn: &Connection,
+    request: &str,
+) -> rusqlite::Result<Option<Vec<u8>>> {
+    Ok(erased_requests(conn)?
+        .into_iter()
+        .find(|(id, _)| id == request)
+        .and_then(|(_, digest)| hex_bytes(&digest)))
+}
+
+fn erased_requests(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [ERASED_REQUESTS_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value
+        .and_then(|value| crate::bounded_json::from_str(&value).ok())
+        .unwrap_or_default())
+}
+
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    text.len()
+        .is_multiple_of(2)
+        .then(|| {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+                .collect()
+        })
+        .flatten()
+}
+
+fn remember_erased_requests(tx: &Transaction<'_>, resource: &str) -> Result<(), WorkError> {
+    let receipts: Vec<(String, Vec<u8>)> = tx
+        .prepare("SELECT request_id,digest FROM user_resource_receipts WHERE resource_id=?1")
+        .map_err(db)?
+        .query_map([resource], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let mut kept = erased_requests(tx).map_err(db)?;
+    for (request, digest) in receipts {
+        kept.retain(|(id, _)| *id != request);
+        kept.push((
+            request,
+            digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+        ));
+    }
+    let over = kept.len().saturating_sub(MAX_ERASED_REQUESTS);
+    kept.drain(..over);
+    let value = serde_json::to_string(&kept).map_err(|_| WorkError::Invalid)?;
+    tx.execute(
+        "INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![ERASED_REQUESTS_KEY, value],
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The transaction of one erasure. What goes besides the desks is decided
 /// here from reference rows: objectives and fetched media no other desk
 /// references. While any other desk's references are unknown, nothing
-/// shared goes at all.
-fn commit_erasure(conn: &mut Connection, doomed: &Doomed) -> Result<DeskErasure, WorkError> {
+/// shared goes at all. `custody` says whether an erased work may still have
+/// protected record media that a capable store must remove later.
+fn commit_erasure(
+    conn: &mut Connection,
+    doomed: &Doomed,
+    custody: impl Fn(WorkId) -> bool,
+) -> Result<DeskErasure, WorkError> {
     let tx = conn.transaction().map_err(unavailable)?;
-    let (desks, more) = select_doomed(&tx, doomed)?;
+    let (desks, more, held) = select_doomed(&tx, doomed)?;
     if desks.is_empty() {
-        return Ok(DeskErasure::default());
+        return Ok(DeskErasure {
+            held,
+            more,
+            ..DeskErasure::default()
+        });
     }
     let set = id_list(&desks)?;
     let unknown: bool = tx
@@ -868,6 +1072,7 @@ fn commit_erasure(conn: &mut Connection, doomed: &Doomed) -> Result<DeskErasure,
             let Some(digest) = fetched else {
                 continue;
             };
+            remember_erased_requests(&tx, &target)?;
             tx.execute(
                 "DELETE FROM user_resource_receipts WHERE resource_id=?1",
                 [&target],
@@ -883,6 +1088,7 @@ fn commit_erasure(conn: &mut Connection, doomed: &Doomed) -> Result<DeskErasure,
             }
         }
     }
+    let owed: Vec<(WorkId, bool)> = works.iter().map(|work| (*work, custody(*work))).collect();
     let recorded = now_ms()?;
     for (index, desk) in desks.iter().enumerate() {
         let key = desk.to_string();
@@ -893,17 +1099,20 @@ fn commit_erasure(conn: &mut Connection, doomed: &Doomed) -> Result<DeskErasure,
         {
             return Err(WorkError::Conflict);
         }
-        let works_pending = index == 0 && !works.is_empty() && cfg!(feature = "work-execution");
+        // An entry an older incarnation left is claimed, keeping its works.
+        let works_pending = index == 0 && owed.iter().any(|(_, owed)| *owed);
         tx.execute(
-            "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,?2,0,?3)",
+            "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,?2,0,?3)
+             ON CONFLICT(environment_id) DO UPDATE SET files_done=0,works_done=min(works_done,excluded.works_done)",
             params![key, recorded, !works_pending],
         )
         .map_err(db)?;
     }
-    for work in &works {
+    for (work, owed) in &owed {
         tx.execute(
-            "INSERT INTO desk_erasure_works(environment_id,work_id) VALUES (?1,?2)",
-            params![desks[0].to_string(), work.to_string()],
+            "INSERT INTO desk_erasure_works(environment_id,work_id,media_done) VALUES (?1,?2,?3)
+             ON CONFLICT(environment_id,work_id) DO UPDATE SET media_done=min(media_done,excluded.media_done)",
+            params![desks[0].to_string(), work.to_string(), !owed],
         )
         .map_err(db)?;
     }
@@ -914,6 +1123,7 @@ fn commit_erasure(conn: &mut Connection, doomed: &Doomed) -> Result<DeskErasure,
         media,
         files_pending: true,
         more,
+        held,
     })
 }
 
@@ -989,11 +1199,11 @@ fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
 
 fn read_record(conn: &Connection, id: WorkEnvironmentId) -> Result<DeskRecord, WorkError> {
     let key = id.to_string();
-    let (space, dropped): (String, bool) = conn
+    let (space, dropped, confirmed): (String, bool, i64) = conn
         .query_row(
-            "SELECT space_id,pictures_dropped FROM work_environments WHERE id=?1",
+            "SELECT space_id,pictures_dropped,revision+content_writes FROM work_environments WHERE id=?1",
             [&key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(db)?
@@ -1041,11 +1251,25 @@ fn read_record(conn: &Connection, id: WorkEnvironmentId) -> Result<DeskRecord, W
     Ok(DeskRecord {
         id,
         space: SpaceId::parse(&space).ok_or(WorkError::Unavailable)?,
+        revision: u64::try_from(confirmed)
+            .ok()
+            .and_then(WorkRevision::new)
+            .ok_or(WorkError::Unavailable)?,
         searches,
         pages,
         pictures_dropped: dropped,
         unreadable,
     })
+}
+
+/// A search or page save: user content a delete confirmation must cover.
+fn content_written(tx: &Transaction<'_>, environment: WorkEnvironmentId) -> Result<(), WorkError> {
+    tx.execute(
+        "UPDATE work_environments SET content_writes=content_writes+1 WHERE id=?1",
+        [environment.to_string()],
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 fn require_desk(conn: &Connection, id: WorkEnvironmentId) -> Result<(), WorkError> {
@@ -1102,6 +1326,7 @@ fn save_search(
         params![key, search.id.to_string()],
     )
     .map_err(db)?;
+    content_written(tx, environment)?;
     reindex(tx, environment, None)
 }
 
@@ -1160,6 +1385,7 @@ fn save_page(
     if changed != 1 {
         return Err(WorkError::Conflict);
     }
+    content_written(tx, environment)?;
     reindex(tx, environment, None)
 }
 
@@ -1217,9 +1443,8 @@ fn list_pictures(
     Ok(rows
         .into_iter()
         .filter_map(|(name, node, mime, bytes, seen)| {
-            let node: DeskPictureNode = crate::bounded_json::from_str(&node?).ok()?;
             let name = DeskPictureName::parse(&name)?;
-            (DeskPictureName::of(&node).ok()? == name).then_some(())?;
+            let node = bound_node(&name, node.as_deref())?;
             Some(DeskPictureEntry {
                 node,
                 name,
@@ -1261,7 +1486,7 @@ fn find(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
     let mut found = vec![];
-    for id in ids_of(ids)? {
+    for id in ids.iter().filter_map(|id| WorkEnvironmentId::parse(id)) {
         if let Ok(snapshot) = read_desk(tx, profile, id) {
             found.push(summary(tx, snapshot)?);
         }
@@ -1281,8 +1506,42 @@ fn owner_of(conn: &Connection, objective: WorkId) -> Result<Option<WorkEnvironme
     .transpose()
 }
 
-/// Rows a picture write commits: the picture, and the oldest picture of the
-/// same desk when the desk is full.
+/// Every desk that holds an objective, for a frame of its work.
+fn holders_of(conn: &Connection, objective: WorkId) -> Result<Vec<WorkEnvironmentId>, WorkError> {
+    let rows = conn
+        .prepare_cached(
+            "SELECT CAST(environment_id AS BLOB) FROM work_environment_refs WHERE kind='objective' AND target=?1 ORDER BY environment_id LIMIT ?2",
+        )
+        .map_err(db)?
+        .query_map(
+            params![objective.to_string(), MAX_DESKS_PER_PROFILE as i64],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .map_err(db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    let (holders, held) = parse_ids(rows);
+    if held > 0 {
+        return Err(WorkError::Unavailable);
+    }
+    Ok(holders)
+}
+
+fn has_picture(
+    conn: &Connection,
+    desk: WorkEnvironmentId,
+    name: &DeskPictureName,
+) -> Result<bool, WorkError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM desk_pictures WHERE environment_id=?1 AND name=?2)",
+    )
+    .map_err(db)?
+    .query_row(params![desk.to_string(), name.as_str()], |r| r.get(0))
+    .map_err(db)
+}
+
+/// One picture write: its row, and the oldest picture of the same desk when
+/// the desk is full.
 struct PictureWrite<'a> {
     desk: WorkEnvironmentId,
     name: &'a DeskPictureName,
@@ -1291,86 +1550,180 @@ struct PictureWrite<'a> {
     bytes: usize,
 }
 
-/// Admits and writes one picture file, then commits its row. A file whose
-/// row did not commit is removed again.
+/// Writes the picture as a new version, then commits its row together with
+/// whatever must go to keep the desk and the profile within their ceilings,
+/// then retires the replaced version. A refused commit leaves the previous
+/// version readable and removes the new file again.
 fn put_picture(
     pictures: &DeskPictureStore,
     profile: ProfileId,
     conn: &mut Connection,
     write: PictureWrite<'_>,
     content: &[u8],
-) -> Result<bool, WorkError> {
+) -> Result<(), WorkError> {
     let key = write.desk.to_string();
-    let previous: Option<String> = conn
+    let previous: Option<(String, i64)> = conn
         .query_row(
-            "SELECT mime FROM desk_pictures WHERE environment_id=?1 AND name=?2",
+            "SELECT mime,version FROM desk_pictures WHERE environment_id=?1 AND name=?2",
             params![key, write.name.as_str()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db)?;
-    let victim: Option<(String, String)> = if previous.is_none() {
-        conn.query_row(
-            "SELECT name,mime FROM desk_pictures WHERE environment_id=?1 AND (SELECT count(*) FROM desk_pictures WHERE environment_id=?1)>=?2 ORDER BY seen_ms,name LIMIT 1",
-            params![key, MAX_DESK_PICTURES as i64],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(db)?
-    } else {
-        None
+        .map_err(db)?;
+    let version = match &previous {
+        None => 0,
+        Some((_, version)) => u32::try_from(*version)
+            .ok()
+            .and_then(|version| version.checked_add(1))
+            .ok_or(WorkError::Capacity)?,
     };
+    let bytes = i64::try_from(write.bytes).map_err(|_| WorkError::Capacity)?;
     pictures
-        .write(profile, write.desk, write.name, write.mime, content)
+        .write(
+            profile, write.desk, write.name, write.mime, version, content,
+        )
         .map_err(unavailable)?;
     let committed = (|| {
         let tx = conn.transaction().map_err(unavailable)?;
-        if let Some((name, _)) = &victim {
-            tx.execute(
-                "DELETE FROM desk_pictures WHERE environment_id=?1 AND name=?2",
-                params![key, name],
-            )
-            .map_err(db)?;
+        let mut victims = vec![];
+        if previous.is_none() {
+            victims = picture_rows(
+                &tx,
+                "SELECT environment_id,name,mime,bytes,version FROM desk_pictures WHERE environment_id=?1 AND (SELECT count(*) FROM desk_pictures WHERE environment_id=?1)>=?2 ORDER BY seen_ms,name LIMIT 1",
+                &[&key, &(MAX_DESK_PICTURES as i64)],
+            )?;
+            for victim in &victims {
+                tx.execute(
+                    "DELETE FROM desk_pictures WHERE environment_id=?1 AND name=?2",
+                    params![victim.0, victim.1],
+                )
+                .map_err(db)?;
+            }
         }
+        let room = make_room(
+            &tx,
+            Some((&key, write.name.as_str())),
+            bytes,
+            MAX_PROFILE_PICTURES,
+        )?;
+        if room.more {
+            return Err(WorkError::Capacity);
+        }
+        victims.extend(room.victims);
         tx.execute(
-            "INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(environment_id,name) DO UPDATE SET node=excluded.node,mime=excluded.mime,bytes=excluded.bytes,seen_ms=excluded.seen_ms",
+            "INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms,version) VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(environment_id,name) DO UPDATE SET node=excluded.node,mime=excluded.mime,bytes=excluded.bytes,seen_ms=excluded.seen_ms,version=excluded.version",
             params![
                 key,
                 write.name.as_str(),
                 write.node,
                 write.mime.as_str(),
-                write.bytes as i64,
-                now_ms()?
+                bytes,
+                now_ms()?,
+                version
             ],
         )
         .map_err(db)?;
-        let over = over_ceiling(&tx)?;
         tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
-        Ok(over)
+        Ok(victims)
     })();
-    let mut gone = vec![];
-    if committed.is_err() {
-        gone.push(Picture {
-            desk: write.desk,
-            name: write.name.clone(),
-            mime: write.mime,
-        });
-    }
-    if let Some(old) = previous.as_deref().and_then(DeskPictureMime::parse) {
-        if old != write.mime {
-            gone.push(Picture {
-                desk: write.desk,
-                name: write.name.clone(),
-                mime: old,
-            });
+    let fresh = Picture {
+        desk: write.desk,
+        name: write.name.clone(),
+        mime: write.mime,
+        version,
+    };
+    let gone: Vec<Picture> = match &committed {
+        Err(_) => vec![fresh],
+        Ok(victims) => {
+            let mut gone: Vec<Picture> = victims.iter().filter_map(picture_of).collect();
+            if let Some((mime, old)) = &previous {
+                gone.extend(picture_of(&(
+                    key.clone(),
+                    write.name.as_str().to_owned(),
+                    mime.clone(),
+                    0,
+                    *old,
+                )));
+            }
+            gone
         }
-    }
-    if let Some((name, mime)) = &victim {
-        gone.extend(picture_of(&key, name, mime));
-    }
+    };
     unlink(pictures, profile, conn, &gone);
-    committed
+    committed.map(|_| ())
+}
+
+/// Advances the desk generation counter in the meta `state` row: once per
+/// process start and once in every session commit, inside its transaction.
+pub(in crate::hub) fn advance_generation(conn: &Connection) -> Result<i64, WorkError> {
+    conn.query_row(
+        "INSERT INTO state(id,desk_generation) VALUES (1,1) ON CONFLICT(id) DO UPDATE SET desk_generation=desk_generation+1 RETURNING desk_generation",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(db)
+}
+
+/// Records that the session being committed carries a new generation.
+pub(in crate::hub) fn commit_session_generation(
+    conn: &Connection,
+) -> rusqlite::Result<Option<i64>> {
+    let generation = advance_generation(conn).ok();
+    conn.execute(
+        "UPDATE state SET desk_session_generation=?1 WHERE id=1",
+        [generation],
+    )?;
+    Ok(generation)
+}
+
+pub(in crate::hub) fn session_generation(conn: &Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT desk_session_generation FROM state WHERE id=1",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .flatten()
+}
+
+/// Stamps a desk this process just created with the current generation.
+pub(in crate::hub) fn stamp_created(
+    tx: &Transaction<'_>,
+    desk: WorkEnvironmentId,
+    generation: Option<i64>,
+) -> Result<(), WorkError> {
+    if let Some(generation) = generation {
+        tx.execute(
+            "UPDATE work_environments SET created_gen=?2 WHERE id=?1 AND created_gen IS NULL",
+            params![desk.to_string(), generation],
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Whether a work may hold protected record media a capable store must
+/// remove. Only the build that owns that store can rule it out.
+#[cfg(feature = "work-execution")]
+fn custody(_meta: &Connection, _profile: ProfileId, _work: WorkId) -> bool {
+    true
+}
+
+#[cfg(all(not(feature = "work-execution"), windows))]
+fn custody(_meta: &Connection, _profile: ProfileId, _work: WorkId) -> bool {
+    true
+}
+
+#[cfg(all(not(feature = "work-execution"), not(windows)))]
+fn custody(meta: &Connection, profile: ProfileId, work: WorkId) -> bool {
+    meta.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_record_media WHERE profile_id=?1 AND work_id=?2)",
+        params![profile.to_string(), work.to_string()],
+        |r| r.get(0),
+    )
+    .unwrap_or(true)
 }
 
 impl Hub {
@@ -1383,6 +1736,26 @@ impl Hub {
             self.desk_pictures.clone()?,
             self.dir.as_ref()?.join("work-frames"),
         ))
+    }
+
+    /// The generation of a Space inventory automatic erasure may act on: the
+    /// latest committed session, when no repair or recovery backup is held.
+    fn desk_inventory(&self) -> Result<i64, WorkError> {
+        if self.pending_session_backup.is_some() {
+            return Err(WorkError::Unavailable);
+        }
+        let backup: bool = self
+            .meta
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_snapshot_backup)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(unavailable)?;
+        if backup {
+            return Err(WorkError::Unavailable);
+        }
+        self.desk_session_generation.ok_or(WorkError::Unavailable)
     }
 
     /// Host-only desk operations; the application admitted profile and Space.
@@ -1430,31 +1803,31 @@ impl Hub {
                     mime,
                     bytes: bytes.len(),
                 };
-                if put_picture(&pictures, profile, conn, write, &bytes)? {
-                    pictures.with_state(profile, |state| state.sweep_due = true);
-                    match sweep(&pictures, profile, conn) {
-                        Ok(more) => pictures.with_state(profile, |state| state.sweep_due = more),
-                        Err(_) => eprintln!("store: desk picture sweep deferred"),
-                    }
-                }
+                put_picture(&pictures, profile, conn, write, &bytes)?;
                 Ok(DeskReply::PictureStored { name })
             }
             DeskCall::PictureRead { environment, name } => {
                 let (pictures, _) = self.desk_files().ok_or(WorkError::NotFound)?;
                 let conn = self.desk_conn(profile)?;
-                let (mime, size): (String, i64) = conn
+                let (mime, size, version, node): (String, i64, i64, Option<String>) = conn
                     .query_row(
-                        "SELECT mime,bytes FROM desk_pictures WHERE environment_id=?1 AND name=?2",
-                        params![environment.to_string(), name.as_str()],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        "SELECT mime,bytes,version,CASE WHEN length(CAST(node AS BLOB))<=?3 THEN node END FROM desk_pictures WHERE environment_id=?1 AND name=?2",
+                        params![
+                            environment.to_string(),
+                            name.as_str(),
+                            MAX_PICTURE_NODE_BYTES as i64
+                        ],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()
                     .map_err(db)?
                     .ok_or(WorkError::NotFound)?;
+                bound_node(&name, node.as_deref()).ok_or(WorkError::Unavailable)?;
                 let mime = DeskPictureMime::parse(&mime).ok_or(WorkError::Unavailable)?;
                 let size = usize::try_from(size).map_err(unavailable)?;
+                let version = u32::try_from(version).map_err(unavailable)?;
                 let bytes = pictures
-                    .read(profile, environment, &name, mime, size)
+                    .read(profile, environment, &name, mime, version, size)
                     .ok_or(WorkError::NotFound)?;
                 Ok(DeskReply::Picture {
                     mime,
@@ -1482,12 +1855,16 @@ impl Hub {
                 )
             }
             DeskCall::DeleteSpace { space } => {
-                if space_available {
+                // Removal follows the committed session: a Space the latest
+                // save still holds is not removed, whoever asks.
+                if space_available || self.session_scopes.contains(&(profile, space)) {
                     return Err(WorkError::Conflict);
                 }
-                self.erase(profile, Doomed::Space(space))
+                let session = self.desk_inventory()?;
+                self.erase(profile, Doomed::Space { space, session })
             }
             DeskCall::ForgetMissingSpaces => {
+                let session = self.desk_inventory()?;
                 let kept: Vec<SpaceId> = self
                     .session_scopes
                     .iter()
@@ -1499,24 +1876,34 @@ impl Hub {
                 if kept.is_empty() {
                     return Err(WorkError::Unavailable);
                 }
-                self.erase(profile, Doomed::Missing { kept, before_ms })
+                self.erase(
+                    profile,
+                    Doomed::Missing {
+                        kept,
+                        session,
+                        before_ms,
+                    },
+                )
             }
             DeskCall::Leave { id } => self.erase(
                 profile,
                 Doomed::Untouched {
                     only: Some(id),
                     keep: vec![],
-                    before_ms: None,
+                    older: None,
                 },
             ),
-            DeskCall::RemoveUntouched { keep } => self.erase(
-                profile,
-                Doomed::Untouched {
-                    only: None,
-                    keep,
-                    before_ms: Some(before_ms),
-                },
-            ),
+            DeskCall::RemoveUntouched { keep } => {
+                let opened = self.desk_open_generation.ok_or(WorkError::Unavailable)?;
+                self.erase(
+                    profile,
+                    Doomed::Untouched {
+                        only: None,
+                        keep,
+                        older: Some((opened, before_ms)),
+                    },
+                )
+            }
             DeskCall::Find {
                 space,
                 query,
@@ -1548,23 +1935,40 @@ impl Hub {
         Ok(DeskReply::Saved)
     }
 
-    /// A desk was opened: its pictures are fresh again and a sweep is due.
+    /// A foreground open is about to be applied: the age sweep waits so the
+    /// desk being opened is fresh before any of its pictures are judged.
+    pub(super) fn desk_opening(&mut self, profile: ProfileId) {
+        if let Some(pictures) = &self.desk_pictures {
+            pictures.with_state(profile, |state| state.sweep_held = true);
+        }
+    }
+
+    /// The open was applied (or refused): its pictures are fresh again and
+    /// the held sweep runs.
     pub(super) fn desk_opened(&mut self, profile: ProfileId) {
         if let Some(pictures) = &self.desk_pictures {
-            pictures.with_state(profile, |state| state.sweep_due = true);
+            pictures.with_state(profile, |state| {
+                state.sweep_held = false;
+                state.sweep_due = true;
+            });
         }
         let _ = self.profile_conn(profile);
     }
 
     fn erase(&mut self, profile: ProfileId, doomed: Doomed) -> Result<DeskReply, WorkError> {
         let files = self.desk_files();
-        let conn = self.desk_conn(profile)?;
+        self.desk_conn(profile)?;
+        let meta = &self.meta;
+        let conn = self
+            .profiles
+            .get_mut(&profile)
+            .ok_or(WorkError::Unavailable)?;
         let synchronous: i64 = conn
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
             .map_err(unavailable)?;
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(unavailable)?;
-        let committed = commit_erasure(conn, &doomed);
+        let committed = commit_erasure(conn, &doomed, |work| custody(meta, profile, work));
         if conn
             .pragma_update(None, "synchronous", synchronous)
             .is_err()
@@ -1595,85 +1999,154 @@ impl Hub {
         forget_finished(conn)?;
         erasure.files_pending = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM desk_erasure WHERE environment_id IN (SELECT value FROM json_each(?1)))",
+                "SELECT EXISTS(SELECT 1 FROM desk_erasure WHERE files_done=0 AND environment_id IN (SELECT value FROM json_each(?1)))",
                 [id_list(&erasure.desks)?],
                 |r| r.get(0),
             )
             .map_err(db)?;
+        if erasure.files_pending {
+            if let Some(pictures) = &self.desk_pictures {
+                pictures.with_state(profile, |state| state.journal_due = true);
+            }
+        }
         Ok(DeskReply::Erased(erasure))
     }
 
-    /// Removes the protected record media of erased works, then marks them done.
+    /// Removes the protected record media of erased works one obligation at a
+    /// time; an erasure's works are done when none of its obligations remain.
+    /// A work that exists again belongs to a later Create and is left alone.
+    /// A build without Work execution cannot verify removal and leaves every
+    /// obligation pending.
     fn resume_desk_works(&mut self, profile: ProfileId) {
-        let pending = (|| {
-            let conn = self.desk_conn(profile)?;
-            let rows = conn
-                .prepare_cached(
-                    "SELECT environment_id FROM desk_erasure WHERE works_done=0 ORDER BY recorded_ms,environment_id LIMIT ?1",
-                )
-                .map_err(db)?
-                .query_map([MAX_DESKS_PER_ERASURE as i64], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(db)?;
-            let mut pending = vec![];
-            for desk in ids_of(rows)? {
-                pending.push((desk, erased_works(conn, desk)?));
-            }
-            Ok::<_, WorkError>(pending)
-        })();
-        let Ok(pending) = pending else {
-            return;
-        };
-        for (desk, works) in pending {
-            #[cfg(feature = "work-execution")]
-            let done = {
-                let mut done = true;
-                for work in works {
-                    done &= self.remove_record_media(profile, work);
+        #[cfg(feature = "work-execution")]
+        {
+            let pending = (|| {
+                self.desk_conn(profile)?
+                    .prepare_cached(
+                        "SELECT w.environment_id,w.work_id FROM desk_erasure_works w JOIN desk_erasure e USING(environment_id) WHERE e.works_done=0 AND w.media_done=0 ORDER BY w.environment_id,w.work_id LIMIT ?1",
+                    )
+                    .map_err(db)?
+                    .query_map([MAX_DESKS_PER_ERASURE as i64], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(db)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db)
+            })();
+            let Ok(pending) = pending else {
+                return;
+            };
+            for (desk, work) in pending {
+                // An obligation row is written from a parsed id; one that no
+                // longer parses names nothing that can be purged.
+                let done = match WorkId::parse(&work) {
+                    Some(id) => self.purge_erased_work(profile, id),
+                    None => true,
+                };
+                if done {
+                    let released = self.desk_conn(profile).and_then(|conn| {
+                        conn.execute(
+                            "UPDATE desk_erasure_works SET media_done=1 WHERE environment_id=?1 AND work_id=?2",
+                            params![desk, work],
+                        )
+                        .map_err(db)
+                    });
+                    if released.is_err() {
+                        eprintln!("store: desk erasure record media deferred");
+                    }
+                } else {
+                    eprintln!("store: desk erasure record media deferred");
+                    break;
                 }
-                done
-            };
-            #[cfg(not(feature = "work-execution"))]
-            let done = {
-                drop(works);
-                true
-            };
-            if !done {
-                eprintln!("store: desk erasure record media deferred");
-                continue;
             }
-            let marked = self.desk_conn(profile).and_then(|conn| {
-                conn.execute(
-                    "UPDATE desk_erasure SET works_done=1 WHERE environment_id=?1",
-                    [desk.to_string()],
-                )
-                .map_err(db)?;
-                forget_finished(conn)
-            });
-            if marked.is_err() {
-                eprintln!("store: desk erasure record media deferred");
-            }
+        }
+        let marked = self.desk_conn(profile).and_then(|conn| {
+            conn.execute(
+                "UPDATE desk_erasure SET works_done=1 WHERE works_done=0 AND NOT EXISTS (SELECT 1 FROM desk_erasure_works w WHERE w.environment_id=desk_erasure.environment_id AND w.media_done=0)",
+                [],
+            )
+            .map_err(db)?;
+            forget_finished(conn)
+        });
+        if marked.is_err() {
+            eprintln!("store: desk erasure record media deferred");
         }
     }
 
-    /// Moves frames of the old per-profile folder under the desk that holds
-    /// their work. Frames of a work that no longer exists, or whose files
-    /// are not a valid PNG, are removed; frames of a live work no desk holds
-    /// stay where they are.
+    /// Purges what an erased work left in the protected store, unless the
+    /// work exists again. True when nothing of the erased work is left to do.
+    #[cfg(feature = "work-execution")]
+    fn purge_erased_work(&mut self, profile: ProfileId, work: WorkId) -> bool {
+        let exists = self.desk_conn(profile).and_then(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
+                [work.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db)
+        });
+        match exists {
+            Ok(true) => true,
+            Ok(false) => self.remove_record_media(profile, work),
+            Err(_) => false,
+        }
+    }
+
+    /// A Work id about to be created again: what an erasure of the earlier
+    /// work still owes is finished first, so it can never reach the new one.
+    #[cfg(feature = "work-execution")]
+    pub(super) fn fence_reused_work(
+        &mut self,
+        profile: ProfileId,
+        work: WorkId,
+    ) -> Result<(), WorkError> {
+        let conn = self.desk_conn(profile)?;
+        let owed: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_erasure_works WHERE work_id=?1 AND media_done=0)",
+                [work.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if !owed {
+            return Ok(());
+        }
+        if !self.purge_erased_work(profile, work) {
+            return Err(WorkError::Unavailable);
+        }
+        let conn = self.desk_conn(profile)?;
+        conn.execute(
+            "UPDATE desk_erasure_works SET media_done=1 WHERE work_id=?1",
+            [work.to_string()],
+        )
+        .map_err(db)?;
+        conn.execute(
+            "UPDATE desk_erasure SET works_done=1 WHERE works_done=0 AND NOT EXISTS (SELECT 1 FROM desk_erasure_works w WHERE w.environment_id=desk_erasure.environment_id AND w.media_done=0)",
+            [],
+        )
+        .map_err(db)?;
+        forget_finished(conn)
+    }
+
+    /// Copies frames of the old per-profile folder to every desk that holds
+    /// their work, and removes an old frame only once each holder has a
+    /// committed picture of it. A picture already on a desk is never
+    /// replaced. Frames of a work that no longer exists are removed; frames
+    /// of a live work that no desk holds, or whose picture cannot be used,
+    /// stay where they are and are counted as kept.
     fn import_frames(&mut self, profile: ProfileId) -> Result<DeskReply, WorkError> {
         let (pictures, frames) = self.desk_files().ok_or(WorkError::Unavailable)?;
         let conn = self.desk_conn(profile)?;
         let dir = frames.join(profile.to_string());
-        let (mut moved, mut dropped, mut acted) = (0_u16, 0_u16, 0_usize);
+        let (mut moved, mut dropped, mut kept, mut acted) = (0_u16, 0_u16, 0_u16, 0_usize);
         let mut more = false;
-        let mut over = false;
         if !real_directory(&frames).map_err(unavailable)?
             || !real_directory(&dir).map_err(unavailable)?
         {
             return Ok(DeskReply::Imported {
                 moved,
                 dropped,
+                kept,
                 more,
             });
         }
@@ -1681,7 +2154,10 @@ impl Hub {
             .map_err(unavailable)?
             .take(MAX_FRAME_SCAN)
         {
-            let Ok(entry) = entry else { continue };
+            let Ok(entry) = entry else {
+                more = true;
+                continue;
+            };
             let Some((stem, record)) = frame_sidecar(&entry) else {
                 continue;
             };
@@ -1689,8 +2165,6 @@ impl Hub {
                 more = true;
                 break;
             }
-            let png = dir.join(format!("{stem}.png"));
-            let sidecar = entry.path();
             let live: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
@@ -1698,11 +2172,21 @@ impl Hub {
                     |r| r.get(0),
                 )
                 .map_err(db)?;
-            let owner = owner_of(conn, record.work)?;
-            if owner.is_none() && live {
+            let sidecar = entry.path();
+            if !live {
+                acted += 1;
+                match remove_frame(&dir, &stem, &sidecar) {
+                    Ok(()) => dropped = dropped.saturating_add(1),
+                    Err(_) => more = true,
+                }
                 continue;
             }
-            acted += 1;
+            let holders = holders_of(conn, record.work)?;
+            if holders.is_empty() {
+                kept = kept.saturating_add(1);
+                continue;
+            }
+            let png = dir.join(format!("{stem}.png"));
             let content = std::fs::symlink_metadata(&png)
                 .ok()
                 .filter(|meta| {
@@ -1714,51 +2198,50 @@ impl Hub {
                         && DeskPictureMime::sniff(bytes) == Some(DeskPictureMime::Png)
                         && dimensions(DeskPictureMime::Png, bytes).is_ok()
                 });
-            let stored = match (owner, content) {
-                (Some(desk), Some(content)) => {
-                    let node = DeskPictureNode::Frame {
-                        attempt: record.attempt,
-                        step: record.step,
-                    };
-                    let name = DeskPictureName::of(&node)?;
-                    let node = node.key()?;
-                    let write = PictureWrite {
-                        desk,
-                        name: &name,
-                        node: &node,
-                        mime: DeskPictureMime::Png,
-                        bytes: content.len(),
-                    };
-                    match put_picture(&pictures, profile, conn, write, &content) {
-                        Ok(crossed) => {
-                            over |= crossed;
-                            true
-                        }
-                        Err(_) => continue,
-                    }
-                }
-                _ => false,
+            let Some(content) = content else {
+                kept = kept.saturating_add(1);
+                continue;
             };
-            let removed = remove_entry(&png).is_ok() && remove_entry(&sidecar).is_ok();
-            if !removed {
-                eprintln!("store: old frame removal deferred");
+            acted += 1;
+            let node = DeskPictureNode::Frame {
+                attempt: record.attempt,
+                step: record.step,
+            };
+            let name = DeskPictureName::of(&node)?;
+            let node = node.key()?;
+            let mut stored = true;
+            for desk in &holders {
+                if has_picture(conn, *desk, &name)? {
+                    continue;
+                }
+                let write = PictureWrite {
+                    desk: *desk,
+                    name: &name,
+                    node: &node,
+                    mime: DeskPictureMime::Png,
+                    bytes: content.len(),
+                };
+                if put_picture(&pictures, profile, conn, write, &content).is_err() {
+                    stored = false;
+                    break;
+                }
             }
-            if stored {
-                moved += 1;
-            } else {
-                dropped += 1;
+            for desk in &holders {
+                stored &= has_picture(conn, *desk, &name)?;
             }
-        }
-        if over {
-            pictures.with_state(profile, |state| state.sweep_due = true);
-            match sweep(&pictures, profile, conn) {
-                Ok(again) => pictures.with_state(profile, |state| state.sweep_due = again),
-                Err(_) => eprintln!("store: desk picture sweep deferred"),
+            if !stored {
+                more = true;
+                break;
+            }
+            match remove_frame(&dir, &stem, &sidecar) {
+                Ok(()) => moved = moved.saturating_add(1),
+                Err(_) => more = true,
             }
         }
         Ok(DeskReply::Imported {
             moved,
             dropped,
+            kept,
             more,
         })
     }

@@ -72,7 +72,7 @@ fn write(
         )
     } else {
         tx.execute(
-            "UPDATE work_environments SET space_id=?2,revision=?3,view_revision=?4,body=?5,view=?6 WHERE id=?1",
+            "UPDATE work_environments SET space_id=?2,revision=?3,view_revision=?4,body=?5,view=?6,indexed=1 WHERE id=?1",
             params![id, space, revision, view_revision, body, view],
         )
     }

@@ -463,6 +463,17 @@ pub(super) fn mutate_before_commit(
             record,
         });
     }
+    // A desk erasure removed what this request created; a delayed replay of
+    // it must not bring the record back.
+    if let Some(previous) =
+        super::work_document::desk_store::erased_request(&tx, &command.request_id)?
+    {
+        return Ok(error(if previous == digest {
+            ResourceError::NotFound
+        } else {
+            ResourceError::Conflict
+        }));
+    }
     let receipt_count: i64 =
         tx.query_row("SELECT count(*) FROM user_resource_receipts", [], |r| {
             r.get(0)

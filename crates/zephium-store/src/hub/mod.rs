@@ -108,8 +108,16 @@ pub struct Hub {
     dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
     desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
-    /// When this Hub opened; startup tidying leaves younger desks alone.
+    /// When this Hub opened. Automatic tidying only ever withholds by it: a
+    /// desk created at or after it waits, whatever the generations say.
     desk_epoch_ms: i64,
+    /// The desk generation counter as this Hub last advanced it; None while
+    /// it is unreadable, which leaves new desks unordered and protected.
+    desk_generation: Option<i64>,
+    /// The generation this process started at.
+    desk_open_generation: Option<i64>,
+    /// The generation the latest committed session carries.
+    desk_session_generation: Option<i64>,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
     registry: HashSet<ProfileId>,
@@ -218,6 +226,9 @@ impl Hub {
                 dir.join("desk-pictures"),
             )),
             desk_epoch_ms: now_ms(),
+            desk_generation: None,
+            desk_open_generation: None,
+            desk_session_generation: None,
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -283,6 +294,7 @@ impl Hub {
         if hub.recovery_required.is_some() {
             return Ok(hub);
         }
+        hub.start_desk_generation();
         let primary = dir.join("default.sqlite");
         let backup = dir.join("default.sqlite.bak");
         let legacy_source = if regular_file_exists(&primary)? {
@@ -330,7 +342,7 @@ impl Hub {
         let mut meta = Connection::open_in_memory()?;
         configure(&meta)?;
         migrations::apply(&mut meta, migrations::META)?;
-        Ok(Self {
+        let mut hub = Self {
             work_runtime_session: zephium_core::work::WorkRuntimeSessionId::generate(),
             work_runtime_epoch: std::time::Instant::now(),
             #[cfg(feature = "work-execution")]
@@ -343,6 +355,9 @@ impl Hub {
             media: None,
             desk_pictures: None,
             desk_epoch_ms: now_ms(),
+            desk_generation: None,
+            desk_open_generation: None,
+            desk_session_generation: None,
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -364,7 +379,17 @@ impl Hub {
             ambiguous_page_permission_commit_once: false,
             #[cfg(test)]
             ambiguous_time_commit_once: false,
-        })
+        };
+        hub.start_desk_generation();
+        Ok(hub)
+    }
+
+    /// A process start advances the desk generation; the committed session
+    /// keeps the generation it was saved at.
+    fn start_desk_generation(&mut self) {
+        self.desk_generation = work_document::desk_store::advance_generation(&self.meta).ok();
+        self.desk_open_generation = self.desk_generation;
+        self.desk_session_generation = work_document::desk_store::session_generation(&self.meta);
     }
 
     fn load_registry(&mut self) -> rusqlite::Result<()> {

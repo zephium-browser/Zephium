@@ -80,21 +80,18 @@ pub mod search_hex {
 pub struct DeskSearchBody(String);
 impl DeskSearchBody {
     pub fn new(body: String) -> Result<Self, WorkError> {
-        #[derive(Deserialize)]
-        struct Versioned {
-            v: u32,
-        }
         if body.is_empty() {
             return Err(WorkError::Invalid);
         }
         if body.len() > MAX_DESK_SEARCH_BODY_BYTES {
             return Err(WorkError::Capacity);
         }
-        let versioned: Versioned = serde_json::from_str(&body).map_err(|_| WorkError::Invalid)?;
-        if versioned.v == 0 {
-            return Err(WorkError::Invalid);
+        let object: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&body).map_err(|_| WorkError::Invalid)?;
+        match object.get("v").and_then(serde_json::Value::as_u64) {
+            Some(1..=0xffff_ffff) => Ok(Self(body)),
+            _ => Err(WorkError::Invalid),
         }
-        Ok(Self(body))
     }
     pub fn as_str(&self) -> &str {
         &self.0
@@ -389,6 +386,9 @@ impl DeskCall {
 pub struct DeskRecord {
     pub id: WorkEnvironmentId,
     pub space: SpaceId,
+    /// What a Delete of this desk confirms: its revision, advanced also by
+    /// every search and page save. Picture, open and view writes leave it.
+    pub revision: WorkRevision,
     pub searches: Vec<DeskSearch>,
     pub pages: Vec<DeskPage>,
     /// The 30-day rule removed this desk's pictures.
@@ -408,6 +408,8 @@ pub struct DeskErasure {
     pub media: Vec<String>,
     pub files_pending: bool,
     pub more: bool,
+    /// Selected desks whose stored identity is unreadable; they were kept.
+    pub held: u16,
 }
 
 #[derive(Clone)]
@@ -425,9 +427,13 @@ pub enum DeskReply {
     Erased(DeskErasure),
     Found(Vec<WorkEnvironmentSummary>),
     Owner(Option<WorkEnvironmentId>),
+    /// `moved` and `dropped` count frames whose old files are gone; `kept`
+    /// frames stay in the old folder (no desk holds their live work, or their
+    /// picture cannot be used); `more` means another call has work to do.
     Imported {
         moved: u16,
         dropped: u16,
+        kept: u16,
         more: bool,
     },
 }

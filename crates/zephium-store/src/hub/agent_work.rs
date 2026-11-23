@@ -306,6 +306,7 @@ impl Hub {
     }
 
     // Any verbatim occurrence counts: a false positive only keeps a result.
+    // A saved object citing the result keeps it too: its pictures live there.
     fn work_result_cited(&mut self, profile: ProfileId, id: [u8; 16]) -> bool {
         if !self.registry.contains(&profile) {
             return false;
@@ -316,7 +317,8 @@ impl Hub {
         };
         connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_executions WHERE instr(body, ?1) > 0)",
+                "SELECT EXISTS(SELECT 1 FROM work_executions WHERE instr(body, ?1) > 0)
+                     OR EXISTS(SELECT 1 FROM user_resources WHERE kind = 'object' AND instr(body, ?1) > 0)",
                 [needle],
                 |row| row.get::<_, bool>(0),
             )

@@ -1853,6 +1853,17 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 30,
+        up: |tx| {
+            // Desk generations: every process start and session commit
+            // advances the counter; the session keeps the one it was saved at.
+            tx.execute_batch(
+                "ALTER TABLE state ADD COLUMN desk_generation INTEGER NOT NULL DEFAULT 0 CHECK(desk_generation>=0);
+                 ALTER TABLE state ADD COLUMN desk_session_generation INTEGER CHECK(desk_session_generation IS NULL OR desk_session_generation>=0);",
+            )
+        },
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -2824,6 +2835,10 @@ pub static PROFILE: &[Migration] = &[
             crate::hub::backfill_desks(tx)
         },
     },
+    Migration {
+        version: 43,
+        up: |tx| tx.execute_batch(include_str!("desk_schema_v2.sql")),
+    },
 ];
 
 #[cfg(test)]
@@ -2881,6 +2896,7 @@ mod tests {
         (27, 0x6c555aa33142ef81),
         (28, 0xdce79131820ba8c9),
         (29, 0xe7926065f4d26c22),
+        (30, 0x04e258ec8546a086),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),
@@ -2925,6 +2941,7 @@ mod tests {
         (40, 0x7ff9aa66128d00ab),
         (41, 0x98234ca2f9d7e6bb),
         (42, 0x0a776a657630d8f3),
+        (43, 0x0bf3bbb551d0ab21),
     ];
 
     #[test]
@@ -3145,7 +3162,7 @@ mod tests {
             assert_eq!(validate_current(&conn, PROFILE).unwrap(), version as i64);
             apply(&mut conn, PROFILE).unwrap();
             apply(&mut conn, PROFILE).unwrap();
-            assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+            assert_eq!(validate_current(&conn, PROFILE).unwrap(), 43);
             assert_eq!(
                 conn.query_row("SELECT title FROM history", [], |r| r.get::<_, String>(0))
                     .unwrap(),
@@ -3284,7 +3301,7 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 43);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3327,7 +3344,7 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 43);
         assert_eq!(
             conn.query_row("SELECT title FROM history", [], |row| row
                 .get::<_, String>(0))
@@ -4651,7 +4668,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(42));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(43));
     }
 
     #[test]

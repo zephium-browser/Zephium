@@ -50,6 +50,11 @@ fn search_bodies_are_bounded_versioned_json_objects() {
         r#"{"x":1}"#,
         r#"{"v":0}"#,
         r#"{"v":"1"}"#,
+        r#"{"v":4294967296}"#,
+        r#"{"v":1.5}"#,
+        "[1]",
+        "[1,{}]",
+        "1",
         "null",
     ] {
         assert_eq!(

@@ -38,22 +38,116 @@ impl Hub {
         .map_err(|_| WorkError::Unavailable)?
     }
 
+    /// Removes a work's record media except what a saved object shows; those
+    /// rows stay with the object. True when nothing is left to remove.
     pub(super) fn remove_record_media(
         &mut self,
         profile: ProfileId,
         work: zephium_core::work::WorkId,
     ) -> bool {
+        let shown = match self.profile_conn(profile) {
+            Ok(conn) => shown_media(conn, work),
+            Err(_) => return false,
+        };
+        let shown = match shown {
+            Ok(Some(shown)) => shown,
+            // An object naming this work cannot be read: it may show any of
+            // them, so they all stay with it.
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
         self.with_work_connection(|connection| {
-            connection
-                .execute(
-                    "DELETE FROM work_record_media WHERE profile_id=?1 AND work_id=?2",
-                    params![profile.to_string(), work.to_string()],
+            use zephium_agentic::AgentWorkJournalError as Error;
+            let rows: Vec<(String, String, i64)> = connection
+                .prepare(
+                    "SELECT attempt_id,step_id,record_index FROM work_record_media WHERE profile_id=?1 AND work_id=?2",
                 )
-                .map_err(|_| zephium_agentic::AgentWorkJournalError::Uncertain)?;
+                .and_then(|mut statement| {
+                    statement
+                        .query_map(params![profile.to_string(), work.to_string()], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })?
+                        .collect()
+                })
+                .map_err(|_| Error::Uncertain)?;
+            for (attempt, step, record) in rows {
+                if shown.iter().any(|media| {
+                    media.attempt.to_string() == attempt
+                        && media.step.to_string() == step
+                        && i64::from(media.record) == record
+                }) {
+                    continue;
+                }
+                connection
+                    .execute(
+                        "DELETE FROM work_record_media WHERE profile_id=?1 AND attempt_id=?2 AND step_id=?3 AND record_index=?4",
+                        params![profile.to_string(), attempt, step, record],
+                    )
+                    .map_err(|_| Error::Uncertain)?;
+            }
             Ok(())
         })
         .is_ok()
     }
+}
+
+/// Largest object body read when looking for the pictures it shows.
+const MAX_OBJECT_BODY_BYTES: i64 = 1024 * 1024;
+
+/// Record media of one work that this profile's saved objects show, in
+/// original or edited copies alike. None when an object naming the work
+/// cannot be read.
+fn shown_media(
+    conn: &Connection,
+    work: zephium_core::work::WorkId,
+) -> rusqlite::Result<Option<Vec<WorkRecordMediaRefV1>>> {
+    fn collect(value: &serde_json::Value, found: &mut Vec<WorkRecordMediaRefV1>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if key == "record_media" {
+                        if let Ok(media) = serde_json::from_value(value.clone()) {
+                            found.push(media);
+                            continue;
+                        }
+                    }
+                    collect(value, found);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| collect(item, found)),
+            _ => {}
+        }
+    }
+    let bodies: Vec<Option<Vec<u8>>> = conn
+        .prepare(
+            "SELECT CASE WHEN length(CAST(body AS BLOB))<=?2 THEN CAST(body AS BLOB) END FROM user_resources WHERE kind='object' AND instr(body,?1)>0",
+        )?
+        .query_map(params![work.to_string(), MAX_OBJECT_BODY_BYTES], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut found = vec![];
+    for body in bodies {
+        let Some(value) = body
+            .and_then(|body| String::from_utf8(body).ok())
+            .and_then(|body| crate::bounded_json::from_str::<serde_json::Value>(&body).ok())
+        else {
+            return Ok(None);
+        };
+        collect(&value, &mut found);
+    }
+    found.retain(|media| media.work == work);
+    Ok(Some(found))
+}
+
+/// Whether a saved object of this profile shows exactly this picture.
+pub(super) fn shown_by_object(
+    conn: &Connection,
+    media: &WorkRecordMediaRefV1,
+) -> Result<bool, WorkError> {
+    Ok(shown_media(conn, media.work)
+        .map_err(|_| WorkError::Unavailable)?
+        .is_some_and(|shown| shown.contains(media)))
 }
 
 fn verify_source(

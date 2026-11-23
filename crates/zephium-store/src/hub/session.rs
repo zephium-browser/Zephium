@@ -2047,7 +2047,10 @@ impl Hub {
              ON CONFLICT(id) DO UPDATE SET schema_version = ?1, data = ?2",
             params![SESSION_SCHEMA_VERSION, snapshot],
         )?;
+        let desk_generation = super::work_document::desk_store::commit_session_generation(&tx)?;
         tx.commit()?;
+        self.desk_generation = desk_generation;
+        self.desk_session_generation = desk_generation;
         self.pending_session_backup = None;
         if inserted_backup {
             self.session_backup_expiry = Some(SessionBackupExpiry {

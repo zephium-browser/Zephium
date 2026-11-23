@@ -244,7 +244,7 @@ fn a_desk_surviving_an_old_journal_can_still_be_explicitly_deleted() {
     let desk = new_desk(&mut hub, P1, 3);
     let path = pictured(&mut hub, &desk, 7);
     sql(&mut hub, P1, "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,1,0,1)", &[&desk.id.to_string()]);
-    erased(delete(&mut hub, &desk));
+    erased(delete_current(&mut hub, &desk));
     assert!(!desk_row(&mut hub, P1, desk.id));
     assert!(!path.exists());
 }

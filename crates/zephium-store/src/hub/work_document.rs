@@ -293,7 +293,19 @@ impl Hub {
                     .profile_conn(profile)
                     .map_err(|_| WorkError::Unavailable)?;
                 let projection =
-                    runtime_store::projection(conn, profile, media.work, runtime_session)?;
+                    runtime_store::projection(conn, profile, media.work, runtime_session);
+                // A saved object owns the pictures it shows: once its work is
+                // gone, the object is what admits the read.
+                if matches!(projection, Err(WorkError::NotFound))
+                    && matches!(request, WorkRequest::ReadRecordMedia { .. })
+                    && super::work_record_media::shown_by_object(conn, media)?
+                {
+                    return self
+                        .record_media(profile, media, None)?
+                        .map(WorkReply::RecordMedia)
+                        .ok_or(WorkError::NotFound);
+                }
+                let projection = projection?;
                 let execution = projection
                     .executions
                     .iter()
@@ -456,27 +468,61 @@ impl Hub {
             #[cfg(not(feature = "work-execution"))]
             return Err(WorkError::Unavailable);
         }
-        let conn = self
-            .profile_conn(profile)
-            .map_err(|_| WorkError::Unavailable)?;
-        let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
-        let (reply, write) = apply(&tx, profile, runtime_session, request)?;
-        tx.commit().map_err(|_| {
-            if write {
-                WorkError::OutcomeUnknown
-            } else {
-                WorkError::Unavailable
+        #[cfg(feature = "work-execution")]
+        if let WorkRequest::Create { id, .. } = &request {
+            self.fence_reused_work(profile, *id)?;
+        }
+        let creating = matches!(
+            &request,
+            WorkRequest::Environment {
+                call: environment::WorkEnvironmentCall::Command {
+                    intent: environment::WorkEnvironmentIntent::Create { .. },
+                    ..
+                },
+                ..
             }
-        })?;
+        );
+        if opening {
+            self.desk_opening(profile);
+        }
+        let generation = self.desk_generation;
+        let applied = (|| {
+            let conn = self
+                .profile_conn(profile)
+                .map_err(|_| WorkError::Unavailable)?;
+            let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
+            let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if creating {
+                if let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
+                    snapshot,
+                    ..
+                }) = &reply
+                {
+                    desk_store::stamp_created(&tx, snapshot.id, generation)?;
+                }
+            }
+            tx.commit().map_err(|_| {
+                if write {
+                    WorkError::OutcomeUnknown
+                } else {
+                    WorkError::Unavailable
+                }
+            })?;
+            #[cfg(test)]
+            let lost = write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false));
+            #[cfg(not(test))]
+            let lost = false;
+            Ok::<_, WorkError>((reply, lost))
+        })();
+        if opening {
+            self.desk_opened(profile);
+        }
+        let (reply, lost) = applied?;
         #[cfg(feature = "work-execution")]
         if let WorkReply::Deleted { id } = &reply {
             self.remove_record_media(profile, *id);
         }
-        if opening {
-            self.desk_opened(profile);
-        }
-        #[cfg(test)]
-        if write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false)) {
+        if lost {
             return Err(WorkError::OutcomeUnknown);
         }
         Ok(reply)
