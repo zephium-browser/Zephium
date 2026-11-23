@@ -23,10 +23,11 @@ import {
 
 export type { Wire };
 
-/** Five in the afternoon of the day the pictures show, in the person's own time. */
-export const NOW = new Date(2026, 10, 23, 17, 0).getTime();
+const DAY = new Date();
 const at = (hour: number, minute: number, daysAgo = 0) =>
-  new Date(2026, 10, 23 - daysAgo, hour, minute).getTime();
+  new Date(DAY.getFullYear(), DAY.getMonth(), DAY.getDate() - daysAgo, hour, minute).getTime();
+/** Five in the afternoon of the running day, which the desk draws as today. */
+export const NOW = at(17, 0);
 
 const STRIPE_ALSO = [
   also("Stripe fees explained: every charge in one place", "nerdwallet.com"),

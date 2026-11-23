@@ -165,7 +165,7 @@ const canvasDrawn = () =>
 test("the left side heads with the desk, gathers pages under their search and keeps plain pages plain", async () => {
   await page.viewport(1440, 900);
   native.searches = fixture.todayWire();
-  await open();
+  await open({ tabs: TABS.filter(({ id }) => id !== "tab-g2") });
   await expect.poll(() => row("home")).not.toBeNull();
   expect(one('[data-zephium-tab-id="home"]')).toHaveLength(1);
   const home = row("home")!;
@@ -175,7 +175,7 @@ test("the left side heads with the desk, gathers pages under their search and ke
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
   expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
 
-  expect(heads()).toEqual(["stripe pricing", "best espresso grinder for beginners"]);
+  expect(heads()).toEqual(["stripe pricing"]);
   for (const head of document.querySelectorAll(".search-head")) {
     expect(head.querySelector("[aria-expanded], [draggable='true']")).toBeNull();
   }
@@ -184,25 +184,18 @@ test("the left side heads with the desk, gathers pages under their search and ke
   ];
   expect(
     list.map((element) => element.dataset.zephiumTabId ?? `head:${element.textContent?.trim()}`),
-  ).toEqual([
-    "wiki",
-    "head:stripe pricing",
-    "tab-pricing",
-    "tab-docs",
-    "head:best espresso grinder for beginners",
-    "tab-g1",
-    "tab-g2",
-  ]);
+  ).toEqual(["wiki", "head:stripe pricing", "tab-pricing", "tab-docs", "tab-g1"]);
   // The outline is a tree: a search's pages hang one step under it.
   expect(row("tab-pricing")!.classList).toContain("tree-leaf");
   expect(row("wiki")!.classList).not.toContain("tree-leaf");
+  expect(row("tab-g1")!.classList).not.toContain("tree-leaf");
   // The results page is listed only while it is the page in front.
   expect(row("tab-results")).toBeNull();
   await canvasDrawn();
   expect(document.querySelector('[aria-label="Work"]')).toBeNull();
-  // The day moves to the foot once the canvas says the desk has work.
+  // The day is drawn only on an empty desk.
   await expect.poll(() => document.querySelector(".desk .day")).toBeNull();
-  expect(document.querySelector(".desk .line")?.textContent).toContain("Ads & trackers blocked");
+  expect(document.querySelector(".desk .figures")).toBeNull();
 });
 
 test("with the desk in front the column has no page controls; a page brings them back", async () => {
@@ -232,12 +225,14 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("the field stays in the top notch as the day moves to the foot", async () => {
+test("the field stays in the top notch when the desk fills and its figures disappear", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
   const desk = () => document.querySelector<HTMLElement>(".desk")!;
   const field = () => desk().querySelector<HTMLElement>(".field")!;
   await expect.poll(() => document.querySelector(".desk .day")).not.toBeNull();
+  expect(desk().querySelector(".day .figures")?.textContent).toContain("Ads & trackers blocked");
+  expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
   const position = () => {
     const box = field().getBoundingClientRect();
     const sheet = desk().getBoundingClientRect();
@@ -257,9 +252,10 @@ test("the field stays in the top notch as the day moves to the foot", async () =
   await expect.poll(() => desk()?.dataset.docked).toBe("true");
   expect(position()).toEqual(empty);
   expect(desk().querySelector(".day")).toBeNull();
-  const line = desk().querySelector(".line")!;
-  expect(line.textContent).toContain("Ads & trackers blocked");
-  expect(line.getBoundingClientRect().top).toBeGreaterThan(field().getBoundingClientRect().bottom);
+  expect(desk().querySelector(".figures")).toBeNull();
+  expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
+  const canvas = desk().querySelector(".canvas")!;
+  expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+30px.+78px\)/u);
 });
 
 test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {

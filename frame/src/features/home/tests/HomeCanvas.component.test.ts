@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
+import type { Viewport } from "$shared/canvas";
 import type { HomeModel } from "$domain/home";
 import { todayWire } from "$shared/testing/home-scenes";
 import { entry, first, mapEntries, placed, wirePlace, wireSearch } from "$shared/testing/home-wire";
@@ -9,6 +10,8 @@ import CanvasStage from "./CanvasStage.svelte";
 import * as fixture from "./fixtures";
 import { iconImage, pictured } from "./pictures";
 import type { HomeIntent } from "../lib/intent";
+import { layout } from "../lib/layout";
+import { clearOfTop } from "../lib/view";
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -25,8 +28,8 @@ const stop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
 const at = () => document.activeElement?.getAttribute("data-canvas-stop");
 
-async function mount(home: HomeModel, props: Record<string, unknown> = {}) {
-  await page.viewport(1440, 900);
+async function mount(home: HomeModel, props: Record<string, unknown> = {}, height = 900) {
+  await page.viewport(1440, height);
   const intents: HomeIntent[] = [];
   let enter: (() => void) | undefined;
   const selections: (readonly string[])[] = [];
@@ -92,6 +95,11 @@ test("several things are selected with a key held, light their lines, and Escape
     new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 }),
   );
   await expect.poll(() => selections.at(-1)).toEqual(["p:q-stripe/0/pricing", "a:q-stripe/2"]);
+  const cable = document.querySelector<SVGGElement>(".lines > .cable")!;
+  expect(cable.querySelectorAll(":scope > path").length).toBeGreaterThan(1);
+  expect(getComputedStyle(cable).opacity).toBe(
+    getComputedStyle(cable).getPropertyValue("--home-line-strength").trim(),
+  );
   const lit = [...document.querySelectorAll<SVGPathElement>(".lines .lit")];
   expect(lit).toHaveLength(4);
   for (const path of lit) {
@@ -149,8 +157,8 @@ test("the arrows walk the tree: right to children, left to the parent, up and do
   await expect.poll(at).toBe("r:q-stripe");
   await userEvent.keyboard("{ArrowLeft}");
   await expect.poll(at).toBe("s:q-stripe");
-  // Up from a request goes to the request asked before it.
-  await userEvent.keyboard("{ArrowUp}");
+  // The earlier request is folded below the one in front.
+  await userEvent.keyboard("{ArrowDown}");
   await expect.poll(at).toBe("s:q-raycast");
   await userEvent.keyboard("{Escape}");
   expect(intents.at(-1)).toEqual({ kind: "field" });
@@ -235,7 +243,8 @@ test("resting on a node says what it is from what is held, and asks for nothing"
 });
 
 test("never a node with no name: a side with no site is not drawn, its results are", async () => {
-  await mount(fixture.quietFailures());
+  const model = fixture.quietFailures();
+  await mount({ ...model, today: { ...model.today, entries: model.today.entries.slice(1, 2) } });
   expect(stop("p:q-browsers/0")).toBeNull();
   expect(stop("p:q-browsers/1")).toBeNull();
   expect(stop("a:q-browsers/2")).not.toBeNull();
@@ -259,7 +268,8 @@ test("a site that could not be read says so quietly, with why and a way to open 
 });
 
 test("results that could not be read say why on their own node", async () => {
-  await mount(fixture.quietFailures());
+  const model = fixture.quietFailures();
+  await mount({ ...model, today: { ...model.today, entries: model.today.entries.slice(2) } });
   const results = stop("r:q-blocked")!;
   expect(results.textContent).toContain("could not be read");
   results.dispatchEvent(new PointerEvent("pointerenter"));
@@ -357,22 +367,67 @@ test("only what is near the view is in the page", async () => {
   expect(stop("s:q-payments")).not.toBeNull();
 });
 
-test("an earlier day's search is one line until it is opened; today's are trees", async () => {
-  const { intents } = await mount(fixture.today());
-  expect(stop("p:q-payments/0")).not.toBeNull();
-  expect(stop("p:q-raycast/0")).not.toBeNull();
-  const line = stop("s:q-compare")!;
-  expect(line.getAttribute("aria-expanded")).toBe("false");
-  line.click();
+test("opening a folded search replaces the tree in front, whether it was asked today or earlier", async () => {
+  const newest = { ...fixture.grinders(), at_ms: fixture.NOW - 60_000 };
+  const { intents } = await mount(fixture.home([newest, fixture.raycast(), fixture.compare()]));
+  const raycast = stop("s:q-raycast")!;
+  expect(raycast.getAttribute("aria-expanded")).toBe("false");
+  expect(stop("r:q-grinders")).not.toBeNull();
+  expect(stop("p:q-raycast/0")).toBeNull();
+  raycast.click();
+  await expect.poll(() => stop("p:q-raycast/0")).not.toBeNull();
+  expect(stop("r:q-grinders")).toBeNull();
+
+  await expect.poll(() => stop("s:q-compare")?.getAttribute("aria-expanded")).toBe("false");
+  stop("s:q-compare")!.click();
   await expect.poll(() => stop("p:q-compare/0")).not.toBeNull();
+  expect(stop("p:q-raycast/0")).toBeNull();
   expect(intents).toEqual([]);
+});
+
+test("a folded row puts its words first, then opened-page marks or a site mark, then the time", async () => {
+  const newest = { ...fixture.arriving(2), at_ms: fixture.NOW - 60_000 };
+  const grinders = fixture.grinders();
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const raycast = fixture.raycast();
+  await mount(fixture.home([newest, grinders, raycast]));
+  for (const [id, wire, marks] of [
+    ["s:q-grinders", grinders, ["S", "R", "Y"]],
+    ["s:q-raycast", raycast, ["R"]],
+  ] as const) {
+    const row = stop(id)!;
+    const [words, trail] = row.children;
+    expect(words?.textContent).toBe(wire.text);
+    expect(getComputedStyle(words!).inlineSize).toBe("184px");
+    expect(row.style.inlineSize).toBe("448px");
+    expect(row.style.blockSize).toBe("40px");
+    expect([...trail!.children].map((part) => part.textContent?.trim())).toEqual([
+      ...marks,
+      clock.format(new Date(wire.at_ms!)),
+    ]);
+  }
+});
+
+test("site profiles use 17px icons with the secondary-label colour", async () => {
+  await mount(fixture.home([fixture.raycast()]));
+  const icon = stop("e:q-raycast/0/twitter")!.querySelector("svg")!;
+  expect(icon.getAttribute("width")).toBe("17");
+  expect(icon.getAttribute("height")).toBe("17");
+  const reference = document.createElement("span");
+  reference.style.color = "var(--color-label-secondary)";
+  icon.closest(".site")!.append(reference);
+  try {
+    expect(getComputedStyle(icon).color).toBe(getComputedStyle(reference).color);
+  } finally {
+    reference.remove();
+  }
 });
 
 test("a request or an address is removed with Delete, a request also by its quiet control", async () => {
   const { intents } = await mount(fixture.home(todayWire().slice(2, 4)));
   stop("s:q-raycast")!.focus();
   await userEvent.keyboard("{Delete}");
-  await userEvent.keyboard("{ArrowUp}");
+  await userEvent.keyboard("{ArrowDown}");
   await expect.poll(at).toBe("t:t-gh");
   await userEvent.keyboard("{Backspace}");
   document.querySelector<HTMLElement>('[aria-label="Remove raycast pro from Home"]')!.click();
@@ -418,25 +473,98 @@ test("page text is shown as text, never as markup", async () => {
   expect(canvas.textContent).not.toContain("‮");
 });
 
-test("the first view never leaves a neighbour beneath the field band", async () => {
-  const insets = [
-    { top: 72, bottom: 28 },
-    { top: 40, bottom: 110 },
-  ];
-  for (const inset of insets)
-    for (const model of [fixture.today(), fixture.busy(), fixture.fullDesk()]) {
-      await mount(model, { inset });
-      await settle();
-      const top = document.querySelector(".home-canvas")!.getBoundingClientRect().top;
-      const cut = [...nodes()]
-        .filter((node) => !node.classList.contains("svelte-flow__node-lines"))
-        .filter((node) => {
-          const box = node.getBoundingClientRect();
-          return box.height > 0 && box.top < top + inset.top - 0.5 && box.bottom > top + 0.5;
-        });
-      expect(cut.map((node) => node.getAttribute("data-id"))).toEqual([]);
-      cleanup();
-    }
+function lanesOf(model: HomeModel, lead: string) {
+  return layout([model.today, ...model.earlier], model.today.key, {
+    expanded: new Set(),
+    open: [lead],
+    lead,
+    shown: new Set(),
+    marked: null,
+  }).lanes;
+}
+
+test("the first view places the lead 40 percent down the spare room at full size", async () => {
+  const model = fixture.home([fixture.raycast()]);
+  const { box } = lanesOf(model, "q-raycast")["q-raycast"]!;
+  const inset = { top: 72, bottom: 28 };
+  const height = 900;
+  const views: Viewport[] = [];
+  await mount(model, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  const top = inset.top + 24;
+  const space = height - inset.bottom - 24 - top;
+  await expect.poll(() => views.at(-1)!.zoom).toBe(1);
+  await expect.poll(() => views.at(-1)!.y + box.y).toBeCloseTo(top + (space - box.height) * 0.4);
+  expect(views.at(-1)!.y + box.y + box.height).toBeLessThanOrEqual(height - inset.bottom);
+});
+
+test("framing clears a neighbour from the field band when the lead's foot still fits", async () => {
+  const model = fixture.quietFailures();
+  const before = {
+    ...model,
+    today: { ...model.today, entries: [model.today.entries[0]!, model.today.entries[2]!] },
+  };
+  const lanes = lanesOf(before, "q-blocked");
+  const { box } = lanes["q-blocked"]!;
+  const above = lanes["q-failed"]!.box;
+  const inset = { top: 72, bottom: 28 };
+  const height = inset.top + inset.bottom + 48 + box.height + 110;
+  const views: Viewport[] = [];
+  await mount(before, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  const folded = stop("s:q-blocked")!;
+  expect(folded.getAttribute("aria-expanded")).toBe("false");
+  folded.click();
+  await expect.poll(() => views.at(-1)!.y + above.y).toBeCloseTo(inset.top);
+  const view = views.at(-1)!;
+  expect(view.zoom).toBe(1);
+  expect(view.y + box.y + box.height).toBeLessThanOrEqual(height - inset.bottom);
+});
+
+test("framing a tall lead skips tidying a neighbour when the shift would cut off the lead's foot", async () => {
+  const stripe = fixture.large();
+  const model = fixture.home([{ ...fixture.raycast(), at_ms: stripe.at_ms! + 60_000 }, stripe]);
+  const lanes = lanesOf(model, "q-stripe");
+  const { box } = lanes["q-stripe"]!;
+  const above = lanes["q-raycast"]!.box;
+  const inset = { top: 72, bottom: 28 };
+  const top = inset.top + 24;
+  const space = Math.round(box.height * 0.9);
+  const height = top + space + 24 + inset.bottom;
+  const zoom = space / box.height;
+  const expected = { x: 48, y: top - box.y * zoom, zoom };
+  const tidied = clearOfTop(expected, box, [above], inset.top + 12, inset.top);
+  expect(tidied.y + (box.y + box.height) * zoom).toBeGreaterThan(height - inset.bottom);
+
+  const views: Viewport[] = [];
+  await mount(model, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  const folded = stop("s:q-stripe")!;
+  expect(folded.getAttribute("aria-expanded")).toBe("false");
+  folded.click();
+  await expect.poll(() => views.at(-1)!.zoom).toBeCloseTo(zoom, 5);
+  await expect.poll(() => views.at(-1)!.y).toBeCloseTo(expected.y);
+  expect(views.at(-1)!.y + (box.y + box.height) * zoom).toBeLessThanOrEqual(height - inset.bottom);
+});
+
+test("the lead's foot fits when the tree at minimum zoom fits between the insets", async () => {
+  const inset = { top: 72, bottom: 28 };
+  const model = fixture.home([fixture.large()]);
+  const { box } = lanesOf(model, "q-stripe")["q-stripe"]!;
+  const height = Math.ceil(box.height * 0.8) + inset.top + inset.bottom + 4;
+  const views: Viewport[] = [];
+  await mount(model, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  await expect.poll(() => views.at(-1)!.zoom).toBeCloseTo(0.8, 5);
+  const view = views.at(-1)!;
+  expect(view.y + box.y * view.zoom).toBeGreaterThanOrEqual(inset.top);
+  expect(view.y + (box.y + box.height) * view.zoom).toBeLessThanOrEqual(height - inset.bottom);
+});
+
+test("the camera stops zooming out at 0.8 when a tree cannot fit at that scale", async () => {
+  const inset = { top: 72, bottom: 28 };
+  const model = fixture.home([fixture.large()]);
+  const { box } = lanesOf(model, "q-stripe")["q-stripe"]!;
+  const height = Math.ceil(box.height * 0.7) + inset.top + inset.bottom + 48;
+  const views: Viewport[] = [];
+  await mount(model, { inset, onviewport: (view: Viewport) => views.push(view) }, height);
+  await expect.poll(() => views.at(-1)!.zoom).toBeCloseTo(0.8, 5);
 });
 
 test("the stage can follow where the desk is seen from as it pans", async () => {

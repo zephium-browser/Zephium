@@ -35,26 +35,23 @@ describe("ground dots", () => {
     expect(groundDots(empty(width, height))).toHaveLength(0);
   });
 
-  test("the light sets opacity without moving the grid", () => {
+  test("moving the pools changes opacity without offsetting the grid", () => {
     const ground = empty(1200, 800);
-    const dots = read(groundDots(ground));
-    const near = dots.filter((dot) => Math.hypot(dot.x - 600, dot.y - 400) < 160);
-    const far = dots.filter((dot) => dot.x < 120 || dot.x > 1080);
-    expect(near.length).toBeGreaterThan(0);
-    expect(far.length).toBeGreaterThan(0);
-    expect(ink(near) / near.length).toBeGreaterThan(ink(far) / far.length);
-    for (const { a } of dots) {
-      expect(Number.isInteger(a)).toBe(true);
-      expect(a).toBeGreaterThanOrEqual(1);
-      expect(a).toBeLessThanOrEqual(ALPHA_STEPS);
+    const focus = ground.focus!;
+    const before = read(groundDots(ground));
+    const after = read(groundDots({ ...ground, focus: { ...focus, x: focus.x + 63 } }));
+    expect(at(before, 297, 243)).toBeGreaterThan(at(after, 297, 243));
+    expect(at(after, 369, 243)).toBeGreaterThan(at(before, 369, 243));
+    for (const dots of [before, after]) {
+      expect(dots.length).toBeGreaterThan(100);
+      for (const { x, y, a } of dots) {
+        expect(x % 18).toBe(9);
+        expect(y % 18).toBe(9);
+        expect(Number.isInteger(a)).toBe(true);
+        expect(a).toBeGreaterThanOrEqual(1);
+        expect(a).toBeLessThanOrEqual(ALPHA_STEPS);
+      }
     }
-    const focus = { x: 369, y: 405, rx: 180, ry: 180 };
-    const left = read(groundDots({ ...ground, focus }));
-    const right = read(groundDots({ ...ground, focus: { ...focus, x: 819 } }));
-    expect(at(left, 369, 405)).toBe(ALPHA_STEPS);
-    expect(at(right, 819, 405)).toBe(ALPHA_STEPS);
-    expect(at(left, 819, 405)).toBeLessThan(at(right, 819, 405));
-    expect(at(right, 369, 405)).toBeLessThan(at(left, 369, 405));
     expect(groundDots({ ...ground, focus: null })).toHaveLength(0);
   });
 
@@ -84,16 +81,20 @@ describe("ground dots", () => {
     }
   });
 
-  test("light follows an ellipse without alpha rings", () => {
-    const focus = { x: 801, y: 801, rx: 400, ry: 200 };
-    const dots = read(groundDots({ width: 1600, height: 1600, focus }));
-    for (const offset of [72, 144, 216]) {
-      const horizontal = at(dots, focus.x + offset * 2, focus.y);
-      expect(horizontal).toBeGreaterThan(0);
-      expect(at(dots, focus.x - offset * 2, focus.y)).toBe(horizontal);
-      expect(at(dots, focus.x, focus.y + offset)).toBe(horizontal);
-      expect(at(dots, focus.x, focus.y - offset)).toBe(horizontal);
-      expect(horizontal).toBeLessThan(at(dots, focus.x, focus.y + offset - 36));
+  test("separate pools fade towards their edges and leave dots outside their reach invisible", () => {
+    const dots = read(groundDots(empty(1200, 800)));
+    expect(at(dots, 297, 243)).toBeGreaterThan(at(dots, 459, 243));
+    expect(at(dots, 459, 243)).toBeGreaterThan(at(dots, 603, 243));
+    expect(at(dots, 927, 531)).toBeGreaterThan(at(dots, 801, 531));
+    expect(at(dots, 801, 531)).toBeGreaterThan(at(dots, 603, 531));
+
+    // These centres are on the grid and more than the edge fade from the window rim.
+    for (const [x, y] of [
+      [117, 639],
+      [225, 639],
+      [1089, 135],
+    ] as const) {
+      expect(at(dots, x, y)).toBe(0);
     }
   });
 
@@ -106,6 +107,12 @@ describe("ground dots", () => {
     const after = inWorld(read(groundDots(desk(60, 80))), 60, 80);
     expect(before.length).toBeGreaterThan(50);
     expect(after).toEqual(before);
+  });
+
+  test("the pools stay fixed on the screen when the camera pans one grid cell", () => {
+    const before = groundDots(desk(0, 0));
+    expect(before.length).toBeGreaterThan(0);
+    expect(groundDots(desk(18, -18))).toEqual(before);
   });
 
   test("at intermediate zoom the extra dots stay fainter than the coarse grid", () => {
@@ -123,7 +130,7 @@ describe("ground dots", () => {
     const ground: Ground = {
       width: 1000,
       height: 700,
-      focus: { x: 495, y: 171, rx: 1000, ry: 1000 },
+      focus: { x: 630, y: 297, rx: 240, ry: 420 },
     };
     const notch = { x: 297, y: 0, width: 396, height: 54 };
     const day = { x: 297, y: 189, width: 396, height: 108 };

@@ -115,3 +115,22 @@ test("the ground follows the camera the canvas reports, and a still desk draws n
   expect(ground()).not.toEqual(before);
   draws.mockRestore();
 });
+
+test("the ground shows soft pools of same-size dots without a separate radial glow", async () => {
+  await page.viewport(1100, 700);
+  const arcs = vi.spyOn(CanvasRenderingContext2D.prototype, "arc");
+  try {
+    const screen = await mount(null);
+    const canvas = screen.container.querySelector<HTMLCanvasElement>(".ground canvas")!;
+    const context = canvas.getContext("2d");
+    const radii = () =>
+      arcs.mock.calls.flatMap(([, , radius], index) =>
+        arcs.mock.contexts[index] === context ? [radius] : [],
+      );
+    await expect.poll(() => radii().length).toBeGreaterThan(1);
+    expect(new Set(radii()).size).toBe(1);
+    expect(getComputedStyle(canvas.parentElement!).backgroundImage).toBe("none");
+  } finally {
+    arcs.mockRestore();
+  }
+});

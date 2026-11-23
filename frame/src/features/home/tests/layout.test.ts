@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { overlaps } from "$shared/canvas";
+import { overlaps, type Point } from "$shared/canvas";
 import {
   COLUMNS,
   MENU_FIRST,
@@ -29,6 +29,49 @@ const laid = (model: HomeModel, view: Partial<View> = {}) => {
 const solid = (desk: Laid) => desk.nodes.filter((node) => node.kind !== "lines");
 const node = (desk: Laid, id: string) => desk.nodes.find((one) => one.id === id);
 const stopOf = (desk: Laid, id: string) => desk.stops.find((stop) => stop.id === id);
+const pointsIn = (path: string): Point[] =>
+  [...path.matchAll(/(-?[\d.]+),(-?[\d.]+)/gu)].map(([, x, y]) => ({
+    x: Number(x),
+    y: Number(y),
+  }));
+
+function routePorts(d: string) {
+  const points = pointsIn(d);
+  return { from: points[0]!, to: points.at(-1)! };
+}
+
+function segmentsOf(path: string): [Point, Point][] {
+  const points: Point[] = [];
+  for (const [command] of path.matchAll(/[MLC] [^MLC]+/gu)) {
+    const [first, second, end] = pointsIn(command);
+    if (!end) {
+      points.push(first!);
+      continue;
+    }
+    const start = points.at(-1)!;
+    const samples = 12;
+    for (let step = 1; step <= samples; step++) {
+      const t = step / samples;
+      const u = 1 - t;
+      const blend = (axis: keyof Point) =>
+        u ** 3 * start[axis] +
+        3 * u ** 2 * t * first![axis] +
+        3 * u * t ** 2 * second![axis] +
+        t ** 3 * end[axis];
+      points.push({ x: blend("x"), y: blend("y") });
+    }
+  }
+  return points.slice(1).map((end, index) => [points[index]!, end]);
+}
+
+function crosses([a, b]: [Point, Point], [c, d]: [Point, Point]) {
+  if (b.x < c.x || d.x < a.x) return false;
+  const side = (from: Point, to: Point, point: Point) =>
+    (to.x - from.x) * (point.y - from.y) - (to.y - from.y) * (point.x - from.x);
+  const opposite = (a: number, b: number) => (a < -0.001 && b > 0.001) || (a > 0.001 && b < -0.001);
+  return opposite(side(a, b, c), side(a, b, d)) && opposite(side(c, d, a), side(c, d, b));
+}
+
 const named = (one: HomeNode): string | null => {
   switch (one.kind) {
     case "request":
@@ -217,34 +260,114 @@ describe("the desk's tree", () => {
     expect(desk.parents.get("o:q-stripe/1")).toBe("r:q-stripe");
   });
 
-  it("adds to a growing tree only under and beside what is already drawn", () => {
-    const before = laid(fixture.home([fixture.arriving(2)]));
-    const after = laid(fixture.home([fixture.arriving(7)]));
-    for (const one of solid(before)) {
-      const still = node(after, one.id);
-      if (still && one.kind !== "pending") expect(still.box, one.id).toEqual(one.box);
+  it("centres a parent on its outer child ports when the column has room", () => {
+    for (const desk of [
+      laid(fixture.home([fixture.large()])),
+      laid(fixture.home([fixture.arriving(2)])),
+      laid(fixture.home([fixture.arriving(7)])),
+    ]) {
+      const lane = desk.nodes.find((entry) => entry.kind === "lines")!;
+      const root = lane.id.slice(2);
+      // Site sections and the first two columns have no earlier group in their column.
+      for (const id of [`s:${root}`, `r:${root}`, `p:${root}/0`]) {
+        const routes = lane.lines.filter((line) => line.from === id);
+        expect(routes.length, id).toBeGreaterThan(0);
+        const port = routePorts(routes[0]!.d).from.y;
+        const children = routes.map((route) => routePorts(route.d).to.y);
+        expect(
+          Math.abs(port - (Math.min(...children) + Math.max(...children)) / 2),
+          id,
+        ).toBeLessThanOrEqual(0.5);
+      }
+      expect(lane.box.y).toBe(0);
+      expect(Math.min(...solid(desk).map((entry) => entry.box.y))).toBe(0);
     }
   });
 
-  it("adds a new request under the desk and moves nothing already on it", () => {
-    const before = laid(fixture.home([fixture.raycast()]));
-    const after = laid(fixture.home([fixture.large(), fixture.raycast()]));
-    for (const one of solid(before)) expect(node(after, one.id)!.box, one.id).toEqual(one.box);
-    expect(node(after, "s:q-stripe")!.box.y).toBeGreaterThan(before.height);
+  it("puts a sibling group's children below the group already occupying their column", () => {
+    const desk = laid(fixture.comparing());
+    const left = solid(desk).filter((entry) => desk.parents.get(entry.id) === "p:q-compare/0");
+    const right = solid(desk).filter((entry) => desk.parents.get(entry.id) === "p:q-compare/1");
+    expect(left.length).toBeGreaterThan(1);
+    expect(right.length).toBeGreaterThan(1);
+    expect(Math.min(...right.map(({ box }) => box.y))).toBeGreaterThan(
+      Math.max(...left.map(({ box }) => box.y + box.height)),
+    );
   });
 
-  it("puts earlier days above today, each under its mark, as one line until opened", () => {
-    const desk = laid(fixture.busy(), { lead: "q-payments" });
-    const marks = desk.nodes.filter((one) => one.kind === "day");
-    expect(marks.length).toBe(2);
-    const todayTop = node(desk, "s:q-payments")!.box.y;
-    for (const mark of marks) expect(mark.box.y).toBeLessThan(todayTop);
-    expect(node(desk, "c:y-0")).toBeDefined();
-    expect(node(desk, "s:y-0")).toBeUndefined();
-    expect(stopOf(desk, "s:y-0")!.activate).toEqual({ kind: "open", search: "y-0" });
-    const opened = laid(fixture.busy(), { lead: "q-payments", open: ["q-payments", "y-0"] });
-    expect(node(opened, "s:y-0")).toBeDefined();
+  it.each(["comparing", "opened", "desk"])("does not cross cables within a tree: %s", (name) => {
+    const model = MODELS[name]!();
+    const desk = laid(model, { open: searches(model).map(({ id }) => id) });
+    for (const lane of desk.nodes) {
+      if (lane.kind !== "lines") continue;
+      const routes = lane.lines.map((line) => ({
+        ...routePorts(line.d),
+        id: line.to,
+        segments: segmentsOf(line.d),
+      }));
+      for (const [index, a] of routes.entries()) {
+        for (const b of routes.slice(index + 1)) {
+          if (a.from.x >= b.to.x || b.from.x >= a.to.x) continue;
+          const label = `${a.id} crosses ${b.id}`;
+          if (a.from.x === b.from.x && a.to.x === b.to.x)
+            expect((a.from.y - b.from.y) * (a.to.y - b.to.y), label).toBeGreaterThanOrEqual(0);
+          expect(
+            a.segments.some((first) => b.segments.some((second) => crosses(first, second))),
+            label,
+          ).toBe(false);
+        }
+      }
+    }
   });
+
+  it("puts the newest request at the top and the earlier ones below it", () => {
+    const desk = laid(fixture.home([fixture.large(), fixture.raycast()]));
+    expect(desk.lanes["q-stripe"]!.box.y).toBe(0);
+    const earlier = node(desk, "c:q-raycast")!;
+    expect(earlier.box).toMatchObject({ width: 448, height: 40 });
+    expect(earlier.box.y).toBeGreaterThan(desk.lanes["q-stripe"]!.box.height);
+  });
+
+  it("puts earlier days below today, each under its own mark", () => {
+    const model = fixture.busy();
+    const desk = laid(model, { lead: "q-payments" });
+    let bottom = Math.max(
+      ...model.today.entries.map(({ id }) => {
+        const { y, height } = desk.lanes[id]!.box;
+        return y + height;
+      }),
+    );
+    expect(model.earlier).toHaveLength(2);
+    for (const day of model.earlier) {
+      const mark = node(desk, `d:${day.key}`)!;
+      expect(mark.box.y).toBeGreaterThan(bottom);
+      bottom = mark.box.y + mark.box.height;
+      for (const entry of day.entries) {
+        const { id } = entry;
+        const folded = entry.kind !== "address";
+        const row = node(desk, folded ? `c:${id}` : `t:${id}`)!;
+        expect(row.box.y).toBeGreaterThan(bottom);
+        bottom = row.box.y + row.box.height;
+        if (folded) expect(stopOf(desk, `s:${id}`)!.activate).toEqual({ kind: "open", search: id });
+      }
+    }
+  });
+
+  it.each([null, "q-payments", "q-raycast", "q-compare"])(
+    "only draws the search named in view.open as a tree: %s",
+    (open) => {
+      const model = fixture.today();
+      const desk = laid(model, { lead: "q-payments", open: open === null ? [] : [open] });
+      expect(desk.nodes.filter((entry) => entry.kind === "request").map(({ id }) => id)).toEqual(
+        open === null ? [] : [`s:${open}`],
+      );
+      expect(desk.nodes.filter((entry) => entry.kind === "folded").map(({ id }) => id)).toEqual(
+        searches(model)
+          .filter(({ id }) => id !== open)
+          .map(({ id }) => `c:${id}`),
+      );
+    },
+  );
 
   it("shows the main sections, then a quiet more that shows the rest in place", () => {
     const large = fixture.home([fixture.large()]);
@@ -332,10 +455,10 @@ describe("the desk's tree", () => {
     });
   });
 
-  it("goes up and down between requests at the root", () => {
+  it("goes down from the newest request to the next folded request and back up", () => {
     const desk = laid(fixture.home([fixture.large(), fixture.raycast()]));
-    expect(stopOf(desk, "s:q-raycast")!.moves.down).toBe("s:q-stripe");
-    expect(stopOf(desk, "s:q-stripe")!.moves.up).toBe("s:q-raycast");
+    expect(stopOf(desk, "s:q-stripe")!.moves.down).toBe("s:q-raycast");
+    expect(stopOf(desk, "s:q-raycast")!.moves.up).toBe("s:q-stripe");
   });
 
   it("starts the keyboard on the asked section, or the marked one on return", () => {

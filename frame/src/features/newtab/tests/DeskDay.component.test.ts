@@ -23,9 +23,7 @@ vi.mock("$domain/tabs", () => ({
 vi.mock("$domain/resources", () => ({ taskCounts: state.taskCounts }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  const { accountFixture } = await import("$shared/testing/account");
   return mockBindings({
-    accountGet: async () => ({ account: accountFixture(), fault: null, retry_after: null }),
     blockerStats: state.blockerStats,
     timeCall: state.timeCall,
   });
@@ -70,7 +68,7 @@ test.each([
   ["tasks.enabled", "Due today"],
 ])("%s hides its desk figure and skips its read", async (setting, hidden) => {
   state.settings[setting] = "false";
-  const screen = await render(DeskDay, { open: true });
+  const screen = await render(DeskDay);
   for (const [label, read] of FIGURES) {
     const figure = screen.getByText(label, { exact: true });
     if (label === hidden) {
@@ -89,7 +87,7 @@ test.each([false, true])(
     const search = createRawSnippet(() => ({ render: () => '<input aria-label="Search" />' }));
     const screen = await render(Desk, { search, incognito: true, docked });
     await expect.element(screen.getByRole("textbox", { name: "Search" })).toBeInTheDocument();
-    expect(screen.container.querySelector(".day, .line")).toBeNull();
+    expect(screen.container.querySelector(".day, .figures")).toBeNull();
     for (const [label, read] of FIGURES) {
       await expect.element(screen.getByText(label, { exact: true })).not.toBeInTheDocument();
       expect(state[read]).not.toHaveBeenCalled();
@@ -99,7 +97,7 @@ test.each([false, true])(
 
 test("a refused blocker read falls back to zero and leaves the other figures on the desk", async () => {
   state.blockerStats.mockResolvedValueOnce({ status: "error", error: null });
-  const screen = await render(DeskDay, { open: true });
+  const screen = await render(DeskDay);
   const figure = (label: string) =>
     [...screen.container.querySelectorAll(".figure")]
       .find((item) => item.querySelector(".name")?.textContent === label)
@@ -110,29 +108,49 @@ test("a refused blocker read falls back to zero and leaves the other figures on 
   await expect.element(screen.getByRole("button", { name: /Focused/u })).toBeVisible();
 });
 
-test("the minute tick refreshes the day and is cancelled on unmount", async () => {
+test.each([undefined, "false"])("greeting stays hidden with preference %s", async (greeting) => {
+  if (greeting !== undefined) state.settings["ui.newtab-greeting"] = greeting;
+  const screen = await render(DeskDay);
+  await expect.element(screen.getByRole("img", { name: "Zephium" })).toBeVisible();
+  expect(screen.container.querySelector(".greeting")).toBeNull();
+});
+
+test("the enabled greeting stands above the wordmark and the figures", async () => {
+  state.settings["ui.newtab-wordmark"] = "true";
+  state.settings["ui.newtab-greeting"] = "true";
+  state.settings["ui.newtab-name"] = "true";
+  const screen = await render(DeskDay);
+  await expect.element(screen.getByRole("img", { name: "Zephium" })).toBeVisible();
+  const day = screen.container.querySelector(".day")!;
+  const [greeting, wordmark, figures] = day.children;
+  expect(wordmark?.getAttribute("aria-label")).toBe("Zephium");
+  expect(greeting?.textContent).toMatch(/, Alex$/u);
+  expect(figures?.classList).toContain("figures");
+});
+
+test("the wordmark preference hides the wordmark and keeps the figures", async () => {
+  state.settings["ui.newtab-wordmark"] = "false";
+  const screen = await render(DeskDay);
+  await expect.element(screen.getByRole("img", { name: "Zephium" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Ads & trackers blocked")).toBeVisible();
+});
+
+test("the minute tick refreshes the greeting and figures and is cancelled on unmount", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const midnight = new Date(2026, 10, 24);
   vi.setSystemTime(midnight.getTime() - 1000);
+  state.settings["ui.newtab-greeting"] = "true";
   state.settings["tasks.enabled"] = "false";
   state.settings["time.enabled"] = "false";
-  const screen = await render(DeskDay, { open: true });
-  const date = () => screen.container.querySelector(".date")?.textContent;
-  const before = date();
-  expect(before).toBeTruthy();
+  const screen = await render(DeskDay);
+  const greeting = () => screen.container.querySelector(".greeting")?.textContent;
+  expect(greeting()).toBe("Good evening");
   expect(state.blockerStats).toHaveBeenCalledTimes(1);
   const pending = vi.getTimerCount();
 
   await vi.advanceTimersByTimeAsync(1000);
   flushSync();
-  expect(date()).toBe(
-    new Intl.DateTimeFormat(undefined, {
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-    }).format(midnight),
-  );
-  expect(date()).not.toBe(before);
+  expect(greeting()).toBe("Working late");
   expect(state.blockerStats).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(pending);
 

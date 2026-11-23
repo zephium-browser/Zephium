@@ -157,7 +157,8 @@ test("native showing a search brings it to the front on the row its page came fr
   expect(stop("p:q-raycast/0")).toBeNull();
   emitNativeEvent("homeShow", { search: "q-raycast", slot: 0, entry: "teams" });
   await expect.poll(() => stop("p:q-raycast/0/teams")?.getAttribute("aria-current")).toBe("true");
-  expect(stop("p:q-payments/0")).not.toBeNull();
+  // One search stands open at a time: the others fold to their line.
+  expect(stop("p:q-payments/0")).toBeNull();
   // A search Home does not hold is not shown.
   emitNativeEvent("homeShow", { search: "q-nowhere", slot: null, entry: null });
   await new Promise((done) => setTimeout(done, 200));

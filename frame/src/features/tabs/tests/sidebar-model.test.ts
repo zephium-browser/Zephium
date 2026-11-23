@@ -112,7 +112,6 @@ describe("the left side while Home is on", () => {
       "search:q-a",
       "tab:a1",
       "tab:a2",
-      "search:q-b",
       "tab:b1",
       "tab:later",
     ]);
@@ -123,8 +122,7 @@ describe("the left side while Home is on", () => {
       ["search:q-a", 0],
       ["tab:a1", 1],
       ["tab:a2", 1],
-      ["search:q-b", 0],
-      ["tab:b1", 1],
+      ["tab:b1", 0],
       ["tab:later", 0],
     ]);
   });
@@ -136,9 +134,25 @@ describe("the left side while Home is on", () => {
       "tab:a1",
       "tab:ar",
       "tab:a2",
-      "search:q-b",
       "tab:b1",
       "tab:later",
+    ]);
+  });
+
+  it("uses a plain row for one page and adds a head when a second page is visible", () => {
+    const pages = [found("a1", "q-a"), found("ar", "q-a", true)];
+    const tree = sidebarTree(
+      pages.map(({ id }) => tabNode(id)),
+      pages,
+    );
+    const rows = sidebarDisplayUnits("today", tree.today, null);
+    const shown = (active: string) =>
+      homeDisplayUnits(rows, active).map(({ key, depth }) => [key, depth]);
+    expect(shown("a1")).toEqual([["tab:a1", 0]]);
+    expect(shown("ar")).toEqual([
+      ["search:q-a", 0],
+      ["tab:a1", 1],
+      ["tab:ar", 1],
     ]);
   });
 
@@ -154,8 +168,10 @@ describe("the left side while Home is on", () => {
     );
     const shown = homeDisplayUnits(sidebarDisplayUnits("today", tree.today, null), null);
     expect(shown.map((unit) => unit.key)).toContain("tab:a1");
-    expect(shown.filter((unit) => unit.kind === "search").map((unit) => unit.key)).toEqual([
-      "search:q-a",
+    expect(shown.map(({ key, depth }) => [key, depth])).toEqual([
+      ["folder:f", 0],
+      ["tab:a1", 1],
+      ["tab:a2", 0],
     ]);
   });
 
