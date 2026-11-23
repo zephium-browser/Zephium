@@ -1,36 +1,66 @@
 //! Atomic environment edits and retained replay receipts on the profile actor.
 use super::{db, read as read_objective};
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+const MAX_ENVIRONMENT_VIEW_BYTES: usize = 65_536;
+
 use zephium_core::{
     ids::ProfileId,
     work::{artifact::WorkArtifactDataV1, desk::MAX_DESKS_PER_PROFILE, environment::*, *},
 };
 
 pub(super) fn read(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     profile: ProfileId,
     id: WorkEnvironmentId,
 ) -> Result<WorkEnvironmentSnapshot, WorkError> {
-    let (body, view, space, revision, view_revision): (String, String, String, i64, i64) = tx
+    read_bound(tx, profile, id, false)
+}
+
+pub(super) fn read_for_move(
+    conn: &Connection,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+) -> Result<WorkEnvironmentSnapshot, WorkError> {
+    read_bound(conn, profile, id, true)
+}
+
+fn read_bound(
+    tx: &Connection,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+    moving: bool,
+) -> Result<WorkEnvironmentSnapshot, WorkError> {
+    let (body, view, space, revision, view_revision): (
+        Option<String>,
+        Option<String>,
+        String,
+        i64,
+        i64,
+    ) = tx
         .query_row(
-            "SELECT body,view,space_id,revision,view_revision FROM work_environments WHERE id=?1",
-            [id.to_string()],
+            "SELECT CASE WHEN length(CAST(body AS BLOB))<=?2 THEN body END,
+                    CASE WHEN length(CAST(view AS BLOB))<=?3 THEN view END,
+                    space_id,revision,view_revision FROM work_environments WHERE id=?1",
+            params![
+                id.to_string(),
+                MAX_ENVIRONMENT_BODY_BYTES,
+                MAX_ENVIRONMENT_VIEW_BYTES
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(db)?
         .ok_or(WorkError::NotFound)?;
-    if body.len() > MAX_ENVIRONMENT_BODY_BYTES || view.len() > 65536 {
-        return Err(WorkError::Capacity);
-    }
+    let body = body.ok_or(WorkError::Capacity)?;
+    let view = view.ok_or(WorkError::Capacity)?;
     let mut snapshot: WorkEnvironmentSnapshot =
         serde_json::from_str(&body).map_err(|_| WorkError::Unavailable)?;
     snapshot.view = serde_json::from_str(&view).map_err(|_| WorkError::Unavailable)?;
     snapshot.validate()?;
     if snapshot.id != id
         || snapshot.profile != profile
-        || snapshot.space.to_string() != space
+        || (!moving && snapshot.space.to_string() != space)
         || snapshot.revision.get() as i64 != revision
         || snapshot.view.revision.get() as i64 != view_revision
     {
@@ -39,7 +69,7 @@ pub(super) fn read(
     Ok(snapshot)
 }
 
-fn write(
+pub(super) fn write(
     tx: &Transaction<'_>,
     snapshot: &WorkEnvironmentSnapshot,
     creating: bool,
@@ -49,7 +79,7 @@ fn write(
     let mut semantic = snapshot.clone();
     semantic.view = WorkEnvironmentView::default();
     let body = serde_json::to_string(&semantic).map_err(|_| WorkError::Invalid)?;
-    if body.len() > MAX_ENVIRONMENT_BODY_BYTES || view.len() > 65536 {
+    if body.len() > MAX_ENVIRONMENT_BODY_BYTES || view.len() > MAX_ENVIRONMENT_VIEW_BYTES {
         return Err(WorkError::Capacity);
     }
     if creating {
@@ -67,8 +97,8 @@ fn write(
     let changed = if creating {
         let now = super::desk_store::now_ms()?;
         tx.execute(
-            "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,opened_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)",
-            params![id, space, revision, view_revision, body, view, now],
+            "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,opened_ms,incarnation) VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8)",
+            params![id, space, revision, view_revision, body, view, now, WorkEnvironmentId::generate().to_string()],
         )
     } else {
         super::desk_store::reserve_desk_revision(tx, snapshot.id, revision, 0)?;
@@ -250,55 +280,57 @@ pub(super) fn apply(
                     .ok_or(WorkError::Conflict)?,
                 ),
             };
-            let mut query = tx.prepare("SELECT id FROM work_environments WHERE space_id=?1 AND (?2 IS NULL OR opened_ms<?2 OR (opened_ms=?2 AND id<?3)) ORDER BY opened_ms DESC,id DESC LIMIT ?4").map_err(db)?;
-            let ids = query
-                .query_map(
-                    params![
-                        space.to_string(),
-                        cursor.as_ref().map(|c| c.0),
-                        cursor.as_ref().map(|c| c.1.clone()),
-                        i64::from(limit) + 1
-                    ],
-                    |r| r.get::<_, String>(0),
-                )
-                .map_err(db)?
-                .collect::<Result<Vec<_>, _>>()
+            let mut query = tx.prepare("SELECT CAST(id AS BLOB) FROM work_environments WHERE space_id=?1 AND (?2 IS NULL OR opened_ms<?2 OR (opened_ms=?2 AND id<?3)) ORDER BY opened_ms DESC,id DESC LIMIT ?4").map_err(db)?;
+            let mut ids = query
+                .query(params![
+                    space.to_string(),
+                    cursor.as_ref().map(|c| c.0),
+                    cursor.as_ref().map(|c| &c.1),
+                    MAX_DESKS_PER_PROFILE,
+                ])
                 .map_err(db)?;
-            let more = ids.len() > usize::from(limit);
             let mut works = vec![];
-            let mut last = None;
-            for id in ids.into_iter().take(usize::from(limit)) {
-                let id = WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable)?;
-                last = Some(id);
-                // A desk whose body cannot be read is left out, not fatal.
-                let Ok(snapshot) = read(tx, profile, id) else {
+            let mut next = None;
+            let mut held = 0_u16;
+            while let Some(row) = ids.next().map_err(db)? {
+                let summary = row
+                    .get_ref(0)
+                    .ok()
+                    .and_then(|v| v.as_blob().ok())
+                    .and_then(super::desk_store::canonical_desk_id)
+                    .and_then(|id| read(tx, profile, id).ok())
+                    .and_then(|snapshot| summary(tx, snapshot).ok());
+                let Some(summary) = summary else {
+                    held = held.saturating_add(1);
                     continue;
                 };
-                works.push(summary(tx, snapshot)?);
-            }
-            let next = if more { last } else { None };
-            let selected: Option<String> = tx
-                .query_row(
-                    "SELECT environment_id FROM work_environment_selection WHERE space_id=?1",
-                    [space.to_string()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db)?;
-            let selected = selected
-                .map(|value| WorkEnvironmentId::parse(&value).ok_or(WorkError::Unavailable))
-                .transpose()?;
-            if let Some(id) = selected {
-                let snapshot = read(tx, profile, id).map_err(|_| WorkError::Unavailable)?;
-                if snapshot.space != space || snapshot.lifecycle != WorkLifecycle::Active {
-                    return Err(WorkError::Unavailable);
+                if works.len() == usize::from(limit) {
+                    next = works.last().map(|work: &WorkEnvironmentSummary| work.id);
+                    break;
                 }
+                works.push(summary);
             }
+            let selected = tx.query_row(
+                "SELECT CAST(environment_id AS BLOB) FROM work_environment_selection WHERE space_id=?1",
+                [space.to_string()],
+                |r| r.get::<_, Vec<u8>>(0),
+            ).optional().map_err(db)?
+                .as_deref().and_then(super::desk_store::canonical_desk_id);
+            let selected = match selected.and_then(|id| read(tx, profile, id).ok()) {
+                Some(snapshot)
+                    if snapshot.space == space && snapshot.lifecycle == WorkLifecycle::Active =>
+                {
+                    Some(snapshot.id)
+                }
+                Some(_) => return Err(WorkError::Unavailable),
+                None => None,
+            };
             Ok((
                 WorkEnvironmentReply::Page {
                     works,
                     next,
                     selected,
+                    held,
                 },
                 false,
             ))
@@ -320,16 +352,14 @@ pub(super) fn summary(
     tx: &Transaction<'_>,
     snapshot: WorkEnvironmentSnapshot,
 ) -> Result<WorkEnvironmentSummary, WorkError> {
-    let mut asked: Vec<(i64, String)> = super::desk_store::asked(tx, snapshot.id)?;
+    let (mut asked, mut unreadable) = super::desk_store::asked(tx, snapshot.id)?;
+    unreadable = unreadable.saturating_add(super::desk_store::desk_pages(tx, snapshot.id)?.1);
     let mut titled: Option<String> = None;
     let mut replied: Option<String> = None;
     let mut touched = 0_i64;
     let mut runs = tx
         .prepare_cached(
-            "SELECT json_extract(body,'$.spec.request'), json_extract(body,'$.title'), \
-             (SELECT json_extract(a.value,'$.title') FROM json_each(body,'$.artifacts') a \
-              WHERE json_extract(a.value,'$.data.kind') IN ('reply','answer') LIMIT 1), \
-             approved_unix_ms FROM work_executions WHERE work_id=?1 ORDER BY approved_unix_ms",
+            "SELECT body,approved_unix_ms FROM work_executions WHERE work_id=?1 ORDER BY approved_unix_ms",
         )
         .map_err(db)?;
     let mut objective = tx
@@ -344,20 +374,53 @@ pub(super) fn summary(
             continue;
         }
         let id = work.to_string();
-        let Some((text, updated)) = objective
+        let Ok(Some((text, updated))) = objective
             .query_row([&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
             .optional()
-            .map_err(db)?
         else {
+            unreadable = unreadable.saturating_add(1);
             continue;
         };
         touched = touched.max(updated);
         type Run = (Option<String>, Option<String>, Option<String>, i64);
         let rows = runs
-            .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .query_map([&id], |row| {
+                let approved = row.get(1)?;
+                let body = row.get_ref(0)?.as_str()?;
+                let body: serde_json::Value = crate::bounded_json::from_str(body)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let text = |path| {
+                    body.pointer(path)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                };
+                let reply = body
+                    .get("artifacts")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .find(|artifact| {
+                        matches!(
+                            artifact
+                                .pointer("/data/kind")
+                                .and_then(serde_json::Value::as_str),
+                            Some("reply" | "answer")
+                        )
+                    })
+                    .and_then(|artifact| artifact.get("title"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                Ok((text("/spec/request"), text("/title"), reply, approved))
+            })
             .map_err(db)?
-            .collect::<Result<Vec<Run>, _>>()
-            .map_err(db)?;
+            .filter_map(|row: rusqlite::Result<Run>| match row {
+                Ok(run) => Some(run),
+                Err(_) => {
+                    unreadable = unreadable.saturating_add(1);
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
         if rows.is_empty() {
             asked.push((updated, text.clone()));
         }
@@ -415,6 +478,7 @@ pub(super) fn summary(
             .map(|name| cut(&name, MAX_SUMMARY_REQUEST_CHARS)),
         requests,
         touched_ms: touched.max(0).to_string(),
+        unreadable,
     })
 }
 

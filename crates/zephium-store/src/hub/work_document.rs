@@ -144,6 +144,19 @@ impl Hub {
                 .desk(profile, call, space_available)
                 .map(WorkReply::Desk);
         }
+        if let WorkRequest::Environment { call, .. } = &request {
+            use environment::{WorkEnvironmentCall, WorkEnvironmentIntent};
+            match call {
+                WorkEnvironmentCall::Command {
+                    intent: WorkEnvironmentIntent::Edit { id, .. },
+                    ..
+                }
+                | WorkEnvironmentCall::Checkpoint { id, .. } => {
+                    self.require_writable_desk(profile, *id)?
+                }
+                _ => {}
+            }
+        }
         let opening = matches!(
             &request,
             WorkRequest::Environment {
@@ -481,12 +494,17 @@ impl Hub {
             self.desk_opening(profile);
         }
         let generation = self.desk_generation;
+        let protected = self.protected_work_media();
         let applied = (|| {
             let conn = self
                 .profile_conn(profile)
                 .map_err(|_| WorkError::Unavailable)?;
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
             let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if let WorkReply::Deleted { id } = &reply {
+                desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
+            }
+
             if creating {
                 if let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
                     snapshot,
@@ -513,9 +531,8 @@ impl Hub {
             self.desk_opened(profile);
         }
         let (reply, lost) = applied?;
-        #[cfg(feature = "work-execution")]
-        if let WorkReply::Deleted { id } = &reply {
-            self.remove_record_media(profile, *id);
+        if matches!(reply, WorkReply::Deleted { .. }) {
+            self.resume_desk_works(profile);
         }
         if lost {
             return Err(WorkError::OutcomeUnknown);
@@ -669,11 +686,7 @@ fn apply(
             if current.revision != expected {
                 return Err(WorkError::Conflict);
             }
-            tx.execute(
-                "DELETE FROM works WHERE id = ?1 AND revision = ?2",
-                params![id.to_string(), expected.get() as i64],
-            )
-            .map_err(db)?;
+            desk_store::retire_work(tx, id, expected)?;
             (WorkReply::Deleted { id }, true)
         }
         WorkRequest::Read { id } => (WorkReply::Snapshot(Box::new(read(tx, profile, id)?)), false),

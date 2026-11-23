@@ -63,12 +63,45 @@ fn legacy_shared_frame_survives_deleting_the_most_recent_owner() {
     };
     let (removed, kept) = if owner == a.id { (&a, &b) } else { (&b, &a) };
     let _ = call(&mut hub, P1, DeskCall::ImportFrames);
-    erased(delete(&mut hub, removed));
+    erased(delete_current(&mut hub, removed));
     assert!(work_exists(&mut hub, P1, work.id));
     let name = DeskPictureName::of(&frame_node(&record)).unwrap();
     let surviving = picture(&mut hub, kept.id, name)
         .or_else(|| frames.read(P1.into(), record.attempt, record.step));
     assert_eq!(surviving, Some(pixels));
+}
+
+#[test]
+fn a_legacy_cached_frame_does_not_change_what_a_delete_confirms() {
+    let (_temp, mut hub) = fixture();
+    let work = objective(&mut hub, P1, 70);
+    let desk = desk_with_objective(&mut hub, work.id);
+    let expected = read_confirmation(&mut hub, &desk).unwrap();
+    let frames = crate::WorkFrameStore::new(root(&hub).join("work-frames"));
+    frames
+        .put(P1.into(), &frame(work.id, 1), &png(3, 2))
+        .unwrap();
+    assert_eq!(
+        erased(delete_confirmed(&mut hub, &desk, expected)).works,
+        vec![work.id]
+    );
+    assert!(frames.list(P1.into(), work.id).is_empty());
+}
+
+#[test]
+fn a_new_protected_work_picture_requires_a_new_delete_confirmation() {
+    let (_temp, mut hub) = fixture();
+    let work = objective(&mut hub, P1, 70);
+    let desk = desk_with_objective(&mut hub, work.id);
+    let expected = read_confirmation(&mut hub, &desk).unwrap();
+    seed_work_picture(&mut hub, &work);
+    assert_eq!(
+        delete_confirmed(&mut hub, &desk, expected).err(),
+        Some(WorkError::Conflict)
+    );
+    assert_eq!(protected_picture_count(&hub, &work), 1);
+    assert_eq!(erased(delete_current(&mut hub, &desk)).works, vec![work.id]);
+    assert_eq!(protected_picture_count(&hub, &work), 0);
 }
 
 #[test]
@@ -218,8 +251,12 @@ fn a_backward_clock_does_not_age_a_desk_past_the_startup_boundary() {
 fn a_delete_confirmed_before_a_new_search_preserves_that_search() {
     let (_temp, mut hub) = fixture();
     let old = new_desk(&mut hub, P1, 3);
+    let expected = read_confirmation(&mut hub, &old).unwrap();
     save_search_on(&mut hub, &old, 7, "later work");
-    let _ = delete(&mut hub, &old);
+    assert_eq!(
+        delete_confirmed(&mut hub, &old, expected).err(),
+        Some(WorkError::Conflict)
+    );
     assert!(desk_row(&mut hub, P1, old.id));
 }
 
@@ -251,7 +288,7 @@ fn a_desk_surviving_an_old_journal_can_still_be_explicitly_deleted() {
 
 #[cfg(not(feature = "work-execution"))]
 #[test]
-fn a_build_without_work_execution_keeps_pending_protected_store_cleanup() {
+fn a_build_without_work_execution_settles_ordinary_store_cleanup() {
     let (_temp, mut hub) = fixture();
     let gone = WorkEnvironmentId::from(90);
     sql(&mut hub, P1, "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,1,1,0)", &[&gone.to_string()]);
@@ -261,17 +298,19 @@ fn a_build_without_work_execution_keeps_pending_protected_store_cleanup() {
         "INSERT INTO desk_erasure_works(environment_id,work_id) VALUES (?1,?2)",
         &[&gone.to_string(), &WorkId::from(70).to_string()],
     );
-    let _ = call(
+    call(
         &mut hub,
         P1,
         DeskCall::OwnerOf {
             objective: 70.into(),
         },
-    );
+    )
+    .unwrap();
     assert_eq!(
         count(&mut hub, P1, "SELECT count(*) FROM desk_erasure_works"),
-        1
+        0
     );
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
 }
 
 #[test]
@@ -300,7 +339,7 @@ fn replaying_a_fetched_media_create_after_erasure_keeps_the_erasure() {
         },
     )
     .unwrap();
-    erased(delete(&mut hub, &desk));
+    erased(delete_current(&mut hub, &desk));
     assert_eq!(
         count(&mut hub, P1, "SELECT count(*) FROM user_resources"),
         0
@@ -324,11 +363,20 @@ fn seed_captured_pixels(
     run[1] = zephium_agentic::AgentWorkDisposition::Succeeded as u8;
     run[15] = 3;
     run[16..32].copy_from_slice(&zephium_agentic::AgentWorkIncarnation::generate().bytes());
-    run[47] = 1;
-    run[63] = 1;
+    run[32..48].copy_from_slice(&media.extraction.bytes());
+    run[48..64].copy_from_slice(&media.attempt.bytes());
     let record = zephium_agentic::AgentWorkRecord::decode(run).unwrap();
-    hub.meta.execute("INSERT INTO agent_work_runs(run_key,record,terminal,result_profile,settled) VALUES (?1,?2,1,?3,1)",
-        params![record.key().as_slice(), record.as_bytes().as_slice(), media.profile.to_string()]).unwrap();
+    hub.meta
+        .execute(
+            "INSERT INTO agent_work_runs(run_key,record,terminal,result_profile,settled)
+        VALUES (?1,?2,1,?3,(SELECT coalesce(max(settled),0)+1 FROM agent_work_runs))",
+            params![
+                record.key().as_slice(),
+                record.as_bytes().as_slice(),
+                media.profile.to_string()
+            ],
+        )
+        .unwrap();
     hub.meta.execute("INSERT INTO agent_work_artifacts(run_key,profile_id,artifact_id,digest,body) VALUES (?1,?2,?3,?4,?5)",
         params![record.key().as_slice(), media.profile.to_string(), media.extraction.bytes().as_slice(), [0_u8;32].as_slice(), b"capture fixture".as_slice()]).unwrap();
     hub.meta.execute("INSERT INTO work_record_media(profile_id,work_id,execution_id,attempt_id,step_id,record_index,extraction_id,metadata,png) VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8)",
@@ -343,6 +391,14 @@ fn the_native_picture_in_a_preserved_object_remains_readable() {
 
 #[cfg(feature = "work-execution")]
 fn with_preserved_picture(
+    check: impl FnOnce(&mut Hub, &WorkSnapshot, &str, &zephium_core::work::media::WorkRecordMediaRefV1),
+) {
+    with_preserved_picture_using(delete_current, check);
+}
+
+#[cfg(feature = "work-execution")]
+fn with_preserved_picture_using(
+    erase: impl FnOnce(&mut Hub, &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError>,
     check: impl FnOnce(&mut Hub, &WorkSnapshot, &str, &zephium_core::work::media::WorkRecordMediaRefV1),
 ) {
     use sha2::{Digest, Sha256};
@@ -586,7 +642,7 @@ fn with_preserved_picture(
         }
     };
     assert_eq!(read(&mut hub), Some(pixels.clone()));
-    assert_eq!(erased(delete(&mut hub, &desk)).works, vec![work.id]);
+    assert_eq!(erased(erase(&mut hub, &desk)).works, vec![work.id]);
     assert_eq!(read(&mut hub), Some(pixels));
     check(&mut hub, &work, &saved.id, &media);
 }
@@ -707,7 +763,7 @@ fn migration_quarantines_a_non_utf8_desk_without_blocking_healthy_desks() {
 
 #[test]
 fn v41_duplicate_unknown_and_max_size_bodies_keep_their_original_bytes() {
-    let mut conn = v41();
+    let (temp, mut conn) = registered_v41();
     let mut desk =
         WorkEnvironmentSnapshot::create(1.into(), P1.into(), 3.into(), "Stored desk".into())
             .unwrap();
@@ -750,6 +806,17 @@ fn v41_duplicate_unknown_and_max_size_bodies_keep_their_original_bytes() {
         fixtures.push((desk.id, text, case == 3));
     }
     crate::migrations::apply(&mut conn, crate::migrations::PROFILE).unwrap();
+    assert!(fixtures.iter().all(|(id, original, _)| {
+        conn.query_row(
+            "SELECT body, indexed FROM work_environments WHERE id=?1",
+            [id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .is_ok_and(|(body, indexed)| &body == original && !indexed)
+    }));
+    drop(conn);
+    let mut hub = open(temp.path());
+    let conn = hub.profile_conn(P1.into()).unwrap();
     for (id, original, readable) in fixtures {
         let (body, indexed, refs): (String, bool, u32) = conn.query_row("SELECT body,indexed,(SELECT count(*) FROM work_environment_refs WHERE environment_id=?1) FROM work_environments WHERE id=?1",
             [id.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
@@ -847,7 +914,7 @@ fn a_failed_legacy_png_unlink_preserves_the_owner_for_retry() {
     // on both platforms; return the original file before retrying.
     std::fs::rename(&file, &held).unwrap();
     std::fs::create_dir(&file).unwrap();
-    assert!(erased(delete(&mut hub, &desk)).files_pending);
+    assert!(erased(delete_current(&mut hub, &desk)).files_pending);
     std::fs::remove_dir(&file).unwrap();
     std::fs::rename(held, &file).unwrap();
     drop(hub);
@@ -859,7 +926,7 @@ fn a_failed_legacy_png_unlink_preserves_the_owner_for_retry() {
     );
 }
 
-fn seed_work_picture(hub: &mut Hub, work: &WorkSnapshot) {
+pub(super) fn seed_work_picture(hub: &mut Hub, work: &WorkSnapshot) {
     use sha2::{Digest, Sha256};
     use zephium_core::work::media::*;
     let pixels = png(3, 2);
@@ -867,9 +934,9 @@ fn seed_work_picture(hub: &mut Hub, work: &WorkSnapshot) {
         profile: work.profile,
         work: work.id,
         execution: 2.into(),
-        attempt: 3.into(),
+        attempt: WorkAttemptId::generate(),
         step: 4.into(),
-        extraction: 5.into(),
+        extraction: WorkArtifactId::generate(),
         record: 0,
         source: "ab".repeat(32),
         digest: format!("{:x}", Sha256::digest(&pixels)),
@@ -880,7 +947,7 @@ fn seed_work_picture(hub: &mut Hub, work: &WorkSnapshot) {
     seed_captured_pixels(hub, &media, &pixels);
 }
 
-fn protected_picture_count(hub: &Hub, work: &WorkSnapshot) -> usize {
+pub(super) fn protected_picture_count(hub: &Hub, work: &WorkSnapshot) -> usize {
     hub.meta
         .query_row(
             "SELECT count(*) FROM work_record_media WHERE profile_id=?1 AND work_id=?2",
@@ -896,9 +963,12 @@ fn delayed_cleanup_cannot_purge_pictures_created_by_a_later_work() {
     let (_temp, mut hub) = fixture();
     let first = objective(&mut hub, P1, 70);
     let desk = desk_with_objective(&mut hub, first.id);
+    seed_work_picture(&mut hub, &first);
     STOP_AFTER_ERASURE_COMMIT.with(|stop| stop.set(true));
-    assert!(erased(delete(&mut hub, &desk)).files_pending);
+    assert!(erased(delete_current(&mut hub, &desk)).files_pending);
+    assert_eq!(protected_picture_count(&hub, &first), 1);
     let replacement = objective(&mut hub, P1, 70);
+    assert_eq!(protected_picture_count(&hub, &first), 0);
     seed_work_picture(&mut hub, &replacement);
     assert_eq!(protected_picture_count(&hub, &replacement), 1);
     call(
@@ -981,3 +1051,6 @@ fn picture_reads_check_the_node_binding_used_by_the_picture_list() {
 
 #[path = "fix_review_tests.rs"]
 mod fix_review_tests;
+
+#[path = "fix2_review_tests.rs"]
+mod fix2_review_tests;

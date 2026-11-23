@@ -1028,10 +1028,15 @@ mod qa_settings_recovery_tests {
                 ],
             )
             .unwrap();
-        let reader = Connection::open(dir.path().join("meta.sqlite")).unwrap();
+        let reader = Connection::open_with_flags(
+            dir.path().join("meta.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         reader
             .execute_batch("BEGIN; SELECT * FROM session_snapshot_backup;")
             .unwrap();
+        drop(hub);
         let mut reopened = Hub::open_for_new_process(dir.path().to_path_buf()).unwrap();
         assert_eq!(reopened.load().unwrap(), Some(SessionState::default()));
         let pending = reopened.pending_profile_deletions().unwrap();
@@ -2102,6 +2107,9 @@ impl Hub {
         // exact journal authorization plus native-erasure proof permits purge.
         self.profiles
             .retain(|profile, _| self.registry.contains(profile));
+        if self.reconcile_desk_inventory().is_err() {
+            eprintln!("store: desk inventory reconciliation deferred");
+        }
         self.session_backup_checkpoint_pending |= composer_erased;
         if self.session_backup_checkpoint_pending {
             checkpoint_session_backup(&self.meta)?;
@@ -2178,6 +2186,7 @@ impl Hub {
             if canonical != state || version != SESSION_SCHEMA_VERSION {
                 // Restore compatibility repairs immediately, but retain their
                 // exact source until the replacing transaction backs it up.
+                super::work_document::desk_store::hold_desk_inventory(&self.meta)?;
                 self.pending_session_backup = Some(SessionBackupSource {
                     version,
                     data: data.into_bytes(),

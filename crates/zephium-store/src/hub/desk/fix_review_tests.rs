@@ -71,7 +71,7 @@ fn saving_at_the_largest_delete_revision_keeps_the_desk_confirmable() {
         "UPDATE work_environments SET content_writes=?1 WHERE id=?2",
         &[&(i64::MAX - 1), &desk.id.to_string()],
     );
-    assert_eq!(record(&mut hub, &desk).revision.get(), i64::MAX as u64);
+    let before = record(&mut hub, &desk).revision;
     let saved = call(
         &mut hub,
         P1,
@@ -84,6 +84,21 @@ fn saving_at_the_largest_delete_revision_keeps_the_desk_confirmable() {
         saved,
         Ok(DeskReply::Saved) | Err(WorkError::Capacity)
     ));
+    let current = record(&mut hub, &desk);
+    assert_eq!(
+        current.revision != before,
+        matches!(saved, Ok(DeskReply::Saved))
+    );
+    let counters: (i64, i64) = hub
+        .profile_conn(P1.into())
+        .unwrap()
+        .query_row(
+            "SELECT revision,content_writes FROM work_environments WHERE id=?1",
+            [desk.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counters.0.checked_add(counters.1), Some(i64::MAX));
     assert!(
         delete_current(&mut hub, &desk).is_ok(),
         "a returned write disposition must leave a usable confirmation"
@@ -207,7 +222,7 @@ fn file_cleanup_retries_a_transient_failure_after_the_first_pass() {
     let held = temp.path().join("held.png");
     std::fs::rename(&path, &held).unwrap();
     std::fs::create_dir(&path).unwrap();
-    assert!(erased(delete(&mut hub, &desk)).files_pending);
+    assert!(erased(delete_current(&mut hub, &desk)).files_pending);
     hub.profile_conn(P1.into()).unwrap();
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(held, &path).unwrap();
@@ -304,6 +319,7 @@ fn a_full_receipt_window_preserves_previous_erasure_guarantees() {
 fn a_full_journal_can_claim_an_entry_it_already_owns() {
     let (_temp, mut hub) = fixture();
     let desk = new_desk(&mut hub, P1, 3);
+    let expected = read_confirmation(&mut hub, &desk).unwrap();
     let conn = hub.profile_conn(P1.into()).unwrap();
     conn.execute(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4095)
@@ -321,7 +337,7 @@ fn a_full_journal_can_claim_an_entry_it_already_owns() {
         &Doomed::One {
             id: desk.id,
             space: desk.space,
-            expected: desk.revision,
+            expected,
         },
         |_| false,
     );

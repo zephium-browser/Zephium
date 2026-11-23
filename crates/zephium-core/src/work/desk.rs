@@ -288,6 +288,19 @@ pub struct DeskPictureEntry {
 /// application actor admits each one for the profile and Space it owns.
 #[derive(Clone)]
 pub enum DeskCall {
+    HeldList {
+        after: Option<i64>,
+        limit: u16,
+    },
+    HeldDelete {
+        key: i64,
+        expected: WorkRevision,
+    },
+    HeldMove {
+        key: i64,
+        expected: WorkRevision,
+        space: SpaceId,
+    },
     /// Every search and page of one desk, with their addresses.
     Read {
         id: WorkEnvironmentId,
@@ -353,9 +366,20 @@ pub enum DeskCall {
     /// Moves agent frames from the old per-profile folder under their desks.
     ImportFrames,
 }
+pub fn find_terms(query: &str) -> impl Iterator<Item = &str> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+}
+
 impl DeskCall {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
+            Self::HeldList { limit, .. }
+                if *limit == 0 || usize::from(*limit) > MAX_HELD_DESK_RESULTS =>
+            {
+                Err(WorkError::Invalid)
+            }
             Self::SearchSave { search, .. } => search.validate(),
             Self::PageSave { page, .. } => page.validate(),
             Self::PageClose { closed_ms, .. } => millis(*closed_ms),
@@ -373,6 +397,9 @@ impl DeskCall {
             }
             Self::Find { query, limit, .. } => {
                 bounded(query, MAX_DESK_FIND_QUERY_BYTES)?;
+                if find_terms(query).nth(MAX_DESK_FIND_TERMS).is_some() {
+                    return Err(WorkError::Capacity);
+                }
                 if *limit == 0 || usize::from(*limit) > MAX_DESK_FIND_RESULTS {
                     return Err(WorkError::Invalid);
                 }
@@ -386,12 +413,32 @@ impl DeskCall {
     }
 }
 
+pub const MAX_HELD_DESK_RESULTS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldDeskReason {
+    UnreadableIdentity,
+    UnreadableBody,
+    UnreadableView,
+    OwnershipConflict,
+    MissingSpace,
+}
+
+#[derive(Clone)]
+pub struct HeldDesk {
+    pub key: i64,
+    pub id: Option<WorkEnvironmentId>,
+    pub space: Option<SpaceId>,
+    pub title: Option<String>,
+    pub reason: HeldDeskReason,
+    pub confirmation: WorkRevision,
+}
+
 #[derive(Clone)]
 pub struct DeskRecord {
     pub id: WorkEnvironmentId,
     pub space: SpaceId,
-    /// What a Delete of this desk confirms: its revision, advanced also by
-    /// every search and page save. Picture, open and view writes leave it.
+    /// The confirmation for the content and incarnation removed by Delete.
     pub revision: WorkRevision,
     pub searches: Vec<DeskSearch>,
     pub pages: Vec<DeskPage>,
@@ -418,6 +465,10 @@ pub struct DeskErasure {
 
 #[derive(Clone)]
 pub enum DeskReply {
+    Held {
+        desks: Vec<HeldDesk>,
+        next: Option<i64>,
+    },
     Desk(Box<DeskRecord>),
     Saved,
     Picture {
@@ -430,6 +481,10 @@ pub enum DeskReply {
     Pictures(Vec<DeskPictureEntry>),
     Erased(DeskErasure),
     Found(Vec<WorkEnvironmentSummary>),
+    FoundWithHeld {
+        matches: Vec<WorkEnvironmentSummary>,
+        held: u16,
+    },
     Owner(Option<WorkEnvironmentId>),
     /// `moved` and `dropped` count frames whose old files are gone; `kept`
     /// frames stay in the old folder (no desk holds their live work, or their

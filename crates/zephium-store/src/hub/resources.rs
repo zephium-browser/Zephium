@@ -15,6 +15,8 @@ use zephium_core::work::{
 /// an earlier run; past this many they would only creep toward the receipt
 /// cap and lengthen the count every write makes.
 const KEPT_RECEIPTS: i64 = 1000;
+const MAX_RESOURCE_RECEIPTS: i64 = 100_000;
+pub(super) const MAX_RESOURCE_BODY_BYTES: usize = 524_288;
 
 fn error(error: ResourceError) -> ResourceResponse {
     ResourceResponse::Error { error }
@@ -51,7 +53,7 @@ fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> 
         [id],
         |row| {
             let body: String = row.get(5)?;
-            if body.len() > 524288 {
+            if body.len() > MAX_RESOURCE_BODY_BYTES {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             let draft: ResourceDraft =
@@ -234,6 +236,7 @@ impl Hub {
         if !self.knows(profile) {
             return error(ResourceError::Unavailable);
         }
+        let protected = self.protected_work_media();
         let Ok(conn) = self.profile_conn(profile) else {
             return error(ResourceError::Unavailable);
         };
@@ -269,8 +272,14 @@ impl Hub {
             ResourceCall::List { query } => {
                 list(conn, query).unwrap_or_else(|_| error(ResourceError::Unavailable))
             }
-            ResourceCall::Mutate { command } => mutate(conn, profile, *command)
-                .unwrap_or_else(|_| error(ResourceError::OutcomeUnknown)),
+            ResourceCall::Mutate { command } => {
+                let result = mutate_before_commit(conn, profile, *command, protected, |_| Ok(()))
+                    .unwrap_or_else(|_| error(ResourceError::OutcomeUnknown));
+                if matches!(result, ResourceResponse::Applied { .. }) {
+                    self.resume_desk_works(profile);
+                }
+                result
+            }
         }
     }
 }
@@ -406,12 +415,13 @@ fn preserve_artifact(
     })
 }
 
+#[cfg(test)]
 pub(super) fn mutate(
     conn: &mut Connection,
     profile: ProfileId,
     command: ResourceCommand,
 ) -> rusqlite::Result<ResourceResponse> {
-    mutate_before_commit(conn, profile, command, || Ok(()))
+    mutate_before_commit(conn, profile, command, false, |_| Ok(()))
 }
 
 /// Runs publication only after every admission check and SQL mutation has
@@ -420,7 +430,8 @@ pub(super) fn mutate_before_commit(
     conn: &mut Connection,
     profile: ProfileId,
     command: ResourceCommand,
-    publish: impl FnOnce() -> rusqlite::Result<()>,
+    protected: bool,
+    publish: impl FnOnce(&ResourceContent) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<ResourceResponse> {
     if matches!(
         &command.intent,
@@ -458,6 +469,7 @@ pub(super) fn mutate_before_commit(
             return Ok(error(ResourceError::Conflict));
         }
         let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        publish(&record.draft.content)?;
         return Ok(ResourceResponse::Applied {
             request_id: command.request_id,
             applied_revision: applied.to_string(),
@@ -493,8 +505,24 @@ pub(super) fn mutate_before_commit(
         tx.query_row("SELECT count(*) FROM user_resource_receipts", [], |r| {
             r.get(0)
         })?;
-    if receipt_count >= 100_000 {
-        return Ok(error(ResourceError::Capacity));
+    if receipt_count >= MAX_RESOURCE_RECEIPTS {
+        let alias: Option<String> = if fetched.is_some() {
+            tx.query_row(
+                "SELECT request_id FROM user_resource_receipts
+                 WHERE retained=1 AND request_id GLOB 'fetched-sequence-*' ORDER BY rowid LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let Some(alias) = alias else {
+            return Ok(error(ResourceError::Capacity));
+        };
+        if !super::work_document::desk_store::retire_media_alias(&tx, &alias)? {
+            return Ok(error(ResourceError::Capacity));
+        }
     }
     if let Some(record) = fetched.and_then(|asset| existing_fetched_media(&tx, asset)) {
         let applied = record
@@ -505,6 +533,7 @@ pub(super) fn mutate_before_commit(
             "INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,1)",
             params![command.request_id, digest, record.id, applied],
         )?;
+        publish(&record.draft.content)?;
         tx.commit()?;
         return Ok(ResourceResponse::Applied {
             request_id: command.request_id,
@@ -665,8 +694,21 @@ pub(super) fn mutate_before_commit(
     if retained + body.len() as i64 > 64 * 1024 * 1024 {
         return Ok(error(ResourceError::Capacity));
     }
-    if revision > 1 && !super::work_document::desk_store::reserve_resource_confirmation(&tx, &id)? {
-        return Ok(error(ResourceError::Capacity));
+    if revision > 1 {
+        if let ResourceContent::Object { object } = &draft.content {
+            let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            let ResourceContent::Object { object: previous } = record.draft.content else {
+                return Ok(error(ResourceError::Conflict));
+            };
+            let retained = object.data.record_media_references();
+            for media in previous.data.record_media_references() {
+                if media.profile == profile && !retained.contains(&media) {
+                    super::work_document::desk_store::record_media_cleanup(
+                        &tx, media.work, protected,
+                    )?;
+                }
+            }
+        }
     }
     let task = project(&draft);
     tx.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,pinned=excluded.pinned,trashed=excluded.trashed,updated_at=excluded.updated_at,body=excluded.body,search_text=excluded.search_text,completed=excluded.completed,due_date=excluded.due_date,status=excluded.status,assignee=excluded.assignee,origin=excluded.origin,context_url=excluded.context_url,context_title=excluded.context_title,sort_key=excluded.sort_key,work=excluded.work,due_time=excluded.due_time",params![id,kind(draft.kind()),revision,draft.title,draft.pinned,trashed,created,now,body,search_text(&draft),task.completed,task.due_date,task.status,task.assignee,task.origin,task.context_url,task.context_title,task.sort_key,task.work,task.due_time])?;
@@ -680,7 +722,7 @@ pub(super) fn mutate_before_commit(
         tx.execute("UPDATE user_resources SET task_list=?2,task_inbox=?3,task_priority=?4,task_steps=?5,task_steps_done=?6,task_completed_at=?7,task_deadline=?8,task_duration=?9 WHERE id=?1", params![id,details.list,details.inbox,priority,details.steps.len(),details.steps.iter().filter(|step| step.completed).count(),details.completed_at,details.deadline,details.duration])?;
     }
     tx.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,?5)",params![command.request_id,digest,id,revision,retained_receipt])?;
-    publish()?;
+    publish(&draft.content)?;
     tx.commit()?;
     Ok(ResourceResponse::Applied {
         request_id: command.request_id,

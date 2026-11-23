@@ -1,16 +1,87 @@
 //! Optional pictures remain subordinate to their immutable successful extraction.
-use super::{agent_work, Hub};
-use rusqlite::{params, Connection, OptionalExtension};
+#[cfg(feature = "work-execution")]
+use super::agent_work;
+use super::Hub;
+#[cfg(feature = "work-execution")]
+use rusqlite::OptionalExtension;
+use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 use zephium_core::{
     ids::ProfileId,
-    work::{media::*, port::WorkMediaContext, WorkError},
+    work::{media::*, WorkError, WorkId, WorkRevision},
 };
 
 const MAX_PROFILE_RECORD_MEDIA: usize = 256;
+#[cfg(feature = "work-execution")]
+use zephium_core::work::port::WorkMediaContext;
+
+#[cfg(feature = "work-execution")]
 const MAX_TOTAL_RECORD_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
 impl Hub {
+    pub(super) fn with_record_media_connection<T>(
+        &mut self,
+        protected: bool,
+        operation: impl FnOnce(&mut Connection) -> Result<T, zephium_agentic::AgentWorkJournalError>,
+    ) -> Result<T, zephium_agentic::AgentWorkJournalError> {
+        if protected {
+            if !self.protected_work_media() {
+                return Err(zephium_agentic::AgentWorkJournalError::Unavailable);
+            }
+            self.with_work_connection(operation)
+        } else {
+            operation(&mut self.meta)
+        }
+    }
+
+    pub(super) fn exclusive_media_fingerprints(
+        &mut self,
+        profile: ProfileId,
+        works: &[(WorkId, WorkRevision)],
+    ) -> Result<Vec<[u8; 32]>, WorkError> {
+        use zephium_agentic::AgentWorkJournalError as Error;
+        let read = |conn: &mut Connection| {
+            let mut rows = Vec::new();
+            for (work, _) in works {
+                rows.extend(stored_work_media(conn, profile, *work).map_err(|_| Error::Uncertain)?);
+                if rows.len() > MAX_PROFILE_RECORD_MEDIA {
+                    return Err(Error::Capacity);
+                }
+            }
+            Ok(rows)
+        };
+        let mut rows = read(&mut self.meta).map_err(|_| WorkError::Unavailable)?;
+        if self.protected_work_media() {
+            rows.extend(
+                self.with_record_media_connection(true, read)
+                    .map_err(|_| WorkError::Unavailable)?,
+            );
+        }
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut shown = vec![false; rows.len()];
+        let conn = self.profiles.get(&profile).ok_or(WorkError::Unavailable)?;
+        let uncertain = mark_object_owners(conn, profile, &rows, &mut shown)
+            .map_err(|_| WorkError::Unavailable)?;
+        if uncertain {
+            return Ok(Vec::new());
+        }
+        Ok(rows
+            .into_iter()
+            .zip(shown)
+            .filter_map(|(row, shown)| {
+                (!shown && row.reference.is_some()).then(|| {
+                    let mut hash = Sha256::new();
+                    hash.update(b"protected native picture");
+                    hash.update(row.metadata);
+                    hash.finalize().into()
+                })
+            })
+            .collect())
+    }
+
+    #[cfg(feature = "work-execution")]
     pub(super) fn record_media(
         &mut self,
         profile: ProfileId,
@@ -38,30 +109,37 @@ impl Hub {
         .map_err(|_| WorkError::Unavailable)?
     }
 
+    #[cfg(all(test, feature = "work-execution"))]
     pub(super) fn remove_record_media(
         &mut self,
         profile: ProfileId,
         work: zephium_core::work::WorkId,
     ) -> bool {
-        self.purge_record_media(profile, work).is_ok()
+        self.purge_record_media(profile, work, self.protected_work_media())
+            .is_ok()
     }
 
     pub(super) fn settle_erased_record_media(
         &mut self,
         profile: ProfileId,
-        work: zephium_core::work::WorkId,
+        work: WorkId,
+        protected: bool,
     ) -> bool {
-        matches!(self.purge_record_media(profile, work), Ok(true))
+        let local = matches!(self.purge_record_media(profile, work, false), Ok(true));
+        let protected =
+            !protected || matches!(self.purge_record_media(profile, work, true), Ok(true));
+        local && protected
     }
 
     fn purge_record_media(
         &mut self,
         profile: ProfileId,
-        work: zephium_core::work::WorkId,
+        work: WorkId,
+        protected: bool,
     ) -> Result<bool, WorkError> {
         use zephium_agentic::AgentWorkJournalError as Error;
         let rows = self
-            .with_work_connection(|connection| {
+            .with_record_media_connection(protected, |connection| {
                 stored_work_media(connection, profile, work).map_err(|_| Error::Uncertain)
             })
             .map_err(|_| WorkError::Unavailable)?;
@@ -75,17 +153,9 @@ impl Hub {
         let conn = self
             .profile_conn(profile)
             .map_err(|_| WorkError::Unavailable)?;
-        let uncertain = scan_objects(conn, |media| {
-            if media.profile == profile && media.work == work {
-                for (stored, shown) in rows.iter().zip(&mut shown) {
-                    *shown |= stored.reference.as_ref() == Some(&media);
-                }
-            }
-            false
-        })
-        .map_err(|_| WorkError::Unavailable)?
-        .uncertain;
-        self.with_work_connection(|connection| {
+        let uncertain = mark_object_owners(conn, profile, &rows, &mut shown)
+            .map_err(|_| WorkError::Unavailable)?;
+        self.with_record_media_connection(protected, |connection| {
             let tx = connection.transaction().map_err(|_| Error::Uncertain)?;
             let mut complete = true;
             for (row, shown) in rows.into_iter().zip(shown) {
@@ -159,6 +229,23 @@ fn stored_work_media(
     .collect()
 }
 
+fn mark_object_owners(
+    conn: &Connection,
+    profile: ProfileId,
+    rows: &[WorkMediaRow],
+    shown: &mut [bool],
+) -> rusqlite::Result<bool> {
+    scan_objects(conn, |media| {
+        if media.profile == profile {
+            for (stored, shown) in rows.iter().zip(shown.iter_mut()) {
+                *shown |= stored.reference.as_ref() == Some(&media);
+            }
+        }
+        false
+    })
+    .map(|result| result.uncertain)
+}
+
 const MAX_OBJECT_BODY_BYTES: i64 = 512 * 1024;
 
 #[derive(Default)]
@@ -217,6 +304,7 @@ fn scan_objects(
     Ok(result)
 }
 
+#[cfg(feature = "work-execution")]
 pub(super) fn shown_by_object(
     conn: &Connection,
     media: &WorkRecordMediaRefV1,
@@ -226,6 +314,7 @@ pub(super) fn shown_by_object(
         .map_err(|_| WorkError::Unavailable)
 }
 
+#[cfg(feature = "work-execution")]
 pub(super) fn extraction_cited_by_object(
     conn: &Connection,
     profile: ProfileId,
@@ -237,6 +326,7 @@ pub(super) fn extraction_cited_by_object(
     .map(|result| result.found || result.uncertain)
 }
 
+#[cfg(feature = "work-execution")]
 fn verify_source(
     connection: &Connection,
     profile: ProfileId,
@@ -266,10 +356,12 @@ fn verify_source(
     Ok(())
 }
 
+#[cfg(feature = "work-execution")]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(feature = "work-execution")]
 fn validate_png(media: &WorkRecordMediaRefV1, png: &[u8]) -> Result<(), WorkError> {
     media.validate()?;
     if png.is_empty() || png.len() > MAX_RECORD_MEDIA_BYTES {
@@ -295,8 +387,10 @@ fn validate_png(media: &WorkRecordMediaRefV1, png: &[u8]) -> Result<(), WorkErro
 }
 
 /// Metadata and PNG bytes as stored.
+#[cfg(feature = "work-execution")]
 type StoredMedia = (Vec<u8>, Vec<u8>);
 
+#[cfg(feature = "work-execution")]
 fn stored(
     connection: &Connection,
     profile: ProfileId,
@@ -311,6 +405,7 @@ fn stored(
     ).optional().map_err(|_| WorkError::Unavailable)
 }
 
+#[cfg(feature = "work-execution")]
 fn read(
     connection: &Connection,
     profile: ProfileId,
@@ -329,6 +424,7 @@ fn read(
     Ok(png)
 }
 
+#[cfg(feature = "work-execution")]
 fn put(
     connection: &mut Connection,
     profile: ProfileId,
@@ -371,7 +467,7 @@ fn put(
     tx.commit().map_err(|_| WorkError::OutcomeUnknown)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "work-execution"))]
 mod tests {
     use super::*;
     use zephium_core::work::*;
@@ -521,5 +617,23 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+}
+
+pub(super) use platform::retain_legacy_custody;
+
+mod platform {
+    use super::*;
+
+    pub(in crate::hub) fn retain_legacy_custody(conn: &Connection) -> rusqlite::Result<()> {
+        #[cfg(windows)]
+        conn.execute(
+            "INSERT OR IGNORE INTO desk_protected_erasure
+             SELECT environment_id,work_id FROM desk_erasure_works WHERE media_done=0",
+            [],
+        )?;
+        #[cfg(not(windows))]
+        let _ = conn;
+        Ok(())
     }
 }

@@ -290,6 +290,7 @@ enum Cmd {
         zephium_core::resources::ResourceDone,
         ResourcePermit,
     ),
+    IssueFetchedRequest(ProfileId, Sender<Option<String>>),
     ImportMedia(
         ProfileId,
         zephium_core::resources::MediaImport,
@@ -567,17 +568,22 @@ impl SqliteStore {
 
     /// `dir` is the app data directory; the hub lays out `meta.sqlite` plus
     /// one `profile-<ulid>.sqlite` per profile inside it.
-    pub fn open(dir: impl AsRef<Path>) -> rusqlite::Result<Self> {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self, crate::StoreOpenError> {
         let mut hub = Hub::open(dir.as_ref().to_path_buf())?;
         // Fail before the shell/UI starts if even a compatibility snapshot
         // cannot be read. Startup must never turn storage failure into a new,
         // empty authoritative session.
         if let Err(error) = hub.load_authoritative() {
             if hub.recovery_reason().is_none() {
-                return Err(error);
+                return Err(error.into());
             }
         }
-        Self::spawn(hub)
+        Ok(Self::spawn(hub)?)
+    }
+
+    pub fn issue_fetched_request(&self, profile: ProfileId) -> Option<String> {
+        self.ask(|reply| Cmd::IssueFetchedRequest(profile, reply))
+            .flatten()
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
@@ -590,14 +596,14 @@ impl SqliteStore {
     pub fn open_with_windows_work_storage(
         dir: impl AsRef<Path>,
         storage: crate::WindowsWorkStorage,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, crate::StoreOpenError> {
         let mut hub = Hub::open_with_windows_work_storage(dir.as_ref().to_path_buf(), storage)?;
         if let Err(error) = hub.load_authoritative() {
             if hub.recovery_reason().is_none() {
-                return Err(error);
+                return Err(error.into());
             }
         }
-        Self::spawn(hub)
+        Ok(Self::spawn(hub)?)
     }
 
     fn spawn(hub: Hub) -> rusqlite::Result<Self> {
@@ -776,6 +782,21 @@ impl SqliteStore {
         }
         self.shutdown_clean.store(true, Ordering::Release);
         StoreShutdownOutcome::Clean
+    }
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        let on_another_thread = self
+            .lifecycle
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .join
+            .as_ref()
+            .is_some_and(|join| join.thread().id() != thread::current().id());
+        if on_another_thread {
+            let _ = self.shutdown_until(Instant::now() + STORE_RPC_TIMEOUT);
+        }
     }
 }
 
@@ -2157,6 +2178,16 @@ fn actor(
                 drop(admission);
                 done(response);
             }
+            Some(Cmd::IssueFetchedRequest(profile, reply)) => {
+                let request = if hub.knows(profile)
+                    || (flush(&mut hub, &mut pending) && hub.knows(profile))
+                {
+                    hub.issue_fetched_request(profile)
+                } else {
+                    None
+                };
+                let _ = reply.send(request);
+            }
             Some(Cmd::ImportMedia(profile, import, done, admission)) => {
                 let response = if !hub.knows(profile) && !flush(&mut hub, &mut pending) {
                     zephium_core::resources::ResourceResponse::Error {
@@ -2474,7 +2505,10 @@ fn actor(
                         request.as_ref(),
                         zephium_core::work::port::WorkRequest::Desk {
                             call: zephium_core::work::desk::DeskCall::ForgetMissingSpaces
-                                | zephium_core::work::desk::DeskCall::DeleteSpace { .. },
+                                | zephium_core::work::desk::DeskCall::DeleteSpace { .. }
+                                | zephium_core::work::desk::DeskCall::HeldList { .. }
+                                | zephium_core::work::desk::DeskCall::HeldDelete { .. }
+                                | zephium_core::work::desk::DeskCall::HeldMove { .. },
                             ..
                         }
                     );

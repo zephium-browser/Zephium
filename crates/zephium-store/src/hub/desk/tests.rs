@@ -161,33 +161,39 @@ fn erased(reply: Result<DeskReply, WorkError>) -> DeskErasure {
 }
 
 fn delete(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError> {
+    delete_confirmed(hub, desk, desk.revision)
+}
+
+fn delete_confirmed(
+    hub: &mut Hub,
+    desk: &WorkEnvironmentSnapshot,
+    expected: WorkRevision,
+) -> Result<DeskReply, WorkError> {
     call(
         hub,
         profile_number(desk),
         DeskCall::Delete {
             id: desk.id,
             space: desk.space,
-            expected: desk.revision,
+            expected,
         },
     )
 }
 
-/// Deletes the desk as it stands now, confirming what a person would see:
-/// its revision advanced by every search and page saved since.
-fn delete_current(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError> {
+fn read_confirmation(
+    hub: &mut Hub,
+    desk: &WorkEnvironmentSnapshot,
+) -> Result<WorkRevision, WorkError> {
     let DeskReply::Desk(record) = call(hub, profile_number(desk), DeskCall::Read { id: desk.id })?
     else {
         panic!("record")
     };
-    call(
-        hub,
-        profile_number(desk),
-        DeskCall::Delete {
-            id: desk.id,
-            space: desk.space,
-            expected: record.revision,
-        },
-    )
+    Ok(record.revision)
+}
+
+fn delete_current(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError> {
+    let expected = read_confirmation(hub, desk)?;
+    delete_confirmed(hub, desk, expected)
 }
 
 fn objective(hub: &mut Hub, profile: u128, id: u128) -> WorkSnapshot {
@@ -393,22 +399,24 @@ fn picture_path(
     desk_dir(hub, profile, desk).join(format!("{}.png", name.as_str()))
 }
 
-fn media(hub: &mut Hub, id: u128, content: &[u8], fetched: bool, related: &[ResourceId]) -> String {
+fn media(hub: &mut Hub, id: u128, width: u32, fetched: bool, related: &[ResourceId]) -> String {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(content));
+    let height = 2;
+    let content = png(width, height);
+    let digest = format!("{:x}", Sha256::digest(&content));
     hub.media
         .as_ref()
         .unwrap()
-        .put(P1.into(), &digest, content)
+        .put(P1.into(), &digest, &content)
         .unwrap();
     let origin = if fetched {
-        serde_json::json!({"kind":"fetched","url":"https://img.example/a.png","observed_at":"1"})
+        serde_json::json!({"kind":"fetched","url":"https://example.com/a.png","observed_at":"2026-11-23"})
     } else {
         serde_json::json!({"kind":"imported"})
     };
     let body = serde_json::json!({
         "title":"Picture","pinned":false,
-        "content":{"kind":"media","asset":{"version":1,"kind":"image","mime":"image/png","bytes":content.len(),"digest":digest,"name":"a.png","origin":origin}},
+        "content":{"kind":"media","asset":{"version":1,"kind":"image","mime":"image/png","bytes":content.len(),"digest":digest,"name":"a.png","origin":origin,"width":width,"height":height}},
         "related":related.iter().map(ToString::to_string).collect::<Vec<_>>()
     });
     sql(
@@ -501,7 +509,7 @@ fn an_exclusive_objective_goes_with_its_desk_and_a_running_one_refuses_everythin
         WorkEnvironmentReference::Objective { objective: idle.id },
     )
     .unwrap();
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert_eq!(erasure.works, vec![idle.id]);
     assert!(!work_exists(&mut hub, P1, idle.id));
     assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
@@ -517,7 +525,10 @@ fn an_exclusive_objective_goes_with_its_desk_and_a_running_one_refuses_everythin
     )
     .unwrap();
     let picture = pictured(&mut hub, &c, 9);
-    assert_eq!(delete(&mut hub, &c).err(), Some(WorkError::Conflict));
+    assert_eq!(
+        delete_current(&mut hub, &c).err(),
+        Some(WorkError::Conflict)
+    );
     assert!(desk_row(&mut hub, P1, c.id));
     assert!(work_exists(&mut hub, P1, running.id));
     assert_eq!(executions(&mut hub, running.id), 1);
@@ -538,11 +549,11 @@ fn only_fetched_media_no_one_else_holds_goes_and_imported_media_and_folders_stay
     let (temp, mut hub) = fixture();
     let a = new_desk(&mut hub, P1, 3);
     let b = new_desk(&mut hub, P1, 3);
-    let only = media(&mut hub, 71, b"only-here", true, &[]);
-    let shared = media(&mut hub, 72, b"shared", true, &[]);
-    let imported = media(&mut hub, 73, b"imported", false, &[]);
-    let linked = media(&mut hub, 74, b"linked", true, &[]);
-    media(&mut hub, 75, b"note", false, &[ResourceId::from(74)]);
+    let only = media(&mut hub, 71, 3, true, &[]);
+    let shared = media(&mut hub, 72, 4, true, &[]);
+    let imported = media(&mut hub, 73, 5, false, &[]);
+    let linked = media(&mut hub, 74, 6, true, &[]);
+    media(&mut hub, 75, 7, false, &[ResourceId::from(74)]);
     let folder = temp.path().join("granted");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("plan.txt"), b"kept").unwrap();
@@ -581,7 +592,7 @@ fn only_fetched_media_no_one_else_holds_goes_and_imported_media_and_folders_stay
             .blob_path(P1.into(), digest)
             .unwrap()
     };
-    let erasure = erased(delete(&mut hub, &desk));
+    let erasure = erased(delete_current(&mut hub, &desk));
     assert_eq!(erasure.media, vec![only.clone()]);
     assert!(!resource(&mut hub, 71));
     for kept in [72, 73, 74, 75] {
@@ -669,6 +680,8 @@ fn a_crash_between_commit_and_unlink_completes_on_reopen() {
         height: 2,
     };
     frames.put(P1.into(), &record, &png(3, 2)).unwrap();
+    #[cfg(feature = "work-execution")]
+    adversarial_tests::seed_work_picture(&mut hub, &idle);
     STOP_AFTER_ERASURE_COMMIT.with(|stop| stop.set(true));
     let erasure = erased(delete_current(&mut hub, &a));
     assert!(erasure.files_pending);
@@ -684,6 +697,8 @@ fn a_crash_between_commit_and_unlink_completes_on_reopen() {
     assert!(!picture.exists() && !desk_dir(&hub, P1, a.id).exists());
     assert!(frames.list(P1.into(), idle.id).is_empty());
     call(&mut hub, P1, DeskCall::OwnerOf { objective: idle.id }).unwrap();
+    #[cfg(feature = "work-execution")]
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &idle), 0);
     assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
 }
 
@@ -1423,6 +1438,7 @@ fn pictures_are_checked_named_by_node_and_read_back_exactly() {
 fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
     let (_temp, mut hub) = fixture();
     let a = new_desk(&mut hub, P1, 3);
+    let stale = read_confirmation(&mut hub, &a).unwrap();
     let renamed = change(
         &mut hub,
         &a,
@@ -1431,13 +1447,17 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
         },
     )
     .unwrap();
-    assert_eq!(delete(&mut hub, &a).err(), Some(WorkError::Conflict));
+    assert_eq!(
+        delete_confirmed(&mut hub, &a, stale).err(),
+        Some(WorkError::Conflict)
+    );
+    let expected = read_confirmation(&mut hub, &renamed).unwrap();
     let elsewhere = WorkEnvironmentSnapshot {
         space: 4.into(),
         ..renamed.clone()
     };
     assert_eq!(
-        delete(&mut hub, &elsewhere).err(),
+        delete_confirmed(&mut hub, &elsewhere, expected).err(),
         Some(WorkError::NotFound)
     );
     assert_eq!(
@@ -1447,7 +1467,7 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
             DeskCall::Delete {
                 id: renamed.id,
                 space: renamed.space,
-                expected: renamed.revision,
+                expected,
             },
             false,
         )
@@ -1465,8 +1485,11 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
         Some(WorkError::Conflict)
     );
     assert!(desk_row(&mut hub, P1, a.id));
-    assert_eq!(delete(&mut hub, &renamed).err(), None);
-    assert_eq!(delete(&mut hub, &renamed).err(), Some(WorkError::NotFound));
+    assert_eq!(delete_confirmed(&mut hub, &renamed, expected).err(), None);
+    assert_eq!(
+        delete_confirmed(&mut hub, &renamed, expected).err(),
+        Some(WorkError::NotFound)
+    );
 }
 
 #[test]
@@ -1528,7 +1551,19 @@ fn a_profile_holds_at_most_2048_desks() {
 }
 
 fn v41() -> Connection {
-    let mut conn = Connection::open_in_memory().unwrap();
+    migrate_to_v41(Connection::open_in_memory().unwrap())
+}
+
+fn registered_v41() -> (tempfile::TempDir, Connection) {
+    let (temp, hub) = fixture();
+    drop(hub);
+    let path = temp
+        .path()
+        .join(format!("profile-{}.sqlite", ProfileId::from(P1)));
+    (temp, migrate_to_v41(Connection::open(path).unwrap()))
+}
+
+fn migrate_to_v41(mut conn: Connection) -> Connection {
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     let at = crate::migrations::PROFILE
         .iter()
@@ -1565,7 +1600,7 @@ type DeskRow = (String, i64, i64, bool, bool);
 fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
     use crate::migrations::{apply, validate_current, PROFILE};
 
-    let mut conn = v41();
+    let (temp, mut conn) = registered_v41();
     let shared: WorkId = 80.into();
     legacy_work(&conn, shared, 5_000_000);
     let desk = |id: u128, title: &str, elements: Vec<WorkEnvironmentReference>| {
@@ -1694,8 +1729,15 @@ fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
         PROFILE.last().unwrap().version
     );
     assert_eq!(refs(&conn), derived);
-    assert_eq!(rows(&conn), stored);
+    assert!(rows(&conn).iter().all(|(_, _, _, indexed, _)| !indexed));
     assert_eq!(finds(&conn, "kyoto"), 1);
+    drop(conn);
+
+    let mut hub = open(temp.path());
+    let conn = hub.profile_conn(P1.into()).unwrap();
+    assert_eq!(refs(conn), derived);
+    assert_eq!(rows(conn), stored);
+    assert_eq!(finds(conn, "kyoto"), 1);
 }
 
 #[test]
@@ -1716,7 +1758,7 @@ fn an_unreadable_desk_makes_every_erasure_keep_shared_records() {
         "UPDATE work_environments SET body='{}',indexed=0 WHERE id=?1",
         &[&unreadable.id.to_string()],
     );
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert_eq!(erasure.desks, vec![a.id]);
     assert!(erasure.works.is_empty());
     assert!(work_exists(&mut hub, P1, work.id));
@@ -1954,7 +1996,7 @@ fn a_new_request_after_an_erasure_is_admitted_and_a_changed_replay_conflicts() {
         },
     )
     .unwrap();
-    erased(delete(&mut hub, &desk));
+    erased(delete_current(&mut hub, &desk));
     assert!(matches!(
         hub.import_media(P1.into(), import("desk-image-request-0001", png(4, 2))),
         ResourceResponse::Error {
@@ -2135,3 +2177,6 @@ mod adversarial_tests;
 
 #[path = "reconciliation_tests.rs"]
 mod reconciliation_tests;
+
+#[path = "rule_tests.rs"]
+mod rule_tests;

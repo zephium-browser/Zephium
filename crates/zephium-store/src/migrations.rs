@@ -23,6 +23,7 @@ pub struct Migration {
 
 // Bound both the merged schema and historical Work QA schemas during upgrade.
 const MAX_SCHEMA_OBJECTS: i64 = 192;
+const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -310,7 +311,13 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let count = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
         row.get::<_, i64>(0)
     })?;
-    if !(0..=MAX_SCHEMA_OBJECTS).contains(&count) {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let max_objects = if version == 44 {
+        MAX_PROFILE_V44_SCHEMA_OBJECTS
+    } else {
+        MAX_SCHEMA_OBJECTS
+    };
+    if !(0..=max_objects).contains(&count) {
         return Err(invalid_schema("database schema object count exceeds limit"));
     }
 
@@ -2954,7 +2961,7 @@ mod tests {
         (41, 0x98234ca2f9d7e6bb),
         (42, 0x0a776a657630d8f3),
         (43, 0x0bf3bbb551d0ab21),
-        (44, 0x951cc24328e8c975),
+        (44, 0xbc990b5f97093d63),
     ];
 
     #[test]

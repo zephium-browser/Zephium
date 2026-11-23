@@ -2,6 +2,11 @@
 //! erasure. Every erasure decides what goes from `work_environment_refs`
 //! inside the transaction that deletes; files follow only after commit.
 use super::environment_store::{read as read_desk, summary};
+#[path = "desk/delete_set.rs"]
+mod delete_set;
+use delete_set::{delete_confirmation, DeleteSet};
+#[path = "desk/held.rs"]
+mod held;
 use super::{db, revision, runtime_store, Hub};
 use crate::desk_pictures::{real_directory, remove_entry, DeskPictureStore, Found};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -93,44 +98,34 @@ pub(super) fn index_refs(
     snapshot: &WorkEnvironmentSnapshot,
 ) -> Result<(), WorkError> {
     let id = snapshot.id.to_string();
-    let wanted = element_refs(snapshot);
-    let held = tx
-        .prepare_cached("SELECT kind,target FROM work_environment_refs WHERE environment_id=?1")
-        .map_err(db)?
-        .query_map([&id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(db)?
-        .collect::<Result<BTreeSet<_>, _>>()
+    let mut wanted = element_refs(snapshot);
+    let mut searches = tx
+        .prepare_cached("SELECT CAST(id AS BLOB) FROM desk_searches WHERE environment_id=?1")
         .map_err(db)?;
-    let searches = tx
-        .prepare_cached("SELECT id FROM desk_searches WHERE environment_id=?1")
-        .map_err(db)?
-        .query_map([&id], |r| r.get::<_, String>(0))
-        .map_err(db)?
-        .collect::<Result<HashSet<_>, _>>()
-        .map_err(db)?;
-    for (kind, target) in &held {
-        let kept = wanted.contains(&(kind.clone(), target.clone()))
-            || (kind == "search" && searches.contains(target));
-        if !kept {
-            tx.prepare_cached(
-                "DELETE FROM work_environment_refs WHERE environment_id=?1 AND kind=?2 AND target=?3",
-            )
-            .map_err(db)?
-            .execute(params![id, kind, target])
-            .map_err(db)?;
+    let mut rows = searches.query([&id]).map_err(db)?;
+    while let Some(row) = rows.next().map_err(db)? {
+        let raw = row.get_ref(0).map_err(db)?;
+        if let Some(search) = raw
+            .as_blob()
+            .ok()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(SearchId::parse)
+        {
+            wanted.insert(("search".into(), search.to_string()));
         }
     }
-    for (kind, target) in &wanted {
-        if !held.contains(&(kind.clone(), target.clone())) {
-            tx.prepare_cached(
-                "INSERT INTO work_environment_refs(environment_id,kind,target) VALUES (?1,?2,?3)",
-            )
-            .map_err(db)?
-            .execute(params![id, kind, target])
-            .map_err(db)?;
-        }
+    tx.execute(
+        "DELETE FROM work_environment_refs WHERE environment_id=?1",
+        [&id],
+    )
+    .map_err(db)?;
+    let mut insert = tx
+        .prepare_cached(
+            "INSERT INTO work_environment_refs(environment_id,kind,target) VALUES (?1,?2,?3)",
+        )
+        .map_err(db)?;
+    for (kind, target) in wanted {
+        insert.execute(params![id, kind, target]).map_err(db)?;
     }
     Ok(())
 }
@@ -180,24 +175,22 @@ pub(super) fn opened(tx: &Transaction<'_>, id: WorkEnvironmentId) -> Result<(), 
 
 /// What was searched on the desk, for its history line. Addresses are left out.
 pub(super) fn asked(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: WorkEnvironmentId,
-) -> Result<Vec<(i64, String)>, WorkError> {
-    tx.prepare_cached(
-        "SELECT asked_ms, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text ELSE '' END FROM desk_searches WHERE environment_id=?1 AND kind!='address' ORDER BY asked_ms,id LIMIT ?3",
-    )
-    .map_err(db)?
-    .query_map(
-        params![
-            id.to_string(),
-            MAX_DESK_SEARCH_TEXT_BYTES as i64,
-            MAX_DESK_SEARCHES as i64
-        ],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .map_err(db)?
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(db)
+) -> Result<(Vec<(i64, String)>, u16), WorkError> {
+    let (searches, held) = desk_searches(tx, id)?;
+    Ok((
+        searches
+            .into_iter()
+            .filter(|search| search.kind != SearchKind::Address)
+            .filter_map(|search| {
+                i64::try_from(search.asked_ms)
+                    .ok()
+                    .map(|at| (at, search.text))
+            })
+            .collect(),
+        held,
+    ))
 }
 
 /// (opened, searches, pages, pictures) of one desk.
@@ -254,17 +247,11 @@ fn reindex(
         .map_err(db)?
         .execute([&key])
         .map_err(db)?;
+    let (searches, _) = desk_searches(tx, id)?;
+    let (pages, _) = desk_pages(tx, id)?;
     let mut texts = vec![title];
-    texts.extend(
-        tx.prepare_cached(
-            "SELECT text FROM desk_searches WHERE environment_id=?1 UNION ALL SELECT title FROM desk_pages WHERE environment_id=?1",
-        )
-        .map_err(db)?
-        .query_map([&key], |r| r.get::<_, String>(0))
-        .map_err(db)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db)?,
-    );
+    texts.extend(searches.into_iter().map(|search| search.text));
+    texts.extend(pages.into_iter().map(|page| page.title));
     let text = texts
         .iter()
         .filter(|text| !text.trim().is_empty())
@@ -349,56 +336,17 @@ pub(crate) fn backfill(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn reconcile_desks_v44(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    let original_bytes: i64 =
-        tx.query_row("SELECT bytes FROM desk_payload_usage WHERE id=1", [], |r| {
-            r.get(0)
-        })?;
     tx.execute_batch(include_str!("../desk_schema_v3.sql"))?;
-    let mut pages =
-        tx.prepare("SELECT coalesce(length(CAST(row_entry AS BLOB)),0) FROM desk_pages")?;
-    let mut entries = pages.query([])?;
-    let mut bytes = original_bytes;
-    while let Some(row) = entries.next()? {
-        bytes = bytes
-            .checked_add(row.get(0)?)
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-    }
-    tx.execute("UPDATE desk_payload_usage SET bytes=?1 WHERE id=1", [bytes])?;
-    tx.execute_batch(DESK_PAYLOAD_GROWTH)?;
-    let mut desks = tx.prepare(
-        "SELECT rowid, CAST(id AS BLOB), CAST(space_id AS BLOB), revision, indexed,
-                CASE WHEN length(CAST(body AS BLOB))<=?1 THEN CAST(body AS BLOB) END
-         FROM work_environments ORDER BY rowid",
+    super::super::work_record_media::retain_legacy_custody(tx)?;
+    tx.execute_batch(
+        "UPDATE desk_payload_usage SET bytes=
+           (SELECT coalesce(sum(length(CAST(text AS BLOB))+length(CAST(body AS BLOB))),0) FROM desk_searches)
+         + (SELECT coalesce(sum(length(CAST(url AS BLOB))+length(CAST(title AS BLOB))
+                      +length(CAST(host AS BLOB))+coalesce(length(CAST(row_entry AS BLOB)),0)),0) FROM desk_pages)
+         WHERE id=1;",
     )?;
-    let mut rows = desks.query([MAX_ENVIRONMENT_BODY_BYTES as i64])?;
-    while let Some(row) = rows.next()? {
-        let rowid: i64 = row.get(0)?;
-        let id: Vec<u8> = row.get(1)?;
-        let space: Vec<u8> = row.get(2)?;
-        let rev: i64 = row.get(3)?;
-        let indexed: bool = row.get(4)?;
-        let body: Option<Vec<u8>> = row.get(5)?;
-        let verified = indexed
-            && body
-                .as_deref()
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .and_then(|body| {
-                    crate::bounded_json::from_str::<WorkEnvironmentSnapshot>(body).ok()
-                })
-                .is_some_and(|desk| {
-                    desk.id.to_string().as_bytes() == id
-                        && desk.space.to_string().as_bytes() == space
-                        && desk.revision.get() as i64 == rev
-                        && desk.validate().is_ok()
-                });
-        tx.execute(
-            "UPDATE work_environments SET indexed=?2,confirmation_gen=created_gen WHERE rowid=?1",
-            params![rowid, verified],
-        )?;
-        if !verified {
-            tx.execute("DELETE FROM work_environment_refs WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1)", [rowid])?;
-        }
-    }
+    tx.execute_batch(DESK_PAYLOAD_GROWTH)?;
+    tx.execute_batch("UPDATE work_environments SET indexed=0,confirmation_gen=created_gen;")?;
     let mut works = tx.prepare("SELECT CAST(id AS BLOB) FROM works")?;
     let mut work_rows = works.query([])?;
     while let Some(row) = work_rows.next()? {
@@ -595,7 +543,7 @@ fn sweep(
     let tx = conn.transaction().map_err(unavailable)?;
     let mut victims = picture_rows(
         &tx,
-        "SELECT p.environment_id,p.name,p.mime,p.bytes,p.version FROM desk_pictures p JOIN work_environments e ON e.id=p.environment_id WHERE e.opened_ms<?1 ORDER BY p.seen_ms,p.environment_id,p.name LIMIT ?2",
+        "SELECT p.environment_id,p.name,p.mime,p.bytes,p.version FROM desk_pictures p JOIN work_environments e ON e.id=p.environment_id WHERE e.indexed=1 AND e.opened_ms<?1 ORDER BY p.seen_ms,p.environment_id,p.name LIMIT ?2",
         &[&stale_before, &(MAX_SWEEP_VICTIMS as i64 + 1)],
     )?;
     let mut more = victims.len() > MAX_SWEEP_VICTIMS;
@@ -658,7 +606,8 @@ fn make_room(
     while over(count, total) && victims.len() < budget {
         let batch = picture_rows(
             tx,
-            "SELECT environment_id,name,mime,bytes,version FROM desk_pictures WHERE NOT (environment_id IS ?1 AND name IS ?2) ORDER BY seen_ms,environment_id,name LIMIT ?3",
+            "SELECT environment_id,name,mime,bytes,version FROM desk_pictures p WHERE NOT (environment_id IS ?1 AND name IS ?2)
+             AND EXISTS(SELECT 1 FROM work_environments e WHERE e.id=p.environment_id AND e.indexed=1) ORDER BY seen_ms,environment_id,name LIMIT ?3",
             &[&keep_desk, &keep_name, &(MAX_SWEEP_VICTIMS as i64)],
         )?;
         if batch.is_empty() {
@@ -684,6 +633,14 @@ fn make_room(
     })
 }
 
+fn directory_empty(path: &Path) -> bool {
+    match real_directory(path) {
+        Ok(false) => true,
+        Ok(true) => std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()),
+        Err(_) => false,
+    }
+}
+
 fn remove_frames(
     conn: &Connection,
     frames: &Path,
@@ -704,7 +661,18 @@ fn remove_frames(
     for entry in entries.by_ref().take(MAX_FRAME_SCAN) {
         let entry = entry?;
         let Some((stem, record)) = frame_sidecar(&entry) else {
-            failed |= is_frame_sidecar(&entry);
+            failed |= is_named_frame(&entry, ".json");
+            if is_named_frame(&entry, ".png") {
+                let sidecar = entry.path().with_extension("json");
+                failed |= match sidecar.symlink_metadata() {
+                    Ok(metadata) => !metadata.is_file(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => !matches!(
+                        entry.path().symlink_metadata(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                    ),
+                    Err(_) => true,
+                };
+            }
             continue;
         };
         let (journaled, live): (bool, bool) = owed
@@ -723,9 +691,9 @@ fn remove_frames(
     Ok(())
 }
 
-fn is_frame_sidecar(entry: &std::fs::DirEntry) -> bool {
+fn is_named_frame(entry: &std::fs::DirEntry, extension: &str) -> bool {
     entry.file_name().to_str().is_some_and(|name| {
-        name.strip_suffix(".json")
+        name.strip_suffix(extension)
             .and_then(|stem| stem.split_once('-'))
             .is_some_and(|(attempt, step)| {
                 WorkAttemptId::parse(attempt).is_some() && WorkStepId::parse(step).is_some()
@@ -771,8 +739,27 @@ fn finish_files(
     if desk_exists(conn, desk)? {
         return Ok(false);
     }
+    let key = desk.to_string();
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM desk_held_cleanup WHERE raw_id=CAST(?1 AS BLOB) AND reason=0)",
+        [&key], |row| row.get::<_, bool>(0),
+    ).map_err(db)? {
+        return Ok(false);
+    }
+    if conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM desk_fetched_cleanup WHERE environment_id=?1)",
+            [&key],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db)?
+    {
+        return Ok(false);
+    }
+    if !recheck_held_refs(conn, desk)? {
+        return Ok(false);
+    }
     if let Some((pictures, frames)) = files {
-        let key = desk.to_string();
         let has_works: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM desk_erasure_works WHERE environment_id=?1)",
@@ -786,9 +773,11 @@ fn finish_files(
             return Ok(false);
         }
     }
-    if !recheck_held_refs(conn, desk)? {
-        return Ok(false);
-    }
+    conn.execute(
+        "DELETE FROM desk_held_cleanup WHERE raw_id=CAST(?1 AS BLOB)",
+        [&key],
+    )
+    .map_err(db)?;
     conn.execute(
         "UPDATE desk_erasure SET files_done=1 WHERE environment_id=?1",
         [desk.to_string()],
@@ -964,23 +953,43 @@ pub(in crate::hub) fn maintain(
     let rows: &Connection = conn;
     let judged = pictures.scan_turn(profile, |found| {
         let removable = match found {
-            Found::Desk(desk) => desk_exists(rows, *desk).map(|exists| !exists),
+            Found::Desk(desk) => rows
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM work_environments WHERE id=?1)
+                   AND NOT EXISTS(SELECT 1 FROM desk_held_cleanup WHERE raw_id=CAST(?1 AS BLOB))",
+                    [desk.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(db),
             Found::File {
                 desk,
                 name,
                 mime,
                 version,
                 ..
-            } => picture_row(
-                rows,
-                &Picture {
-                    desk: *desk,
-                    name: name.clone(),
-                    mime: *mime,
-                    version: *version,
-                },
-            )
-            .map(|held| !held),
+            } => rows
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM work_environments WHERE id=?1 AND indexed=0)
+                  OR EXISTS(SELECT 1 FROM desk_held_cleanup WHERE raw_id=CAST(?1 AS BLOB))",
+                    [desk.to_string()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(db)
+                .and_then(|protected| {
+                    if protected {
+                        return Ok(false);
+                    }
+                    picture_row(
+                        rows,
+                        &Picture {
+                            desk: *desk,
+                            name: name.clone(),
+                            mime: *mime,
+                            version: *version,
+                        },
+                    )
+                    .map(|held| !held)
+                }),
             Found::Temporary(_) => Ok(true),
         };
         removable.map_err(|_| std::io::Error::other("desk rows unavailable"))
@@ -991,8 +1000,7 @@ pub(in crate::hub) fn maintain(
 }
 
 /// Which desks one erasure removes. Generations come from the meta counter
-/// that every process start and session commit advances; the clock only
-/// ever withholds a desk, never admits one.
+/// that every process start and session commit advances.
 enum Doomed {
     One {
         id: WorkEnvironmentId,
@@ -1013,7 +1021,6 @@ enum Doomed {
         profile: ProfileId,
         kept: Vec<SpaceId>,
         session: i64,
-        before_ms: i64,
         opened: i64,
     },
     /// Empty desks no window shows. `older` limits automatic tidying to
@@ -1022,7 +1029,7 @@ enum Doomed {
         profile: ProfileId,
         only: Option<WorkEnvironmentId>,
         keep: Vec<WorkEnvironmentId>,
-        older: Option<(i64, i64)>,
+        older: Option<i64>,
     },
 }
 
@@ -1031,7 +1038,43 @@ fn id_list<T: ToString>(ids: &[T]) -> Result<String, WorkError> {
         .map_err(|_| WorkError::Invalid)
 }
 
-fn canonical_desk_id(row: &[u8]) -> Option<WorkEnvironmentId> {
+pub(in crate::hub) fn verify_desks(
+    conn: &mut Connection,
+    profile: ProfileId,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut statement = tx.prepare(
+            "SELECT rowid, CAST(id AS BLOB) FROM work_environments ORDER BY rowid LIMIT ?1",
+        )?;
+        let mut rows = statement.query([MAX_DESKS_PER_PROFILE + 1])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            count += 1;
+            if count > MAX_DESKS_PER_PROFILE {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            let rowid: i64 = row.get(0)?;
+            let raw = row
+                .get_ref(1)?
+                .as_blob()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let snapshot = canonical_desk_id(raw).and_then(|id| read_desk(&tx, profile, id).ok());
+            if let Some(snapshot) = &snapshot {
+                index_refs(&tx, snapshot).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                reindex(&tx, snapshot.id, Some(&snapshot.title))
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            }
+            tx.execute(
+                "UPDATE work_environments SET indexed=?2 WHERE rowid=?1",
+                params![rowid, snapshot.is_some()],
+            )?;
+        }
+    }
+    tx.commit()
+}
+
+pub(super) fn canonical_desk_id(row: &[u8]) -> Option<WorkEnvironmentId> {
     std::str::from_utf8(row)
         .ok()
         .and_then(WorkEnvironmentId::parse)
@@ -1052,9 +1095,18 @@ fn parse_ids(rows: Vec<Vec<u8>>) -> (Vec<WorkEnvironmentId>, u16) {
     (ids, held)
 }
 
+#[cfg(test)]
 fn select_doomed(
     tx: &Transaction<'_>,
     doomed: &Doomed,
+) -> Result<(Vec<WorkEnvironmentId>, bool, u16), WorkError> {
+    select_doomed_with_media(tx, doomed, &[])
+}
+
+fn select_doomed_with_media(
+    tx: &Transaction<'_>,
+    doomed: &Doomed,
+    media: &[[u8; 32]],
 ) -> Result<(Vec<WorkEnvironmentId>, bool, u16), WorkError> {
     let limit = MAX_DESKS_PER_PROFILE as i64 + 1;
     let rows =
@@ -1067,11 +1119,7 @@ fn select_doomed(
                 .map_err(db)
         };
     let (profile, selected) = match doomed {
-        Doomed::One {
-            id,
-            space,
-            expected,
-        } => {
+        Doomed::One { id, space, expected } => {
             let (stored_space, indexed): (String, bool) = tx
                 .query_row(
                     "SELECT space_id,indexed FROM work_environments WHERE id=?1",
@@ -1087,7 +1135,7 @@ fn select_doomed(
             if !indexed {
                 return Err(WorkError::Unavailable);
             }
-            if delete_confirmation(tx, *id)? != *expected {
+            if delete_confirmation(tx, *id, media)? != *expected {
                 return Err(WorkError::Conflict);
             }
             return Ok((vec![*id], false, 0));
@@ -1100,28 +1148,26 @@ fn select_doomed(
             profile,
             kept,
             session,
-            before_ms,
             opened,
         } => (*profile, rows(
-            "SELECT CAST(id AS BLOB),indexed FROM work_environments WHERE space_id NOT IN (SELECT value FROM json_each(?1)) AND created_gen<?2 AND created_gen<?3 AND created_ms<?4 ORDER BY id LIMIT ?5",
-            &[&id_list(kept)?, session, opened, before_ms, &limit],
+            "SELECT CAST(id AS BLOB),indexed FROM work_environments WHERE space_id NOT IN (SELECT value FROM json_each(?1)) AND created_gen<?2 AND created_gen<?3 ORDER BY id LIMIT ?4",
+            &[&id_list(kept)?, session, opened, &limit],
         )?),
         Doomed::Untouched { profile, only, keep, older } => (*profile, rows(
             "SELECT CAST(id AS BLOB),indexed FROM work_environments e WHERE revision=1 AND content_writes=0 AND indexed=1
                 AND (?1 IS NULL OR id=?1) AND id NOT IN (SELECT value FROM json_each(?2))
-                AND (?3 IS NULL OR (created_gen<?3 AND created_ms<?4))
+                AND (?3 IS NULL OR created_gen<?3)
                 AND NOT EXISTS (SELECT 1 FROM work_environment_selection s WHERE s.environment_id=e.id)
                 AND CASE WHEN json_valid(body) THEN json_array_length(body,'$.elements')=0 AND json_array_length(body,'$.areas')=0 ELSE 0 END
                 AND NOT EXISTS (SELECT 1 FROM work_environment_refs r WHERE r.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_searches s WHERE s.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pages p WHERE p.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pictures p WHERE p.environment_id=e.id)
-             ORDER BY id LIMIT ?5",
+             ORDER BY id LIMIT ?4",
             &[
                 &only.map(|id| id.to_string()),
                 &id_list(keep)?,
-                &older.map(|o| o.0),
-                &older.map(|o| o.1),
+                older,
                 &limit,
             ],
         )?),
@@ -1142,7 +1188,8 @@ fn select_doomed(
             continue;
         }
         if read_desk(tx, profile, id).is_ok()
-            && read_record(tx, id).is_ok_and(|record| record.unreadable == 0)
+            && desk_searches(tx, id).is_ok_and(|(_, held)| held == 0)
+            && desk_pages(tx, id).is_ok_and(|(_, held)| held == 0)
         {
             ids.push(id);
         } else {
@@ -1185,12 +1232,116 @@ pub(in crate::hub) fn erased_request(
             hex_bytes(&digest).ok_or(rusqlite::Error::InvalidQuery)?,
         )));
     }
-    Ok(ledger
-        .retired_generation
-        .filter(|horizon| {
-            request_generation(request).is_none_or(|generation| generation <= *horizon)
-        })
-        .map(|_| ErasedRequest::Retired))
+    let signed = signed_request_generation(conn, request)?;
+    let retired = if let Some(sequence) = signed {
+        let horizon = setting_u64(conn, RETIRED_MEDIA_SEQUENCE)?.unwrap_or(0);
+        sequence <= horizon
+    } else {
+        request.starts_with(MEDIA_SEQUENCE_PREFIX)
+            || ledger.retired_generation.is_some_and(|horizon| {
+                request_generation(request).is_none_or(|generation| generation <= horizon)
+            })
+    };
+    Ok(retired.then_some(ErasedRequest::Retired))
+}
+
+const MEDIA_SEQUENCE_PREFIX: &str = "fetched-sequence-";
+const MEDIA_SEQUENCE: &str = "desk_media_sequence";
+const MEDIA_SEQUENCE_KEY: &str = "desk_media_sequence_secret";
+const RETIRED_MEDIA_SEQUENCE: &str = "desk_media_sequence_retired";
+
+fn setting_u64(conn: &Connection, key: &str) -> rusqlite::Result<Option<u64>> {
+    conn.query_row(
+        "SELECT CASE WHEN length(value)<=20 THEN value END FROM settings WHERE key=?1",
+        [key],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|value| value.parse().map_err(|_| rusqlite::Error::InvalidQuery))
+    .transpose()
+}
+
+fn set_text(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+    Ok(())
+}
+
+fn sequence_secret(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT CASE WHEN length(value)=52 THEN value END FROM settings WHERE key=?1",
+        [MEDIA_SEQUENCE_KEY],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn signed_media_request(secret: &str, sequence: u64) -> String {
+    let mut hash = Sha256::new();
+    hash.update(secret);
+    hash.update(MEDIA_SEQUENCE_PREFIX);
+    hash.update(sequence.to_be_bytes());
+    format!("{MEDIA_SEQUENCE_PREFIX}{sequence}-{:x}", hash.finalize())
+}
+
+fn signed_request_generation(conn: &Connection, request: &str) -> rusqlite::Result<Option<u64>> {
+    let Some((sequence, _)) = request
+        .strip_prefix(MEDIA_SEQUENCE_PREFIX)
+        .and_then(|text| text.split_once('-'))
+    else {
+        return Ok(None);
+    };
+    let Ok(sequence) = sequence.parse::<u64>() else {
+        return Ok(None);
+    };
+    Ok(sequence_secret(conn)?
+        .filter(|secret| signed_media_request(secret, sequence) == request)
+        .map(|_| sequence))
+}
+
+fn record_retired_media_sequence(conn: &Connection, sequence: u64) -> rusqlite::Result<()> {
+    let last = setting_u64(conn, RETIRED_MEDIA_SEQUENCE)?.unwrap_or(0);
+    set_text(
+        conn,
+        RETIRED_MEDIA_SEQUENCE,
+        &last.max(sequence).to_string(),
+    )
+}
+
+pub(in crate::hub) fn issue_media_request(conn: &mut Connection) -> rusqlite::Result<String> {
+    let tx = conn.transaction()?;
+    let sequence = setting_u64(&tx, MEDIA_SEQUENCE)?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let secret = match sequence_secret(&tx)? {
+        Some(secret) => secret,
+        None => {
+            let secret = format!(
+                "{}{}",
+                WorkEnvironmentId::generate(),
+                WorkEnvironmentId::generate()
+            );
+            set_text(&tx, MEDIA_SEQUENCE_KEY, &secret)?;
+            secret
+        }
+    };
+    set_text(&tx, MEDIA_SEQUENCE, &sequence.to_string())?;
+    tx.commit()?;
+    Ok(signed_media_request(&secret, sequence))
+}
+
+pub(in crate::hub) fn retire_media_alias(
+    conn: &Connection,
+    request: &str,
+) -> rusqlite::Result<bool> {
+    let Some(sequence) = signed_request_generation(conn, request)? else {
+        return Ok(false);
+    };
+    record_retired_media_sequence(conn, sequence)?;
+    Ok(conn.execute(
+        "DELETE FROM user_resource_receipts WHERE request_id=?1",
+        [request],
+    )? == 1)
 }
 
 fn request_generation(request: &str) -> Option<u64> {
@@ -1218,8 +1369,8 @@ fn erased_requests(conn: &Connection) -> rusqlite::Result<ErasedRequests> {
         match crate::bounded_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)? {
             StoredErasedRequests::Current(ledger) => ledger,
             StoredErasedRequests::Legacy(receipts) => ErasedRequests {
+                retired_generation: (receipts.len() == MAX_ERASED_REQUESTS).then_some(u64::MAX),
                 receipts,
-                retired_generation: None,
             },
         };
     if ledger.receipts.len() > MAX_ERASED_REQUESTS {
@@ -1269,11 +1420,12 @@ fn remember_erased_requests(tx: &Transaction<'_>, resource: &str) -> Result<(), 
             digest.iter().map(|byte| format!("{byte:02x}")).collect(),
         ));
         if ledger.receipts.len() > MAX_ERASED_REQUESTS {
-            let now = u64::try_from(now_ms()?).map_err(unavailable)?;
             let (id, _) = ledger.receipts.remove(0);
-            let generation = request_generation(&id).unwrap_or(now);
-            ledger.retired_generation =
-                Some(ledger.retired_generation.unwrap_or(0).max(generation));
+            if let Some(sequence) = signed_request_generation(tx, &id).map_err(db)? {
+                record_retired_media_sequence(tx, sequence).map_err(db)?;
+            } else {
+                ledger.retired_generation = Some(u64::MAX);
+            }
         }
     }
     if !changed {
@@ -1333,14 +1485,23 @@ fn write_erased_work_filter(tx: &Transaction<'_>, filter: &[u8]) -> rusqlite::Re
     Ok(())
 }
 
-fn remember_erased_works(tx: &Transaction<'_>, works: &[WorkId]) -> Result<(), WorkError> {
-    if works.is_empty() {
-        return Ok(());
+pub(super) fn retire_work(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    expected: WorkRevision,
+) -> Result<(), WorkError> {
+    if tx
+        .execute(
+            "DELETE FROM works WHERE id=?1 AND revision=?2",
+            params![work.to_string(), expected.get() as i64],
+        )
+        .map_err(db)?
+        != 1
+    {
+        return Err(WorkError::Conflict);
     }
     let mut filter = erased_work_filter(tx).map_err(db)?;
-    for work in works {
-        mark_erased_work(&mut filter, *work);
-    }
+    mark_erased_work(&mut filter, work);
     write_erased_work_filter(tx, &filter).map_err(db)
 }
 
@@ -1365,13 +1526,118 @@ fn requires_frame_custody(
 /// references. While any other desk's references are unknown, nothing
 /// shared goes at all. `custody` says whether an erased work may still have
 /// protected record media that a capable store must remove later.
+pub(in crate::hub) fn record_media_cleanup(
+    conn: &Connection,
+    work: WorkId,
+    protected: bool,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO desk_record_media_cleanup VALUES (?1,?2)
+         ON CONFLICT(work_id) DO UPDATE SET protected_media=max(protected_media,excluded.protected_media)",
+        params![work.to_string(), protected],
+    )?;
+    Ok(())
+}
+
+fn delete_fetched(tx: &Transaction<'_>, target: &str) -> Result<(), WorkError> {
+    remember_erased_requests(tx, target)?;
+    tx.execute(
+        "DELETE FROM user_resource_receipts WHERE resource_id=?1",
+        [target],
+    )
+    .map_err(db)?;
+    tx.execute(
+        "DELETE FROM user_resources WHERE id=?1 AND kind='media'",
+        [target],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+pub(in crate::hub) fn resume_fetched_cleanup(
+    conn: &mut Connection,
+    after: &mut Option<String>,
+) -> Result<bool, WorkError> {
+    use delete_set::{FetchedOwnership, ResourceInventory};
+    let tx = conn.transaction().map_err(db)?;
+    let pending = tx
+        .prepare_cached(
+            "SELECT resource_id FROM desk_fetched_cleanup WHERE (?1 IS NULL OR resource_id>?1)
+         ORDER BY resource_id LIMIT ?2",
+        )
+        .map_err(db)?
+        .query_map(params![after.as_deref(), MAX_DESKS_PER_ERASURE], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    *after = if pending.len() == MAX_DESKS_PER_ERASURE {
+        pending.last().cloned()
+    } else {
+        None
+    };
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let inventory = ResourceInventory::load(&tx)?;
+    let mut retired = false;
+    for target in pending {
+        let held: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_environment_refs WHERE kind='resource' AND target=?1)
+              OR EXISTS(SELECT 1 FROM work_environments WHERE indexed=0)",
+            [&target],
+            |row| row.get(0),
+        ).map_err(db)?;
+        if !held {
+            match inventory.ownership(&target) {
+                FetchedOwnership::Exclusive(_) => {
+                    delete_fetched(&tx, &target)?;
+                    retired = true;
+                }
+                FetchedOwnership::Other => {
+                    tx.execute(
+                        "DELETE FROM desk_fetched_cleanup WHERE resource_id=?1",
+                        [&target],
+                    )
+                    .map_err(db)?;
+                }
+                FetchedOwnership::Uncertain => {}
+            }
+        }
+    }
+    tx.commit().map_err(db)?;
+    Ok(retired)
+}
+
+struct MediaCustody {
+    pending: bool,
+    protected: bool,
+}
+
+impl From<(bool, bool)> for MediaCustody {
+    fn from((pending, protected): (bool, bool)) -> Self {
+        Self { pending, protected }
+    }
+}
+
+#[cfg(test)]
 fn commit_erasure(
     conn: &mut Connection,
     doomed: &Doomed,
     custody: impl Fn(WorkId) -> bool,
 ) -> Result<DeskErasure, WorkError> {
+    commit_erasure_with_media(conn, doomed, &[], |work| (custody(work), false).into())
+}
+
+fn commit_erasure_with_media(
+    conn: &mut Connection,
+    doomed: &Doomed,
+    media: &[[u8; 32]],
+    custody: impl Fn(WorkId) -> MediaCustody,
+) -> Result<DeskErasure, WorkError> {
     let tx = conn.transaction().map_err(unavailable)?;
-    let (desks, more, held) = select_doomed(&tx, doomed)?;
+    let (desks, more, held) = select_doomed_with_media(&tx, doomed, media)?;
     if desks.is_empty() {
         return Ok(DeskErasure {
             held,
@@ -1379,83 +1645,24 @@ fn commit_erasure(
             ..DeskErasure::default()
         });
     }
-    let set = id_list(&desks)?;
-    let unknown: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM work_environments WHERE indexed=0 AND id NOT IN (SELECT value FROM json_each(?1)))",
-            [&set],
-            |r| r.get(0),
-        )
-        .map_err(db)?;
-    let mut works = vec![];
-    let mut media = vec![];
-    if !unknown {
-        let exclusive = |kind: &str| -> Result<Vec<String>, WorkError> {
-            tx.prepare(
-                "SELECT DISTINCT r.target FROM work_environment_refs r WHERE r.kind=?2 AND r.environment_id IN (SELECT value FROM json_each(?1))
-                 AND NOT EXISTS (SELECT 1 FROM work_environment_refs o WHERE o.kind=?2 AND o.target=r.target AND o.environment_id NOT IN (SELECT value FROM json_each(?1)))
-                 ORDER BY r.target",
-            )
-            .map_err(db)?
-            .query_map(params![set, kind], |r| r.get::<_, String>(0))
-            .map_err(db)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db)
-        };
-        for target in exclusive("objective")? {
-            let work = WorkId::parse(&target).ok_or(WorkError::Unavailable)?;
-            let Some(current) = tx
-                .query_row("SELECT revision FROM works WHERE id=?1", [&target], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .optional()
-                .map_err(db)?
-            else {
-                continue;
-            };
-            runtime_store::require_idle(&tx, work, revision(current)?)?;
-            tx.execute("DELETE FROM works WHERE id=?1", [&target])
-                .map_err(db)?;
-            works.push(work);
-        }
-        for target in exclusive("resource")? {
-            let fetched: Option<Option<String>> = tx
-                .query_row(
-                    "SELECT json_extract(u.body,'$.content.asset.digest') FROM user_resources u
-                     WHERE u.id=?1 AND u.kind='media' AND u.pinned=0
-                       AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 0 END
-                       AND NOT EXISTS (SELECT 1 FROM user_resources x WHERE x.id!=u.id AND CASE WHEN json_valid(x.body) THEN EXISTS(SELECT 1 FROM json_each(x.body,'$.related') j WHERE j.value=u.id) ELSE 1 END)",
-                    [&target],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db)?;
-            let Some(digest) = fetched else {
-                continue;
-            };
-            remember_erased_requests(&tx, &target)?;
-            tx.execute(
-                "DELETE FROM user_resource_receipts WHERE resource_id=?1",
-                [&target],
-            )
-            .map_err(db)?;
-            tx.execute(
-                "DELETE FROM user_resources WHERE id=?1 AND kind='media'",
-                [&target],
-            )
-            .map_err(db)?;
-            if let Some(digest) = digest.filter(|d| super::super::media::valid_digest(d)) {
-                media.push(digest.to_ascii_lowercase());
-            }
-        }
+    let set = DeleteSet::load(&tx, &desks)?;
+    let mut works = Vec::new();
+    let mut media = Vec::new();
+    for (work, current) in set.works {
+        runtime_store::require_idle(&tx, work, current)?;
+        retire_work(&tx, work, current)?;
+        works.push(work);
     }
-    remember_erased_works(&tx, &works)?;
-    let owed: Vec<(WorkId, bool)> = works.iter().map(|work| (*work, custody(*work))).collect();
+    for (target, digest) in set.resources {
+        delete_fetched(&tx, &target)?;
+        media.push(digest);
+    }
+    let owed: Vec<_> = works.iter().map(|work| (*work, custody(*work))).collect();
     let recorded = now_ms()?;
     for (index, desk) in desks.iter().enumerate() {
         let key = desk.to_string();
         // An entry an older incarnation left is claimed, keeping its works.
-        let works_pending = index == 0 && owed.iter().any(|(_, owed)| *owed);
+        let works_pending = index == 0 && owed.iter().any(|(_, owed)| owed.pending);
         tx.execute(
             "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,?2,0,?3)
              ON CONFLICT(environment_id) DO UPDATE SET files_done=0,works_done=min(works_done,excluded.works_done)",
@@ -1463,7 +1670,14 @@ fn commit_erasure(
         )
         .map_err(db)?;
     }
-    if unknown {
+    for target in set.deferred_resources {
+        tx.execute(
+            "INSERT OR IGNORE INTO desk_fetched_cleanup(resource_id,environment_id) VALUES (?1,?2)",
+            params![target, desks[0].to_string()],
+        )
+        .map_err(db)?;
+    }
+    if set.unknown_desks {
         for desk in &desks {
             remember_held_refs(&tx, *desk)?;
         }
@@ -1482,9 +1696,16 @@ fn commit_erasure(
         tx.execute(
             "INSERT INTO desk_erasure_works(environment_id,work_id,media_done) VALUES (?1,?2,?3)
              ON CONFLICT(environment_id,work_id) DO UPDATE SET media_done=min(media_done,excluded.media_done)",
-            params![desks[0].to_string(), work.to_string(), !owed],
+            params![desks[0].to_string(), work.to_string(), !owed.pending],
         )
         .map_err(db)?;
+        if owed.protected {
+            tx.execute(
+                "INSERT OR IGNORE INTO desk_protected_erasure VALUES (?1,?2)",
+                params![desks[0].to_string(), work.to_string()],
+            )
+            .map_err(db)?;
+        }
     }
     tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
     Ok(DeskErasure {
@@ -1582,7 +1803,48 @@ fn read_desk_rows<T>(
     Ok((found, unreadable))
 }
 
-fn read_record(conn: &Connection, id: WorkEnvironmentId) -> Result<DeskRecord, WorkError> {
+fn desk_searches(
+    conn: &Connection,
+    id: WorkEnvironmentId,
+) -> Result<(Vec<DeskSearch>, u16), WorkError> {
+    let mut searches = conn.prepare(
+        "SELECT CASE WHEN length(CAST(id AS BLOB))=16 THEN id END, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text END, CAST(kind AS TEXT), CAST(engine AS TEXT), asked_ms, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body END FROM desk_searches WHERE environment_id=?1 ORDER BY asked_ms,id LIMIT ?4",
+    ).map_err(db)?;
+    let rows = searches
+        .query(params![
+            id.to_string(),
+            MAX_DESK_SEARCH_TEXT_BYTES as i64,
+            MAX_DESK_SEARCH_BODY_BYTES as i64,
+            MAX_DESK_SEARCHES as i64,
+        ])
+        .map_err(db)?;
+    read_desk_rows(rows, read_search)
+}
+
+pub(super) fn desk_pages(
+    conn: &Connection,
+    id: WorkEnvironmentId,
+) -> Result<(Vec<DeskPage>, u16), WorkError> {
+    let mut pages = conn.prepare(
+        "SELECT id,search_id,parent_id,row_slot,row_entry,tab_id, CASE WHEN length(CAST(url AS BLOB))<=?2 THEN url END, CASE WHEN length(CAST(title AS BLOB))<=?3 THEN title END, CASE WHEN length(CAST(host AS BLOB))<=?4 THEN host END, opened_ms,closed_ms FROM desk_pages WHERE environment_id=?1 ORDER BY opened_ms,id LIMIT ?5",
+    ).map_err(db)?;
+    let rows = pages
+        .query(params![
+            id.to_string(),
+            MAX_DESK_PAGE_URL_BYTES as i64,
+            MAX_DESK_PAGE_TITLE_BYTES as i64,
+            MAX_DESK_PAGE_HOST_BYTES as i64,
+            MAX_DESK_PAGES as i64,
+        ])
+        .map_err(db)?;
+    read_desk_rows(rows, read_page)
+}
+
+fn read_record(
+    conn: &Connection,
+    id: WorkEnvironmentId,
+    media: &[[u8; 32]],
+) -> Result<DeskRecord, WorkError> {
     let key = id.to_string();
     let (space, dropped): (String, bool) = conn
         .query_row(
@@ -1593,78 +1855,20 @@ fn read_record(conn: &Connection, id: WorkEnvironmentId) -> Result<DeskRecord, W
         .optional()
         .map_err(db)?
         .ok_or(WorkError::NotFound)?;
-    let mut searches = conn.prepare(
-        "SELECT CASE WHEN length(CAST(id AS BLOB))=16 THEN id END, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text END, CAST(kind AS TEXT), CAST(engine AS TEXT), asked_ms, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body END FROM desk_searches WHERE environment_id=?1 ORDER BY asked_ms,id LIMIT ?4",
-    ).map_err(db)?;
-    let (searches, bad_searches) = read_desk_rows(
-        searches
-            .query(params![
-                key,
-                MAX_DESK_SEARCH_TEXT_BYTES as i64,
-                MAX_DESK_SEARCH_BODY_BYTES as i64,
-                MAX_DESK_SEARCHES as i64,
-            ])
-            .map_err(db)?,
-        read_search,
-    )?;
-    let mut pages = conn.prepare(
-        "SELECT id,search_id,parent_id,row_slot,row_entry,tab_id, CASE WHEN length(CAST(url AS BLOB))<=?2 THEN url END, CASE WHEN length(CAST(title AS BLOB))<=?3 THEN title END, CASE WHEN length(CAST(host AS BLOB))<=?4 THEN host END, opened_ms,closed_ms FROM desk_pages WHERE environment_id=?1 ORDER BY opened_ms,id LIMIT ?5",
-    ).map_err(db)?;
-    let (pages, bad_pages) = read_desk_rows(
-        pages
-            .query(params![
-                key,
-                MAX_DESK_PAGE_URL_BYTES as i64,
-                MAX_DESK_PAGE_TITLE_BYTES as i64,
-                MAX_DESK_PAGE_HOST_BYTES as i64,
-                MAX_DESK_PAGES as i64,
-            ])
-            .map_err(db)?,
-        read_page,
-    )?;
+    let (searches, bad_searches) = desk_searches(conn, id)?;
+    let (pages, bad_pages) = desk_pages(conn, id)?;
     Ok(DeskRecord {
         id,
         space: SpaceId::parse(&space).ok_or(WorkError::Unavailable)?,
-        revision: delete_confirmation(conn, id)?,
+        revision: delete_confirmation(conn, id, media)?,
         searches,
         pages,
         pictures_dropped: dropped,
-        unreadable: bad_searches.saturating_add(bad_pages),
+        unreadable: bad_searches
+            .saturating_add(bad_pages)
+            .saturating_add(list_pictures(conn, id)?.1),
     })
 }
-
-fn delete_confirmation(
-    conn: &Connection,
-    environment: WorkEnvironmentId,
-) -> Result<WorkRevision, WorkError> {
-    let (semantic, writes, generation, anchor, created): (i64, i64, Option<i64>, Option<i64>, i64) =
-        conn.query_row(
-            "SELECT revision,content_writes,created_gen,confirmation_gen,created_ms
-             FROM work_environments WHERE id=?1",
-            [environment.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .map_err(db)?;
-    let combined = semantic.saturating_add(writes);
-    // A closed time and a tab binding are presentation state. They do not
-    // enter the confirmation or advance its content counter.
-    if created > 0 && generation == anchor && (combined == i64::MAX || writes == 0) {
-        return revision(combined);
-    }
-    let mut hash = Sha256::new();
-    hash.update(environment.to_string());
-    hash.update(generation.unwrap_or(-1).to_be_bytes());
-    hash.update(created.to_be_bytes());
-    hash.update(semantic.to_be_bytes());
-    hash.update(writes.to_be_bytes());
-    let mut prefix = [0; 8];
-    prefix.copy_from_slice(&hash.finalize()[..8]);
-    let scoped =
-        u64::from_be_bytes(prefix) % (DELETE_CONFIRMATION_RANGE - 1) + DELETE_CONFIRMATION_RANGE;
-    WorkRevision::new(scoped).ok_or(WorkError::Unavailable)
-}
-
-const DELETE_CONFIRMATION_RANGE: u64 = 1 << 62;
 
 pub(super) fn reserve_desk_revision(
     tx: &Transaction<'_>,
@@ -1684,27 +1888,6 @@ pub(super) fn reserve_desk_revision(
         .and_then(|combined| combined.checked_add(content_increment))
         .ok_or(WorkError::Capacity)?;
     Ok(())
-}
-
-pub(in crate::hub) fn reserve_resource_confirmation(
-    tx: &Transaction<'_>,
-    resource: &str,
-) -> rusqlite::Result<bool> {
-    let exhausted: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM work_environment_refs r JOIN work_environments e ON e.id=r.environment_id
-          WHERE r.kind='resource' AND r.target=?1 AND e.content_writes>=9223372036854775807-e.revision)",
-        [resource],
-        |row| row.get(0),
-    )?;
-    if exhausted {
-        return Ok(false);
-    }
-    tx.execute(
-        "UPDATE work_environments SET content_writes=content_writes+1
-         WHERE id IN (SELECT environment_id FROM work_environment_refs WHERE kind='resource' AND target=?1)",
-        [resource],
-    )?;
-    Ok(true)
 }
 
 fn content_written(tx: &Transaction<'_>, environment: WorkEnvironmentId) -> Result<(), WorkError> {
@@ -1886,46 +2069,36 @@ fn close_page(
 fn list_pictures(
     conn: &Connection,
     environment: WorkEnvironmentId,
-) -> Result<Vec<DeskPictureEntry>, WorkError> {
+) -> Result<(Vec<DeskPictureEntry>, u16), WorkError> {
     require_desk(conn, environment)?;
-    let rows = conn
-        .prepare(
-            "SELECT name, CASE WHEN length(CAST(node AS BLOB))<=?2 THEN node END, mime, bytes, seen_ms FROM desk_pictures WHERE environment_id=?1 ORDER BY seen_ms DESC,name LIMIT ?3",
-        )
-        .map_err(db)?
-        .query_map(
-            params![
-                environment.to_string(),
-                MAX_PICTURE_NODE_BYTES as i64,
-                MAX_DESK_PICTURES as i64
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
-        .map_err(db)?
-        .collect::<Result<Vec<_>, _>>()
+    let mut statement = conn.prepare_cached(
+        "SELECT name, CASE WHEN length(CAST(node AS BLOB))<=?2 THEN node END, mime, bytes, seen_ms
+         FROM desk_pictures WHERE environment_id=?1 ORDER BY seen_ms DESC,name LIMIT ?3",
+    ).map_err(db)?;
+    let rows = statement
+        .query(params![
+            environment.to_string(),
+            MAX_PICTURE_NODE_BYTES,
+            MAX_DESK_PICTURES,
+        ])
         .map_err(db)?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(name, node, mime, bytes, seen)| {
+    read_desk_rows(rows, |row| {
+        let name: String = row.get(0)?;
+        let node: Option<String> = row.get(1)?;
+        let mime: String = row.get(2)?;
+        let bytes: i64 = row.get(3)?;
+        let seen: i64 = row.get(4)?;
+        Ok((|| {
             let name = DeskPictureName::parse(&name)?;
-            let node = bound_node(&name, node.as_deref())?;
             Some(DeskPictureEntry {
-                node,
+                node: bound_node(&name, node.as_deref())?,
                 name,
                 mime: DeskPictureMime::parse(&mime)?,
                 bytes: u32::try_from(bytes).ok()?,
                 seen_ms: stored_millis(seen)?,
             })
-        })
-        .collect())
+        })())
+    })
 }
 
 /// Desks of one Space whose title, searches or page titles hold every term.
@@ -1935,40 +2108,58 @@ fn find(
     space: SpaceId,
     query: &str,
     limit: u16,
-) -> Result<Vec<zephium_core::work::environment::WorkEnvironmentSummary>, WorkError> {
-    let terms: Vec<String> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|term| !term.is_empty())
-        .take(MAX_DESK_FIND_TERMS)
+) -> Result<DeskReply, WorkError> {
+    let terms: Vec<String> = find_terms(query)
         .map(|term| format!("\"{term}\"*"))
         .collect();
     if terms.is_empty() {
-        return Ok(vec![]);
+        return Ok(DeskReply::Found(vec![]));
     }
-    let ids = tx
-        .prepare(
-            "SELECT id FROM work_environments WHERE space_id=?2 AND id IN (SELECT environment FROM desk_fts WHERE desk_fts MATCH ?1) ORDER BY opened_ms DESC,id DESC LIMIT ?3",
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT CAST(id AS BLOB) FROM work_environments WHERE space_id=?2
+          AND id IN (SELECT environment FROM desk_fts WHERE desk_fts MATCH ?1)
+         ORDER BY opened_ms DESC,id DESC LIMIT ?3",
         )
-        .map_err(db)?
-        .query_map(
-            params![terms.join(" "), space.to_string(), i64::from(limit)],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(db)?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(db)?;
-    let mut found = vec![];
-    for id in ids.iter().filter_map(|id| WorkEnvironmentId::parse(id)) {
-        if let Ok(snapshot) = read_desk(tx, profile, id) {
-            found.push(summary(tx, snapshot)?);
+    let mut rows = statement
+        .query(params![
+            terms.join(" "),
+            space.to_string(),
+            MAX_DESKS_PER_PROFILE
+        ])
+        .map_err(db)?;
+    let mut found = Vec::new();
+    let mut held = 0_u16;
+    while let Some(row) = rows.next().map_err(db)? {
+        let result = row
+            .get_ref(0)
+            .ok()
+            .and_then(|raw| raw.as_blob().ok())
+            .and_then(canonical_desk_id)
+            .and_then(|id| read_desk(tx, profile, id).ok())
+            .and_then(|snapshot| summary(tx, snapshot).ok());
+        if let Some(result) = result {
+            if found.len() < usize::from(limit) {
+                found.push(result);
+            }
+        } else {
+            held = held.saturating_add(1);
         }
     }
-    Ok(found)
+    if held == 0 {
+        Ok(DeskReply::Found(found))
+    } else {
+        Ok(DeskReply::FoundWithHeld {
+            matches: found,
+            held,
+        })
+    }
 }
 
 fn owner_of(conn: &Connection, objective: WorkId) -> Result<Option<WorkEnvironmentId>, WorkError> {
     conn.query_row(
-        "SELECT r.environment_id FROM work_environment_refs r JOIN work_environments e ON e.id=r.environment_id WHERE r.kind='objective' AND r.target=?1 ORDER BY e.opened_ms DESC,e.id DESC LIMIT 1",
+        "SELECT r.environment_id FROM work_environment_refs r JOIN work_environments e ON e.id=r.environment_id WHERE e.indexed=1 AND r.kind='objective' AND r.target=?1 ORDER BY e.opened_ms DESC,e.id DESC LIMIT 1",
         [objective.to_string()],
         |r| r.get::<_, String>(0),
     )
@@ -2276,8 +2467,7 @@ pub(in crate::hub) fn hold_desk_inventory(conn: &Connection) -> rusqlite::Result
 
 pub(in crate::hub) fn desk_inventory_held(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)
-             OR EXISTS(SELECT 1 FROM session_snapshot_backup)",
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
         [DESK_RECOVERY_HOLD],
         |r| r.get(0),
     )
@@ -2298,29 +2488,41 @@ pub(in crate::hub) fn stamp_created(
     Ok(())
 }
 
-/// Whether a work may hold protected record media a capable store must
-/// remove. Only the build that owns that store can rule it out.
-#[cfg(feature = "work-execution")]
-fn custody(_meta: &Connection, _profile: ProfileId, _work: WorkId) -> bool {
-    true
-}
-
-#[cfg(all(not(feature = "work-execution"), windows))]
-fn custody(_meta: &Connection, _profile: ProfileId, _work: WorkId) -> bool {
-    true
-}
-
-#[cfg(all(not(feature = "work-execution"), not(windows)))]
-fn custody(meta: &Connection, profile: ProfileId, work: WorkId) -> bool {
-    meta.query_row(
-        "SELECT EXISTS(SELECT 1 FROM work_record_media WHERE profile_id=?1 AND work_id=?2)",
-        params![profile.to_string(), work.to_string()],
-        |r| r.get(0),
-    )
-    .unwrap_or(true)
+fn custody(meta: &Connection, profile: ProfileId, work: WorkId, protected: bool) -> bool {
+    protected
+        || meta
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_record_media WHERE profile_id=?1 AND work_id=?2)",
+                params![profile.to_string(), work.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap_or(true)
 }
 
 impl Hub {
+    pub(super) fn require_writable_desk(
+        &mut self,
+        profile: ProfileId,
+        id: WorkEnvironmentId,
+    ) -> Result<(), WorkError> {
+        let recovery = self.require_complete_desk_inventory().is_err();
+        let kept = self.desk_spaces(profile);
+        let conn = self.desk_conn(profile)?;
+        let key = held::rowid(conn, id)?;
+        if held::inspect(conn, profile, key, recovery, &kept)?.is_some() {
+            return Err(WorkError::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn desk_spaces(&self, profile: ProfileId) -> HashSet<SpaceId> {
+        self.session_scopes
+            .iter()
+            .filter(|(owner, _)| *owner == profile)
+            .map(|(_, space)| *space)
+            .collect()
+    }
+
     fn desk_conn(&mut self, profile: ProfileId) -> Result<&mut Connection, WorkError> {
         self.profile_conn(profile).map_err(unavailable)
     }
@@ -2339,34 +2541,33 @@ impl Hub {
         let Some(generation) = self.desk_session_generation else {
             return Ok(());
         };
-        let (held, backup): (bool, bool) = self.meta.query_row(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1),
-                    EXISTS(SELECT 1 FROM session_snapshot_backup)",
-            [DESK_RECOVERY_HOLD],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let Some(dir) = self.dir.as_deref().filter(|_| held && !backup) else {
+        if !desk_inventory_held(&self.meta)? {
             return Ok(());
         };
-        for profile in &self.registry {
-            let path = dir.join(format!("profile-{profile}.sqlite"));
-            let Some(mut conn) = super::super::filesystem::open_inventory_database(&path)? else {
-                if ["desk-pictures", "work-frames", "media"]
-                    .into_iter()
-                    .any(|folder| {
-                        match std::fs::symlink_metadata(dir.join(folder).join(profile.to_string()))
-                        {
-                            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-                            Ok(_) => true,
-                        }
-                    })
-                {
-                    return Ok(());
+        let profiles: Vec<_> = self.registry.iter().copied().collect();
+        for profile in profiles {
+            let kept = self.desk_spaces(profile);
+            if let Some(dir) = self.dir.as_deref() {
+                let path = dir.join(format!("profile-{profile}.sqlite"));
+                if super::super::filesystem::open_inventory_database(&path)?.is_none() {
+                    if ["desk-pictures", "work-frames", "media"]
+                        .into_iter()
+                        .any(|folder| {
+                            match std::fs::symlink_metadata(
+                                dir.join(folder).join(profile.to_string()),
+                            ) {
+                                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                                Ok(_) => true,
+                            }
+                        })
+                    {
+                        return Ok(());
+                    }
+                    continue;
                 }
-                continue;
-            };
-            let tx = conn.transaction()?;
-            let mut statement = tx.prepare(
+            }
+            let conn = self.profile_conn(profile)?;
+            let mut statement = conn.prepare(
                 "SELECT CAST(id AS BLOB),indexed FROM work_environments ORDER BY id LIMIT ?1",
             )?;
             let mut rows = statement.query([MAX_DESKS_PER_PROFILE as i64 + 1])?;
@@ -2378,11 +2579,11 @@ impl Hub {
                     return Ok(());
                 }
                 let Some(desk) =
-                    canonical_desk_id(&id).and_then(|id| read_desk(&tx, *profile, id).ok())
+                    canonical_desk_id(&id).and_then(|id| read_desk(conn, profile, id).ok())
                 else {
                     return Ok(());
                 };
-                if !self.session_scopes.contains(&(*profile, desk.space)) {
+                if !kept.contains(&desk.space) {
                     return Ok(());
                 }
             }
@@ -2421,15 +2622,72 @@ impl Hub {
     ) -> Result<DeskReply, WorkError> {
         call.validate()?;
         self.resume_desk_works(profile);
-        let before_ms = self.desk_epoch_ms;
         match call {
-            DeskCall::Read { id } => read_record(self.desk_conn(profile)?, id)
-                .map(|record| DeskReply::Desk(Box::new(record))),
+            DeskCall::HeldList { after, limit } => {
+                let recovery = self.require_complete_desk_inventory().is_err();
+                let kept = self.desk_spaces(profile);
+                held::list(
+                    self.desk_conn(profile)?,
+                    profile,
+                    after,
+                    limit,
+                    recovery,
+                    &kept,
+                )
+            }
+            DeskCall::HeldDelete { key, expected } => {
+                let recovery = self.require_complete_desk_inventory().is_err();
+                let kept = self.desk_spaces(profile);
+                let result = held::delete(
+                    self.desk_conn(profile)?,
+                    profile,
+                    key,
+                    expected,
+                    recovery,
+                    &kept,
+                )?;
+                if let Some(pictures) = &self.desk_pictures {
+                    pictures.with_state(profile, |state| state.journal_due = true);
+                }
+                let _ = self.reconcile_desk_inventory();
+                Ok(DeskReply::Erased(result))
+            }
+            DeskCall::HeldMove {
+                key,
+                expected,
+                space,
+            } => {
+                let kept = self.desk_spaces(profile);
+                if !space_available || !kept.contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                let recovery = self.require_complete_desk_inventory().is_err();
+                held::move_to(
+                    self.desk_conn(profile)?,
+                    profile,
+                    key,
+                    expected,
+                    recovery,
+                    &kept,
+                    space,
+                )?;
+                let _ = self.reconcile_desk_inventory();
+                Ok(DeskReply::Saved)
+            }
+            DeskCall::Read { id } => {
+                let media = self.confirmation_media(profile, id)?;
+                let conn = self.profiles.get(&profile).ok_or(WorkError::Unavailable)?;
+                read_record(conn, id, &media).map(|record| DeskReply::Desk(Box::new(record)))
+            }
             DeskCall::SearchSave {
                 environment,
                 search,
-            } => self.desk_write(profile, |tx| save_search(tx, environment, &search)),
+            } => {
+                self.require_writable_desk(profile, environment)?;
+                self.desk_write(profile, |tx| save_search(tx, environment, &search))
+            }
             DeskCall::PageSave { environment, page } => {
+                self.require_writable_desk(profile, environment)?;
                 self.desk_write(profile, |tx| save_page(tx, environment, &page))
             }
             DeskCall::PageClose {
@@ -2438,6 +2696,7 @@ impl Hub {
                 closed_ms,
             } => self.desk_write(profile, |tx| close_page(tx, environment, page, closed_ms)),
             DeskCall::PicturePut { key, mime, bytes } => {
+                self.require_writable_desk(profile, key.environment)?;
                 let (pictures, _) = self.desk_files().ok_or(WorkError::Unavailable)?;
                 dimensions(mime, &bytes)?;
                 let name = DeskPictureName::of(&key.node)?;
@@ -2491,7 +2750,8 @@ impl Hub {
                 })
             }
             DeskCall::PictureList { environment } => {
-                list_pictures(self.desk_conn(profile)?, environment).map(DeskReply::Pictures)
+                list_pictures(self.desk_conn(profile)?, environment)
+                    .map(|(pictures, _)| DeskReply::Pictures(pictures))
             }
             DeskCall::Delete {
                 id,
@@ -2501,6 +2761,7 @@ impl Hub {
                 if !space_available {
                     return Err(WorkError::NotFound);
                 }
+                self.require_writable_desk(profile, id)?;
                 self.erase(
                     profile,
                     Doomed::One {
@@ -2515,6 +2776,23 @@ impl Hub {
                 // save still holds is not removed, whoever asks.
                 if space_available || self.session_scopes.contains(&(profile, space)) {
                     return Err(WorkError::Conflict);
+                }
+                if self.pending_session_backup.is_none()
+                    && self.desk_session_generation.is_some()
+                    && self.require_complete_desk_inventory().is_err()
+                {
+                    let held = self
+                        .desk_conn(profile)?
+                        .query_row(
+                            "SELECT count(*) FROM work_environments WHERE space_id=?1",
+                            [space.to_string()],
+                            |row| row.get(0),
+                        )
+                        .map_err(db)?;
+                    return Ok(DeskReply::Erased(DeskErasure {
+                        held,
+                        ..DeskErasure::default()
+                    }));
                 }
                 let session = self.desk_inventory()?;
                 self.erase(
@@ -2545,7 +2823,6 @@ impl Hub {
                         profile,
                         kept,
                         session,
-                        before_ms,
                         opened: self.desk_open_generation.ok_or(WorkError::Unavailable)?,
                     },
                 )
@@ -2571,7 +2848,7 @@ impl Hub {
                         profile,
                         only: None,
                         keep,
-                        older: Some((opened, before_ms)),
+                        older: Some(opened),
                     },
                 )
             }
@@ -2585,7 +2862,7 @@ impl Hub {
                 }
                 let conn = self.desk_conn(profile)?;
                 let tx = conn.transaction().map_err(unavailable)?;
-                find(&tx, profile, space, &query, limit).map(DeskReply::Found)
+                find(&tx, profile, space, &query, limit)
             }
             DeskCall::OwnerOf { objective } => {
                 owner_of(self.desk_conn(profile)?, objective).map(DeskReply::Owner)
@@ -2629,9 +2906,31 @@ impl Hub {
         let _ = self.profile_conn(profile);
     }
 
+    fn confirmation_media(
+        &mut self,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+    ) -> Result<Vec<[u8; 32]>, WorkError> {
+        let set = DeleteSet::load(self.desk_conn(profile)?, &[desk])?;
+        if set.works.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut confirmed = self.exclusive_media_fingerprints(profile, &set.works)?;
+        confirmed.sort_unstable();
+        Ok(confirmed)
+    }
+
     fn erase(&mut self, profile: ProfileId, doomed: Doomed) -> Result<DeskReply, WorkError> {
+        let _publication = crate::work_frames::publication_guard().map_err(unavailable)?;
         let files = self.desk_files();
-        self.desk_conn(profile)?;
+        let media = match &doomed {
+            Doomed::One { id, .. } => self.confirmation_media(profile, *id)?,
+            _ => {
+                self.desk_conn(profile)?;
+                Vec::new()
+            }
+        };
+        let protected = self.protected_work_media();
         let meta = &self.meta;
         let conn = self
             .profiles
@@ -2642,7 +2941,9 @@ impl Hub {
             .map_err(unavailable)?;
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(unavailable)?;
-        let committed = commit_erasure(conn, &doomed, |work| custody(meta, profile, work));
+        let committed = commit_erasure_with_media(conn, &doomed, &media, |work| {
+            (custody(meta, profile, work, protected), protected).into()
+        });
         if conn
             .pragma_update(None, "synchronous", synchronous)
             .is_err()
@@ -2689,14 +2990,12 @@ impl Hub {
     /// Removes the protected record media of erased works one obligation at a
     /// time; an erasure's works are done when none of its obligations remain.
     /// A work that exists again belongs to a later Create and is left alone.
-    /// A build without Work execution cannot verify removal and leaves every
-    /// obligation pending.
-    fn resume_desk_works(&mut self, profile: ProfileId) {
+    pub(in crate::hub) fn resume_desk_works(&mut self, profile: ProfileId) {
         if self.require_complete_desk_inventory().is_err() {
             return;
         }
-        #[cfg(feature = "work-execution")]
         {
+            let protected = self.protected_work_media();
             let cursor = self.desk_media_cursor.get(&profile).cloned();
             let (desk_after, work_after) = cursor
                 .as_ref()
@@ -2705,14 +3004,15 @@ impl Hub {
             let pending = (|| {
                 self.desk_conn(profile)?
                     .prepare_cached(
-                        "SELECT CAST(w.environment_id AS BLOB),CAST(w.work_id AS BLOB)
-                         FROM desk_erasure_works w WHERE w.media_done=0
+                        "SELECT CAST(w.environment_id AS BLOB),CAST(w.work_id AS BLOB),p.work_id IS NOT NULL
+                         FROM desk_erasure_works w LEFT JOIN desk_protected_erasure p USING (environment_id,work_id)
+                         WHERE w.media_done=0 AND (p.work_id IS NULL OR ?4)
                          AND (?1 IS NULL OR (w.environment_id,w.work_id)>(CAST(?1 AS TEXT),CAST(?2 AS TEXT)))
                          ORDER BY w.environment_id,w.work_id LIMIT ?3",
                     )
                     .map_err(db)?
-                    .query_map(params![desk_after, work_after, MAX_DESKS_PER_ERASURE as i64], |r| {
-                        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+                    .query_map(params![desk_after, work_after, MAX_DESKS_PER_ERASURE as i64, protected], |r| {
+                        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, bool>(2)?))
                     })
                     .map_err(db)?
                     .collect::<Result<Vec<_>, _>>()
@@ -2722,13 +3022,14 @@ impl Hub {
                 return;
             };
             if pending.len() >= MAX_DESKS_PER_ERASURE {
-                if let Some(last) = pending.last() {
-                    self.desk_media_cursor.insert(profile, last.clone());
+                if let Some((desk, work, _)) = pending.last() {
+                    self.desk_media_cursor
+                        .insert(profile, (desk.clone(), work.clone()));
                 }
             } else {
                 self.desk_media_cursor.remove(&profile);
             }
-            for (desk, work) in pending {
+            for (desk, work, protected) in pending {
                 let Some(id) = std::str::from_utf8(&work)
                     .ok()
                     .and_then(WorkId::parse)
@@ -2736,7 +3037,9 @@ impl Hub {
                 else {
                     continue;
                 };
-                if canonical_desk_id(&desk).is_none() || !self.purge_erased_work(profile, id) {
+                if canonical_desk_id(&desk).is_none()
+                    || !self.purge_erased_work(profile, id, protected)
+                {
                     continue;
                 }
                 let released = self.desk_conn(profile).and_then(|conn| {
@@ -2751,6 +3054,8 @@ impl Hub {
                 }
             }
         }
+        self.recheck_uncertain_held_erasure(profile);
+        self.resume_record_media_cleanup(profile);
         let marked = self.desk_conn(profile).and_then(|conn| {
             conn.execute(
                 "UPDATE desk_erasure SET works_done=1 WHERE works_done=0 AND NOT EXISTS (SELECT 1 FROM desk_erasure_works w WHERE w.environment_id=desk_erasure.environment_id AND w.media_done=0)",
@@ -2764,10 +3069,95 @@ impl Hub {
         }
     }
 
+    fn recheck_uncertain_held_erasure(&mut self, profile: ProfileId) {
+        let quiet = self.desk_conn(profile).and_then(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_held_cleanup WHERE reason=0)
+             AND NOT EXISTS(SELECT 1 FROM works)
+             AND NOT EXISTS(SELECT 1 FROM user_resources WHERE kind IN ('media','object'))",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(db)
+        });
+        if quiet != Ok(true) {
+            return;
+        }
+        let records_absent = |conn: &mut Connection| {
+            conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM work_record_media WHERE profile_id=?1)",
+                [profile.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| zephium_agentic::AgentWorkJournalError::Uncertain)
+        };
+        if records_absent(&mut self.meta) != Ok(true)
+            || (self.protected_work_media()
+                && self.with_record_media_connection(true, records_absent) != Ok(true))
+        {
+            return;
+        }
+        if let Some(root) = &self.dir {
+            for folder in ["desk-pictures", "work-frames", "media"] {
+                let root = root.join(folder);
+                let owner = root.join(profile.to_string());
+                if !real_directory(&root).is_ok_and(|exists| !exists || directory_empty(&owner)) {
+                    return;
+                }
+            }
+        }
+        let _ = self.desk_conn(profile).and_then(|conn| {
+            conn.execute_batch(
+                "UPDATE desk_held_cleanup SET reason=1 WHERE reason=0;
+                 DELETE FROM desk_held_cleanup WHERE reason=1 AND NOT EXISTS(
+                    SELECT 1 FROM desk_erasure WHERE CAST(environment_id AS BLOB)=desk_held_cleanup.raw_id);",
+            ).map_err(db)
+        });
+    }
+
+    fn resume_record_media_cleanup(&mut self, profile: ProfileId) {
+        let after = self.desk_record_media_cursor.get(&profile).cloned();
+        let protected = self.protected_work_media();
+        let Ok(pending) = self.desk_conn(profile).and_then(|conn| {
+            conn.prepare_cached(
+                "SELECT CAST(work_id AS BLOB),protected_media FROM desk_record_media_cleanup q
+                 WHERE (q.protected_media=0 OR ?1)
+                 AND (?3 IS NULL OR q.work_id>CAST(?3 AS TEXT))
+                 AND NOT EXISTS(SELECT 1 FROM works w WHERE w.id=q.work_id)
+                 ORDER BY work_id LIMIT ?2",
+            )
+            .map_err(db)?
+            .query_map(params![protected, MAX_DESKS_PER_ERASURE, after], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?))
+            })
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)
+        }) else {
+            return;
+        };
+        if pending.len() == MAX_DESKS_PER_ERASURE {
+            if let Some((last, _)) = pending.last() {
+                self.desk_record_media_cursor.insert(profile, last.clone());
+            }
+        } else {
+            self.desk_record_media_cursor.remove(&profile);
+        }
+        for (raw, protected) in pending {
+            if let Some(work) = std::str::from_utf8(&raw).ok().and_then(WorkId::parse) {
+                if self.purge_erased_work(profile, work, protected) {
+                    let _ = self.desk_conn(profile).and_then(|conn| conn.execute(
+                        "DELETE FROM desk_record_media_cleanup WHERE work_id=?1 AND protected_media=?2",
+                        params![work.to_string(), protected],
+                    ).map_err(db));
+                }
+            }
+        }
+    }
+
     /// Purges what an erased work left in the protected store, unless the
     /// work exists again. True when nothing of the erased work is left to do.
-    #[cfg(feature = "work-execution")]
-    fn purge_erased_work(&mut self, profile: ProfileId, work: WorkId) -> bool {
+    fn purge_erased_work(&mut self, profile: ProfileId, work: WorkId, protected: bool) -> bool {
         let exists = self.desk_conn(profile).and_then(|conn| {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM works WHERE id=?1)",
@@ -2777,7 +3167,7 @@ impl Hub {
             .map_err(db)
         });
         match exists {
-            Ok(false) => self.settle_erased_record_media(profile, work),
+            Ok(false) => self.settle_erased_record_media(profile, work, protected),
             Ok(true) | Err(_) => false,
         }
     }
@@ -2794,7 +3184,8 @@ impl Hub {
         let (frames_pending, media_pending): (bool, bool) = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM desk_erasure_works w JOIN desk_erasure e USING(environment_id) WHERE w.work_id=?1 AND e.files_done=0),
-                        EXISTS(SELECT 1 FROM desk_erasure_works WHERE work_id=?1 AND media_done=0)",
+                        (EXISTS(SELECT 1 FROM desk_erasure_works WHERE work_id=?1 AND media_done=0)
+                          OR EXISTS(SELECT 1 FROM desk_record_media_cleanup WHERE work_id=?1))",
                 [work.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -2811,14 +3202,23 @@ impl Hub {
         if !media_pending {
             return Ok(());
         }
-        #[cfg(not(feature = "work-execution"))]
-        return Err(WorkError::Unavailable);
-        #[cfg(feature = "work-execution")]
         {
-            if !self.purge_erased_work(profile, work) {
+            let protected: bool = self.desk_conn(profile)?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_erasure_works w JOIN desk_protected_erasure p USING (environment_id,work_id)
+                      WHERE w.work_id=?1 AND w.media_done=0)
+                 OR EXISTS(SELECT 1 FROM desk_record_media_cleanup WHERE work_id=?1 AND protected_media=1)",
+                [work.to_string()], |row| row.get(0),
+            ).map_err(db)?;
+            if !self.purge_erased_work(profile, work, protected) {
                 return Err(WorkError::Unavailable);
             }
             let conn = self.desk_conn(profile)?;
+            conn.execute(
+                "DELETE FROM desk_record_media_cleanup WHERE work_id=?1",
+                [work.to_string()],
+            )
+            .map_err(db)?;
+
             conn.execute(
                 "UPDATE desk_erasure_works SET media_done=1 WHERE work_id=?1",
                 [work.to_string()],
@@ -2875,7 +3275,7 @@ impl Hub {
                 continue;
             };
             let Some((stem, record)) = frame_sidecar(&entry) else {
-                kept = kept.saturating_add(u16::from(is_frame_sidecar(&entry)));
+                kept = kept.saturating_add(u16::from(is_named_frame(&entry, ".json")));
                 continue;
             };
             if acted == MAX_FRAMES_PER_IMPORT {

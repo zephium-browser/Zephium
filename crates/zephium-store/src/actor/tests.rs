@@ -1440,8 +1440,20 @@ fn explicit_flush_is_an_ordered_durability_barrier() {
     assert!(store.flush());
     // Observe through independent connections so this assertion cannot be
     // satisfied by the actor's in-memory pending snapshot.
-    let mut observer = Hub::open(dir.path().to_path_buf()).unwrap();
-    assert_eq!(observer.load().unwrap(), Some(latest));
+    let observer = Connection::open_with_flags(
+        dir.path().join("meta.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let data: String = observer
+        .query_row("SELECT data FROM session_snapshot WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<SessionState>(&data).ok(),
+        Some(latest)
+    );
     assert!(store.flush(), "an empty repeated barrier is idempotent");
 }
 

@@ -17,6 +17,8 @@ mod download_sites;
 mod downloads;
 mod favicons;
 mod filesystem;
+mod store_lock;
+pub use store_lock::StoreOpenError;
 mod history;
 pub mod media;
 mod page_permissions;
@@ -33,7 +35,6 @@ mod windows_work_storage;
 mod work_composer;
 mod work_document;
 pub(crate) use work_document::desk_store::{backfill as backfill_desks, reconcile_desks_v44};
-#[cfg(feature = "work-execution")]
 mod work_record_media;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use windows_work_storage::WindowsWorkStorage;
@@ -108,8 +109,7 @@ pub struct Hub {
     dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
     desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
-    /// When this Hub opened. Automatic tidying only ever withholds by it: a
-    /// desk created at or after it waits, whatever the generations say.
+    #[cfg(test)]
     desk_epoch_ms: i64,
     /// The desk generation counter as this Hub last advanced it; None while
     /// it is unreadable, which leaves new desks unordered and protected.
@@ -118,8 +118,9 @@ pub struct Hub {
     desk_open_generation: Option<i64>,
     /// The generation the latest committed session carries.
     desk_session_generation: Option<i64>,
-    #[cfg(feature = "work-execution")]
     desk_media_cursor: HashMap<ProfileId, (Vec<u8>, Vec<u8>)>,
+    desk_record_media_cursor: HashMap<ProfileId, Vec<u8>>,
+    desk_fetched_cursor: HashMap<ProfileId, Option<String>>,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
     registry: HashSet<ProfileId>,
@@ -153,6 +154,7 @@ pub struct Hub {
     ambiguous_page_permission_commit_once: bool,
     #[cfg(test)]
     ambiguous_time_commit_once: bool,
+    _store_lock: Option<std::fs::File>,
 }
 
 pub(crate) struct AuthoritativeLoad {
@@ -161,14 +163,14 @@ pub(crate) struct AuthoritativeLoad {
 }
 
 impl Hub {
-    pub fn open(dir: PathBuf) -> rusqlite::Result<Self> {
+    pub fn open(dir: PathBuf) -> Result<Self, StoreOpenError> {
         Self::open_with_deletion_process_generation(dir, deletion_process_generation())
     }
 
     fn open_with_deletion_process_generation(
         dir: PathBuf,
         deletion_process_generation: ProfileId,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         Self::open_prepared(
             dir,
             deletion_process_generation,
@@ -181,7 +183,7 @@ impl Hub {
     pub(crate) fn open_with_windows_work_storage(
         dir: PathBuf,
         storage: WindowsWorkStorage,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         Self::open_prepared(dir, deletion_process_generation(), Some(storage))
     }
 
@@ -191,7 +193,7 @@ impl Hub {
         #[cfg(all(windows, feature = "work-execution"))] windows_work_storage: Option<
             WindowsWorkStorage,
         >,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         // Pin every derived database path to the canonical application-data
         // directory selected at startup. Final components are still opened
         // with NOFOLLOW and verified by file identity below.
@@ -202,8 +204,9 @@ impl Hub {
             .file_type()
             .is_dir()
         {
-            return Err(rusqlite::Error::InvalidPath(dir));
+            return Err(rusqlite::Error::InvalidPath(dir).into());
         }
+        let store_lock = store_lock::acquire(&dir)?;
         let mut meta = open_meta_database(&dir.join("meta.sqlite"))?;
         configure(&meta)?;
         migrations::apply(&mut meta, migrations::META)?;
@@ -227,12 +230,14 @@ impl Hub {
             desk_pictures: Some(crate::desk_pictures::DeskPictureStore::new(
                 dir.join("desk-pictures"),
             )),
+            #[cfg(test)]
             desk_epoch_ms: now_ms(),
             desk_generation: None,
             desk_open_generation: None,
             desk_session_generation: None,
-            #[cfg(feature = "work-execution")]
             desk_media_cursor: HashMap::new(),
+            desk_record_media_cursor: HashMap::new(),
+            desk_fetched_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -254,6 +259,7 @@ impl Hub {
             ambiguous_page_permission_commit_once: false,
             #[cfg(test)]
             ambiguous_time_commit_once: false,
+            _store_lock: Some(store_lock),
         };
         if let Err(error) = hub.arm_session_backup_expiry() {
             eprintln!("store: session backup expiration deferred: {error}");
@@ -266,13 +272,15 @@ impl Hub {
         if authoritative && hub.recovery_required.is_none() {
             match hub.load_authoritative() {
                 Ok(Some(_)) => {}
-                Ok(None) => return Err(invalid_data("authoritative session snapshot is absent")),
+                Ok(None) => {
+                    return Err(invalid_data("authoritative session snapshot is absent").into())
+                }
                 // `load` records semantic/corruption failures before
                 // returning. Keep the hub available in explicit read-only
                 // recovery mode instead of making the caller treat this as a
                 // first run.
                 Err(_) if hub.recovery_required.is_some() => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         if hub.recovery_required.is_none() {
@@ -283,7 +291,8 @@ impl Hub {
             if !journal.is_empty() && !authoritative {
                 return Err(invalid_data(
                     "profile deletion journal has no valid authoritative session",
-                ));
+                )
+                .into());
             }
             // Windows cannot portably flush a directory handle after unlink.
             // A completed local tombstone therefore survives until a later
@@ -334,7 +343,8 @@ impl Hub {
                 Some(_) => {
                     return Err(rusqlite::Error::InvalidParameterName(
                         "invalid legacy import state".into(),
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -364,12 +374,14 @@ impl Hub {
             dir: None,
             media: None,
             desk_pictures: None,
+            #[cfg(test)]
             desk_epoch_ms: now_ms(),
             desk_generation: None,
             desk_open_generation: None,
             desk_session_generation: None,
-            #[cfg(feature = "work-execution")]
             desk_media_cursor: HashMap::new(),
+            desk_record_media_cursor: HashMap::new(),
+            desk_fetched_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -391,6 +403,7 @@ impl Hub {
             ambiguous_page_permission_commit_once: false,
             #[cfg(test)]
             ambiguous_time_commit_once: false,
+            _store_lock: None,
         };
         hub.start_desk_generation();
         Ok(hub)
@@ -467,13 +480,23 @@ impl Hub {
                 };
                 filesystem::configure_profile(&conn)?;
                 migrations::apply(&mut conn, migrations::PROFILE)?;
+                work_document::desk_store::verify_desks(&mut conn, id)?;
                 history::enforce_history_budget(&conn)?;
                 resources::prune_receipts(&conn)?;
                 slot.insert(conn)
             }
         };
         if !hold {
+            let cursor = self.desk_fetched_cursor.entry(id).or_default();
+            let retired = work_document::desk_store::resume_fetched_cleanup(conn, cursor)
+                .unwrap_or_else(|_| {
+                    eprintln!("store: fetched media reconciliation deferred");
+                    false
+                });
             if let Some(media) = media {
+                if retired {
+                    media.retry_orphan_scan(id);
+                }
                 if media.reconcile_orphans(id, conn).is_err() {
                     eprintln!("store: media orphan reconciliation deferred");
                 }
@@ -483,6 +506,21 @@ impl Hub {
             }
         }
         Ok(conn)
+    }
+
+    fn protected_work_media(&self) -> bool {
+        #[cfg(all(windows, feature = "work-execution"))]
+        return self.windows_work_storage.is_some();
+        #[cfg(not(all(windows, feature = "work-execution")))]
+        false
+    }
+
+    #[cfg(not(feature = "work-execution"))]
+    fn with_work_connection<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Connection) -> Result<T, zephium_agentic::AgentWorkJournalError>,
+    ) -> Result<T, zephium_agentic::AgentWorkJournalError> {
+        operation(&mut self.meta)
     }
 
     pub fn knows(&self, profile: ProfileId) -> bool {
@@ -501,6 +539,7 @@ impl Hub {
     }
 }
 
+#[cfg(test)]
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
