@@ -14,7 +14,7 @@ use crate::hub::work_record_media::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use zephium_core::home::{PageRow, SearchId, SearchKind};
@@ -1925,43 +1925,38 @@ fn read_search_body(
 }
 
 fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
-    let id: String = row.get(0)?;
-    let search: Option<String> = row.get(1)?;
-    let parent: Option<String> = row.get(2)?;
+    let text = |col: usize| row.get_ref(col).ok()?.as_str_or_null().ok();
     let slot: Option<i64> = row.get(3)?;
-    let entry: Option<String> = row.get(4)?;
-    let tab: Option<String> = row.get(5)?;
-    let url: Option<String> = row.get(6)?;
-    let title: Option<String> = row.get(7)?;
-    let host: Option<String> = row.get(8)?;
     let opened: i64 = row.get(9)?;
     let closed: Option<i64> = row.get(10)?;
     let parsed = (|| {
         let page = DeskPage {
-            id: DeskPageId::parse(&id)?,
-            search: match search {
-                Some(search) => Some(SearchId::parse(&search)?),
+            id: DeskPageId::parse(text(0)??)?,
+            search: match text(1)? {
+                Some(search) => Some(SearchId::parse(search)?),
                 None => None,
             },
-            parent: match parent {
-                Some(parent) => Some(DeskPageId::parse(&parent)?),
+            parent: match text(2)? {
+                Some(parent) => Some(DeskPageId::parse(parent)?),
                 None => None,
             },
-            row: match (slot, entry) {
-                (Some(slot), Some(entry)) => Some(PageRow {
-                    slot: u8::try_from(slot).ok()?,
-                    entry,
-                }),
+            row: match (slot, text(4)?) {
+                (Some(slot), Some(entry)) if entry.len() <= MAX_DESK_ROW_ENTRY_BYTES => {
+                    Some(PageRow {
+                        slot: u8::try_from(slot).ok()?,
+                        entry: entry.to_owned(),
+                    })
+                }
                 (None, None) => None,
                 _ => return None,
             },
-            tab: match tab {
-                Some(tab) => Some(ItemId::parse(&tab)?),
+            tab: match text(5)? {
+                Some(tab) => Some(ItemId::parse(tab).filter(|id| id.to_string() == tab)?),
                 None => None,
             },
-            url: url?,
-            title: title?,
-            host: host?,
+            url: text(6)??.to_owned(),
+            title: text(7)??.to_owned(),
+            host: text(8)??.to_owned(),
             opened_ms: stored_millis(opened)?,
             closed_ms: match closed {
                 Some(closed) => Some(stored_millis(closed)?),
@@ -2031,6 +2026,75 @@ pub(super) fn desk_pages(
         ])
         .map_err(db)?;
     read_desk_rows(rows, read_page)
+}
+
+fn tab_pages(
+    conn: &Connection,
+    profile: ProfileId,
+    live: Vec<ItemId>,
+    limit: usize,
+) -> Result<DeskTabPages, WorkError> {
+    let live: HashSet<_> = live.into_iter().collect();
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT p.id,p.search_id,p.parent_id,p.row_slot,
+                    CASE WHEN length(CAST(p.row_entry AS BLOB))<=?4 THEN p.row_entry END,
+                    CASE WHEN length(CAST(p.tab_id AS BLOB))=?5 THEN p.tab_id END,
+                    CASE WHEN length(CAST(p.url AS BLOB))<=?1 THEN p.url END,
+                    CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
+                    CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
+                    p.opened_ms,p.closed_ms,p.environment_id,e.space_id
+             FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
+             WHERE p.tab_id IS NOT NULL AND e.indexed=1 ORDER BY p.environment_id,p.id",
+        )
+        .map_err(db)?;
+    let mut rows = statement
+        .query(params![
+            MAX_DESK_PAGE_URL_BYTES,
+            MAX_DESK_PAGE_TITLE_BYTES,
+            MAX_DESK_PAGE_HOST_BYTES,
+            MAX_DESK_ROW_ENTRY_BYTES,
+            ItemId::from(0).to_string().len(),
+        ])
+        .map_err(db)?;
+    let mut claims = HashMap::new();
+    let mut result = DeskTabPages::default();
+    while let Some(row) = rows.next().map_err(db)? {
+        let tab = row
+            .get_ref(5)
+            .ok()
+            .and_then(|raw| raw.as_str().ok())
+            .and_then(ItemId::parse);
+        let record = (|| {
+            let page = read_page(row).ok().flatten()?;
+            page.tab?;
+            let desk = WorkEnvironmentId::parse(row.get_ref(11).ok()?.as_str().ok()?)?;
+            let raw_space = row.get_ref(12).ok()?.as_str().ok()?;
+            let space = SpaceId::parse(raw_space).filter(|id| id.to_string() == raw_space)?;
+            Some(DeskTabPage {
+                profile,
+                desk,
+                space,
+                page,
+            })
+        })();
+        if record.is_none() {
+            result.unreadable = result.unreadable.saturating_add(1);
+        }
+        if let Some(tab) = tab.filter(|tab| live.contains(tab)) {
+            claims
+                .entry(tab)
+                .and_modify(|owner| *owner = None)
+                .or_insert(record);
+        }
+    }
+    result.pages = claims.into_values().flatten().collect();
+    result
+        .pages
+        .sort_unstable_by_key(|record| (record.desk, record.page.id));
+    result.truncated = result.pages.len() > limit;
+    result.pages.truncate(limit);
+    Ok(result)
 }
 
 fn read_record(
@@ -2833,7 +2897,7 @@ impl Hub {
             DeskCall::HeldList { .. }
             | DeskCall::Read { .. }
             | DeskCall::Contents { .. }
-            | DeskCall::TabPages
+            | DeskCall::TabPages { .. }
             | DeskCall::PictureList { .. }
             | DeskCall::PictureRead { .. }
             | DeskCall::Find { .. }
@@ -2843,6 +2907,7 @@ impl Hub {
             | DeskCall::SearchSave { .. }
             | DeskCall::PageSave { .. }
             | DeskCall::PageClose { .. }
+            | DeskCall::PageDetach { .. }
             | DeskCall::PicturePut { .. }
             | DeskCall::Delete { .. }
             | DeskCall::DeleteSpace { .. }
@@ -2936,53 +3001,8 @@ impl Hub {
                     unreadable: bad_searches.saturating_add(bad_pages),
                 })))
             }
-            DeskCall::TabPages => {
-                let conn = self.desk_conn(profile)?;
-                let mut statement = conn
-                    .prepare(
-                        "SELECT p.id,p.search_id,p.parent_id,p.row_slot,p.row_entry,p.tab_id,
-                            CASE WHEN length(CAST(p.url AS BLOB))<=?1 THEN p.url END,
-                            CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
-                            CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
-                            p.opened_ms,p.closed_ms,p.environment_id,e.space_id
-                     FROM desk_pages p JOIN work_environments e ON e.id = p.environment_id
-                     WHERE p.tab_id IS NOT NULL AND e.indexed=1 ORDER BY p.tab_id LIMIT ?4",
-                    )
-                    .map_err(db)?;
-                let limit = zephium_core::session::MAX_SESSION_ITEMS;
-                let mut rows = statement
-                    .query(params![
-                        MAX_DESK_PAGE_URL_BYTES,
-                        MAX_DESK_PAGE_TITLE_BYTES,
-                        MAX_DESK_PAGE_HOST_BYTES,
-                        limit + 1,
-                    ])
-                    .map_err(db)?;
-                let mut result = Vec::new();
-                let mut seen = 0;
-                while let Some(row) = rows.next().map_err(db)? {
-                    seen += 1;
-                    if seen > limit {
-                        return Err(WorkError::Capacity);
-                    }
-                    if let (Ok(Some(page)), Ok(desk), Ok(space)) = (
-                        read_page(row),
-                        row.get::<_, String>(11),
-                        row.get::<_, String>(12),
-                    ) {
-                        if let (Some(desk), Some(space)) =
-                            (WorkEnvironmentId::parse(&desk), SpaceId::parse(&space))
-                        {
-                            result.push(DeskTabPage {
-                                profile,
-                                desk,
-                                space,
-                                page,
-                            });
-                        }
-                    }
-                }
-                Ok(DeskReply::TabPages(result))
+            DeskCall::TabPages { live, limit } => {
+                tab_pages(self.desk_conn(profile)?, profile, live, limit).map(DeskReply::TabPages)
             }
             DeskCall::SearchSave {
                 environment,
@@ -2995,6 +3015,25 @@ impl Hub {
                 self.require_writable_desk(profile, environment)?;
                 self.desk_write(profile, |tx| save_page(tx, environment, &page))
             }
+            DeskCall::PageDetach {
+                environment,
+                page,
+                tab,
+                closed_ms,
+            } => self.desk_write(profile, |tx| {
+                tx.execute(
+                    "UPDATE desk_pages SET closed_ms=MAX(opened_ms,?4),tab_id=NULL
+                         WHERE environment_id=?1 AND id=?2 AND tab_id=?3",
+                    params![
+                        environment.to_string(),
+                        page.to_string(),
+                        tab.to_string(),
+                        millis(closed_ms)?
+                    ],
+                )
+                .map_err(db)?;
+                Ok(())
+            }),
             DeskCall::PageClose {
                 environment,
                 page,

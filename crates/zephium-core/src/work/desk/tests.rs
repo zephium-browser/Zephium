@@ -274,3 +274,23 @@ fn desk_records_never_print_their_content() {
     assert!(!printed.contains("secret"));
     assert!(!printed.contains("example.com"));
 }
+
+#[test]
+fn live_roster_and_tab_page_reply_boundaries_are_independent() {
+    for (live, limit) in [
+        (MAX_DESK_TAB_PAGES, MAX_DESK_TAB_PAGES),
+        (MAX_DESK_TAB_PAGES + 1, MAX_DESK_TAB_PAGES),
+        (MAX_DESK_TAB_PAGES, MAX_DESK_TAB_PAGES + 1),
+    ] {
+        let request = DeskCall::TabPages {
+            live: vec![ItemId::from(1); live],
+            limit,
+        };
+        let expected = if live == MAX_DESK_TAB_PAGES && limit == MAX_DESK_TAB_PAGES {
+            Ok(())
+        } else {
+            Err(WorkError::Capacity)
+        };
+        assert_eq!(request.validate(), expected);
+    }
+}

@@ -753,10 +753,10 @@ export const events = {
 	homeChangedV1: makeEvent<HomeChangedV1>("home-changed-v1"),
 	homeMapChangedV1: makeEvent<HomeMapChangedV1_Deserialize>("home-map-changed-v1"),
 	homeShowV1: makeEvent<HomeShowV1>("home-show-v1"),
-	itemsChanged: makeEvent<ItemsChanged>("items-changed"),
+	itemsChanged: makeEvent<ItemsChanged_Deserialize>("items-changed"),
 	layoutChanged: makeEvent<LayoutChanged>("layout-changed"),
 	mediaPlayerChanged: makeEvent<MediaPlayerChanged>("media-player-changed"),
-	miniChanged: makeEvent<MiniChanged>("mini-changed"),
+	miniChanged: makeEvent<MiniChanged_Deserialize>("mini-changed"),
 	noteOpenRequested: makeEvent<NoteOpenRequested>("note-open-requested"),
 	notesChanged: makeEvent<NotesChanged>("notes-changed"),
 	operationProcessed: makeEvent<OperationProcessed>("operation-processed"),
@@ -764,7 +764,7 @@ export const events = {
 	resourceChanged: makeEvent<ResourceChanged>("resource-changed"),
 	runtimeStatusChanged: makeEvent<RuntimeStatusChanged>("runtime-status-changed"),
 	searchChanged: makeEvent<SearchChanged>("search-changed"),
-	tabChanged: makeEvent<TabChanged>("tab-changed"),
+	tabChanged: makeEvent<TabChanged_Deserialize>("tab-changed"),
 	uiCommand: makeEvent<UiCommand>("ui-command"),
 	webExtensionAccessRequested: makeEvent<WebExtensionAccessRequested>("web-extension-access-requested"),
 	webExtensionStoreClicked: makeEvent<WebExtensionStoreClicked>("web-extension-store-clicked"),
@@ -1355,6 +1355,8 @@ export type DeskPageId = string;
 
 export type DeskResponseV1 = { kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number } | { kind: "selected"; id: WorkEnvironmentId } | { kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision } | { kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number } | { kind: "erased"; files_pending: boolean; held: number } | { kind: "found"; desks: WorkEnvironmentSummary[]; held: number } | { kind: "held"; desks: HeldDeskV1[]; next: string | null } | { kind: "applied" } | { kind: "error"; error: WorkFailureV1 };
 
+export type DeskSaveRefusal = "capacity" | "unavailable" | "conflict" | "corrupt";
+
 /**
  *  Split divider hit-strip in window logical coordinates; the chrome renders
  *  these as drag targets on platforms without native stage dividers.
@@ -1846,6 +1848,7 @@ export type HomeSearchV1_Deserialize = {
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
 	failed?: boolean,
+	unsaved?: boolean,
 	map: HomeMapV1_Deserialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1866,6 +1869,7 @@ export type HomeSearchV1_Serialize = {
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
 	failed?: boolean,
+	unsaved?: boolean,
 	map: HomeMapV1_Serialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1972,9 +1976,15 @@ export type ImportStateView = "queued" | "running" | "done" | "partial" | "faile
 
 export type ItemId = string;
 
-export type ItemsChanged = ItemsState;
+export type ItemsChanged = ItemsChanged_Serialize | ItemsChanged_Deserialize;
 
-export type ItemsState = {
+export type ItemsChanged_Deserialize = ItemsState_Deserialize;
+
+export type ItemsChanged_Serialize = ItemsState_Serialize;
+
+export type ItemsState = ItemsState_Serialize | ItemsState_Deserialize;
+
+export type ItemsState_Deserialize = {
 	projection_revision: string,
 	/**
 	 *  `None` is reserved for the frame's cold pre-bootstrap state. Native
@@ -1985,7 +1995,25 @@ export type ItemsState = {
 	active_space_id: string | null,
 	nodes: SidebarNodeView[],
 	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
-	tabs: TabView[],
+	tabs: TabView_Deserialize[],
+	active: string | null,
+	split_group: SplitGroupView | null,
+	/**  A new tab in this window's profile and space is Home. */
+	home?: boolean,
+};
+
+export type ItemsState_Serialize = {
+	projection_revision: string,
+	/**
+	 *  `None` is reserved for the frame's cold pre-bootstrap state. Native
+	 *  snapshots are emitted only with an exact focused profile and space.
+	 */
+	profile: ProfileView | null,
+	spaces: SpaceView[],
+	active_space_id: string | null,
+	nodes: SidebarNodeView[],
+	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
+	tabs: TabView_Serialize[],
 	active: string | null,
 	split_group: SplitGroupView | null,
 	/**  A new tab in this window's profile and space is Home. */
@@ -2260,7 +2288,11 @@ export type MediaPlayerView = {
 	can_mute: boolean,
 };
 
-export type MiniChanged = MiniView;
+export type MiniChanged = MiniChanged_Serialize | MiniChanged_Deserialize;
+
+export type MiniChanged_Deserialize = MiniView_Deserialize;
+
+export type MiniChanged_Serialize = MiniView_Serialize;
 
 /**  What a mini window's toolbar may ask of its page or its window. */
 export type MiniIntent = "back" | "forward" | "reload" | "open_in_main" | "close" |
@@ -2280,9 +2312,33 @@ export type MiniSpaceView = {
  *  A mini window's chrome: its window and the one page in it, if any yet.
  *  The page's URL and title are untrusted and only ever shown as text.
  */
-export type MiniView = {
+export type MiniView = MiniView_Serialize | MiniView_Deserialize;
+
+/**
+ *  A mini window's chrome: its window and the one page in it, if any yet.
+ *  The page's URL and title are untrusted and only ever shown as text.
+ */
+export type MiniView_Deserialize = {
 	window: number | null,
-	tab: TabView | null,
+	tab: TabView_Deserialize | null,
+	/**
+	 *  Where "Open in Zephium" can put the page: its profile's spaces, in
+	 *  sidebar order.
+	 */
+	spaces: MiniSpaceView[],
+	/**  The space "Open in Zephium" uses unless the person picks another. */
+	space: string | null,
+	/**  The window stays above other applications' windows. */
+	pinned: boolean,
+};
+
+/**
+ *  A mini window's chrome: its window and the one page in it, if any yet.
+ *  The page's URL and title are untrusted and only ever shown as text.
+ */
+export type MiniView_Serialize = {
+	window: number | null,
+	tab: TabView_Serialize | null,
 	/**
 	 *  Where "Open in Zephium" can put the page: its profile's spaces, in
 	 *  sidebar order.
@@ -2435,7 +2491,9 @@ export type OperationDisposition = {
  *  became indeterminate and entered explicit reconciliation; it never means a
  *  page load, renderer callback, or unknown store transaction succeeded.
  */
-export type OperationOutcome = "applied" | "no_op" | "rejected" | "native_admission_failed" | "deferred";
+export type OperationOutcome = "applied" | "no_op" | "rejected" | "native_admission_failed" | "deferred" | { opened_not_kept: {
+	refusal: DeskSaveRefusal,
+} };
 
 export type OperationProcessed = OperationDisposition;
 
@@ -3679,7 +3737,11 @@ export type TabCertificateProblem =
 /**  Self-signed, or from an issuer the system does not trust. */
 "untrusted" | "name_mismatch" | "revoked" | "other";
 
-export type TabChanged = TabView;
+export type TabChanged = TabChanged_Serialize | TabChanged_Deserialize;
+
+export type TabChanged_Deserialize = TabView_Deserialize;
+
+export type TabChanged_Serialize = TabView_Serialize;
 
 /**
  *  Browser chrome's bounded tab renderer choice. Future extension-owned
@@ -3776,7 +3838,9 @@ export type TabSwitcherState = {
 	keyboard: boolean,
 };
 
-export type TabView = {
+export type TabView = TabView_Serialize | TabView_Deserialize;
+
+export type TabView_Deserialize = {
 	id: string,
 	/**
 	 *  Process-local monotonically increasing projection revision, encoded as
@@ -3824,6 +3888,58 @@ export type TabView = {
 	home?: boolean,
 	/**  The search on Home this tab was opened from. */
 	search?: TabSearchView | null,
+	desk_id?: WorkEnvironmentId | null,
+};
+
+export type TabView_Serialize = {
+	id: string,
+	/**
+	 *  Process-local monotonically increasing projection revision, encoded as
+	 *  fixed-width hexadecimal so JavaScript can compare it without losing
+	 *  integer precision. Privileged chrome rejects an older per-tab delta
+	 *  after a newer presentation barrier has applied.
+	 */
+	projection_revision: string,
+	title: string,
+	url: string | null,
+	/**  Explicit content owner. Internal pages never carry a navigable URL. */
+	content: TabContentView,
+	loading: boolean,
+	/**  What the page asked for that waits on the person. */
+	page_request?: PageRequestView | null,
+	/**  Names the request shown, for its answer. */
+	page_request_serial?: number | null,
+	/**
+	 *  Transient native residency state. It never replaces the committed URL
+	 *  or title, and an explicit retry remains a fresh navigation intent.
+	 */
+	availability?: TabAvailability | null,
+	/**
+	 *  The last navigation the person asked for that did not load, until the
+	 *  next attempt or commit. Never carries native error text.
+	 */
+	failure?: TabFailure | null,
+	/**
+	 *  The page is from an origin whose certificate the person chose to
+	 *  continue past; chrome must never show it as secure.
+	 */
+	certificate_exception: boolean,
+	can_go_back: boolean,
+	can_go_forward: boolean,
+	icon: IconRef | null,
+	capture?: MediaCaptureView | null,
+	/**
+	 *  The page's zoom in whole percent, while the tab has a page to zoom. It
+	 *  is the level just asked for until the view reports it applied.
+	 */
+	zoom?: number | null,
+	/**  Present while the page plays sound, and for as long as it is muted. */
+	audio?: TabAudioView | null,
+	/**  The tab is the space's Home: an untouched new tab while Home is on. */
+	home?: boolean,
+	/**  The search on Home this tab was opened from. */
+	search?: TabSearchView | null,
+	desk_id?: WorkEnvironmentId | null,
 };
 
 /**

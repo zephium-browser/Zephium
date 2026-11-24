@@ -208,6 +208,7 @@ impl Shell {
             win.active = None;
             win.splits = None;
         }
+        self.desk_discard_unsaved_outside(profile, space);
         self.private = Some(PrivateSession {
             profile,
             space,
@@ -246,6 +247,7 @@ impl Shell {
         win.space = entering.space;
         win.active = None;
         win.splits = entering.splits;
+        self.desk_discard_unsaved_outside(entering.profile, entering.space);
         if let Some(active) = leaving.active {
             self.items.set_lifecycle(active, Lifecycle::Inactive);
         }

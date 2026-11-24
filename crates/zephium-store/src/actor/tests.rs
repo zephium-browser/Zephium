@@ -373,6 +373,7 @@ fn default_blocker_configs(state: &SessionState) -> Vec<ProfileBlockerConfig> {
 
 fn loaded_session(state: SessionState) -> SessionLoad {
     SessionLoad::Loaded {
+        restore: zephium_core::ports::store::SessionRestore::Complete,
         blocker_configs: default_blocker_configs(&state),
         state,
     }
@@ -1136,6 +1137,7 @@ fn blocker_preference_update_is_durable_monotonic_compare_and_swap() {
     assert_eq!(
         store.load_session(),
         SessionLoad::Loaded {
+            restore: zephium_core::ports::store::SessionRestore::Complete,
             state: session,
             blocker_configs: vec![updated],
         }
@@ -1189,6 +1191,7 @@ fn blocker_preference_update_survives_a_clean_process_boundary() {
     assert_eq!(
         store.load_session(),
         SessionLoad::Loaded {
+            restore: zephium_core::ports::store::SessionRestore::Complete,
             state: session,
             blocker_configs: vec![ProfileBlockerConfig {
                 profile,
@@ -5157,4 +5160,78 @@ fn a_sites_origins_stop_at_their_cap() {
             zephium_core::browsing_data::MAX_SITE_ORIGINS + 19
         )
     );
+}
+
+#[test]
+fn unknown_profile_work_document_leaves_pending_session_unflushed() {
+    use zephium_core::work::{desk::DeskCall, port::WorkRequest};
+    unknown_profile_leaves_pending_session_unflushed(|_| WorkRequest::Desk {
+        call: DeskCall::ForgetMissingSpaces,
+        space_available: false,
+    });
+}
+
+#[test]
+fn unknown_profile_composer_cannot_flush_a_pending_space_owned_by_another_profile() {
+    use zephium_core::work::{environment::WorkEnvironmentCall, port::WorkRequest};
+    unknown_profile_leaves_pending_session_unflushed(|space| WorkRequest::Environment {
+        call: WorkEnvironmentCall::ComposerRead { space },
+        space_available: true,
+        browser_available: false,
+        note_available: false,
+    });
+}
+
+fn unknown_profile_leaves_pending_session_unflushed(
+    request: impl FnOnce(SpaceId) -> zephium_core::work::port::WorkRequest,
+) {
+    use zephium_core::work::{desk::DeskCall, port::WorkRequest, WorkError};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(dir.path()).unwrap();
+    let state = sample();
+    store.save_session(state.clone());
+    assert!(store.flush());
+    let (started, running) = mpsc::channel();
+    let (resume, blocked) = mpsc::channel();
+    store
+        .work_document(
+            state.profiles[0].id,
+            WorkRequest::Desk {
+                call: DeskCall::ForgetMissingSpaces,
+                space_available: false,
+            },
+            Box::new(move |_| {
+                started.send(()).unwrap();
+                blocked.recv_timeout(REPLY_TIMEOUT).unwrap();
+            }),
+        )
+        .unwrap();
+    running.recv_timeout(REPLY_TIMEOUT).unwrap();
+    let mut pending = state.clone();
+    pending.spaces[0].name = "Pending".into();
+    store.save_session(pending.clone());
+    let (done, result) = mpsc::channel();
+    let meta_path = dir.path().join("meta.sqlite");
+    store
+        .work_document(
+            ProfileId::from(900),
+            request(pending.spaces[0].id),
+            Box::new(move |reply| {
+                let meta = Connection::open(meta_path).unwrap();
+                let json: String = meta
+                    .query_row("SELECT data FROM session_snapshot WHERE id=1", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                let durable: SessionState = serde_json::from_str(&json).unwrap();
+                done.send((reply, durable)).unwrap();
+            }),
+        )
+        .unwrap();
+    resume.send(()).unwrap();
+    let (reply, durable) = result.recv_timeout(REPLY_TIMEOUT).unwrap();
+    assert!(matches!(reply, Err(WorkError::ProfileUnavailable)));
+    assert_eq!(durable, state);
+    assert!(store.flush());
+    assert_eq!(loaded(&store), pending);
 }

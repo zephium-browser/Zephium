@@ -13,6 +13,15 @@ export type Settlement =
       operation_id?: string;
     };
 
+export function settleDisposition(disposition: OperationDisposition): Settlement {
+  const { outcome } = disposition;
+  return {
+    outcome:
+      outcome === "applied" || outcome === "no_op" || outcome === "deferred" ? outcome : "rejected",
+    disposition,
+  };
+}
+
 /** Actor disposition only. Deferred callers still await their authoritative projection. */
 export async function settle(
   admission: Promise<OperationAdmission>,
@@ -54,9 +63,5 @@ export async function settle(
     };
   if (result.value.state !== "processed" || result.value.disposition.operation_id !== operationId)
     return { outcome: "failed", reason: "unresolved", operation_id: operationId };
-  const disposition = result.value.disposition;
-  return {
-    outcome: disposition.outcome === "native_admission_failed" ? "rejected" : disposition.outcome,
-    disposition,
-  };
+  return settleDisposition(result.value.disposition);
 }

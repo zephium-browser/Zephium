@@ -1950,7 +1950,8 @@ fn actor(
             if !matches!(
                 &cmd,
                 Some(Cmd::Flush(_) | Cmd::Shutdown(_) | Cmd::PendingProfileDeletions(_))
-            ) {
+            ) && !matches!(&cmd, Some(Cmd::WorkDocument(profile, ..)) if !hub.knows(*profile))
+            {
                 let _ = flush_settings(&mut hub, &pending_settings, &mut setting_retry, false);
                 let _ = flush_visits(
                     &mut hub,
@@ -2490,17 +2491,33 @@ fn actor(
                 let _ = reply.send(result);
             }
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
-                let composer = matches!(
-                    request.as_ref(),
-                    zephium_core::work::port::WorkRequest::Environment {
-                        call: zephium_core::work::environment::WorkEnvironmentCall::ComposerRead { .. }
-                            | zephium_core::work::environment::WorkEnvironmentCall::ComposerSave { .. },
+                use zephium_core::work::environment::WorkEnvironmentCall;
+                use zephium_core::work::port::WorkRequest;
+                let composer_space = match request.as_ref() {
+                    WorkRequest::Environment {
+                        call:
+                            WorkEnvironmentCall::ComposerRead { space }
+                            | WorkEnvironmentCall::ComposerSave { space, .. },
+                        space_available,
                         ..
-                    }
-                );
+                    } => Some((*space, *space_available)),
+                    _ => None,
+                };
+                // The session mailbox can already attest a newly created composer scope.
+                let pending_composer_owner = composer_space.is_some_and(|(space, available)| {
+                    available
+                        && pending.as_ref().is_some_and(|save| {
+                            save.state.profiles.iter().any(|owner| owner.id == profile)
+                                && save
+                                    .state
+                                    .spaces
+                                    .iter()
+                                    .any(|area| area.id == space && area.profile == profile)
+                        })
+                });
                 // Startup tidying judges Spaces by the session, so it must
                 // see the latest one.
-                let session_bound = composer
+                let session_bound = composer_space.is_some()
                     || matches!(
                         request.as_ref(),
                         zephium_core::work::port::WorkRequest::Desk {
@@ -2512,12 +2529,13 @@ fn actor(
                             ..
                         }
                     );
-                let result =
-                    if (session_bound || !hub.knows(profile)) && !flush(&mut hub, &mut pending) {
-                        Err(zephium_core::work::WorkError::Unavailable)
-                    } else {
-                        hub.work_document(profile, *request)
-                    };
+                let result = if !hub.knows(profile) && !pending_composer_owner {
+                    Err(zephium_core::work::WorkError::ProfileUnavailable)
+                } else if session_bound && !flush(&mut hub, &mut pending) {
+                    Err(zephium_core::work::WorkError::Unavailable)
+                } else {
+                    hub.work_document(profile, *request)
+                };
                 let _ =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| completion(result)));
             }
@@ -2863,6 +2881,7 @@ fn session_load(hub: &mut Hub) -> SessionLoad {
             if profiles.is_empty() {
                 SessionLoad::Loaded {
                     state: authoritative.state,
+                    restore: authoritative.restore,
                     blocker_configs: authoritative.blocker_configs,
                 }
             } else {

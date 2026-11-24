@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 pub const MAX_DESKS_PER_PROFILE: usize = 2048;
 pub const MAX_DESK_SEARCHES: usize = 32;
 pub const MAX_DESK_PAGES: usize = 256;
+pub const MAX_DESK_TAB_PAGES: usize = crate::session::MAX_SESSION_ITEMS;
 pub const MAX_DESK_SEARCH_TEXT_BYTES: usize = crate::home::MAX_SEARCH_TEXT_BYTES;
 pub const MAX_DESK_SEARCH_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_DESK_PAGE_URL_BYTES: usize = 8 * 1024;
@@ -318,7 +319,10 @@ pub enum DeskCall {
         id: WorkEnvironmentId,
     },
     /// Rebuilds the durable page bindings of restored tabs.
-    TabPages,
+    TabPages {
+        live: Vec<ItemId>,
+        limit: usize,
+    },
     /// Reads the tree and its picture roster without computing a deletion token.
     Contents {
         id: WorkEnvironmentId,
@@ -331,6 +335,12 @@ pub enum DeskCall {
     PageSave {
         environment: WorkEnvironmentId,
         page: DeskPage,
+    },
+    PageDetach {
+        environment: WorkEnvironmentId,
+        page: DeskPageId,
+        tab: ItemId,
+        closed_ms: u64,
     },
     /// The tab closed: the node stays with its address, title and picture.
     PageClose {
@@ -400,7 +410,14 @@ impl DeskCall {
             }
             Self::SearchSave { search, .. } => search.validate(),
             Self::PageSave { page, .. } => page.validate(),
-            Self::PageClose { closed_ms, .. } => millis(*closed_ms),
+            Self::PageClose { closed_ms, .. } | Self::PageDetach { closed_ms, .. } => {
+                millis(*closed_ms)
+            }
+            Self::TabPages { live, limit }
+                if live.len() > MAX_DESK_TAB_PAGES || *limit > MAX_DESK_TAB_PAGES =>
+            {
+                Err(WorkError::Capacity)
+            }
             Self::PicturePut { key, mime, bytes } => {
                 if bytes.is_empty() {
                     return Err(WorkError::Invalid);
@@ -487,6 +504,13 @@ pub struct DeskTabPage {
     pub page: DeskPage,
 }
 
+#[derive(Clone, Default)]
+pub struct DeskTabPages {
+    pub pages: Vec<DeskTabPage>,
+    pub truncated: bool,
+    pub unreadable: u32,
+}
+
 /// What an erasure removed. `works` and `media` name what callers must drop
 /// from their own caches; `files_pending` means the journal will finish the
 /// file removal on a later open.
@@ -509,7 +533,7 @@ pub enum DeskReply {
         next: Option<i64>,
     },
     Desk(Box<DeskRecord>),
-    TabPages(Vec<DeskTabPage>),
+    TabPages(DeskTabPages),
     Contents(Box<DeskContents>),
     Saved,
     Picture {

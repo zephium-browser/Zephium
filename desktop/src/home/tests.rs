@@ -174,6 +174,7 @@ fn records(title: &str, host: &str, text: &str) -> HomeRecords {
     let tab = ItemId::generate();
     HomeRecords {
         desk: None,
+        unsaved: Vec::new(),
         profile,
         space,
         searches: vec![Search {
@@ -949,4 +950,88 @@ fn an_accepted_inside_streams_its_content_with_no_waiting_mark_first() {
     ));
     let folded = host.view(MapId(5)).unwrap();
     assert_eq!(folded.seq, after.last().map(MapChange::seq));
+}
+
+#[test]
+fn desk_arguments_are_bounded_before_owned_intent_decoding() {
+    use super::decode_desk_intent;
+    use serde_json::json;
+    use zephium_core::work::{
+        desk::MAX_DESK_FIND_QUERY_BYTES, environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkError,
+    };
+
+    let space = SpaceId::from(0xabc).to_string();
+    let id = zephium_core::work::WorkEnvironmentId::from(0xdef).to_string();
+    for (mut intent, field) in [
+        (
+            json!({"kind":"create","title":"t".repeat(MAX_ENVIRONMENT_TITLE_BYTES)}),
+            "title",
+        ),
+        (
+            json!({"kind":"rename","id":id,"revision":"1","title":"é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2)}),
+            "title",
+        ),
+        (
+            json!({"kind":"find","query":"q".repeat(MAX_DESK_FIND_QUERY_BYTES),"limit":1}),
+            "query",
+        ),
+        (
+            json!({"kind":"held_list","after":i64::MIN.to_string(),"limit":1}),
+            "after",
+        ),
+        (
+            json!({"kind":"held_delete","key":i64::MIN.to_string(),"confirmation":"1"}),
+            "key",
+        ),
+        (
+            json!({"kind":"held_move","key":"1","confirmation":"1","space":space}),
+            "space",
+        ),
+        (json!({"kind":"list","after":id,"limit":1}), "after"),
+        (json!({"kind":"open","id":id}), "id"),
+        (json!({"kind":"open_page","desk":id,"page":id}), "page"),
+        (
+            json!({"kind":"delete","id":id,"confirmation":i64::MAX.to_string()}),
+            "confirmation",
+        ),
+    ] {
+        assert!(decode_desk_intent(Some(&intent)).is_ok(), "{field}");
+        intent[field] = json!(format!("{}x", intent[field].as_str().unwrap()));
+        assert!(
+            matches!(decode_desk_intent(Some(&intent)), Err(WorkError::Capacity)),
+            "{field}"
+        );
+    }
+    assert!(decode_desk_intent(Some(&json!({"kind":"confirm_delete","id":id}))).is_ok());
+    assert!(matches!(
+        decode_desk_intent(Some(&json!({"kind":"confirm_deletex","id":id}))),
+        Err(WorkError::Capacity)
+    ));
+    for intent in [
+        json!({"kind":"open","id":id.to_ascii_lowercase()}),
+        json!({"kind":"held_move","key":"1","confirmation":"1","space":space.to_ascii_lowercase()}),
+        json!({"kind":"held_list","after":"01","limit":1}),
+        json!({"kind":"held_list","after":"+1","limit":1}),
+        json!({"kind":"held_delete","key":"-0","confirmation":"1"}),
+        json!({"kind":"held_delete","key":"-9223372036854775809","confirmation":"1"}),
+        json!({"kind":"create","title":[]}),
+        json!({"kind":"create","title":"valid","extra":{}}),
+    ] {
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn the_snapshot_marks_an_unsaved_search_even_without_desk_contents() {
+    let mut records = records("Page", "example.com", "Example");
+    let host = idle_host();
+    assert!(!snapshot(&host, records.clone()).searches[0].unsaved);
+    records.unsaved.push(records.searches[0].id);
+    let projected = snapshot(&host, records);
+    assert!(projected.desk.is_none());
+    assert!(projected.searches[0].unsaved);
+    assert!(!projected.searches[0].failed);
 }

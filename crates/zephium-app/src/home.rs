@@ -184,6 +184,7 @@ pub struct HomeRecords {
     /// Marks of each search.
     pub marks: Vec<HomeMarks>,
     pub desk: Option<DeskProjection>,
+    pub unsaved: Vec<SearchId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

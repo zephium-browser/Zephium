@@ -18,6 +18,17 @@ describe("operation settlement", () => {
       settle(Promise.resolve({ accepted: true, operation_id: disposition.operation_id })),
     ).resolves.toEqual({ outcome: "deferred", disposition });
   });
+  it("rejects an opened-but-not-kept disposition and preserves its refusal", async () => {
+    const disposition = {
+      operation_id: "0000000000000001",
+      outcome: { opened_not_kept: { refusal: "capacity" } },
+      reason: "item_limit_reached",
+    };
+    wait.mockResolvedValue({ state: "processed", disposition });
+    await expect(
+      settle(Promise.resolve({ accepted: true, operation_id: disposition.operation_id })),
+    ).resolves.toEqual({ outcome: "rejected", disposition });
+  });
   it("does not query the ledger after rejected admission", async () => {
     await expect(settle(Promise.resolve({ accepted: false, operation_id: null }))).resolves.toEqual(
       { outcome: "rejected", disposition: null },

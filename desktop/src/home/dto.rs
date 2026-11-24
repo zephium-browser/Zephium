@@ -67,6 +67,9 @@ pub(crate) struct HomeSearchV1 {
     #[serde(default)]
     #[specta(optional)]
     pub(crate) failed: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) unsaved: bool,
     pub(crate) map: Option<HomeMapV1>,
     pub(crate) pages: Vec<HomePageV1>,
     /// The results page as its tab was last captured.

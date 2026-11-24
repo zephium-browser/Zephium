@@ -512,6 +512,11 @@ impl Shell {
         view.zoom = self.zoom_view(id, tab);
         view.home = self.is_home_tab(id);
         view.search = self.home_tab_search(id);
+        view.desk_id = self.desk_current_binding(id).and_then(|binding| {
+            let window = self.windows.focused()?;
+            (binding.profile == window.profile && binding.space == window.space)
+                .then_some(binding.desk)
+        });
         view.audio = (tab.audio.muted || tab.audio.shown()).then(|| zephium_ipc::TabAudioView {
             muted: tab.audio.muted,
             can_mute: self.engine.can_mute(),
@@ -879,5 +884,6 @@ fn tab_view(
         audio: None,
         home: false,
         search: None,
+        desk_id: None,
     }
 }

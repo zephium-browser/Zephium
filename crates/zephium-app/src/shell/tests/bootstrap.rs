@@ -911,3 +911,43 @@ fn startup_opens_the_destination_when_the_restored_active_tab_is_elsewhere() {
         .calls()
         .contains(&format!("create {fresh} {destination} [default]")));
 }
+
+#[test]
+fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasure() {
+    let store = Arc::new(FakeStore::default());
+    let (mut first, _, _) = setup_with(store.clone());
+    first.handle(Command::Bootstrap);
+    let space = first.windows.focused().unwrap().space;
+    let missing_parent = ItemId::generate();
+    let tab = ItemId::generate();
+    store
+        .saved
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .items
+        .push(PersistedItem {
+            id: tab,
+            parent: Some(missing_parent),
+            placement: Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            },
+            kind: PersistedKind::Tab {
+                url: "https://example.com/".into(),
+                title: String::new(),
+                zoom: 1.0,
+                last_active_ms: None,
+            },
+        });
+    let (mut restarted, _, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert!(restarted.bootstrapped);
+    assert!(restarted.spaces.get(space).is_some());
+    assert!(restarted.items.get(tab).is_none());
+    assert!(
+        store.desk_startup_erasure.lock().unwrap().is_empty(),
+        "the app dispatched startup erasure after a partial restore"
+    );
+}

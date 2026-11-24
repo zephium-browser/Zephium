@@ -18,7 +18,15 @@ const ORIGIN: &str = "http://zephium-media.localhost";
 #[cfg(not(target_os = "windows"))]
 const ORIGIN: &str = "zephium-media://localhost";
 const DESK_PREFIX: &str = "/desk/";
-const MAX_DESK_ROUTE_PATH: usize = DESK_PREFIX.len() + 26 + 1 + 26 + 1 + DeskPictureName::LEN;
+const FRAME_PREFIX: &str = "/frame/";
+const ROUTE_ID_BYTES: usize = 26;
+const MAX_FRAME_GENERATION_BYTES: usize = 10;
+const MAX_FRAME_ROUTE_PATH: usize =
+    FRAME_PREFIX.len() + 2 * ROUTE_ID_BYTES + 2 + MAX_FRAME_GENERATION_BYTES;
+const MAX_FRAME_WIDTH: u32 = 2560;
+const MAX_FRAME_WIDTH_QUERY_BYTES: usize = 6;
+const MAX_DESK_ROUTE_PATH: usize =
+    DESK_PREFIX.len() + 2 * ROUTE_ID_BYTES + 2 + DeskPictureName::LEN;
 const MAX_DESK_ROUTE_QUERY: usize = 22;
 
 pub(crate) fn desk_picture_url(
@@ -33,18 +41,25 @@ pub(crate) fn desk_picture_url(
     )
 }
 
+fn picture_request(label: &str, method: &tauri::http::Method, uri: &tauri::http::Uri) -> bool {
+    label == super::MAIN_LABEL
+        && method == tauri::http::Method::GET
+        && uri.scheme_str() == Some(SCHEME)
+        && uri
+            .authority()
+            .is_some_and(|authority| authority.as_str() == "localhost")
+}
+
 fn desk_picture_key(
     label: &str,
     method: &tauri::http::Method,
-    path: &str,
-    query: Option<&str>,
+    uri: &tauri::http::Uri,
 ) -> Option<(ProfileId, WorkEnvironmentId, DeskPictureName)> {
-    if label != super::MAIN_LABEL
-        || method != tauri::http::Method::GET
-        || path.len() != MAX_DESK_ROUTE_PATH
-    {
+    let path = uri.path();
+    if !picture_request(label, method, uri) || path.len() != MAX_DESK_ROUTE_PATH {
         return None;
     }
+    let query = uri.query();
     if let Some(query) = query {
         let version = query
             .strip_prefix("v=")
@@ -88,15 +103,10 @@ fn desk_picture_response(
         }
         receive.recv_timeout(super::home::RECORDS_TIMEOUT).ok()?
     })();
-    let mut reply = match result {
-        Some((mime, bytes)) => respond(200, bytes, mime.as_str()),
-        None => respond(404, Vec::new(), "text/plain"),
-    };
-    reply.headers_mut().insert(
-        "Cache-Control",
-        tauri::http::HeaderValue::from_static("private, no-store"),
-    );
-    reply
+    match result {
+        Some((mime, bytes)) => picture_response(200, bytes, mime.as_str()),
+        None => picture_response(404, Vec::new(), "text/plain"),
+    }
 }
 
 pub(crate) fn desk_erased(
@@ -385,11 +395,38 @@ fn respond(
     body: Vec<u8>,
     content_type: &str,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
+    media_response(
+        status,
+        body,
+        content_type,
+        if status == 200 {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-store"
+        },
+    )
+}
+
+fn picture_response(
+    status: u16,
+    body: Vec<u8>,
+    content_type: &str,
+) -> tauri::http::Response<Cow<'static, [u8]>> {
+    // Each request must repeat the focused-profile authorization.
+    media_response(status, body, content_type, "private, no-store")
+}
+
+fn media_response(
+    status: u16,
+    body: Vec<u8>,
+    content_type: &str,
+    cache: &'static str,
+) -> tauri::http::Response<Cow<'static, [u8]>> {
     tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", content_type)
         .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "private, max-age=31536000, immutable")
+        .header("Cache-Control", cache)
         .header("Content-Security-Policy", "default-src 'none'; sandbox")
         .body(Cow::Owned(body))
         .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(b"" as &[u8])))
@@ -409,19 +446,18 @@ pub(crate) fn serve(
     }
     let app = ctx.app_handle().clone();
     let uri = request.uri().clone();
-    if uri.path().trim_start_matches('/').starts_with("frame/")
-        && request.method() != tauri::http::Method::GET
-    {
-        return responder.respond(respond(404, Vec::new(), "text/plain"));
+    if uri.path().starts_with(FRAME_PREFIX) {
+        let Some(key) = frame_picture_key(ctx.webview_label(), request.method(), &uri) else {
+            return responder.respond(picture_response(404, Vec::new(), "text/plain"));
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            responder.respond(serve_page_frame(&app, key));
+        });
+        return;
     }
     if uri.path().starts_with(DESK_PREFIX) {
-        let Some(key) = desk_picture_key(
-            ctx.webview_label(),
-            request.method(),
-            uri.path(),
-            uri.query(),
-        ) else {
-            return responder.respond(respond(404, Vec::new(), "text/plain"));
+        let Some(key) = desk_picture_key(ctx.webview_label(), request.method(), &uri) else {
+            return responder.respond(picture_response(404, Vec::new(), "text/plain"));
         };
         tauri::async_runtime::spawn_blocking(move || {
             responder.respond(desk_picture_response(&app, key));
@@ -451,9 +487,6 @@ fn resolve(
         return super::account::avatar::serve(rest);
     }
     let width = thumb::width(query);
-    if let Some(rest) = path.strip_prefix("frame/") {
-        return serve_page_frame(app, rest, width);
-    }
     let Some((profile_text, digest)) = path.split_once('/') else {
         return respond(404, Vec::new(), "text/plain");
     };
@@ -529,33 +562,57 @@ fn serve_record_media(app: &AppHandle, encoded: &str) -> tauri::http::Response<C
     reply
 }
 
+type FramePictureKey = (
+    zephium_core::work::WorkAttemptId,
+    zephium_core::work::WorkStepId,
+    u32,
+);
+
+fn frame_picture_key(
+    label: &str,
+    method: &tauri::http::Method,
+    uri: &tauri::http::Uri,
+) -> Option<FramePictureKey> {
+    use zephium_core::work::{WorkAttemptId, WorkStepId};
+    if !picture_request(label, method, uri) || uri.path().len() > MAX_FRAME_ROUTE_PATH {
+        return None;
+    }
+    if let Some(query) = uri.query() {
+        let raw = query
+            .strip_prefix("w=")
+            .filter(|_| query.len() <= MAX_FRAME_WIDTH_QUERY_BYTES)?;
+        let width = raw.parse::<u32>().ok()?;
+        if !(1..=MAX_FRAME_WIDTH).contains(&width) || width.to_string() != raw {
+            return None;
+        }
+    }
+    let (attempt, rest) = uri.path().strip_prefix(FRAME_PREFIX)?.split_once('/')?;
+    let (step, version) = rest.split_once('/')?;
+    let generation = version.parse::<u32>().ok()?;
+    if generation.to_string() != version {
+        return None;
+    }
+    Some((
+        WorkAttemptId::parse(attempt)?,
+        WorkStepId::parse(step)?,
+        generation,
+    ))
+}
+
 /// Compatibility address used by older Work views.
 fn serve_page_frame(
     app: &AppHandle,
-    rest: &str,
-    _width: Option<u32>,
+    key: FramePictureKey,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
-    let unavailable = || respond(404, Vec::new(), "text/plain");
+    let unavailable = || picture_response(404, Vec::new(), "text/plain");
     #[cfg(feature = "work-product")]
     {
         use super::work_activity::FrameSource;
         use zephium_app::home::{HomeCommand, Reply};
-        use zephium_core::work::{WorkAttemptId, WorkStepId};
-        let mut parts = rest.split('/');
-        let (Some(attempt), Some(step), Some(version), None) = (
-            parts.next().and_then(WorkAttemptId::parse),
-            parts.next().and_then(WorkStepId::parse),
-            parts.next(),
-            parts.next(),
-        ) else {
-            return unavailable();
-        };
-        let Ok(generation) = version.parse::<u32>() else {
-            return unavailable();
-        };
-        if generation.to_string() != version || super::shutdown_started(app) {
+        if super::shutdown_started(app) {
             return unavailable();
         }
+        let (attempt, step, generation) = key;
         let Some(state) = app.try_state::<super::work_product::WorkProductState>() else {
             return unavailable();
         };
@@ -583,19 +640,14 @@ fn serve_page_frame(
                 let Ok(Some(bytes)) = receive.recv_timeout(super::home::RECORDS_TIMEOUT) else {
                     return unavailable();
                 };
-                let mut reply = respond(200, bytes.as_ref().clone(), "image/png");
-                reply.headers_mut().insert(
-                    "Cache-Control",
-                    tauri::http::HeaderValue::from_static("private, no-store"),
-                );
-                reply
+                picture_response(200, bytes.as_ref().clone(), "image/png")
             }
             None => unavailable(),
         }
     }
     #[cfg(not(feature = "work-product"))]
     {
-        let _ = (app, rest);
+        let _ = (app, key);
         unavailable()
     }
 }
@@ -899,21 +951,78 @@ mod tests {
         let profile = ProfileId::from(1);
         let desk = WorkEnvironmentId::from(2);
         let name = DeskPictureName::parse("0123456789abcdef0123456789abcdef").unwrap();
-        let url = tauri::Url::parse(&desk_picture_url(profile, desk, &name, u64::MAX)).unwrap();
+        let url = desk_picture_url(profile, desk, &name, u64::MAX).replacen(
+            ORIGIN,
+            "zephium-media://localhost",
+            1,
+        );
+        let uri = url.parse().unwrap();
         let get = tauri::http::Method::GET;
         let main = super::super::MAIN_LABEL;
         assert_eq!(
-            desk_picture_key(main, &get, url.path(), url.query()),
+            desk_picture_key(main, &get, &uri),
             Some((profile, desk, name))
         );
-        assert!(desk_picture_key("panel", &get, url.path(), url.query()).is_none());
-        assert!(
-            desk_picture_key(main, &tauri::http::Method::POST, url.path(), url.query()).is_none()
+        assert!(desk_picture_key("panel", &get, &uri).is_none());
+        assert!(desk_picture_key(main, &tauri::http::Method::POST, &uri).is_none());
+        let (path, _) = url.split_once('?').unwrap();
+        let invalid = [
+            path.replace("localhost", "other"),
+            path.replace("localhost", "localhost:80"),
+            path.replace("localhost", "user@localhost"),
+            path.replace("zephium-media:", "https:"),
+            format!("{path}/"),
+            path.replace("abcdef", "ABCDEF"),
+            format!("{path}?v=00"),
+            format!("{path}?v=184467440737095516160"),
+            format!("{path}?v=1&x=1"),
+        ];
+        for url in invalid {
+            assert!(desk_picture_key(main, &get, &url.parse().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn compatibility_frames_require_canonical_origin_path_and_query() {
+        use zephium_core::work::{WorkAttemptId, WorkStepId};
+        let attempt = WorkAttemptId::from(0xabc);
+        let step = WorkStepId::from(0xdef);
+        let path = format!(
+            "zephium-media://localhost/frame/{attempt}/{step}/{}",
+            u32::MAX
         );
-        assert!(desk_picture_key(main, &get, &url.path().to_uppercase(), url.query()).is_none());
-        assert!(desk_picture_key(main, &get, &format!("{}/", url.path()), url.query()).is_none());
-        for query in ["v=00", "v=18446744073709551616", "v=1&x=1"] {
-            assert!(desk_picture_key(main, &get, url.path(), Some(query)).is_none());
+        let get = tauri::http::Method::GET;
+        let main = super::super::MAIN_LABEL;
+        for url in [path.clone(), format!("{path}?w={MAX_FRAME_WIDTH}")] {
+            let uri = url.parse().unwrap();
+            assert_eq!(
+                frame_picture_key(main, &get, &uri),
+                Some((attempt, step, u32::MAX))
+            );
+            assert!(frame_picture_key("panel", &get, &uri).is_none());
+            assert!(frame_picture_key(main, &tauri::http::Method::POST, &uri).is_none());
+        }
+        let invalid = [
+            path.replace("localhost", "other"),
+            path.replace("localhost", "localhost:80"),
+            path.replace(
+                &attempt.to_string(),
+                &attempt.to_string().to_ascii_lowercase(),
+            ),
+            format!("{path}0"),
+            format!("{path}/"),
+            format!("{path}?w=02560"),
+            format!("{path}?w=2561"),
+            format!("{path}?w=0"),
+            format!("{path}?w=1&w=1"),
+            format!("{path}?v=1"),
+        ];
+        for url in invalid {
+            assert!(frame_picture_key(main, &get, &url.parse().unwrap()).is_none());
+        }
+        for status in [200, 403, 404, 503] {
+            let response = picture_response(status, Vec::new(), "text/plain");
+            assert_eq!(response.headers()["Cache-Control"], "private, no-store");
         }
     }
 

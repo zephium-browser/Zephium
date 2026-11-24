@@ -1563,6 +1563,7 @@ impl Shell {
                         return;
                     }
                 }
+                self.desk_maintenance();
                 self.maintain_blocker_statistics();
                 self.flush_visit_titles();
                 self.flush_time(None);

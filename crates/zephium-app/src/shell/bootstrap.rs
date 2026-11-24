@@ -81,21 +81,12 @@ impl Shell {
         match load {
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs: loaded_blocker_configs,
             } => {
-                let spaces: std::collections::HashSet<_> = state
-                    .spaces
-                    .iter()
-                    .map(|space| (space.profile, space.id))
-                    .collect();
-                let restored = session::restore(state);
                 restored_fully = !self.session_set_aside
-                    && restored
-                        .spaces
-                        .iter()
-                        .map(|space| (space.profile, space.id))
-                        .collect::<std::collections::HashSet<_>>()
-                        == spaces;
+                    && restore == zephium_core::ports::store::SessionRestore::Complete;
+                let restored = session::restore(state);
                 self.recently_closed = restored.recently_closed;
                 self.profiles = restored.profiles;
                 self.spaces = restored.spaces;

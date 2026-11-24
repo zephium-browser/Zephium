@@ -639,6 +639,7 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                 engine: search.engine,
                 results_open: search.results.is_some(),
                 failed,
+                unsaved: records.unsaved.contains(&search.id),
                 map,
                 pages: pages
                     .iter()
@@ -870,12 +871,93 @@ pub(crate) async fn home_snapshot(
     Some(snapshot(&host, records))
 }
 
+pub(crate) struct BoundedDeskIntent(
+    Result<zephium_ipc::desk::DeskIntentV1, zephium_core::work::WorkError>,
+);
+
+impl specta::function::FunctionArg for BoundedDeskIntent {
+    fn to_datatype(types: &mut specta::Types) -> Option<specta::datatype::DataType> {
+        <zephium_ipc::desk::DeskIntentV1 as specta::function::FunctionArg>::to_datatype(types)
+    }
+}
+
+impl<'de, R: tauri::Runtime> tauri::ipc::CommandArg<'de, R> for BoundedDeskIntent {
+    fn from_command(
+        command: tauri::ipc::CommandItem<'de, R>,
+    ) -> Result<Self, tauri::ipc::InvokeError> {
+        let value = match command.message.payload() {
+            tauri::ipc::InvokeBody::Json(payload) => payload.get(command.key),
+            tauri::ipc::InvokeBody::Raw(_) => None,
+        };
+        Ok(Self(decode_desk_intent(value)))
+    }
+}
+
+fn decode_desk_intent(
+    value: Option<&serde_json::Value>,
+) -> Result<zephium_ipc::desk::DeskIntentV1, zephium_core::work::WorkError> {
+    use serde::Deserialize;
+    use zephium_core::work::{
+        desk::MAX_DESK_FIND_QUERY_BYTES, environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkError,
+    };
+    const MAX_KIND_BYTES: usize = "confirm_delete".len();
+    const ID_BYTES: usize = 26;
+    const MAX_KEY_BYTES: usize = 20;
+    const MAX_REVISION_BYTES: usize = 19;
+    let value = value.ok_or(WorkError::Invalid)?;
+    let fields = value.as_object().ok_or(WorkError::Invalid)?;
+    let kind = fields
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(WorkError::Invalid)?;
+    if kind.len() > MAX_KIND_BYTES {
+        return Err(WorkError::Capacity);
+    }
+    for (name, field) in fields {
+        let limit = match name.as_str() {
+            "kind" => continue,
+            "limit" if field.is_u64() => continue,
+            "after" if field.is_null() => continue,
+            "title" => MAX_ENVIRONMENT_TITLE_BYTES,
+            "query" => MAX_DESK_FIND_QUERY_BYTES,
+            "key" => MAX_KEY_BYTES,
+            "after" if kind == "held_list" => MAX_KEY_BYTES,
+            "id" | "after" | "desk" | "page" | "space" => ID_BYTES,
+            "revision" | "confirmation" => MAX_REVISION_BYTES,
+            _ => return Err(WorkError::Invalid),
+        };
+        let raw = field.as_str().ok_or(WorkError::Invalid)?;
+        if raw.len() > limit {
+            return Err(WorkError::Capacity);
+        }
+        match name.as_str() {
+            "key" | "after"
+                if (name == "key" || kind == "held_list")
+                    && raw
+                        .parse::<i64>()
+                        .ok()
+                        .is_none_or(|key| key.to_string() != raw) =>
+            {
+                return Err(WorkError::Invalid);
+            }
+            "space"
+                if zephium_core::ids::SpaceId::parse(raw)
+                    .is_none_or(|id| id.to_string() != raw) =>
+            {
+                return Err(WorkError::Invalid);
+            }
+            _ => {}
+        }
+    }
+    zephium_ipc::desk::DeskIntentV1::deserialize(value).map_err(|_| WorkError::Invalid)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn desk_call(
     caller: WebviewWindow,
     app: tauri::AppHandle,
-    intent: zephium_ipc::desk::DeskIntentV1,
+    intent: BoundedDeskIntent,
 ) -> zephium_ipc::desk::DeskResponseV1 {
     use zephium_ipc::{desk::DeskResponseV1, work::WorkFailureV1};
     let unavailable = || DeskResponseV1::Error {
@@ -884,6 +966,14 @@ pub(crate) async fn desk_call(
     if !authorize(&caller, HOME_POLICY, "desk_call") || shutdown_started(&app) {
         return unavailable();
     }
+    let intent = match intent.0 {
+        Ok(intent) => intent,
+        Err(error) => {
+            return DeskResponseV1::Error {
+                error: error.into(),
+            }
+        }
+    };
     let Some(shell) = app.try_state::<Handle>() else {
         return unavailable();
     };

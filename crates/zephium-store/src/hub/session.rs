@@ -2119,6 +2119,13 @@ impl Hub {
     }
 
     pub(crate) fn load(&mut self) -> rusqlite::Result<Option<SessionState>> {
+        Ok(self.load_with_restore()?.map(|(state, _)| state))
+    }
+
+    pub(super) fn load_with_restore(
+        &mut self,
+    ) -> rusqlite::Result<Option<(SessionState, zephium_core::ports::store::SessionRestore)>> {
+        use zephium_core::ports::store::SessionRestore;
         if self.recovery_required.is_some() {
             return Err(invalid_data("authoritative session requires recovery"));
         }
@@ -2183,7 +2190,8 @@ impl Hub {
                 ));
             }
             let canonical = core_session::canonicalize(state.clone());
-            if canonical != state || version != SESSION_SCHEMA_VERSION {
+            let repaired = canonical != state || version != SESSION_SCHEMA_VERSION;
+            if repaired {
                 // Restore compatibility repairs immediately, but retain their
                 // exact source until the replacing transaction backs it up.
                 super::work_document::desk_store::hold_desk_inventory(&self.meta)?;
@@ -2199,7 +2207,12 @@ impl Hub {
                 .iter()
                 .map(|space| (space.profile, space.id))
                 .collect();
-            return Ok(Some(canonical));
+            let restore = if repaired {
+                SessionRestore::Repaired
+            } else {
+                SessionRestore::Complete
+            };
+            return Ok(Some((canonical, restore)));
         }
 
         // One-time compatibility reader for databases created before the
@@ -2328,7 +2341,7 @@ impl Hub {
                 "compatibility session is not in exact canonical form",
             ));
         }
-        Ok(Some(out))
+        Ok(Some((out, SessionRestore::Repaired)))
     }
 
     pub(crate) fn recovery_reason(&self) -> Option<&str> {
@@ -3005,4 +3018,61 @@ mod essentials_per_space_tests {
         assert!(decode_snapshot(&value.to_string(), 2).is_none());
         assert!(decode_snapshot(&value.to_string(), 1).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn session_restore_completion_is_measured_against_the_saved_rows() {
+    use zephium_core::ports::store::SessionRestore;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut hub = Hub::open(directory.path().to_path_buf()).unwrap();
+    let profile = ProfileId::from(1);
+    let space = SpaceId::from(2);
+    let mut state = SessionState {
+        profiles: vec![PersistedProfile {
+            id: profile,
+            name: "Home".into(),
+            kind: ProfileKind::Default,
+        }],
+        spaces: vec![PersistedSpace {
+            id: space,
+            profile,
+            name: "Desk".into(),
+            look: Default::default(),
+        }],
+        active_space: Some(space),
+        ..Default::default()
+    };
+    hub.save(&state).unwrap();
+    assert_eq!(
+        hub.load_with_restore().unwrap(),
+        Some((state.clone(), SessionRestore::Complete))
+    );
+
+    let complete = state.clone();
+    state.items.push(PersistedItem {
+        id: ItemId::from(4),
+        parent: Some(ItemId::from(5)),
+        placement: Placement::Space {
+            space,
+            section: SpaceSection::Today,
+        },
+        kind: PersistedKind::Tab {
+            url: "https://example.com/".into(),
+            title: String::new(),
+            zoom: 1.0,
+            last_active_ms: None,
+        },
+    });
+    hub.meta
+        .execute(
+            "UPDATE session_snapshot SET data=?1 WHERE id=1",
+            [serde_json::to_string(&state).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        hub.load_with_restore().unwrap(),
+        Some((complete, SessionRestore::Repaired))
+    );
 }

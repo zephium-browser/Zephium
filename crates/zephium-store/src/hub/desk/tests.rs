@@ -2440,3 +2440,163 @@ fn a_successful_picture_write_clears_the_dropped_flag() {
     assert!(!contents.pictures_dropped);
     assert_eq!(contents.pictures.len(), 1);
 }
+
+#[test]
+fn restoring_tab_pages_never_assigns_one_logical_tab_to_two_desks() {
+    let (_directory, mut hub) = fixture();
+    let first = new_desk(&mut hub, P1, 3);
+    let second = new_desk(&mut hub, P1, 3);
+    let tab = ItemId::from(0xabcd);
+    for (id, desk) in [(1, first.id), (2, second.id)] {
+        let mut value = page(id, None, "Page");
+        value.tab = (id == 1).then_some(tab);
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk,
+                page: value,
+            },
+        )
+        .unwrap();
+    }
+    // The database index compares stored text. Both spellings decode to the same tab.
+    hub.desk_conn(P1.into())
+        .unwrap()
+        .execute(
+            "UPDATE desk_pages SET tab_id=?1 WHERE id=?2",
+            params![
+                tab.to_string().to_ascii_lowercase(),
+                DeskPageId::from(2).to_string()
+            ],
+        )
+        .unwrap();
+    if let Ok(DeskReply::TabPages(records)) = call(
+        &mut hub,
+        P1,
+        DeskCall::TabPages {
+            live: vec![tab],
+            limit: MAX_DESK_TAB_PAGES,
+        },
+    ) {
+        let owners: Vec<_> = records
+            .pages
+            .iter()
+            .filter(|record| record.page.tab == Some(tab))
+            .collect();
+        assert!(
+            owners.len() <= 1,
+            "two durable desks claimed the same restored tab"
+        );
+        assert!(owners.iter().all(|record| record.desk == first.id));
+    }
+}
+
+#[test]
+fn tab_page_limits_count_only_live_canonical_unambiguous_claims() {
+    let (_directory, mut hub) = fixture();
+    let first = new_desk(&mut hub, P1, 3).id;
+    let second = new_desk(&mut hub, P1, 4).id;
+    for (id, desk) in [(1, first), (2, first), (3, first), (4, second)] {
+        let mut value = page(id, None, "Page");
+        value.tab = Some(ItemId::from(id + 0xabc));
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk,
+                page: value,
+            },
+        )
+        .unwrap();
+    }
+    let first_tab = ItemId::from(1 + 0xabc);
+    let other = ItemId::from(4 + 0xabc);
+    let get = |hub: &mut Hub, live, limit| {
+        let DeskReply::TabPages(result) =
+            call(hub, P1, DeskCall::TabPages { live, limit }).unwrap()
+        else {
+            panic!("expected a roster");
+        };
+        result
+    };
+    let exact = get(&mut hub, vec![first_tab, other], 2);
+    assert_eq!(exact.pages.len(), 2);
+    assert!(!exact.truncated);
+    assert_eq!(exact.unreadable, 0);
+    let partial = get(&mut hub, vec![first_tab, other], 1);
+    assert_eq!(partial.pages.len(), 1);
+    assert!(partial.truncated);
+
+    hub.desk_conn(P1.into())
+        .unwrap()
+        .execute(
+            "UPDATE desk_pages SET tab_id=?1 WHERE id=?2",
+            params![
+                first_tab.to_string().to_ascii_lowercase(),
+                DeskPageId::from(4).to_string()
+            ],
+        )
+        .unwrap();
+    let ambiguous = get(&mut hub, vec![first_tab, other], 1);
+    assert!(ambiguous.pages.is_empty());
+    assert_eq!(ambiguous.unreadable, 1);
+    assert!(!ambiguous.truncated);
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: second }).unwrap()
+    else {
+        panic!("expected desk contents");
+    };
+    assert!(contents.pages.is_empty());
+    assert_eq!(contents.unreadable, 1);
+    let saved: String = hub
+        .desk_conn(P1.into())
+        .unwrap()
+        .query_row(
+            "SELECT tab_id FROM desk_pages WHERE id=?",
+            [DeskPageId::from(4).to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, first_tab.to_string().to_ascii_lowercase());
+}
+
+#[test]
+fn a_delayed_detach_cannot_close_a_reopened_page() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3).id;
+    let mut saved = page(1, None, "Page");
+    let old = ItemId::from(14);
+    let new = ItemId::from(15);
+    saved.tab = Some(new);
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk,
+            page: saved.clone(),
+        },
+    )
+    .unwrap();
+    for tab in [old, new, new] {
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageDetach {
+                environment: desk,
+                page: saved.id,
+                tab,
+                closed_ms: saved.opened_ms + 1,
+            },
+        )
+        .unwrap();
+        let (pages, _) = desk_pages(hub.desk_conn(P1.into()).unwrap(), desk).unwrap();
+        if tab == old {
+            assert_eq!(pages[0], saved);
+        } else {
+            assert_eq!(pages[0].tab, None);
+            assert_eq!(pages[0].closed_ms, Some(saved.opened_ms + 1));
+            assert_eq!(pages[0].url, saved.url);
+        }
+    }
+}

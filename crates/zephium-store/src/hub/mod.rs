@@ -159,6 +159,7 @@ pub struct Hub {
 
 pub(crate) struct AuthoritativeLoad {
     pub(crate) state: SessionState,
+    pub(crate) restore: zephium_core::ports::store::SessionRestore,
     pub(crate) blocker_configs: Vec<ProfileBlockerConfig>,
 }
 

@@ -1230,6 +1230,7 @@ pub(crate) struct FakeStore {
     pub(crate) set_aside: Mutex<Option<SessionState>>,
     degraded_profiles: Mutex<Vec<ProfileId>>,
     desk_startup_erasure: Mutex<Vec<ProfileId>>,
+    desk_store_without_live_tab: Option<(crate::SharedStore, ItemId)>,
     desk_delete_refusal: Mutex<Option<zephium_core::work::WorkError>>,
     site_preferences: Mutex<Arc<zephium_core::blocker::BlockerSitePreferences>>,
     site_store_calls: std::sync::atomic::AtomicUsize,
@@ -1356,6 +1357,31 @@ impl Store for FakeStore {
         completion: zephium_core::work::port::WorkCompletion,
     ) -> Result<(), zephium_core::work::WorkError> {
         use zephium_core::work::{desk::DeskCall, port::WorkRequest, WorkError};
+        if let Some((store, hidden)) = &self.desk_store_without_live_tab {
+            if matches!(
+                &request,
+                WorkRequest::Desk {
+                    call: DeskCall::TabPages { .. },
+                    ..
+                }
+            ) {
+                let hidden = *hidden;
+                return store.work_document(
+                    profile,
+                    request,
+                    Box::new(move |mut reply| {
+                        use zephium_core::work::{desk::DeskReply, port::WorkReply};
+                        if let Ok(WorkReply::Desk(DeskReply::TabPages(roster))) = &mut reply {
+                            roster
+                                .pages
+                                .retain(|record| record.page.tab != Some(hidden));
+                        }
+                        completion(reply);
+                    }),
+                );
+            }
+            return store.work_document(profile, request, completion);
+        }
         if matches!(
             request,
             WorkRequest::Desk {
@@ -1679,8 +1705,15 @@ impl Store for FakeStore {
                     .collect()
             });
         if profiles.is_empty() {
+            use zephium_core::ports::store::SessionRestore;
+            let restore = if session::canonicalize(state.clone()) == state {
+                SessionRestore::Complete
+            } else {
+                SessionRestore::Repaired
+            };
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs,
             }
         } else {

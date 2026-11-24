@@ -31,7 +31,7 @@
       if (result.state === "pending") message = m.settings_protection_change_pending();
       else if (
         result.state !== "processed" ||
-        !["applied", "no_op"].includes(result.disposition.outcome)
+        (result.disposition.outcome !== "applied" && result.disposition.outcome !== "no_op")
       )
         message = m.settings_protection_change_failed();
     } finally {
