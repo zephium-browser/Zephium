@@ -3,25 +3,52 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { flushSync } from "svelte";
-import type { SidebarNodeView } from "$shared/ipc/bindings";
+import type { ItemsState, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
+import { preferences } from "$domain/preferences";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import Shell from "../Shell.svelte";
 
+const deskScope = { profile: "profile-a", space: "space-a" };
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
+  waitForField: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
 vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
+vi.mock("$features/search", async (original) => {
+  const search = await original<typeof import("$features/search")>();
+  return {
+    ...search,
+    loadNewTabSearch: async () => {
+      await native.waitForField();
+      return search.loadNewTabSearch();
+    },
+  };
+});
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     pagePermissionCardHost: async () => {},
+    deskCall: async () => ({ kind: "listed", desks: [], next: null, selected: null, held: 0 }),
+    homeSnapshot: async () => ({ ...deskScope, searches: [] }),
+    blockerStats: async () => ({ status: "ok", data: { today: 0, last7Days: 0, days: [] } }),
+    timeCall: async () => ({ kind: "focus_days", days: [] }),
+    resourceCall: async (profile) => ({
+      profile,
+      response: {
+        kind: "task_overview",
+        lists: [],
+        counts: { inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, completed: 0, trash: 0 },
+      },
+    }),
+    settingGet: async () => null,
+    searchShortcutDefaults: async () => [],
     runCommand: async (id) => {
       emitNativeEvent("uiCommand", id);
       return { accepted: true, operation_id: null };
@@ -32,6 +59,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(() => {
+  preferences.dispose();
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
@@ -213,24 +241,87 @@ test("leaving Work or Settings gives back the column the window had", async () =
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
 });
 
-test("the new tab settings button opens General after another section was selected", async () => {
+async function mountDesk(projection: number) {
+  await page.viewport(900, 640);
   await surface.init();
+  await preferences.init();
   await tabs.init();
-  const { handleNativeSection } = await import("$features/settings");
-  handleNativeSection("settings.section.newtab");
-  const tab = tabFixture({ id: "new-tab", url: null });
-  emitNativeEvent("itemsChanged", {
-    projection_revision: revision(50),
-    profile: null,
-    spaces: [],
-    active_space_id: null,
-    nodes: [],
+  const tab = tabFixture({
+    id: "new-tab",
+    url: null,
+    home: true,
+    projection_revision: revision(projection),
+  });
+  const items = {
+    projection_revision: revision(projection),
+    profile: { id: deskScope.profile, name: "Personal", kind: "default" },
+    spaces: [spaceFixture(deskScope.space, "Home")],
+    active_space_id: deskScope.space,
+    nodes: [
+      { id: tab.id, parent_id: null, section: "today", kind: { type: "tab", tab_id: tab.id } },
+    ],
     tabs: [tab],
     active: tab.id,
     split_group: null,
-  });
+    home: true,
+  } satisfies ItemsState;
+  emitNativeEvent("itemsChanged", items);
   const screen = await render(Shell);
-  await screen.getByRole("button", { name: "Customize New Tab" }).click();
+  await expect.element(screen.getByRole("region", { name: "Desk", exact: true })).toBeVisible();
+  return { screen, items };
+}
+
+test("the Desk's Tools menu opens Settings and lets you switch from the last section to General", async () => {
+  const { screen } = await mountDesk(50);
+  emitNativeEvent("uiCommand", "settings.section.newtab");
+  await screen.getByRole("button", { name: "Tools — Personal", exact: true }).click();
+  await screen.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await expect.poll(() => surface.currentPage()).toBe("settings");
+  await expect.element(screen.getByRole("heading", { name: "New Tab", exact: true })).toBeVisible();
+  await screen
+    .getByRole("navigation", { name: "Settings", exact: true })
+    .getByRole("button", { name: "General", exact: true })
+    .click();
   await expect.element(screen.getByRole("heading", { name: "General", exact: true })).toBeVisible();
+});
+
+test("the Desk's open Tools menu updates in place while the search field loads", async () => {
+  let releaseField = () => {};
+  const fieldLoad = new Promise<void>((resolve) => {
+    releaseField = resolve;
+  });
+  native.waitForField.mockReturnValueOnce(fieldLoad);
+  try {
+    const { screen, items } = await mountDesk(51);
+    const field = screen.getByRole("combobox", { name: "Search the web or enter an address" });
+    await expect.element(field).not.toBeInTheDocument();
+
+    const tools = screen.getByRole("button", { name: /^Tools — /u });
+    await tools.click();
+    const menu = screen.getByRole("menu", { name: /^Tools — /u });
+    const settings = menu.getByRole("menuitem", { name: "Settings", exact: true });
+    const profileItem = (name: string) =>
+      menu.getByRole("menuitem", { name: `${name} — Profile Settings`, exact: true });
+    await expect.element(profileItem("Personal")).toHaveFocus();
+    const openMenu = menu.element();
+    const settingsRow = settings.element();
+
+    emitNativeEvent("itemsChanged", {
+      ...items,
+      projection_revision: revision(52),
+      profile: { ...items.profile, name: "Renamed" },
+    });
+    await expect.element(profileItem("Renamed")).toHaveFocus();
+
+    releaseField();
+    await expect.element(field).toBeVisible();
+    await expect.element(tools).toHaveAttribute("aria-expanded", "true");
+    await expect.element(profileItem("Renamed")).toHaveFocus();
+    expect(menu.element()).toBe(openMenu);
+    expect(settings.element()).toBe(settingsRow);
+    await settings.click();
+    await expect.poll(() => surface.currentPage()).toBe("settings");
+  } finally {
+    releaseField();
+  }
 });

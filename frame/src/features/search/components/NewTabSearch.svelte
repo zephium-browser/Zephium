@@ -218,7 +218,13 @@
   }
 
   onMount(() => {
-    input?.focus();
+    // The lazy field can arrive after the person has already opened a menu.
+    if (
+      !document.activeElement?.closest(
+        '[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]',
+      )
+    )
+      input?.focus();
     onready?.({
       focus: () => input?.focus(),
       ask: (text) => {
