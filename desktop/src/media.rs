@@ -41,6 +41,15 @@ pub(crate) fn desk_picture_url(
     )
 }
 
+#[cfg(feature = "work-product")]
+pub(crate) fn live_desk_picture_url(
+    attempt: zephium_core::work::WorkAttemptId,
+    step: zephium_core::work::WorkStepId,
+    generation: u32,
+) -> String {
+    format!("{ORIGIN}{FRAME_PREFIX}{attempt}/{step}/{generation}")
+}
+
 fn picture_request(label: &str, method: &tauri::http::Method, uri: &tauri::http::Uri) -> bool {
     label == super::MAIN_LABEL
         && method == tauri::http::Method::GET

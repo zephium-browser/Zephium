@@ -111,6 +111,12 @@ pub(super) fn write(
     if changed != 1 {
         return Err(WorkError::Conflict);
     }
+    tx.execute(
+        "UPDATE desk_agent_starts SET state='cancelled'
+         WHERE environment_id=?1 AND state='pending' AND (space_id<>?2 OR ?3)",
+        params![id, space, snapshot.lifecycle != WorkLifecycle::Active],
+    )
+    .map_err(db)?;
     super::desk_store::index_refs(tx, snapshot)
 }
 

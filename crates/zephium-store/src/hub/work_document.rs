@@ -18,7 +18,6 @@ mod environment_store;
 mod personal_store;
 #[path = "work_runtime.rs"]
 pub(super) mod runtime_store;
-const _: [(); 512] = [(); MAX_WORKS_PER_PROFILE];
 const _: [(); 256] = [(); MAX_ACTIVE_WORKS_PER_PROFILE];
 const _: [(); 32] = [(); MAX_WORK_PLAN_REVISIONS];
 const _: [(); 64] = [(); MAX_WORK_NODES];
@@ -502,6 +501,40 @@ impl Hub {
                     ..
                 }
             );
+        let start = match &request {
+            WorkRequest::RuntimeCommand {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            }
+            | WorkRequest::RuntimeCommandDisclosed {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            } => Some((*id, *command)),
+            _ => None,
+        };
+        let scope = start.map(|_| {
+            use zephium_core::ports::store::AppSettingReadback;
+            let settings =
+                ["ai.enabled", "work.enabled"]
+                    .into_iter()
+                    .try_for_each(|key| match self.app_setting_readback(key) {
+                        AppSettingReadback::Missing => Ok(()),
+                        AppSettingReadback::Value(value) if value == "true" => Ok(()),
+                        AppSettingReadback::Value(value) if value == "false" => {
+                            Err(if key == "ai.enabled" {
+                                WorkError::AiOff
+                            } else {
+                                WorkError::Unavailable
+                            })
+                        }
+                        _ => Err(WorkError::Unavailable),
+                    });
+            (self.desk_spaces(profile), settings)
+        });
         let generation = self.desk_generation;
         let protected = self.protected_work_media();
         let applied = (|| {
@@ -512,7 +545,31 @@ impl Hub {
                     .map_err(|_| WorkError::Unavailable)?
             };
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
+            let consume = if let Some((key, (spaces, settings))) = start.zip(scope.as_ref()) {
+                desk_store::agents::check_start(
+                    &tx,
+                    profile,
+                    spaces,
+                    *settings,
+                    key,
+                    runtime_session.session,
+                )?
+                .then_some(key)
+            } else {
+                None
+            };
             let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if let Some(key) = consume {
+                let WorkReply::AgentAdmitted {
+                    receipt,
+                    replayed: false,
+                    ..
+                } = &reply
+                else {
+                    return Err(WorkError::OutcomeUnknown);
+                };
+                desk_store::agents::consume_start(&tx, key, receipt)?;
+            }
             if let WorkReply::Deleted { id } = &reply {
                 desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
             }
@@ -670,26 +727,7 @@ fn apply(
             objective,
             author,
         } => {
-            let exists: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM works WHERE id = ?1)",
-                    [id.to_string()],
-                    |r| r.get(0),
-                )
-                .map_err(db)?;
-            if exists {
-                return Err(WorkError::Conflict);
-            }
-            let count: usize = tx
-                .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
-                .map_err(db)?;
-            if count >= MAX_WORKS_PER_PROFILE {
-                return Err(WorkError::Capacity);
-            }
-            let mut snapshot = WorkSnapshot::create(id, profile, objective)?;
-            snapshot.objective_author = author;
-            tx.execute("INSERT INTO works(id, schema_version, revision, status, objective, created_unix_ms, updated_unix_ms, lifecycle, objective_revision, context_revision, objective_author) VALUES (?1, 2, 1, 'draft', ?2, ?3, ?3, 'active', 1, 1, ?4)", params![id.to_string(), snapshot.objective, timestamp()?, author_name(author)]).map_err(db)?;
-            append_event(tx, id, snapshot.revision, WorkEventKind::Created, author)?;
+            let snapshot = create_work(tx, profile, id, objective, author)?;
             (WorkReply::Snapshot(Box::new(snapshot)), true)
         }
         WorkRequest::Delete { id, expected } => {
@@ -797,6 +835,36 @@ fn apply(
     };
     Ok(result)
 }
+fn create_work(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkId,
+    objective: String,
+    author: WorkAuthor,
+) -> Result<WorkSnapshot, WorkError> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE id = ?1)",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    if exists {
+        return Err(WorkError::Conflict);
+    }
+    let count: usize = tx
+        .query_row("SELECT count(*) FROM works", [], |r| r.get(0))
+        .map_err(db)?;
+    if count >= MAX_WORKS_PER_PROFILE {
+        return Err(WorkError::Capacity);
+    }
+    let mut snapshot = WorkSnapshot::create(id, profile, objective)?;
+    snapshot.objective_author = author;
+    tx.execute("INSERT INTO works(id, schema_version, revision, status, objective, created_unix_ms, updated_unix_ms, lifecycle, objective_revision, context_revision, objective_author) VALUES (?1, 2, 1, 'draft', ?2, ?3, ?3, 'active', 1, 1, ?4)", params![id.to_string(), snapshot.objective, timestamp()?, author_name(author)]).map_err(db)?;
+    append_event(tx, id, snapshot.revision, WorkEventKind::Created, author)?;
+    Ok(snapshot)
+}
+
 fn timestamp() -> Result<i64, WorkError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -818,6 +886,8 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Work authoring command capacity exceeded"
                 | "Work environment capacity"
                 | "CHECK constraint failed: desk_payload_budget"
+                | "Desk agent capacity"
+                | "Desk command capacity"
                 | "Desk search capacity"
                 | "Desk page capacity"
                 | "Desk erasure capacity"

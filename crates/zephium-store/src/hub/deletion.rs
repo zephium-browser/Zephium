@@ -617,6 +617,9 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM work_environment_checkpoints;
          DELETE FROM work_environment_commands;
          DELETE FROM work_environment_selection;
+         DELETE FROM desk_agent_starts;
+         DELETE FROM desk_agent_commands;
+         DELETE FROM work_human_waits;
          DELETE FROM desk_pictures;
          DELETE FROM desk_pages;
          DELETE FROM desk_searches;
@@ -853,6 +856,23 @@ mod tests {
         conn.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES ('00000000000000000000000007',1,zeroblob(32),2)", []).unwrap();
         conn.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES ('00000000000000000000000009',zeroblob(32),'00000000000000000000000007',1,1)", []).unwrap();
         conn.execute("INSERT INTO work_environment_refs(environment_id,kind,target) VALUES ('00000000000000000000000007','objective','00000000000000000000000001')", []).unwrap();
+        conn.execute(
+            "INSERT INTO desk_agent_commands(command_id,environment_id,work_id,digest,context)
+             VALUES ('0000000000000000000000000E','00000000000000000000000007','00000000000000000000000001',zeroblob(32),?1)",
+            [PROFILE_SCRUB_MARKER],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO desk_agent_starts VALUES (
+                '0000000000000000000000000E','0000000000000000000000000F','00000000000000000000000008',
+                '00000000000000000000000007','00000000000000000000000001','00000000000000000000000004',
+                'pending',NULL,NULL)",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO work_human_waits VALUES (
+                '00000000000000000000000001','00000000000000000000000003','0000000000000000000000000G',1800000)",
+            [],
+        ).unwrap();
         conn.execute("INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES ('00000000000000a1','00000000000000000000000007',?1,'other','duckduckgo',1,'{\"v\":1}')", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO desk_pages(id,environment_id,search_id,url,title,host,opened_ms) VALUES ('0000000000000000000000000B','00000000000000000000000007','00000000000000a1','https://private.example/',?1,'private.example',1)", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) VALUES ('00000000000000000000000007','0123456789abcdef0123456789abcdef',?1,'image/png',1,1)", [PROFILE_SCRUB_MARKER]).unwrap();
@@ -942,6 +962,8 @@ mod tests {
             "blocker_statistics",
             "bookmarks",
             "chats",
+            "desk_agent_commands",
+            "desk_agent_starts",
             "desk_erasure",
             "desk_erasure_works",
             "desk_fetched_cleanup",
@@ -1005,6 +1027,7 @@ mod tests {
             "work_environments",
             "work_events",
             "work_executions",
+            "work_human_waits",
             "work_memories",
             "work_memories_fts",
             "work_memories_fts_config",
@@ -1061,6 +1084,7 @@ mod tests {
             "work_questions",
             "work_events",
             "work_executions",
+            "work_human_waits",
             "work_authoring_commands",
             "work_commands",
             "work_environment_checkpoints",
@@ -1068,6 +1092,8 @@ mod tests {
             "work_environment_selection",
             "work_environments",
             "work_environment_refs",
+            "desk_agent_commands",
+            "desk_agent_starts",
             "desk_searches",
             "desk_pages",
             "desk_pictures",

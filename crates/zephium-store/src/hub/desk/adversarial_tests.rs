@@ -45,6 +45,33 @@ fn picture(hub: &mut Hub, desk: WorkEnvironmentId, name: DeskPictureName) -> Opt
     }
 }
 
+fn seed_committed_legacy_picture(
+    hub: &mut Hub,
+    desk: &WorkEnvironmentSnapshot,
+    record: &crate::WorkFrameRecord,
+    pixels: &[u8],
+) -> DeskPictureName {
+    let node = frame_node(record);
+    let name = DeskPictureName::of(&node).unwrap();
+    let (pictures, _) = hub.desk_files().unwrap();
+    put_picture(
+        &pictures,
+        desk.profile,
+        hub.profile_conn(desk.profile).unwrap(),
+        PictureWrite {
+            desk: desk.id,
+            name: &name,
+            node: &node.key().unwrap(),
+            mime: DeskPictureMime::Png,
+            bytes: pixels.len(),
+            allow_eviction: true,
+        },
+        pixels,
+    )
+    .unwrap();
+    name
+}
+
 #[test]
 fn legacy_shared_frame_survives_deleting_the_most_recent_owner() {
     let (_temp, mut hub) = fixture();
@@ -729,7 +756,7 @@ fn a_legacy_picture_cannot_overwrite_a_newer_picture_of_the_same_frame() {
     let frames = crate::WorkFrameStore::new(root(&hub).join("work-frames"));
     frames.put(P1.into(), &record, &png(3, 2)).unwrap();
     let newest = png(4, 3);
-    let name = put(&mut hub, &desk, frame_node(&record), newest.clone()).unwrap();
+    let name = seed_committed_legacy_picture(&mut hub, &desk, &record, &newest);
     let _ = call(&mut hub, P1, DeskCall::ImportFrames);
     assert_eq!(picture(&mut hub, desk.id, name), Some(newest));
 }

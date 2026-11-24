@@ -11,7 +11,7 @@ use crate::work_runtime::{WorkAttemptProbe, WorkCancelCause};
 
 /// How long a question or a proposed change waits for the person before the
 /// run stops on it; the next request answers it.
-pub(crate) const WAIT_PATIENCE: Duration = Duration::from_secs(30 * 60);
+pub(crate) const WAIT_PATIENCE: Duration = zephium_core::work::runtime::WORK_HUMAN_WAIT;
 const MAX_UNREADABLE_POLLS: u8 = 12;
 pub(crate) const MAX_SOURCES: usize = 160;
 /// The address question's option words; the frame sends them back as given.
@@ -555,6 +555,10 @@ impl LeadRun {
                 .iter()
                 .find(|s| s.id == id)
                 .ok_or(WorkError::NotFound)?;
+            if asked.ask_declined() {
+                drop(waiting);
+                return Ok(None);
+            }
             if asked.status == WorkStepStatus::Succeeded {
                 drop(waiting);
                 return Ok(match &asked.kind {

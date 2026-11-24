@@ -726,11 +726,25 @@ impl Shell {
                     (self.emit)(Projection::WorkEnvironmentChanged(change));
                 }
             }
+            Command::WorkWaiting {
+                profile,
+                work,
+                steps,
+            } => {
+                if !self.profile_deletion_quarantines(profile) {
+                    (self.emit)(Projection::WorkWaiting {
+                        profile,
+                        work,
+                        steps,
+                    });
+                }
+            }
             Command::WorkChanged(change) => {
                 if self.windows.focused().is_some_and(|window| {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    self.desk_agent_work_changed(change.work);
                     (self.emit)(Projection::WorkChanged(change));
                 }
             }

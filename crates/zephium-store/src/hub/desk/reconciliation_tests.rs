@@ -9,6 +9,7 @@ fn profile_v44_reconciles_v43_rows_and_rolls_back_an_interruption() {
         .iter()
         .position(|step| step.version == 44)
         .unwrap();
+    let migrations = &migrations[..=v44];
     let mut conn = Connection::open(&path).unwrap();
     crate::migrations::apply(&mut conn, &migrations[..v44]).unwrap();
 

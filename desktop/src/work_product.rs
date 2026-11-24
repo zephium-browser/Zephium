@@ -8,11 +8,15 @@ use zephium_ipc::work::{WorkOperationResponseV1, WorkOperationStateV1, WorkOpera
 #[cfg(feature = "work-product")]
 pub(crate) struct WorkProductState {
     pub(crate) operations: super::work_operations::WorkOperations,
-    providers: std::sync::Arc<super::work_provider::WorkProviders>,
+    pub(crate) providers: std::sync::Arc<super::work_provider::WorkProviders>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    alerts: std::sync::Arc<alerts::WorkAlerts>,
 }
 #[cfg(feature = "work-product")]
 impl WorkProductState {
     pub(crate) fn retire_profile(&self, profile: ProfileId) -> std::io::Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.alerts.retire_profile(profile);
         self.providers.activity.retire_profile(profile)
     }
 
@@ -87,7 +91,9 @@ pub(crate) fn install(
         providers
             .activity
             .set_page_observer(std::sync::Arc::new(move |change| {
-                super::emit_to_privileged(&app, super::MAIN_LABEL, "zephium:work-changed", &change);
+                if let Some(shell) = app.try_state::<zephium_app::Handle>() {
+                    let _ = shell.dispatch(zephium_app::Command::WorkChanged(change));
+                }
             }));
     }
     {
@@ -102,9 +108,11 @@ pub(crate) fn install(
         }));
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let alerts = std::sync::Arc::new(alerts::WorkAlerts::default());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let app = app.clone();
-        let alerts = alerts::WorkAlerts::default();
+        let alerts = alerts.clone();
         providers
             .browser
             .set_human_page_observer(std::sync::Arc::new(move |change| {
@@ -123,7 +131,29 @@ pub(crate) fn install(
             work_enabled,
         ),
         providers,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        alerts,
     })
+}
+
+pub(crate) fn work_waiting(
+    app: &tauri::AppHandle,
+    profile: ProfileId,
+    work: WorkId,
+    steps: Vec<zephium_core::work::WorkStepId>,
+) {
+    #[cfg(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    if let Some(owner) = app.try_state::<WorkProductState>() {
+        owner.alerts.set_waits(app, profile, work, steps);
+    }
+    #[cfg(not(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    )))]
+    let _ = (app, profile, work, steps);
 }
 
 pub(crate) fn preference_processed(

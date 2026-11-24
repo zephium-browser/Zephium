@@ -1,24 +1,8 @@
-import type {
-  WorkRuntimeProjection,
-  WorkAgentGrantV1,
-  WorkExecutionLimits,
-} from "$shared/ipc/bindings";
-
-/** The routine public envelope shown in the composer; Rust enforces it. */
-export const AGENT_GRANT: WorkAgentGrantV1 = {
-  provider: "open_ai",
-  model: "gpt-6-luna",
-  max_turns: 10,
-  max_steps: 32,
-  browse_hops: 4,
-};
-export const AGENT_LIMITS: WorkExecutionLimits = {
-  model_tokens: 1_000_000,
-  cost_micro_usd: 3_000_000,
-  operations: 256,
-  timeout_seconds: 1800,
-  max_workers: 4,
-};
+import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
+export {
+  ROUTINE_WORK_AGENT_GRANT as AGENT_GRANT,
+  ROUTINE_WORK_AGENT_LIMITS as AGENT_LIMITS,
+} from "$shared/ipc/work-constants";
 
 const identity = (value: string) => /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(value);
 export function validRevision(value: string): boolean {

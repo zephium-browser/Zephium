@@ -18,6 +18,9 @@ use zephium_core::work::{DeskPageId, WorkCommandId, WorkEnvironmentId, WorkError
 use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
 
 use super::*;
+
+#[path = "desk_agents.rs"]
+mod agents;
 use crate::home::{DeskProjection, MapRestore};
 
 const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,12 +35,35 @@ struct VerifiedDesks {
 }
 
 #[derive(Default)]
+struct AgentChanges {
+    scope: Option<(ProfileId, SpaceId)>,
+    desks: HashSet<WorkEnvironmentId>,
+}
+
+impl AgentChanges {
+    fn mark(&mut self, scope: (ProfileId, SpaceId), desk: WorkEnvironmentId) -> bool {
+        if self.scope != Some(scope) {
+            self.scope = Some(scope);
+            self.desks.clear();
+        }
+        self.desks.len() < MAX_DESKS_PER_PROFILE && self.desks.insert(desk)
+    }
+
+    fn observed(&mut self, scope: (ProfileId, SpaceId)) {
+        if self.scope == Some(scope) {
+            self.desks.clear();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Desks {
     active: Option<(ProfileId, SpaceId, WorkEnvironmentId)>,
     verified: HashMap<ProfileId, VerifiedDesks>,
     searches: HashMap<SearchId, WorkEnvironmentId>,
     failed: HashSet<SearchId>,
     unsaved: HashSet<SearchId>,
+    agents: AgentChanges,
 }
 
 impl Shell {
@@ -1286,6 +1312,7 @@ impl Shell {
             return Err(WorkError::Unavailable);
         };
         let page = DeskPage {
+            agent: None,
             id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
             search: search.or_else(|| awaited.and_then(|page| page.search)),
             parent: awaited.and_then(|page| (page.desk == desk).then_some(page.parent).flatten()),
@@ -1609,11 +1636,22 @@ impl Shell {
         profile: ProfileId,
         work: zephium_core::work::WorkId,
     ) -> bool {
-        self.desk_is_focused(profile)
-            && matches!(
-                self.desk_call(profile, DeskCall::OwnerOf { objective: work }),
-                Ok(DeskReply::Owner(Some(_)))
-            )
+        let Ok(DeskReply::Owner(Some(desk))) =
+            self.desk_call(profile, DeskCall::AgentOwnerOf { objective: work })
+        else {
+            return false;
+        };
+        self.desk_in_front(profile, desk)
+    }
+
+    fn desk_in_front(&self, profile: ProfileId, desk: WorkEnvironmentId) -> bool {
+        if !self.desk_is_focused(profile) {
+            return false;
+        }
+        let Some(space) = self.windows.focused().map(|window| window.space) else {
+            return false;
+        };
+        self.selected_desk(profile, space) == Some(desk)
     }
 
     pub(super) fn desk_read_picture(
@@ -1622,7 +1660,7 @@ impl Shell {
         desk: WorkEnvironmentId,
         name: DeskPictureName,
     ) -> Option<(DeskPictureMime, Vec<u8>)> {
-        if !self.desk_is_focused(profile) {
+        if !self.desk_in_front(profile, desk) {
             return None;
         }
         match self

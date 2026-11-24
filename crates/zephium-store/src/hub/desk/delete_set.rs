@@ -4,6 +4,7 @@ use zephium_core::resources::{MediaOrigin, ResourceContent, ResourceDraft, MAX_R
 
 pub(super) struct DeleteSet {
     pub(super) works: Vec<(WorkId, WorkRevision)>,
+    pub(super) guarded_works: BTreeSet<(WorkId, WorkRevision)>,
     pub(super) fetched: Vec<FetchedTarget>,
     pub(super) blobs: BTreeSet<String>,
     pub(super) unknown_desks: bool,
@@ -40,10 +41,14 @@ impl DeleteSet {
             conn.prepare_cached(
                 "SELECT w.id,w.revision FROM works w WHERE EXISTS(
                     SELECT 1 FROM work_environment_refs r WHERE r.kind='objective' AND r.target=w.id
-                    AND r.environment_id IN (SELECT value FROM json_each(?1)))
+                    AND r.environment_id IN (SELECT value FROM json_each(?1))
+                    UNION ALL SELECT 1 FROM desk_agent_commands a WHERE a.work_id=w.id
+                    AND a.environment_id IN (SELECT value FROM json_each(?1)))
                  AND NOT EXISTS(
                     SELECT 1 FROM work_environment_refs r WHERE r.kind='objective' AND r.target=w.id
-                    AND r.environment_id NOT IN (SELECT value FROM json_each(?1))) ORDER BY w.id",
+                    AND r.environment_id NOT IN (SELECT value FROM json_each(?1))
+                    UNION ALL SELECT 1 FROM desk_agent_commands a WHERE a.work_id=w.id
+                    AND a.environment_id NOT IN (SELECT value FROM json_each(?1))) ORDER BY w.id",
             )
             .map_err(db)?
             .query_map([&keys], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))
@@ -57,9 +62,27 @@ impl DeleteSet {
             })
             .collect::<Result<Vec<_>, WorkError>>()?
         };
+        let mut guarded_works: BTreeSet<_> = works.iter().copied().collect();
+        let mut own = conn
+            .prepare_cached(
+                "SELECT w.id,w.revision FROM works w JOIN desk_agent_commands a ON a.work_id=w.id
+             WHERE a.environment_id IN (SELECT value FROM json_each(?1))",
+            )
+            .map_err(db)?;
+        for row in own
+            .query_map([&keys], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
+            .map_err(db)?
+        {
+            let (id, current) = row.map_err(db)?;
+            guarded_works.insert((
+                WorkId::parse(&id).ok_or(WorkError::Unavailable)?,
+                revision(current)?,
+            ));
+        }
         let (fetched, blobs) = fetched_targets(conn, &keys)?;
         Ok(Self {
             works,
+            guarded_works,
             fetched,
             blobs,
             unknown_desks,
@@ -109,8 +132,10 @@ const DESK_CHILD_ROWS: &[&str] = &[
     "SELECT * FROM work_environment_selection WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY space_id",
     "SELECT * FROM work_environment_checkpoints WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY expected_revision",
     "SELECT * FROM work_environment_refs WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY kind,target",
+    "SELECT * FROM desk_agent_commands WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY command_id",
+    "SELECT * FROM desk_agent_starts WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY command_id",
     "SELECT * FROM desk_searches WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
-    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms,agent_origin FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
 ];
 
 const HELD_PICTURES: &str =
@@ -124,6 +149,8 @@ const WORK_ROWS: &[&str] = &[
     "SELECT * FROM work_events WHERE work_id=?1 ORDER BY revision",
     "SELECT * FROM work_executions WHERE work_id=?1 ORDER BY execution_id",
     "SELECT * FROM work_commands WHERE work_id=?1 ORDER BY command_id",
+    "SELECT * FROM desk_agent_starts WHERE work_id=?1 ORDER BY command_id",
+    "SELECT * FROM work_human_waits WHERE work_id=?1 ORDER BY execution_id,step_id",
     "SELECT * FROM work_context_consent WHERE work=?1 ORDER BY source",
     "SELECT id,work FROM work_memories WHERE work=?1 ORDER BY id",
 ];
@@ -512,11 +539,21 @@ mod tests {
                 "NO ACTION",
             ),
             ("desk_pages", "desk_pages", "parent_id", "id", "NO ACTION"),
+            (
+                "work_environments",
+                "desk_agent_commands",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            ("works", "desk_agent_commands", "work_id", "id", "SET NULL"),
             ("works", "work_plans", "work_id", "id", "CASCADE"),
             ("works", "work_questions", "work_id", "id", "CASCADE"),
             ("works", "work_events", "work_id", "id", "CASCADE"),
             ("works", "work_executions", "work_id", "id", "CASCADE"),
             ("works", "work_commands", "work_id", "id", "CASCADE"),
+            ("works", "desk_agent_starts", "work_id", "id", "CASCADE"),
+            ("works", "work_human_waits", "work_id", "id", "CASCADE"),
             ("works", "work_memories", "work", "id", "SET NULL"),
             ("works", "work_context_consent", "work", "id", "CASCADE"),
             ("work_plans", "works", "id", "work_id", "NO ACTION"),

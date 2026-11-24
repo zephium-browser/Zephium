@@ -165,12 +165,13 @@ fn allowed_answer(step: &WorkStepFact) -> Option<String> {
     let WorkStepKindV1::Ask {
         purpose: Some(WorkAskPurposeV1::Folder),
         answer: Some(answer),
+        options,
         ..
     } = &step.kind
     else {
         return None;
     };
-    if answer == ALLOW {
+    if answer == ALLOW && options.first().is_some_and(|option| option == ALLOW) {
         chosen_root(step.local.as_ref()?.folder.as_deref()?)
     } else {
         chosen_root(answer)
@@ -378,15 +379,8 @@ pub(crate) async fn request(run: &LeadRun, named: &str, why: &str) -> (String, b
             false,
         ),
         Ok(Some(answer)) => {
-            let chosen = if answer == ALLOW || answer == CHOOSE {
-                folder
-            } else {
-                answer
-            };
-            let (grant, _) = crate::work_files::WorkFileGrant::admit(std::slice::from_ref(&chosen));
-            match grant.roots().first() {
+            match chosen_root(&answer) {
                 Some(root) => {
-                    let root = root.to_string_lossy().into_owned();
                     run.grant_folder(&root);
                     (
                         format!("The person chose {root}: this run can read it now and propose files in it; start the computer part that needs it"),
@@ -394,7 +388,7 @@ pub(crate) async fn request(run: &LeadRun, named: &str, why: &str) -> (String, b
                     )
                 }
                 None => (
-                    format!("{chosen} is outside the folders Zephium may use: say so in one sentence"),
+                    "The picker did not return an allowed folder: say so in one sentence".into(),
                     true,
                 ),
             }

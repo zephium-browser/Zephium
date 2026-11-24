@@ -582,6 +582,7 @@ fn an_interruption_in_v44_on_the_v42_upgrade_restarts_from_v43() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("profile.sqlite");
     let steps = crate::migrations::PROFILE;
+    let steps = &steps[..steps.partition_point(|m| m.version <= 44)];
     let mut conn = Connection::open(&path).unwrap();
     crate::migrations::apply(
         &mut conn,

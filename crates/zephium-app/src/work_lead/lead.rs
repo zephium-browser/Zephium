@@ -1481,7 +1481,11 @@ where
         };
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
-            WorkStepKindV1::Finish { followups, title },
+            WorkStepKindV1::Finish {
+                budget_ended: false,
+                followups,
+                title,
+            },
             WorkStepStatus::Succeeded,
             None,
         );
@@ -1777,6 +1781,7 @@ where
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
+                budget_ended: stall == Stall::Budget,
                 followups: vec![],
                 title: None,
             },
@@ -1784,7 +1789,9 @@ where
             None,
         );
         step.note = Some(
-            if stall == Stall::OutputLimit && reply_stood {
+            if stall == Stall::Budget {
+                "This run reached its budget."
+            } else if stall == Stall::OutputLimit && reply_stood {
                 "The reply is ready; further details could not be completed."
             } else if placed.is_empty() {
                 "I couldn't finish this; the reply says why."

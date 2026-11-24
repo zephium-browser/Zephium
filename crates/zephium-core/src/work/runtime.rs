@@ -10,6 +10,9 @@ pub const MAX_WORK_EXECUTIONS: usize = 16;
 pub const MAX_WORK_ATTEMPTS: usize = 128;
 pub const MAX_WORK_COMMANDS: usize = 256;
 pub const MAX_WORK_STEPS: usize = 48;
+pub const MAX_WORK_ASK_OPTIONS: usize = 8;
+pub const WORK_HUMAN_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub const WORK_ASK_DECLINED: &str = "Declined by the person";
 /// A lead run's steps: its parts' pages and searches share one run.
 pub const MAX_LEAD_STEPS: usize = 255;
 /// A lead run's objects, their revisions and its pages' records.
@@ -1461,6 +1464,8 @@ pub enum WorkStepKindV1 {
         decision: Option<bool>,
     },
     Finish {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        budget_ended: bool,
         /// Up to three short next requests the person may choose.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         followups: Vec<String>,
@@ -1781,7 +1786,7 @@ impl WorkStepKindV1 {
                 ..
             } => {
                 validate_text(prompt, MAX_WORK_TEXT_BYTES)?;
-                if options.len() > 8 {
+                if options.len() > MAX_WORK_ASK_OPTIONS {
                     return Err(WorkError::Invalid);
                 }
                 let mut unique = BTreeSet::new();
@@ -1859,7 +1864,9 @@ impl WorkStepKindV1 {
                 }
                 Ok(())
             }
-            Self::Finish { followups, title } => {
+            Self::Finish {
+                followups, title, ..
+            } => {
                 if followups.len() > MAX_WORK_FOLLOWUPS
                     || title
                         .as_deref()
@@ -1937,6 +1944,33 @@ impl WorkStepKindV1 {
     }
 }
 impl WorkStepFact {
+    pub fn ask_declined(&self) -> bool {
+        self.status == WorkStepStatus::Cancelled
+            && matches!(self.kind, WorkStepKindV1::Ask { answer: None, .. })
+            && self.note.as_deref() == Some(WORK_ASK_DECLINED)
+    }
+
+    pub fn waiting_for_human(&self) -> bool {
+        self.status == WorkStepStatus::Running
+            && match &self.kind {
+                WorkStepKindV1::Ask { answer, .. } => answer.is_none(),
+                WorkStepKindV1::Confirm { confirm } => confirm.decision.is_none(),
+                WorkStepKindV1::RunCommand { decision, .. } => {
+                    decision.is_none()
+                        && self
+                            .local
+                            .as_ref()
+                            .and_then(|local| local.policy.as_ref())
+                            .is_some_and(|policy| policy.scope != WorkCommandApprovalScopeV1::None)
+                }
+                WorkStepKindV1::WriteFile { decision, .. }
+                | WorkStepKindV1::EditFile { decision, .. }
+                | WorkStepKindV1::MoveFile { decision, .. }
+                | WorkStepKindV1::DeleteFile { decision, .. } => decision.is_none(),
+                _ => false,
+            }
+    }
+
     /// Interruption never proves a dispatched effect did not happen.
     pub fn interruption_status(&self) -> WorkStepStatus {
         if self.status != WorkStepStatus::Running {
@@ -2211,6 +2245,21 @@ pub enum WorkArtifactDecision {
 }
 
 impl WorkExecutionFact {
+    pub fn agent_budget_ended(&self) -> bool {
+        self.status.terminal()
+            && self.steps.iter().any(|step| {
+                matches!(
+                    step.kind,
+                    WorkStepKindV1::Finish {
+                        budget_ended: true,
+                        ..
+                    }
+                ) || matches!(&step.kind, WorkStepKindV1::Ask {
+                purpose: Some(WorkAskPurposeV1::Budget), answer: Some(answer), ..
+            } if answer == "Stop")
+            })
+    }
+
     pub fn needs_review(&self) -> bool {
         self.artifacts.iter().any(|artifact| {
             let edit = self
@@ -2992,6 +3041,10 @@ pub enum WorkRuntimeIntent {
         step: WorkStepId,
         answer: String,
     },
+    DeclineAsk {
+        execution: WorkExecutionId,
+        step: WorkStepId,
+    },
     /// Hand the running agent a message; it reads it at its next turn.
     Steer {
         execution: WorkExecutionId,
@@ -3120,6 +3173,33 @@ pub struct WorkExecutionOwnership {
     pub execution: WorkExecutionId,
     /// Observation identity only. Never a worker token or restart authority.
     pub owner: WorkRuntimeSessionId,
+}
+
+pub fn routine_agent_intent() -> WorkRuntimeIntent {
+    WorkRuntimeIntent::BeginAgent {
+        grant: WorkAgentGrantV1 {
+            provider: super::search::WorkSearchProvider::OpenAi,
+            model: "gpt-6-luna".to_owned(),
+            max_turns: 10,
+            max_steps: 32,
+            browse_hops: 4,
+            no_usage_charge: false,
+            folders: Vec::new(),
+            accounts: Vec::new(),
+            private: false,
+            lead: None,
+            skill: None,
+            draft: None,
+            search_fallback: None,
+        },
+        limits: WorkExecutionLimits {
+            model_tokens: 1_000_000,
+            cost_micro_usd: 3_000_000,
+            operations: 256,
+            timeout_seconds: 1800,
+            max_workers: 4,
+        },
+    }
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]

@@ -320,6 +320,11 @@ pub enum Command {
     WorkChanged(zephium_ipc::work::WorkChangedV1),
     WorkEnvironmentChanged(zephium_ipc::work::WorkEnvironmentChangedV1),
     DeskStoreSettled(ProfileId),
+    WorkWaiting {
+        profile: ProfileId,
+        work: zephium_core::work::WorkId,
+        steps: Vec<zephium_core::work::WorkStepId>,
+    },
     #[cfg(feature = "work-execution")]
     AttachRetainedWork(crate::work_resources::product::RetainedWorkAttachment),
     ResourceCall {

@@ -308,6 +308,7 @@ fn search(id: u64, text: &str) -> DeskSearch {
 
 fn page(id: u128, search: Option<u64>, title: &str) -> DeskPage {
     DeskPage {
+        agent: None,
         id: DeskPageId::from(id),
         search: search.map(SearchId),
         parent: None,
@@ -2821,4 +2822,1005 @@ fn reconcile_refuses_more_claim_rows_than_the_profile_can_hold() {
         reconcile_tab_claims(&tx, P1.into(), Vec::new()),
         Err(WorkError::Capacity)
     ));
+}
+
+#[test]
+fn agent_objective_limit_is_enforced_on_desk_edits() {
+    let (_temp, mut hub) = fixture();
+    let mut desk = new_desk(&mut hub, P1, 3);
+    for id in 1..=MAX_DESK_AGENTS {
+        let work = objective(&mut hub, P1, id as u128);
+        desk = add(
+            &mut hub,
+            &desk,
+            WorkEnvironmentReference::Objective { objective: work.id },
+        )
+        .unwrap();
+    }
+    let work = objective(&mut hub, P1, MAX_DESK_AGENTS as u128 + 1);
+    assert_eq!(
+        add(
+            &mut hub,
+            &desk,
+            WorkEnvironmentReference::Objective { objective: work.id }
+        )
+        .err(),
+        Some(WorkError::Capacity),
+    );
+    assert_eq!(
+        count(
+            &mut hub,
+            P1,
+            "SELECT count(*) FROM work_environment_refs WHERE kind='objective'"
+        ),
+        MAX_DESK_AGENTS as i64,
+    );
+}
+
+#[test]
+fn agent_context_checks_the_current_profile_space_and_nodes() {
+    let (_temp, mut hub) = fixture();
+    let a = new_desk(&mut hub, P1, 3);
+    let b = new_desk(&mut hub, P1, 4);
+    let c = new_desk(&mut hub, P2, 5);
+    save_search_on(&mut hub, &a, 1, "context");
+    save_search_on(&mut hub, &b, 2, "context");
+    save_search_on(&mut hub, &c, 3, "context");
+    let check = |hub: &mut Hub, space: u128, ids: Vec<u64>| {
+        call(
+            hub,
+            P1,
+            DeskCall::AgentContext {
+                environment: a.id,
+                space: space.into(),
+                items: ids
+                    .into_iter()
+                    .map(|id| DeskContextItem::Search {
+                        search: SearchId(id),
+                    })
+                    .collect(),
+            },
+        )
+    };
+    assert!(matches!(
+        check(&mut hub, 3_u128, vec![1; MAX_DESK_AGENT_CONTEXT]),
+        Ok(DeskReply::Saved)
+    ));
+    assert!(matches!(
+        check(&mut hub, 3, vec![1; MAX_DESK_AGENT_CONTEXT + 1]),
+        Err(WorkError::Invalid)
+    ));
+    for (space, id) in [(4, 1), (3, 2), (3, 3), (3, 4)] {
+        assert!(matches!(
+            check(&mut hub, space, vec![id]),
+            Err(WorkError::NotFound)
+        ));
+    }
+    sql(
+        &mut hub,
+        P1,
+        "DELETE FROM desk_searches WHERE id=?1",
+        &[&SearchId(1).to_string()],
+    );
+    assert!(matches!(
+        check(&mut hub, 3, vec![1]),
+        Err(WorkError::NotFound)
+    ));
+}
+
+#[test]
+fn agent_page_and_frame_cannot_claim_another_desks_work() {
+    let (_temp, mut hub) = fixture();
+    let work = objective(&mut hub, P1, 70);
+    let owner = new_desk(&mut hub, P1, 3);
+    let _owner = add(
+        &mut hub,
+        &owner,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    let other = new_desk(&mut hub, P1, 3);
+    let mut kept = page(11, None, "Opened from a visit");
+    kept.agent = Some((work.id, 1.into()));
+    assert!(matches!(
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: other.id,
+                page: kept
+            }
+        ),
+        Err(WorkError::Conflict),
+    ));
+    assert!(matches!(
+        put(
+            &mut hub,
+            &other,
+            DeskPictureNode::Frame {
+                attempt: 1.into(),
+                step: 1.into()
+            },
+            png(2, 2)
+        ),
+        Err(WorkError::NotFound),
+    ));
+}
+
+#[test]
+fn agent_create_is_atomic_replayed_and_in_the_delete_confirmation() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let original = read_confirmation(&mut hub, &desk).unwrap();
+    let input = DeskAgentCreate {
+        command: WorkCommandId::generate(),
+        text: "Review these notes".to_owned(),
+        context: vec![],
+        about: None,
+    };
+    let create = |hub: &mut Hub, input| {
+        call(
+            hub,
+            P1,
+            DeskCall::AgentCreate {
+                environment: desk.id,
+                space: desk.space,
+                input,
+            },
+        )
+    };
+    let mut invalid = input.clone();
+    invalid.context.push(DeskContextItem::Search {
+        search: SearchId(101),
+    });
+    assert!(matches!(
+        create(&mut hub, invalid),
+        Err(WorkError::NotFound)
+    ));
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM works"), 0);
+    assert_eq!(read_confirmation(&mut hub, &desk).unwrap(), original);
+
+    let DeskReply::AgentCreated {
+        work,
+        revision,
+        replayed: false,
+        started: false,
+    } = create(&mut hub, input.clone()).unwrap()
+    else {
+        panic!("fresh agent record");
+    };
+    assert!(
+        matches!(create(&mut hub, input.clone()), Ok(DeskReply::AgentCreated { work: replay, replayed: true, started: false, .. }) if work == replay)
+    );
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM works"), 1);
+    assert_ne!(read_confirmation(&mut hub, &desk).unwrap(), original);
+    let mut conflict = input.clone();
+    conflict.text = "Different request".to_owned();
+    assert!(matches!(
+        create(&mut hub, conflict),
+        Err(WorkError::Conflict)
+    ));
+
+    assert!(matches!(
+        call(
+            &mut hub,
+            P1,
+            DeskCall::AgentForget {
+                environment: desk.id,
+                space: desk.space,
+                work,
+                expected: revision,
+                orphaned: vec![],
+            }
+        ),
+        Ok(DeskReply::Saved)
+    ));
+    assert!(!work_exists(&mut hub, P1, work));
+    assert!(matches!(create(&mut hub, input), Err(WorkError::NotFound)));
+}
+
+#[test]
+fn desk_agent_read_keeps_an_interrupted_run_after_reopen() {
+    let (temp, mut hub) = fixture();
+    let work = running_objective(&mut hub, 70);
+    let desk = new_desk(&mut hub, P1, 3);
+    let desk = add(
+        &mut hub,
+        &desk,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    let read = |hub: &mut Hub| {
+        call(
+            hub,
+            P1,
+            DeskCall::AgentRead {
+                environment: desk.id,
+                space: desk.space,
+                work: Some(work.id),
+            },
+        )
+    };
+    let DeskReply::Agents(before) = read(&mut hub).unwrap() else {
+        panic!("agent read")
+    };
+    assert!(before.records[0].work.interrupted.is_empty());
+    let run = &before.records[0].work.executions[0];
+    assert!(!run.status.terminal());
+    let forget = |hub: &mut Hub, expected| {
+        call(
+            hub,
+            P1,
+            DeskCall::AgentForget {
+                environment: desk.id,
+                space: desk.space,
+                work: work.id,
+                expected,
+                orphaned: vec![],
+            },
+        )
+    };
+    assert!(matches!(
+        forget(&mut hub, before.records[0].work.work.revision),
+        Err(WorkError::Running)
+    ));
+    drop(hub);
+
+    let mut hub = open(temp.path());
+    let DeskReply::Agents(after) = read(&mut hub).unwrap() else {
+        panic!("agent read")
+    };
+    assert_eq!(after.records[0].work.interrupted, vec![run.id]);
+    assert_eq!(&after.records[0].work.executions[0], run);
+    assert!(matches!(
+        forget(&mut hub, after.records[0].work.work.revision),
+        Ok(DeskReply::Saved)
+    ));
+}
+
+#[test]
+fn profile_work_ceiling_refuses_the_next_request_atomically() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    sql(
+        &mut hub,
+        P1,
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+         INSERT INTO works(id,schema_version,revision,status,objective,created_unix_ms,
+                           updated_unix_ms,lifecycle,objective_revision,context_revision,objective_author)
+         SELECT printf('%026d',i),2,1,'draft','Kept objective',1,1,'archived',1,1,'user' FROM n",
+        &[&MAX_WORKS_PER_PROFILE],
+    );
+    let original = read_confirmation(&mut hub, &desk).unwrap();
+    let reply = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentCreate {
+            environment: desk.id,
+            space: desk.space,
+            input: DeskAgentCreate {
+                command: WorkCommandId::generate(),
+                text: "New request".into(),
+                context: vec![],
+                about: None,
+            },
+        },
+    );
+    assert!(matches!(reply, Err(WorkError::Capacity)));
+    assert_eq!(
+        count(&mut hub, P1, "SELECT count(*) FROM works"),
+        MAX_WORKS_PER_PROFILE as i64
+    );
+    assert_eq!(read_confirmation(&mut hub, &desk).unwrap(), original);
+}
+
+#[test]
+fn desk_answers_are_single_use_and_cannot_reopen_expired_asks() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let DeskReply::AgentCreated { work, revision, .. } = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentCreate {
+            environment: desk.id,
+            space: desk.space,
+            input: DeskAgentCreate {
+                command: WorkCommandId::generate(),
+                text: "Review an example".into(),
+                context: vec![],
+                about: None,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!("work created")
+    };
+    let WorkReply::AgentAdmitted {
+        projection,
+        receipt,
+        ..
+    } = hub
+        .work_document(
+            P1.into(),
+            WorkRequest::RuntimeCommand {
+                id: work,
+                expected: revision,
+                command: WorkCommandId::generate(),
+                intent: routine_agent_intent(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("agent admitted")
+    };
+    let execution = receipt.execution;
+    let attempt = WorkAttemptId::generate();
+    let load_revision = |hub: &mut Hub| {
+        let WorkReply::Runtime(projection) = hub
+            .work_document(P1.into(), WorkRequest::RuntimeRead { id: work })
+            .unwrap()
+        else {
+            panic!("agent projection")
+        };
+        projection.work.revision
+    };
+    let update = |hub: &mut Hub, update| {
+        let expected = load_revision(hub);
+        hub.work_document(
+            P1.into(),
+            WorkRequest::RuntimeUpdate {
+                id: work,
+                expected,
+                update,
+            },
+        )
+        .unwrap()
+    };
+    update(
+        &mut hub,
+        WorkRuntimeUpdate::Begin {
+            execution,
+            attempt,
+            node: projection.executions[0].spec.nodes[0].node,
+        },
+    );
+    let ask = |hub: &mut Hub| {
+        let id = WorkStepId::generate();
+        update(
+            hub,
+            WorkRuntimeUpdate::BeginStep {
+                execution,
+                attempt,
+                step: WorkStepFact {
+                    id,
+                    turn: 1,
+                    kind: WorkStepKindV1::Ask {
+                        prompt: "Continue?".into(),
+                        options: vec!["Continue".into(), "Stop".into()],
+                        answer: None,
+                        purpose: Some(WorkAskPurposeV1::Question),
+                    },
+                    status: WorkStepStatus::Running,
+                    note: None,
+                    usage: None,
+                    artifacts: vec![],
+                    evidence: None,
+                    measurements: None,
+                    local: None,
+                    account: None,
+                    part: None,
+                    model_fault: None,
+                },
+                artifacts: vec![],
+                evidence: None,
+                file: None,
+            },
+        );
+        id
+    };
+    let answer = |hub: &mut Hub, step| {
+        let expected = load_revision(hub);
+        call(
+            hub,
+            P1,
+            DeskCall::AgentRuntime {
+                environment: desk.id,
+                space: desk.space,
+                work,
+                expected,
+                command: WorkCommandId::generate(),
+                intent: WorkRuntimeIntent::AnswerStep {
+                    execution,
+                    step,
+                    answer: "Continue".into(),
+                },
+            },
+        )
+    };
+    let waiting = ask(&mut hub);
+    assert!(matches!(
+        answer(&mut hub, waiting),
+        Ok(DeskReply::AgentRuntime(_))
+    ));
+    assert!(matches!(
+        answer(&mut hub, waiting),
+        Err(WorkError::Conflict)
+    ));
+    let expired = ask(&mut hub);
+    update(
+        &mut hub,
+        WorkRuntimeUpdate::SettleStep {
+            execution,
+            attempt,
+            step: expired,
+            status: WorkStepStatus::Cancelled,
+            usage: None,
+            artifacts: vec![],
+            evidence: None,
+            file: None,
+            note: Some("Waiting for your answer".into()),
+            measurements: None,
+        },
+    );
+    assert!(matches!(
+        answer(&mut hub, expired),
+        Err(WorkError::Conflict)
+    ));
+}
+
+#[test]
+fn a_full_agent_thread_starts_a_new_root_without_erasing_older_requests() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let create = |hub: &mut Hub, about| {
+        let DeskReply::AgentCreated { work, .. } = call(
+            hub,
+            P1,
+            DeskCall::AgentCreate {
+                environment: desk.id,
+                space: desk.space,
+                input: DeskAgentCreate {
+                    command: WorkCommandId::generate(),
+                    text: "Review the findings".into(),
+                    context: vec![],
+                    about,
+                },
+            },
+        )
+        .unwrap() else {
+            panic!("request created")
+        };
+        work
+    };
+    let root = create(&mut hub, None);
+    let children: Vec<_> = (1..MAX_DESK_AGENT_THREAD)
+        .map(|_| create(&mut hub, Some(root)))
+        .collect();
+    let next_root = create(&mut hub, Some(root));
+    let DeskReply::Agents(record) = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentRead {
+            environment: desk.id,
+            space: desk.space,
+            work: None,
+        },
+    )
+    .unwrap() else {
+        panic!("request list")
+    };
+    assert_eq!(record.records.len(), MAX_DESK_AGENT_THREAD + 1);
+    for request in record.records {
+        let work = request.work.work.id;
+        if children.contains(&work) {
+            assert_eq!(request.root, Some(root));
+        } else {
+            assert!(work == root || work == next_root);
+            assert_eq!(request.root, None);
+        }
+    }
+}
+
+#[test]
+fn removing_a_canvas_element_cannot_leave_desk_agent_work_after_erasure() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let DeskReply::AgentCreated { work, .. } = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentCreate {
+            environment: desk.id,
+            space: desk.space,
+            input: DeskAgentCreate {
+                command: WorkCommandId::generate(),
+                text: "Review notes".into(),
+                context: vec![],
+                about: None,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!("created request");
+    };
+    let current =
+        snapshot(environment(&mut hub, P1, WorkEnvironmentCall::Read { id: desk.id }).unwrap());
+    let element = current
+        .elements
+        .iter()
+        .find(|e| e.reference == WorkEnvironmentReference::Objective { objective: work })
+        .unwrap()
+        .id;
+    match change(&mut hub, &current, WorkEnvironmentEdit::Remove { element }) {
+        Ok(_) | Err(WorkError::Conflict | WorkError::Invalid | WorkError::ReviewRequired) => (),
+        Err(error) => panic!("unexpected canvas result {error:?}"),
+    }
+    erased(delete_current(&mut hub, &desk));
+    assert!(
+        !work_exists(&mut hub, P1, work),
+        "the sole owning desk was erased"
+    );
+}
+
+#[test]
+fn replay_observes_the_execution_of_the_original_command() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let command = WorkCommandId::generate();
+    let create = || DeskCall::AgentCreate {
+        environment: desk.id,
+        space: desk.space,
+        input: DeskAgentCreate {
+            command,
+            text: "Review notes".into(),
+            context: vec![],
+            about: None,
+        },
+    };
+    let DeskReply::AgentCreated { work, revision, .. } = call(&mut hub, P1, create()).unwrap()
+    else {
+        panic!("created request");
+    };
+    hub.work_document(
+        P1.into(),
+        WorkRequest::RuntimeCommand {
+            id: work,
+            expected: revision,
+            command: WorkCommandId::generate(),
+            intent: routine_agent_intent(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        call(&mut hub, P1, create()),
+        Ok(DeskReply::AgentCreated {
+            replayed: true,
+            started: false,
+            ..
+        }) | Err(WorkError::OutcomeUnknown)
+    ));
+}
+
+#[test]
+fn bringing_a_legacy_shared_desk_forward_cannot_transfer_agent_authority() {
+    let (_temp, mut hub) = fixture();
+    let work = objective(&mut hub, P1, 73);
+    let first = new_desk(&mut hub, P1, 3);
+    let first = add(
+        &mut hub,
+        &first,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    let second = new_desk(&mut hub, P1, 4);
+    share_legacy(&mut hub, &second, work.id);
+    let can_read = |hub: &mut Hub, desk: &WorkEnvironmentSnapshot| {
+        matches!(
+            call(
+                hub,
+                P1,
+                DeskCall::AgentRead {
+                    environment: desk.id,
+                    space: desk.space,
+                    work: Some(work.id)
+                }
+            ),
+            Ok(DeskReply::Agents(_))
+        )
+    };
+    let before = (can_read(&mut hub, &first), can_read(&mut hub, &second));
+    let background = if before.0 { &second } else { &first };
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    environment(
+        &mut hub,
+        P1,
+        WorkEnvironmentCall::Open { id: background.id },
+    )
+    .unwrap();
+    let after = (can_read(&mut hub, &first), can_read(&mut hub, &second));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_pending_agent_start_is_bound_to_the_active_desk_that_created_it() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let command = WorkCommandId::generate();
+    let DeskReply::AgentCreated { work, revision, .. } = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentCreate {
+            environment: desk.id,
+            space: desk.space,
+            input: DeskAgentCreate {
+                command,
+                text: "Review notes".into(),
+                context: vec![],
+                about: None,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!("created request");
+    };
+    let current =
+        snapshot(environment(&mut hub, P1, WorkEnvironmentCall::Read { id: desk.id }).unwrap());
+    let archived = change(
+        &mut hub,
+        &current,
+        WorkEnvironmentEdit::SetLifecycle {
+            lifecycle: WorkLifecycle::Archived,
+        },
+    );
+    if matches!(archived, Err(WorkError::Running | WorkError::Conflict)) {
+        return;
+    }
+    archived.unwrap();
+    let begin = hub.work_document(
+        P1.into(),
+        WorkRequest::RuntimeCommand {
+            id: work,
+            expected: revision,
+            command,
+            intent: routine_agent_intent(),
+        },
+    );
+    assert!(begin.is_err(), "a queued desk start must rejoin its owner");
+    assert_eq!(executions(&mut hub, work), 0);
+}
+
+#[test]
+fn an_answer_after_the_wait_deadline_is_refused_before_timeout_cleanup() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let command = WorkCommandId::generate();
+    let DeskReply::AgentCreated { work, revision, .. } = call(
+        &mut hub,
+        P1,
+        DeskCall::AgentCreate {
+            environment: desk.id,
+            space: desk.space,
+            input: DeskAgentCreate {
+                command,
+                text: "Review notes".into(),
+                context: vec![],
+                about: None,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!("created request");
+    };
+    let WorkReply::AgentAdmitted {
+        receipt,
+        projection,
+        ..
+    } = hub
+        .work_document(
+            P1.into(),
+            WorkRequest::RuntimeCommand {
+                id: work,
+                expected: revision,
+                command,
+                intent: routine_agent_intent(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("admitted execution");
+    };
+    let execution = receipt.execution;
+    let attempt = WorkAttemptId::generate();
+    let update = |hub: &mut Hub, update| {
+        let WorkReply::Runtime(read) = hub
+            .work_document(P1.into(), WorkRequest::RuntimeRead { id: work })
+            .unwrap()
+        else {
+            panic!("read execution");
+        };
+        hub.work_document(
+            P1.into(),
+            WorkRequest::RuntimeUpdate {
+                id: work,
+                expected: read.work.revision,
+                update,
+            },
+        )
+        .unwrap()
+    };
+    update(
+        &mut hub,
+        WorkRuntimeUpdate::Begin {
+            execution,
+            attempt,
+            node: projection.executions[0].spec.nodes[0].node,
+        },
+    );
+    let ask = WorkStepId::generate();
+    let step = serde_json::from_value(serde_json::json!({
+        "id":ask, "turn":1, "status":"running", "kind":{"kind":"ask","purpose":"question",
+        "prompt":"Which draft?", "options":["First","Second"]}
+    }))
+    .unwrap();
+    update(
+        &mut hub,
+        WorkRuntimeUpdate::BeginStep {
+            execution,
+            attempt,
+            step,
+            artifacts: vec![],
+            evidence: None,
+            file: None,
+        },
+    );
+    hub.work_runtime_epoch -= WORK_HUMAN_WAIT + std::time::Duration::from_secs(1);
+    let answer = |hub: &mut Hub| {
+        let WorkReply::Runtime(read) = hub
+            .work_document(P1.into(), WorkRequest::RuntimeRead { id: work })
+            .unwrap()
+        else {
+            panic!("read waiting execution");
+        };
+        call(
+            hub,
+            P1,
+            DeskCall::AgentRuntime {
+                environment: desk.id,
+                space: desk.space,
+                work,
+                command: WorkCommandId::generate(),
+                expected: read.work.revision,
+                intent: WorkRuntimeIntent::AnswerStep {
+                    execution,
+                    step: ask,
+                    answer: "Second".into(),
+                },
+            },
+        )
+    };
+    let refused = answer(&mut hub);
+    assert!(
+        refused.is_err(),
+        "an expired question cannot take an answer"
+    );
+    assert!(matches!(refused, Err(WorkError::Expired)));
+    update(
+        &mut hub,
+        WorkRuntimeUpdate::SettleStep {
+            execution,
+            attempt,
+            step: ask,
+            status: WorkStepStatus::Cancelled,
+            usage: None,
+            artifacts: vec![],
+            evidence: None,
+            file: None,
+            note: Some("Waiting for your answer".into()),
+            measurements: None,
+        },
+    );
+    assert!(matches!(answer(&mut hub), Err(WorkError::Expired)));
+}
+
+#[test]
+fn desk_start_reservation_serializes_with_stop_archive_erase_restart_and_settings() {
+    #[derive(Clone, Copy, Debug)]
+    enum Before {
+        Nothing,
+        Stop,
+        Archive,
+        Erase,
+        Restart,
+        AiOff,
+        SelectOther,
+    }
+    let events = [
+        Before::Nothing,
+        Before::Stop,
+        Before::Archive,
+        Before::Erase,
+        Before::Restart,
+        Before::AiOff,
+        Before::SelectOther,
+    ];
+    for (before, after) in events
+        .into_iter()
+        .map(|before| (before, Before::Nothing))
+        .chain(
+            events
+                .into_iter()
+                .skip(1)
+                .map(|after| (Before::Nothing, after)),
+        )
+    {
+        let (temp, mut hub) = fixture();
+        let desk = new_desk(&mut hub, P1, 3);
+        let command = WorkCommandId::generate();
+        let input = DeskAgentCreate {
+            command,
+            text: "Review notes".into(),
+            context: vec![],
+            about: None,
+        };
+        let create = |hub: &mut Hub| {
+            call(
+                hub,
+                P1,
+                DeskCall::AgentCreate {
+                    environment: desk.id,
+                    space: desk.space,
+                    input: input.clone(),
+                },
+            )
+        };
+        let DeskReply::AgentCreated { work, revision, .. } = create(&mut hub).unwrap() else {
+            panic!("created");
+        };
+        let stop_command = WorkCommandId::generate();
+        let stop = |hub: &mut Hub| {
+            call(
+                hub,
+                P1,
+                DeskCall::AgentCancelStart {
+                    environment: desk.id,
+                    space: desk.space,
+                    work,
+                    command: stop_command,
+                },
+            )
+        };
+        match before {
+            Before::Nothing => {}
+            Before::Stop => {
+                for _ in 0..2 {
+                    assert!(matches!(
+                        stop(&mut hub),
+                        Ok(DeskReply::AgentStartCancelled(true))
+                    ));
+                }
+            }
+            Before::Archive => {
+                let current = snapshot(
+                    environment(&mut hub, P1, WorkEnvironmentCall::Read { id: desk.id }).unwrap(),
+                );
+                change(
+                    &mut hub,
+                    &current,
+                    WorkEnvironmentEdit::SetLifecycle {
+                        lifecycle: WorkLifecycle::Archived,
+                    },
+                )
+                .unwrap();
+            }
+            Before::Erase => {
+                erased(delete_current(&mut hub, &desk));
+            }
+            Before::Restart => {
+                drop(hub);
+                hub = open(temp.path());
+            }
+            Before::AiOff => {
+                hub.set_app_setting("ai.enabled", "false").unwrap();
+            }
+            Before::SelectOther => {
+                new_desk(&mut hub, P1, 3);
+            }
+        }
+        let start = |hub: &mut Hub| {
+            hub.work_document(
+                P1.into(),
+                WorkRequest::RuntimeCommand {
+                    id: work,
+                    expected: revision,
+                    command,
+                    intent: routine_agent_intent(),
+                },
+            )
+        };
+        let result = start(&mut hub);
+        if matches!(before, Before::Nothing) {
+            assert!(matches!(
+                result,
+                Ok(WorkReply::AgentAdmitted {
+                    replayed: false,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                start(&mut hub),
+                Ok(WorkReply::AgentAdmitted { replayed: true, .. })
+            ));
+            assert!(matches!(
+                create(&mut hub),
+                Ok(DeskReply::AgentCreated {
+                    replayed: true,
+                    started: true,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                stop(&mut hub),
+                Ok(DeskReply::AgentStartCancelled(false))
+            ));
+            assert_eq!(executions(&mut hub, work), 1);
+            match after {
+                Before::Nothing | Before::Stop => {}
+                Before::Archive => {
+                    let current = snapshot(
+                        environment(&mut hub, P1, WorkEnvironmentCall::Read { id: desk.id })
+                            .unwrap(),
+                    );
+                    let archived = change(
+                        &mut hub,
+                        &current,
+                        WorkEnvironmentEdit::SetLifecycle {
+                            lifecycle: WorkLifecycle::Archived,
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(archived.lifecycle, WorkLifecycle::Archived);
+                    assert!(start(&mut hub).is_err());
+                    assert_eq!(executions(&mut hub, work), 1);
+                }
+                Before::Erase => assert!(matches!(
+                    delete_current(&mut hub, &desk),
+                    Err(WorkError::Running)
+                )),
+                Before::Restart => {
+                    drop(hub);
+                    hub = open(temp.path());
+                    let DeskReply::Agents(records) = call(
+                        &mut hub,
+                        P1,
+                        DeskCall::AgentRead {
+                            environment: desk.id,
+                            space: desk.space,
+                            work: Some(work),
+                        },
+                    )
+                    .unwrap() else {
+                        panic!("request");
+                    };
+                    assert!(matches!(
+                        records.records[0].state(),
+                        DeskRequestState::Interrupted
+                    ));
+                    assert_eq!(executions(&mut hub, work), 1);
+                }
+                Before::AiOff => {
+                    hub.set_app_setting("ai.enabled", "false").unwrap();
+                    assert_eq!(executions(&mut hub, work), 1);
+                }
+                Before::SelectOther => {
+                    new_desk(&mut hub, P1, 3);
+                    assert_eq!(executions(&mut hub, work), 1);
+                }
+            }
+        } else {
+            assert!(result.is_err(), "{before:?}");
+            assert_eq!(executions(&mut hub, work), 0, "{before:?}");
+            if matches!(before, Before::AiOff) {
+                assert!(matches!(result, Err(WorkError::AiOff)));
+            }
+        }
+    }
 }

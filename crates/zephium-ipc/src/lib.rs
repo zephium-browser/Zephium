@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub mod desk;
+pub mod desk_agent;
 pub mod page_assist;
 mod time;
 pub mod work;
@@ -1893,6 +1894,12 @@ pub enum Projection {
         erasure: zephium_core::work::desk::DeskErasure,
     },
     WorkChanged(work::WorkChangedV1),
+    DeskAgentsChanged(desk_agent::DeskAgentsChangedV1),
+    WorkWaiting {
+        profile: zephium_core::ids::ProfileId,
+        work: zephium_core::work::WorkId,
+        steps: Vec<zephium_core::work::WorkStepId>,
+    },
     PanelOwner(PanelOwner),
     TabSwitcher {
         session: u64,

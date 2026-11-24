@@ -20,6 +20,7 @@ fn search(text: &str) -> DeskSearch {
 
 fn page() -> DeskPage {
     DeskPage {
+        agent: None,
         id: DeskPageId::from(1),
         search: Some(SearchId(7)),
         parent: None,
@@ -322,4 +323,36 @@ fn a_claim_reconcile_refuses_more_than_the_session_roster() {
         .validate(),
         Err(WorkError::Capacity)
     );
+}
+
+#[test]
+fn a_desk_preview_holds_unrepresentable_approval_text() {
+    assert!(desk_exact_preview(
+        &"x".repeat(MAX_DESK_AGENT_TEXT),
+        MAX_DESK_AGENT_TEXT
+    ));
+    assert!(!desk_exact_preview(
+        &"x".repeat(MAX_DESK_AGENT_TEXT + 1),
+        MAX_DESK_AGENT_TEXT
+    ));
+    for text in ["one\ntwo", "one\u{202e}two", "https://example.com/"] {
+        assert!(!desk_exact_preview(text, MAX_DESK_AGENT_TEXT));
+    }
+}
+
+#[test]
+fn local_desk_approval_requires_the_complete_operation_preview() {
+    let mut step = runtime::WorkStepKindV1::WriteFile {
+        path: "notes.txt".to_owned(),
+        content: "Kept notes".to_owned(),
+        decision: None,
+    };
+    let preview = desk_local_approval_preview(&step, |_| true).unwrap();
+    assert_eq!(preview.exact, Some("Kept notes"));
+    assert_eq!(preview.facts, vec![("File", "notes.txt")]);
+    assert!(desk_local_approval_preview(&step, |text| text != "notes.txt").is_none());
+    if let runtime::WorkStepKindV1::WriteFile { content, .. } = &mut step {
+        *content = "x".repeat(MAX_DESK_AGENT_TEXT + 1);
+    }
+    assert!(desk_local_approval_preview(&step, |_| true).is_none());
 }

@@ -24,6 +24,7 @@ pub struct Migration {
 // Bound both the merged schema and historical Work QA schemas during upgrade.
 const MAX_SCHEMA_OBJECTS: i64 = 192;
 const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
+const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -312,10 +313,10 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         row.get::<_, i64>(0)
     })?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let max_objects = if version == 44 {
-        MAX_PROFILE_V44_SCHEMA_OBJECTS
-    } else {
-        MAX_SCHEMA_OBJECTS
+    let max_objects = match version {
+        44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
+        45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
+        _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
         return Err(invalid_schema("database schema object count exceeds limit"));
@@ -2858,7 +2859,101 @@ pub static PROFILE: &[Migration] = &[
         version: 44,
         up: crate::hub::reconcile_desks_v44,
     },
+    Migration {
+        version: 45,
+        up: desk_agents_v45,
+    },
 ];
+
+fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    use zephium_core::work::{
+        desk::{MAX_DESK_AGENTS, MAX_DESK_AGENT_COMMANDS, MAX_DESK_AGENT_CONTEXT_BYTES},
+        MAX_WORKS_PER_PROFILE,
+    };
+
+    let has_origin: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_pages') WHERE name='agent_origin')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_origin {
+        tx.execute_batch(
+            "ALTER TABLE desk_pages ADD COLUMN agent_origin TEXT
+             CHECK(agent_origin IS NULL OR length(CAST(agent_origin AS BLOB))=53);",
+        )?;
+    }
+
+    let count = |row| {
+        format!(
+            "(SELECT count(*) FROM json_each(CASE WHEN json_valid({row}.body)
+              THEN {row}.body ELSE '{{}}' END, '$.elements')
+              WHERE json_extract(CASE WHEN type='object' THEN value ELSE '{{}}' END,
+                                 '$.reference.kind')='objective')"
+        )
+    };
+    let incoming = count("NEW");
+    let prior = count("OLD");
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS works_capacity;
+         CREATE TRIGGER works_capacity BEFORE INSERT ON works
+         WHEN (SELECT count(*) FROM works)>={MAX_WORKS_PER_PROFILE}
+         BEGIN SELECT RAISE(ABORT,'Work capacity exceeded'); END;
+
+         CREATE TRIGGER IF NOT EXISTS desk_agents_capacity_insert BEFORE INSERT ON work_environments
+         WHEN {incoming}>{MAX_DESK_AGENTS}
+         BEGIN SELECT RAISE(ABORT,'Desk agent capacity'); END;
+
+         CREATE TRIGGER IF NOT EXISTS desk_agents_capacity_update BEFORE UPDATE OF body ON work_environments
+         WHEN {incoming}>{MAX_DESK_AGENTS} AND {incoming}>{prior}
+         BEGIN SELECT RAISE(ABORT,'Desk agent capacity'); END;
+
+         CREATE TABLE IF NOT EXISTS desk_agent_commands (
+            command_id TEXT PRIMARY KEY CHECK(length(CAST(command_id AS BLOB))=26),
+            environment_id TEXT NOT NULL REFERENCES work_environments(id) ON DELETE CASCADE,
+            work_id TEXT UNIQUE REFERENCES works(id) ON DELETE SET NULL,
+            digest BLOB NOT NULL CHECK(length(digest)=32),
+            root_id TEXT CHECK(root_id IS NULL OR length(CAST(root_id AS BLOB))=26),
+            about_id TEXT CHECK(about_id IS NULL OR length(CAST(about_id AS BLOB))=26),
+            context TEXT NOT NULL CHECK(length(CAST(context AS BLOB))<={MAX_DESK_AGENT_CONTEXT_BYTES})
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS desk_agent_commands_by_desk
+            ON desk_agent_commands(environment_id, root_id);
+         CREATE TRIGGER IF NOT EXISTS desk_agent_commands_capacity BEFORE INSERT ON desk_agent_commands
+         WHEN (SELECT count(*) FROM desk_agent_commands)>={MAX_DESK_AGENT_COMMANDS}
+         BEGIN SELECT RAISE(ABORT,'Desk command capacity'); END;
+         CREATE TRIGGER IF NOT EXISTS desk_agent_commands_scrub AFTER UPDATE OF work_id ON desk_agent_commands
+         WHEN NEW.work_id IS NULL
+         BEGIN UPDATE desk_agent_commands SET digest=zeroblob(32),root_id=NULL,about_id=NULL,context='[]'
+               WHERE command_id=NEW.command_id; END;
+         CREATE TABLE IF NOT EXISTS desk_agent_starts (
+            command_id TEXT PRIMARY KEY CHECK(length(command_id)=26),
+            profile_id TEXT NOT NULL CHECK(length(profile_id)=26),
+            space_id TEXT NOT NULL CHECK(length(space_id)=26),
+            environment_id TEXT NOT NULL CHECK(length(environment_id)=26),
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            owner_session TEXT NOT NULL CHECK(length(owner_session)=26),
+            state TEXT NOT NULL CHECK(state IN ('pending','cancelled','consumed')),
+            execution_id TEXT CHECK(execution_id IS NULL OR length(execution_id)=26),
+            cancel_command_id TEXT CHECK(cancel_command_id IS NULL OR length(cancel_command_id)=26),
+            CHECK((state='consumed')=(execution_id IS NOT NULL)),
+            CHECK(cancel_command_id IS NULL OR state='cancelled')
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_work ON desk_agent_starts(work_id,state);
+         CREATE UNIQUE INDEX IF NOT EXISTS desk_agent_one_pending_start
+            ON desk_agent_starts(work_id,owner_session) WHERE state='pending';
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_desk ON desk_agent_starts(environment_id,state);
+         CREATE TRIGGER IF NOT EXISTS desk_agent_starts_capacity BEFORE INSERT ON desk_agent_starts
+         WHEN (SELECT count(*) FROM desk_agent_starts)>={MAX_DESK_AGENT_COMMANDS}
+         BEGIN SELECT RAISE(ABORT,'Desk command capacity'); END;
+         CREATE TABLE IF NOT EXISTS work_human_waits (
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            execution_id TEXT NOT NULL CHECK(length(execution_id)=26),
+            step_id TEXT NOT NULL CHECK(length(step_id)=26),
+            deadline_tick_ms INTEGER NOT NULL CHECK(deadline_tick_ms>=0),
+            PRIMARY KEY (work_id,execution_id,step_id)
+         ) STRICT, WITHOUT ROWID;"
+    ))
+}
 
 #[cfg(test)]
 mod tests {
@@ -2962,6 +3057,7 @@ mod tests {
         (42, 0x0a776a657630d8f3),
         (43, 0x0bf3bbb551d0ab21),
         (44, 0xe128a91a56c8feb2),
+        (45, 0x45865edda1411930),
     ];
 
     #[test]
@@ -4697,7 +4793,41 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(44));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(45));
+    }
+
+    #[test]
+    fn profile_v45_keeps_a_v44_page_and_is_idempotent() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn, &PROFILE[..44]).unwrap();
+        conn.execute(
+            "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view)
+             VALUES (?1,?1,1,1,'{}','{}')",
+            ["00000000000000000000000001"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO desk_pages(id,environment_id,url,title,host,opened_ms)
+             VALUES (?1,?1,'https://example.com/','Kept','example.com',1)",
+            ["00000000000000000000000001"],
+        )
+        .unwrap();
+
+        apply(&mut conn, PROFILE).unwrap();
+        let manifest = schema_manifest(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        desk_agents_v45(&tx).unwrap();
+        tx.commit().unwrap();
+        apply(&mut conn, PROFILE).unwrap();
+        assert_eq!(schema_manifest(&conn).unwrap(), manifest);
+        assert_eq!(
+            conn.query_row("SELECT title,agent_origin FROM desk_pages", [], |row| Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?
+            )))
+            .unwrap(),
+            ("Kept".to_owned(), None)
+        );
     }
 
     #[test]
@@ -5706,5 +5836,41 @@ mod tests {
             .query_row("SELECT count(*) FROM favicons", [], |row| row.get(0))
             .unwrap();
         assert_eq!((history, favicons), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod desk_agent_migration_review {
+    use super::*;
+
+    #[test]
+    fn rolling_back_v45_preserves_v44_and_the_next_open_can_upgrade() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        apply(&mut conn, &PROFILE[..44]).unwrap();
+        let before = schema_manifest(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        desk_agents_v45(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 45).unwrap();
+        tx.rollback().unwrap();
+        drop(conn);
+
+        let mut reopened = Connection::open(path).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            44
+        );
+        assert_eq!(schema_manifest(&reopened).unwrap(), before);
+        apply(&mut reopened, PROFILE).unwrap();
+        apply(&mut reopened, PROFILE).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            45
+        );
     }
 }
