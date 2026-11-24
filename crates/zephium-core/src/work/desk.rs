@@ -420,6 +420,7 @@ pub enum HeldDeskReason {
     UnreadableIdentity,
     UnreadableBody,
     UnreadableView,
+    UnreadableChildren,
     OwnershipConflict,
     MissingSpace,
 }
@@ -479,6 +480,10 @@ pub enum DeskReply {
         name: DeskPictureName,
     },
     Pictures(Vec<DeskPictureEntry>),
+    PicturesWithHeld {
+        pictures: Vec<DeskPictureEntry>,
+        held: u16,
+    },
     Erased(DeskErasure),
     Found(Vec<WorkEnvironmentSummary>),
     FoundWithHeld {

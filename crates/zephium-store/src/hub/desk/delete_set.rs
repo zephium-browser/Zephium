@@ -4,10 +4,22 @@ use zephium_core::resources::{MediaOrigin, ResourceContent, ResourceDraft, MAX_R
 
 pub(super) struct DeleteSet {
     pub(super) works: Vec<(WorkId, WorkRevision)>,
-    pub(super) resources: Vec<(String, String)>,
+    pub(super) fetched: Vec<FetchedTarget>,
     blobs: BTreeSet<String>,
-    pub(super) deferred_resources: Vec<String>,
     pub(super) unknown_desks: bool,
+}
+
+pub(super) struct FetchedTarget {
+    pub(super) id: String,
+    pub(super) fingerprint: [u8; 32],
+    pub(super) ownership: FetchedOwnership,
+    pub(super) shared: bool,
+}
+
+impl FetchedTarget {
+    pub(super) fn may_erase(&self) -> bool {
+        !self.shared && !matches!(self.ownership, FetchedOwnership::Other)
+    }
 }
 
 impl DeleteSet {
@@ -21,100 +33,73 @@ impl DeleteSet {
                 |row| row.get(0),
             )
             .map_err(db)?;
-        let mut result = Self {
-            works: Vec::new(),
-            resources: Vec::new(),
-            blobs: BTreeSet::new(),
-            deferred_resources: Vec::new(),
-            unknown_desks,
-        };
-        if unknown_desks {
-            return Ok(result);
-        }
-
-        let mut targets = conn
-            .prepare_cached(
-                "SELECT DISTINCT r.kind,r.target
-             FROM work_environment_refs r
-             WHERE r.kind IN ('objective','resource')
-               AND r.environment_id IN (SELECT value FROM json_each(?1))
-               AND NOT EXISTS (
-                 SELECT 1 FROM work_environment_refs o WHERE o.kind=r.kind AND o.target=r.target
-                   AND o.environment_id NOT IN (SELECT value FROM json_each(?1)))
-             ORDER BY r.kind,r.target",
+        let works = if unknown_desks {
+            Vec::new()
+        } else {
+            conn.prepare_cached(
+                "SELECT w.id,w.revision FROM works w WHERE EXISTS(
+                    SELECT 1 FROM work_environment_refs r WHERE r.kind='objective' AND r.target=w.id
+                    AND r.environment_id IN (SELECT value FROM json_each(?1)))
+                 AND NOT EXISTS(
+                    SELECT 1 FROM work_environment_refs r WHERE r.kind='objective' AND r.target=w.id
+                    AND r.environment_id NOT IN (SELECT value FROM json_each(?1))) ORDER BY w.id",
             )
-            .map_err(db)?;
-        let mut rows = targets.query([&keys]).map_err(db)?;
-        let mut resource_targets = Vec::new();
-        while let Some(row) = rows.next().map_err(db)? {
-            let kind = row.get::<_, String>(0).map_err(db)?;
-            let target = row.get::<_, String>(1).map_err(db)?;
-            if kind == "objective" {
-                let work = WorkId::parse(&target).ok_or(WorkError::Unavailable)?;
-                let current = conn
-                    .query_row("SELECT revision FROM works WHERE id=?1", [&target], |row| {
-                        row.get(0)
-                    })
-                    .optional()
-                    .map_err(db)?;
-                if let Some(current) = current {
-                    result.works.push((work, revision(current)?));
-                }
-            } else {
-                resource_targets.push(target);
-            }
-        }
-        if !resource_targets.is_empty() {
-            let inventory = ResourceInventory::load(conn)?;
-            for target in resource_targets {
-                match inventory.ownership(&target) {
-                    FetchedOwnership::Exclusive(digest) => result.resources.push((target, digest)),
-                    FetchedOwnership::Uncertain => result.deferred_resources.push(target),
-                    FetchedOwnership::Other => {}
-                }
-            }
-            let mut removed = HashMap::new();
-            for (_, digest) in &result.resources {
+            .map_err(db)?
+            .query_map([&keys], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))
+            .map_err(db)?
+            .map(|row| {
+                let (id, current) = row.map_err(db)?;
+                Ok((
+                    WorkId::parse(&id).ok_or(WorkError::Unavailable)?,
+                    revision(current)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, WorkError>>()?
+        };
+        let (fetched, inventory) = fetched_targets(conn, &keys)?;
+        let mut removed = HashMap::new();
+        for target in fetched.iter().filter(|target| target.may_erase()) {
+            if let Some(digest) = inventory.fetched.get(&target.id) {
                 *removed.entry(digest).or_insert(0_usize) += 1;
             }
-            result
-                .blobs
-                .extend(removed.into_iter().filter_map(|(digest, count)| {
-                    (inventory.digests.get(digest) == Some(&count)).then_some(digest.clone())
-                }));
         }
-        Ok(result)
+        let blobs = removed
+            .into_iter()
+            .filter(|(digest, count)| inventory.digests.get(*digest) == Some(count))
+            .map(|(digest, _)| digest.clone())
+            .collect();
+        Ok(Self {
+            works,
+            fetched,
+            blobs,
+            unknown_desks,
+        })
+    }
+
+    pub(super) fn held_fetched(
+        conn: &Connection,
+        desk: Option<WorkEnvironmentId>,
+    ) -> Result<Vec<FetchedTarget>, WorkError> {
+        match desk {
+            Some(id) => fetched_targets(conn, &id_list(&[id])?).map(|(targets, _)| targets),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub(super) fn confirmation(
         &self,
         conn: &Connection,
         desk: WorkEnvironmentId,
-        media: &[[u8; 32]],
+        media: &ConfirmedRecordMedia,
     ) -> Result<WorkRevision, WorkError> {
         let mut hash = Sha256::new();
         hash.update(b"desk deletion");
         hash.update(desk.to_string());
-        let key = desk.to_string();
-        for query in [
-            "SELECT id,space_id,revision,body,created_ms,created_gen,confirmation_gen,incarnation FROM work_environments WHERE id=?1",
-            "SELECT * FROM desk_searches WHERE environment_id=?1 ORDER BY id",
-            "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms FROM desk_pages WHERE environment_id=?1 ORDER BY id",
-        ] {
-            hash_rows(&mut hash, conn, query, &key)?;
-        }
+        let key = super::held::rowid(conn, desk)?;
+        hash_desk(&mut hash, conn, key, false)?;
         for (work, _) in &self.works {
             let key = work.to_string();
-            for query in [
-                "SELECT * FROM works WHERE id=?1",
-                "SELECT * FROM work_plans WHERE work_id=?1 ORDER BY revision",
-                "SELECT * FROM work_plan_nodes WHERE work_id=?1 ORDER BY plan_revision,node_id",
-                "SELECT * FROM work_questions WHERE work_id=?1 ORDER BY question_id",
-                "SELECT * FROM work_events WHERE work_id=?1 ORDER BY revision",
-                "SELECT * FROM work_executions WHERE work_id=?1 ORDER BY execution_id",
-                "SELECT * FROM work_commands WHERE work_id=?1 ORDER BY command_id",
-                "SELECT * FROM work_context_consent WHERE work=?1 ORDER BY source",
-            ] {
+            for query in WORK_ROWS {
                 hash_rows(&mut hash, conn, query, &key)?;
             }
         }
@@ -122,27 +107,128 @@ impl DeleteSet {
             hash.update(b"exclusive blob");
             hash.update(digest);
         }
-        for (resource, digest) in &self.resources {
-            hash.update(digest);
-            hash_rows(
-                &mut hash,
-                conn,
-                "SELECT * FROM user_resources WHERE id=?1",
-                resource,
-            )?;
-            hash_rows(
-                &mut hash,
-                conn,
-                "SELECT * FROM user_resource_receipts WHERE resource_id=?1 ORDER BY request_id",
-                resource,
-            )?;
-        }
-        for fingerprint in media {
+        hash_fetched(&mut hash, conn, &self.fetched)?;
+        for (work, fingerprints) in media {
             hash.update(b"record media");
-            hash.update(fingerprint);
+            hash.update(work.to_string());
+            for fingerprint in fingerprints {
+                hash.update(fingerprint);
+            }
         }
         confirmation_revision(hash)
     }
+}
+
+const DESK_CHILD_ROWS: &[&str] = &[
+    "SELECT * FROM work_environment_selection WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY space_id",
+    "SELECT * FROM work_environment_checkpoints WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY expected_revision",
+    "SELECT * FROM work_environment_refs WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY kind,target",
+    "SELECT * FROM desk_searches WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+];
+
+const HELD_PICTURES: &str =
+    "SELECT name,node,mime,bytes,version FROM desk_pictures WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY name";
+
+const WORK_ROWS: &[&str] = &[
+    "SELECT * FROM works WHERE id=?1",
+    "SELECT * FROM work_plans WHERE work_id=?1 ORDER BY revision",
+    "SELECT * FROM work_plan_nodes WHERE work_id=?1 ORDER BY plan_revision,node_id",
+    "SELECT * FROM work_questions WHERE work_id=?1 ORDER BY question_id",
+    "SELECT * FROM work_events WHERE work_id=?1 ORDER BY revision",
+    "SELECT * FROM work_executions WHERE work_id=?1 ORDER BY execution_id",
+    "SELECT * FROM work_commands WHERE work_id=?1 ORDER BY command_id",
+    "SELECT * FROM work_context_consent WHERE work=?1 ORDER BY source",
+    "SELECT id,work FROM work_memories WHERE work=?1 ORDER BY id",
+];
+
+const FETCHED_ROWS: &[&str] = &[
+    "SELECT * FROM user_resources WHERE id=?1",
+    "SELECT * FROM user_resource_receipts WHERE resource_id=?1 ORDER BY request_id",
+    "SELECT environment_id,resource_id FROM desk_fetched_cleanup WHERE resource_id=?1",
+];
+
+pub(super) fn hash_desk(
+    hash: &mut Sha256,
+    conn: &Connection,
+    key: i64,
+    held: bool,
+) -> Result<(), WorkError> {
+    hash_rows(
+        hash,
+        conn,
+        "SELECT id,space_id,revision,body,created_ms,created_gen,confirmation_gen,incarnation
+         FROM work_environments WHERE rowid=?1",
+        key,
+    )?;
+    for query in DESK_CHILD_ROWS {
+        hash_rows(hash, conn, query, key)?;
+    }
+    if held {
+        hash_rows(hash, conn, HELD_PICTURES, key)?;
+    }
+    Ok(())
+}
+
+pub(super) fn fetched_fingerprint(conn: &Connection, id: &str) -> Result<[u8; 32], WorkError> {
+    let mut hash = Sha256::new();
+    // The cleanup row links the target to an erasure and is itself cascaded.
+    // It does not change the identity or content of the target.
+    for query in &FETCHED_ROWS[..2] {
+        hash_rows(&mut hash, conn, query, id)?;
+    }
+    Ok(hash.finalize().into())
+}
+
+pub(super) fn hash_fetched(
+    hash: &mut Sha256,
+    conn: &Connection,
+    targets: &[FetchedTarget],
+) -> Result<(), WorkError> {
+    for target in targets {
+        hash.update(b"fetched resource");
+        hash.update(target.fingerprint);
+        hash.update([u8::from(target.shared), u8::from(target.may_erase())]);
+        hash_rows(hash, conn, FETCHED_ROWS[2], &target.id)?;
+    }
+    Ok(())
+}
+
+fn fetched_targets(
+    conn: &Connection,
+    keys: &str,
+) -> Result<(Vec<FetchedTarget>, ResourceInventory), WorkError> {
+    let mut statement = conn.prepare_cached(
+        "SELECT DISTINCT r.target, EXISTS(
+            SELECT 1 FROM work_environment_refs other JOIN work_environments e ON e.id=other.environment_id
+            WHERE other.kind='resource' AND other.target=r.target AND e.indexed=1
+            AND other.environment_id NOT IN (SELECT value FROM json_each(?1)))
+         FROM work_environment_refs r JOIN work_environments own ON own.id=r.environment_id
+         JOIN user_resources u ON u.id=r.target
+         WHERE r.kind='resource' AND own.indexed=1 AND r.environment_id IN (SELECT value FROM json_each(?1))
+           AND u.kind='media'
+           AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 1 END
+         ORDER BY r.target",
+    ).map_err(db)?;
+    let mut rows = statement
+        .query_map([keys], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
+        .map_err(db)?
+        .peekable();
+    if rows.peek().is_none() {
+        return Ok((Vec::new(), ResourceInventory::default()));
+    }
+    let inventory = ResourceInventory::load(conn)?;
+    let mut targets = Vec::new();
+    for row in rows {
+        let (id, shared) = row.map_err(db)?;
+        targets.push(FetchedTarget {
+            fingerprint: fetched_fingerprint(conn, &id)?,
+            ownership: inventory.ownership(&id),
+            shared,
+            id,
+        });
+    }
+    Ok((targets, inventory))
 }
 
 pub(super) fn confirmation_revision(hash: Sha256) -> Result<WorkRevision, WorkError> {
@@ -191,7 +277,7 @@ pub(super) fn hash_rows(
 pub(super) fn delete_confirmation(
     conn: &Connection,
     desk: WorkEnvironmentId,
-    media: &[[u8; 32]],
+    media: &ConfirmedRecordMedia,
 ) -> Result<WorkRevision, WorkError> {
     DeleteSet::load(conn, &[desk])?.confirmation(conn, desk, media)
 }
@@ -293,5 +379,192 @@ impl ResourceInventory {
             None if self.uncertain_media.contains(target) => FetchedOwnership::Uncertain,
             None => FetchedOwnership::Other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_foreign_key_onto_a_deleted_table_has_a_delete_set_projection() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::migrations::apply(&mut conn, crate::migrations::PROFILE).unwrap();
+        let projected: BTreeSet<_> = DESK_CHILD_ROWS
+            .iter()
+            .chain(WORK_ROWS)
+            .chain(FETCHED_ROWS)
+            .copied()
+            .chain([HELD_PICTURES])
+            .map(|sql| {
+                sql.split_once(" FROM ")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        let deleted: BTreeSet<_> = projected
+            .iter()
+            .copied()
+            .filter(|table| *table != "work_memories")
+            .chain(["work_environments"])
+            .collect();
+        let actual: BTreeSet<_> = conn
+            .prepare(
+                r#"SELECT f."table",s.name,f."from",f."to",f.on_delete
+               FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f WHERE s.type='table'"#,
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|(parent, _, _, _, _)| deleted.contains(parent.as_str()))
+            .collect();
+        let expected = [
+            (
+                "work_environments",
+                "work_environment_selection",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "work_environments",
+                "work_environment_checkpoints",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "work_environments",
+                "work_environment_refs",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "work_environments",
+                "desk_searches",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "work_environments",
+                "desk_pages",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "work_environments",
+                "desk_pictures",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "desk_searches",
+                "desk_pages",
+                "environment_id",
+                "environment_id",
+                "NO ACTION",
+            ),
+            (
+                "desk_searches",
+                "desk_pages",
+                "search_id",
+                "id",
+                "NO ACTION",
+            ),
+            (
+                "desk_pages",
+                "desk_pages",
+                "environment_id",
+                "environment_id",
+                "NO ACTION",
+            ),
+            ("desk_pages", "desk_pages", "parent_id", "id", "NO ACTION"),
+            ("works", "work_plans", "work_id", "id", "CASCADE"),
+            ("works", "work_questions", "work_id", "id", "CASCADE"),
+            ("works", "work_events", "work_id", "id", "CASCADE"),
+            ("works", "work_executions", "work_id", "id", "CASCADE"),
+            ("works", "work_commands", "work_id", "id", "CASCADE"),
+            ("works", "work_memories", "work", "id", "SET NULL"),
+            ("works", "work_context_consent", "work", "id", "CASCADE"),
+            ("work_plans", "works", "id", "work_id", "NO ACTION"),
+            (
+                "work_plans",
+                "works",
+                "current_plan",
+                "revision",
+                "NO ACTION",
+            ),
+            (
+                "work_plans",
+                "work_plan_nodes",
+                "work_id",
+                "work_id",
+                "CASCADE",
+            ),
+            (
+                "work_plans",
+                "work_plan_nodes",
+                "plan_revision",
+                "revision",
+                "CASCADE",
+            ),
+            (
+                "work_plans",
+                "work_executions",
+                "work_id",
+                "work_id",
+                "NO ACTION",
+            ),
+            (
+                "work_plans",
+                "work_executions",
+                "plan_revision",
+                "revision",
+                "NO ACTION",
+            ),
+            (
+                "user_resources",
+                "user_resource_receipts",
+                "resource_id",
+                "id",
+                "NO ACTION",
+            ),
+            (
+                "user_resources",
+                "desk_fetched_cleanup",
+                "resource_id",
+                "id",
+                "CASCADE",
+            ),
+        ]
+        .map(|(parent, child, from, to, action)| {
+            assert!(projected.contains(child), "missing projection for {child}");
+            (
+                parent.to_owned(),
+                child.to_owned(),
+                from.to_owned(),
+                to.to_owned(),
+                action.to_owned(),
+            )
+        })
+        .into_iter()
+        .collect();
+        assert_eq!(actual, expected);
     }
 }

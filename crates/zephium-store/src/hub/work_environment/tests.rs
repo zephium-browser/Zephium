@@ -211,7 +211,9 @@ fn selection_corruption_cannot_select_an_environment_from_another_space() {
                 limit: 32
             }
         ),
-        Err(WorkError::Unavailable)
+        Ok((WorkEnvironmentReply::Page { works, selected: None, held: 1, .. }, false))
+            if works.iter().any(|desk| desk.id == first.id)
+                && works.iter().all(|desk| desk.id != other.id)
     ));
 }
 

@@ -2961,7 +2961,7 @@ mod tests {
         (41, 0x98234ca2f9d7e6bb),
         (42, 0x0a776a657630d8f3),
         (43, 0x0bf3bbb551d0ab21),
-        (44, 0xbc990b5f97093d63),
+        (44, 0xe128a91a56c8feb2),
     ];
 
     #[test]

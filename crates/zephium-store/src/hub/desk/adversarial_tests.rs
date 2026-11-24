@@ -1027,17 +1027,22 @@ fn picture_reads_check_the_node_binding_used_by_the_picture_list() {
         "UPDATE desk_pictures SET node=?3 WHERE environment_id=?1 AND name=?2",
         &[&desk.id.to_string(), &name.as_str(), &other],
     );
-    let DeskReply::Pictures(list) = call(
+    let DeskReply::PicturesWithHeld {
+        pictures: list,
+        held,
+    } = call(
         &mut hub,
         P1,
         DeskCall::PictureList {
             environment: desk.id,
         },
     )
-    .unwrap() else {
+    .unwrap()
+    else {
         panic!("list")
     };
     assert!(list.is_empty());
+    assert_eq!(held, 1);
     assert!(call(
         &mut hub,
         P1,
@@ -1054,3 +1059,10 @@ mod fix_review_tests;
 
 #[path = "fix2_review_tests.rs"]
 mod fix2_review_tests;
+
+#[path = "fix3_review_tests.rs"]
+mod fix3_review_tests;
+
+#[cfg(feature = "work-execution")]
+#[path = "accepted_limits.rs"]
+mod accepted_limits;

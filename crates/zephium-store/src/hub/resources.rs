@@ -15,7 +15,7 @@ use zephium_core::work::{
 /// an earlier run; past this many they would only creep toward the receipt
 /// cap and lengthen the count every write makes.
 const KEPT_RECEIPTS: i64 = 1000;
-const MAX_RESOURCE_RECEIPTS: i64 = 100_000;
+pub(super) const MAX_RESOURCE_RECEIPTS: i64 = 100_000;
 pub(super) const MAX_RESOURCE_BODY_BYTES: usize = 524_288;
 
 fn error(error: ResourceError) -> ResourceResponse {
@@ -81,7 +81,10 @@ fn existing_fetched_media(conn: &Connection, asset: &MediaAssetV1) -> Option<Res
     };
     let id: String = conn
         .query_row(
-            "SELECT id FROM user_resources WHERE kind='media' AND trashed=0 AND json_extract(body,'$.content.asset.origin.kind')='fetched' AND (json_extract(body,'$.content.asset.origin.url')=?1 OR json_extract(body,'$.content.asset.digest')=?2) ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM user_resources WHERE kind='media' AND trashed=0
+             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.content.asset.origin.kind')='fetched'
+                 AND (json_extract(body,'$.content.asset.origin.url')=?1 OR json_extract(body,'$.content.asset.digest')=?2) ELSE 0 END
+             ORDER BY id DESC LIMIT 1",
             params![url, asset.digest],
             |row| row.get(0),
         )
@@ -464,6 +467,45 @@ pub(super) fn mutate_before_commit(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
+    let fetched = match &command.intent {
+        ResourceIntent::Create {
+            draft:
+                ResourceDraft {
+                    content: ResourceContent::Media { asset },
+                    ..
+                },
+        } if matches!(asset.origin, MediaOrigin::Fetched { .. }) => Some(asset),
+        _ => None,
+    };
+    let existing = fetched.and_then(|asset| existing_fetched_media(&tx, asset));
+    let unsigned_history_unknown = if let Some(MediaAssetV1 {
+        origin: MediaOrigin::Fetched { url, .. },
+        digest,
+        ..
+    }) = fetched
+    {
+        let id = receipt
+            .as_ref()
+            .map(|(_, id, _)| id)
+            .or_else(|| existing.as_ref().map(|r| &r.id));
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_resources WHERE unsigned_history_unknown=1
+                AND (id=?1 OR CASE WHEN json_valid(body) THEN
+                    json_extract(body,'$.content.asset.origin.url')=?2
+                    OR json_extract(body,'$.content.asset.digest')=?3 ELSE 1 END))",
+            params![id, url, digest],
+            |row| row.get::<_, bool>(0),
+        )?
+    } else {
+        false
+    };
+    use super::work_document::desk_store::{erased_request_for_asset, ErasedRequest};
+    let erased = erased_request_for_asset(&tx, &command.request_id, unsigned_history_unknown);
+    match &erased {
+        Ok(Some(ErasedRequest::UnknownAssetHistory)) => return Ok(error(ResourceError::NotFound)),
+        Err(_) if unsigned_history_unknown => return Ok(error(ResourceError::Unavailable)),
+        _ => {}
+    }
     if let Some((previous, id, applied)) = receipt {
         if previous != digest {
             return Ok(error(ResourceError::Conflict));
@@ -476,18 +518,7 @@ pub(super) fn mutate_before_commit(
             record,
         });
     }
-    let fetched = match &command.intent {
-        ResourceIntent::Create {
-            draft:
-                ResourceDraft {
-                    content: ResourceContent::Media { asset },
-                    ..
-                },
-        } if matches!(asset.origin, MediaOrigin::Fetched { .. }) => Some(asset),
-        _ => None,
-    };
-    use super::work_document::desk_store::{erased_request, ErasedRequest};
-    match erased_request(&tx, &command.request_id) {
+    match erased {
         Ok(Some(ErasedRequest::Receipt(previous))) => {
             return Ok(error(if previous == digest {
                 ResourceError::NotFound
@@ -506,25 +537,26 @@ pub(super) fn mutate_before_commit(
             r.get(0)
         })?;
     if receipt_count >= MAX_RESOURCE_RECEIPTS {
-        let alias: Option<String> = if fetched.is_some() {
+        let alias: Option<(String, String)> = if fetched.is_some() {
             tx.query_row(
-                "SELECT request_id FROM user_resource_receipts
-                 WHERE retained=1 AND request_id GLOB 'fetched-sequence-*' ORDER BY rowid LIMIT 1",
+                "SELECT r.request_id,r.resource_id FROM user_resource_receipts r
+                 JOIN user_resources u ON u.id=r.resource_id
+                 WHERE r.retained=1 AND u.kind='media'
+                 AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 1 END
+                 ORDER BY r.rowid LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
         } else {
             None
         };
-        let Some(alias) = alias else {
+        let Some((alias, resource)) = alias else {
             return Ok(error(ResourceError::Capacity));
         };
-        if !super::work_document::desk_store::retire_media_alias(&tx, &alias)? {
-            return Ok(error(ResourceError::Capacity));
-        }
+        super::work_document::desk_store::retire_media_alias(&tx, &alias, &resource)?;
     }
-    if let Some(record) = fetched.and_then(|asset| existing_fetched_media(&tx, asset)) {
+    if let Some(record) = existing {
         let applied = record
             .revision
             .parse::<i64>()

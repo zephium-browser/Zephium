@@ -314,17 +314,19 @@ pub(super) fn apply(
                 "SELECT CAST(environment_id AS BLOB) FROM work_environment_selection WHERE space_id=?1",
                 [space.to_string()],
                 |r| r.get::<_, Vec<u8>>(0),
-            ).optional().map_err(db)?
-                .as_deref().and_then(super::desk_store::canonical_desk_id);
-            let selected = match selected.and_then(|id| read(tx, profile, id).ok()) {
-                Some(snapshot)
-                    if snapshot.space == space && snapshot.lifecycle == WorkLifecycle::Active =>
-                {
-                    Some(snapshot.id)
+            ).optional().map_err(db)?;
+            let selected = selected.and_then(|raw| {
+                let selected = super::desk_store::canonical_desk_id(&raw)
+                    .and_then(|id| read(tx, profile, id).ok())
+                    .filter(|snapshot| {
+                        snapshot.space == space && snapshot.lifecycle == WorkLifecycle::Active
+                    })
+                    .map(|snapshot| snapshot.id);
+                if selected.is_none() {
+                    held = held.saturating_add(1);
                 }
-                Some(_) => return Err(WorkError::Unavailable),
-                None => None,
-            };
+                selected
+            });
             Ok((
                 WorkEnvironmentReply::Page {
                     works,

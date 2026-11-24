@@ -52,6 +52,13 @@ CREATE TABLE desk_fetched_cleanup (
     environment_id TEXT NOT NULL REFERENCES desk_erasure(environment_id) ON DELETE RESTRICT
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX desk_resource_receipts ON user_resource_receipts(resource_id, request_id);
+ALTER TABLE user_resources ADD COLUMN unsigned_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(unsigned_history_unknown IN (0,1));
+
+CREATE TRIGGER desk_fetched_confirmation_delete AFTER DELETE ON desk_fetched_cleanup BEGIN
+    DELETE FROM settings WHERE key='desk_fetched_confirmation-'||OLD.resource_id;
+END;
+
 CREATE TABLE desk_held_cleanup (
     raw_id BLOB PRIMARY KEY,
     reason INTEGER NOT NULL CHECK(reason IN (0,1))
@@ -67,6 +74,10 @@ CREATE TABLE desk_protected_erasure (
     PRIMARY KEY(environment_id,work_id),
     FOREIGN KEY(environment_id,work_id) REFERENCES desk_erasure_works(environment_id,work_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER desk_record_media_confirmation_delete AFTER DELETE ON desk_erasure_works BEGIN
+    DELETE FROM settings WHERE key='desk_record_media_confirmation-'||OLD.environment_id||'-'||OLD.work_id;
+END;
 
 CREATE TABLE desk_record_media_cleanup (
     work_id TEXT PRIMARY KEY CHECK(length(CAST(work_id AS BLOB))=26),

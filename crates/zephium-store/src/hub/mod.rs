@@ -471,32 +471,36 @@ impl Hub {
         let media = self.media.clone();
         let pictures = self.desk_pictures.clone();
         let frames = self.dir.as_ref().map(|dir| dir.join("work-frames"));
-        let conn = match self.profiles.entry(id) {
-            Entry::Occupied(slot) => slot.into_mut(),
+        let verification_resolved = match self.profiles.entry(id) {
+            Entry::Occupied(_) => false,
             Entry::Vacant(slot) => {
                 let mut conn = match &self.dir {
                     Some(dir) => open_database(&dir.join(format!("profile-{id}.sqlite")))?,
                     None => Connection::open_in_memory()?,
                 };
                 filesystem::configure_profile(&conn)?;
+                conn.pragma_update(None, "synchronous", "FULL")?;
                 migrations::apply(&mut conn, migrations::PROFILE)?;
-                work_document::desk_store::verify_desks(&mut conn, id)?;
+                let resolved = work_document::desk_store::verify_desks(&mut conn, id)?;
+                conn.pragma_update(None, "synchronous", "NORMAL")?;
                 history::enforce_history_budget(&conn)?;
                 resources::prune_receipts(&conn)?;
-                slot.insert(conn)
+                slot.insert(conn);
+                resolved
             }
         };
         if !hold {
-            let cursor = self.desk_fetched_cursor.entry(id).or_default();
-            let retired = work_document::desk_store::resume_fetched_cleanup(conn, cursor)
-                .unwrap_or_else(|_| {
-                    eprintln!("store: fetched media reconciliation deferred");
-                    false
-                });
+            self.advance_fetched_cleanup(id, verification_resolved);
+            if verification_resolved {
+                self.recheck_desk_works(id);
+            }
+        }
+        let conn = self
+            .profiles
+            .get_mut(&id)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        if !hold {
             if let Some(media) = media {
-                if retired {
-                    media.retry_orphan_scan(id);
-                }
                 if media.reconcile_orphans(id, conn).is_err() {
                     eprintln!("store: media orphan reconciliation deferred");
                 }
@@ -506,6 +510,26 @@ impl Hub {
             }
         }
         Ok(conn)
+    }
+
+    fn recheck_fetched_cleanup(&mut self, profile: ProfileId) {
+        self.advance_fetched_cleanup(profile, true);
+    }
+
+    fn advance_fetched_cleanup(&mut self, profile: ProfileId, full_pass: bool) {
+        let Some(conn) = self.profiles.get_mut(&profile) else {
+            return;
+        };
+        let cursor = self.desk_fetched_cursor.entry(profile).or_default();
+        match work_document::desk_store::resume_fetched_cleanup(conn, cursor, full_pass) {
+            Ok(true) => {
+                if let Some(media) = &self.media {
+                    media.retry_orphan_scan(profile);
+                }
+            }
+            Ok(false) => {}
+            Err(_) => eprintln!("store: fetched media reconciliation deferred"),
+        }
     }
 
     fn protected_work_media(&self) -> bool {
