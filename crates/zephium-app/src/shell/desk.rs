@@ -4,10 +4,10 @@ use std::time::Duration;
 use zephium_core::home::{clipped, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind};
 use zephium_core::windows::Window;
 use zephium_core::work::desk::{
-    DeskCall, DeskContents, DeskErasure, DeskPage, DeskPageAdmission, DeskPictureKey,
-    DeskPictureMime, DeskPictureName, DeskPictureNode, DeskReply, DeskSearch, DeskSearchBody,
-    DeskTabPage, TabDesk, MAX_DESKS_PER_ERASURE, MAX_DESKS_PER_PROFILE, MAX_DESK_PAGE_HOST_BYTES,
-    MAX_DESK_PAGE_TITLE_BYTES, MAX_DESK_TAB_PAGES,
+    DeskAttachmentEdit, DeskCall, DeskContents, DeskErasure, DeskPage, DeskPageAdmission,
+    DeskPictureKey, DeskPictureMime, DeskPictureName, DeskPictureNode, DeskReply, DeskSearch,
+    DeskSearchBody, DeskTabPage, DeskThingKind, DeskViewChange, TabDesk, MAX_DESKS_PER_ERASURE,
+    MAX_DESKS_PER_PROFILE, MAX_DESK_PAGE_HOST_BYTES, MAX_DESK_PAGE_TITLE_BYTES, MAX_DESK_TAB_PAGES,
 };
 use zephium_core::work::environment::{
     WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent, WorkEnvironmentReply,
@@ -20,7 +20,11 @@ use super::*;
 
 #[path = "desk_agents.rs"]
 mod agents;
-use crate::home::{DeskProjection, MapRestore};
+use crate::home::{DeskCanvasNotes, DeskProjection, HomeCommand, MapRestore, Reply};
+use zephium_core::ids::ResourceId;
+use zephium_core::notes::{DeskNoteTitles, NoteCall, NoteError, NoteResponse};
+
+type CanvasScope = (ProfileId, SpaceId, WorkEnvironmentId);
 
 const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERASURE_BATCHES: usize = MAX_DESKS_PER_PROFILE.div_ceil(MAX_DESKS_PER_ERASURE);
@@ -110,6 +114,13 @@ impl Shell {
                 ..
             }
         );
+        let canvas_space = match &request {
+            WorkRequest::Desk {
+                call: DeskCall::CanvasView { space, .. } | DeskCall::CanvasAttachment { space, .. },
+                ..
+            } => Some(*space),
+            _ => None,
+        };
         let queue = self.self_queue.clone();
         let (done, reply) = std::sync::mpsc::sync_channel(1);
         self.store.work_document(
@@ -121,10 +132,26 @@ impl Shell {
                         || outcome
                             .as_ref()
                             .is_err_and(|error| *error == WorkError::OutcomeUnknown));
+                let canvas_changed = canvas_space.filter(|_| {
+                    reconcile
+                        && matches!(
+                            &outcome,
+                            Ok(WorkReply::Desk(DeskReply::CanvasApplied {
+                                replayed: false,
+                                ..
+                            }))
+                        )
+                });
                 let _ = done.try_send(outcome);
                 if reconcile {
                     if let Some(queue) = queue {
-                        let _ = queue.try_push(Command::DeskStoreSettled(profile));
+                        if let Some(space) = canvas_changed {
+                            let _ = queue.try_push(Command::Home(Box::new(
+                                HomeCommand::DeskCanvasChanged { profile, space },
+                            )));
+                        } else {
+                            let _ = queue.try_push(Command::DeskStoreSettled(profile));
+                        }
                     }
                 }
             }),
@@ -139,7 +166,10 @@ impl Shell {
             DeskCall::Delete { space, .. }
             | DeskCall::DeleteSpace { space }
             | DeskCall::HeldMove { space, .. }
-            | DeskCall::Find { space, .. } => self
+            | DeskCall::Find { space, .. }
+            | DeskCall::Canvas { space, .. }
+            | DeskCall::CanvasView { space, .. }
+            | DeskCall::CanvasAttachment { space, .. } => self
                 .spaces
                 .get(*space)
                 .is_some_and(|owner| owner.profile == profile),
@@ -675,6 +705,189 @@ impl Shell {
         }
     }
 
+    pub(super) fn desk_submit(&mut self, intent: DeskIntentV1, done: Reply<DeskResponseV1>) {
+        let result = match intent {
+            DeskIntentV1::Contents { desk } => self.desk_read_canvas(desk, &done),
+            DeskIntentV1::Add {
+                desk,
+                command,
+                resource_kind: DeskThingKind::Note,
+                resource,
+            } => self.desk_canvas_scope(desk).map(|scope| {
+                self.desk_get_note_titles(
+                    scope,
+                    vec![resource],
+                    DeskCanvasNotes::Add { command, resource },
+                    done.clone(),
+                );
+            }),
+            intent => {
+                done.finish(self.desk_intent(intent));
+                return;
+            }
+        };
+        if let Err(error) = result {
+            done.finish(DeskResponseV1::Error {
+                error: error.into(),
+            });
+        }
+    }
+
+    fn desk_canvas_scope(&self, desk: WorkEnvironmentId) -> Result<CanvasScope, WorkError> {
+        let window = self
+            .windows
+            .focused()
+            .ok_or(WorkError::ProfileUnavailable)?;
+        if !self.home_on() || !self.desk_profile(window.profile) {
+            return Err(WorkError::ProfileUnavailable);
+        }
+        if self.selected_desk(window.profile, window.space) != Some(desk) {
+            return Err(WorkError::NotFound);
+        }
+        Ok((window.profile, window.space, desk))
+    }
+
+    fn desk_read_canvas(
+        &mut self,
+        desk: WorkEnvironmentId,
+        done: &Reply<DeskResponseV1>,
+    ) -> Result<(), WorkError> {
+        let scope @ (profile, space, id) = self.desk_canvas_scope(desk)?;
+        let DeskReply::Canvas(contents) =
+            self.desk_call(profile, DeskCall::Canvas { id, space })?
+        else {
+            return Err(WorkError::Unavailable);
+        };
+        let ids: Vec<_> = contents
+            .things
+            .iter()
+            .filter(|thing| thing.kind == DeskThingKind::Note)
+            .map(|thing| thing.resource)
+            .collect();
+        if ids.is_empty() {
+            done.clone().finish(DeskResponseV1::Contents {
+                contents: *contents,
+            });
+        } else {
+            self.desk_get_note_titles(
+                scope,
+                ids,
+                DeskCanvasNotes::Contents(contents),
+                done.clone(),
+            );
+        }
+        Ok(())
+    }
+
+    fn desk_get_note_titles(
+        &mut self,
+        scope @ (profile, space, desk): CanvasScope,
+        ids: Vec<ResourceId>,
+        pending: DeskCanvasNotes,
+        done: Reply<DeskResponseV1>,
+    ) {
+        let (Some(notes), Some(queue)) = (self.notes.as_ref(), self.self_queue.clone()) else {
+            done.finish(self.desk_finish_notes(scope, pending, Err(WorkError::Unavailable)));
+            return;
+        };
+        notes.call(
+            profile,
+            NoteCall::DeskTitles { ids },
+            Box::new(move |response| {
+                let titles = match response {
+                    NoteResponse::DeskTitles { titles } => Ok(titles),
+                    NoteResponse::Error {
+                        error: NoteError::Capacity,
+                    } => Err(WorkError::Capacity),
+                    _ => Err(WorkError::Unavailable),
+                };
+                let next = Command::Home(Box::new(HomeCommand::DeskNotes {
+                    profile,
+                    space,
+                    desk,
+                    pending,
+                    titles,
+                    done: done.clone(),
+                }));
+                if queue.try_push(next).is_err() {
+                    done.finish(DeskResponseV1::Error {
+                        error: WorkError::Unavailable.into(),
+                    });
+                }
+            }),
+        );
+    }
+
+    pub(super) fn desk_finish_notes(
+        &mut self,
+        scope @ (_, space, desk): CanvasScope,
+        pending: DeskCanvasNotes,
+        titles: Result<DeskNoteTitles, WorkError>,
+    ) -> DeskResponseV1 {
+        if self.desk_canvas_scope(desk) != Ok(scope) {
+            return DeskResponseV1::Error {
+                error: WorkError::NotFound.into(),
+            };
+        }
+        match pending {
+            DeskCanvasNotes::Contents(mut contents) => {
+                if let Ok(titles) = titles {
+                    for thing in &mut contents.things {
+                        if thing.kind == DeskThingKind::Note {
+                            if let Some(title) = titles.get(&thing.resource) {
+                                thing.title = clipped(
+                                    title,
+                                    zephium_core::work::desk::MAX_DESK_THING_TITLE_BYTES,
+                                );
+                            }
+                        }
+                    }
+                }
+                DeskResponseV1::Contents {
+                    contents: *contents,
+                }
+            }
+            DeskCanvasNotes::Add { command, resource } => self
+                .desk_canvas_write(
+                    scope,
+                    DeskCall::CanvasAttachment {
+                        id: desk,
+                        space,
+                        command,
+                        edit: DeskAttachmentEdit::Add {
+                            resource_kind: DeskThingKind::Note,
+                            resource,
+                        },
+                        note: titles.map(|titles| titles.contains_key(&resource)),
+                    },
+                )
+                .unwrap_or_else(|error| DeskResponseV1::Error {
+                    error: error.into(),
+                }),
+        }
+    }
+
+    fn desk_canvas_write(
+        &mut self,
+        (profile, space, _): CanvasScope,
+        call: DeskCall,
+    ) -> Result<DeskResponseV1, WorkError> {
+        let DeskReply::CanvasApplied {
+            view_revision,
+            replayed,
+        } = self.desk_call(profile, call)?
+        else {
+            return Err(WorkError::Unavailable);
+        };
+        if !replayed {
+            self.home_changed(profile, space);
+        }
+        Ok(DeskResponseV1::CanvasApplied {
+            view_revision,
+            replayed,
+        })
+    }
+
     pub(super) fn desk_intent(&mut self, intent: DeskIntentV1) -> DeskResponseV1 {
         let result = self.desk_apply(intent);
         if matches!(result, Ok(_) | Err(WorkError::NotFound)) {
@@ -835,6 +1048,69 @@ impl Shell {
                     _ => Err(WorkError::Unavailable),
                 }
             }
+            Intent::Contents { .. }
+            | Intent::Add {
+                resource_kind: DeskThingKind::Note,
+                ..
+            } => Err(WorkError::Invalid),
+            Intent::Place {
+                desk,
+                expected,
+                changes,
+            } => self.desk_canvas_write(
+                self.desk_canvas_scope(desk)?,
+                DeskCall::CanvasView {
+                    id: desk,
+                    space,
+                    expected,
+                    edit: DeskViewChange::Place { changes },
+                },
+            ),
+            Intent::Tidy {
+                desk,
+                expected,
+                things,
+            } => self.desk_canvas_write(
+                self.desk_canvas_scope(desk)?,
+                DeskCall::CanvasView {
+                    id: desk,
+                    space,
+                    expected,
+                    edit: DeskViewChange::Tidy { things },
+                },
+            ),
+            Intent::Add {
+                desk,
+                command,
+                resource_kind,
+                resource,
+            } => self.desk_canvas_write(
+                self.desk_canvas_scope(desk)?,
+                DeskCall::CanvasAttachment {
+                    id: desk,
+                    space,
+                    command,
+                    edit: DeskAttachmentEdit::Add {
+                        resource_kind,
+                        resource,
+                    },
+                    note: Ok(false),
+                },
+            ),
+            Intent::Remove {
+                desk,
+                command,
+                element,
+            } => self.desk_canvas_write(
+                self.desk_canvas_scope(desk)?,
+                DeskCall::CanvasAttachment {
+                    id: desk,
+                    space,
+                    command,
+                    edit: DeskAttachmentEdit::Remove { element },
+                    note: Ok(false),
+                },
+            ),
             Intent::OpenPage { desk, page } => self.desk_open_page(profile, space, desk, page),
         }
     }

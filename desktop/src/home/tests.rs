@@ -1082,3 +1082,61 @@ fn desk_result_limits_are_checked_before_shell_admission() {
         "admitted oversized result limits for {admitted:?}"
     );
 }
+
+#[test]
+fn desk_canvas_decoder_bounds_batches_coordinates_and_exclusive_references() {
+    use serde_json::json;
+    use zephium_core::work::{
+        desk::MAX_DESK_PLACEMENT_CHANGES, environment::MAX_WORK_COORDINATE, WorkError,
+    };
+    let desk = zephium_core::work::WorkEnvironmentId::from(1).to_string();
+    let work = zephium_core::work::WorkId::from(2).to_string();
+    let place = |changes| json!({"kind":"place","desk":desk,"expected":"1","changes":changes});
+    let tidy = |things| json!({"kind":"tidy","desk":desk,"expected":"1","things":things});
+    let thing = json!({"request":work});
+    let change = json!({"thing":thing,"x":-MAX_WORK_COORDINATE,"y":MAX_WORK_COORDINATE});
+    assert!(decode_desk_intent(Some(&place(json!(vec![
+        change.clone();
+        MAX_DESK_PLACEMENT_CHANGES
+    ]))))
+    .is_ok());
+    assert!(decode_desk_intent(Some(&tidy(json!(vec![
+        thing.clone();
+        MAX_DESK_PLACEMENT_CHANGES
+    ]))))
+    .is_ok());
+    for intent in [
+        place(json!(vec![change; MAX_DESK_PLACEMENT_CHANGES + 1])),
+        tidy(json!(vec![thing; MAX_DESK_PLACEMENT_CHANGES + 1])),
+        tidy(json!([{"search":"f".repeat(17)}])),
+        tidy(json!([{"request":"A".repeat(27)}])),
+    ] {
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Capacity)
+        ));
+    }
+    for intent in [
+        place(json!([])),
+        place(json!([{"thing":{"request":work},"x":1.5,"y":0}])),
+        place(json!([{"thing":{"request":work},"x":MAX_WORK_COORDINATE+1,"y":0}])),
+        tidy(json!([{"request":work,"search":"0000000000000001"}])),
+        tidy(json!([{"request":work,"extra":true}])),
+        tidy(json!([{"page":[]} ])),
+        tidy(json!([{"search":"0000000000000000"}])),
+    ] {
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Invalid)
+        ));
+    }
+    assert!(decode_desk_intent(Some(&json!({"kind":"contents","desk":desk}))).is_ok());
+    assert!(decode_desk_intent(Some(
+        &json!({"kind":"add","desk":desk,"command":work,"resource_kind":"calendar","resource":work})
+    ))
+    .is_ok());
+    assert!(decode_desk_intent(Some(
+        &json!({"kind":"remove","desk":desk,"command":work,"element":work})
+    ))
+    .is_ok());
+}

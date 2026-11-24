@@ -5878,3 +5878,79 @@ mod desk_agent_review {
         assert!(!shell.desk_live_frame_is_owned(scope.profile, work));
     }
 }
+
+#[test]
+fn desk_canvas_publishes_only_after_a_fresh_settlement() {
+    use zephium_core::work::desk::{DeskPlacementChange, DeskPoint, DeskThingRef};
+    use zephium_ipc::desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response};
+
+    let (_dir, mut shell, _, _, seen) = durable_home_shell(Ok(MapKind::Place));
+    let call = |shell: &mut Shell, intent| {
+        let (send, reply) = sync_channel(1);
+        shell.handle(Command::Home(Box::new(HomeCommand::Desk {
+            intent: Box::new(intent),
+            done: Reply::new(move |result| {
+                send.send(result).unwrap();
+            }),
+        })));
+        reply
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+    };
+    let Response::Selected { id: desk } = call(
+        &mut shell,
+        Intent::Create {
+            title: "Desk".into(),
+        },
+    ) else {
+        panic!("selected desk")
+    };
+    assert_eq!(
+        run_from_home(&mut shell, "example place", "search", false).outcome,
+        OperationOutcome::Applied
+    );
+    let Response::Contents { contents } = call(&mut shell, Intent::Contents { desk }) else {
+        panic!("desk contents")
+    };
+    let intent = Intent::Place {
+        desk,
+        expected: contents.view_revision,
+        changes: vec![DeskPlacementChange {
+            thing: DeskThingRef::Search {
+                search: contents.searches[0].search,
+            },
+            x: 21,
+            y: -19,
+        }],
+    };
+    seen.lock().unwrap().clear();
+    assert!(matches!(
+        call(&mut shell, intent.clone()),
+        Response::CanvasApplied {
+            replayed: false,
+            ..
+        }
+    ));
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, Projection::HomeChanged { .. })));
+    seen.lock().unwrap().clear();
+    assert!(matches!(
+        call(&mut shell, intent),
+        Response::CanvasApplied { replayed: true, .. }
+    ));
+    assert!(!seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, Projection::HomeChanged { .. })));
+    let Response::Contents { contents } = call(&mut shell, Intent::Contents { desk }) else {
+        panic!("desk contents")
+    };
+    assert_eq!(
+        contents.searches[0].placement,
+        Some(DeskPoint { x: 21, y: -19 })
+    );
+}

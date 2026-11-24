@@ -4,6 +4,8 @@
 use super::environment_store::{read as read_desk, summary};
 #[path = "desk/agents.rs"]
 pub(super) mod agents;
+#[path = "desk/canvas.rs"]
+mod canvas;
 #[path = "desk/delete_set.rs"]
 mod delete_set;
 use delete_set::{delete_confirmation, DeleteSet, FetchedOwnership, FetchedTarget};
@@ -85,10 +87,15 @@ fn element_refs(snapshot: &WorkEnvironmentSnapshot) -> BTreeSet<(String, String)
             | WorkEnvironmentReference::Source { objective, .. } => {
                 ("objective", objective.to_string())
             }
-            WorkEnvironmentReference::Resource { resource } => ("resource", resource.to_string()),
+            WorkEnvironmentReference::Resource { resource }
+            | WorkEnvironmentReference::DeskResource { resource, .. } => {
+                ("resource", resource.to_string())
+            }
             WorkEnvironmentReference::Browser { tab } => ("browser", tab.to_string()),
             WorkEnvironmentReference::Search { search } => ("search", search.to_string()),
-            WorkEnvironmentReference::Folder { .. } | WorkEnvironmentReference::Link { .. } => {
+            WorkEnvironmentReference::DeskPage { .. }
+            | WorkEnvironmentReference::Folder { .. }
+            | WorkEnvironmentReference::Link { .. } => {
                 continue;
             }
         };
@@ -2704,6 +2711,8 @@ fn validate_agent_context(
                     | WorkEnvironmentReference::Source { objective, .. } => {
                         owner_of(conn, *objective)? == Some(desk)
                     }
+                    WorkEnvironmentReference::DeskPage { .. }
+                    | WorkEnvironmentReference::DeskResource { .. } => false,
                     _ => true,
                 }
             }
@@ -3208,6 +3217,7 @@ impl Hub {
             DeskCall::HeldList { .. }
             | DeskCall::Read { .. }
             | DeskCall::Contents { .. }
+            | DeskCall::Canvas { .. }
             | DeskCall::AgentContext { .. }
             | DeskCall::AgentRead { .. }
             | DeskCall::AgentArtifact { .. }
@@ -3224,6 +3234,8 @@ impl Hub {
             | DeskCall::AgentContinue { .. }
             | DeskCall::AgentCancelStart { .. }
             | DeskCall::AgentForget { .. }
+            | DeskCall::CanvasView { .. }
+            | DeskCall::CanvasAttachment { .. }
             | DeskCall::HeldDelete { .. }
             | DeskCall::HeldMove { .. }
             | DeskCall::SearchSave { .. }
@@ -3325,6 +3337,43 @@ impl Hub {
                     held_pictures,
                     unreadable: bad_searches.saturating_add(bad_pages),
                 })))
+            }
+            DeskCall::Canvas { id, space } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                canvas::read(self.desk_conn(profile)?, profile, space, id)
+            }
+            DeskCall::CanvasView {
+                id,
+                space,
+                expected,
+                edit,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, id)?;
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                let result = canvas::view(&tx, profile, (space, id), expected, edit)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(result)
+            }
+            DeskCall::CanvasAttachment {
+                id,
+                space,
+                command,
+                edit,
+                note,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, id)?;
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                let result = canvas::attachment(&tx, profile, (space, id), command, edit, note)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(result)
             }
             DeskCall::AgentReplay {
                 environment,

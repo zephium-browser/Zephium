@@ -240,6 +240,15 @@ pub type DeskAgentCheck = (
     Option<zephium_core::work::desk::DeskAgentReceipt>,
 );
 
+#[derive(Clone)]
+pub enum DeskCanvasNotes {
+    Contents(Box<zephium_core::work::desk::DeskCanvas>),
+    Add {
+        command: zephium_core::work::WorkCommandId,
+        resource: zephium_core::ids::ResourceId,
+    },
+}
+
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
 pub enum HomeCommand {
@@ -247,6 +256,18 @@ pub enum HomeCommand {
     Desk {
         intent: Box<zephium_ipc::desk::DeskIntentV1>,
         done: Reply<zephium_ipc::desk::DeskResponseV1>,
+    },
+    DeskNotes {
+        profile: ProfileId,
+        space: SpaceId,
+        desk: zephium_core::work::WorkEnvironmentId,
+        pending: DeskCanvasNotes,
+        titles: Result<zephium_core::notes::DeskNoteTitles, zephium_core::work::WorkError>,
+        done: Reply<zephium_ipc::desk::DeskResponseV1>,
+    },
+    DeskCanvasChanged {
+        profile: ProfileId,
+        space: SpaceId,
     },
     DeskAgentScope {
         intent: Box<zephium_ipc::desk_agent::DeskAgentIntentV1>,
@@ -341,6 +362,8 @@ impl fmt::Debug for HomeCommand {
         formatter.write_str(match self {
             Self::Attach(_) => "Home::Attach",
             Self::Desk { .. } => "Home::Desk",
+            Self::DeskNotes { .. } => "Home::DeskNotes",
+            Self::DeskCanvasChanged { .. } => "Home::DeskCanvasChanged",
             Self::DeskAgentScope { .. } => "Home::DeskAgentScope",
             Self::DeskAgent { .. } => "Home::DeskAgent",
             Self::DeskPicture { .. } => "Home::DeskPicture",

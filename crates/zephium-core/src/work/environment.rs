@@ -48,6 +48,15 @@ pub fn validate_composer_draft(text: &str) -> Result<(), WorkError> {
 pub const WORK_PLACEMENT_LEGACY: u8 = 0;
 pub const WORK_PLACEMENT_LANE: u8 = 2;
 pub const WORK_PLACEMENT_PIN: u8 = 3;
+pub const WORK_PLACEMENT_DESK_ABSOLUTE: u8 = 4;
+pub const MAX_WORK_COORDINATE: i32 = 1_000_000;
+pub const MIN_WORK_ELEMENT_WIDTH: u16 = 120;
+pub const MIN_WORK_ELEMENT_HEIGHT: u16 = 80;
+
+pub fn valid_work_coordinates(x: i32, y: i32) -> bool {
+    let range = -MAX_WORK_COORDINATE..=MAX_WORK_COORDINATE;
+    range.contains(&x) && range.contains(&y)
+}
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -109,6 +118,13 @@ pub enum WorkEnvironmentReference {
         #[serde(with = "super::desk::search_hex")]
         #[cfg_attr(feature = "ipc-types", specta(type = String))]
         search: crate::home::SearchId,
+    },
+    DeskPage {
+        page: DeskPageId,
+    },
+    DeskResource {
+        resource: ResourceId,
+        resource_kind: super::desk::DeskThingKind,
     },
 }
 
@@ -182,6 +198,7 @@ pub struct WorkElementPlacement {
     /// 0: an absolute position from before lanes, which the canvas re-derives;
     /// 2: `x, y` are the card's offset from its lane-derived position.
     /// 3: the person pinned the block relative to its result's corner.
+    /// 4: an absolute position on the desk.
     #[serde(default, skip_serializing_if = "is_legacy_placement")]
     pub revision: u8,
 }
@@ -261,11 +278,7 @@ impl WorkEnvironmentView {
     }
     pub fn fault(&self) -> Option<WorkViewFault> {
         use WorkViewFault as F;
-        let coordinate = |x: i32, y: i32| {
-            let bound = -1_000_000..=1_000_000;
-            bound.contains(&x) && bound.contains(&y)
-        };
-        if !coordinate(self.x, self.y) {
+        if !valid_work_coordinates(self.x, self.y) {
             return Some(F::Coordinate);
         }
         if !(100..=4000).contains(&self.zoom_milli) {
@@ -281,15 +294,20 @@ impl WorkEnvironmentView {
             if !ids.insert(p.element) {
                 return Some(F::PlacementDuplicate);
             }
-            if !coordinate(p.x, p.y) {
+            if !valid_work_coordinates(p.x, p.y) {
                 return Some(F::Coordinate);
             }
-            if !(120..=4096).contains(&p.width) || !(80..=4096).contains(&p.height) {
+            if !(MIN_WORK_ELEMENT_WIDTH..=4096).contains(&p.width)
+                || !(MIN_WORK_ELEMENT_HEIGHT..=4096).contains(&p.height)
+            {
                 return Some(F::PlacementSize);
             }
             if !matches!(
                 p.revision,
-                WORK_PLACEMENT_LEGACY | WORK_PLACEMENT_LANE | WORK_PLACEMENT_PIN
+                WORK_PLACEMENT_LEGACY
+                    | WORK_PLACEMENT_LANE
+                    | WORK_PLACEMENT_PIN
+                    | WORK_PLACEMENT_DESK_ABSOLUTE
             ) {
                 return Some(F::PlacementRevision);
             }
@@ -299,7 +317,7 @@ impl WorkEnvironmentView {
             if !areas.insert(a.area) {
                 return Some(F::AreaDuplicate);
             }
-            if !coordinate(a.x, a.y) {
+            if !valid_work_coordinates(a.x, a.y) {
                 return Some(F::Coordinate);
             }
             if !(240..=8192).contains(&a.width) || !(160..=8192).contains(&a.height) {

@@ -3824,3 +3824,6 @@ fn desk_start_reservation_serializes_with_stop_archive_erase_restart_and_setting
         }
     }
 }
+
+#[path = "canvas_tests.rs"]
+mod canvas_tests;
