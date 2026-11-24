@@ -57,6 +57,7 @@ impl Shell {
         let mut active_space = None;
         let mut splits = None;
         let mut session_absent = false;
+        let mut restored_fully = false;
         let mut blocker_configs = None;
         let mut load = self.store.load_session();
         if let SessionLoad::RecoveryRequired { reason } = &load {
@@ -82,7 +83,19 @@ impl Shell {
                 state,
                 blocker_configs: loaded_blocker_configs,
             } => {
+                let spaces: std::collections::HashSet<_> = state
+                    .spaces
+                    .iter()
+                    .map(|space| (space.profile, space.id))
+                    .collect();
                 let restored = session::restore(state);
+                restored_fully = !self.session_set_aside
+                    && restored
+                        .spaces
+                        .iter()
+                        .map(|space| (space.profile, space.id))
+                        .collect::<std::collections::HashSet<_>>()
+                        == spaces;
                 self.recently_closed = restored.recently_closed;
                 self.profiles = restored.profiles;
                 self.spaces = restored.spaces;
@@ -345,6 +358,7 @@ impl Shell {
         self.hydrate_favicon_cache(profile, space);
         self.apply(fx);
         let _ = self.relayout();
+        self.desk_bootstrap(restored_fully);
         self.home_keep_one_per_space();
         self.project_items();
         self.project_browser_page();

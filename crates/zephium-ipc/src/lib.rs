@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod desk;
 pub mod page_assist;
 mod time;
 pub mod work;
@@ -1871,6 +1872,10 @@ pub struct PanelOwner {
 #[derive(Clone, Debug)]
 pub enum Projection {
     WorkEnvironmentChanged(work::WorkEnvironmentChangedV1),
+    DeskErased {
+        profile: zephium_core::ids::ProfileId,
+        erasure: zephium_core::work::desk::DeskErasure,
+    },
     WorkChanged(work::WorkChangedV1),
     PanelOwner(PanelOwner),
     TabSwitcher {

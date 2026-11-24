@@ -202,6 +202,7 @@ pub(super) fn delete(
         fetched,
         verified,
     } = confirmed(&tx, profile, key, expected, recovery, kept)?;
+    require_idle_references(&tx, key)?;
     if let Some(id) = desk.id {
         remember_held_refs(&tx, id)?;
         tx.execute(
@@ -228,6 +229,33 @@ pub(super) fn delete(
         files_pending: true,
         ..DeskErasure::default()
     })
+}
+
+fn require_idle_references(conn: &Connection, key: i64) -> Result<(), WorkError> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT w.id,w.revision FROM work_environment_refs r
+             JOIN works w ON w.id=r.target
+             WHERE r.environment_id=(SELECT id FROM work_environments WHERE rowid=?1)
+             AND r.kind='objective' ORDER BY w.id LIMIT ?2",
+        )
+        .map_err(db)?;
+    let rows = statement
+        .query_map(params![key, MAX_HELD_REF_COUNT + 1], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(db)?;
+    require_idle_desk_works(
+        conn,
+        rows.enumerate().map(|(index, row)| {
+            if index == MAX_HELD_REF_COUNT {
+                return Err(WorkError::Capacity);
+            }
+            let (id, current) = row.map_err(db)?;
+            let id = WorkId::parse(&id).ok_or(WorkError::Unavailable)?;
+            Ok((id, revision(current)?))
+        }),
+    )
 }
 
 pub(super) fn move_to(

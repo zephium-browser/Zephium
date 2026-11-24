@@ -9,9 +9,112 @@ use zephium_core::resources::{
     MediaAssetV1, MediaImport, MediaKind, MediaOrigin, ResourceCall, ResourceContent,
     ResourceError, ResourceResponse, MAX_MEDIA_FILE_BYTES, MAX_MEDIA_IMAGE_BYTES,
 };
+use zephium_core::work::{desk::DeskPictureName, WorkEnvironmentId};
 use zephium_ipc::MediaImportV1;
 
 pub(crate) const SCHEME: &str = "zephium-media";
+#[cfg(target_os = "windows")]
+const ORIGIN: &str = "http://zephium-media.localhost";
+#[cfg(not(target_os = "windows"))]
+const ORIGIN: &str = "zephium-media://localhost";
+const DESK_PREFIX: &str = "/desk/";
+const MAX_DESK_ROUTE_PATH: usize = DESK_PREFIX.len() + 26 + 1 + 26 + 1 + DeskPictureName::LEN;
+const MAX_DESK_ROUTE_QUERY: usize = 22;
+
+pub(crate) fn desk_picture_url(
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    picture: &DeskPictureName,
+    revision: u64,
+) -> String {
+    format!(
+        "{ORIGIN}{DESK_PREFIX}{profile}/{desk}/{}?v={revision}",
+        picture.as_str()
+    )
+}
+
+fn desk_picture_key(
+    label: &str,
+    method: &tauri::http::Method,
+    path: &str,
+    query: Option<&str>,
+) -> Option<(ProfileId, WorkEnvironmentId, DeskPictureName)> {
+    if label != super::MAIN_LABEL
+        || method != tauri::http::Method::GET
+        || path.len() != MAX_DESK_ROUTE_PATH
+    {
+        return None;
+    }
+    if let Some(query) = query {
+        let version = query
+            .strip_prefix("v=")
+            .filter(|_| query.len() <= MAX_DESK_ROUTE_QUERY)?;
+        if version.parse::<u64>().ok()?.to_string() != version {
+            return None;
+        }
+    }
+    let (profile, rest) = path.strip_prefix(DESK_PREFIX)?.split_once('/')?;
+    let (desk, picture) = rest.split_once('/')?;
+    Some((
+        profile_of(profile)?,
+        WorkEnvironmentId::parse(desk)?,
+        DeskPictureName::parse(picture)?,
+    ))
+}
+
+fn desk_picture_response(
+    app: &AppHandle,
+    key: (ProfileId, WorkEnvironmentId, DeskPictureName),
+) -> tauri::http::Response<Cow<'static, [u8]>> {
+    let result = (|| {
+        use zephium_app::home::{HomeCommand, Reply};
+        if super::shutdown_started(app) {
+            return None;
+        }
+        let shell = app.try_state::<zephium_app::Handle>()?;
+        let (done, receive) = std::sync::mpsc::sync_channel(1);
+        let (profile, desk, name) = key;
+        if !shell.dispatch(zephium_app::Command::Home(Box::new(
+            HomeCommand::DeskPicture {
+                profile,
+                desk,
+                name,
+                done: Reply::new(move |picture| {
+                    let _ = done.try_send(picture);
+                }),
+            },
+        ))) {
+            return None;
+        }
+        receive.recv_timeout(super::home::RECORDS_TIMEOUT).ok()?
+    })();
+    let mut reply = match result {
+        Some((mime, bytes)) => respond(200, bytes, mime.as_str()),
+        None => respond(404, Vec::new(), "text/plain"),
+    };
+    reply.headers_mut().insert(
+        "Cache-Control",
+        tauri::http::HeaderValue::from_static("private, no-store"),
+    );
+    reply
+}
+
+pub(crate) fn desk_erased(
+    app: &AppHandle,
+    profile: ProfileId,
+    erasure: zephium_core::work::desk::DeskErasure,
+) {
+    #[cfg(feature = "work-product")]
+    if let Some(state) = app.try_state::<super::work_product::WorkProductState>() {
+        state.forget_desks(profile, &erasure);
+    }
+    if !erasure.media.is_empty() {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            thumb::forget(&app, &profile.to_string(), &erasure.media)
+        });
+    }
+}
 
 /// Blob paths for the custom scheme; bytes are admitted only through the
 /// store actor.
@@ -306,6 +409,25 @@ pub(crate) fn serve(
     }
     let app = ctx.app_handle().clone();
     let uri = request.uri().clone();
+    if uri.path().trim_start_matches('/').starts_with("frame/")
+        && request.method() != tauri::http::Method::GET
+    {
+        return responder.respond(respond(404, Vec::new(), "text/plain"));
+    }
+    if uri.path().starts_with(DESK_PREFIX) {
+        let Some(key) = desk_picture_key(
+            ctx.webview_label(),
+            request.method(),
+            uri.path(),
+            uri.query(),
+        ) else {
+            return responder.respond(respond(404, Vec::new(), "text/plain"));
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            responder.respond(desk_picture_response(&app, key));
+        });
+        return;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         responder.respond(resolve(&app, uri.path(), uri.query()));
     });
@@ -316,7 +438,9 @@ fn resolve(
     path: &str,
     query: Option<&str>,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
-    let path = path.trim_start_matches('/');
+    let Some(path) = path.strip_prefix('/') else {
+        return respond(404, Vec::new(), "text/plain");
+    };
     if let Some(rest) = path.strip_prefix("record/") {
         return serve_record_media(app, rest);
     }
@@ -405,45 +529,74 @@ fn serve_record_media(app: &AppHandle, encoded: &str) -> tauri::http::Response<C
     reply
 }
 
-/// `frame/<attempt>/<step>/<generation>`: the newest frame of one agent page.
-/// The generation only busts caches; the bytes are whatever is current.
+/// Compatibility address used by older Work views.
 fn serve_page_frame(
     app: &AppHandle,
     rest: &str,
     _width: Option<u32>,
 ) -> tauri::http::Response<Cow<'static, [u8]>> {
-    let mut parts = rest.split('/');
-    let ids = (parts.next(), parts.next());
+    let unavailable = || respond(404, Vec::new(), "text/plain");
     #[cfg(feature = "work-product")]
     {
+        use super::work_activity::FrameSource;
+        use zephium_app::home::{HomeCommand, Reply};
         use zephium_core::work::{WorkAttemptId, WorkStepId};
-        let (Some(attempt), Some(step)) = (
-            ids.0.and_then(WorkAttemptId::parse),
-            ids.1.and_then(WorkStepId::parse),
+        let mut parts = rest.split('/');
+        let (Some(attempt), Some(step), Some(version), None) = (
+            parts.next().and_then(WorkAttemptId::parse),
+            parts.next().and_then(WorkStepId::parse),
+            parts.next(),
+            parts.next(),
         ) else {
-            return respond(404, Vec::new(), "text/plain");
+            return unavailable();
         };
+        let Ok(generation) = version.parse::<u32>() else {
+            return unavailable();
+        };
+        if generation.to_string() != version || super::shutdown_started(app) {
+            return unavailable();
+        }
         let Some(state) = app.try_state::<super::work_product::WorkProductState>() else {
-            return respond(503, Vec::new(), "text/plain");
+            return unavailable();
         };
-        match state.page_frame(attempt, step) {
-            // Native Work captures already have fixed pixel/byte ceilings.
-            // Preserve their text and fine edges through DPI and canvas zoom;
-            // card-width JPEG copies would discard that information again.
-            Some(png) => respond(200, png.as_ref().clone(), "image/png"),
-            None => {
-                #[cfg(feature = "work-development-traces")]
-                super::work_provider::record_diagnostic(format_args!(
-                    "work: phase=page_frame served=false attempt={attempt} step={step}"
-                ));
-                respond(404, Vec::new(), "text/plain")
+        match state.page_frame(attempt, step, generation) {
+            Some(FrameSource::Stored(profile, desk, name)) => {
+                desk_picture_response(app, (profile, desk, name))
             }
+            Some(FrameSource::Live(profile, work, bytes)) => {
+                let Some(shell) = app.try_state::<zephium_app::Handle>() else {
+                    return unavailable();
+                };
+                let (done, receive) = std::sync::mpsc::sync_channel(1);
+                if !shell.dispatch(zephium_app::Command::Home(Box::new(
+                    HomeCommand::DeliverFrame {
+                        profile,
+                        work,
+                        bytes,
+                        done: Reply::new(move |result| {
+                            let _ = done.try_send(result);
+                        }),
+                    },
+                ))) {
+                    return unavailable();
+                }
+                let Ok(Some(bytes)) = receive.recv_timeout(super::home::RECORDS_TIMEOUT) else {
+                    return unavailable();
+                };
+                let mut reply = respond(200, bytes.as_ref().clone(), "image/png");
+                reply.headers_mut().insert(
+                    "Cache-Control",
+                    tauri::http::HeaderValue::from_static("private, no-store"),
+                );
+                reply
+            }
+            None => unavailable(),
         }
     }
     #[cfg(not(feature = "work-product"))]
     {
-        let _ = (app, ids);
-        respond(404, Vec::new(), "text/plain")
+        let _ = (app, rest);
+        unavailable()
     }
 }
 
@@ -493,6 +646,24 @@ mod thumb {
         match std::fs::symlink_metadata(dir) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             _ => Err(std::io::Error::other("profile thumbnails remain")),
+        }
+    }
+
+    pub(super) fn forget(app: &AppHandle, profile: &str, digests: &[String]) {
+        let _guard = LIFECYCLE.lock().unwrap_or_else(|p| p.into_inner());
+        for digest in digests {
+            for width in WIDTHS {
+                if let Some(base) = path(app, profile, digest, width) {
+                    if !base.ancestors().skip(1).take(2).all(|dir| {
+                        std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir())
+                    }) {
+                        continue;
+                    }
+                    for extension in ["jpg", "png"] {
+                        let _ = std::fs::remove_file(base.with_extension(extension));
+                    }
+                }
+            }
         }
     }
 
@@ -722,6 +893,43 @@ fn kind_is_image(asset: &MediaAssetV1) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desk_route_accepts_only_canonical_requests_from_main() {
+        let profile = ProfileId::from(1);
+        let desk = WorkEnvironmentId::from(2);
+        let name = DeskPictureName::parse("0123456789abcdef0123456789abcdef").unwrap();
+        let url = tauri::Url::parse(&desk_picture_url(profile, desk, &name, u64::MAX)).unwrap();
+        let get = tauri::http::Method::GET;
+        let main = super::super::MAIN_LABEL;
+        assert_eq!(
+            desk_picture_key(main, &get, url.path(), url.query()),
+            Some((profile, desk, name))
+        );
+        assert!(desk_picture_key("panel", &get, url.path(), url.query()).is_none());
+        assert!(
+            desk_picture_key(main, &tauri::http::Method::POST, url.path(), url.query()).is_none()
+        );
+        assert!(desk_picture_key(main, &get, &url.path().to_uppercase(), url.query()).is_none());
+        assert!(desk_picture_key(main, &get, &format!("{}/", url.path()), url.query()).is_none());
+        for query in ["v=00", "v=18446744073709551616", "v=1&x=1"] {
+            assert!(desk_picture_key(main, &get, url.path(), Some(query)).is_none());
+        }
+    }
+
+    #[test]
+    fn every_desktop_fetched_media_import_uses_a_store_issued_id() {
+        let module = include_str!("media.rs");
+        let fetched = module.rsplit_once("\nasync fn admit_remote(").unwrap().1;
+        let fetched = fetched.split("\nfn fit_for_display(").next().unwrap();
+        assert_eq!(fetched.matches("MediaOrigin::Fetched {").count(), 1);
+        let issuance = fetched.find(".issue_fetched_request(profile)").unwrap();
+        let import = fetched.find("shell.import_media(").unwrap();
+        assert!(issuance < import);
+        assert!(fetched[import..].contains("request_id,"));
+        let forbidden = ["media", "-admit-"].concat();
+        assert!(!module.contains(&forbidden));
+    }
 
     #[test]
     fn import_read_stops_when_a_file_outgrows_its_admitted_size() {
@@ -1179,6 +1387,10 @@ async fn admit_remote(
         if !remote_image_target(&subject.reference) {
             return refused(ResourceError::Invalid);
         }
+        let desk_asset = matches!(
+            subject.reference,
+            zephium_core::work::environment::WorkEnvironmentReference::Subject { .. }
+        );
         let canvas = ShellCanvas {
             shell,
             profile,
@@ -1203,15 +1415,61 @@ async fn admit_remote(
                         });
                     }
                 };
+            if desk_asset {
+                use zephium_core::work::{
+                    desk::{DeskPictureNode, DeskReply},
+                    port::WorkReply,
+                    WorkError,
+                };
+                let digest = DeskPictureNode::asset_digest(&bytes);
+                let bytes =
+                    match tokio::task::spawn_blocking(move || super::raster::picture(&bytes)).await
+                    {
+                        Ok(Some(bytes)) => bytes,
+                        _ => return refused(ResourceError::Capacity),
+                    };
+                trace.bytes = bytes.len();
+                let request =
+                    match shell.store_desk_asset(profile, environment, element, digest, bytes) {
+                        Ok(request) => request,
+                        Err(_) => return refused(ResourceError::Unavailable),
+                    };
+                return match tokio::time::timeout(Duration::from_secs(8), request).await {
+                    Ok(Ok(reply))
+                        if reply.profile == profile
+                            && matches!(
+                                reply.reply,
+                                WorkReply::Desk(DeskReply::PictureStored { .. })
+                            ) =>
+                    {
+                        Ok(MediaAdmitV1::Admitted { element })
+                    }
+                    Ok(Err(WorkError::NotFound)) => refused(ResourceError::NotFound),
+                    Ok(Err(WorkError::Capacity)) => refused(ResourceError::Capacity),
+                    Ok(Err(WorkError::Conflict)) => refused(ResourceError::Conflict),
+                    Ok(Err(WorkError::OutcomeUnknown)) | Err(_) => {
+                        refused(ResourceError::OutcomeUnknown)
+                    }
+                    _ => refused(ResourceError::Unavailable),
+                };
+            }
             let bytes = match tokio::task::spawn_blocking(move || fit_for_display(bytes)).await {
                 Ok(Some(bytes)) => bytes,
                 _ => return refused(ResourceError::Capacity),
             };
             trace.bytes = bytes.len();
+            let request_id = tokio::task::spawn_blocking(move || {
+                super::APP_STORE.get()?.issue_fetched_request(profile)
+            })
+            .await
+            .map_err(|_| ())?;
+            let Some(request_id) = request_id else {
+                return refused(ResourceError::Unavailable);
+            };
             let receiver = shell.import_media(
                 profile,
                 MediaImport {
-                    request_id: format!("media-admit-{}", ResourceId::generate()),
+                    request_id,
                     name: image_name(&parsed),
                     origin: MediaOrigin::Fetched {
                         url: parsed.to_string(),

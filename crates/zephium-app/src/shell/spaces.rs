@@ -327,6 +327,7 @@ impl Shell {
             window.space = space;
             window.splits = None;
         }
+        self.desk_hydrate();
         self.space_memory.last.insert(profile, space);
         let home_returns = self.home_returns_to(profile, space);
         let returning = self
@@ -418,6 +419,7 @@ impl Shell {
         self.space_memory.left_at.remove(&id);
         self.space_memory.last.retain(|_, space| *space != id);
         self.schedule_persist();
+        self.desk_space_removed(profile, id);
         self.project_items();
         mutation_result(native)
     }
@@ -457,6 +459,7 @@ impl Shell {
         if !self.items.move_tab_to_root(tab, destination, None) {
             return rejected(OperationReason::InvalidInput);
         }
+        self.home_tab_moved(tab);
         let was_active = self.windows.focused().and_then(|w| w.active) == Some(tab);
         if let Some(window) = self.windows.focused_mut() {
             if let Some(tree) = window.splits.take() {

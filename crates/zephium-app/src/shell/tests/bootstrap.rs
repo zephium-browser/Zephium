@@ -681,23 +681,40 @@ fn degraded_ancillary_profiles_are_recorded_without_blocking_exact_session_boots
     let store = Arc::new(FakeStore::default());
     let profile = ProfileId::from(31_000);
     let space = SpaceId::from(31_001);
+    let healthy = ProfileId::from(31_002);
+    let healthy_space = SpaceId::from(31_003);
     *store.saved.lock().unwrap() = Some(SessionState {
-        profiles: vec![PersistedProfile {
-            id: profile,
-            name: "Personal".into(),
-            kind: ProfileKind::Default,
-        }],
-        spaces: vec![PersistedSpace {
-            id: space,
-            profile,
-            name: "Space".into(),
-            look: Default::default(),
-        }],
+        profiles: vec![
+            PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            },
+            PersistedProfile {
+                id: healthy,
+                name: "Studio".into(),
+                kind: ProfileKind::Named,
+            },
+        ],
+        spaces: vec![
+            PersistedSpace {
+                id: space,
+                profile,
+                name: "Space".into(),
+                look: Default::default(),
+            },
+            PersistedSpace {
+                id: healthy_space,
+                profile: healthy,
+                name: "Studio".into(),
+                look: Default::default(),
+            },
+        ],
         active_space: Some(space),
         ..SessionState::default()
     });
     store.degraded_profiles.lock().unwrap().push(profile);
-    let (mut shell, _engine, _screen) = setup_with(store);
+    let (mut shell, _engine, _screen) = setup_with(store.clone());
 
     shell.handle(Command::Bootstrap);
 
@@ -707,6 +724,8 @@ fn degraded_ancillary_profiles_are_recorded_without_blocking_exact_session_boots
         std::collections::HashSet::from([profile])
     );
     assert!(shell.profiles.get(profile).is_some());
+    assert!(shell.profiles.get(healthy).is_some());
+    assert!(store.desk_startup_erasure.lock().unwrap().is_empty());
 }
 
 #[test]

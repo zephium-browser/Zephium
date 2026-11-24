@@ -448,6 +448,7 @@ fn dimensions(mime: DeskPictureMime, bytes: &[u8]) -> Result<(), WorkError> {
 
 fn node_on_desk(
     conn: &Connection,
+    profile: ProfileId,
     desk: WorkEnvironmentId,
     node: &DeskPictureNode,
 ) -> Result<bool, WorkError> {
@@ -456,6 +457,16 @@ fn node_on_desk(
             search_on_desk(conn, desk, *search)
         }
         DeskPictureNode::Page { page } => page_on_desk(conn, desk, *page),
+        DeskPictureNode::Asset { element, .. } => {
+            let snapshot = super::environment_store::read(conn, profile, desk)?;
+            Ok(snapshot.elements.iter().any(|entry| {
+                entry.id == *element
+                    && matches!(
+                        entry.reference,
+                        zephium_core::work::environment::WorkEnvironmentReference::Subject { .. }
+                    )
+            }))
+        }
         // The application attests the frame; the run it came from is its own.
         DeskPictureNode::Frame { .. } => Ok(true),
     }
@@ -1767,11 +1778,11 @@ fn commit_erasure_with_media(
         });
     }
     let set = DeleteSet::load(&tx, &desks)?;
+    require_idle_desk_works(&tx, set.works.iter().copied().map(Ok))?;
     let mut works = Vec::new();
     let mut media = Vec::new();
     let mut blobs = set.blobs;
     for (work, current) in set.works {
-        runtime_store::require_idle(&tx, work, current)?;
         retire_work(&tx, work, current)?;
         works.push(work);
     }
@@ -1867,13 +1878,38 @@ fn commit_erasure_with_media(
     })
 }
 
+fn require_idle_desk_works(
+    conn: &Connection,
+    works: impl IntoIterator<Item = Result<(WorkId, WorkRevision), WorkError>>,
+) -> Result<(), WorkError> {
+    let mut running = false;
+    for work in works {
+        let (id, revision) = work?;
+        running |= runtime_store::desk_work_running(conn, id, revision)?;
+    }
+    if running {
+        return Err(WorkError::Running);
+    }
+    Ok(())
+}
+
 fn read_search(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskSearch>> {
+    read_search_body(row, None)
+}
+
+fn read_search_body(
+    row: &rusqlite::Row<'_>,
+    fallback: Option<&DeskSearchBody>,
+) -> rusqlite::Result<Option<DeskSearch>> {
     let id: Option<String> = row.get(0)?;
     let text: Option<String> = row.get(1)?;
     let kind: String = row.get(2)?;
     let engine: String = row.get(3)?;
     let asked: i64 = row.get(4)?;
-    let body: Option<String> = row.get(5)?;
+    let body = row
+        .get::<_, Option<String>>(5)?
+        .and_then(|body| DeskSearchBody::new(body).ok());
+    let body = body.or_else(|| fallback.cloned());
     let parsed = (|| {
         let search = DeskSearch {
             id: SearchId::parse(&id?)?,
@@ -1881,7 +1917,7 @@ fn read_search(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskSearch>> 
             kind: parse_kind(&kind)?,
             engine: SearchEngine::from_id(&engine)?,
             asked_ms: stored_millis(asked)?,
-            body: DeskSearchBody::new(body?).ok()?,
+            body: body?,
         };
         search.validate().ok().map(|()| search)
     })();
@@ -1956,6 +1992,14 @@ fn desk_searches(
     conn: &Connection,
     id: WorkEnvironmentId,
 ) -> Result<(Vec<DeskSearch>, u16), WorkError> {
+    desk_search_rows(conn, id, read_search)
+}
+
+fn desk_search_rows(
+    conn: &Connection,
+    id: WorkEnvironmentId,
+    decode: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskSearch>>,
+) -> Result<(Vec<DeskSearch>, u16), WorkError> {
     let mut searches = conn.prepare(
         "SELECT CASE WHEN length(CAST(id AS BLOB))=16 THEN id END, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text END, CAST(kind AS TEXT), CAST(engine AS TEXT), asked_ms, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body END FROM desk_searches WHERE environment_id=?1 ORDER BY asked_ms,id LIMIT ?4",
     ).map_err(db)?;
@@ -1967,7 +2011,7 @@ fn desk_searches(
             MAX_DESK_SEARCHES as i64,
         ])
         .map_err(db)?;
-    read_desk_rows(rows, read_search)
+    read_desk_rows(rows, decode)
 }
 
 pub(super) fn desk_pages(
@@ -2539,6 +2583,11 @@ fn put_picture(
             ],
         )
         .map_err(db)?;
+        tx.execute(
+            "UPDATE work_environments SET pictures_dropped=0 WHERE id=?1 AND pictures_dropped!=0",
+            [&key],
+        )
+        .map_err(db)?;
         tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
         Ok(victims)
     })();
@@ -2672,8 +2721,15 @@ impl Hub {
             .collect()
     }
 
-    fn desk_conn(&mut self, profile: ProfileId) -> Result<&mut Connection, WorkError> {
-        self.profile_conn(profile).map_err(unavailable)
+    pub(super) fn desk_conn(&mut self, profile: ProfileId) -> Result<&mut Connection, WorkError> {
+        self.ensure_profile_conn(profile).map_err(unavailable)?;
+        self.profiles
+            .get_mut(&profile)
+            .ok_or(WorkError::Unavailable)
+    }
+
+    fn desk_read_conn(&self, profile: ProfileId) -> Result<&Connection, WorkError> {
+        self.profiles.get(&profile).ok_or(WorkError::Unavailable)
     }
 
     fn desk_files(&self) -> Option<(DeskPictureStore, std::path::PathBuf)> {
@@ -2754,10 +2810,7 @@ impl Hub {
     }
 
     pub(in crate::hub) fn require_complete_desk_inventory(&self) -> Result<(), WorkError> {
-        if self.pending_session_backup.is_some()
-            || !self.degraded_profiles.is_empty()
-            || desk_inventory_held(&self.meta).map_err(unavailable)?
-        {
+        if self.desk_inventory_on_hold().map_err(unavailable)? {
             return Err(WorkError::Unavailable);
         }
         Ok(())
@@ -2776,7 +2829,30 @@ impl Hub {
         space_available: bool,
     ) -> Result<DeskReply, WorkError> {
         call.validate()?;
-        self.resume_desk_works(profile);
+        match call {
+            DeskCall::HeldList { .. }
+            | DeskCall::Read { .. }
+            | DeskCall::Contents { .. }
+            | DeskCall::TabPages
+            | DeskCall::PictureList { .. }
+            | DeskCall::PictureRead { .. }
+            | DeskCall::Find { .. }
+            | DeskCall::OwnerOf { .. } => {}
+            DeskCall::HeldDelete { .. }
+            | DeskCall::HeldMove { .. }
+            | DeskCall::SearchSave { .. }
+            | DeskCall::PageSave { .. }
+            | DeskCall::PageClose { .. }
+            | DeskCall::PicturePut { .. }
+            | DeskCall::Delete { .. }
+            | DeskCall::DeleteSpace { .. }
+            | DeskCall::ForgetMissingSpaces
+            | DeskCall::Leave { .. }
+            | DeskCall::RemoveUntouched { .. }
+            | DeskCall::ImportFrames => {
+                self.profile_conn(profile).map_err(unavailable)?;
+            }
+        }
         match call {
             DeskCall::HeldList { after, limit } => {
                 let recovery = self.require_complete_desk_inventory().is_err();
@@ -2834,6 +2910,80 @@ impl Hub {
                 let conn = self.profiles.get(&profile).ok_or(WorkError::Unavailable)?;
                 read_record(conn, id, &media).map(|record| DeskReply::Desk(Box::new(record)))
             }
+            DeskCall::Contents { id } => {
+                let conn = self.desk_read_conn(profile)?;
+                let (space, pictures_dropped): (String, bool) = conn.query_row(
+                    "SELECT space_id,pictures_dropped FROM work_environments WHERE id=?1 AND indexed=1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional().map_err(db)?.ok_or(WorkError::NotFound)?;
+                let space = SpaceId::parse(&space)
+                    .filter(|parsed| parsed.to_string() == space)
+                    .ok_or(WorkError::Unavailable)?;
+                let failed_body = DeskSearchBody::failed();
+                let (searches, bad_searches) =
+                    desk_search_rows(conn, id, |row| read_search_body(row, Some(&failed_body)))?;
+                let (pages, bad_pages) = desk_pages(conn, id)?;
+                let (pictures, held_pictures) = list_pictures(conn, id)?;
+                Ok(DeskReply::Contents(Box::new(DeskContents {
+                    id,
+                    space,
+                    searches,
+                    pages,
+                    pictures,
+                    pictures_dropped,
+                    held_pictures,
+                    unreadable: bad_searches.saturating_add(bad_pages),
+                })))
+            }
+            DeskCall::TabPages => {
+                let conn = self.desk_conn(profile)?;
+                let mut statement = conn
+                    .prepare(
+                        "SELECT p.id,p.search_id,p.parent_id,p.row_slot,p.row_entry,p.tab_id,
+                            CASE WHEN length(CAST(p.url AS BLOB))<=?1 THEN p.url END,
+                            CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
+                            CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
+                            p.opened_ms,p.closed_ms,p.environment_id,e.space_id
+                     FROM desk_pages p JOIN work_environments e ON e.id = p.environment_id
+                     WHERE p.tab_id IS NOT NULL AND e.indexed=1 ORDER BY p.tab_id LIMIT ?4",
+                    )
+                    .map_err(db)?;
+                let limit = zephium_core::session::MAX_SESSION_ITEMS;
+                let mut rows = statement
+                    .query(params![
+                        MAX_DESK_PAGE_URL_BYTES,
+                        MAX_DESK_PAGE_TITLE_BYTES,
+                        MAX_DESK_PAGE_HOST_BYTES,
+                        limit + 1,
+                    ])
+                    .map_err(db)?;
+                let mut result = Vec::new();
+                let mut seen = 0;
+                while let Some(row) = rows.next().map_err(db)? {
+                    seen += 1;
+                    if seen > limit {
+                        return Err(WorkError::Capacity);
+                    }
+                    if let (Ok(Some(page)), Ok(desk), Ok(space)) = (
+                        read_page(row),
+                        row.get::<_, String>(11),
+                        row.get::<_, String>(12),
+                    ) {
+                        if let (Some(desk), Some(space)) =
+                            (WorkEnvironmentId::parse(&desk), SpaceId::parse(&space))
+                        {
+                            result.push(DeskTabPage {
+                                profile,
+                                desk,
+                                space,
+                                page,
+                            });
+                        }
+                    }
+                }
+                Ok(DeskReply::TabPages(result))
+            }
             DeskCall::SearchSave {
                 environment,
                 search,
@@ -2862,7 +3012,7 @@ impl Hub {
                 let allow_eviction = self.require_complete_desk_inventory().is_ok();
                 let conn = self.desk_conn(profile)?;
                 require_desk(conn, key.environment)?;
-                if !node_on_desk(conn, key.environment, &key.node)? {
+                if !node_on_desk(conn, profile, key.environment, &key.node)? {
                     return Err(WorkError::NotFound);
                 }
                 let write = PictureWrite {
@@ -2878,7 +3028,7 @@ impl Hub {
             }
             DeskCall::PictureRead { environment, name } => {
                 let (pictures, _) = self.desk_files().ok_or(WorkError::NotFound)?;
-                let conn = self.desk_conn(profile)?;
+                let conn = self.desk_read_conn(profile)?;
                 let (mime, size, version, node): (String, i64, i64, Option<String>) = conn
                     .query_row(
                         "SELECT mime,bytes,version,CASE WHEN length(CAST(node AS BLOB))<=?3 THEN node END FROM desk_pictures WHERE environment_id=?1 AND name=?2",
@@ -2905,7 +3055,7 @@ impl Hub {
                 })
             }
             DeskCall::PictureList { environment } => {
-                let (pictures, held) = list_pictures(self.desk_conn(profile)?, environment)?;
+                let (pictures, held) = list_pictures(self.desk_read_conn(profile)?, environment)?;
                 Ok(if held == 0 {
                     DeskReply::Pictures(pictures)
                 } else {
@@ -3038,7 +3188,7 @@ impl Hub {
                 find(&tx, profile, space, &query, limit)
             }
             DeskCall::OwnerOf { objective } => {
-                owner_of(self.desk_conn(profile)?, objective).map(DeskReply::Owner)
+                owner_of(self.desk_read_conn(profile)?, objective).map(DeskReply::Owner)
             }
             DeskCall::ImportFrames => {
                 self.require_complete_desk_inventory()?;
@@ -3178,7 +3328,19 @@ impl Hub {
     /// time; an erasure's works are done when none of its obligations remain.
     /// A work that exists again belongs to a later Create and is left alone.
     pub(in crate::hub) fn resume_desk_works(&mut self, profile: ProfileId) {
-        self.resume_desk_works_turn(profile, true, true);
+        let due = self.profiles.get(&profile).and_then(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_erasure WHERE works_done=0)
+                     OR EXISTS(SELECT 1 FROM desk_record_media_cleanup)
+                     OR EXISTS(SELECT 1 FROM desk_held_cleanup WHERE reason=0)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .ok()
+        });
+        if due == Some(true) {
+            self.resume_desk_works_turn(profile, true, true);
+        }
     }
 
     pub(in crate::hub) fn recheck_desk_works(&mut self, profile: ProfileId) {
@@ -3196,7 +3358,8 @@ impl Hub {
         erasures: bool,
         records: bool,
     ) -> (bool, bool) {
-        if self.require_complete_desk_inventory().is_err() {
+        if !self.profiles.contains_key(&profile) || self.require_complete_desk_inventory().is_err()
+        {
             return (false, false);
         }
         if erasures {

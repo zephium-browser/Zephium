@@ -291,21 +291,17 @@ fn a_desk_surviving_an_old_journal_can_still_be_explicitly_deleted() {
 fn a_build_without_work_execution_settles_ordinary_store_cleanup() {
     let (_temp, mut hub) = fixture();
     let gone = WorkEnvironmentId::from(90);
-    sql(&mut hub, P1, "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,1,1,0)", &[&gone.to_string()]);
-    sql(
-        &mut hub,
-        P1,
+    let conn = hub.profile_conn(P1.into()).unwrap();
+    conn.execute(
+        "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,1,1,0)",
+        [gone.to_string()],
+    ).unwrap();
+    conn.execute(
         "INSERT INTO desk_erasure_works(environment_id,work_id) VALUES (?1,?2)",
-        &[&gone.to_string(), &WorkId::from(70).to_string()],
-    );
-    call(
-        &mut hub,
-        P1,
-        DeskCall::OwnerOf {
-            objective: 70.into(),
-        },
+        [gone.to_string(), WorkId::from(70).to_string()],
     )
     .unwrap();
+    hub.profile_conn(P1.into()).unwrap();
     assert_eq!(
         count(&mut hub, P1, "SELECT count(*) FROM desk_erasure_works"),
         0

@@ -701,6 +701,7 @@ impl Shell {
                 if !self.items.set_title(id, title.clone()) {
                     return;
                 }
+                self.desk_titled(id);
                 if self.last_visits.get(&id).is_some_and(|(_, recorded)| {
                     recorded.elapsed() < std::time::Duration::from_secs(60)
                 }) {
@@ -805,6 +806,7 @@ impl Shell {
                     self.store.record_visit(profile, url.clone(), title);
                     self.extension_visit_recorded(profile, &url);
                 }
+                self.desk_navigated(id, &committed_url);
                 self.schedule_url_checkpoint(id);
                 if first_committed_url {
                     // Keep the real privileged New Tab projection and native

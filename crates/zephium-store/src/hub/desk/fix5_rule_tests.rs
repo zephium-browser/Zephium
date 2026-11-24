@@ -711,6 +711,6 @@ fn deferred_record_cleanup_cannot_erase_a_capture_outside_its_confirmation() {
     assert!(erased(delete_current(&mut hub, &desk)).files_pending);
     seed_work_picture(&mut hub, &work);
     assert_eq!(protected_picture_count(&hub, &work), 2);
-    call(&mut hub, P1, DeskCall::OwnerOf { objective: work.id }).unwrap();
+    hub.profile_conn(P1.into()).unwrap();
     assert_eq!(protected_picture_count(&hub, &work), 1);
 }

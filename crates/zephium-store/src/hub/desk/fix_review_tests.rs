@@ -473,20 +473,19 @@ fn blocked_record_media_cleanup_allows_an_independent_entry_to_drain() {
     hub.meta.execute_batch("CREATE TEMP TRIGGER held_picture BEFORE DELETE ON work_record_media BEGIN SELECT RAISE(ABORT,'temporary refusal'); END;").unwrap();
     erased(delete_current(&mut hub, &desk));
     let other = WorkEnvironmentId::from(u128::MAX);
-    sql(
-        &mut hub,
-        P1,
+    let conn = hub.profile_conn(P1.into()).unwrap();
+    conn.execute(
         "INSERT INTO desk_erasure VALUES (?1,1,1,0)",
-        &[&other.to_string()],
-    );
-    sql(
-        &mut hub,
-        P1,
+        [other.to_string()],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO desk_erasure_works VALUES (?1,?2,0)",
-        &[&other.to_string(), &WorkId::from(71).to_string()],
-    );
+        [other.to_string(), WorkId::from(71).to_string()],
+    )
+    .unwrap();
     for _ in 0..3 {
-        call(&mut hub, P1, DeskCall::OwnerOf { objective: work.id }).unwrap();
+        hub.profile_conn(P1.into()).unwrap();
     }
     assert_eq!(protected_picture_count(&hub, &work), 1);
     let tail: bool = hub
@@ -950,6 +949,7 @@ fn reopening_selects_the_committed_picture_and_reclaims_the_other_version() {
     assert!(pending.exists());
     drop(hub);
     let mut hub = open(temp.path());
+    hub.profile_conn(P1.into()).unwrap();
     assert_eq!(
         picture(&mut hub, desk.id, name.clone()),
         Some(original.clone())
@@ -969,6 +969,7 @@ fn reopening_selects_the_committed_picture_and_reclaims_the_other_version() {
         .unwrap();
     drop(hub);
     let mut hub = open(temp.path());
+    hub.profile_conn(P1.into()).unwrap();
     assert_eq!(picture(&mut hub, desk.id, name.clone()), Some(replacement));
     assert!(!picture_path(&hub, P1, desk.id, &name).exists());
 }
@@ -990,6 +991,7 @@ fn an_interrupted_frame_unlink_retires_the_remaining_sidecar_on_retry() {
     std::fs::remove_file(sidecar.with_extension("png")).unwrap();
     drop(hub);
     let mut hub = open(temp.path());
+    hub.profile_conn(P1.into()).unwrap();
     assert_eq!(picture(&mut hub, desk.id, name), Some(pixels));
     let _ = call(&mut hub, P1, DeskCall::ImportFrames);
     assert!(
@@ -1067,9 +1069,7 @@ fn repairing_the_last_uncertain_owner_resumes_record_media_cleanup() {
     );
     drop(hub);
     let mut hub = open(temp.path());
-    for _ in 0..3 {
-        call(&mut hub, P1, DeskCall::OwnerOf { objective: work.id }).unwrap();
-    }
+    hub.profile_conn(P1.into()).unwrap();
     let owed = count(
         &mut hub,
         P1,

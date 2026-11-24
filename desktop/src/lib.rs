@@ -1534,6 +1534,14 @@ fn request_startup_failure(app: &tauri::AppHandle, error: impl std::fmt::Display
 /// A failure of the setup transaction: one that knows what the person can do
 /// about it says so, any other is classified from its text.
 fn request_setup_failure(app: &tauri::AppHandle, error: Box<dyn std::error::Error>) {
+    let error = match error.downcast::<zephium_store::StoreOpenError>() {
+        Ok(error) if matches!(*error, zephium_store::StoreOpenError::AlreadyOpen) => {
+            let problem = startup_alert::StartupProblem::from_store_open(&error);
+            return request_classified_startup_failure(app, problem, &error.to_string(), "");
+        }
+        Ok(error) => error,
+        Err(error) => error,
+    };
     match error.downcast::<startup_alert::StartupFailure>() {
         Ok(failure) => request_classified_startup_failure(
             app,
@@ -2240,6 +2248,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             history_menu::history_menu_popup,
             page_source::page_source,
             home::home_snapshot,
+            home::desk_call,
             home::home_open_target,
             home::home_open_inside,
             home::home_open_results,
@@ -7884,6 +7893,9 @@ fn finish_browser_setup(
         Projection::Mini(view) => mini::project(&emit_handle, &view),
         Projection::MiniClosed(closed) => mini::close(&emit_handle, closed),
         Projection::ExternalTabsOpened => external_links::forward_pending(&emit_handle),
+        Projection::DeskErased { profile, erasure } => {
+            media::desk_erased(&emit_handle, profile, erasure)
+        }
         Projection::HomeChanged { profile, space } => {
             home::emit_home_changed(&emit_handle, profile, space)
         }
@@ -8060,14 +8072,7 @@ fn finish_browser_setup(
         write_diagnostic(format_args!("home: the shell refused its map host"));
     }
     #[cfg(feature = "work-product")]
-    if !work_product::install(
-        app,
-        engine.clone(),
-        store.clone(),
-        app.try_state::<work_product::WorkFrames>()
-            .map(|frames| frames.0.clone()),
-        public_routes.clone(),
-    ) {
+    if !work_product::install(app, engine.clone(), store.clone(), public_routes.clone()) {
         let error = std::io::Error::other("Work product owner is already installed");
         shutdown.request_terminal_startup_failure(
             app.clone(),

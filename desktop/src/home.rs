@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use zephium_app::home::{
     HomeCommand, HomeMaps, HomeMapsAttachment, HomeMark, HomeRecords, MapKind, MapRefusal,
-    MapStart, PictureKey, PictureRef, Reply,
+    MapRestore, MapStart, PictureKey, PictureRef, Reply,
 };
 use zephium_core::home::{MapId, SearchId, SearchKind};
 use zephium_core::ids::{ProfileId, WindowId};
+use zephium_core::work::desk::DeskPictureNode;
 use zephium_map::query::Confidence;
 use zephium_map::QueryKind;
 use zephium_map_driver::wire::{self, MapChange, MapOpenRefusal, MapStartRefusal, MapTarget};
@@ -22,6 +23,7 @@ use zephium_map_driver::{Driver, Io, MapRequest, MemoryMemo, PublicIo, SystemClo
 use super::*;
 
 mod dto;
+mod durable;
 mod media;
 mod results;
 #[cfg(test)]
@@ -35,7 +37,7 @@ use results::ShellResults;
 /// page as before.
 pub(crate) const MAX_LIVE_MAPS_PER_WINDOW: usize = 4;
 /// Longest a snapshot waits for the shell's records.
-const RECORDS_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const RECORDS_TIMEOUT: Duration = Duration::from_secs(4);
 const SLOTS: u8 = 2;
 
 pub(crate) const EVENT_HOME_MAP_CHANGED: &str = "zephium:home-map-changed";
@@ -107,7 +109,7 @@ impl Folded {
 }
 
 /// Where each page a map offers leads, resolved once as it is shown.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Targets(Vec<(u8, MapTarget, tauri::Url)>);
 
 impl Targets {
@@ -190,6 +192,7 @@ struct LiveMap {
     window: WindowId,
     profile: ProfileId,
     driver: Option<Driver>,
+    private: bool,
     folded: Folded,
     targets: Targets,
     ledger: Arc<Ledger>,
@@ -294,7 +297,7 @@ impl Host {
     }
 
     fn fold(self: &Arc<Self>, map: MapId, change: MapChange) {
-        let (event, job, ended) = {
+        let (event, job, ended, body) = {
             let mut maps = self.maps();
             let Some(live) = maps.get_mut(&map) else {
                 return;
@@ -337,8 +340,19 @@ impl Host {
                 search: live.search.to_string(),
                 change,
             };
-            (event, job, ended)
+            let body = if live.private || matches!(event.change, MapChange::Opened { .. }) {
+                None
+            } else {
+                Some(
+                    durable::encode(&live.folded, &live.targets)
+                        .unwrap_or_else(zephium_core::work::desk::DeskSearchBody::failed),
+                )
+            };
+            (event, job, ended, body)
         };
+        if let Some(body) = body {
+            (self.dispatch)(Command::Home(Box::new(HomeCommand::Folded { map, body })));
+        }
         (self.emit)(EVENT_HOME_MAP_CHANGED, &event);
         if let Some((media, ledger, job)) = job {
             media::spawn(self, map, media, ledger, job);
@@ -454,6 +468,7 @@ impl HomeMaps for HostPort {
                 window: start.window,
                 profile: start.profile,
                 driver: Some(driver),
+                private: start.private,
                 folded: Folded::default(),
                 targets: Targets::default(),
                 ledger,
@@ -467,6 +482,33 @@ impl HomeMaps for HostPort {
         drop(maps);
         self.0.pump(start.map, changes);
         Ok(kind)
+    }
+
+    fn restore(&self, start: MapRestore<'_>) -> bool {
+        let Some((mut folded, targets)) = durable::decode(start.body) else {
+            return false;
+        };
+        if !folded.ended() {
+            let Some(seq) = folded.seq().and_then(|seq| seq.checked_add(1)) else {
+                return false;
+            };
+            folded.fold(&quiet_map_end(seq));
+        }
+        self.0.maps().insert(
+            start.map,
+            LiveMap {
+                search: start.search,
+                window: start.window,
+                profile: start.profile,
+                driver: None,
+                private: false,
+                folded,
+                targets,
+                ledger: Arc::new(Ledger::default()),
+                media: None,
+            },
+        );
+        true
     }
 
     fn holds(&self, map: MapId) -> bool {
@@ -502,9 +544,34 @@ pub(crate) fn map_request(start: &MapStart) -> MapRequest {
     }
 }
 
+fn quiet_map_end(seq: u32) -> MapChange {
+    MapChange::End {
+        seq,
+        outcome: wire::MapOutcome::Failed {
+            failure: wire::MapFailure::Unavailable,
+        },
+        elapsed_ms: 0,
+    }
+}
+
 /// The snapshot of Home for the focused profile and space.
 pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
     let none = zephium_app::home::HomeMarks::default();
+    let desk_picture = |node: &DeskPictureNode| {
+        let desk = records.desk.as_ref()?;
+        let picture = desk.pictures.iter().find(|entry| &entry.node == node)?;
+        Some(super::media::desk_picture_url(
+            desk.profile,
+            desk.id,
+            &picture.name,
+            picture.seen_ms,
+        ))
+    };
+    let page_picture =
+        |page: &zephium_core::work::desk::DeskPage| match (page.search, &page.row, page.parent) {
+            (Some(search), None, None) => desk_picture(&DeskPictureNode::Results { search }),
+            _ => desk_picture(&DeskPictureNode::Page { page: page.id }),
+        };
     let searches = records
         .searches
         .iter()
@@ -522,12 +589,22 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                     })
                 })
             };
-            let views = |held: &[HomeMark]| {
+            let views = |held: &[HomeMark], is_place: bool| {
                 let views: Vec<HomeMarkV1> = held
                     .iter()
-                    .map(|mark| HomeMarkV1 {
+                    .enumerate()
+                    .map(|(slot, mark)| HomeMarkV1 {
                         icon: mark.icon.clone(),
-                        picture: picture(mark.picture),
+                        picture: desk_picture(&DeskPictureNode::Row {
+                            search: search.id,
+                            slot: if is_place { slot as u8 } else { 0 },
+                            entry: if is_place {
+                                "site".into()
+                            } else {
+                                format!("also-{slot}")
+                            },
+                        })
+                        .or_else(|| picture(mark.picture)),
                     })
                     .collect();
                 views
@@ -535,6 +612,20 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                     .any(|view| *view != HomeMarkV1::default())
                     .then_some(views)
             };
+            let failed = records
+                .desk
+                .as_ref()
+                .is_some_and(|desk| desk.failed.contains(&search.id));
+            let map = search.map.and_then(|map| host.view(map)).or_else(|| {
+                (failed && matches!(search.kind, SearchKind::Place | SearchKind::Compare)).then(
+                    || HomeMapV1 {
+                        id: search.id.to_string(),
+                        seq: Some(1),
+                        live: false,
+                        changes: vec![quiet_map_end(1)],
+                    },
+                )
+            });
             HomeSearchV1 {
                 id: search.id.to_string(),
                 text: wire::text(&search.text),
@@ -547,14 +638,30 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                 },
                 engine: search.engine,
                 results_open: search.results.is_some(),
-                map: search.map.and_then(|map| host.view(map)),
+                failed,
+                map,
                 pages: pages
                     .iter()
-                    .map(|page| page_view(page, picture(page.picture)))
+                    .enumerate()
+                    .map(|(index, page)| {
+                        let desk_picture = search.pages.get(index).and_then(|local| {
+                            let name = zephium_core::work::DeskPageId::from(u128::from_be_bytes(
+                                local.tab.bytes(),
+                            ));
+                            let desk = records.desk.as_ref()?;
+                            let page = desk
+                                .pages
+                                .iter()
+                                .find(|page| page.tab == Some(local.tab) || page.id == name)?;
+                            page_picture(page)
+                        });
+                        page_view(page, desk_picture.or_else(|| picture(page.picture)))
+                    })
                     .collect(),
-                results_picture: picture(marks.results),
-                places: views(&marks.places),
-                also: views(&marks.also),
+                results_picture: desk_picture(&DeskPictureNode::Results { search: search.id })
+                    .or_else(|| picture(marks.results)),
+                places: views(&marks.places, true),
+                also: views(&marks.also, false),
             }
         })
         .collect();
@@ -562,19 +669,78 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
         profile: records.profile.to_string(),
         space: records.space.to_string(),
         searches,
+        desk: records.desk.as_ref().map(|desk| HomeDeskV1 {
+            id: desk.id,
+            pages: desk
+                .pages
+                .iter()
+                .map(|page| {
+                    let (slot, entry) = shown_row(page.row.as_ref());
+                    HomeDeskPageV1 {
+                        id: page.id,
+                        parent: page.parent,
+                        search: page.search.map(|id| id.to_string()),
+                        tab: page.tab.map(|id| id.to_string()),
+                        closed: page.closed_ms.is_some(),
+                        slot,
+                        entry,
+                        title: wire::shown(&page.title).unwrap_or_default(),
+                        host: shown_host(&page.host),
+                        picture: page_picture(page),
+                    }
+                })
+                .collect(),
+            pictures_dropped: desk.pictures_dropped,
+            held: desk.held_pictures,
+            unreadable: desk.unreadable,
+            assets: desk
+                .pictures
+                .iter()
+                .filter_map(|picture| {
+                    let DeskPictureNode::Asset { element, .. } = &picture.node else {
+                        return None;
+                    };
+                    Some(HomeDeskAssetV1 {
+                        element: *element,
+                        picture: super::media::desk_picture_url(
+                            desk.profile,
+                            desk.id,
+                            &picture.name,
+                            picture.seen_ms,
+                        ),
+                    })
+                })
+                .collect(),
+        }),
     }
 }
 
 fn page_view(page: &zephium_app::home::HomePage, picture: Option<String>) -> HomePageV1 {
+    let (slot, entry) = shown_row(page.row.as_ref());
     HomePageV1 {
         tab: page.tab.map(|tab| tab.to_string()),
-        slot: page.row.as_ref().map(|row| row.slot),
-        entry: page.row.as_ref().map(|row| row.entry.clone()),
+        slot,
+        entry,
         open: page.open,
         title: wire::shown(&page.title).unwrap_or_default(),
         host: shown_host(&page.host),
         picture,
     }
+}
+
+fn shown_row(row: Option<&zephium_core::home::PageRow>) -> (Option<u8>, Option<String>) {
+    match row.filter(|row| row.slot < SLOTS && row_entry(&row.entry)) {
+        Some(row) => (Some(row.slot), Some(row.entry.clone())),
+        None => (None, None),
+    }
+}
+
+fn row_entry(entry: &str) -> bool {
+    !entry.is_empty()
+        && entry.len() <= zephium_core::work::desk::MAX_DESK_ROW_ENTRY_BYTES
+        && entry
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 /// A host as Home names it: its labels only, without `www.`.
@@ -668,7 +834,13 @@ pub(crate) fn emit_home_changed(app: &tauri::AppHandle, profile: String, space: 
     );
 }
 
-pub(crate) fn emit_home_show(app: &tauri::AppHandle, show: HomeShowV1) {
+pub(crate) fn emit_home_show(app: &tauri::AppHandle, mut show: HomeShowV1) {
+    if show.slot.is_some_and(|slot| slot >= SLOTS)
+        || show.entry.as_deref().is_some_and(|entry| !row_entry(entry))
+    {
+        show.slot = None;
+        show.entry = None;
+    }
     emit_to_privileged(app, MAIN_LABEL, EVENT_HOME_SHOW, &show);
 }
 
@@ -696,6 +868,41 @@ pub(crate) async fn home_snapshot(
         .ok()?
         .ok()??;
     Some(snapshot(&host, records))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn desk_call(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    intent: zephium_ipc::desk::DeskIntentV1,
+) -> zephium_ipc::desk::DeskResponseV1 {
+    use zephium_ipc::{desk::DeskResponseV1, work::WorkFailureV1};
+    let unavailable = || DeskResponseV1::Error {
+        error: WorkFailureV1::Unavailable,
+    };
+    if !authorize(&caller, HOME_POLICY, "desk_call") || shutdown_started(&app) {
+        return unavailable();
+    }
+    let Some(shell) = app.try_state::<Handle>() else {
+        return unavailable();
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    if !shell.dispatch(Command::Home(Box::new(HomeCommand::Desk {
+        intent: Box::new(intent),
+        done: Reply::new(move |reply| {
+            let _ = send.send(reply);
+        }),
+    }))) {
+        return unavailable();
+    }
+    tokio::time::timeout(RECORDS_TIMEOUT, receive)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(DeskResponseV1::Error {
+            error: WorkFailureV1::OutcomeUnknown,
+        })
 }
 
 #[tauri::command]

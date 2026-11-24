@@ -270,14 +270,7 @@ fn resolving_the_only_uncertain_desk_rechecks_exclusive_fetched_ownership() {
     drop(hub);
     let mut hub = open(temp.path());
     for _ in 0..3 {
-        call(
-            &mut hub,
-            P1,
-            DeskCall::OwnerOf {
-                objective: WorkId::from(70),
-            },
-        )
-        .unwrap();
+        hub.profile_conn(P1.into()).unwrap();
     }
     assert_eq!(count(&mut hub,P1,"SELECT count(*) FROM user_resources WHERE kind='media'"), 0,
         "the verified inventory has no owner, but the only journal check waits for a new owner or external deletion");

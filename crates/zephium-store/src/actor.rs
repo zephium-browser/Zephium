@@ -2512,11 +2512,12 @@ fn actor(
                             ..
                         }
                     );
-                let result = if session_bound && !flush(&mut hub, &mut pending) {
-                    Err(zephium_core::work::WorkError::Unavailable)
-                } else {
-                    hub.work_document(profile, *request)
-                };
+                let result =
+                    if (session_bound || !hub.knows(profile)) && !flush(&mut hub, &mut pending) {
+                        Err(zephium_core::work::WorkError::Unavailable)
+                    } else {
+                        hub.work_document(profile, *request)
+                    };
                 let _ =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| completion(result)));
             }

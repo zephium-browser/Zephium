@@ -173,6 +173,7 @@ fn records(title: &str, host: &str, text: &str) -> HomeRecords {
     let space = SpaceId::generate();
     let tab = ItemId::generate();
     HomeRecords {
+        desk: None,
         profile,
         space,
         searches: vec![Search {
@@ -326,6 +327,7 @@ fn a_full_window_refuses_a_map_until_one_has_finished() {
         maps.insert(
             MapId(id),
             LiveMap {
+                private: false,
                 search: SearchId(id),
                 window: 1,
                 profile: ProfileId::generate(),
@@ -607,7 +609,7 @@ fn only_the_main_window_may_ask_for_home() {
     }
     let source = include_str!("../home.rs");
     let commands: Vec<&str> = source.split("#[tauri::command]").skip(1).collect();
-    assert_eq!(commands.len(), 6);
+    assert_eq!(commands.len(), 7);
     for command in commands {
         let body = &command[..command.find("\n}\n").unwrap()];
         assert!(
@@ -617,6 +619,28 @@ fn only_the_main_window_may_ask_for_home() {
     }
     assert!(source.contains("if !authorize(caller, HOME_POLICY, name) {"));
     assert_eq!(source.matches("CallerPolicy::").count(), 1);
+}
+
+#[test]
+fn a_persisted_page_row_cannot_project_its_address_as_an_entry() {
+    use zephium_core::home::PageRow;
+    for entry in ["https://example.com/?text=sensitive", "../file", ""] {
+        let row = PageRow {
+            slot: 0,
+            entry: entry.into(),
+        };
+        assert_eq!(super::shown_row(Some(&row)), (None, None));
+    }
+    let row = PageRow {
+        slot: SLOTS - 1,
+        entry: "a".repeat(zephium_core::work::desk::MAX_DESK_ROW_ENTRY_BYTES),
+    };
+    assert_eq!(super::shown_row(Some(&row)).0, Some(SLOTS - 1));
+    let too_long = PageRow {
+        slot: row.slot,
+        entry: format!("{}a", row.entry),
+    };
+    assert_eq!(super::shown_row(Some(&too_long)), (None, None));
 }
 
 #[test]
@@ -741,6 +765,7 @@ fn live_runtime() -> tokio::runtime::Runtime {
 
 fn live(search: u64, driver: Option<Driver>) -> LiveMap {
     LiveMap {
+        private: false,
         search: SearchId(search),
         window: 1,
         profile: ProfileId::generate(),

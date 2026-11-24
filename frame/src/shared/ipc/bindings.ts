@@ -702,7 +702,9 @@ export const commands = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Serialize[],
+	desk?: HomeDeskV1 | null,
 } | null>("home_snapshot"),
+	deskCall: (intent: DeskIntentV1) => __TAURI_INVOKE<DeskResponseV1>("desk_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
 	homeOpenResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_open_results", { search }),
@@ -1346,6 +1348,13 @@ export type DefaultBrowserStatus = {
 	can_request: boolean,
 };
 
+export type DeskIntentV1 = { kind: "list"; after: WorkEnvironmentId | null; limit: number } | { kind: "create"; title: string } | { kind: "open"; id: WorkEnvironmentId } | { kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string } | { kind: "confirm_delete"; id: WorkEnvironmentId } | { kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision } | { kind: "find"; query: string; limit: number } | { kind: "held_list"; after: string | null; limit: number } | { kind: "held_delete"; key: string; confirmation: WorkRevision } | { kind: "held_move"; key: string; confirmation: WorkRevision; space: string } | { kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId };
+
+/** One page opened on a desk; outlives the tab that showed it. */
+export type DeskPageId = string;
+
+export type DeskResponseV1 = { kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number } | { kind: "selected"; id: WorkEnvironmentId } | { kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision } | { kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number } | { kind: "erased"; files_pending: boolean; held: number } | { kind: "found"; desks: WorkEnvironmentSummary[]; held: number } | { kind: "held"; desks: HeldDeskV1[]; next: string | null } | { kind: "applied" } | { kind: "error"; error: WorkFailureV1 };
+
 /**
  *  Split divider hit-strip in window logical coordinates; the chrome renders
  *  these as drag targets on platforms without native stage dividers.
@@ -1666,6 +1675,17 @@ export type FocusView = {
 
 export type HapticKind = "align" | "level";
 
+export type HeldDeskReasonV1 = "unreadable_identity" | "unreadable_body" | "unreadable_view" | "unreadable_children" | "ownership_conflict" | "missing_space";
+
+export type HeldDeskV1 = {
+	key: string,
+	id: WorkEnvironmentId | null,
+	space: string | null,
+	title: string | null,
+	reason: HeldDeskReasonV1,
+	confirmation: WorkRevision,
+};
+
 /**
  *  One request from a history surface. Reads and deletions share one bounded
  *  entry point, as resource calls do.
@@ -1709,6 +1729,33 @@ export type HistoryVisitView = {
 export type HomeChangedV1 = {
 	profile: string,
 	space: string,
+};
+
+export type HomeDeskAssetV1 = {
+	element: WorkElementId,
+	picture: string,
+};
+
+export type HomeDeskPageV1 = {
+	id: DeskPageId,
+	parent: DeskPageId | null,
+	search: string | null,
+	tab: string | null,
+	closed: boolean,
+	slot: number | null,
+	entry: string | null,
+	title: string,
+	host: string,
+	picture: string | null,
+};
+
+export type HomeDeskV1 = {
+	id: WorkEnvironmentId,
+	pages: HomeDeskPageV1[],
+	pictures_dropped: boolean,
+	held: number,
+	unreadable: number,
+	assets: HomeDeskAssetV1[],
 };
 
 export type HomeInsideAdmissionV1 = {
@@ -1798,6 +1845,7 @@ export type HomeSearchV1_Deserialize = {
 	engine: SearchEngine,
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
+	failed?: boolean,
 	map: HomeMapV1_Deserialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1817,6 +1865,7 @@ export type HomeSearchV1_Serialize = {
 	engine: SearchEngine,
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
+	failed?: boolean,
 	map: HomeMapV1_Serialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1846,6 +1895,7 @@ export type HomeSnapshotV1_Deserialize = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Deserialize[],
+	desk?: HomeDeskV1 | null,
 };
 
 /**  The searches on Home of one profile and space, newest first. */
@@ -1853,6 +1903,7 @@ export type HomeSnapshotV1_Serialize = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Serialize[],
+	desk?: HomeDeskV1 | null,
 };
 
 /**
@@ -5824,7 +5875,7 @@ export type WorkExpectedOutput = {
 
 export type WorkFactKindV1 = "text" | "yes" | "no" | "partial" | "rating";
 
-export type WorkFailureV1 = "invalid" | "capacity" | "conflict" | "not_found" | "profile_unavailable" | "unavailable" | "shutdown" | "outcome_unknown" | "review_required";
+export type WorkFailureV1 = "invalid" | "capacity" | "conflict" | "running" | "corrupt_run" | "not_found" | "profile_unavailable" | "unavailable" | "shutdown" | "outcome_unknown" | "review_required";
 
 export type WorkFieldUpdateV1 = WorkFieldUpdateV1_Serialize | WorkFieldUpdateV1_Deserialize;
 

@@ -265,6 +265,7 @@ fn search_acme(private: bool) -> Searched {
     host.maps().insert(
         MapId(11),
         LiveMap {
+            private: false,
             search: SearchId(11),
             window: 1,
             profile: ProfileId::generate(),
@@ -412,6 +413,7 @@ fn no_more_than_the_hosts_read_bound_of_marks_is_read_at_once() {
         host.maps().insert(
             MapId(map),
             LiveMap {
+                private: false,
                 search: SearchId(map),
                 window: 1,
                 profile: ProfileId::generate(),

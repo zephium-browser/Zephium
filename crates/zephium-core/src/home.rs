@@ -89,6 +89,21 @@ macro_rules! hex_id {
 hex_id!(SearchId);
 hex_id!(MapId);
 
+impl SearchId {
+    pub fn generate() -> Self {
+        loop {
+            let bytes = ulid::Ulid::new().0.to_be_bytes();
+            let random = u64::from_be_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]);
+            if random != 0 {
+                return Self(random);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchKind {

@@ -493,12 +493,24 @@ impl Hub {
         if opening {
             self.desk_opening(profile);
         }
+        let opening_or_reading_desk = opening
+            || matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: environment::WorkEnvironmentCall::Read { .. }
+                        | environment::WorkEnvironmentCall::List { .. },
+                    ..
+                }
+            );
         let generation = self.desk_generation;
         let protected = self.protected_work_media();
         let applied = (|| {
-            let conn = self
-                .profile_conn(profile)
-                .map_err(|_| WorkError::Unavailable)?;
+            let conn = if opening_or_reading_desk {
+                self.desk_conn(profile)?
+            } else {
+                self.profile_conn(profile)
+                    .map_err(|_| WorkError::Unavailable)?
+            };
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
             let (reply, write) = apply(&tx, profile, runtime_session, request)?;
             if let WorkReply::Deleted { id } = &reply {

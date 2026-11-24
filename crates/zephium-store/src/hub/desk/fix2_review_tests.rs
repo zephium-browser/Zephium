@@ -369,7 +369,7 @@ fn removing_the_last_saved_picture_reference_releases_the_pixels() {
         drop(std::mem::replace(hub, Hub::in_memory().unwrap()));
         let mut reopened = open(&directory);
         for _ in 0..3 {
-            call(&mut reopened, P1, DeskCall::OwnerOf { objective: work.id }).unwrap();
+            reopened.profile_conn(P1.into()).unwrap();
         }
         assert_eq!(protected_picture_count(&reopened, work), 0);
     });
@@ -475,14 +475,7 @@ fn uncertain_related_resource_leaves_a_recheckable_media_obligation() {
     drop(hub);
     let mut hub = open(temp.path());
     for _ in 0..3 {
-        call(
-            &mut hub,
-            P1,
-            DeskCall::OwnerOf {
-                objective: WorkId::from(70),
-            },
-        )
-        .unwrap();
+        hub.profile_conn(P1.into()).unwrap();
     }
     let conn = hub.profile_conn(P1.into()).unwrap();
     let pending: bool = conn

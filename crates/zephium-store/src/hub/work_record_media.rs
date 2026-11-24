@@ -174,9 +174,7 @@ impl Hub {
             return Ok(false);
         }
         let mut shown = vec![false; rows.len()];
-        let conn = self
-            .profile_conn(profile)
-            .map_err(|_| WorkError::Unavailable)?;
+        let conn = self.profiles.get(&profile).ok_or(WorkError::Unavailable)?;
         let uncertain = mark_object_owners(conn, profile, &rows, &mut shown)
             .map_err(|_| WorkError::Unavailable)?;
         self.with_record_media_connection(protected, |connection| {

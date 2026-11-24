@@ -183,6 +183,23 @@ pub(super) fn require_idle(
     }
     Ok(())
 }
+
+pub(super) fn desk_work_running(
+    conn: &Connection,
+    id: WorkId,
+    revision: WorkRevision,
+) -> Result<bool, WorkError> {
+    let mut running = false;
+    for row in rows(conn, id).map_err(|_| WorkError::CorruptRun)? {
+        let plan =
+            read_plan(conn, id, row.fact.spec.plan_revision).map_err(|_| WorkError::CorruptRun)?;
+        row.fact
+            .validate(&plan, revision)
+            .map_err(|_| WorkError::CorruptRun)?;
+        running |= !row.fact.status.terminal();
+    }
+    Ok(running)
+}
 fn bump(
     tx: &Transaction<'_>,
     id: WorkId,

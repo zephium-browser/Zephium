@@ -21,10 +21,9 @@ impl WorkProviders {
     pub(crate) fn new(
         engine: Arc<zephium_engine::WebviewEngine>,
         store: Arc<zephium_store::SqliteStore>,
-        frames: Option<Arc<zephium_store::WorkFrameStore>>,
     ) -> Self {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = (engine, store);
+        let _ = engine;
         // The page lane and searches log their refusals as closed facts.
         zephium_app::work_trace::install(Arc::new(record_diagnostic));
         zephium_app::work_trace::install_record_media(Arc::new(|event| {
@@ -50,7 +49,7 @@ impl WorkProviders {
             }));
         }
         Self {
-            activity: super::work_activity::WorkActivity::new(frames),
+            activity: super::work_activity::WorkActivity::new(Some(store.clone())),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             browser: zephium_work_composition::NativeWorkComposition::new(engine.clone(), store),
             #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -20,8 +20,17 @@ impl WorkProductState {
         &self,
         attempt: zephium_core::work::WorkAttemptId,
         step: zephium_core::work::WorkStepId,
-    ) -> Option<std::sync::Arc<Vec<u8>>> {
-        self.providers.activity.frame(attempt, step)
+        generation: u32,
+    ) -> Option<super::work_activity::FrameSource> {
+        self.providers.activity.frame(attempt, step, generation)
+    }
+
+    pub(crate) fn forget_desks(
+        &self,
+        profile: ProfileId,
+        erasure: &zephium_core::work::desk::DeskErasure,
+    ) {
+        self.providers.activity.forget_desks(profile, erasure);
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn clear_website_data(&self, profile: ProfileId) -> std::sync::mpsc::Receiver<bool> {
@@ -58,7 +67,6 @@ pub(crate) fn install(
     app: &tauri::AppHandle,
     engine: std::sync::Arc<zephium_engine::WebviewEngine>,
     store: std::sync::Arc<zephium_store::SqliteStore>,
-    frames: Option<std::sync::Arc<zephium_store::WorkFrameStore>>,
     public_routes: zephium_agentic::public_asset::RouteSource,
 ) -> bool {
     use zephium_core::ports::store::Store;
@@ -69,9 +77,7 @@ pub(crate) fn install(
     zephium_app::work_screenshots::initialize(store.app_setting_readback("work.screenshots"));
     let ai_enabled = store.app_setting("ai.enabled").as_deref() != Some("false");
     let work_enabled = store.app_setting("work.enabled").as_deref() != Some("false");
-    let providers = std::sync::Arc::new(super::work_provider::WorkProviders::new(
-        engine, store, frames,
-    ));
+    let providers = std::sync::Arc::new(super::work_provider::WorkProviders::new(engine, store));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     providers.browser.set_public_routes(public_routes);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

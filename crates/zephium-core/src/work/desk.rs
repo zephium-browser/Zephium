@@ -16,6 +16,7 @@ pub const MAX_DESK_PAGE_URL_BYTES: usize = 8 * 1024;
 pub const MAX_DESK_PAGE_TITLE_BYTES: usize = crate::home::MAX_PAGE_TITLE_BYTES;
 pub const MAX_DESK_PAGE_HOST_BYTES: usize = crate::home::MAX_PAGE_HOST_BYTES;
 pub const MAX_DESK_ROW_ENTRY_BYTES: usize = 64;
+pub const DESK_ASSET_DIGEST_BYTES: usize = 32;
 /// Searches and pages of every desk in a profile, apart from Work's budget.
 pub const MAX_DESK_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_DESK_PICTURE_BYTES: usize = 1024 * 1024;
@@ -79,6 +80,10 @@ pub mod search_hex {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeskSearchBody(String);
 impl DeskSearchBody {
+    pub fn failed() -> Self {
+        Self(r#"{"v":1,"failed":true}"#.into())
+    }
+
     pub fn new(body: String) -> Result<Self, WorkError> {
         if body.is_empty() {
             return Err(WorkError::Invalid);
@@ -184,12 +189,19 @@ pub enum DeskPictureNode {
     Page {
         page: DeskPageId,
     },
+    Asset {
+        element: WorkElementId,
+        digest: [u8; DESK_ASSET_DIGEST_BYTES],
+    },
     Frame {
         attempt: WorkAttemptId,
         step: WorkStepId,
     },
 }
 impl DeskPictureNode {
+    pub fn asset_digest(bytes: &[u8]) -> [u8; DESK_ASSET_DIGEST_BYTES] {
+        Sha256::digest(bytes).into()
+    }
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
             Self::Row { entry, .. } => required(entry, MAX_DESK_ROW_ENTRY_BYTES),
@@ -303,6 +315,12 @@ pub enum DeskCall {
     },
     /// Every search and page of one desk, with their addresses.
     Read {
+        id: WorkEnvironmentId,
+    },
+    /// Rebuilds the durable page bindings of restored tabs.
+    TabPages,
+    /// Reads the tree and its picture roster without computing a deletion token.
+    Contents {
         id: WorkEnvironmentId,
     },
     SearchSave {
@@ -449,6 +467,26 @@ pub struct DeskRecord {
     pub unreadable: u16,
 }
 
+#[derive(Clone)]
+pub struct DeskContents {
+    pub id: WorkEnvironmentId,
+    pub space: SpaceId,
+    pub searches: Vec<DeskSearch>,
+    pub pages: Vec<DeskPage>,
+    pub pictures: Vec<DeskPictureEntry>,
+    pub pictures_dropped: bool,
+    pub held_pictures: u16,
+    pub unreadable: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeskTabPage {
+    pub profile: crate::ids::ProfileId,
+    pub desk: WorkEnvironmentId,
+    pub space: SpaceId,
+    pub page: DeskPage,
+}
+
 /// What an erasure removed. `works` and `media` name what callers must drop
 /// from their own caches; `files_pending` means the journal will finish the
 /// file removal on a later open.
@@ -471,6 +509,8 @@ pub enum DeskReply {
         next: Option<i64>,
     },
     Desk(Box<DeskRecord>),
+    TabPages(Vec<DeskTabPage>),
+    Contents(Box<DeskContents>),
     Saved,
     Picture {
         mime: DeskPictureMime,
@@ -517,6 +557,7 @@ redacted!(
     DeskPictureEntry,
     DeskCall,
     DeskRecord,
+    DeskContents,
     DeskReply
 );
 

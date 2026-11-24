@@ -456,6 +456,15 @@ impl Hub {
     }
 
     fn profile_conn(&mut self, id: ProfileId) -> rusqlite::Result<&mut Connection> {
+        if !self.ensure_profile_conn(id)? && !self.desk_inventory_on_hold()? {
+            self.maintain_open_profile(id, false);
+        }
+        self.profiles
+            .get_mut(&id)
+            .ok_or(rusqlite::Error::InvalidQuery)
+    }
+
+    fn ensure_profile_conn(&mut self, id: ProfileId) -> rusqlite::Result<bool> {
         if self.recovery_required.is_some() {
             return Err(invalid_data("session recovery mode is read-only"));
         }
@@ -464,52 +473,48 @@ impl Hub {
                 "profile ancillary storage is degraded and read-disabled",
             ));
         }
-        use std::collections::hash_map::Entry;
-        let hold = self.pending_session_backup.is_some()
-            || !self.degraded_profiles.is_empty()
-            || work_document::desk_store::desk_inventory_held(&self.meta)?;
-        let media = self.media.clone();
-        let pictures = self.desk_pictures.clone();
-        let frames = self.dir.as_ref().map(|dir| dir.join("work-frames"));
-        let verification_resolved = match self.profiles.entry(id) {
-            Entry::Occupied(_) => false,
-            Entry::Vacant(slot) => {
-                let mut conn = match &self.dir {
-                    Some(dir) => open_database(&dir.join(format!("profile-{id}.sqlite")))?,
-                    None => Connection::open_in_memory()?,
-                };
-                filesystem::configure_profile(&conn)?;
-                conn.pragma_update(None, "synchronous", "FULL")?;
-                migrations::apply(&mut conn, migrations::PROFILE)?;
-                let resolved = work_document::desk_store::verify_desks(&mut conn, id)?;
-                conn.pragma_update(None, "synchronous", "NORMAL")?;
-                history::enforce_history_budget(&conn)?;
-                resources::prune_receipts(&conn)?;
-                slot.insert(conn);
-                resolved
-            }
+        if self.profiles.contains_key(&id) {
+            return Ok(false);
+        }
+        let hold = self.desk_inventory_on_hold()?;
+        let mut conn = match &self.dir {
+            Some(dir) => open_database(&dir.join(format!("profile-{id}.sqlite")))?,
+            None => Connection::open_in_memory()?,
         };
+        filesystem::configure_profile(&conn)?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        migrations::apply(&mut conn, migrations::PROFILE)?;
+        let verification_resolved = work_document::desk_store::verify_desks(&mut conn, id)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        history::enforce_history_budget(&conn)?;
+        resources::prune_receipts(&conn)?;
+        self.profiles.insert(id, conn);
         if !hold {
-            self.advance_fetched_cleanup(id, verification_resolved);
-            if verification_resolved {
-                self.recheck_desk_works(id);
+            self.maintain_open_profile(id, verification_resolved);
+        }
+        Ok(true)
+    }
+
+    fn desk_inventory_on_hold(&self) -> rusqlite::Result<bool> {
+        Ok(self.pending_session_backup.is_some()
+            || !self.degraded_profiles.is_empty()
+            || work_document::desk_store::desk_inventory_held(&self.meta)?)
+    }
+
+    fn maintain_open_profile(&mut self, id: ProfileId, verification_resolved: bool) {
+        self.advance_fetched_cleanup(id, verification_resolved);
+        let Some(conn) = self.profiles.get_mut(&id) else {
+            return;
+        };
+        if let Some(media) = &self.media {
+            if media.reconcile_orphans(id, conn).is_err() {
+                eprintln!("store: media orphan reconciliation deferred");
             }
         }
-        let conn = self
-            .profiles
-            .get_mut(&id)
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-        if !hold {
-            if let Some(media) = media {
-                if media.reconcile_orphans(id, conn).is_err() {
-                    eprintln!("store: media orphan reconciliation deferred");
-                }
-            }
-            if let (Some(pictures), Some(frames)) = (pictures, frames) {
-                work_document::desk_store::maintain(&pictures, &frames, id, conn);
-            }
+        if let (Some(pictures), Some(dir)) = (&self.desk_pictures, &self.dir) {
+            work_document::desk_store::maintain(pictures, &dir.join("work-frames"), id, conn);
         }
-        Ok(conn)
+        self.resume_desk_works(id);
     }
 
     fn recheck_fetched_cleanup(&mut self, profile: ProfileId) {

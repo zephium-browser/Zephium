@@ -10,6 +10,7 @@ mod bookmarks;
 mod bootstrap;
 mod browsing_data;
 mod certificates;
+mod desk;
 mod effects;
 mod engine_events;
 mod extension_actions;
@@ -717,6 +718,9 @@ impl Shell {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    if let Some(profile) = ProfileId::parse(&change.profile) {
+                        self.desk_restore_legacy_selection(profile);
+                    }
                     (self.emit)(Projection::WorkEnvironmentChanged(change));
                 }
             }

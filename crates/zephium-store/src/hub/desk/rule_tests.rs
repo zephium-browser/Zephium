@@ -129,6 +129,7 @@ fn profile_verification_rebuilds_the_lost_reference_before_a_destructive_decisio
     );
     drop(hub);
     let mut hub = open(temp.path());
+    hub.profile_conn(P1.into()).unwrap();
     assert!(
         matches!(call(&mut hub, P1, DeskCall::OwnerOf { objective: work.id }),
         Ok(DeskReply::Owner(Some(id))) if id == desk.id)
@@ -554,7 +555,7 @@ fn unresolved_frame_files_leave_an_obligation_until_evidence_returns() {
     assert!(sidecar.with_extension("png").exists());
 
     std::fs::write(&sidecar, evidence).unwrap();
-    call(&mut hub, P1, DeskCall::OwnerOf { objective: work.id }).unwrap();
+    hub.profile_conn(P1.into()).unwrap();
     assert!(!sidecar.with_extension("png").exists());
     assert!(!sidecar.exists());
     assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
