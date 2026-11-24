@@ -30,7 +30,22 @@
     {@attach stop(id)}
   >
     <span class="headline" dir="auto">{reply.headline}</span>
-    {#if !far?.far}<span class="text" dir="auto">{reply.text}</span>{/if}
+    {#if !far?.far}
+      <span class="text" dir="auto">{reply.text}</span>
+      {#if reply.figures.length}<dl class="figures">
+          {#each reply.figures as figure, n (n)}
+            <div dir="auto">
+              <dt>{figure.label}</dt>
+              <dd>
+                {figure.value}{#if figure.note}<span class="note">{figure.note}</span>{/if}
+              </dd>
+            </div>
+          {/each}
+        </dl>{/if}
+      {#if reply.points.length}<ul class="points">
+          {#each reply.points as point, n (n)}<li class="text" dir="auto">{point}</li>{/each}
+        </ul>{/if}
+    {/if}
   </div>
 {:else}
   <div
@@ -83,6 +98,48 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+
+  .figures,
+  .points,
+  dd {
+    margin: 0;
+  }
+
+  .figures,
+  .points {
+    display: grid;
+    gap: 4px;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    line-height: 17px;
+  }
+
+  .figures div,
+  .points li {
+    max-block-size: 51px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .figures dt,
+  .note {
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
+  .note {
+    display: block;
+  }
+
+  .points {
+    padding: 0;
+  }
+
+  .points li {
+    padding-inline-start: 8px;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .writing {

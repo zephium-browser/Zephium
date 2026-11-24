@@ -387,3 +387,78 @@ test("prompt submission keeps work on canvas and clarification choices above the
   environment.dispose();
   objective.dispose();
 });
+
+test("a desk review opens only the requested approval on the Work surface", async () => {
+  await page.viewport(1200, 800);
+  const { workSession } = await import("$domain/work");
+  const { projection, snapshot } = await import("./environment-fixtures");
+  const profile = "desk-approval-profile";
+  const environment = new WorkEnvironmentSession(profile, snapshot.space);
+  environment.snapshot = { ...snapshot, profile };
+  environment.selected = snapshot.id;
+  const objective = workSession(profile);
+  const base = structuredClone(projection.executions[0]!);
+  const execution = {
+    ...base,
+    status: "running" as const,
+    steps: [
+      {
+        id: "unrelated-ask",
+        turn: 1,
+        status: "running" as const,
+        kind: { kind: "ask" as const, prompt: "Another question", options: ["Other option"] },
+      },
+      {
+        id: "desk-ask",
+        turn: 2,
+        status: "running" as const,
+        kind: {
+          kind: "ask" as const,
+          prompt: "The request from the desk",
+          options: ["Choose this"],
+        },
+      },
+    ],
+  };
+  vi.spyOn(objective, "start").mockResolvedValue();
+  const open = vi.spyOn(objective, "open").mockImplementation(async (work) => {
+    expect(work).toBe(projection.work.id);
+    objective.projection = {
+      ...projection,
+      work: { ...projection.work, profile },
+      executions: [execution],
+    };
+    return true;
+  });
+  const answer = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
+  native.call.mockResolvedValue({
+    version: 1,
+    profile,
+    reply: { kind: "error", error: "not_found" },
+  });
+  const screen = await render(WorkEnvironmentWorkspace, {
+    session: environment,
+    tabs: [],
+    spaceName: "Personal",
+    onopen: vi.fn(),
+    onnewtab: vi.fn(),
+    review: {
+      desk: snapshot.id,
+      target: { work: projection.work.id, execution: execution.id, step: "desk-ask" },
+    },
+  });
+  const root = screen.container.querySelector<HTMLElement>(".environment")!;
+  root.style.height = "720px";
+  root.style.width = "1100px";
+  const choice = screen.getByRole("dialog").getByRole("button", { name: "Choose this" });
+  await expect.element(choice).toBeVisible();
+  await expect
+    .element(screen.getByRole("dialog").getByRole("button", { name: "Other option" }))
+    .not.toBeInTheDocument();
+  await choice.click();
+  expect(open).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledExactlyOnceWith(execution.id, "desk-ask", "Choose this");
+  await screen.unmount();
+  environment.dispose();
+  objective.dispose();
+});

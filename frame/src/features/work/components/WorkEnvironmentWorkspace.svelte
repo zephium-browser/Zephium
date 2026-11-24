@@ -128,12 +128,15 @@
   import type { CanvasView, CanvasItem, CanvasPosition } from "../lib/canvas-model";
   import { currentModel } from "../lib/model-name";
   import * as m from "$shared/i18n/messages";
+  import type { DeskAgentNativeAskV1 } from "$shared/ipc/bindings";
   let {
     session,
     tabs,
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    review = null,
+    onreviewclose,
     onopen,
     onnewtab,
   }: {
@@ -143,6 +146,8 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
+    onreviewclose?: () => void;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
     onopen: (id: string) => void;
     onnewtab: () => void;
@@ -1962,6 +1967,7 @@
   );
   const loadCanvas = () => import("./WorkCanvas.svelte");
   const loadAgentLine = () => import("./AgentLine.svelte");
+  const loadReviewAsk = () => import("./asks/RunAsks.svelte");
   const loadTakeover = () => import("./pane/TakeoverPane.svelte");
   $effect(() => {
     const current = snapshot;
@@ -1989,6 +1995,7 @@
   $effect(() => {
     const current = snapshot;
     if (!current || objectiveSession) return;
+    const target = review?.desk === current.id ? review.target : null;
     const objectives = current.elements.flatMap((element) =>
       element.reference.kind === "objective" ? [element.reference.objective] : [],
     );
@@ -2000,13 +2007,36 @@
       } catch {
         return;
       }
-      const wanted = objectives.includes(resumed.selected ?? "")
-        ? resumed.selected!
-        : objectives.at(-1)!;
+      const wanted =
+        target && objectives.includes(target.work)
+          ? target.work
+          : objectives.includes(resumed.selected ?? "")
+            ? resumed.selected!
+            : objectives.at(-1)!;
       objectiveSession = resumed;
       void resumed.start().then(() => resumed.open(wanted));
     });
   });
+  const reviewed = $derived(review && session.selected === review.desk ? review.target : null);
+  const reviewedStep = $derived.by(() => {
+    const projection = objectiveSession?.projection;
+    if (
+      !reviewed ||
+      snapshot?.id !== review?.desk ||
+      projection?.work.id !== reviewed.work ||
+      projection.interrupted.includes(reviewed.execution)
+    )
+      return;
+    const execution = projection.executions.find((item) => item.id === reviewed.execution);
+    if (execution?.status === "running")
+      return execution.steps?.find((item) => item.id === reviewed.step);
+  });
+  const localReview = $derived(
+    reviewedStep &&
+      ["write_file", "edit_file", "move_file", "delete_file", "run_command"].includes(
+        reviewedStep.kind.kind,
+      ),
+  );
   async function attach(ids: string[]) {
     for (const tab of ids) {
       if (!tabs.some((candidate) => candidate.id === tab)) continue;
@@ -2776,7 +2806,55 @@
       <div class="zoom-slot" data-work-zoom-slot></div>
     </div>
   </div>
-  {#if lifted && cardBounds}
+  {#if reviewed && cardBounds && !pane && !takeover}
+    <Lift
+      origin={null}
+      source={null}
+      bounds={cardBounds}
+      hug={false}
+      title={m.work_line_review()}
+      onclose={() => onreviewclose?.()}
+    >
+      {#if reviewedStep && objectiveSession}
+        {#if localReview}
+          <LazyView
+            loader={loadFile}
+            loadingLabel={m.surface_loading()}
+            failureLabel={m.surface_render_failed()}
+            retryLabel={m.surface_retry()}
+            >{#snippet children(FileView)}<FileView
+                proposal={{
+                  session: objectiveSession!,
+                  step: reviewed!.step,
+                  execution: reviewed!.execution,
+                }}
+                ondecided={() => onreviewclose?.()}
+              />{/snippet}</LazyView
+          >
+        {:else}
+          <LazyView
+            loader={loadReviewAsk}
+            loadingLabel={m.surface_loading()}
+            failureLabel={m.surface_render_failed()}
+            retryLabel={m.surface_retry()}
+            >{#snippet children(Asks)}<Asks
+                session={objectiveSession!}
+                {human}
+                executionId={reviewed!.execution}
+                stepId={reviewed!.step}
+                onopenpage={openStep}
+              />{/snippet}</LazyView
+          >
+        {/if}
+      {:else}
+        <p class="lift-body" role="status">
+          {session.loading || objectiveSession?.loading || (!snapshot && !session.failure)
+            ? m.surface_loading()
+            : m.agent_ask_review_unavailable()}
+        </p>
+      {/if}
+    </Lift>
+  {:else if lifted && cardBounds}
     <Lift
       bind:this={liftRef}
       origin={lifted.origin}

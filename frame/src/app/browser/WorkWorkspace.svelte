@@ -1,14 +1,22 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { tabs } from "$domain/tabs";
   import { preferences } from "$domain/preferences";
   import { surface } from "$domain/surface";
   import { settle } from "$domain/operations";
   import { environmentSession, type WorkEnvironmentSession } from "$domain/work-environment";
   import { loadWorkEnvironmentWorkspace } from "$features/work";
-  import { commands } from "$shared/ipc/bindings";
+  import { commands, type DeskAgentNativeAskV1 } from "$shared/ipc/bindings";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
+  let {
+    review = null,
+    onreviewclose,
+  }: {
+    review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
+    onreviewclose?: () => void;
+  } = $props();
+  onDestroy(() => onreviewclose?.());
   let session = $state.raw<WorkEnvironmentSession | null>(null);
   let navigationError = $state(false);
   // Tab state changes with every page load in any tab; the session follows
@@ -52,6 +60,8 @@
             spaceName={tabs.spaces().find((space) => space.id === owner.space)?.name ?? ""}
             currentTabId={tabs.activeId()}
             aiEnabled={preferences.value("ai.enabled") !== "false"}
+            {review}
+            {onreviewclose}
             onopen={(id: string) => void browse(id)}
             onnewtab={() => void browse()}
           />{/snippet}</LazyView

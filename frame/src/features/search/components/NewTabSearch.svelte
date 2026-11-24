@@ -70,18 +70,18 @@
   let refusal = $state<string | null>(null);
   let sending = $state(false);
   let was = false;
+  let draftScope: (() => boolean) | undefined;
   $effect.pre(() => {
     const now = asking;
     untrack(() => {
       if (now === was) return;
       was = now;
-      refusal = null;
       if (now) {
-        said = surface.query;
+        refusal = null;
+        if (draftScope && !draftScope()) said = "";
+        draftScope = agent?.agents.watch();
+        said ||= surface.query;
         if (surface.query) surface.changed("");
-      } else if (said) {
-        surface.changed(said);
-        said = "";
       }
     });
   });
@@ -100,12 +100,12 @@
     refusal = null;
     const asked = await to.agents.ask(text);
     sending = false;
-    if (!asked.ok) {
-      refusal = to.agents.refusalText(asked.refusal ?? "busy");
-      return;
+    if (asked.kind === "failed") refusal = to.agents.refusalText("ipc");
+    if (asked.kind === "refused") refusal = to.agents.refusalText(asked.refusal);
+    if (asked.kind === "admitted") {
+      said = "";
+      if (agent?.agents === to.agents) to.back();
     }
-    said = "";
-    to.back();
   }
   function agentKey(event: KeyboardEvent) {
     if (event.key === "ArrowDown" && onleave) {
@@ -334,7 +334,7 @@
       </span>
     {/if}
   </div>
-  {#if asking && (refusal ?? note)}
+  {#if refusal || (asking && note)}
     <p class="refusal" role="status">{refusal ?? note}</p>
   {/if}
 

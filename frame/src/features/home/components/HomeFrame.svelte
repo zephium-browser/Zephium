@@ -2,7 +2,7 @@
   import { onMount, untrack, type Component, type ComponentProps } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
-  import type { MapTarget } from "$shared/ipc/bindings";
+  import type { DeskAgentNativeAskV1, MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
   import {
     home,
@@ -17,12 +17,13 @@
   import { favicons } from "$domain/favicons";
   import { tabs } from "$domain/tabs";
   import { desks, deskRefusalText, type DeskRefusal } from "$domain/desks";
-  import { deskAgents } from "$domain/desk-agents";
+  import { deskAgents, type AgentFailure } from "$domain/desk-agents";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
   import type { HomeIntent } from "../lib/intent";
   import type { MadeView } from "../lib/context";
+  import { visitAt } from "../lib/agent";
   import { deskDays } from "../lib/desk-days";
   // Fetched the first time something the agent made is opened.
   const loadMadeSheet = () => import("./MadeSheet.svelte");
@@ -44,6 +45,7 @@
     onwork,
     made = null,
     onsettings,
+    onreview,
   }: {
     /** How much of the top the field's band covers. */
     top?: number;
@@ -74,6 +76,7 @@
     made?: MadeView | null;
     /** Opens Settings, where the agent's model is chosen. */
     onsettings?: () => void;
+    onreview?: (target: DeskAgentNativeAskV1) => Promise<boolean>;
   } = $props();
 
   onMount(() => home.retain());
@@ -166,6 +169,32 @@
   });
 
   let notice = $state<Refused | null>(null);
+  let agentNotice = $state<string | null>(null);
+  let agentAction = 0;
+  const agentController = $derived(kept ? deskAgents.current : null);
+  const stale = $derived(!!agentController?.stale);
+  $effect(() => {
+    void desk;
+    untrack(() => {
+      agentAction++;
+      agentNotice = null;
+      showing = null;
+    });
+  });
+  async function settleAgent(
+    action: () => Promise<AgentFailure | { kind: "admitted" | "applied" }>,
+  ) {
+    const owner = agentController;
+    if (!owner) return;
+    const current = owner.watch();
+    const serial = ++agentAction;
+    agentNotice = null;
+    const result = await action();
+    if (!current() || serial !== agentAction) return;
+    if (result.kind === "failed") agentNotice = owner.refusalText("ipc");
+    if (result.kind === "refused" && result.refusal && result.refusal !== "expired")
+      agentNotice = owner.refusalText(result.refusal);
+  }
   let pageRefusal = $state<DeskRefusal | null>(null);
   let reopening = $state(false);
   let reopenSerial = 0;
@@ -178,6 +207,8 @@
   function act(intent: HomeIntent) {
     notice = null;
     pageRefusal = null;
+    agentNotice = null;
+    const agent = agentController;
     switch (intent.kind) {
       case "row":
         return opening(intent.search, { kind: "entry", id: intent.row });
@@ -226,7 +257,7 @@
       case "field":
         return onfield?.();
       case "visit":
-        return void deskAgents.current?.openVisit(intent.request, intent.visit);
+        return agent && void settleAgent(() => agent.openVisit(intent.request, intent.visit));
       case "reply":
       case "made": {
         const request = agents.find((one) => one.id === intent.request);
@@ -237,11 +268,25 @@
         return;
       }
       case "stop":
-        return void deskAgents.current?.stop(intent.request);
+        return agent && void settleAgent(() => agent.stop(intent.request));
       case "answer":
-        return void deskAgents.current?.answer(intent.request, intent.ask, intent.choice);
+        return (
+          agent && void settleAgent(() => agent.answer(intent.request, intent.ask, intent.choice))
+        );
+      case "review": {
+        const ask = agents
+          .find((one) => one.id === intent.request)
+          ?.asks.find((one) => one.id === intent.ask);
+        if (!agent || stale || ask?.state !== "decide_elsewhere" || !ask.elsewhere || !onreview)
+          return;
+        const target = ask.elsewhere;
+        const review = onreview;
+        return void settleAgent(async () => ({
+          kind: (await review(target)) ? "applied" : "failed",
+        }));
+      }
       case "forgetAgent":
-        return void deskAgents.current?.forget(intent.request);
+        return agent && void settleAgent(() => agent.forget(intent.request));
       case "way":
         return wayOn(intent.request);
     }
@@ -250,16 +295,15 @@
   function wayOn(id: string) {
     const request = agents.find((one) => one.id === id);
     const end = request?.end;
-    if (!request || !end) return;
-    if (end.kind === "budget") return void deskAgents.current?.keepGoing(id);
-    if (end.kind === "provider" && end.fix === "settings") return onsettings?.();
-    if (end.kind === "unknown") {
-      const visit = request.parts
-        .flatMap((part) => part.visits)
-        .findLast((one) => one.host === end.site);
-      return visit ? void deskAgents.current?.openVisit(id, visit.id) : undefined;
+    const agent = agentController;
+    if (!request || !agent) return;
+    if (end?.kind === "budget") return void settleAgent(() => agent.keepGoing(id));
+    if (end?.kind === "provider" && end.fix === "settings") return onsettings?.();
+    if (end?.kind === "unknown") {
+      const visit = visitAt(request, end.site);
+      return visit ? void settleAgent(() => agent.openVisit(id, visit.id)) : undefined;
     }
-    return void deskAgents.current?.again(id);
+    return void settleAgent(() => agent.again(id));
   }
   // What the agent made, open full size over the desk, by ids so it follows what native reports.
   let showing = $state.raw<{ request: string; made: string | null } | null>(null);
@@ -352,7 +396,8 @@
             home={model}
             {agents}
             {made}
-            settling={(request) => !!deskAgents.current?.pending.has(request)}
+            reviewAsk={!!onreview}
+            settling={(request) => stale || !!agentController?.pending.has(request)}
             open={front.open}
             lead={front.lead}
             centre={front.centre}
@@ -378,7 +423,7 @@
         made={shown.made}
         onclose={() => (showing = null)}
         ><View request={shown.request} made={shown.made} /></MadeSheet
-      >{/await}{/if}
+      >{:catch}<p class="status" role="status">{m.agent_made_unreadable()}</p>{/await}{/if}
   {#if failed}
     <p class="status" role="status">
       <span>{m.home_canvas_failed()}</span>
@@ -390,6 +435,17 @@
         }}>{m.home_try_again()}</button
       >
     </p>
+  {:else if stale || agentNotice}
+    <p class="status" role="status">
+      {#if agentNotice}<span>{agentNotice}</span>{/if}
+      {#if stale}<span>{m.desk_agent_stale()}</span>
+        <button type="button" onclick={() => void agentController?.refresh()}
+          >{m.home_try_again()}</button
+        >
+      {/if}
+    </p>
+  {:else if agentController?.incomplete}
+    <p class="status" role="status"><span>{m.desk_agent_incomplete()}</span></p>
   {:else if pageRefusal}
     <p class="status" role="status"><span>{deskRefusalText[pageRefusal]()}</span></p>
   {:else if reopening}
@@ -430,10 +486,12 @@
     inset-block-start: calc(var(--home-top) + 16px);
     inset-inline: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 8px;
     inline-size: max-content;
+    max-inline-size: calc(100% - 24px);
     margin: 0 auto;
     color: var(--color-muted);
     font-size: var(--text-label);

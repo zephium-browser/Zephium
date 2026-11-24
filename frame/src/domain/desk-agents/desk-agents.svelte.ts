@@ -1,61 +1,93 @@
 import { SvelteMap } from "svelte/reactivity";
-import type { AgentPort } from "$shared/ipc/desk-agent-wire";
-import { live } from "./live";
-import { agentRefusalText } from "./words";
+import { commandId } from "$domain/work";
+import { commands } from "$shared/ipc/bindings";
+import { events } from "$shared/ipc/native-events";
 import {
   admit,
-  ASK_BYTES,
   MAX_DESK_AGENTS,
   MAX_RUNNING,
-  type AgentAnswer,
-  type AgentElsewhere,
   type AgentIntent,
+  type AgentPort,
   type AgentRequest,
   type AgentSnapshot,
-  type AskChoice,
   type AskRefusal,
 } from "./model";
+import { live } from "./live";
+import { refusalOf, refusalText } from "./words";
+import { activeAsk, answerChoices, type AskSelection } from "./asks";
 
-export type { AgentPort };
+export const native: AgentPort = {
+  call: (intent) => commands.deskAgentCall(intent),
+  watch: (changed) =>
+    events.deskAgentsChanged.listen(({ payload }) => {
+      if (payload) changed(payload);
+    }),
+};
 
-export type Asked = { ok: true; request: string } | { ok: false; refusal: AskRefusal | null };
-export type Done = { ok: true } | { ok: false; refusal: AskRefusal | null };
+export type AgentFailure =
+  { kind: "refused"; refusal: AskRefusal } | { kind: "failed" } | { kind: "ignored" };
+const failed: AgentFailure = { kind: "failed" };
+const ignored: AgentFailure = { kind: "ignored" };
+const refused = (refusal: AskRefusal): AgentFailure => ({ kind: "refused", refusal });
+const unavailable = (reason: AskRefusal) =>
+  reason === "private" || reason === "ai_off" || reason === "model";
+const ASK_CHARS = 2000;
 
-const EMPTY: AgentSnapshot = { desk: null, requests: [], elsewhere: [], running: 0 };
-const encoder = new TextEncoder();
-
-/** The words asked, whitespace folded and cut to what native takes. */
-export function askText(text: string): string {
-  let out = "";
-  let bytes = ASK_BYTES;
-  for (const char of text.replace(/\s+/gu, " ").trim()) {
-    bytes -= encoder.encode(char).length;
-    if (bytes < 0) break;
-    out += char;
-  }
-  return out;
+function askText(text: string): string {
+  return Array.from(text.replace(/\s+/gu, " ").trim()).slice(0, ASK_CHARS).join("");
 }
 
-/** In production there is no port yet: the agent is not available and nothing of it is drawn. */
+const requestVisits = (request: AgentRequest) => [
+  ...request.visits,
+  ...request.parts.flatMap((part) => part.visits),
+];
+
 export class DeskAgents {
-  private port = $state.raw<AgentPort | null>(null);
-  private scope = $state<string | null>(null);
-  private desk = $state<string | null>(null);
-  private snapshot = $state.raw<AgentSnapshot>(EMPTY);
+  private port: AgentPort | null = null;
+  private scope: string | null = null;
+  private desk: string | null = null;
+  private snapshot = $state.raw<AgentSnapshot | null>(null);
+  private blocked = $state(false);
   private generation = 0;
   private reads = 0;
+  private subscription = 0;
   private unwatch: (() => void) | null = null;
-  /** Requests a stop or an answer was sent for and native has not yet settled. */
+  private expired = new SvelteMap<string, string>();
   readonly pending = new SvelteMap<string, string | null>();
+  stale = $state(false);
+  readonly refusalText = refusalText;
 
-  /** The agent can take requests on this desk: native offers it, and a desk is in front. */
-  available = $derived(this.port !== null && this.scope !== null && this.desk !== null);
-  requests: readonly AgentRequest[] = $derived(this.available ? this.snapshot.requests : []);
-  elsewhere: readonly AgentElsewhere[] = $derived(this.available ? this.snapshot.elsewhere : []);
-  running = $derived(this.available ? this.snapshot.running : 0);
-  /** Said before asking, from what native last reported; native still decides. */
+  available = $derived(this.snapshot !== null && !this.blocked);
+  requests: readonly AgentRequest[] = $derived(
+    this.available
+      ? (this.snapshot?.requests ?? []).map((request) =>
+          request.asks.some((ask) => this.expired.get(ask.id) === request.id)
+            ? {
+                ...request,
+                asks: request.asks.map((ask) =>
+                  this.expired.get(ask.id) === request.id
+                    ? {
+                        ...ask,
+                        state: "expired",
+                        choices: [],
+                        options: [],
+                        elsewhere: null,
+                        at: 0,
+                        of: 0,
+                      }
+                    : ask,
+                ),
+              }
+            : request,
+        )
+      : [],
+  );
+  incomplete = $derived(
+    !!this.snapshot && (this.snapshot.unreadable > 0 || this.snapshot.omitted > 0),
+  );
+  elsewhere = $derived(this.available ? (this.snapshot?.elsewhere ?? []) : []);
   limit: AskRefusal | null = $derived(
-    !this.available
+    !this.available || !this.snapshot
       ? null
       : this.snapshot.running >= MAX_RUNNING
         ? "running"
@@ -63,31 +95,37 @@ export class DeskAgents {
           ? "full"
           : null,
   );
-  /** Tabs of this desk the agent is using now. */
-  driving: readonly string[] = $derived(
+  driving = $derived(
     this.requests.flatMap((request) =>
       live(request.state)
-        ? request.parts.flatMap((part) =>
-            part.visits.flatMap((visit) =>
-              visit.state === "live" && visit.tab ? [visit.tab] : [],
-            ),
+        ? requestVisits(request).flatMap((visit) =>
+            visit.state === "live" && visit.tab ? [visit.tab] : [],
           )
         : [],
     ),
   );
 
-  /** Why a request was or would be refused, in the person's words. */
-  refusalText(refusal: AskRefusal): string {
-    return agentRefusalText[refusal]();
-  }
-
-  connect(port: AgentPort | null) {
+  async connect(port: AgentPort | null): Promise<void> {
+    if (this.port === port) return;
     this.unwatch?.();
     this.unwatch = null;
     this.port = port;
     this.clear();
-    if (port) this.unwatch = port.watch(() => void this.refresh());
-    void this.refresh();
+    const subscription = ++this.subscription;
+    if (!port) return;
+    try {
+      const off = await port.watch(({ desk }) => {
+        if (subscription === this.subscription && desk === this.desk) void this.refresh();
+      });
+      if (subscription !== this.subscription) {
+        off();
+        return;
+      }
+      this.unwatch = off;
+    } catch {
+      if (subscription !== this.subscription) return;
+    }
+    await this.refresh();
   }
 
   follow(scope: string | null, desk: string | null) {
@@ -95,115 +133,207 @@ export class DeskAgents {
     this.scope = scope;
     this.desk = desk;
     this.clear();
-    void this.refresh();
+    if (this.unwatch) return this.refresh();
   }
 
   private clear() {
     this.generation++;
-    this.snapshot = EMPTY;
+    this.snapshot = null;
+    this.stale = false;
+    this.blocked = false;
     this.pending.clear();
+    this.expired.clear();
   }
 
-  /** True only while the scope and the desk are still the ones that sent the intent. */
-  private watch(): () => boolean {
+  watch() {
     const generation = this.generation;
     return () => this.generation === generation;
   }
 
   async refresh(): Promise<void> {
     const port = this.port;
-    const scope = this.scope;
     const desk = this.desk;
-    if (!port || !scope || !desk) return;
+    if (!port || !this.scope || !desk) return;
     const read = ++this.reads;
-    const current = this.watch();
-    let next: AgentSnapshot;
+    const scope = this.watch();
+    const current = () => scope() && read === this.reads;
     try {
-      next = admit(await port.read(scope, desk));
+      const reply = await port.call({ kind: "read", desk });
+      if (!current()) return;
+      if (reply.kind !== "snapshot" || reply.snapshot.desk !== desk) {
+        this.stale = this.snapshot !== null;
+        if (reply.kind === "refused" && unavailable(refusalOf(reply.refusal))) this.blocked = true;
+        return;
+      }
+      this.snapshot = admit(reply.snapshot);
+      this.stale = false;
+      this.blocked = false;
+      for (const [id, step] of this.pending) {
+        const now = this.snapshot.requests.find((one) => one.id === id);
+        if (
+          !now ||
+          !live(now.state) ||
+          (step !== null && !now.asks.some((ask) => ask.id === step && activeAsk(ask)))
+        )
+          this.pending.delete(id);
+      }
+      for (const [step, id] of this.expired) {
+        const now = this.snapshot.requests.find((one) => one.id === id);
+        if (!now?.asks.some((ask) => ask.id === step && activeAsk(ask))) this.expired.delete(step);
+      }
     } catch {
-      return;
-    }
-    // A newer read outranks an older one, and nothing from another desk is drawn here.
-    if (!current() || read !== this.reads || next.desk !== desk) return;
-    this.snapshot = next;
-    // A stop settles once the request ends; an answer once its ask is no longer waiting.
-    for (const [id, ask] of [...this.pending]) {
-      const now = next.requests.find((one) => one.id === id);
-      const asked = now?.ask;
-      const settled =
-        !now ||
-        !live(now.state) ||
-        (ask !== null && (!asked || asked.id !== ask || asked.state !== "waiting"));
-      if (settled) this.pending.delete(id);
+      if (current()) this.stale = this.snapshot !== null;
     }
   }
 
-  private async send(intent: AgentIntent): Promise<AgentAnswer | null> {
+  private async send(intent: AgentIntent) {
     const port = this.port;
-    if (!port || !this.available) return null;
+    if (!port || !this.available) return ignored;
+    if (this.stale) return refused("busy");
     const current = this.watch();
-    let answer: AgentAnswer;
     try {
-      answer = await port.call(intent);
+      const reply = await port.call(intent);
+      if (!current()) return ignored;
+      return reply.kind === "refused" ? refused(refusalOf(reply.refusal)) : reply;
     } catch {
-      return current() ? { kind: "refused", refusal: "unknown" } : null;
+      return current() ? failed : ignored;
     }
-    if (!current()) return null;
-    void this.refresh();
-    return answer;
   }
 
-  /** Admission is not success: the request is drawn from what native reports next. */
-  async ask(text: string): Promise<Asked> {
+  async ask(text: string) {
     const words = askText(text);
     const desk = this.desk;
-    if (!words || !desk) return { ok: false, refusal: null };
-    const answer = await this.send({ kind: "ask", desk, text: words });
-    if (!answer) return { ok: false, refusal: null };
-    if (answer.kind === "admitted") return { ok: true, request: answer.request };
-    return { ok: false, refusal: answer.kind === "refused" ? answer.refusal : "busy" };
+    if (!desk) return ignored;
+    if (!words) return refused("invalid");
+    const reply = await this.send({
+      kind: "ask",
+      desk,
+      command: commandId(),
+      text: words,
+      context: [],
+      about: null,
+    });
+    if (reply.kind === "failed" || reply.kind === "ignored" || reply.kind === "refused") {
+      if (reply.kind !== "ignored") void this.refresh();
+      return reply;
+    }
+    void this.refresh();
+    return reply.kind === "admitted" ? reply : refused("unknown");
   }
 
   private async act(
+    intent: AgentIntent,
     request: string,
-    intent: (desk: string) => AgentIntent,
+    receipt: "applied" | "admitted",
     hold: string | null | false = false,
-  ): Promise<Done> {
-    const desk = this.desk;
-    if (!desk || !this.requests.some((one) => one.id === request))
-      return { ok: false, refusal: null };
+  ) {
+    if (this.pending.has(request)) return refused("busy");
+    if (hold !== false) this.pending.set(request, hold);
     const current = this.watch();
-    if (hold !== false) {
-      if (this.pending.has(request)) return { ok: false, refusal: "busy" };
-      this.pending.set(request, hold);
+    const reply = await this.send(intent);
+    if (!current()) return ignored;
+    if (reply.kind === receipt) {
+      void this.refresh();
+      return reply;
     }
-    const answer = await this.send(intent(desk));
-    if (answer?.kind === "applied" || answer?.kind === "admitted") return { ok: true };
-    if (hold !== false && current()) this.pending.delete(request);
-    return { ok: false, refusal: answer?.kind === "refused" ? answer.refusal : null };
+    if (hold !== false) this.pending.delete(request);
+    if (intent.kind === "answer" && reply.kind === "refused" && reply.refusal === "expired")
+      this.expired.set(intent.ask, request);
+    if (reply.kind !== "ignored") void this.refresh();
+    return reply.kind === "failed" || reply.kind === "ignored" || reply.kind === "refused"
+      ? reply
+      : refused("unknown");
   }
 
   stop(request: string) {
-    return this.act(request, (desk) => ({ kind: "stop", desk, request }), null);
+    if (!this.desk || !this.requests.some((one) => one.id === request && live(one.state)))
+      return Promise.resolve(refused("not_waiting"));
+    return this.act(
+      { kind: "stop", desk: this.desk, request, command: commandId() },
+      request,
+      "applied",
+      null,
+    );
   }
 
-  answer(request: string, ask: string, choice: AskChoice) {
-    return this.act(request, (desk) => ({ kind: "answer", desk, request, ask, choice }), ask);
+  answer(request: string, ask: string, selection: AskSelection) {
+    const item = this.requests
+      .find((one) => one.id === request)
+      ?.asks.find((one) => one.id === ask);
+    if (!this.desk || !item || !activeAsk(item)) return Promise.resolve(refused("not_waiting"));
+    if (!answerChoices(item).includes(selection)) return Promise.resolve(refused("invalid"));
+    const named = typeof selection === "string";
+    return this.act(
+      {
+        kind: "answer",
+        desk: this.desk,
+        command: commandId(),
+        request,
+        ask,
+        choice: named ? selection : null,
+        option: named ? null : selection,
+      },
+      request,
+      "applied",
+      ask,
+    );
   }
 
   again(request: string) {
-    return this.act(request, (desk) => ({ kind: "again", desk, request }));
+    const item = this.requests.find((one) => one.id === request);
+    if (!this.desk || !item) return Promise.resolve(refused("not_found"));
+    if (item.state === "not_started") return this.ask(item.text);
+    if (live(item.state) || item.state === "unknown") return Promise.resolve(refused("invalid"));
+    return this.act(
+      { kind: "again", desk: this.desk, request, command: commandId() },
+      request,
+      "admitted",
+    );
   }
 
   keepGoing(request: string) {
-    return this.act(request, (desk) => ({ kind: "keep_going", desk, request }));
+    if (
+      !this.desk ||
+      !this.requests.some((one) => one.id === request && one.end?.kind === "budget")
+    )
+      return Promise.resolve(refused("not_waiting"));
+    return this.act(
+      { kind: "keep_going", desk: this.desk, request, command: commandId() },
+      request,
+      "admitted",
+    );
   }
 
   openVisit(request: string, visit: string) {
-    return this.act(request, (desk) => ({ kind: "open_visit", desk, request, visit }));
+    const item = this.requests.find((one) => one.id === request);
+    if (!this.desk || !item || !requestVisits(item).some((one) => one.id === visit))
+      return Promise.resolve(refused("not_found"));
+    return this.act({ kind: "open_visit", desk: this.desk, request, visit }, request, "applied");
   }
 
   forget(request: string) {
-    return this.act(request, (desk) => ({ kind: "forget", desk, request }));
+    if (!this.desk || !this.requests.some((one) => one.id === request && !live(one.state)))
+      return Promise.resolve(refused("not_found"));
+    return this.act({ kind: "forget", desk: this.desk, request }, request, "applied");
+  }
+
+  async readArtifact(request: string, artifact: string) {
+    const made = this.requests
+      .find((one) => one.id === request)
+      ?.made.find((one) => one.id === artifact);
+    if (!this.desk || !made || made.withheld !== "size") return refused("not_found");
+    const reply = await this.send({
+      kind: "read_artifact",
+      desk: this.desk,
+      request,
+      execution: made.execution,
+      artifact,
+    });
+    return reply.kind === "failed" ||
+      reply.kind === "ignored" ||
+      reply.kind === "refused" ||
+      reply.kind === "artifact"
+      ? reply
+      : refused("unknown");
   }
 }

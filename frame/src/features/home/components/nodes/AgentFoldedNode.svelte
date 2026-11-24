@@ -51,7 +51,7 @@
 >
   <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{request.text}</span>
   <span class="trail">
-    <span class="time">{clockOf(localDay(request.at).minutes)}</span>
+    <span class="time">{request.at === null ? "" : clockOf(localDay(request.at).minutes)}</span>
     <AgentMark size={14} />
     {#if working}
       <span class="said" data-tone={said.tone}

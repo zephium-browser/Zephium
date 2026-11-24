@@ -4,7 +4,6 @@
     Calendar03Icon,
     CheckListIcon,
     File01Icon,
-    Image01Icon,
     SourceCodeIcon,
     StarIcon,
     Table01Icon,
@@ -21,7 +20,6 @@
     plan: Calendar03Icon,
     code: SourceCodeIcon,
     picks: StarIcon,
-    media: Image01Icon,
   } as const;
 </script>
 

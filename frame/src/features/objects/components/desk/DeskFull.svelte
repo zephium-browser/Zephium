@@ -12,7 +12,10 @@
 
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import type { AgentMade, AgentRequest } from "$shared/ipc/desk-agent-wire";
+  import type {
+    DeskAgentMadeV1_Serialize as AgentMade,
+    DeskAgentRequestV1_Serialize as AgentRequest,
+  } from "$shared/ipc/bindings";
   import RenderMade from "../full/RenderMade.svelte";
   import { deskReply, deskView } from "../../lib/desk";
 

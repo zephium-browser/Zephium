@@ -3,6 +3,10 @@ import { afterEach, assert, beforeAll, beforeEach, expect, test, vi } from "vite
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type {
+  DeskAgentAskV1,
+  DeskAgentIntentV1_Deserialize,
+  DeskAgentRequestV1_Serialize as AgentRequest,
+  DeskAgentResponseV1_Serialize,
   DeskIntentV1,
   DeskResponseV1,
   HomeDeskV1,
@@ -28,12 +32,14 @@ import { deskScene } from "$shared/testing/desk-scenes";
 import { wireSearch } from "$shared/testing/home-wire";
 import { picturedWire } from "$shared/testing/home-pictures";
 import { cart, lisbon, standingDesks } from "$shared/testing/desk-agents";
-import type { AgentPort, AgentRequest } from "$shared/ipc/desk-agent-wire";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
   searches: [] as unknown[],
   desk: null as HomeDeskV1 | null,
+  agentCall:
+    vi.fn<(intent: DeskAgentIntentV1_Deserialize) => Promise<DeskAgentResponseV1_Serialize>>(),
+  runCommand: vi.fn(),
   deskCall: vi.fn<(intent: DeskIntentV1) => Promise<DeskResponseV1>>(),
   search: vi.fn(async (_query: string, _context: SearchContext) => true),
   run: vi.fn(async () => ({ accepted: true, operation_id: null })),
@@ -69,6 +75,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       data: { today: 0, last7Days: 0, days: [0, 0, 0, 0, 0, 0, 0] },
     }),
     deskCall: native.deskCall,
+    deskAgentCall: native.agentCall,
+    runCommand: native.runCommand,
     chromeModal: native.chromeModal,
     homeSnapshot: async () => ({ ...snapshot(native.searches as never), desk: native.desk }),
     homeOpenTarget: accepted,
@@ -96,6 +104,8 @@ beforeEach(() => {
   native.searches = [];
   native.desk = null;
   native.deskCall.mockReset();
+  native.agentCall.mockReset().mockResolvedValue({ kind: "refused", refusal: "model" });
+  native.runCommand.mockReset().mockResolvedValue({ accepted: true, operation_id: null });
   native.deskCall.mockResolvedValue({ kind: "error", error: "unavailable" });
   native.chromeModal.mockClear();
   native.search.mockClear();
@@ -665,33 +675,27 @@ test("native menu intents open the shelf and create a desk once", async () => {
   expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
 });
 
-async function offerAgent(requests: AgentRequest[] = []) {
+function offerAgent(requests: AgentRequest[] = []) {
   useShelf();
   let visible = requests;
-  let changed = () => {};
-  const call = vi.fn<AgentPort["call"]>().mockResolvedValue({ kind: "applied" });
-  const read = vi.fn<AgentPort["read"]>(async (_scope, desk) => ({
-    desk,
-    requests: visible,
-    elsewhere: [],
-    running: 0,
+  let selected = "";
+  const call = vi
+    .fn<(intent: DeskAgentIntentV1_Deserialize) => Promise<DeskAgentResponseV1_Serialize>>()
+    .mockResolvedValue({ kind: "applied" });
+  const read = vi.fn<(desk: string) => Promise<DeskAgentResponseV1_Serialize>>(async (desk) => ({
+    kind: "snapshot",
+    snapshot: { desk, requests: visible, elsewhere: [], running: 0, omitted: 0, unreadable: 0 },
   }));
-  await deskAgents.connect({
-    read,
-    watch: (next) => {
-      changed = next;
-      return () => {
-        changed = () => {};
-      };
-    },
-    call,
+  native.agentCall.mockImplementation((intent) => {
+    selected = intent.desk;
+    return intent.kind === "read" ? read(intent.desk) : call(intent);
   });
   return {
     read,
     call,
     show(requests: AgentRequest[]) {
       visible = requests;
-      changed();
+      emitNativeEvent("deskAgentsChanged", { desk: selected });
     },
   };
 }
@@ -704,7 +708,7 @@ const agentStop = (id: string) =>
 const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
 
 test("Tab moves the field's one mark between the toggle and the agent input", async () => {
-  await offerAgent();
+  offerAgent();
   await open();
   const field = searchField();
   await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
@@ -731,7 +735,7 @@ test("Tab moves the field's one mark between the toggle and the agent input", as
 });
 
 test("a connected port offers no agent choice or read in a private window", async () => {
-  const agent = await offerAgent([cart()]);
+  const agent = offerAgent([cart()]);
   await open({ private: true, tabs: [TABS[0]!] });
   await expect.element(searchField()).toBeVisible();
   await expect.element(agentToggle()).not.toBeInTheDocument();
@@ -741,12 +745,13 @@ test("a connected port offers no agent choice or read in a private window", asyn
 
 test("switching AI off removes the agent choice and returns the field to search", async () => {
   await preferences.init();
-  await offerAgent();
+  const agent = offerAgent();
   await open();
   await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
   await searchField().click();
   await userEvent.keyboard("{Tab}");
   await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+  agent.read.mockResolvedValue({ kind: "refused", refusal: "ai_off" });
   emitNativeEvent("uiCommand", "preference.ai.enabled=false");
   await expect.poll(preferences.aiEnabled).toBe(false);
   await expect.element(agentToggle()).not.toBeInTheDocument();
@@ -765,26 +770,26 @@ test.each(["allowed", "denied", "expired"] as const)(
   async (state) => {
     const waiting = cart();
     const headline = "<b>Review checkout</b>";
-    const ask = {
-      ...waiting.ask!,
+    const ask: DeskAgentAskV1 = {
+      ...waiting.asks[0]!,
       headline,
       exact: "<img src=x>\nDelivery Thursday",
       at: 1,
       of: 3,
-      facts: Array.from({ length: 7 }, (_, at) => ({
+      facts: Array.from({ length: 6 }, (_, at) => ({
         label: `Fact ${at + 1}`,
         value: `Value ${at + 1}`,
       })),
-      choices: ["deny", "allow", "allow_site"] as const,
+      choices: ["deny", "allow"],
     };
-    const agent = await offerAgent([{ ...waiting, ask }]);
+    const agent = offerAgent([{ ...waiting, asks: [ask] }]);
     await page.viewport(1440, 900);
     await open();
 
     const sheet = page.getByRole("group", { name: `The agent asks: ${headline}` });
     await expect.element(sheet).toBeVisible();
     await expect.element(sheet.getByText(headline, { exact: true })).toBeVisible();
-    expect(sheet.element().querySelector(".exact p")?.textContent).toBe(ask.exact);
+    expect(sheet.element().querySelector(".exact pre")?.textContent).toBe(ask.exact);
     expect(sheet.element().querySelector("img, b")).toBeNull();
     await expect.element(sheet.getByText("1 of 3", { exact: true })).toBeVisible();
     expect(sheet.element().querySelectorAll("dt")).toHaveLength(6);
@@ -793,10 +798,9 @@ test.each(["allowed", "denied", "expired"] as const)(
     await expect.element(host).toBeVisible();
     expect(host.lastChild?.nodeValue).toBe("amazon.com");
     await expect.element(page.getByText("Needs you", { exact: true })).toHaveLength(1);
-    const deny = sheet.getByRole("button", { name: "Don’t" });
+    const deny = sheet.getByRole("button", { name: "Deny" });
     const allow = sheet.getByRole("button", { name: "Allow", exact: true });
-    const site = sheet.getByRole("button", { name: "Allow on amazon.com for this request" });
-    await expect.element(site).toBeEnabled();
+    await expect.element(sheet.getByRole("button", { name: /allow on/iu })).not.toBeInTheDocument();
     expect(getComputedStyle(allow.element()).backgroundColor).not.toBe(
       getComputedStyle(deny.element()).backgroundColor,
     );
@@ -813,17 +817,19 @@ test.each(["allowed", "denied", "expired"] as const)(
       }
       await userEvent.keyboard("{Enter}");
       await expect.element(sheet).toHaveAttribute("aria-busy", "true");
-      for (const button of [deny, allow, site]) await expect.element(button).toBeDisabled();
+      for (const button of [deny, allow]) await expect.element(button).toBeDisabled();
       expect(agent.call).toHaveBeenCalledExactlyOnceWith({
         kind: "answer",
         request: waiting.id,
         ask: ask.id,
         choice: state === "allowed" ? "allow" : "deny",
+        option: null,
+        command: expect.any(String),
         desk: expect.any(String),
       });
     }
     const settled = cart(state);
-    agent.show([{ ...settled, ask: { ...ask, state } }]);
+    agent.show([{ ...settled, asks: [{ ...ask, state, choices: [] }] }]);
     await expect.element(sheet).not.toBeInTheDocument();
     await expect.element(page.getByText(ASK_RECORDS[state], { exact: true })).toBeVisible();
     await expect.element(allow).not.toBeInTheDocument();
@@ -832,7 +838,7 @@ test.each(["allowed", "denied", "expired"] as const)(
 );
 
 test("the live cable and words stay still with reduced motion as work arrives", async () => {
-  const agent = await offerAgent([lisbon(7)]);
+  const agent = offerAgent([lisbon(7)]);
   await page.viewport(1440, 900);
   await open();
   const root = document.documentElement;
@@ -877,9 +883,7 @@ test("keyboard opens a selected part's detail beside the drawn work and Escape d
   const request = standingDesks();
   const first = request.parts[0]!;
   const hostile = "<img src=x> Part";
-  await offerAgent([
-    { ...request, parts: [{ ...first, title: hostile }, ...request.parts.slice(1)] },
-  ]);
+  offerAgent([{ ...request, parts: [{ ...first, title: hostile }, ...request.parts.slice(1)] }]);
   document.documentElement.dataset.reduceMotion = "true";
   await page.viewport(1920, 1050);
   await open();
@@ -910,8 +914,8 @@ test("keyboard opens a selected part's detail beside the drawn work and Escape d
 
 test("opening a folded request by keyboard moves focus to its reply and folds the request in front", async () => {
   const front = lisbon(7);
-  const earlier = { ...standingDesks(), at: front.at - 60_000 };
-  await offerAgent([front, earlier]);
+  const earlier = { ...standingDesks(), at: (front.at ?? Date.now()) - 60_000 };
+  offerAgent([front, earlier]);
   document.documentElement.dataset.reduceMotion = "true";
   await page.viewport(1440, 900);
   await open();
@@ -938,7 +942,7 @@ for (const theme of ["light", "dark"])
     test(`the desk Picks face uses tint only in ${theme} at ${width}`, async () => {
       const made = standingDesks();
       const picks = made.made.find((item) => item.kind === "picks")!;
-      await offerAgent([made]);
+      offerAgent([made]);
       document.documentElement.dataset.theme = theme;
       document.documentElement.dataset.reduceMotion = "true";
       await page.viewport(width, height);
@@ -961,4 +965,176 @@ for (const theme of ["light", "dark"])
       expect(style.outlineStyle).toBe("none");
       expect(style.boxShadow).toBe("none");
       await snap("picks-tint", theme, width);
+    });
+
+test("a file approval shows a zero-length operand and a late answer becomes expired", async () => {
+  const waiting = cart();
+  const ask = { ...waiting.asks[0]!, headline: "Write to note.txt", exact: "", host: "" };
+  const agent = offerAgent([{ ...waiting, asks: [ask] }]);
+  agent.call.mockResolvedValue({ kind: "refused", refusal: "expired" });
+  await open();
+  const sheet = page.getByRole("group", { name: "The agent asks: Write to note.txt" });
+  await expect.element(sheet.getByText("Exact text")).toBeVisible();
+  expect(sheet.element().querySelector("pre")?.textContent).toBe("");
+  await sheet.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect.element(page.getByText(ASK_RECORDS.expired, { exact: true })).toBeVisible();
+  await expect.element(sheet).not.toBeInTheDocument();
+});
+
+test("a null file operand has no exact-text field", async () => {
+  const waiting = cart();
+  offerAgent([waiting]);
+  await open();
+  const sheet = page.getByRole("group", { name: `The agent asks: ${waiting.asks[0]!.headline}` });
+  await expect.element(sheet.getByRole("button", { name: "Allow", exact: true })).toBeVisible();
+  expect(sheet.element().querySelector("pre")).toBeNull();
+});
+
+test("a free question shows the whole prompt and sends the chosen native index", async () => {
+  const waiting = cart();
+  const headline = "Which wording should the note use?\n".repeat(12) + "Read this final line.";
+  const ask: DeskAgentAskV1 = {
+    ...waiting.asks[0]!,
+    headline,
+    facts: [],
+    host: "",
+    choices: ["deny"],
+    options: [
+      { index: 0, label: "First" },
+      { index: 3, label: "<b>Keep this wording</b>" },
+    ],
+  };
+  const agent = offerAgent([{ ...waiting, asks: [ask] }]);
+  await open();
+  const option = page.getByRole("button", { name: "<b>Keep this wording</b>", exact: true });
+  await expect.element(option).toBeVisible();
+  const sheet = option.element().closest(".ask");
+  expect(sheet?.querySelector(".headline")?.textContent).toBe(headline);
+  expect(sheet?.querySelector("b")).toBeNull();
+  await option.click();
+  expect(agent.call).toHaveBeenCalledExactlyOnceWith({
+    kind: "answer",
+    desk: expect.any(String),
+    request: waiting.id,
+    ask: ask.id,
+    choice: null,
+    option: 3,
+    command: expect.any(String),
+  });
+  await expect
+    .element(page.getByRole("button", { name: "Allow", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+test("Review opens Work on the exact request, execution, and step without answering on the desk", async () => {
+  const waiting = cart("decide_elsewhere");
+  const target = waiting.asks[0]!.elsewhere!;
+  const agent = offerAgent([waiting]);
+  native.runCommand.mockImplementation(async (command) => {
+    if (command === "browser.work") emitNativeEvent("uiCommand", "browser.work");
+    return { accepted: true, operation_id: null };
+  });
+  await open();
+  const sheet = page.getByRole("group", { name: `The agent asks: ${waiting.asks[0]!.headline}` });
+  await expect.element(sheet.getByText("This needs a closer look")).toBeVisible();
+  await expect.element(sheet.getByText(waiting.asks[0]!.asked_by)).toBeVisible();
+  await expect
+    .element(sheet.getByRole("button", { name: "Allow", exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(sheet.getByRole("button", { name: "Deny" })).toBeVisible();
+  await sheet.getByRole("button", { name: "Review", exact: true }).click();
+  await expect
+    .poll(() => document.querySelector<HTMLElement>("[data-work-stage-stub]")?.dataset.reviewStep)
+    .toBe(target.step);
+  const stage = document.querySelector<HTMLElement>("[data-work-stage-stub]")!;
+  expect(stage.dataset.reviewWork).toBe(target.work);
+  expect(stage.dataset.reviewExecution).toBe(target.execution);
+  expect(native.runCommand).toHaveBeenCalledWith("browser.work");
+  expect(agent.call).not.toHaveBeenCalled();
+});
+
+test("a request for Work can only be denied when Work is off", async () => {
+  await preferences.init();
+  emitNativeEvent("uiCommand", "preference.work.enabled=false");
+  await expect.poll(() => preferences.enabled("work")).toBe(false);
+  offerAgent([cart("decide_elsewhere")]);
+  await open();
+  const sheet = page.getByRole("group", { name: /the agent asks/iu });
+  await expect.element(sheet.getByText("You can only deny this request here.")).toBeVisible();
+  await expect
+    .element(sheet.getByRole("button", { name: "Review", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(sheet.getByRole("button", { name: "Allow", exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(sheet.getByRole("button", { name: "Deny" })).toBeVisible();
+});
+
+test("keeps a size-withheld artifact on the desk and uses the scoped detail read on open", async () => {
+  const request = standingDesks();
+  const artifact = request.made[0]!;
+  const agent = offerAgent([
+    {
+      ...request,
+      made: [{ ...artifact, data: null, withheld: "size", summary: "Compare three prices." }],
+    },
+  ]);
+  let finish = (_reply: DeskAgentResponseV1_Serialize) => {};
+  agent.call.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  await page.viewport(1440, 900);
+  await open();
+  const face = page.getByRole("button", { name: `${artifact.title}. Table`, exact: true });
+  await expect.element(face.getByText("Compare three prices.")).toBeVisible();
+  expect(agent.call).not.toHaveBeenCalled();
+  await face.dblClick();
+  const sheet = page.getByRole("dialog", { name: artifact.title });
+  await expect.element(sheet.getByText("Opening what the agent made…")).toBeVisible();
+  expect(agent.call).toHaveBeenCalledExactlyOnceWith({
+    kind: "read_artifact",
+    desk: expect.any(String),
+    request: request.id,
+    execution: artifact.execution,
+    artifact: artifact.id,
+  });
+  finish({ kind: "artifact", data: artifact.data! });
+  await expect.element(sheet.getByRole("table")).toBeVisible();
+});
+
+test("an unavailable artifact opens with an explanation, without loading detail", async () => {
+  const request = standingDesks();
+  const artifact = request.made[0]!;
+  const agent = offerAgent([
+    { ...request, made: [{ ...artifact, data: null, withheld: "unavailable" }] },
+  ]);
+  await page.viewport(1440, 900);
+  await open();
+  await page.getByRole("button", { name: `${artifact.title}. Table`, exact: true }).dblClick();
+  await expect
+    .element(
+      page.getByRole("dialog", { name: artifact.title }).getByText("This can’t be shown here."),
+    )
+    .toBeVisible();
+  expect(agent.call).not.toHaveBeenCalled();
+});
+
+for (const theme of ["light", "dark"])
+  for (const [width, height] of SIZES)
+    test(`the exact request sheet at ${width} in ${theme}`, async () => {
+      const waiting = cart();
+      const ask = {
+        ...waiting.asks[0]!,
+        headline: "Write to note.txt",
+        exact: "A line to keep exactly.\n  Followed by an indented line.",
+        facts: [{ label: "File", value: "Documents/notes/note.txt" }],
+        host: "",
+      };
+      offerAgent([{ ...waiting, asks: [ask] }]);
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.reduceMotion = "true";
+      await page.viewport(width, height);
+      await open();
+      const sheet = page.getByRole("group", { name: "The agent asks: Write to note.txt" });
+      await expect.element(sheet.getByRole("button", { name: "Allow" })).toBeVisible();
+      expect(sheet.element().querySelector("pre")?.textContent).toBe(ask.exact);
+      await snap("agent-file-ask", theme, width);
     });

@@ -21,6 +21,7 @@ import type {
   ExtensionActionsChanged,
   FindResultView,
   HomeChangedV1,
+  DeskAgentsChanged,
   HomeMapChangedV1,
   HomeShowV1,
   ImportJobView,
@@ -109,6 +110,7 @@ export const nativeEventNames = {
   homeMapChanged: "zephium:home-map-changed",
   homeChanged: "zephium:home-changed",
   homeShow: "zephium:home-show",
+  deskAgentsChanged: "zephium:desk-agents-changed",
 } as const;
 
 export const events = {
@@ -129,6 +131,7 @@ export const events = {
   homeMapChanged: scopedEvent<HomeMapChangedV1>(nativeEventNames.homeMapChanged),
   homeChanged: scopedEvent<HomeChangedV1>(nativeEventNames.homeChanged),
   homeShow: scopedEvent<HomeShowV1>(nativeEventNames.homeShow),
+  deskAgentsChanged: scopedEvent<DeskAgentsChanged>(nativeEventNames.deskAgentsChanged),
   resourceClose: scopedEvent<string>(nativeEventNames.resourceClose),
   resourceCloseCancelled: scopedEvent<string>(nativeEventNames.resourceCloseCancelled),
   resourceChanged: scopedEvent<ResourceChanged>(nativeEventNames.resourceChanged),

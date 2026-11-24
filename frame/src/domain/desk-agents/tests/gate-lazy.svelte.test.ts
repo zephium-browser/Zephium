@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { deskAgents } from "../gate.svelte";
-import type { AgentPort } from "$shared/ipc/desk-agent-wire";
+import type { AgentPort } from "../model";
 
 const loaded = vi.hoisted(() => vi.fn());
 vi.mock("../desk-agents.svelte", () => {
@@ -15,7 +15,7 @@ vi.mock("../desk-agents.svelte", () => {
 });
 
 it("imports the controller only when a desk is followed and a port connects", async () => {
-  const port: AgentPort = { read: vi.fn(), watch: vi.fn(), call: vi.fn() };
+  const port: AgentPort = { watch: vi.fn(), call: vi.fn() };
   deskAgents.follow("profile/space", "desk-1");
   await deskAgents.connect(null);
   expect(deskAgents.current).toBeNull();

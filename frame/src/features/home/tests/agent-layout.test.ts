@@ -94,7 +94,7 @@ describe("a request to the agent on the desk", () => {
     const request = desk.nodes.find((node) => node.id === "g:a-cart")!;
     expect(ask.box.y).toBeGreaterThanOrEqual(request.box.y + request.box.height);
     expect(ask.box.x + ask.box.width).toBe(request.box.x + request.box.width);
-    expect(desk.lanes[agentLane("a-cart")]!.first).toBe("gk:a-cart/deny");
+    expect(desk.lanes[agentLane("a-cart")]!.first).toBe("gk:a-cart/k1/deny");
     const settled = lay([cart("allowed")], [agentLane("a-cart")]);
     expect(settled.stops.some((stop) => stop.id.startsWith("gk:"))).toBe(false);
   });

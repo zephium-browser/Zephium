@@ -34,9 +34,17 @@
     class:picks={made.kind === "picks"}
     style:block-size={`${AGENT.made.sheet}px`}
   >
-    {#if top.made && !far?.far}{#await top.made() then { default: View }}<View
-          {made}
-        />{/await}{:else}<span class="blank"><MadeGlyph kind={made.kind} size={22} /></span>{/if}
+    {#if made.withheld && !far?.far}
+      <span class="summary" dir="auto">{made.summary || made.title}</span>
+    {:else if top.made && !far?.far}
+      {#await top.made()}
+        <span class="blank"><MadeGlyph kind={made.kind} size={22} /></span>
+      {:then { default: View }}
+        <View {made} />
+      {:catch}
+        <span class="blank"><MadeGlyph kind={made.kind} size={22} /></span>
+      {/await}
+    {:else}<span class="blank"><MadeGlyph kind={made.kind} size={22} /></span>{/if}
   </span>
   {#if !far?.far}
     <span class="caption">
@@ -62,6 +70,19 @@
     background: var(--home-object);
     box-shadow: var(--shadow-home-object);
     isolation: isolate;
+  }
+
+  .summary {
+    display: -webkit-box;
+    overflow: hidden;
+    padding: 12px;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    line-height: 17px;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 5;
+    line-clamp: 5;
   }
 
   .blank {

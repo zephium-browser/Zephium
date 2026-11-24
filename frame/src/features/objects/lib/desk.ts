@@ -1,5 +1,8 @@
 import { styleSpec, type ChartSpec } from "$shared/ui/data/Chart";
-import type { AgentMade, AgentReply } from "$shared/ipc/desk-agent-wire";
+import type {
+  DeskAgentMadeV1_Serialize as AgentMade,
+  DeskAgentReplyV1_Serialize as AgentReply,
+} from "$shared/ipc/bindings";
 import type { MadeView, PickView, ReplyView } from "./types";
 
 const numberOf = (text: string | null | undefined) => {
@@ -10,7 +13,18 @@ const numberOf = (text: string | null | undefined) => {
 
 /** The desk's reply to a request, read whole. */
 export function deskReply(id: string, reply: AgentReply): ReplyView {
-  return { id, kind: "reply", headline: reply.headline, text: reply.text, figures: [], points: [] };
+  return {
+    id,
+    kind: "reply",
+    headline: reply.headline,
+    text: reply.text,
+    points: reply.points,
+    figures: reply.figures.map(({ label, value, note }) => ({
+      label,
+      value,
+      ...(note ? { note } : {}),
+    })),
+  };
 }
 
 /**
@@ -21,20 +35,7 @@ export function deskReply(id: string, reply: AgentReply): ReplyView {
 export function deskView(made: AgentMade): MadeView | null {
   const base = { id: made.id, title: made.title };
   const data = made.data;
-  switch (data.kind) {
-    case "reply":
-      return {
-        ...base,
-        kind: "reply",
-        headline: data.headline,
-        text: data.text,
-        figures: (data.figures ?? []).map((figure) => ({
-          label: figure.label,
-          value: figure.value,
-          ...(figure.note ? { note: figure.note } : {}),
-        })),
-        points: data.points ?? [],
-      };
+  switch (data?.kind) {
     case "document":
       return {
         ...base,
@@ -56,15 +57,12 @@ export function deskView(made: AgentMade): MadeView | null {
         kind: "sheet",
         columns: data.columns.map((column) => ({
           label: column.label,
-          kind: column.kind,
+          kind: column.kind === "link" ? "text" : column.kind,
           ...(column.unit ? { unit: column.unit } : {}),
           ...(column.currency ? { currency: column.currency } : {}),
           ...(column.best ? { best: column.best } : {}),
         })),
-        rows: data.rows.map((row) => ({
-          cells: row.cells,
-          ...(row.entity?.logo_host ? { entity: { logo: row.entity.logo_host } } : {}),
-        })),
+        rows: data.rows.map((row) => ({ cells: row.cells })),
         ...(data.note ? { note: data.note } : {}),
       };
     case "plot": {
@@ -142,7 +140,6 @@ export function deskView(made: AgentMade): MadeView | null {
           return {
             name: item.name,
             ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-            ...(item.logo_host ? { logo: item.logo_host } : {}),
             ...(item.price
               ? {
                   price: {

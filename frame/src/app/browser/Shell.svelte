@@ -11,7 +11,12 @@
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
-  import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
+  import {
+    commands,
+    type DeskAgentNativeAskV1,
+    type OperationDisposition,
+    type TabView,
+  } from "$shared/ipc/bindings";
   import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
@@ -249,23 +254,67 @@
       closeDeskMenu();
     });
   });
-  // The agent works on the desk in front, and never in a private window.
+  const activeDesk = $derived.by(() => {
+    const selected = tabs.selectedDeskId();
+    return selected === undefined ? desks.selected : selected;
+  });
+  let deskReview = $state.raw<{ scope: string; desk: string; target: DeskAgentNativeAskV1 } | null>(
+    null,
+  );
+  let reviewScope = $derived(deskReview?.scope === deskScope ? deskReview : null);
+  const canReview = $derived(!!deskScope && preferences.commandOffered("browser.work"));
+  async function reviewOnWork(target: DeskAgentNativeAskV1) {
+    const scope = deskScope;
+    const space = deskSpace;
+    const profile = deskProfile;
+    const desk = activeDesk;
+    if (!canReview || !scope || !space || !profile || !desk) return false;
+    try {
+      const { environmentSession } = await import("$domain/work-environment");
+      if (scope !== deskScope || desk !== activeDesk || !canReview) return false;
+      const work = environmentSession(profile, space);
+      if (!work) return false;
+      deskReview = { scope, desk, target };
+      work.show(desk);
+      await browserPage.open("work");
+      if (browserPage.navigationFailed()) {
+        deskReview = null;
+        return false;
+      }
+      return true;
+    } catch {
+      deskReview = null;
+      return false;
+    }
+  }
+
+  $effect(() => {
+    void preferences.value("ai.enabled");
+    void preferences.value("work.enabled");
+    untrack(() => void deskAgents.refresh());
+  });
   $effect(() => {
     const scope = deskScope;
-    const selected = tabs.selectedDeskId();
-    const desk = selected === undefined ? desks.selected : selected;
+    const desk = activeDesk;
     untrack(() => deskAgents.follow(scope, desk));
   });
   onMount(() => {
+    void deskAgents.startNative();
+    const refreshAgent = () => void deskAgents.refresh();
+    window.addEventListener("focus", refreshAgent);
+    const models = events.workModelsChanged.listen(refreshAgent);
     const stop = events.homeChanged.listen(({ payload }) => {
       if (payload.profile === deskProfile && payload.space === deskSpace && desks.available)
         void desks.refresh();
     });
     return () => {
-      void stop.then(
-        (unlisten) => unlisten(),
-        () => {},
-      );
+      window.removeEventListener("focus", refreshAgent);
+      for (const listener of [stop, models])
+        void listener.then(
+          (unlisten) => unlisten(),
+          () => {},
+        );
+      void deskAgents.stopNative();
       desks.follow(null);
       deskAgents.follow(null, null);
       closeDeskMenu();
@@ -366,9 +415,7 @@
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
   // The agent is offered only where it can take a request: never private, never with AI off.
-  let agentRefusal = $derived(
-    deskAgents.available && !incognito && preferences.aiEnabled() ? null : m.desk_agent_not_yet(),
-  );
+  let agentRefusal = $derived(deskAgents.available ? null : m.desk_agent_not_yet());
   // The column's body settles in only when the environment changes, never on launch.
   let modeSwitched = $state(false);
   let shownMode: boolean | null = null;
@@ -634,6 +681,7 @@
         onready={(enter) => (homeEnter = enter)}
         made={loadDeskMade}
         onsettings={() => void browserPage.open("settings")}
+        onreview={canReview ? reviewOnWork : undefined}
       />{/snippet}</LazyView
   >{/snippet}
 
@@ -890,7 +938,7 @@
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                agent={ask?.agent && deskAgents.current
+                agent={ask?.agent && deskAgents.available && deskAgents.current
                   ? { agents: deskAgents.current, back: ask.back }
                   : null}
               />{/snippet}</LazyView
@@ -958,7 +1006,10 @@
                     loadingLabel={m.surface_loading()}
                     failureLabel={m.surface_render_failed()}
                     retryLabel={m.surface_retry()}
-                    >{#snippet children(View)}<View />{/snippet}</LazyView
+                    >{#snippet children(View)}<View
+                        review={reviewScope}
+                        onreviewclose={() => (deskReview = null)}
+                      />{/snippet}</LazyView
                   >{/key}
               {:else if browserPage.currentPage() === "notes"}
                 {#key tabs.profile()?.id}<LazyView

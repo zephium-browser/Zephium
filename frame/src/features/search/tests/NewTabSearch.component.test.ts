@@ -6,7 +6,10 @@ import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { SearchResult } from "$shared/ipc/bindings";
-import type { AgentPort } from "$shared/ipc/desk-agent-wire";
+import type {
+  DeskAgentIntentV1_Deserialize,
+  DeskAgentResponseV1_Serialize,
+} from "$shared/ipc/bindings";
 import NewTabSearch from "../components/NewTabSearch.svelte";
 
 const native = vi.hoisted(() => ({
@@ -499,12 +502,18 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
 
 async function agentField(running = 0) {
   const desk = "desk-test";
-  const call = vi.fn<AgentPort["call"]>();
+  const call =
+    vi.fn<(intent: DeskAgentIntentV1_Deserialize) => Promise<DeskAgentResponseV1_Serialize>>();
   deskAgents.follow("profile/space", desk);
   await deskAgents.connect({
-    read: async () => ({ desk, requests: [], elsewhere: [], running }),
     watch: () => () => {},
-    call,
+    call: async (intent) =>
+      intent.kind === "read"
+        ? {
+            kind: "snapshot",
+            snapshot: { desk, requests: [], elsewhere: [], running, omitted: 0, unreadable: 0 },
+          }
+        : call(intent),
   });
   const agents = deskAgents.current!;
   await agents.refresh();
@@ -534,8 +543,8 @@ test("agent words stay out of web suggestions and remain in the field on refusal
   await userEvent.keyboard("{Enter}");
   await expect.poll(() => back.mock.calls.length).toBe(1);
   expect(call.mock.calls).toEqual([
-    [{ kind: "ask", desk, text: words }],
-    [{ kind: "ask", desk, text: words }],
+    [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
+    [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
   ]);
   await screen.rerender({ agent: null });
   await expect
@@ -567,6 +576,10 @@ test("committing composed text in agent mode does not send it to web suggestions
   field.value = words;
   field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => call.mock.calls).toEqual([[{ kind: "ask", desk, text: words }]]);
+  await expect
+    .poll(() => call.mock.calls)
+    .toEqual([
+      [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
+    ]);
   expect(native.search).not.toHaveBeenCalled();
 });

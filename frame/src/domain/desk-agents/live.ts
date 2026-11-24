@@ -1,5 +1,4 @@
-import type { AgentState } from "$shared/ipc/desk-agent-wire";
+import type { DeskAgentStateV1 } from "$shared/ipc/bindings";
 
-/** Still at work: it holds one of the app's four places. */
-export const live = (state: AgentState) =>
+export const live = (state: DeskAgentStateV1) =>
   state === "starting" || state === "working" || state === "waiting";

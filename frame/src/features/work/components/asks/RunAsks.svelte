@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as m from "$shared/i18n/messages";
   import type { WorkSession } from "$domain/work";
   import type { WorkHumanSession } from "$domain/work-human";
   import AskCard from "./AskCard.svelte";
@@ -16,6 +17,8 @@
     placement = "island",
     seed = 0,
     homeless = false,
+    executionId,
+    stepId,
     onopenpage,
   }: {
     session: WorkSession;
@@ -27,20 +30,28 @@
     seed?: number;
     /** Only the asks with no card of their own on the canvas. */
     homeless?: boolean;
+    executionId?: string;
+    stepId?: string;
     /** Presents the page a step works on: to sign in, or to see what will be sent. */
     onopenpage?: (step: string) => void;
   } = $props();
 
   const work = $derived(session.projection?.work.id ?? null);
-  const execution = $derived(session.projection?.executions.at(-1) ?? null);
+  const execution = $derived(
+    executionId
+      ? session.projection?.executions.find(({ id }) => id === executionId)
+      : session.projection?.executions.at(-1),
+  );
   const held = $derived(work && human ? (human.pages.get(work) ?? []) : []);
   const asks = $derived<Ask[]>(
     execution
-      ? part
-        ? asksFor(asksOf(execution, session.pages, held), part)
-        : openAsks(asksOf(execution, session.pages, held)).filter(
-            (ask) => !homeless || !askPart(ask),
-          )
+      ? stepId
+        ? asksOf(execution, session.pages, held).filter((ask) => ask.step === stepId)
+        : part
+          ? asksFor(asksOf(execution, session.pages, held), part)
+          : openAsks(asksOf(execution, session.pages, held)).filter(
+              (ask) => !homeless || !askPart(ask),
+            )
       : [],
   );
   const actions = $derived(
@@ -59,7 +70,7 @@
   <div class="asks {placement}">
     {#each asks as ask (ask.step)}<AskCard {ask} {actions} {placement} {seed} />{/each}
   </div>
-{/if}
+{:else if stepId}<p role="status">{m.agent_ask_review_unavailable()}</p>{/if}
 
 <style>
   .asks {

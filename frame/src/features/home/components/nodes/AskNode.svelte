@@ -2,7 +2,7 @@
   import { getContext } from "svelte";
   import { focusStop } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
-  import type { AskChoice } from "$domain/desk-agents";
+  import { activeAsk, answerChoices, type AskSelection } from "$domain/desk-agents";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
   import Mark from "./Mark.svelte";
@@ -10,26 +10,33 @@
   let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "ask" }> } } = $props();
   const top = getContext<HomeTop>(homeTop);
   const at = focusStop();
-  let ask = $derived(data.item.ask);
-  let request = $derived(data.item.request);
-  let settling = $derived(top.settling(request.id));
-  const answer = (choice: AskChoice) =>
+  const ask = $derived(data.item.ask);
+  const request = $derived(data.item.request);
+  const settling = $derived(top.settling(request.id));
+  let content = $state<HTMLDivElement>();
+  function revealOption(event: FocusEvent) {
+    const option = event.currentTarget;
+    if (!content || !(option instanceof HTMLElement)) return;
+    if (option.offsetTop < content.scrollTop) content.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > content.scrollTop + content.clientHeight)
+      content.scrollTop = option.offsetTop + option.offsetHeight - content.clientHeight;
+  }
+  const choices = $derived(answerChoices(ask));
+  const answer = (choice: AskSelection) =>
     top.intent({ kind: "answer", request: request.id, ask: ask.id, choice });
-  const WORD: Record<AskChoice, () => string> = {
-    deny: m.agent_ask_deny,
-    allow: m.agent_ask_allow,
-    allow_site: () => m.agent_ask_allow_site({ host: ask.host }),
-  };
   const SETTLED = {
     allowed: m.agent_ask_allowed,
     denied: m.agent_ask_denied,
     expired: m.agent_ask_expired,
   };
+  const history = $derived(
+    ask.state === "allowed" || ask.state === "denied" || ask.state === "expired"
+      ? SETTLED[ask.state]()
+      : null,
+  );
 </script>
 
-{#if ask.state === "waiting"}
-  <!-- The one sheet the agent asks the person in, before a step that can't be
-       taken back or that leaves their hands. It hangs from the request that asks. -->
+{#if activeAsk(ask)}
   <div
     class="ask"
     class:arrive={top.arrived(id)}
@@ -39,43 +46,80 @@
     style:inline-size={`${data.item.box.width}px`}
     style:block-size={`${data.item.box.height}px`}
   >
-    <!-- The request above already says it needs the person; the sheet says only which ask this is. -->
     {#if ask.of > 1}<p class="count">{m.agent_ask_count({ at: ask.at, of: ask.of })}</p>{/if}
-    <p class="headline" dir="auto">{ask.headline}</p>
-    {#if ask.exact}
-      <div class="exact">
-        <span class="label">{m.agent_ask_exact()}</span>
-        <p dir="auto">{ask.exact}</p>
-      </div>
-    {/if}
-    {#if ask.facts.length}
-      <dl class="facts">
-        {#each ask.facts as fact, n (n)}
-          <div>
-            <dt>{fact.label}</dt>
-            <dd dir="auto">{fact.value}</dd>
+    <div
+      class="content nowheel nopan"
+      bind:this={content}
+      role="region"
+      aria-label={m.agent_ask_details()}
+      tabindex="-1"
+      {@attach at(`${id}/read`)}
+    >
+      {#if ask.state === "decide_elsewhere"}<p class="note" dir="auto">{ask.asked_by}</p>{/if}
+      <p class="headline" dir="auto">{ask.headline}</p>
+      {#if ask.state === "decide_elsewhere"}
+        <p class="note">{m.agent_ask_closer()}</p>
+        {#if !data.item.review}<p class="note">{m.agent_ask_deny_only()}</p>{/if}
+      {:else}
+        {#if ask.exact !== null}
+          <div class="exact">
+            <span class="label">{m.agent_ask_exact()}</span>
+            <pre dir="auto">{ask.exact}</pre>
           </div>
-        {/each}
-      </dl>
-    {/if}
-    <div class="foot">
-      <span class="host"
-        ><Mark image={null} name={ask.host} host={ask.host} size={14} />{ask.host}</span
-      >
+        {/if}
+        {#if ask.facts.length}
+          <dl class="facts">
+            {#each ask.facts as fact, n (n)}
+              <div>
+                <dt dir="auto">{fact.label}</dt>
+                <dd dir="auto">{fact.value}</dd>
+              </div>
+            {/each}
+          </dl>
+        {/if}
+        {#if ask.options.length}<div class="options">
+            {#each ask.options as option (option.index)}
+              <button
+                type="button"
+                dir="auto"
+                disabled={settling}
+                onfocus={revealOption}
+                {@attach at(`${id}/${option.index}`)}
+                onclick={() => answer(option.index)}>{option.label}</button
+              >
+            {/each}
+          </div>{/if}
+        {#if ask.host}<p class="host">
+            <Mark image={null} name={ask.host} host={ask.host} size={14} />{ask.host}
+          </p>{/if}
+      {/if}
     </div>
     <div class="choices">
-      {#each ask.choices as choice (choice)}
+      {#if data.item.review}
         <button
           type="button"
-          class={choice.replace("_", "-")}
+          class="primary"
           disabled={settling}
-          {@attach at(`gk:${request.id}/${choice}`)}
-          onclick={() => answer(choice)}>{WORD[choice]()}</button
+          {@attach at(`${id}/review`)}
+          onclick={() => top.intent({ kind: "review", request: request.id, ask: ask.id })}
+          >{m.agent_ask_review()}</button
         >
+      {/if}
+      {#each choices as choice (choice)}
+        {#if typeof choice === "string"}
+          <button
+            type="button"
+            class:primary={choice === "allow"}
+            disabled={settling}
+            {@attach at(`${id}/${choice}`)}
+            onclick={() => answer(choice)}
+            >{choice === "allow" ? m.agent_ask_allow() : m.agent_ask_deny()}</button
+          >
+        {/if}
       {/each}
     </div>
   </div>
-{:else}
+{:else if history}
   <p
     class="settled"
     class:arrive={top.arrived(id)}
@@ -83,7 +127,7 @@
     style:inline-size={`${data.item.box.width}px`}
     style:block-size={`${data.item.box.height}px`}
   >
-    <span class="said">{SETTLED[ask.state]()}</span>
+    <span class="said">{history}</span>
     <span class="what" dir="auto">{ask.headline}</span>
   </p>
 {/if}
@@ -114,14 +158,11 @@
   }
 
   .headline {
-    display: -webkit-box;
-    overflow: hidden;
     font-size: var(--text-body);
     font-weight: 600;
     line-height: 18px;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .exact {
@@ -137,23 +178,37 @@
     font-size: var(--text-caption);
   }
 
-  .exact p {
-    display: -webkit-box;
-    overflow: hidden;
+  .content {
+    position: relative;
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .content > * + * {
+    margin-block-start: 8px;
+  }
+
+  .exact pre {
+    margin: 0;
+    min-block-size: 18px;
     color: var(--color-label-secondary);
     font-size: var(--text-label);
     line-height: 18px;
     overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+    white-space: break-spaces;
+  }
+
+  .note {
+    color: var(--color-muted);
+    font-size: var(--text-label);
   }
 
   .facts {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px 12px;
-    margin: 0;
+    margin: 8px 0 0;
   }
 
   .facts div {
@@ -167,20 +222,13 @@
   }
 
   dd {
-    overflow: hidden;
     margin: 0;
     color: var(--color-label-secondary);
     font-size: var(--text-label);
     font-weight: 550;
     line-height: 16px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .foot {
-    display: flex;
-    align-items: center;
-    margin-block-start: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .host {
@@ -198,7 +246,8 @@
   }
 
   button {
-    block-size: 28px;
+    min-block-size: 28px;
+    min-inline-size: 0;
     padding-inline: 14px;
     border: 0;
     border-radius: var(--radius-capsule);
@@ -208,29 +257,29 @@
     font-size: var(--text-label);
     font-weight: 600;
     cursor: default;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
-  /* Allowing is the one strong word on the sheet. */
-  button.allow {
+  button.primary {
     background: var(--color-text);
     color: var(--color-page);
   }
 
-  button.allow:hover:not(:disabled) {
+  button.primary:hover:not(:disabled) {
     background: var(--color-label-secondary);
   }
 
-  button.allow-site {
-    background: transparent;
-    color: var(--color-muted);
-    padding-inline: 4px;
+  .options {
+    display: grid;
+    gap: 6px;
   }
 
   button:disabled {
     opacity: 0.5;
   }
 
-  button:not(.allow):hover:not(:disabled) {
+  button:not(.primary):hover:not(:disabled) {
     background: var(--color-fill-hover);
   }
 

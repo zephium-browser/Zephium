@@ -23,7 +23,7 @@
     {#if object.text}<p class="text"><Inline text={object.text} /></p>{/if}
     {#if object.figures.length}
       <dl class="figures">
-        {#each object.figures as figure (figure.label)}
+        {#each object.figures as figure, n (n)}
           <div>
             <dt>{figure.label}</dt>
             <dd>
@@ -37,7 +37,7 @@
     {/if}
     {#if object.points.length}
       <ul class="points">
-        {#each object.points as point (point)}<li><Inline text={point} /></li>{/each}
+        {#each object.points as point, n (n)}<li><Inline text={point} /></li>{/each}
       </ul>
     {/if}
   {/if}

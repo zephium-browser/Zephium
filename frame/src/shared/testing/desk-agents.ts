@@ -1,21 +1,21 @@
 /** The desk's agent as native would report it, answering the agent port in memory, played forward in time. */
-import type { WorkArtifactDataV1_Deserialize } from "$shared/ipc/bindings";
 import type {
-  AgentAnswer,
-  AgentAsk,
-  AgentDetail,
-  AgentElsewhere,
-  AgentFound,
-  AgentIntent,
-  AgentMade,
-  AgentPart,
-  AgentPort,
-  AgentRequest,
-  AgentSnapshot,
-  AgentVisit,
-  AskRefusal,
-  MadeKind,
-} from "$shared/ipc/desk-agent-wire";
+  DeskAgentAskV1 as AgentAsk,
+  DeskAgentDetailV1 as AgentDetail,
+  DeskAgentElsewhereV1 as AgentElsewhere,
+  DeskAgentFoundV1 as AgentFound,
+  DeskAgentIntentV1_Deserialize as AgentIntent,
+  DeskAgentMadeKindV1 as MadeKind,
+  DeskAgentMadeV1_Serialize as AgentMade,
+  DeskAgentPartV1 as AgentPart,
+  DeskAgentRefusalV1 as AskRefusal,
+  DeskAgentRequestV1_Serialize as AgentRequest,
+  DeskAgentResponseV1_Serialize as AgentAnswer,
+  DeskAgentSnapshotV1_Serialize as AgentSnapshot,
+  DeskAgentVisitV1 as AgentVisit,
+  DeskAgentsChanged,
+  WorkArtifactDataV1_Serialize,
+} from "$shared/ipc/bindings";
 import { resultsPicture, sitePicture } from "./home-pictures";
 
 const MINUTE = 60_000;
@@ -25,7 +25,7 @@ const MINUTE = 60_000;
  * names one so the controller admits it. The dev look draws each name as
  * the home scenes draw theirs; a page the agent is on draws anew each step.
  */
-const PICTURE = /^zephium-preview:\/\/localhost\/agent\/([\w-]+)\/([\w-]+)\?v=(\d+)$/u;
+const PICTURE = /^zephium-media:\/\/localhost\/desk\/fixture\/([\w-]+)\/([\w-]+)\?v=(\d+)$/u;
 const seen = new Map<string, { visit: AgentVisit; found: string | null; text: string }>();
 
 function pictured(r: AgentRequest, revisions: Map<string, number>): AgentRequest {
@@ -40,7 +40,7 @@ function pictured(r: AgentRequest, revisions: Map<string, number>): AgentRequest
         seen.set(key, { visit, found, text: r.text });
         return {
           ...visit,
-          picture: `zephium-preview://localhost/agent/${key}?v=${revisions.get(key) ?? 1}`,
+          picture: `zephium-media://localhost/desk/fixture/${key}?v=${revisions.get(key) ?? 1}`,
         };
       }),
     })),
@@ -112,12 +112,15 @@ const made = (
   id: string,
   kind: MadeKind,
   title: string,
-  data: WorkArtifactDataV1_Deserialize,
+  data: WorkArtifactDataV1_Serialize,
 ): AgentMade => ({
   id,
   kind,
   title,
   data,
+  summary: title,
+  withheld: null,
+  execution: "fixture-execution",
 });
 
 const detail = (steps: string[], seconds: number, cost: string | null = "$0.04"): AgentDetail => ({
@@ -133,13 +136,17 @@ function request(id: string, text: string, ago: number, more: Partial<AgentReque
     id,
     text,
     at: Date.now() - ago,
+    root: null,
+    about: null,
     state: "done",
     now: null,
     end: null,
     parts: [],
     reply: null,
     made: [],
-    ask: null,
+    asks: [],
+    visits: [],
+    omitted: { parts: 0, visits: 0, found: 0, made: 0, steps: 0, sources: 0, asks: 0, replies: 0 },
     detail: detail([], 0, null),
     ...more,
   };
@@ -243,6 +250,8 @@ export const standingDesks = (ago = 26 * MINUTE): AgentRequest =>
       part("p3", "Compare them side by side", []),
     ],
     reply: {
+      points: ["The Fezibo costs $130 less."],
+      figures: [{ label: "Flexispot E7", value: "$389", note: "Listed price" }],
       headline: "The Flexispot E7 is the one to get under $400",
       text: "It is the steadiest at standing height and has the widest range. The Fezibo is $130 cheaper if a little sway does not bother you; the Uplift is on sale at $399 but only this week.",
     },
@@ -367,6 +376,8 @@ const LISBON_STEPS: ((request: AgentRequest) => AgentRequest)[] = [
   (r) => ({
     ...r,
     reply: {
+      points: [],
+      figures: [],
       headline: "Four days, staying in Alfama",
       text: "Thursday in Alfama with fado, Belém on Friday, Sintra by train on Saturday and LX Factory on Sunday. Memmo Alfama is €210 a night and close to the tram.",
     },
@@ -438,6 +449,10 @@ export const LISBON_LENGTH = LISBON_STEPS.length;
 
 const ASK: AgentAsk = {
   id: "k1",
+  part: "c1",
+  asked_by: "Lead",
+  elsewhere: null,
+  options: [],
   headline: "Add the Flexispot E7 to your cart on amazon.com",
   exact: null,
   facts: [
@@ -455,7 +470,7 @@ const ASK: AgentAsk = {
 /** A request on a signed-in site, waiting for the person before it puts something in a cart. */
 export const cart = (state: AgentAsk["state"] = "waiting", ago = 3 * MINUTE): AgentRequest =>
   request("a-cart", "put the Flexispot E7 in my amazon cart", ago, {
-    state: state === "waiting" ? "waiting" : state === "allowed" ? "working" : "working",
+    state: state === "waiting" || state === "decide_elsewhere" ? "waiting" : "working",
     now: state === "waiting" ? "Needs you" : "Adding it to the cart",
     parts: [
       part(
@@ -475,7 +490,20 @@ export const cart = (state: AgentAsk["state"] = "waiting", ago = 3 * MINUTE): Ag
         },
       ),
     ],
-    ask: { ...ASK, state },
+    asks: [
+      {
+        ...ASK,
+        state,
+        ...(state === "decide_elsewhere"
+          ? {
+              choices: ["deny"],
+              elsewhere: { work: "a-cart", execution: "fixture-execution", step: "k1" },
+            }
+          : state === "waiting"
+            ? {}
+            : { choices: [], at: 0, of: 0 }),
+      },
+    ],
     detail: detail(
       ["Opened Flexispot E7 Standing Desk on amazon.com", "Asked before adding it to the cart"],
       18,
@@ -576,6 +604,8 @@ export const many = (ago = 12 * MINUTE): AgentRequest =>
         ),
       ),
       reply: {
+        points: [],
+        figures: [],
         headline: "Obsidian and Standard Notes lead on privacy",
         text: "Of the sixteen, two keep notes on your own device by default.",
       },
@@ -595,7 +625,7 @@ export const many = (ago = 12 * MINUTE): AgentRequest =>
     },
   );
 
-const ELSEWHERE: readonly AgentElsewhere[] = [
+const ELSEWHERE: AgentElsewhere[] = [
   { desk: "01JDESKKITCHEN000000000001", name: "Kitchen", working: 1, waiting: 0 },
 ];
 
@@ -604,12 +634,12 @@ export type AgentSceneName =
 
 const SCENES: Record<
   AgentSceneName,
-  () => { requests: AgentRequest[]; running?: number; elsewhere?: readonly AgentElsewhere[] }
+  () => { requests: AgentRequest[]; running?: number; elsewhere?: AgentElsewhere[] }
 > = {
   empty: () => ({ requests: [] }),
   desks: () => ({ requests: [standingDesks(2 * MINUTE)] }),
   lisbon: () => ({ requests: [lisbon(), standingDesks()] }),
-  cart: () => ({ requests: [cart(), standingDesks()] }),
+  cart: () => ({ requests: [cart("decide_elsewhere"), standingDesks()] }),
   signin: () => ({ requests: [signin(), standingDesks()] }),
   states: () => ({
     requests: [stopped(), failed(), interrupted(), unknown(), standingDesks(20 * MINUTE)],
@@ -625,13 +655,13 @@ type Options = { desk: string; delay?: number; step?: number };
 export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
   let requests: AgentRequest[] = [];
   let running: number | null = null;
-  let elsewhere: readonly AgentElsewhere[] = [];
+  let elsewhere: AgentElsewhere[] = [];
   let refusal: AskRefusal | null = null;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(event: DeskAgentsChanged) => void>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   /** How many steps each page has been the one the agent is on. */
   const revisions = new Map<string, number>();
-  const changed = () => listeners.forEach((listener) => listener());
+  const changed = () => listeners.forEach((listener) => listener({ desk }));
   const later = (ms: number, run: () => void) => {
     const timer = setTimeout(() => {
       timers.delete(timer);
@@ -665,26 +695,30 @@ export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
     later(step, next);
   }
 
-  const port: AgentPort = {
-    async read() {
-      if (delay) await new Promise((done) => setTimeout(done, delay));
-      const live = requests.filter((one) =>
-        ["starting", "working", "waiting"].includes(one.state),
-      ).length;
-      const snapshot: AgentSnapshot = {
-        desk,
-        requests: [...requests].sort((a, b) => b.at - a.at).map((one) => pictured(one, revisions)),
-        elsewhere,
-        running: running ?? live + elsewhere.reduce((sum, one) => sum + one.working, 0),
-      };
-      return structuredClone(snapshot);
-    },
-    watch(listener) {
+  const port = {
+    watch(listener: (event: DeskAgentsChanged) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     async call(intent: AgentIntent): Promise<AgentAnswer> {
       if (delay) await new Promise((done) => setTimeout(done, delay));
+      if (intent.desk !== desk) return { kind: "refused", refusal: "not_found" };
+      if (intent.kind === "read") {
+        const live = requests.filter((one) =>
+          ["starting", "working", "waiting"].includes(one.state),
+        ).length;
+        const snapshot: AgentSnapshot = {
+          desk,
+          requests: [...requests]
+            .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+            .map((one) => pictured(one, revisions)),
+          elsewhere,
+          omitted: 0,
+          unreadable: 0,
+          running: running ?? live + elsewhere.reduce((sum, one) => sum + one.working, 0),
+        };
+        return { kind: "snapshot", snapshot: structuredClone(snapshot) };
+      }
       if (refusal) {
         const said = refusal;
         refusal = null;
@@ -697,14 +731,26 @@ export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
         return { kind: "admitted", request: id };
       }
       const now = find(intent.request);
-      if (!now) return { kind: "refused", refusal: "busy" };
+      if (!now) return { kind: "refused", refusal: "not_found" };
+      if (intent.kind === "read_artifact") {
+        const item = now.made.find(
+          (one) => one.id === intent.artifact && one.execution === intent.execution,
+        );
+        if (item?.withheld === "size" && item.id === DESK_SHEET.id && DESK_SHEET.data)
+          return { kind: "artifact", data: DESK_SHEET.data };
+        return { kind: "refused", refusal: "not_found" };
+      }
       if (intent.kind === "stop")
         put({
           ...now,
           state: "stopped",
           now: null,
           end: { kind: "stopped" },
-          ask: now.ask ? { ...now.ask, state: "denied" } : null,
+          asks: now.asks.map((ask) =>
+            ask.state === "waiting"
+              ? { ...ask, state: "denied", choices: [], options: [], at: 0, of: 0 }
+              : ask,
+          ),
           parts: now.parts.map((one) => ({
             ...one,
             state: one.state === "done" ? "done" : "stopped",
@@ -714,13 +760,36 @@ export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
             ),
           })),
         });
-      else if (intent.kind === "answer" && now.ask) {
+      else if (intent.kind === "answer") {
+        const ask = now.asks.find((one) => one.id === intent.ask);
+        if (!ask) return { kind: "refused", refusal: "not_found" };
+        if (ask.state === "expired") return { kind: "refused", refusal: "expired" };
+        if (ask.state !== "waiting" && ask.state !== "decide_elsewhere")
+          return { kind: "refused", refusal: "not_waiting" };
+        if (
+          intent.choice !== null
+            ? intent.option !== null || !ask.choices.includes(intent.choice)
+            : !ask.options.some(({ index }) => index === intent.option)
+        )
+          return { kind: "refused", refusal: "invalid" };
         const allowed = intent.choice !== "deny";
         put({
           ...now,
           state: allowed ? "working" : "done",
           now: allowed ? "Adding it to the cart" : null,
-          ask: { ...now.ask, state: allowed ? "allowed" : "denied" },
+          asks: now.asks.map((item) =>
+            item.id === ask.id
+              ? {
+                  ...item,
+                  state: allowed ? "allowed" : "denied",
+                  choices: [],
+                  options: [],
+                  at: 0,
+                  of: 0,
+                  elsewhere: null,
+                }
+              : item,
+          ),
           parts: now.parts.map((one) => ({
             ...one,
             state: allowed ? "working" : "done",
@@ -730,6 +799,8 @@ export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
             ? {}
             : {
                 reply: {
+                  points: [],
+                  figures: [],
                   headline: "Nothing was added to your cart",
                   text: "You said no, so the Flexispot E7 stays where it was.",
                 },
@@ -741,6 +812,7 @@ export function agentScene({ desk, delay = 0, step = 1400 }: Options) {
       } else if (intent.kind === "again" || intent.kind === "keep_going") {
         put({ ...lisbonStart(), id: `${now.id}-again`, text: now.text, at: Date.now() });
         play(`${now.id}-again`, LISBON_STEPS);
+        return { kind: "admitted", request: `${now.id}-again` };
       }
       return { kind: "applied" };
     },

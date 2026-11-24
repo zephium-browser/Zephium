@@ -39,6 +39,7 @@
     agents = [],
     made = null,
     settling = () => false,
+    reviewAsk = false,
     open: opened = [],
     lead = null,
     centre = null,
@@ -59,6 +60,7 @@
     home: HomeModel;
     /** The requests to the agent on this desk, set among the searches by when they were asked. */
     agents?: readonly AgentRequest[];
+    reviewAsk?: boolean;
     /** Draws what the agent made, by what owns its kinds. */
     made?: MadeView | null;
     /** A stop or an answer was sent for this request and is not settled yet. */
@@ -135,6 +137,7 @@
       shown,
       marked,
       beside,
+      reviewAsk,
     }),
   );
 

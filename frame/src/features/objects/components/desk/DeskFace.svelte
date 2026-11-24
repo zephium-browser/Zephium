@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AgentMade } from "$shared/ipc/desk-agent-wire";
+  import type { DeskAgentMadeV1_Serialize as AgentMade } from "$shared/ipc/bindings";
   import { deskView } from "../../lib/desk";
 
   let { made }: { made: AgentMade } = $props();
@@ -69,13 +69,11 @@
             >{/if}{#if pick.rating}<span class="rate">★ {pick.rating.value}</span>{/if}</span
         >{/each}
     </span>
-  {:else if view?.kind === "document" || view?.kind === "reply"}
-    <span class="prose"
-      >{view.kind === "reply" ? view.text : view.content.paragraphs.join(" ")}</span
-    >
+  {:else if view?.kind === "document"}
+    <span class="prose">{view.content.paragraphs.join(" ")}</span>
   {:else if view?.kind === "code"}
     <span class="code">{view.text.split("\n").slice(0, 6).join("\n")}</span>
-  {/if}
+  {:else}<span class="prose" dir="auto">{made.summary || made.title}</span>{/if}
 </span>
 
 <style>

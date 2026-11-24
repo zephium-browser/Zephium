@@ -1,3 +1,6 @@
+import * as m from "$shared/i18n/messages";
+import { activeAsk, answerChoices } from "$domain/desk-agents";
+import { wayOn } from "./agent";
 import { bounds, snap, type Direction, type FocusStop, type Point } from "$shared/canvas";
 import type { MapNetwork } from "$shared/ipc/bindings";
 import type { Also, Entry, Inside, Opened, Place, ResultsPage, Row, Search } from "$domain/home";
@@ -107,7 +110,7 @@ export type HomeNode =
     }
   | { kind: "reply"; id: string; box: Box; request: AgentRequest }
   | { kind: "made"; id: string; box: Box; request: AgentRequest; made: AgentMade }
-  | { kind: "ask"; id: string; box: Box; request: AgentRequest; ask: AgentAsk }
+  | { kind: "ask"; id: string; box: Box; request: AgentRequest; ask: AgentAsk; review: boolean }
   | { kind: "way"; id: string; box: Box; request: AgentRequest }
   | { kind: "agentFolded"; id: string; box: Box; request: AgentRequest; day: string };
 
@@ -175,6 +178,7 @@ export type View = {
   marked: { search: string; entry: string } | null;
   /** Pictures along each part of a request with its result beside its words, or 0 with it under them. */
   beside?: number;
+  reviewAsk?: boolean;
 };
 
 /** A node before it is placed: its size, where lines meet it, and what grows from it. */
@@ -699,16 +703,11 @@ export function agentFit(room: number): number {
 /** The room a plan takes under a request's words before its parts are known. */
 const PLAN = 3 * (BAND + BAND_GAP) - BAND_GAP;
 
-/** The height of the sheet the agent asks the person in, from what it holds. */
 function askHeight(ask: AgentAsk): number {
-  if (ask.state !== "waiting") return 40;
-  const lines = ask.exact ? Math.min(4, Math.ceil(ask.exact.length / 40)) : 0;
-  const exact = ask.exact ? 8 + 15 + 16 + lines * 18 : 0;
-  const rows = Math.ceil(ask.facts.length / 2);
-  const facts = rows ? 8 + rows * 30 + (rows - 1) * 6 : 0;
-  const wrapped = ask.choices.length > 2 ? 36 : 0;
-  const count = ask.of > 1 ? 22 : 0;
-  return 120 + count + exact + facts + wrapped;
+  if (!activeAsk(ask)) return 40;
+  if (ask.state === "decide_elsewhere") return 184;
+  if (ask.options.length) return 364;
+  return ask.exact !== null ? 288 : ask.facts.length ? 212 : 152;
 }
 
 const visitLine = (visit: AgentVisit, working: boolean): LineState =>
@@ -749,42 +748,57 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
   const working = live(request.state);
   const reqPort = { x: reqBox.x + reqBox.width, y: reqBox.y + AGENT.request.port };
 
-  // Under the request, the one thing it asks of the person, or its way on.
   let under = reqBox.y + reqBox.height + 4;
-  if (request.ask) {
-    const askId = `gk:${rid}`;
-    const height = askHeight(request.ask);
+  const asks = [...request.asks].sort((a, b) => Number(activeAsk(b)) - Number(activeAsk(a)));
+  let previous = head;
+  for (const ask of asks) {
+    const askId = `gk:${rid}/${ask.id}`;
+    const height = askHeight(ask);
     const box = {
       x: reqBox.x + reqBox.width - AGENT.ask.width,
       y: under,
       width: AGENT.ask.width,
       height,
     };
-    lane.nodes.push({ kind: "ask", id: askId, box, request, ask: request.ask });
+    const review = !!view.reviewAsk && ask.state === "decide_elsewhere" && !!ask.elsewhere;
+    lane.nodes.push({ kind: "ask", id: askId, box, request, ask, review });
     lane.parents.push([askId, id]);
-    const ask = request.ask;
-    if (ask.state === "waiting") {
-      const choices = ask.choices.map((choice, n) =>
+    if (activeAsk(ask)) {
+      const controls: { key: string; intent: HomeIntent | null }[] = [
+        ...(review
+          ? [{ key: "review", intent: { kind: "review" as const, request: rid, ask: ask.id } }]
+          : []),
+        ...answerChoices(ask).map((choice) => ({
+          key: String(choice),
+          intent: { kind: "answer" as const, request: rid, ask: ask.id, choice },
+        })),
+        { key: "read", intent: null },
+      ];
+      const choices = controls.map(({ key, intent }, n) =>
         stop(
           askId,
-          { x: box.x + 12 + n * 92, y: box.y + height - 40, width: 84, height: 28 },
-          { kind: "answer", request: rid, ask: ask.id, choice },
-          `gk:${rid}/${choice}`,
+          { x: box.x + 12 + (n % 2) * 120, y: box.y + height - 40, width: 104, height: 28 },
+          intent,
+          `${askId}/${key}`,
         ),
       );
-      choices.forEach((one, n) => {
-        if (n > 0) one.moves.left = choices[n - 1]!.id;
-        if (n < choices.length - 1) one.moves.right = choices[n + 1]!.id;
-        one.moves.up = id;
-      });
-      if (choices[0]) {
-        head.moves.down = choices[0].id;
-        lane.first = choices[0].id;
+      const first = choices[0];
+      if (first) {
+        previous.moves.down = first.id;
+        lane.first ??= first.id;
       }
+      choices.forEach((one, n) => {
+        one.moves.up = previous.id;
+        const before = choices[n - 1];
+        const after = choices[n + 1];
+        if (before) one.moves.left = before.id;
+        if (after) one.moves.right = after.id;
+      });
+      previous = first ?? previous;
     }
     under += height + 8;
   }
-  if (request.end && request.ask?.state !== "waiting") {
+  if (wayOn(request) && !request.asks.some(activeAsk)) {
     const wayId = `gw:${rid}`;
     const box = { x: reqBox.x, y: under, width: reqBox.width, height: AGENT.way.height };
     lane.nodes.push({ kind: "way", id: wayId, box, request });
@@ -795,7 +809,20 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
   }
 
   const all = view.expanded.has(`agent/${rid}`);
-  const parts = all ? request.parts : request.parts.slice(0, PARTS);
+  const groups: AgentPart[] = request.visits.length
+    ? [
+        {
+          id: "/visits",
+          title: m.agent_loose_visits(),
+          state: working ? "working" : "done",
+          now: null,
+          visits: request.visits,
+          found: [],
+        },
+        ...request.parts,
+      ]
+    : request.parts;
+  const parts = all ? groups : groups.slice(0, PARTS);
   const ends: { id: string; at: Point; state: LineState }[] = [];
   // Parts holding the page the agent is on now: the band travels the cable to them.
   const reading = new Set<string>();
@@ -878,7 +905,7 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
       reading.has(line.to) ? { ...line, band: { d: line.d, phase: "in" as const } } : line,
     ),
   );
-  const rest = request.parts.length - PARTS;
+  const rest = groups.length - PARTS;
   if (rest > 0) {
     const mid = `gp:${rid}/more`;
     const foot = top + parts.length * (BAND + BAND_GAP) - BAND_GAP;
@@ -901,8 +928,16 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     x: resultX,
     y: fit.under ? under + 8 : top + PORT - AGENT.reply.port,
     ...AGENT.reply,
+    height:
+      AGENT.reply.height +
+      (request.reply?.points.length ?? 0) * 38 +
+      (request.reply?.figures.length ?? 0) * 54,
   };
-  lane.head = bounds([reqBox, rbox])!;
+  const replyHead = { ...rbox, height: AGENT.reply.height };
+  lane.head =
+    fit.under && (request.asks.some(activeAsk) || (!request.reply && !request.made.length))
+      ? reqBox
+      : bounds([reqBox, replyHead])!;
   lane.reach = bounds([lane.head, { x: reqBox.x, y: top, width: 1, height: PLAN }])!;
   if (request.reply || request.made.length) {
     const replyId = `gr:${rid}`;

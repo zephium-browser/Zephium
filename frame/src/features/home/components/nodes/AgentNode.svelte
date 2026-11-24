@@ -11,7 +11,7 @@
   import type { HomeNode } from "../../lib/layout";
   import { nodeStop } from "../../lib/node";
   import { localDay } from "../../lib/desk-days";
-  import { requestSaid } from "../../lib/agent";
+  import { requestSaid, wayOn } from "../../lib/agent";
   import { clockOf } from "../../lib/time";
 
   let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "agent" }> } } = $props();
@@ -22,7 +22,7 @@
   let working = $derived(live(request.state));
   let said = $derived(requestSaid(request));
   // How it ended is said in full beside its way on, under the words.
-  let ended = $derived(!working && !!request.end);
+  let ended = $derived(!working && !!wayOn(request));
   let settling = $derived(top.settling(request.id));
   // Stopping stands just before the state line, wherever its words end.
   let textHeight = $state(20);
@@ -63,7 +63,7 @@
           class="said">{said.text}</span
         >{/if}
       {#if !working}<span class="time" class:alone={ended}
-          >{clockOf(localDay(request.at).minutes)}</span
+          >{request.at === null ? "" : clockOf(localDay(request.at).minutes)}</span
         >{/if}
     </span>
   </div>

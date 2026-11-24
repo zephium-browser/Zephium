@@ -7,6 +7,8 @@ export type Said = { text: string; tone: "work" | "ask" | "quiet" };
 /** The request's one state line: what it does now, that it needs the person, or how it ended. */
 export function requestSaid(request: AgentRequest): Said {
   switch (request.state) {
+    case "not_started":
+      return { text: m.agent_state_not_started(), tone: "quiet" };
     case "starting":
       return { text: request.now ?? m.agent_state_starting(), tone: "work" };
     case "working":
@@ -39,6 +41,7 @@ export function requestSaid(request: AgentRequest): Said {
 
 /** The one way on from how a request ended, or null when there is none. */
 export function wayOn(request: AgentRequest): string | null {
+  if (request.state === "not_started") return m.agent_way_again();
   const end = request.end;
   if (!end || live(request.state)) return null;
   switch (end.kind) {
@@ -51,7 +54,7 @@ export function wayOn(request: AgentRequest): string | null {
     case "provider":
       return end.fix === "settings" ? m.agent_way_settings() : m.agent_way_later();
     case "unknown":
-      return m.agent_way_check({ site: end.site });
+      return visitAt(request, end.site) ? m.agent_way_check({ site: end.site }) : null;
   }
 }
 
@@ -92,7 +95,6 @@ export const MADE_WORD: Record<MadeKind, () => string> = {
   plan: m.agent_made_plan,
   code: m.agent_made_code,
   picks: m.agent_made_picks,
-  media: m.agent_made_media,
 };
 
 const MINUTES = new Intl.NumberFormat(undefined, {
@@ -109,3 +111,9 @@ const SECONDS = new Intl.NumberFormat(undefined, {
 /** How long it worked, in the larger unit once there is a minute of it. */
 export const duration = (seconds: number) =>
   seconds >= 60 ? MINUTES.format(Math.round(seconds / 60)) : SECONDS.format(seconds);
+
+export function visitAt(request: AgentRequest, host: string) {
+  return [...request.visits, ...request.parts.flatMap((part) => part.visits)].findLast(
+    (one) => one.host === host && one.kind === "page",
+  );
+}

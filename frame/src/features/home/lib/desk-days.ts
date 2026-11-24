@@ -26,11 +26,12 @@ export function deskDays(model: HomeModel, requests: readonly AgentRequest[]): D
   if (!requests.length) return days;
   const byDay = new Map<string, DeskEntry[]>(days.map((day) => [day.key, [...day.entries]]));
   for (const request of requests) {
-    const { key, minutes } = localDay(request.at);
+    const { key, minutes } =
+      request.at === null ? { key: model.today.key, minutes: -1 } : localDay(request.at);
     const entries = byDay.get(key) ?? [];
     byDay.set(key, entries);
     const at = entries.findIndex((entry) =>
-      entry.kind === "agent" ? entry.request.at <= request.at : entry.at <= minutes,
+      entry.kind === "agent" ? (entry.request.at ?? -1) <= (request.at ?? -1) : entry.at <= minutes,
     );
     entries.splice(at === -1 ? entries.length : at, 0, {
       kind: "agent",
