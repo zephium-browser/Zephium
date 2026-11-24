@@ -57,8 +57,7 @@ fn record_presence(profile: ProfileId, present: bool) {
     any(target_os = "macos", target_os = "windows")
 ))]
 fn load_presence() -> bool {
-    // Exactly what a run treats as usable: anything else already falls back.
-    zephium_agentic::load_development_typesafe_credential().is_ok()
+    zephium_agentic::lead::keys::typesafe_present().unwrap_or(false)
 }
 
 #[cfg(not(all(

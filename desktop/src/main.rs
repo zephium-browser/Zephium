@@ -87,7 +87,8 @@ fn main() -> std::process::ExitCode {
     {
         use std::io::Write as _;
         let started = std::time::Instant::now();
-        let available = zephium_agentic::load_macos_development_openai_credential().is_ok();
+        let available =
+            zephium_agentic::load_macos_development_openai_credential("app.zephium").is_ok();
         let _ = writeln!(
             std::io::stderr(),
             "keychain_check available={available} elapsed_ms={}",

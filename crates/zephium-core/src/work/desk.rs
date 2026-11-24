@@ -1,9 +1,11 @@
 //! A desk's durable searches, pages and pictures. Host-only: these records
 //! carry addresses, so they are never decoded from IPC or sent to the frame.
-use super::environment::WorkEnvironmentSummary;
+use super::environment::{
+    valid_work_coordinates, WorkEnvironmentSummary, MAX_ENVIRONMENT_ELEMENTS,
+};
 use super::*;
 use crate::home::{PageRow, SearchId, SearchKind};
-use crate::ids::{ItemId, ProfileId, SpaceId};
+use crate::ids::{ItemId, ProfileId, ResourceId, SpaceId};
 use crate::search::SearchEngine;
 use sha2::{Digest, Sha256};
 
@@ -747,6 +749,148 @@ pub struct TabDesk {
     pub page: DeskPageId,
 }
 
+pub const MAX_DESK_THING_TITLE_BYTES: usize = 1024;
+pub const MAX_DESK_PLACEMENT_CHANGES: usize = 64;
+pub const MAX_DESK_NON_REQUEST_ELEMENTS: usize = MAX_ENVIRONMENT_ELEMENTS - MAX_DESK_AGENTS;
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DeskThingRef {
+    Search {
+        #[serde(with = "search_hex")]
+        #[cfg_attr(feature = "ipc-types", specta(type = String))]
+        search: SearchId,
+    },
+    Request {
+        request: WorkId,
+    },
+    Page {
+        page: DeskPageId,
+    },
+    Element {
+        element: WorkElementId,
+    },
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskThingKind {
+    Note,
+    Checklist,
+    Table,
+    Calendar,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskPlacementChange {
+    pub thing: DeskThingRef,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub fn validate_desk_placement_count(count: usize) -> Result<(), WorkError> {
+    if count > MAX_DESK_PLACEMENT_CHANGES {
+        return Err(WorkError::Capacity);
+    }
+    if count == 0 {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeskViewChange {
+    Place { changes: Vec<DeskPlacementChange> },
+    Tidy { things: Vec<DeskThingRef> },
+}
+
+impl DeskViewChange {
+    pub fn validate(&self) -> Result<(), WorkError> {
+        match self {
+            Self::Place { changes } => {
+                validate_desk_placement_count(changes.len())?;
+                if changes
+                    .iter()
+                    .any(|change| !valid_work_coordinates(change.x, change.y))
+                {
+                    return Err(WorkError::Invalid);
+                }
+                Ok(())
+            }
+            Self::Tidy { things } => validate_desk_placement_count(things.len()),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeskAttachmentEdit {
+    Add {
+        resource_kind: DeskThingKind,
+        resource: ResourceId,
+    },
+    Remove {
+        element: WorkElementId,
+    },
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
+pub struct DeskSearchPlacement {
+    #[serde(with = "search_hex")]
+    #[cfg_attr(feature = "ipc-types", specta(type = String))]
+    pub search: SearchId,
+    pub placement: Option<DeskPoint>,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
+pub struct DeskPagePlacement {
+    pub page: DeskPageId,
+    pub placement: Option<DeskPoint>,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
+pub struct DeskRequestPlacement {
+    pub request: WorkId,
+    pub placement: Option<DeskPoint>,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
+pub struct DeskThing {
+    pub element: WorkElementId,
+    pub kind: DeskThingKind,
+    pub resource: ResourceId,
+    pub title: String,
+    pub placement: Option<DeskPoint>,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
+pub struct DeskCanvas {
+    pub id: WorkEnvironmentId,
+    pub view_revision: WorkRevision,
+    pub searches: Vec<DeskSearchPlacement>,
+    pub pages: Vec<DeskPagePlacement>,
+    pub requests: Vec<DeskRequestPlacement>,
+    pub things: Vec<DeskThing>,
+}
+
 /// Host-only desk operations. Never decoded from IPC or model output: the
 /// application actor admits each one for the profile and Space it owns.
 #[derive(Clone)]
@@ -848,6 +992,23 @@ pub enum DeskCall {
     },
     ContentsWithSummary {
         id: WorkEnvironmentId,
+    },
+    Canvas {
+        id: WorkEnvironmentId,
+        space: SpaceId,
+    },
+    CanvasView {
+        id: WorkEnvironmentId,
+        space: SpaceId,
+        expected: WorkRevision,
+        edit: DeskViewChange,
+    },
+    CanvasAttachment {
+        id: WorkEnvironmentId,
+        space: SpaceId,
+        command: WorkCommandId,
+        edit: DeskAttachmentEdit,
+        note: Result<bool, WorkError>,
     },
     SearchSave {
         environment: WorkEnvironmentId,
@@ -962,6 +1123,7 @@ impl DeskCall {
         match self {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
+            Self::CanvasView { edit, .. } => edit.validate(),
             Self::AgentContext { items, .. } => validate_desk_agent_context(items),
             Self::AgentAgain { orphaned, .. }
             | Self::AgentContinue { orphaned, .. }
@@ -1146,6 +1308,11 @@ pub enum DeskReply {
     TabPages(DeskTabPages),
     TabClaims(DeskTabClaims),
     Contents(Box<DeskContents>),
+    Canvas(Box<DeskCanvas>),
+    CanvasApplied {
+        view_revision: WorkRevision,
+        replayed: bool,
+    },
     Saved,
     Picture {
         mime: DeskPictureMime,

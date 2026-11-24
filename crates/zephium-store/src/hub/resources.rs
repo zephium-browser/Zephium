@@ -47,15 +47,16 @@ fn kind(value: ResourceKind) -> &'static str {
         ResourceKind::Media => "media",
     }
 }
-fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> {
+pub(super) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> {
     conn.query_row(
-        "SELECT id,revision,created_at,updated_at,trashed,body FROM user_resources WHERE id=?1",
-        [id],
+        "SELECT id,revision,created_at,updated_at,trashed,
+                CASE WHEN length(CAST(body AS BLOB))<=?2 THEN body END
+         FROM user_resources WHERE id=?1",
+        params![id, MAX_RESOURCE_BODY_BYTES],
         |row| {
-            let body: String = row.get(5)?;
-            if body.len() > MAX_RESOURCE_BODY_BYTES {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
+            let body = row
+                .get::<_, Option<String>>(5)?
+                .ok_or(rusqlite::Error::InvalidQuery)?;
             let draft: ResourceDraft =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if !draft.validate() {

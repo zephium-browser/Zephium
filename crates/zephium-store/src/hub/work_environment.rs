@@ -3,6 +3,8 @@ use super::{db, read as read_objective};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 const MAX_ENVIRONMENT_VIEW_BYTES: usize = 65_536;
+const MAX_ENVIRONMENT_COMMANDS: usize = 8_192;
+const MAX_ENVIRONMENT_CHECKPOINTS: usize = 64;
 
 use zephium_core::{
     ids::ProfileId,
@@ -153,6 +155,10 @@ fn validate_reference(
             if !super::desk_store::search_on_desk(tx, environment, *search)? {
                 return Err(WorkError::NotFound);
             }
+        }
+        WorkEnvironmentReference::DeskPage { .. }
+        | WorkEnvironmentReference::DeskResource { .. } => {
+            return Err(WorkError::Invalid);
         }
         WorkEnvironmentReference::Artifact {
             objective,
@@ -533,23 +539,9 @@ fn command_apply(
         return Err(WorkError::Capacity);
     }
     let digest = Sha256::digest(bytes).to_vec();
-    let receipt: Option<(Vec<u8>, String, i64, i64)> = tx.query_row(
-        "SELECT digest,environment_id,revision,view_revision FROM work_environment_commands WHERE command_id=?1",
-        [command.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).optional().map_err(db)?;
-    if let Some((previous, id, revision, view_revision)) = receipt {
-        if previous != digest {
-            return Err(WorkError::Conflict);
-        }
-        let id = WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable)?;
-        let applied_revision = u64::try_from(revision)
-            .ok()
-            .and_then(WorkRevision::new)
-            .ok_or(WorkError::Unavailable)?;
-        let applied_view_revision = u64::try_from(view_revision)
-            .ok()
-            .and_then(WorkRevision::new)
-            .ok_or(WorkError::Unavailable)?;
+    if let Some((id, applied_revision, applied_view_revision)) =
+        command_receipt(tx, command, &digest)?
+    {
         return Ok((
             WorkEnvironmentReply::Applied {
                 command,
@@ -561,14 +553,7 @@ fn command_apply(
             false,
         ));
     }
-    let receipts: usize = tx
-        .query_row("SELECT count(*) FROM work_environment_commands", [], |r| {
-            r.get(0)
-        })
-        .map_err(db)?;
-    if receipts >= 8192 {
-        return Err(WorkError::Capacity);
-    }
+    require_command_capacity(tx)?;
     let creating = matches!(intent, WorkEnvironmentIntent::Create { .. });
     let retitled = creating
         || matches!(
@@ -620,8 +605,7 @@ fn command_apply(
         )
         .map_err(db)?;
     }
-    tx.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES (?1,?2,?3,?4,?5)",
-        params![command.to_string(), digest, snapshot.id.to_string(), snapshot.revision.get() as i64, snapshot.view.revision.get() as i64]).map_err(db)?;
+    record_command(tx, command, &digest, &snapshot)?;
     Ok((
         WorkEnvironmentReply::Applied {
             command,
@@ -634,25 +618,61 @@ fn command_apply(
     ))
 }
 
-/// The identity is (environment, expected view revision), not a reusable random
-/// command ID. Pruned identities remain stale forever because revisions never
-/// decrease, including after removal, archive and restore.
-fn checkpoint(
+pub(super) fn command_receipt(
     tx: &Transaction<'_>,
-    profile: ProfileId,
-    id: WorkEnvironmentId,
-    expected: WorkRevision,
-    view: WorkEnvironmentView,
-) -> Result<(WorkEnvironmentReply, bool), WorkError> {
-    let mut current = read(tx, profile, id)?;
-    let bytes = serde_json::to_vec(&view).map_err(|_| WorkError::Invalid)?;
-    if bytes.len() > 65536 {
+    command: WorkCommandId,
+    digest: &[u8],
+) -> Result<Option<(WorkEnvironmentId, WorkRevision, WorkRevision)>, WorkError> {
+    let receipt: Option<(Vec<u8>, String, i64, i64)> = tx.query_row(
+        "SELECT digest,environment_id,revision,view_revision FROM work_environment_commands WHERE command_id=?1",
+        [command.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+    ).optional().map_err(db)?;
+    receipt
+        .map(|(previous, id, revision, view_revision)| {
+            if previous != digest {
+                return Err(WorkError::Conflict);
+            }
+            Ok((
+                WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable)?,
+                super::revision(revision).map_err(|_| WorkError::Unavailable)?,
+                super::revision(view_revision).map_err(|_| WorkError::Unavailable)?,
+            ))
+        })
+        .transpose()
+}
+
+pub(super) fn require_command_capacity(tx: &Transaction<'_>) -> Result<(), WorkError> {
+    let receipts: usize = tx
+        .query_row("SELECT count(*) FROM work_environment_commands", [], |r| {
+            r.get(0)
+        })
+        .map_err(db)?;
+    if receipts >= MAX_ENVIRONMENT_COMMANDS {
         return Err(WorkError::Capacity);
     }
-    let digest = Sha256::digest(bytes).to_vec();
+    Ok(())
+}
+
+pub(super) fn record_command(
+    tx: &Transaction<'_>,
+    command: WorkCommandId,
+    digest: &[u8],
+    snapshot: &WorkEnvironmentSnapshot,
+) -> Result<(), WorkError> {
+    tx.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES (?1,?2,?3,?4,?5)",
+        params![command.to_string(), digest, snapshot.id.to_string(), snapshot.revision.get() as i64, snapshot.view.revision.get() as i64]).map_err(db)?;
+    Ok(())
+}
+
+pub(super) fn checkpoint_receipt(
+    tx: &Transaction<'_>,
+    current: &WorkEnvironmentSnapshot,
+    expected: WorkRevision,
+    digest: &[u8],
+) -> Result<(WorkRevision, bool), WorkError> {
     let receipt: Option<(Vec<u8>, i64)> = tx.query_row(
         "SELECT digest,applied_revision FROM work_environment_checkpoints WHERE environment_id=?1 AND expected_revision=?2",
-        params![id.to_string(), expected.get() as i64], |r| Ok((r.get(0)?,r.get(1)?)),
+        params![current.id.to_string(), expected.get() as i64], |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional().map_err(db)?;
     let applied = expected.next()?;
     if let Some((previous, revision)) = receipt {
@@ -662,35 +682,65 @@ fn checkpoint(
         if revision != applied.get() as i64 || current.view.revision < applied {
             return Err(WorkError::Unavailable);
         }
-        return Ok((
-            WorkEnvironmentReply::Checkpointed {
-                expected,
-                applied_view_revision: applied,
-                replayed: true,
-                snapshot: Box::new(current),
-            },
-            false,
-        ));
+        return Ok((applied, true));
     }
     if current.lifecycle != WorkLifecycle::Active || current.view.revision != expected {
         return Err(WorkError::Conflict);
     }
-    current.view = view;
-    current.view.revision = applied;
-    current.validate()?;
-    write(tx, &current, false)?;
-    // Retain at most 64 exact receipts for this environment. This is not silent
-    // random-command eviction: older expected revisions are permanently stale.
-    tx.execute("DELETE FROM work_environment_checkpoints WHERE environment_id=?1 AND expected_revision NOT IN (SELECT expected_revision FROM work_environment_checkpoints WHERE environment_id=?1 ORDER BY expected_revision DESC LIMIT 63)", [id.to_string()]).map_err(db)?;
-    tx.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES (?1,?2,?3,?4)", params![id.to_string(),expected.get() as i64,digest,applied.get() as i64]).map_err(db)?;
+    Ok((applied, false))
+}
+
+pub(super) fn record_checkpoint(
+    tx: &Transaction<'_>,
+    current: &WorkEnvironmentSnapshot,
+    expected: WorkRevision,
+    digest: &[u8],
+) -> Result<(), WorkError> {
+    write(tx, current, false)?;
+    // Older expected revisions stay stale after their receipts are pruned.
+    tx.execute("DELETE FROM work_environment_checkpoints WHERE environment_id=?1 AND expected_revision NOT IN (SELECT expected_revision FROM work_environment_checkpoints WHERE environment_id=?1 ORDER BY expected_revision DESC LIMIT ?2)", params![current.id.to_string(), MAX_ENVIRONMENT_CHECKPOINTS - 1]).map_err(db)?;
+    tx.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES (?1,?2,?3,?4)", params![current.id.to_string(),expected.get() as i64,digest,current.view.revision.get() as i64]).map_err(db)?;
+    Ok(())
+}
+
+fn checkpoint(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+    expected: WorkRevision,
+    mut view: WorkEnvironmentView,
+) -> Result<(WorkEnvironmentReply, bool), WorkError> {
+    let mut current = read(tx, profile, id)?;
+    let bytes = serde_json::to_vec(&view).map_err(|_| WorkError::Invalid)?;
+    if bytes.len() > MAX_ENVIRONMENT_VIEW_BYTES {
+        return Err(WorkError::Capacity);
+    }
+    let digest = Sha256::digest(bytes);
+    let (applied, replayed) = checkpoint_receipt(tx, &current, expected, &digest)?;
+    if !replayed {
+        let desk: std::collections::BTreeMap<_, _> = current
+            .view
+            .placements
+            .iter()
+            .filter(|place| place.revision == WORK_PLACEMENT_DESK_ABSOLUTE)
+            .map(|place| (place.element, place.clone()))
+            .collect();
+        view.placements.retain(|place| {
+            place.revision != WORK_PLACEMENT_DESK_ABSOLUTE && !desk.contains_key(&place.element)
+        });
+        view.placements.extend(desk.into_values());
+        current.view = view;
+        current.view.revision = applied;
+        record_checkpoint(tx, &current, expected, &digest)?;
+    }
     Ok((
         WorkEnvironmentReply::Checkpointed {
             expected,
             applied_view_revision: applied,
-            replayed: false,
+            replayed,
             snapshot: Box::new(current),
         },
-        true,
+        !replayed,
     ))
 }
 

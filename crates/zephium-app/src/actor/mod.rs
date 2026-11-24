@@ -1296,7 +1296,8 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
                 done.finish(Err(crate::home::ResultsRefusal::Unavailable))
             }
             crate::home::HomeCommand::Records { done } => done.finish(None),
-            crate::home::HomeCommand::Desk { done, .. } => {
+            crate::home::HomeCommand::Desk { done, .. }
+            | crate::home::HomeCommand::DeskNotes { done, .. } => {
                 done.finish(zephium_ipc::desk::DeskResponseV1::Error {
                     error: zephium_ipc::work::WorkFailureV1::Unavailable,
                 })

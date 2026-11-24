@@ -361,7 +361,8 @@ async fn live_public_synthesis_publishes_review_artifact_and_reopens_store() {
     };
     // Load the development key and networking libraries before the approved
     // attempt deadline starts. Nothing secret enters the Work or report.
-    let credential = zephium_agentic::load_macos_development_openai_credential().unwrap();
+    let credential =
+        zephium_agentic::load_macos_development_openai_credential("app.zephium").unwrap();
     let transport =
         AgentProviderTransport::try_new(AgentProviderTransportConfig::STANDARD).unwrap();
     let model = OpenAiWorkSynthesizer::try_new(

@@ -466,7 +466,7 @@ pub(super) fn replay_agent_turn(
             std::thread::Builder::new()
                 .stack_size(PROVIDER_THREAD_STACK_BYTES)
                 .spawn(move || -> Result<Vec<(usize, bool)>, Error> {
-                    let key = load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?;
+                    let key = load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY).map_err(|_| Error::Keychain)?;
                     let transport =
                         AgentProviderTransport::try_new(AgentProviderTransportConfig::STANDARD)
                             .map_err(|_| Error::Runtime)?;
@@ -605,7 +605,8 @@ fn run_mode(mode: Mode) -> Result<(), super::ProbeFailure> {
     }
     let blocker = super::work_application::seeded_blocker(data.path())?;
     // Credentials never enter Work, model context, diagnostics or serialized reports.
-    let planning_key = load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?;
+    let planning_key = load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| Error::Keychain)?;
     let browser_keys = (0..if matches!(
         mode,
         Mode::Agent
@@ -632,7 +633,7 @@ fn run_mode(mode: Mode) -> Result<(), super::ProbeFailure> {
     } else {
         4
     })
-        .map(|_| load_macos_probe_openai_credential())
+        .map(|_| load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Keychain)?;
     let owner_store = store.clone();
@@ -2443,14 +2444,15 @@ async fn agent_workflow(
             fault.dropped
         );
     });
-    let link_primary =
-        tokio::task::spawn_blocking(zephium_agentic::load_macos_development_typesafe_credential)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|key| {
-                zephium_agentic::JevDecisionClient::direct(transport.clone(), key).ok()
-            });
+    let link_primary = tokio::task::spawn_blocking(|| {
+        zephium_agentic::load_macos_development_typesafe_credential(
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport.clone(), key).ok());
     let agent = agent
         .with_link_decisions(
             link_primary,
@@ -2504,12 +2506,15 @@ async fn agent_workflow(
     )
     .map_err(|_| "search_provider")?
     .with_public_response_retention();
-    let primary =
-        tokio::task::spawn_blocking(zephium_agentic::load_macos_development_typesafe_credential)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok());
+    let primary = tokio::task::spawn_blocking(|| {
+        zephium_agentic::load_macos_development_typesafe_credential(
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok());
     let search = search
         .with_decision_ranking(
             primary,
@@ -2637,10 +2642,12 @@ async fn agent_workflow(
                     async move {
                         let key = match key {
                             Some(key) => key,
-                            None => tokio::task::spawn_blocking(load_macos_probe_openai_credential)
-                                .await
-                                .map_err(|_| WorkError::Unavailable)?
-                                .map_err(|_| WorkError::Unavailable)?,
+                            None => tokio::task::spawn_blocking(|| {
+                                load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+                            })
+                            .await
+                            .map_err(|_| WorkError::Unavailable)?
+                            .map_err(|_| WorkError::Unavailable)?,
                         };
                         let _ = writeln!(
                             std::io::stdout().lock(),

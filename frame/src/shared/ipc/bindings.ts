@@ -704,7 +704,7 @@ export const commands = {
 	searches: HomeSearchV1_Serialize[],
 	desk?: HomeDeskV1 | null,
 } | null>("home_snapshot"),
-	deskCall: (intent: DeskIntentV1) => __TAURI_INVOKE<DeskResponseV1>("desk_call", { intent }),
+	deskCall: (intent: DeskIntentV1_Deserialize) => __TAURI_INVOKE<DeskResponseV1_Serialize>("desk_call", { intent }),
 	deskAgentCall: (intent: DeskAgentIntentV1_Deserialize) => __TAURI_INVOKE<DeskAgentResponseV1_Serialize>("desk_agent_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
@@ -1583,20 +1583,105 @@ export type DeskAgentsChangedV1 = {
 	desk: WorkEnvironmentId,
 };
 
+export type DeskCanvas = DeskCanvas_Serialize | DeskCanvas_Deserialize;
+
+export type DeskCanvas_Deserialize = {
+	id: WorkEnvironmentId,
+	view_revision: WorkRevision,
+	searches: DeskSearchPlacement_Deserialize[],
+	pages: DeskPagePlacement[],
+	requests: DeskRequestPlacement[],
+	things: DeskThing[],
+};
+
+export type DeskCanvas_Serialize = {
+	id: WorkEnvironmentId,
+	view_revision: WorkRevision,
+	searches: DeskSearchPlacement_Serialize[],
+	pages: DeskPagePlacement[],
+	requests: DeskRequestPlacement[],
+	things: DeskThing[],
+};
+
 export type DeskContextItem = DeskContextItem_Serialize | DeskContextItem_Deserialize;
 
 export type DeskContextItem_Deserialize = ({ kind: "element"; element: WorkElementId }) & { artifact?: never; execution?: never; page?: never; search?: never; work?: never } | ({ kind: "search"; search: string }) & { artifact?: never; element?: never; execution?: never; page?: never; work?: never } | ({ kind: "page"; page: DeskPageId }) & { artifact?: never; element?: never; execution?: never; search?: never; work?: never } | ({ kind: "artifact"; work: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { element?: never; page?: never; search?: never };
 
 export type DeskContextItem_Serialize = ({ kind: "element"; element: WorkElementId }) & { artifact?: never; execution?: never; page?: never; search?: never; work?: never } | ({ kind: "search"; search: string }) & { artifact?: never; element?: never; execution?: never; page?: never; work?: never } | ({ kind: "page"; page: DeskPageId }) & { artifact?: never; element?: never; execution?: never; search?: never; work?: never } | ({ kind: "artifact"; work: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { element?: never; page?: never; search?: never };
 
-export type DeskIntentV1 = { kind: "list"; after: WorkEnvironmentId | null; limit: number } | { kind: "create"; title: string } | { kind: "open"; id: WorkEnvironmentId } | { kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string } | { kind: "confirm_delete"; id: WorkEnvironmentId } | { kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision } | { kind: "find"; query: string; limit: number } | { kind: "held_list"; after: string | null; limit: number } | { kind: "held_delete"; key: string; confirmation: WorkRevision } | { kind: "held_move"; key: string; confirmation: WorkRevision; space: string } | { kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId };
+export type DeskIntentV1 = DeskIntentV1_Serialize | DeskIntentV1_Deserialize;
+
+export type DeskIntentV1_Deserialize = ({ kind: "list"; after: WorkEnvironmentId | null; limit: number }) & { changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "create"; title: string }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never } | ({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; space?: never; things?: never } | ({ kind: "confirm_delete"; id: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "find"; query: string; limit: number }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_list"; after: string | null; limit: number }) & { changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_delete"; key: string; confirmation: WorkRevision }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; id?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_move"; key: string; confirmation: WorkRevision; space: string }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; id?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; things?: never; title?: never } | ({ kind: "contents"; desk: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "place"; desk: WorkEnvironmentId; expected: WorkRevision; changes: DeskPlacementChange_Deserialize[] }) & { after?: never; command?: never; confirmation?: never; element?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "tidy"; desk: WorkEnvironmentId; expected: WorkRevision; things: DeskThingRef_Deserialize[] }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; title?: never } | ({ kind: "add"; desk: WorkEnvironmentId; command: WorkCommandId; resource_kind: DeskThingKind; resource: ResourceId }) & { after?: never; changes?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "remove"; desk: WorkEnvironmentId; command: WorkCommandId; element: WorkElementId }) & { after?: never; changes?: never; confirmation?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never };
+
+export type DeskIntentV1_Serialize = ({ kind: "list"; after: WorkEnvironmentId | null; limit: number }) & { changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "create"; title: string }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never } | ({ kind: "open"; id: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; space?: never; things?: never } | ({ kind: "confirm_delete"; id: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "find"; query: string; limit: number }) & { after?: never; changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_list"; after: string | null; limit: number }) & { changes?: never; command?: never; confirmation?: never; desk?: never; element?: never; expected?: never; id?: never; key?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_delete"; key: string; confirmation: WorkRevision }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; id?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "held_move"; key: string; confirmation: WorkRevision; space: string }) & { after?: never; changes?: never; command?: never; desk?: never; element?: never; expected?: never; id?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; things?: never; title?: never } | ({ kind: "contents"; desk: WorkEnvironmentId }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "place"; desk: WorkEnvironmentId; expected: WorkRevision; changes: DeskPlacementChange_Serialize[] }) & { after?: never; command?: never; confirmation?: never; element?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "tidy"; desk: WorkEnvironmentId; expected: WorkRevision; things: DeskThingRef_Serialize[] }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; title?: never } | ({ kind: "add"; desk: WorkEnvironmentId; command: WorkCommandId; resource_kind: DeskThingKind; resource: ResourceId }) & { after?: never; changes?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "remove"; desk: WorkEnvironmentId; command: WorkCommandId; element: WorkElementId }) & { after?: never; changes?: never; confirmation?: never; expected?: never; id?: never; key?: never; limit?: never; page?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never } | ({ kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId }) & { after?: never; changes?: never; command?: never; confirmation?: never; element?: never; expected?: never; id?: never; key?: never; limit?: never; query?: never; resource?: never; resource_kind?: never; revision?: never; space?: never; things?: never; title?: never };
 
 /** One page opened on a desk; outlives the tab that showed it. */
 export type DeskPageId = string;
 
-export type DeskResponseV1 = { kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number } | { kind: "selected"; id: WorkEnvironmentId } | { kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision } | { kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number } | { kind: "erased"; files_pending: boolean; held: number } | { kind: "found"; desks: WorkEnvironmentSummary[]; held: number } | { kind: "held"; desks: HeldDeskV1[]; next: string | null } | { kind: "applied" } | { kind: "error"; error: WorkFailureV1 };
+export type DeskPagePlacement = {
+	page: DeskPageId,
+	placement: DeskPoint | null,
+};
+
+export type DeskPlacementChange = DeskPlacementChange_Serialize | DeskPlacementChange_Deserialize;
+
+export type DeskPlacementChange_Deserialize = {
+	thing: DeskThingRef_Deserialize,
+	x: number,
+	y: number,
+};
+
+export type DeskPlacementChange_Serialize = {
+	thing: DeskThingRef_Serialize,
+	x: number,
+	y: number,
+};
+
+export type DeskPoint = {
+	x: number,
+	y: number,
+};
+
+export type DeskRequestPlacement = {
+	request: WorkId,
+	placement: DeskPoint | null,
+};
+
+export type DeskResponseV1 = DeskResponseV1_Serialize | DeskResponseV1_Deserialize;
+
+export type DeskResponseV1_Deserialize = ({ kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; id?: never; replayed?: never; revision?: never; unreadable?: never; view_revision?: never } | ({ kind: "selected"; id: WorkEnvironmentId }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number }) & { contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; revision?: never; selected?: never; view_revision?: never } | ({ kind: "erased"; files_pending: boolean; held: number }) & { confirmation?: never; contents?: never; desks?: never; error?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "found"; desks: WorkEnvironmentSummary[]; held: number }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "held"; desks: HeldDeskV1[]; next: string | null }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; held?: never; id?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "contents"; contents: DeskCanvas_Deserialize }) & { confirmation?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "canvas_applied"; view_revision: WorkRevision; replayed: boolean }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; revision?: never; selected?: never; unreadable?: never } | ({ kind: "applied" }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "error"; error: WorkFailureV1 }) & { confirmation?: never; contents?: never; desks?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never };
+
+export type DeskResponseV1_Serialize = ({ kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; id?: never; replayed?: never; revision?: never; unreadable?: never; view_revision?: never } | ({ kind: "selected"; id: WorkEnvironmentId }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number }) & { contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; next?: never; replayed?: never; revision?: never; selected?: never; view_revision?: never } | ({ kind: "erased"; files_pending: boolean; held: number }) & { confirmation?: never; contents?: never; desks?: never; error?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "found"; desks: WorkEnvironmentSummary[]; held: number }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "held"; desks: HeldDeskV1[]; next: string | null }) & { confirmation?: never; contents?: never; error?: never; files_pending?: never; held?: never; id?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "contents"; contents: DeskCanvas_Serialize }) & { confirmation?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "canvas_applied"; view_revision: WorkRevision; replayed: boolean }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; revision?: never; selected?: never; unreadable?: never } | ({ kind: "applied" }) & { confirmation?: never; contents?: never; desks?: never; error?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never } | ({ kind: "error"; error: WorkFailureV1 }) & { confirmation?: never; contents?: never; desks?: never; files_pending?: never; held?: never; id?: never; next?: never; replayed?: never; revision?: never; selected?: never; unreadable?: never; view_revision?: never };
 
 export type DeskSaveRefusal = "capacity" | "unavailable" | "conflict" | "corrupt";
+
+export type DeskSearchPlacement = DeskSearchPlacement_Serialize | DeskSearchPlacement_Deserialize;
+
+export type DeskSearchPlacement_Deserialize = {
+	search: string,
+	placement: DeskPoint | null,
+};
+
+export type DeskSearchPlacement_Serialize = {
+	search: string,
+	placement: DeskPoint | null,
+};
+
+export type DeskThing = {
+	element: WorkElementId,
+	kind: DeskThingKind,
+	resource: ResourceId,
+	title: string,
+	placement: DeskPoint | null,
+};
+
+export type DeskThingKind = "note" | "checklist" | "table" | "calendar";
+
+export type DeskThingRef = DeskThingRef_Serialize | DeskThingRef_Deserialize;
+
+export type DeskThingRef_Deserialize = ({ search: string }) & { element?: never; page?: never; request?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never };
+
+export type DeskThingRef_Serialize = ({ search: string }) & { element?: never; page?: never; request?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never };
 
 /**
  *  Split divider hit-strip in window logical coordinates; the chrome renders
@@ -5829,6 +5914,7 @@ export type WorkElementPlacement_Deserialize = {
 	 *  0: an absolute position from before lanes, which the canvas re-derives;
 	 *  2: `x, y` are the card's offset from its lane-derived position.
 	 *  3: the person pinned the block relative to its result's corner.
+	 *  4: an absolute position on the desk.
 	 */
 	revision?: number,
 };
@@ -5847,6 +5933,7 @@ export type WorkElementPlacement_Serialize = {
 	 *  0: an absolute position from before lanes, which the canvas re-derives;
 	 *  2: `x, y` are the card's offset from its lane-derived position.
 	 *  3: the person pinned the block relative to its result's corner.
+	 *  4: an absolute position on the desk.
 	 */
 	revision?: number,
 };
@@ -5917,63 +6004,63 @@ export type WorkEnvironmentIntent_Serialize = ({ kind: "create"; space: SpaceId;
 
 export type WorkEnvironmentReference = WorkEnvironmentReference_Serialize | WorkEnvironmentReference_Deserialize;
 
-export type WorkEnvironmentReference_Deserialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+export type WorkEnvironmentReference_Deserialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A retained result from one historical execution, not a mutable copy or
  *  a capability to rerun its producer.
  */
-({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One subject inside an immutable artifact, addressed by index. */
-({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One finding inside an immutable artifact, addressed by index. */
-({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  One cited source entry inside an immutable sources artifact. A card,
  *  never a navigation grant: opening it goes through the ordinary pane.
  */
-({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A folder the person placed on this canvas. Runs started here may
  *  read and, with approval, change files inside it; the application
  *  admitted the path before it was placed.
  */
-({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A public link the person placed on this canvas: a card and a page
  *  the agent may read, never a navigation grant by itself.
  */
-({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; tab?: never } |
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never } |
 /**  A search asked on this desk, held in its own record. */
-({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; tab?: never; title?: never; url?: never };
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; tab?: never; title?: never; url?: never };
 
-export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A retained result from one historical execution, not a mutable copy or
  *  a capability to rerun its producer.
  */
-({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One subject inside an immutable artifact, addressed by index. */
-({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**  One finding inside an immutable artifact, addressed by index. */
-({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  One cited source entry inside an immutable sources artifact. A card,
  *  never a navigation grant: opening it goes through the ordinary pane.
  */
-({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; path?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A folder the person placed on this canvas. Runs started here may
  *  read and, with approval, change files inside it; the application
  *  admitted the path before it was placed.
  */
-({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; resource?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A public link the person placed on this canvas: a card and a page
  *  the agent may read, never a navigation grant by itself.
  */
-({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; search?: never; tab?: never } |
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never } |
 /**  A search asked on this desk, held in its own record. */
-({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; tab?: never; title?: never; url?: never };
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; tab?: never; title?: never; url?: never };
 
 export type WorkEnvironmentReply = WorkEnvironmentReply_Serialize | WorkEnvironmentReply_Deserialize;
 

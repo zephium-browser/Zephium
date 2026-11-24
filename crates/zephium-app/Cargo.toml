@@ -66,6 +66,7 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalizati
 
 [dev-dependencies]
 zephium-agent-model-catalog.workspace = true
+zephium-credentials.workspace = true
 serde_json.workspace = true
 zephium-store = { workspace = true, features = ["work-execution"] }
 tempfile.workspace = true

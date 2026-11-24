@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use zephium_core::ids::ResourceId;
+use zephium_core::work::desk::{DeskCanvas, DeskPlacementChange, DeskThingKind, DeskThingRef};
 use zephium_core::work::environment::WorkEnvironmentSummary;
-use zephium_core::work::{DeskPageId, WorkEnvironmentId, WorkRevision};
+use zephium_core::work::{
+    DeskPageId, WorkCommandId, WorkElementId, WorkEnvironmentId, WorkRevision,
+};
 
 #[derive(Clone, Debug, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -45,6 +49,30 @@ pub enum DeskIntentV1 {
         confirmation: WorkRevision,
         space: String,
     },
+    Contents {
+        desk: WorkEnvironmentId,
+    },
+    Place {
+        desk: WorkEnvironmentId,
+        expected: WorkRevision,
+        changes: Vec<DeskPlacementChange>,
+    },
+    Tidy {
+        desk: WorkEnvironmentId,
+        expected: WorkRevision,
+        things: Vec<DeskThingRef>,
+    },
+    Add {
+        desk: WorkEnvironmentId,
+        command: WorkCommandId,
+        resource_kind: DeskThingKind,
+        resource: ResourceId,
+    },
+    Remove {
+        desk: WorkEnvironmentId,
+        command: WorkCommandId,
+        element: WorkElementId,
+    },
     OpenPage {
         desk: WorkEnvironmentId,
         page: DeskPageId,
@@ -83,6 +111,13 @@ pub enum DeskResponseV1 {
     Held {
         desks: Vec<HeldDeskV1>,
         next: Option<String>,
+    },
+    Contents {
+        contents: DeskCanvas,
+    },
+    CanvasApplied {
+        view_revision: WorkRevision,
+        replayed: bool,
     },
     Applied,
     Error {

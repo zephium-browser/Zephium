@@ -225,7 +225,18 @@ impl Shell {
                 self.publish_icons();
                 done.finish(records);
             }
-            HomeCommand::Desk { intent, done } => done.finish(self.desk_intent(*intent)),
+            HomeCommand::Desk { intent, done } => self.desk_submit(*intent, done),
+            HomeCommand::DeskNotes {
+                profile,
+                space,
+                desk,
+                pending,
+                titles,
+                done,
+            } => {
+                done.finish(self.desk_finish_notes((profile, space, desk), pending, titles));
+            }
+            HomeCommand::DeskCanvasChanged { profile, space } => self.home_changed(profile, space),
             HomeCommand::DeskAgentScope { intent, done } => {
                 done.finish(self.desk_agent_check(&intent));
             }

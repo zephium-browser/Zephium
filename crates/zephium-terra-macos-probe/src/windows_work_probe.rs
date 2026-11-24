@@ -49,7 +49,7 @@ pub(super) fn run_loopback_site() -> Result<(), ProbeFailure> {
     }
     let blocker = seeded_blocker(data.path())?;
     let keys = (0..4)
-        .map(|_| zephium_agentic::load_probe_openai_credential())
+        .map(|_| zephium_agentic::load_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ProbeFailure::Keychain)?;
     let relay = Arc::new(Mutex::new(None::<zephium_app::CallbackHandle>));

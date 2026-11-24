@@ -918,13 +918,24 @@ fn decode_desk_intent(
         let limit = match name.as_str() {
             "kind" => continue,
             "limit" if field.is_u64() => continue,
+            "changes" if kind == "place" => {
+                validate_desk_batch(field, true)?;
+                continue;
+            }
+            "things" if kind == "tidy" => {
+                validate_desk_batch(field, false)?;
+                continue;
+            }
             "after" if field.is_null() => continue,
             "title" => MAX_ENVIRONMENT_TITLE_BYTES,
             "query" => MAX_DESK_FIND_QUERY_BYTES,
             "key" => MAX_KEY_BYTES,
             "after" if kind == "held_list" => MAX_KEY_BYTES,
-            "id" | "after" | "desk" | "page" | "space" => ID_BYTES,
-            "revision" | "confirmation" => MAX_REVISION_BYTES,
+            "id" | "after" | "desk" | "page" | "space" | "command" | "resource" | "element" => {
+                ID_BYTES
+            }
+            "revision" | "confirmation" | "expected" => MAX_REVISION_BYTES,
+            "resource_kind" if kind == "add" => "checklist".len(),
             _ => return Err(WorkError::Invalid),
         };
         let raw = field.as_str().ok_or(WorkError::Invalid)?;
@@ -938,6 +949,12 @@ fn decode_desk_intent(
                         .parse::<i64>()
                         .ok()
                         .is_none_or(|key| key.to_string() != raw) =>
+            {
+                return Err(WorkError::Invalid);
+            }
+            "resource"
+                if zephium_core::ids::ResourceId::parse(raw)
+                    .is_none_or(|id| id.to_string() != raw) =>
             {
                 return Err(WorkError::Invalid);
             }
@@ -969,6 +986,55 @@ fn decode_desk_intent(
         _ => {}
     }
     Ok(intent)
+}
+
+fn validate_desk_batch(
+    value: &serde_json::Value,
+    place: bool,
+) -> Result<(), zephium_core::work::WorkError> {
+    use zephium_core::work::{
+        desk::validate_desk_placement_count, environment::valid_work_coordinates, WorkError,
+    };
+    const ULID_BYTES: usize = 26;
+    const SEARCH_ID_BYTES: usize = 16;
+    let entries = value.as_array().ok_or(WorkError::Invalid)?;
+    validate_desk_placement_count(entries.len())?;
+    for entry in entries {
+        let thing = if place {
+            let fields = entry
+                .as_object()
+                .filter(|fields| fields.len() == 3)
+                .ok_or(WorkError::Invalid)?;
+            let coordinate = |name| {
+                fields
+                    .get(name)
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|value| i32::try_from(value).ok())
+                    .ok_or(WorkError::Invalid)
+            };
+            if !valid_work_coordinates(coordinate("x")?, coordinate("y")?) {
+                return Err(WorkError::Invalid);
+            }
+            fields.get("thing").ok_or(WorkError::Invalid)?
+        } else {
+            entry
+        };
+        let fields = thing
+            .as_object()
+            .filter(|fields| fields.len() == 1)
+            .ok_or(WorkError::Invalid)?;
+        for (name, id) in fields {
+            let limit = match name.as_str() {
+                "search" => SEARCH_ID_BYTES,
+                "request" | "page" | "element" => ULID_BYTES,
+                _ => return Err(WorkError::Invalid),
+            };
+            if id.as_str().ok_or(WorkError::Invalid)?.len() > limit {
+                return Err(WorkError::Capacity);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

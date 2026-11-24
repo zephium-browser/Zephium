@@ -27,6 +27,7 @@ fn pinned_placement_round_trips_and_remains_admitted() {
         WORK_PLACEMENT_LEGACY,
         WORK_PLACEMENT_LANE,
         WORK_PLACEMENT_PIN,
+        WORK_PLACEMENT_DESK_ABSOLUTE,
     ] {
         let mut pinned = placement(10.into());
         pinned.revision = revision;
@@ -41,7 +42,7 @@ fn pinned_placement_round_trips_and_remains_admitted() {
         assert!(restored == view);
         assert_eq!(restored.fault(), None);
     }
-    for revision in [1, 4, u8::MAX] {
+    for revision in [1, 5, u8::MAX] {
         let mut invalid = placement(10.into());
         invalid.revision = revision;
         assert_eq!(

@@ -2433,7 +2433,7 @@ pub(super) async fn lead_workflow(
                     let key = match key {
                         Some(key) => key,
                         None => tokio::task::spawn_blocking(
-                            zephium_agentic::load_macos_probe_openai_credential,
+                            || zephium_agentic::load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY),
                         )
                         .await
                         .map_err(|_| WorkError::Unavailable)?

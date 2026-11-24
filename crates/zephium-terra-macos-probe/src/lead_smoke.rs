@@ -36,7 +36,8 @@ async fn model_for(
         let model = models::family_default(provider, role).ok_or(WorkModelError::BadRequest)?;
         return Ok((model.to_owned(), models::builtin_price(provider, model)));
     }
-    let secret = keys::load(provider).map_err(|_| WorkModelError::MissingKey)?;
+    let secret = keys::load_for_probe(provider, crate::PROBE_CREDENTIAL_IDENTITY)
+        .map_err(|_| WorkModelError::MissingKey)?;
     let listed = zephium_agentic::lead::list_models(target, &secret).await?;
     listed
         .into_iter()
@@ -56,7 +57,10 @@ async fn round_trip(
     let model = model.as_str();
     let client = LeadClient::new(
         target.clone(),
-        Arc::new(keys::KeychainCredential::new(provider)),
+        Arc::new(keys::KeychainCredential::new(
+            provider,
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )),
         price,
     );
     let mut request = WorkModelRequest {
@@ -204,7 +208,10 @@ pub(super) fn replay_page(
     let target = LeadTarget::direct(provider).map_err(|_| Error::Authority)?;
     let client: Arc<dyn WorkModelClient> = Arc::new(LeadClient::new(
         target,
-        Arc::new(keys::KeychainCredential::new(provider)),
+        Arc::new(keys::KeychainCredential::new(
+            provider,
+            crate::PROBE_CREDENTIAL_IDENTITY,
+        )),
         entry.price.clone(),
     ));
     let model = zephium_agentic::AgentProviderModelClient::try_new(&entry, client)
@@ -229,7 +236,7 @@ pub(super) fn run() -> Result<(), super::ProbeFailure> {
         .map_err(|_| super::ProbeFailure::Runtime)?;
     let mut failed = false;
     for provider in PROVIDERS {
-        if !keys::present(provider).unwrap_or(false) {
+        if !keys::present_for_probe(provider, crate::PROBE_CREDENTIAL_IDENTITY).unwrap_or(false) {
             say(format_args!(
                 "lead-smoke: provider={provider:?} skipped=no_key"
             ));

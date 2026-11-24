@@ -12,7 +12,9 @@ use zephium_core::work::desk::{
 };
 use zephium_core::work::port::{WorkReply, WorkRequest};
 use zephium_core::work::WorkEnvironmentId;
-use zephium_core::work::{runtime::*, WorkAttemptId, WorkExecutionId, WorkId, WorkStepId};
+use zephium_core::work::{
+    runtime::*, WorkAttemptId, WorkError, WorkExecutionId, WorkId, WorkStepId,
+};
 use zephium_ipc::work::{WorkChangedV1, WorkPageFrameV1, WorkPageV1, WorkSignalV1};
 use zephium_store::{SqliteStore, WorkFrameRecord};
 
@@ -51,6 +53,8 @@ pub(crate) struct WorkActivity {
     pages: Mutex<BTreeMap<WorkAttemptId, (WorkExecutionId, Vec<WorkPageFrame>)>>,
     page_owners: Mutex<BTreeMap<WorkAttemptId, (ProfileId, WorkId)>>,
     frames: Option<Arc<SqliteStore>>,
+    #[cfg(test)]
+    wait_for_store_completion: bool,
     /// Frames already written this session, by attempt, step and generation.
     persisted: Mutex<BTreeSet<FrameKey>>,
     /// Failed writes retry on a later activity read, without a background timer.
@@ -78,6 +82,8 @@ impl WorkActivity {
             pages: Mutex::default(),
             page_owners: Mutex::default(),
             frames,
+            #[cfg(test)]
+            wait_for_store_completion: false,
             persisted: Mutex::default(),
             retry_after: Mutex::default(),
             stored: Mutex::default(),
@@ -461,22 +467,40 @@ impl WorkActivity {
             }
         }
     }
-    fn call(&self, profile: ProfileId, call: DeskCall) -> Option<DeskReply> {
-        let store = self.frames.as_ref()?;
+    fn work_request(
+        &self,
+        profile: ProfileId,
+        request: WorkRequest,
+    ) -> Result<WorkReply, WorkError> {
+        let store = self.frames.as_ref().ok_or(WorkError::Unavailable)?;
         let (done, receive) = std::sync::mpsc::sync_channel(1);
-        store
-            .work_document(
+        store.work_document(
+            profile,
+            request,
+            Box::new(move |result| {
+                let _ = done.try_send(result);
+            }),
+        )?;
+        #[cfg(test)]
+        if self.wait_for_store_completion {
+            return receive.recv().map_err(|_| WorkError::Unavailable)?;
+        }
+        receive
+            .recv_timeout(STORE_TIMEOUT)
+            .map_err(|_| WorkError::Unavailable)?
+    }
+
+    fn call(&self, profile: ProfileId, call: DeskCall) -> Option<DeskReply> {
+        let WorkReply::Desk(reply) = self
+            .work_request(
                 profile,
                 WorkRequest::Desk {
                     call,
                     space_available: false,
                 },
-                Box::new(move |result| {
-                    let _ = done.try_send(result);
-                }),
             )
-            .ok()?;
-        let WorkReply::Desk(reply) = receive.recv_timeout(STORE_TIMEOUT).ok()?.ok()? else {
+            .ok()?
+        else {
             return None;
         };
         Some(reply)
@@ -801,18 +825,21 @@ mod tests {
             active_space: Some(space),
             ..SessionState::default()
         });
-        assert!(store.flush());
-        let call = |request| {
-            let (done, receive) = std::sync::mpsc::sync_channel(1);
-            store
-                .work_document(
-                    profile,
-                    request,
-                    Box::new(move |result| done.send(result).unwrap()),
-                )
-                .unwrap();
-            receive.recv_timeout(STORE_TIMEOUT).unwrap().unwrap()
+        let activity = WorkActivity {
+            wait_for_store_completion: true,
+            ..WorkActivity::new(Some(store))
         };
+        let call = |request| activity.work_request(profile, request).unwrap();
+        // Composer reads commit the pending session before looking up its Space.
+        assert!(matches!(
+            call(WorkRequest::Environment {
+                call: WorkEnvironmentCall::ComposerRead { space },
+                space_available: true,
+                browser_available: false,
+                note_available: false,
+            }),
+            WorkReply::Environment(WorkEnvironmentReply::Composer { .. })
+        ));
         let work = WorkId::generate();
         call(WorkRequest::Create {
             author: WorkAuthor::User,
@@ -907,7 +934,7 @@ mod tests {
         });
         (
             directory,
-            WorkActivity::new(Some(store)),
+            activity,
             profile,
             work,
             snapshot.id,
@@ -923,23 +950,10 @@ mod tests {
         use zephium_core::work::{
             artifact::{WorkArtifactPresentationV1, WorkArtifactV1},
             environment::{WorkEnvironmentCall, WorkEnvironmentReply},
-            WorkArtifactId, WorkCommandId, WorkError, WorkOutputReview,
+            WorkArtifactId, WorkCommandId, WorkOutputReview,
         };
         let (_directory, activity, profile, work, desk, (attempt, execution, step)) = canvas();
-        let submit = |request| {
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            activity
-                .frames
-                .as_ref()
-                .unwrap()
-                .work_document(
-                    profile,
-                    request,
-                    Box::new(move |reply| send.send(reply).unwrap()),
-                )
-                .unwrap();
-            receive.recv_timeout(STORE_TIMEOUT).unwrap()
-        };
+        let submit = |request| activity.work_request(profile, request);
         let call = |request| submit(request).unwrap();
         let state = || match call(WorkRequest::RuntimeRead { id: work }) {
             WorkReply::Runtime(state) => state,
@@ -1173,17 +1187,21 @@ mod tests {
         step: WorkStepId,
     ) -> Option<Vec<u8>> {
         let name = DeskPictureName::of(&DeskPictureNode::Frame { attempt, step }).unwrap();
-        let DeskReply::Picture { bytes, .. } = activity.call(
+        match activity.work_request(
             profile,
-            DeskCall::PictureRead {
-                environment: desk,
-                name,
+            WorkRequest::Desk {
+                call: DeskCall::PictureRead {
+                    environment: desk,
+                    name,
+                },
+                space_available: false,
             },
-        )?
-        else {
-            return None;
-        };
-        Some(bytes.0)
+        ) {
+            Ok(WorkReply::Desk(DeskReply::Picture { bytes, .. })) => Some(bytes.0),
+            Err(WorkError::NotFound | WorkError::ProfileUnavailable) => None,
+            Err(error) => panic!("picture read failed: {error:?}"),
+            Ok(_) => panic!("expected a picture reply"),
+        }
     }
 
     #[test]
@@ -1229,6 +1247,14 @@ mod tests {
         let now = Instant::now();
         activity.persist_at(profile, work, &pages, now);
         assert!(activity.persisted.lock().unwrap().is_empty());
+        assert_eq!(
+            activity
+                .retry_after
+                .lock()
+                .unwrap()
+                .get(&(attempt, step, 1)),
+            Some(&(now + FRAME_RETRY_DELAY))
+        );
         assert!(
             matches!(activity.frame(attempt, step, 1), Some(FrameSource::Live(owner, objective, frame))
             if owner == profile && objective == work && frame.as_ref() == &pixels(1))
