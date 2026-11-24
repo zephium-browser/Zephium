@@ -1,5 +1,6 @@
 import type { IconRef } from "$shared/ipc/bindings";
 import type { Place } from "$domain/home";
+import type { SearchMark } from "$domain/desks";
 import type { HomeIntent } from "./intent";
 
 /** What the desk's nodes share with the canvas that draws them. */
@@ -24,4 +25,6 @@ export type HomeTop = {
   icon(ref: IconRef | null): ImageData | null;
   /** A site's icon, as the frame around the desk finds it. */
   mark(place: Place): ImageData | null;
+  /** A search drawn but not yet saved, or saved and no longer readable. */
+  saved(search: string): SearchMark | null;
 };

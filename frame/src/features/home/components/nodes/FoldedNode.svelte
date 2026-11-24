@@ -12,6 +12,7 @@
   const top = getContext<HomeTop>(homeTop);
   const at = focusStop();
   let search = $derived(data.item.search);
+  let saved = $derived(top.saved(search.id));
   // Where the person went from it; before they went anywhere, the site it found.
   let marks = $derived(
     (search.pages.length
@@ -50,12 +51,16 @@
   <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{search.text}</span>
   <span class="trail">
     <span class="time">{clockOf(search.at)}</span>
-    {#each marks as mark (mark.key)}<Mark
-        image={mark.image}
-        name={mark.host}
-        host={mark.host}
-        size={16}
-      />{/each}
+    {#if saved === "unsaved"}<span class="unsaved" title={m.home_unsaved()}
+        ><span class="sr-only">{m.home_unsaved()}</span></span
+      >{/if}
+    {#if saved === "failed"}<span class="unread">{m.home_unreadable()}</span
+      >{:else}{#each marks as mark (mark.key)}<Mark
+          image={mark.image}
+          name={mark.host}
+          host={mark.host}
+          size={16}
+        />{/each}{/if}
   </span>
 </button>
 
@@ -111,6 +116,20 @@
     color: var(--color-faint);
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
+  }
+
+  .unsaved {
+    flex: none;
+    inline-size: 7px;
+    block-size: 7px;
+    margin-inline: 1px 3px;
+    border: 1.25px solid var(--color-faint);
+    border-radius: var(--radius-capsule);
+  }
+
+  .unread {
+    color: var(--color-faint);
+    font-size: var(--text-caption);
   }
 
   @media (prefers-reduced-motion: reduce) {

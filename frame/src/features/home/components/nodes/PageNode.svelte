@@ -21,7 +21,7 @@
   class:arrive={top.arrived(id)}
   role="button"
   tabindex="-1"
-  aria-label={page.title}
+  aria-label={`${page.title}. ${page.tab ? m.home_page_open() : m.home_page_kept()}`}
   aria-pressed={top.selected(id)}
   style:inline-size={`${data.item.box.width}px`}
   style:block-size={`${data.item.box.height}px`}
@@ -31,7 +31,7 @@
     <Sheet picture={page.picture} width={SIZE.page.width} height={SIZE.page.sheet}>
       <span class="face"><Mark {image} name={page.host} host={page.host} size={30} /></span>
     </Sheet>
-    {#if page.tab}<span class="live" aria-label={m.home_page_open()}></span>{/if}
+    {#if page.tab}<span class="live" aria-hidden="true"></span>{/if}
   </span>
   {#if !far?.far}
     <span class="caption">

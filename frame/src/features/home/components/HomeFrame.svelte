@@ -15,6 +15,7 @@
   } from "$domain/home";
   import { favicons } from "$domain/favicons";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
@@ -164,14 +165,19 @@
         return void home.openResults(intent.search).then(said);
       case "page": {
         const entry = find(intent.search);
-        const tab =
-          entry?.kind === "pages" ? entry.pages.find((one) => one.id === intent.page)?.tab : null;
-        if (tab) tabs.activate(tab);
+        const page =
+          entry && entry.kind !== "address"
+            ? entry.pages.find((one) => one.id === intent.page)
+            : undefined;
+        if (page?.tab) tabs.activate(page.tab);
+        else if (page) reopen(page.id);
         return;
       }
       case "address": {
         const entry = find(intent.entry);
-        if (entry?.kind === "address" && entry.tab) tabs.activate(entry.tab);
+        if (entry?.kind !== "address") return;
+        if (entry.tab) tabs.activate(entry.tab);
+        else reopen(entry.id);
         return;
       }
       case "forget":
@@ -186,6 +192,13 @@
     }
   }
   const mark = (place: Place) => favicons.image(place.icon);
+  // A page kept from before opens again in its own place on the desk.
+  const reopen = (page: string) => {
+    if (!desks.available) return;
+    void desks.openPage(page).then((done) => {
+      if (!done.ok) notice = done.refusal === "gone" ? "gone" : "unavailable";
+    });
+  };
 
   let Canvas = $state<Canvas | null>(null);
   let failed = $state(false);
@@ -263,6 +276,7 @@
           }}
           onintent={act}
           {mark}
+          saved={(search) => desks.mark(search)}
           inset={{ top, bottom: foot }}
           {rest}
           rested={front.rested}

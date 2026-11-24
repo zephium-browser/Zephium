@@ -16,6 +16,7 @@
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
   import { closeOnMiddleClick } from "../lib/middle-click";
+  import type { Snippet } from "svelte";
 
   let {
     cascade = 0,
@@ -28,6 +29,8 @@
     closable = true,
     class: className = "",
     home = false,
+    name,
+    trailing,
     splitCandidate,
     onSelect,
     onClose,
@@ -49,6 +52,10 @@
     class?: string;
     /** The space's Home: named Home, while its row still carries the tab's own title for native. */
     home?: boolean;
+    /** What the desk in front is called, for the space's Home. */
+    name?: string;
+    /** Set at the row's end, beside the button that opens it. */
+    trailing?: Snippet;
     splitCandidate: boolean;
     onSelect: (id: string, event: MouseEvent) => void;
     onClose: (id: string) => void;
@@ -90,7 +97,7 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
-    aria-label={home ? m.desk_name() : tab.title || m.untitled_tab()}
+    aria-label={home ? (name ?? m.desk_name()) : tab.title || m.untitled_tab()}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -101,7 +108,7 @@
   >
     {#if home}<span class="home-mark"><Icon icon={DeskIcon} size={16} /></span><span
         class="tab-label"
-        aria-hidden="true">{m.desk_name()}</span
+        aria-hidden="true">{name ?? m.desk_name()}</span
       >{:else}<FavIcon
         image={favicons.image(tab.icon)}
         tone={favicons.tone(tab.icon)}
@@ -113,6 +120,7 @@
       />{/if}
     <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
   </button>
+  {@render trailing?.()}
   {#if tab.audio}
     <AudioControl
       audio={tab.audio}

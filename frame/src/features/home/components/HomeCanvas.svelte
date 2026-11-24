@@ -9,6 +9,7 @@
   import type { IconRef } from "$shared/ipc/bindings";
   import { favicons } from "$domain/favicons";
   import type { HomeModel, Place } from "$domain/home";
+  import type { SearchMark } from "$domain/desks";
   import { homeTop, type HomeTop } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
   import { AXIS, layout, type HomeNode } from "../lib/layout";
@@ -39,6 +40,7 @@
     onopen,
     onintent,
     mark = () => null,
+    saved = () => null,
     icon = (ref) => favicons.image(ref),
     onselect,
     onviewport,
@@ -61,6 +63,8 @@
     onopen?: (search: string) => void;
     onintent: (intent: HomeIntent) => void;
     mark?: (place: Place) => ImageData | null;
+    /** A search drawn but not yet saved, or saved and no longer readable. */
+    saved?: (search: string) => SearchMark | null;
     /** The pixels of an icon native holds. */
     icon?: (ref: IconRef) => ImageData | null;
     /** What is selected on the desk, by stop, as it changes. */
@@ -413,6 +417,7 @@
     arrived: (id) => arrived.motion(id) !== null,
     icon: (ref) => (ref ? icon(ref) : null),
     mark: (place) => mark(place),
+    saved: (search) => saved(search),
   };
   setContext(homeTop, top);
 </script>

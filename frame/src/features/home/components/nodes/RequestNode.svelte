@@ -16,6 +16,7 @@
   const stop = nodeStop();
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
   let search = $derived(data.item.search);
+  let saved = $derived(top.saved(search.id));
   function keys(event: KeyboardEvent) {
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     event.preventDefault();
@@ -42,6 +43,9 @@
     <span class="meta">
       {#if search.engine}<EngineMark engine={search.engine} size={14} />{/if}
       <span class="time">{clockOf(search.at)}</span>
+      {#if saved === "unsaved"}<span class="unsaved" title={m.home_unsaved()}
+          ><span class="sr-only">{m.home_unsaved()}</span></span
+        >{:else if saved === "failed"}<span class="unread">{m.home_unreadable()}</span>{/if}
     </span>
   </div>
   {#if !far?.far}
@@ -103,6 +107,20 @@
     font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
     line-height: 14px;
+  }
+
+  /* Drawn, and not yet kept: a ring waiting to be filled. */
+  .unsaved {
+    inline-size: 7px;
+    block-size: 7px;
+    margin-inline-start: 1px;
+    border: 1.25px solid var(--color-faint);
+    border-radius: var(--radius-capsule);
+  }
+
+  .unread::before {
+    content: "·";
+    margin-inline-end: 5px;
   }
 
   /* Seen from far, the words are all a request is drawn by, and larger. */

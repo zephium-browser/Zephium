@@ -425,6 +425,9 @@
 
   /* The desk's sheet, its grain and its light. */
   --desk-sheet: color-mix(in oklab, #121214 74%, transparent);
+
+  /* The Space's desks, folded out of the Desk row: the desk's own wash, lighter. */
+  --desk-shelf: color-mix(in oklab, #121214 30%, transparent);
   --ground-dot: rgb(255 255 255 / 0.2);
 
   /* The desk's nodes and the lines between them. */
@@ -810,6 +813,7 @@
   --shine-top: inset 0 1px 0 0 rgb(255 255 255 / 0.55);
   --shadow-sheet: 0 -10px 40px -20px rgb(24 24 27 / 0.14);
   --desk-sheet: color-mix(in oklab, #ffffff 62%, transparent);
+  --desk-shelf: color-mix(in oklab, #ffffff 34%, transparent);
   --ground-dot: rgb(24 24 27 / 0.2);
   --home-object-soft: color-mix(in oklab, var(--color-surface) 78%, transparent);
   --home-line-strength: 0.2;

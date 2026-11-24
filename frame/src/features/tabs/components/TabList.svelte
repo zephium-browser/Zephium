@@ -3,6 +3,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { SidebarSectionView, TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
   import { preferences } from "$domain/preferences";
   import type { Snippet } from "svelte";
   import type { TabTileProps } from "../lib/tab-tile";
@@ -62,9 +63,13 @@
 
   // While Home is on, today's pages gather under the searches they came from.
   let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
+  // The pages listed are the desk in front's: another desk's stay with it.
   let displayUnits = $derived.by(() => {
     const units = sidebarDisplayUnits(section, entries, tabs.splitGroup());
-    return homed ? homeDisplayUnits(units, tabs.activeId()) : units;
+    if (!homed) return units;
+    const active = tabs.activeId();
+    const mine = units.filter((unit) => unit.kind !== "tab" || desks.shows(unit.tab.id, active));
+    return homeDisplayUnits(mine, active);
   });
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));

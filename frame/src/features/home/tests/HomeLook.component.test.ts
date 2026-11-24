@@ -22,7 +22,16 @@ afterEach(() => {
 const WIDE = [1440, 900] as const;
 const NARROW = [1100, 700] as const;
 
-const SCENES: Record<string, { home: () => HomeModel; narrow?: boolean; far?: boolean }> = {
+const RESTORED: Record<string, "unsaved" | "failed"> = {
+  "q-stripe": "unsaved",
+  "q-grinders": "unsaved",
+  "q-figma": "failed",
+};
+
+const SCENES: Record<
+  string,
+  { home: () => HomeModel; narrow?: boolean; far?: boolean; saved?: typeof RESTORED }
+> = {
   search: { home: () => fixture.home([fixture.large()]), narrow: true },
   compare: { home: () => fixture.home([fixture.compare(0)]), narrow: true },
   opened: { home: fixture.openedPages },
@@ -32,13 +41,25 @@ const SCENES: Record<string, { home: () => HomeModel; narrow?: boolean; far?: bo
   desk: { home: fixture.fullDesk },
   far: { home: fixture.fullDesk, far: true },
   day: { home: fixture.busy },
+  restored: { home: fixture.fullDesk, saved: RESTORED },
+  "restored-far": { home: fixture.fullDesk, far: true, saved: RESTORED },
 };
 
-async function stage(home: HomeModel, theme: string, width: number, height: number) {
+async function stage(
+  home: HomeModel,
+  theme: string,
+  width: number,
+  height: number,
+  saved?: typeof RESTORED,
+) {
   await page.viewport(width, height);
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.material = "none";
-  const screen = await render(CanvasStage, { home, icon: iconImage });
+  const screen = await render(CanvasStage, {
+    home,
+    icon: iconImage,
+    saved: (search: string) => saved?.[search] ?? null,
+  });
   await expect
     .poll(() => screen.container.querySelectorAll(".svelte-flow__node").length, {
       timeout: 10_000,
@@ -67,13 +88,13 @@ async function stepBack(root: HTMLElement, steps: number) {
   await new Promise((done) => setTimeout(done, 700));
 }
 
-for (const [scene, { home, narrow, far }] of Object.entries(SCENES))
+for (const [scene, { home, narrow, far, saved }] of Object.entries(SCENES))
   for (const look of ["bare", "pictures"] as const)
     for (const theme of ["light", "dark"])
       for (const [width, height] of narrow ? [WIDE, NARROW] : [WIDE])
         test(`Desk ${scene}, ${look}, ${theme}, ${width}×${height}`, async () => {
           const model = look === "pictures" ? pictured(home()) : pictured(home(), false);
-          const screen = await stage(model, theme, width, height);
+          const screen = await stage(model, theme, width, height, saved);
           if (far) await stepBack(screen.container, 14);
           await page.screenshot({ path: `${shots}/${scene}-${look}-${theme}-${width}.png` });
         });
