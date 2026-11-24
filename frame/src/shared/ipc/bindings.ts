@@ -1401,9 +1401,9 @@ export type DeskAgentFoundV1 = {
 
 export type DeskAgentIntentV1 = DeskAgentIntentV1_Serialize | DeskAgentIntentV1_Deserialize;
 
-export type DeskAgentIntentV1_Deserialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Deserialize[]; about: WorkId | null }) & { ask?: never; choice?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; context?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never };
+export type DeskAgentIntentV1_Deserialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "read_artifact"; desk: WorkEnvironmentId; request: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Deserialize[]; about: WorkId | null }) & { artifact?: never; ask?: never; choice?: never; execution?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; artifact?: never; context?: never; execution?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never };
 
-export type DeskAgentIntentV1_Serialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Serialize[]; about: WorkId | null }) & { ask?: never; choice?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; context?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never };
+export type DeskAgentIntentV1_Serialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "read_artifact"; desk: WorkEnvironmentId; request: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Serialize[]; about: WorkId | null }) & { artifact?: never; ask?: never; choice?: never; execution?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; artifact?: never; context?: never; execution?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; artifact?: never; ask?: never; choice?: never; command?: never; context?: never; execution?: never; option?: never; text?: never; visit?: never };
 
 export type DeskAgentMadeKindV1 = "document" | "table" | "chart" | "checklist" | "plan" | "code" | "picks";
 
@@ -1411,17 +1411,25 @@ export type DeskAgentMadeV1 = DeskAgentMadeV1_Serialize | DeskAgentMadeV1_Deseri
 
 export type DeskAgentMadeV1_Deserialize = {
 	id: WorkArtifactId,
+	execution: WorkExecutionId,
 	kind: DeskAgentMadeKindV1,
 	title: string,
-	data: WorkArtifactDataV1_Deserialize,
+	summary: string,
+	data: WorkArtifactDataV1_Deserialize | null,
+	withheld: DeskAgentMadeWithheldV1 | null,
 };
 
 export type DeskAgentMadeV1_Serialize = {
 	id: WorkArtifactId,
+	execution: WorkExecutionId,
 	kind: DeskAgentMadeKindV1,
 	title: string,
-	data: WorkArtifactDataV1_Serialize,
+	summary: string,
+	data: WorkArtifactDataV1_Serialize | null,
+	withheld: DeskAgentMadeWithheldV1 | null,
 };
+
+export type DeskAgentMadeWithheldV1 = "size" | "unavailable";
 
 export type DeskAgentNativeAskV1 = {
 	work: WorkId,
@@ -1460,9 +1468,20 @@ export type DeskAgentProviderFixV1 = "settings" | "later";
 
 export type DeskAgentRefusalV1 = "running" | "full" | "model" | "busy" | "unknown" | "private" | "ai_off" | "not_found" | "invalid" | "not_waiting" | "expired";
 
-export type DeskAgentReplyV1 = {
+export type DeskAgentReplyV1 = DeskAgentReplyV1_Serialize | DeskAgentReplyV1_Deserialize;
+
+export type DeskAgentReplyV1_Deserialize = {
 	headline: string,
 	text: string,
+	points: string[],
+	figures: WorkFigureV1_Deserialize[],
+};
+
+export type DeskAgentReplyV1_Serialize = {
+	headline: string,
+	text: string,
+	points: string[],
+	figures: WorkFigureV1_Serialize[],
 };
 
 export type DeskAgentRequestV1 = DeskAgentRequestV1_Serialize | DeskAgentRequestV1_Deserialize;
@@ -1478,7 +1497,7 @@ export type DeskAgentRequestV1_Deserialize = {
 	end: DeskAgentEndV1 | null,
 	parts: DeskAgentPartV1[],
 	visits: DeskAgentVisitV1[],
-	reply: DeskAgentReplyV1 | null,
+	reply: DeskAgentReplyV1_Deserialize | null,
 	made: DeskAgentMadeV1_Deserialize[],
 	asks: DeskAgentAskV1[],
 	detail: DeskAgentDetailV1,
@@ -1496,7 +1515,7 @@ export type DeskAgentRequestV1_Serialize = {
 	end: DeskAgentEndV1 | null,
 	parts: DeskAgentPartV1[],
 	visits: DeskAgentVisitV1[],
-	reply: DeskAgentReplyV1 | null,
+	reply: DeskAgentReplyV1_Serialize | null,
 	made: DeskAgentMadeV1_Serialize[],
 	asks: DeskAgentAskV1[],
 	detail: DeskAgentDetailV1,
@@ -1505,9 +1524,9 @@ export type DeskAgentRequestV1_Serialize = {
 
 export type DeskAgentResponseV1 = DeskAgentResponseV1_Serialize | DeskAgentResponseV1_Deserialize;
 
-export type DeskAgentResponseV1_Deserialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Deserialize }) & { refusal?: never; request?: never } | ({ kind: "admitted"; request: WorkId }) & { refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { request?: never; snapshot?: never };
+export type DeskAgentResponseV1_Deserialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Deserialize }) & { data?: never; refusal?: never; request?: never } | ({ kind: "artifact"; data: WorkArtifactDataV1_Deserialize }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "admitted"; request: WorkId }) & { data?: never; refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { data?: never; refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { data?: never; request?: never; snapshot?: never };
 
-export type DeskAgentResponseV1_Serialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Serialize }) & { refusal?: never; request?: never } | ({ kind: "admitted"; request: WorkId }) & { refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { request?: never; snapshot?: never };
+export type DeskAgentResponseV1_Serialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Serialize }) & { data?: never; refusal?: never; request?: never } | ({ kind: "artifact"; data: WorkArtifactDataV1_Serialize }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "admitted"; request: WorkId }) & { data?: never; refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { data?: never; refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { data?: never; request?: never; snapshot?: never };
 
 export type DeskAgentSnapshotV1 = DeskAgentSnapshotV1_Serialize | DeskAgentSnapshotV1_Deserialize;
 

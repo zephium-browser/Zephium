@@ -215,7 +215,6 @@ pub enum DeskAgentResult {
     Read {
         records: Box<zephium_core::work::desk::DeskAgentRecords>,
         pictures: Vec<zephium_core::work::desk::DeskPictureEntry>,
-        foreground: bool,
         tabs: Vec<(
             zephium_core::work::WorkId,
             zephium_core::work::WorkStepId,
@@ -231,8 +230,15 @@ pub enum DeskAgentResult {
         replayed: bool,
         started: bool,
     },
+    Artifact(Box<zephium_core::work::artifact::WorkArtifactDataV1>),
+    Replay(zephium_core::work::desk::DeskAgentReceipt),
     Applied,
 }
+
+pub type DeskAgentCheck = (
+    DeskAgentScope,
+    Option<zephium_core::work::desk::DeskAgentReceipt>,
+);
 
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
@@ -243,8 +249,8 @@ pub enum HomeCommand {
         done: Reply<zephium_ipc::desk::DeskResponseV1>,
     },
     DeskAgentScope {
-        desk: zephium_core::work::WorkEnvironmentId,
-        done: Reply<Result<DeskAgentScope, zephium_ipc::desk_agent::DeskAgentRefusalV1>>,
+        intent: Box<zephium_ipc::desk_agent::DeskAgentIntentV1>,
+        done: Reply<Result<DeskAgentCheck, zephium_ipc::desk_agent::DeskAgentRefusalV1>>,
     },
     DeskAgent {
         scope: DeskAgentScope,

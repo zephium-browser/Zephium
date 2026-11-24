@@ -226,7 +226,9 @@ impl Shell {
                 done.finish(records);
             }
             HomeCommand::Desk { intent, done } => done.finish(self.desk_intent(*intent)),
-            HomeCommand::DeskAgentScope { desk, done } => done.finish(self.desk_agent_scope(desk)),
+            HomeCommand::DeskAgentScope { intent, done } => {
+                done.finish(self.desk_agent_check(&intent));
+            }
             HomeCommand::DeskAgent {
                 scope,
                 intent,

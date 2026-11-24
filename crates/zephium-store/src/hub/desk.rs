@@ -3210,6 +3210,7 @@ impl Hub {
             | DeskCall::Contents { .. }
             | DeskCall::AgentContext { .. }
             | DeskCall::AgentRead { .. }
+            | DeskCall::AgentArtifact { .. }
             | DeskCall::AgentReplay { .. }
             | DeskCall::TabPages { .. }
             | DeskCall::PictureList { .. }
@@ -3325,26 +3326,32 @@ impl Hub {
                     unreadable: bad_searches.saturating_add(bad_pages),
                 })))
             }
-            call @ (DeskCall::AgentCreate { .. }
-            | DeskCall::AgentReplay { .. }
-            | DeskCall::AgentAgain { .. }) => {
-                let may_create = matches!(call, DeskCall::AgentCreate { .. });
+            DeskCall::AgentReplay {
+                environment,
+                space,
+                command,
+                input,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                agents::replay(
+                    self.desk_conn(profile)?,
+                    profile,
+                    environment,
+                    space,
+                    command,
+                    input,
+                )
+                .map(DeskReply::AgentReceipt)
+            }
+            call @ (DeskCall::AgentCreate { .. } | DeskCall::AgentAgain { .. }) => {
                 let (environment, space, input, request) = match call {
                     DeskCall::AgentCreate {
                         environment,
                         space,
                         input,
-                    }
-                    | DeskCall::AgentReplay {
-                        environment,
-                        space,
-                        input,
-                    } => (
-                        environment,
-                        space,
-                        input,
-                        agents::CreateRequest::Ask { may_create },
-                    ),
+                    } => (environment, space, input, agents::CreateRequest::Ask),
                     DeskCall::AgentAgain {
                         environment,
                         space,
@@ -3516,6 +3523,23 @@ impl Hub {
                     work,
                     clock,
                 )
+            }
+            DeskCall::AgentArtifact {
+                environment,
+                space,
+                work,
+                execution,
+                artifact,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                let conn = self.desk_conn(profile)?;
+                agents::require_objective(conn, profile, environment, space, work)?;
+                let (run, value) =
+                    runtime_store::read_artifact_fact(conn, profile, work, execution, artifact)?;
+                let data = desk_kept_artifact(&run, &value).ok_or(WorkError::NotFound)?;
+                Ok(DeskReply::AgentArtifact(Box::new(data.clone())))
             }
             DeskCall::AgentContext {
                 environment,

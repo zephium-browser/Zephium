@@ -1,5 +1,7 @@
 use serde::Deserialize;
 use tauri::WebviewWindow;
+#[cfg(feature = "work-product")]
+use zephium_core::work::desk::DeskAgentReceipt;
 use zephium_core::work::desk::{
     validate_desk_agent_text, MAX_DESK_AGENT_CONTEXT, MAX_DESK_AGENT_TEXT,
 };
@@ -69,11 +71,24 @@ fn decode(value: Option<&serde_json::Value>) -> Result<DeskAgentIntentV1, Refusa
                     }) => {}
             "about" | "choice" if field.is_null() => {}
             "kind" | "desk" | "command" | "request" | "about" | "ask" | "choice" | "visit"
+            | "execution" | "artifact"
                 if field.as_str().is_some_and(|text| text.len() <= ID_BYTES) => {}
             _ => return Err(Refusal::Invalid),
         }
     }
     DeskAgentIntentV1::deserialize(value).map_err(|_| Refusal::Invalid)
+}
+
+#[cfg(feature = "work-product")]
+fn receipt_response(receipt: DeskAgentReceipt) -> Result<DeskAgentResponseV1, Refusal> {
+    match receipt {
+        DeskAgentReceipt::Applied => Ok(DeskAgentResponseV1::Applied),
+        DeskAgentReceipt::Start {
+            work,
+            started: true,
+        } => Ok(DeskAgentResponseV1::Admitted { request: work }),
+        DeskAgentReceipt::Start { started: false, .. } => Err(Refusal::Unknown),
+    }
 }
 
 #[tauri::command]
@@ -126,13 +141,13 @@ async fn apply(
     app: &tauri::AppHandle,
     intent: DeskAgentIntentV1,
 ) -> Result<DeskAgentResponseV1, Refusal> {
-    use super::desk_agent_projection::{display, request, AgentPictures};
+    use super::desk_agent_projection::{artifact_detail, display, request, AgentPictures};
     use super::work_product::WorkProductState;
     use tauri::Manager;
     use zephium_app::home::{DeskAgentResult, HomeCommand};
     use zephium_core::work::runtime::routine_agent_intent;
     use zephium_ipc::desk_agent::DeskAgentSnapshotV1;
-    use zephium_ipc::work::{WorkCommandV1, WorkOperationV1};
+    use zephium_ipc::work::{WorkCommandV1, WorkOperationStateV1, WorkOperationV1};
 
     let shell = app
         .try_state::<zephium_app::Handle>()
@@ -141,7 +156,14 @@ async fn apply(
         .clone();
     let owner = app.try_state::<WorkProductState>().ok_or(Refusal::Busy)?;
     let desk = intent.desk();
-    let scope = call_shell(&shell, |done| HomeCommand::DeskAgentScope { desk, done }).await?;
+    let (scope, receipt) = call_shell(&shell, |done| HomeCommand::DeskAgentScope {
+        intent: Box::new(intent.clone()),
+        done,
+    })
+    .await?;
+    if let Some(receipt) = receipt {
+        return receipt_response(receipt);
+    }
     let starting = matches!(
         intent,
         DeskAgentIntentV1::Ask { .. }
@@ -168,7 +190,6 @@ async fn apply(
         DeskAgentResult::Read {
             records,
             pictures,
-            foreground,
             tabs,
             mut elsewhere,
         } => {
@@ -176,11 +197,7 @@ async fn apply(
                 .records
                 .into_iter()
                 .map(|record| {
-                    let frames = if foreground {
-                        owner.providers.activity.desk_pages(&record.work)
-                    } else {
-                        Vec::new()
-                    };
+                    let frames = owner.providers.activity.desk_pages(&record.work);
                     let pictures = AgentPictures {
                         profile: scope.profile,
                         desk,
@@ -208,6 +225,12 @@ async fn apply(
                 },
             })
         }
+        DeskAgentResult::Artifact(data) => {
+            artifact_detail(&data).map(|data| DeskAgentResponseV1::Artifact {
+                data: Box::new(data),
+            })
+        }
+        DeskAgentResult::Replay(receipt) => receipt_response(receipt),
         DeskAgentResult::Applied => Ok(DeskAgentResponseV1::Applied),
         DeskAgentResult::Start {
             work,
@@ -218,11 +241,7 @@ async fn apply(
             started,
         } => {
             if replayed {
-                return if started {
-                    Ok(DeskAgentResponseV1::Admitted { request: work })
-                } else {
-                    Err(Refusal::Unknown)
-                };
+                return receipt_response(DeskAgentReceipt::Start { work, started });
             }
             let input = WorkOperationV1::Run {
                 command: WorkCommandV1 {
@@ -250,7 +269,7 @@ async fn apply(
                 }
             };
             let on_settled = notify.clone();
-            owner
+            let admitted = owner
                 .operations
                 .admit_desk(
                     (scope.profile, command),
@@ -270,6 +289,10 @@ async fn apply(
                         error.into()
                     }
                 })?;
+            if !matches!(admitted, WorkOperationStateV1::Pending { work: pending } if pending == work)
+            {
+                return Err(Refusal::Unknown);
+            }
             notify();
             Ok(DeskAgentResponseV1::Admitted { request: work })
         }
@@ -280,7 +303,28 @@ async fn apply(
 mod tests {
     use super::*;
     use serde_json::json;
-    use zephium_core::work::{WorkCommandId, WorkEnvironmentId};
+    use zephium_core::work::{
+        WorkArtifactId, WorkCommandId, WorkEnvironmentId, WorkExecutionId, WorkId,
+    };
+
+    #[test]
+    fn artifact_read_accepts_only_typed_identifiers() {
+        let mut intent = json!({
+            "kind": "read_artifact",
+            "desk": WorkEnvironmentId::generate(),
+            "request": WorkId::generate(),
+            "execution": WorkExecutionId::generate(),
+            "artifact": WorkArtifactId::generate(),
+        });
+        assert!(matches!(
+            decode(Some(&intent)),
+            Ok(DeskAgentIntentV1::ReadArtifact { .. })
+        ));
+        intent["artifact"] = json!({"path": "draft"});
+        assert!(matches!(decode(Some(&intent)), Err(Refusal::Invalid)));
+        intent["artifact"] = json!("x".repeat(WorkArtifactId::generate().to_string().len() + 1));
+        assert!(matches!(decode(Some(&intent)), Err(Refusal::Invalid)));
+    }
 
     #[test]
     fn agent_input_refuses_hostile_text_and_untyped_authority() {

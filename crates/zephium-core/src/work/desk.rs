@@ -278,6 +278,43 @@ pub struct DeskAgentCreate {
 }
 
 #[derive(Clone)]
+pub enum DeskAgentReplayInput {
+    Ask(DeskAgentCreate),
+    Again,
+    Continue(WorkId),
+    Stop(WorkId),
+    Answer {
+        work: WorkId,
+        step: WorkStepId,
+        choice: Option<bool>,
+        option: Option<u8>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub enum DeskAgentReceipt {
+    Start { work: WorkId, started: bool },
+    Applied,
+}
+
+pub fn desk_kept_artifact<'a>(
+    run: &'a runtime::WorkExecutionFact,
+    artifact: &'a super::artifact::WorkArtifactV1,
+) -> Option<&'a super::artifact::WorkArtifactDataV1> {
+    let edit = run
+        .user_artifacts
+        .iter()
+        .find(|edit| edit.artifact == artifact.id);
+    if edit.is_some_and(|edit| edit.decision == Some(runtime::WorkArtifactDecision::Rejected)) {
+        return None;
+    }
+    Some(
+        edit.and_then(|edit| edit.edited_data.as_ref())
+            .unwrap_or(&artifact.data),
+    )
+}
+
+#[derive(Clone)]
 pub struct DeskAgentSelection {
     pub desk: WorkEnvironmentId,
     pub space: SpaceId,
@@ -739,7 +776,8 @@ pub enum DeskCall {
     AgentReplay {
         environment: WorkEnvironmentId,
         space: SpaceId,
-        input: DeskAgentCreate,
+        command: WorkCommandId,
+        input: DeskAgentReplayInput,
     },
     AgentAgain {
         environment: WorkEnvironmentId,
@@ -783,6 +821,13 @@ pub enum DeskCall {
         environment: WorkEnvironmentId,
         space: SpaceId,
         work: Option<WorkId>,
+    },
+    AgentArtifact {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: WorkId,
+        execution: WorkExecutionId,
+        artifact: WorkArtifactId,
     },
     AgentContext {
         environment: WorkEnvironmentId,
@@ -923,7 +968,10 @@ impl DeskCall {
                 Err(WorkError::Capacity)
             }
             Self::AgentCreate { input, .. }
-            | Self::AgentReplay { input, .. }
+            | Self::AgentReplay {
+                input: DeskAgentReplayInput::Ask(input),
+                ..
+            }
             | Self::AgentAgain { input, .. } => {
                 validate_desk_agent_text(&input.text)?;
                 validate_desk_agent_context(&input.context)
@@ -1082,6 +1130,8 @@ pub enum DeskReply {
         started: bool,
     },
     AgentStartCancelled(bool),
+    AgentReceipt(Option<DeskAgentReceipt>),
+    AgentArtifact(Box<super::artifact::WorkArtifactDataV1>),
     Agents(Box<DeskAgentRecords>),
     AgentRuntime(Box<runtime::WorkRuntimeProjection>),
     Held {

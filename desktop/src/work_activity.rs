@@ -915,6 +915,234 @@ mod tests {
         )
     }
 
+    fn snapshot_after_saved_edit(
+        original: zephium_core::work::artifact::WorkArtifactDataV1,
+        edited: zephium_core::work::artifact::WorkArtifactDataV1,
+    ) -> zephium_ipc::desk_agent::DeskAgentRequestV1 {
+        use crate::desk_agent_projection::{artifact_detail, request, AgentPictures};
+        use zephium_core::work::{
+            artifact::{WorkArtifactPresentationV1, WorkArtifactV1},
+            environment::{WorkEnvironmentCall, WorkEnvironmentReply},
+            WorkArtifactId, WorkCommandId, WorkError, WorkOutputReview,
+        };
+        let (_directory, activity, profile, work, desk, (attempt, execution, step)) = canvas();
+        let submit = |request| {
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            activity
+                .frames
+                .as_ref()
+                .unwrap()
+                .work_document(
+                    profile,
+                    request,
+                    Box::new(move |reply| send.send(reply).unwrap()),
+                )
+                .unwrap();
+            receive.recv_timeout(STORE_TIMEOUT).unwrap()
+        };
+        let call = |request| submit(request).unwrap();
+        let state = || match call(WorkRequest::RuntimeRead { id: work }) {
+            WorkReply::Runtime(state) => state,
+            _ => panic!("runtime read"),
+        };
+        let update = |update| {
+            call(WorkRequest::RuntimeUpdate {
+                id: work,
+                expected: state().work.revision,
+                update,
+            })
+        };
+        update(WorkRuntimeUpdate::SettleStep {
+            execution,
+            attempt,
+            step,
+            status: WorkStepStatus::Cancelled,
+            usage: Some(WorkUsage::default()),
+            artifacts: vec![],
+            evidence: None,
+            file: None,
+            note: None,
+            measurements: None,
+        });
+        let id = WorkArtifactId::generate();
+        let artifact = WorkArtifactV1 {
+            version: 1,
+            id,
+            execution,
+            attempt,
+            node: state().executions[0].attempts[0].node,
+            output: "Result".into(),
+            title: "Meeting notes".into(),
+            data: original,
+            review: WorkOutputReview::SourceMappedNeedsReview,
+            presentation: WorkArtifactPresentationV1::Automatic,
+            general_knowledge: true,
+            evidence: vec![],
+            part: None,
+            revises: None,
+        };
+        for (kind, artifacts) in [
+            (WorkStepKindV1::Publish, vec![artifact]),
+            (
+                WorkStepKindV1::Finish {
+                    budget_ended: false,
+                    followups: vec![],
+                    title: None,
+                },
+                vec![],
+            ),
+        ] {
+            update(WorkRuntimeUpdate::BeginStep {
+                execution,
+                attempt,
+                step: WorkStepFact {
+                    id: WorkStepId::generate(),
+                    turn: 2,
+                    kind,
+                    status: WorkStepStatus::Succeeded,
+                    artifacts: artifacts.iter().map(|a| a.id).collect(),
+                    evidence: None,
+                    usage: None,
+                    note: None,
+                    local: None,
+                    measurements: None,
+                    account: None,
+                    part: None,
+                    model_fault: None,
+                },
+                artifacts,
+                evidence: None,
+                file: None,
+            });
+        }
+        update(WorkRuntimeUpdate::Settle {
+            execution,
+            attempt,
+            status: WorkAttemptStatus::Succeeded,
+            usage: Some(WorkUsage::default()),
+            artifacts: vec![],
+            intervention: None,
+        });
+        call(WorkRequest::RuntimeCommand {
+            id: work,
+            expected: state().work.revision,
+            command: WorkCommandId::generate(),
+            intent: WorkRuntimeIntent::EditArtifact {
+                execution,
+                artifact: id,
+                data: edited.clone(),
+                evidence: vec![],
+            },
+        });
+        let WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot }) =
+            call(WorkRequest::Environment {
+                call: WorkEnvironmentCall::Read { id: desk },
+                space_available: true,
+                browser_available: false,
+                note_available: false,
+            })
+        else {
+            panic!("desk read")
+        };
+        let WorkReply::Desk(DeskReply::Agents(mut records)) = call(WorkRequest::Desk {
+            call: DeskCall::AgentRead {
+                environment: desk,
+                space: snapshot.space,
+                work: Some(work),
+            },
+            space_available: true,
+        }) else {
+            panic!("agent read")
+        };
+        let record = records.records.pop().unwrap();
+        assert!(record.work.executions[0]
+            .user_artifacts
+            .iter()
+            .any(|entry| entry.artifact == id && entry.edited_data.as_ref() == Some(&edited)));
+        let read_artifact = |environment, artifact| WorkRequest::Desk {
+            call: DeskCall::AgentArtifact {
+                environment,
+                space: snapshot.space,
+                work,
+                execution,
+                artifact,
+            },
+            space_available: true,
+        };
+        let WorkReply::Desk(DeskReply::AgentArtifact(data)) = call(read_artifact(desk, id)) else {
+            panic!("artifact read");
+        };
+        assert!(*data == edited);
+        if let zephium_core::work::artifact::WorkArtifactDataV1::Document { paragraphs, .. } =
+            &edited
+        {
+            let detail = artifact_detail(&data).unwrap();
+            assert!(matches!(
+                detail,
+                zephium_core::work::artifact::WorkArtifactDataV1::Document { paragraphs: full, .. }
+                    if full.len() == paragraphs.len() && full[0] == paragraphs[0].trim_end()
+            ));
+        }
+        for mismatched in [
+            read_artifact(zephium_core::work::WorkEnvironmentId::generate(), id),
+            read_artifact(desk, WorkArtifactId::generate()),
+        ] {
+            assert!(matches!(submit(mismatched), Err(WorkError::NotFound)));
+        }
+        request(
+            record,
+            &AgentPictures {
+                profile,
+                desk,
+                pictures: &[],
+                live: &[],
+                tabs: &[],
+            },
+        )
+    }
+
+    #[test]
+    fn desk_reply_includes_the_persons_saved_point() {
+        use zephium_core::work::artifact::WorkArtifactDataV1;
+        let reply = |point: &str| WorkArtifactDataV1::Reply {
+            headline: "Meeting notes".into(),
+            text: "The team agreed on a date.".into(),
+            figures: vec![],
+            points: vec![point.into()],
+        };
+        let edited_point = "Meet on Thursday.";
+        let snapshot = snapshot_after_saved_edit(reply("Meet on Tuesday."), reply(edited_point));
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        assert!(
+            wire.contains(edited_point),
+            "the saved point is absent from the desk response"
+        );
+    }
+
+    #[test]
+    fn desk_counts_a_saved_document_when_its_detail_exceeds_the_wire_limit() {
+        use zephium_core::work::artifact::WorkArtifactDataV1;
+        use zephium_ipc::desk_agent::{DeskAgentMadeKindV1, DeskAgentMadeWithheldV1};
+        let document = |paragraphs| WorkArtifactDataV1::Document {
+            paragraphs,
+            formatted: None,
+        };
+        let paragraph = "These are the meeting notes. ".repeat(60);
+        let snapshot = snapshot_after_saved_edit(
+            document(vec!["First draft.".into()]),
+            document(vec![paragraph; 10]),
+        );
+        let [item] = snapshot.made.as_slice() else {
+            panic!("the saved document must remain in the snapshot");
+        };
+        assert!(matches!(item.kind, DeskAgentMadeKindV1::Document));
+        assert_eq!(item.title, "Meeting notes");
+        assert!(item.summary.starts_with("These are the meeting notes."));
+        assert_eq!(item.withheld, Some(DeskAgentMadeWithheldV1::Size));
+        assert!(item.data.is_none());
+        assert_eq!(snapshot.omitted.made, 0);
+    }
+
     fn pixels(value: u8) -> Vec<u8> {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(4, 2, image::Rgb([value; 3]))

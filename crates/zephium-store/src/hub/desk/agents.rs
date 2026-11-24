@@ -76,6 +76,168 @@ fn start_proved(
     }
 }
 
+pub(super) fn replay(
+    conn: &Connection,
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    space: SpaceId,
+    command: WorkCommandId,
+    input: DeskAgentReplayInput,
+) -> Result<Option<DeskAgentReceipt>, WorkError> {
+    let current = read_desk(conn, profile, desk)?;
+    if current.space != space || current.lifecycle != WorkLifecycle::Active {
+        return Err(WorkError::NotFound);
+    }
+    let key = command.to_string();
+    let creation = conn
+        .query_row(
+            "SELECT environment_id,work_id,digest FROM desk_agent_commands WHERE command_id=?1",
+            [&key],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some((environment, work, digest)) = creation {
+        if environment != desk.to_string() {
+            return Err(WorkError::NotFound);
+        }
+        let work = WorkId::parse(&work.ok_or(WorkError::NotFound)?).ok_or(WorkError::Invalid)?;
+        match &input {
+            DeskAgentReplayInput::Ask(ask) if creation_digest(false, ask)? == digest => {}
+            DeskAgentReplayInput::Again => {}
+            _ => return Err(WorkError::Conflict),
+        }
+        require_objective(conn, profile, desk, space, work)?;
+        let started = start_proved(conn, profile, desk, space, (work, command))?.unwrap_or(false);
+        return Ok(Some(DeskAgentReceipt::Start { work, started }));
+    }
+
+    let reservation = conn
+        .query_row(
+            "SELECT work_id FROM desk_agent_starts WHERE command_id=?1",
+            [&key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some(work) = reservation {
+        let work = WorkId::parse(&work).ok_or(WorkError::Invalid)?;
+        if !matches!(input, DeskAgentReplayInput::Continue(request) if work == request) {
+            return Err(WorkError::Conflict);
+        }
+        require_objective(conn, profile, desk, space, work)?;
+        let started = start_proved(conn, profile, desk, space, (work, command))?
+            .ok_or(WorkError::Conflict)?;
+        return Ok(Some(DeskAgentReceipt::Start { work, started }));
+    }
+
+    let (cancelled, count) = conn
+        .query_row(
+            "SELECT min(work_id),count(*) FROM desk_agent_starts
+         WHERE environment_id=?1 AND state='cancelled' AND cancel_command_id=?2",
+            params![desk.to_string(), key],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, u32>(1)?)),
+        )
+        .map_err(db)?;
+    if let Some(work) = cancelled {
+        if count != 1 {
+            return Err(WorkError::Conflict);
+        }
+        let work = WorkId::parse(&work).ok_or(WorkError::Invalid)?;
+        if !matches!(input, DeskAgentReplayInput::Stop(request) if work == request) {
+            return Err(WorkError::Conflict);
+        }
+        require_objective(conn, profile, desk, space, work)?;
+        return Ok(Some(DeskAgentReceipt::Applied));
+    }
+    runtime_receipt(conn, profile, desk, space, command, input)
+}
+
+fn runtime_receipt(
+    conn: &Connection,
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    space: SpaceId,
+    command: WorkCommandId,
+    input: DeskAgentReplayInput,
+) -> Result<Option<DeskAgentReceipt>, WorkError> {
+    let mut statement = conn.prepare_cached(
+        "SELECT c.work_id,c.request_digest,w.revision,
+                CASE WHEN length(CAST(c.body AS BLOB))<=?3 THEN c.body END
+         FROM (
+             SELECT work_id FROM desk_agent_commands WHERE environment_id=?1 AND work_id IS NOT NULL
+             UNION SELECT target FROM work_environment_refs WHERE environment_id=?1 AND kind='objective'
+         ) d JOIN work_commands c ON c.work_id=d.work_id AND c.command_id=?2
+         JOIN works w ON w.id=c.work_id LIMIT 2",
+    ).map_err(db)?;
+    let mut rows = statement
+        .query(params![
+            desk.to_string(),
+            command.to_string(),
+            runtime_store::MAX_WORK_RECEIPT_BYTES
+        ])
+        .map_err(db)?;
+    let Some(row) = rows.next().map_err(db)? else {
+        return Ok(None);
+    };
+    let work: String = row.get(0).map_err(db)?;
+    let digest: Vec<u8> = row.get(1).map_err(db)?;
+    let revision: u64 = row.get(2).map_err(db)?;
+    let body: Option<String> = row.get(3).map_err(db)?;
+    if rows.next().map_err(db)?.is_some() {
+        return Err(WorkError::Conflict);
+    }
+    let work = WorkId::parse(&work).ok_or(WorkError::Invalid)?;
+    require_objective(conn, profile, desk, space, work)?;
+    let body = body.ok_or(WorkError::OutcomeUnknown)?;
+    let receipt: runtime::WorkCommandReceipt =
+        serde_json::from_str(&body).map_err(|_| WorkError::OutcomeUnknown)?;
+    if receipt.command != command || receipt.applied_revision.get() > revision {
+        return Err(WorkError::OutcomeUnknown);
+    }
+    // Desk runtime commands advance one revision when their receipt is written.
+    let expected =
+        WorkRevision::new(receipt.applied_revision.get() - 1).ok_or(WorkError::OutcomeUnknown)?;
+    let execution = receipt.execution;
+    use runtime::WorkRuntimeIntent as Intent;
+    let intent = match input {
+        DeskAgentReplayInput::Ask(ask) if ask.about == Some(work) && ask.context.is_empty() => {
+            Intent::Steer {
+                execution,
+                text: ask.text,
+            }
+        }
+        DeskAgentReplayInput::Stop(request) if work == request => Intent::Cancel {
+            execution,
+            intervention: None,
+        },
+        DeskAgentReplayInput::Answer {
+            work: request,
+            step,
+            choice,
+            option,
+        } if work == request => {
+            runtime_store::desk_answer_replay(conn, work, execution, step, choice, option)?
+        }
+        _ => return Err(WorkError::Conflict),
+    };
+    if runtime_store::desk_command_digest(expected, &intent)? != digest {
+        return Err(WorkError::Conflict);
+    }
+    Ok(Some(DeskAgentReceipt::Applied))
+}
+
+fn creation_digest(again: bool, input: &DeskAgentCreate) -> Result<Vec<u8>, WorkError> {
+    let encoded = serde_json::to_vec(&(again, input)).map_err(|_| WorkError::Invalid)?;
+    Ok(Sha256::digest(encoded).to_vec())
+}
+
 pub(in crate::hub) fn check_start(
     tx: &Transaction<'_>,
     profile: ProfileId,
@@ -306,9 +468,7 @@ fn thread_root(
 }
 
 pub(super) enum CreateRequest {
-    Ask {
-        may_create: bool,
-    },
+    Ask,
     Again {
         expected: WorkRevision,
         orphaned: Vec<WorkExecutionId>,
@@ -329,8 +489,7 @@ pub(super) fn create(
         return Err(WorkError::NotFound);
     }
     let again = matches!(request, CreateRequest::Again { .. });
-    let digest =
-        Sha256::digest(serde_json::to_vec(&(again, &input)).map_err(|_| WorkError::Invalid)?);
+    let digest = creation_digest(again, &input)?;
     let receipt = tx
         .query_row(
             "SELECT environment_id,work_id,digest FROM desk_agent_commands WHERE command_id=?1",
@@ -350,7 +509,7 @@ pub(super) fn create(
             return Err(WorkError::Conflict);
         }
         let work = WorkId::parse(&work.ok_or(WorkError::NotFound)?).ok_or(WorkError::Invalid)?;
-        if prior != digest.as_slice() {
+        if prior != digest {
             return Err(WorkError::Conflict);
         }
         if owner_of(tx, work)? != Some(desk) {
@@ -367,13 +526,12 @@ pub(super) fn create(
         });
     }
     match request {
-        CreateRequest::Ask { may_create: false }
-        | CreateRequest::Again {
+        CreateRequest::Again {
             may_create: false, ..
         } => {
             return Err(WorkError::NotFound);
         }
-        CreateRequest::Ask { may_create: true } => {}
+        CreateRequest::Ask => {}
         CreateRequest::Again {
             expected,
             orphaned,

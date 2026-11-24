@@ -4,8 +4,11 @@ use zephium_core::{
     ids::ItemId,
     search::SearchEngine,
     work::{
-        artifact::WorkArtifactDataV1, desk::DeskContextItem, WorkArtifactId, WorkCommandId,
-        WorkEnvironmentId, WorkId, WorkPartId, WorkStepId,
+        artifact::WorkArtifactDataV1,
+        desk::{DeskAgentCreate, DeskAgentReplayInput, DeskContextItem},
+        objects::WorkFigureV1,
+        WorkArtifactId, WorkCommandId, WorkEnvironmentId, WorkExecutionId, WorkId, WorkPartId,
+        WorkStepId,
     },
 };
 
@@ -14,6 +17,12 @@ use zephium_core::{
 pub enum DeskAgentIntentV1 {
     Read {
         desk: WorkEnvironmentId,
+    },
+    ReadArtifact {
+        desk: WorkEnvironmentId,
+        request: WorkId,
+        execution: WorkExecutionId,
+        artifact: WorkArtifactId,
     },
     Ask {
         desk: WorkEnvironmentId,
@@ -60,6 +69,7 @@ impl DeskAgentIntentV1 {
     pub fn desk(&self) -> WorkEnvironmentId {
         match self {
             Self::Read { desk }
+            | Self::ReadArtifact { desk, .. }
             | Self::Ask { desk, .. }
             | Self::Stop { desk, .. }
             | Self::Answer { desk, .. }
@@ -68,6 +78,54 @@ impl DeskAgentIntentV1 {
             | Self::OpenVisit { desk, .. }
             | Self::Forget { desk, .. } => *desk,
         }
+    }
+
+    pub fn replay_input(&self) -> Option<(WorkCommandId, DeskAgentReplayInput)> {
+        use DeskAgentReplayInput as Input;
+        Some(match self {
+            Self::Ask {
+                command,
+                text,
+                context,
+                about,
+                ..
+            } => (
+                *command,
+                Input::Ask(DeskAgentCreate {
+                    command: *command,
+                    text: text.clone(),
+                    context: context.clone(),
+                    about: *about,
+                }),
+            ),
+            Self::Again { command, .. } => (*command, Input::Again),
+            Self::KeepGoing {
+                command, request, ..
+            } => (*command, Input::Continue(*request)),
+            Self::Stop {
+                command, request, ..
+            } => (*command, Input::Stop(*request)),
+            Self::Answer {
+                command,
+                request,
+                ask,
+                choice,
+                option,
+                ..
+            } => (
+                *command,
+                Input::Answer {
+                    work: *request,
+                    step: *ask,
+                    choice: choice.map(|choice| matches!(choice, DeskAgentChoiceV1::Allow)),
+                    option: *option,
+                },
+            ),
+            Self::Read { .. }
+            | Self::ReadArtifact { .. }
+            | Self::OpenVisit { .. }
+            | Self::Forget { .. } => return None,
+        })
     }
 }
 
@@ -114,6 +172,7 @@ impl From<zephium_core::work::WorkError> for DeskAgentRefusalV1 {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeskAgentResponseV1 {
     Snapshot { snapshot: DeskAgentSnapshotV1 },
+    Artifact { data: Box<WorkArtifactDataV1> },
     Admitted { request: WorkId },
     Applied,
     Refused { refusal: DeskAgentRefusalV1 },
@@ -245,15 +304,27 @@ pub enum DeskAgentMadeKindV1 {
 #[derive(Clone, Serialize, Type)]
 pub struct DeskAgentMadeV1 {
     pub id: WorkArtifactId,
+    pub execution: WorkExecutionId,
     pub kind: DeskAgentMadeKindV1,
     pub title: String,
-    pub data: WorkArtifactDataV1,
+    pub summary: String,
+    pub data: Option<WorkArtifactDataV1>,
+    pub withheld: Option<DeskAgentMadeWithheldV1>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskAgentMadeWithheldV1 {
+    Size,
+    Unavailable,
 }
 
 #[derive(Clone, Serialize, Type)]
 pub struct DeskAgentReplyV1 {
     pub headline: String,
     pub text: String,
+    pub points: Vec<String>,
+    pub figures: Vec<WorkFigureV1>,
 }
 
 #[derive(Clone, Copy, Serialize, Type)]

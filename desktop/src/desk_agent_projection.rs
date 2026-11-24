@@ -3,11 +3,13 @@ use std::collections::{BTreeSet, VecDeque};
 use zephium_core::{
     ids::{ItemId, ProfileId},
     work::{
-        artifact::{WorkArtifactDataV1, WorkArtifactV1},
+        artifact::{WorkArtifactDataV1, WorkArtifactV1, MAX_ARTIFACT_TEXT_BYTES},
         desk::{
-            desk_ask_subject, desk_decision, desk_display, desk_display_media, DeskAgentRecord,
-            DeskDecision, DeskPictureEntry, DeskPictureNode, DeskRequestState, MAX_DESK_AGENT_TEXT,
+            desk_ask_subject, desk_decision, desk_display, desk_display_media, desk_kept_artifact,
+            DeskAgentRecord, DeskDecision, DeskPictureEntry, DeskPictureNode, DeskRequestState,
+            MAX_DESK_AGENT_TEXT,
         },
+        objects::{limit as object_limit, WorkFigureV1},
         parts::{WorkPartNeedV1, WorkPartStateV1},
         runtime::*,
         WorkEnvironmentId, WorkId, WorkStepId,
@@ -270,14 +272,18 @@ fn waiting_ask(
     Some(ask)
 }
 
-fn display_artifact(data: &WorkArtifactDataV1) -> Option<WorkArtifactDataV1> {
-    let encoded = serde_json::to_vec(data).ok()?;
-    if encoded.len() > MAX_ARTIFACT_WIRE_BYTES {
-        return None;
+fn display_artifact(
+    data: &WorkArtifactDataV1,
+    limit: Option<usize>,
+) -> Result<WorkArtifactDataV1, DeskAgentMadeWithheldV1> {
+    use DeskAgentMadeWithheldV1::{Size, Unavailable};
+    let encoded = serde_json::to_vec(data).map_err(|_| Unavailable)?;
+    if limit.is_some_and(|max| encoded.len() > max) {
+        return Err(Size);
     }
     fn sanitize(value: &mut serde_json::Value) -> Option<()> {
         match value {
-            serde_json::Value::String(text) => *text = display(text, MAX_DESK_AGENT_TEXT),
+            serde_json::Value::String(text) => *text = display(text, MAX_ARTIFACT_TEXT_BYTES),
             serde_json::Value::Array(items) => {
                 for item in items {
                     sanitize(item)?;
@@ -285,7 +291,7 @@ fn display_artifact(data: &WorkArtifactDataV1) -> Option<WorkArtifactDataV1> {
             }
             serde_json::Value::Object(fields) => {
                 for (key, mut value) in std::mem::take(fields) {
-                    let key = display(&key, MAX_DESK_AGENT_TEXT);
+                    let key = display(&key, MAX_ARTIFACT_TEXT_BYTES);
                     if key.is_empty() || fields.contains_key(&key) {
                         return None;
                     }
@@ -297,35 +303,20 @@ fn display_artifact(data: &WorkArtifactDataV1) -> Option<WorkArtifactDataV1> {
         }
         Some(())
     }
-    let mut value = serde_json::from_slice(&encoded).ok()?;
-    sanitize(&mut value)?;
-    if serde_json::to_vec(&value).ok()?.len() > MAX_ARTIFACT_WIRE_BYTES {
-        return None;
+    let mut value = serde_json::from_slice(&encoded).map_err(|_| Unavailable)?;
+    sanitize(&mut value).ok_or(Unavailable)?;
+    if let Some(max) = limit {
+        if serde_json::to_vec(&value).map_err(|_| Unavailable)?.len() > max {
+            return Err(Size);
+        }
     }
-    serde_json::from_value(value).ok()
+    serde_json::from_value(value).map_err(|_| Unavailable)
 }
 
-fn kept_data<'a>(
-    run: &'a WorkExecutionFact,
-    artifact: &'a WorkArtifactV1,
-) -> Option<&'a WorkArtifactDataV1> {
-    let edit = run
-        .user_artifacts
-        .iter()
-        .find(|edit| edit.artifact == artifact.id);
-    if edit.is_some_and(|edit| edit.decision == Some(WorkArtifactDecision::Rejected)) {
-        return None;
-    }
-    Some(
-        edit.and_then(|edit| edit.edited_data.as_ref())
-            .unwrap_or(&artifact.data),
-    )
-}
-
-fn made(artifact: &WorkArtifactV1, data: &WorkArtifactDataV1) -> Option<DeskAgentMadeV1> {
+fn made_kind(data: &WorkArtifactDataV1) -> Option<DeskAgentMadeKindV1> {
     use DeskAgentMadeKindV1 as Kind;
     use WorkArtifactDataV1 as Data;
-    let kind = match data {
+    Some(match data {
         Data::Document { .. } | Data::List { .. } | Data::Answer { .. } => Kind::Document,
         Data::Table { .. } | Data::Sheet { .. } => Kind::Table,
         Data::Chart { .. } | Data::Plot { .. } => Kind::Chart,
@@ -334,13 +325,79 @@ fn made(artifact: &WorkArtifactV1, data: &WorkArtifactDataV1) -> Option<DeskAgen
         Data::Code { .. } => Kind::Code,
         Data::Picks { .. } => Kind::Picks,
         _ => return None,
-    };
+    })
+}
+
+pub(super) fn artifact_detail(
+    data: &WorkArtifactDataV1,
+) -> Result<WorkArtifactDataV1, DeskAgentRefusalV1> {
+    made_kind(data).ok_or(DeskAgentRefusalV1::NotFound)?;
+    display_artifact(data, None).map_err(|_| DeskAgentRefusalV1::Unknown)
+}
+
+fn made(artifact: &WorkArtifactV1, data: &WorkArtifactDataV1) -> Option<DeskAgentMadeV1> {
+    let kind = made_kind(data)?;
     let title = display(&artifact.title, MAX_TITLE);
+    let text = match data {
+        WorkArtifactDataV1::Document {
+            formatted: Some(document),
+            ..
+        } => document.plain_text(),
+        _ => data.plain_text(),
+    };
+    let summary = display(&text, MAX_LINE);
+    let summary = if summary.is_empty() {
+        title.clone()
+    } else {
+        summary
+    };
+    let (data, withheld) = match display_artifact(data, Some(MAX_ARTIFACT_WIRE_BYTES)) {
+        Ok(data) => (Some(data), None),
+        Err(reason) => (None, Some(reason)),
+    };
     Some(DeskAgentMadeV1 {
         id: artifact.id,
+        execution: artifact.execution,
         kind,
         title,
-        data: display_artifact(data)?,
+        summary,
+        data,
+        withheld,
+    })
+}
+
+fn reply(data: &WorkArtifactDataV1, omitted: &mut u16) -> Option<DeskAgentReplyV1> {
+    let WorkArtifactDataV1::Reply {
+        headline,
+        text,
+        figures,
+        points,
+    } = data
+    else {
+        return None;
+    };
+    Some(DeskAgentReplyV1 {
+        headline: display(headline, MAX_TITLE),
+        text: display(text, MAX_DESK_AGENT_TEXT),
+        points: capped(
+            points
+                .iter()
+                .map(|point| display(point, object_limit::REPLY_POINT)),
+            object_limit::REPLY_POINTS,
+            omitted,
+        ),
+        figures: capped(
+            figures.iter().map(|figure| WorkFigureV1 {
+                label: display(&figure.label, object_limit::FIGURE_LABEL),
+                value: display(&figure.value, object_limit::FIGURE_VALUE),
+                note: figure
+                    .note
+                    .as_ref()
+                    .map(|note| display(note, object_limit::FIGURE_NOTE)),
+            }),
+            object_limit::REPLY_FIGURES,
+            omitted,
+        ),
     })
 }
 
@@ -557,20 +614,18 @@ pub(super) fn request(record: DeskAgentRecord, pictures: &AgentPictures<'_>) -> 
             run.artifacts
                 .iter()
                 .filter(|artifact| !superseded.contains(&artifact.id))
-                .filter_map(move |artifact| Some((artifact, kept_data(run, artifact)?)))
+                .filter_map(move |artifact| Some((artifact, desk_kept_artifact(run, artifact)?)))
         })
     };
-    for (_, data) in kept() {
-        if let WorkArtifactDataV1::Reply { headline, text, .. } = data {
-            let reply = DeskAgentReplyV1 {
-                headline: display(headline, MAX_TITLE),
-                text: display(text, MAX_DESK_AGENT_TEXT),
-            };
-            if result.reply.replace(reply).is_some() {
-                result.omitted.replies = result.omitted.replies.saturating_add(1);
-            }
-        }
-    }
+    let mut replies = kept()
+        .filter_map(|(_, data)| matches!(data, WorkArtifactDataV1::Reply { .. }).then_some(data));
+    result.reply = replies
+        .next_back()
+        .and_then(|data| reply(data, &mut result.omitted.replies));
+    result.omitted.replies = result
+        .omitted
+        .replies
+        .saturating_add(u16::try_from(replies.count()).unwrap_or(u16::MAX));
     result.made = capped(
         kept().filter_map(|(artifact, data)| made(artifact, data)),
         MAX_MADE,
@@ -687,6 +742,61 @@ mod tests {
         let json = serde_json::to_string(&response).unwrap();
         assert!(json.contains("Review for me"));
         assert!(!json.contains("://"));
+    }
+
+    #[test]
+    fn reply_keeps_the_newest_points_and_figures_and_sanitizes_each_field() {
+        let points = (0..=object_limit::REPLY_POINTS)
+            .map(|index| format!("Point {index} https://example.com/private"))
+            .collect();
+        let figures = (0..=object_limit::REPLY_FIGURES)
+            .map(|index| WorkFigureV1 {
+                label: format!("F\u{202e}igure {index}"),
+                value: "4 https://example.com/private".into(),
+                note: Some("edited\0 note".into()),
+            })
+            .collect();
+        let mut omitted = 0;
+        let shown = reply(
+            &WorkArtifactDataV1::Reply {
+                headline: "Headline".into(),
+                text: "Body".into(),
+                figures,
+                points,
+            },
+            &mut omitted,
+        )
+        .unwrap();
+        assert_eq!(omitted, 2);
+        assert_eq!(shown.points.len(), object_limit::REPLY_POINTS);
+        assert_eq!(shown.points[0], "Point 1");
+        assert_eq!(shown.figures.len(), object_limit::REPLY_FIGURES);
+        assert_eq!(shown.figures[0].label, "Figure 1");
+        assert_eq!(shown.figures[0].value, "4");
+        assert_eq!(shown.figures[0].note.as_deref(), Some("edited note"));
+    }
+
+    #[test]
+    fn artifact_detail_has_a_wire_boundary_and_a_full_work_read() {
+        let document = |paragraph| WorkArtifactDataV1::Document {
+            paragraphs: vec![paragraph],
+            formatted: None,
+        };
+        let overhead = serde_json::to_vec(&document(String::new())).unwrap().len();
+        let text_limit = MAX_ARTIFACT_WIRE_BYTES - overhead;
+        let exact = document("x".repeat(text_limit));
+        assert!(display_artifact(&exact, Some(MAX_ARTIFACT_WIRE_BYTES)).is_ok());
+        let larger = document("x".repeat(text_limit + 1));
+        assert!(matches!(
+            display_artifact(&larger, Some(MAX_ARTIFACT_WIRE_BYTES)),
+            Err(DeskAgentMadeWithheldV1::Size)
+        ));
+        assert!(artifact_detail(&larger).is_ok_and(|data| data == larger));
+        let expanded = document("<".repeat(text_limit));
+        assert!(matches!(
+            display_artifact(&expanded, Some(MAX_ARTIFACT_WIRE_BYTES)),
+            Err(DeskAgentMadeWithheldV1::Size)
+        ));
     }
 
     #[test]

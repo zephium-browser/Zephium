@@ -2398,18 +2398,20 @@ fn a_running_work_reaches_the_desk_delete_reply() {
     ));
     let scope = shell.desk_agent_scope(desk).unwrap();
     for _ in 0..2 {
+        let stop = zephium_ipc::desk_agent::DeskAgentIntentV1::Stop {
+            desk,
+            request: id,
+            command: WorkCommandId::generate(),
+        };
         assert!(matches!(
-            shell.desk_agent(
-                scope,
-                zephium_ipc::desk_agent::DeskAgentIntentV1::Stop {
-                    desk,
-                    request: id,
-                    command: WorkCommandId::generate(),
-                },
-                &[],
-                Ok(()),
-            ),
+            shell.desk_agent(scope, stop.clone(), &[], Ok(())),
             Ok(crate::home::DeskAgentResult::Applied)
+        ));
+        assert!(matches!(
+            shell.desk_agent(scope, stop, &[], Ok(())),
+            Ok(crate::home::DeskAgentResult::Replay(
+                zephium_core::work::desk::DeskAgentReceipt::Applied
+            ))
         ));
     }
     let WorkReply::Runtime(projected) = apply(WorkRequest::RuntimeRead { id }) else {
@@ -5234,7 +5236,8 @@ fn an_unsaved_parent_leaves_every_opened_child_ordinary() {
 #[test]
 fn desk_agent_intents_share_current_window_and_desk_scope() {
     use crate::home::DeskAgentScope;
-    use zephium_core::work::{WorkCommandId, WorkId, WorkStepId};
+    use zephium_core::work::{WorkArtifactId, WorkCommandId, WorkExecutionId, WorkId, WorkStepId};
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
     use zephium_ipc::desk_agent::{DeskAgentIntentV1 as Intent, DeskAgentRefusalV1 as Refusal};
 
     let (_directory, mut shell, id, _) = review_desk_with_search();
@@ -5248,6 +5251,12 @@ fn desk_agent_intents_share_current_window_and_desk_scope() {
     let command = WorkCommandId::generate();
     let intents = [
         Intent::Read { desk: id },
+        Intent::ReadArtifact {
+            desk: id,
+            request,
+            execution: WorkExecutionId::generate(),
+            artifact: WorkArtifactId::generate(),
+        },
         Intent::Ask {
             desk: id,
             command,
@@ -5288,6 +5297,16 @@ fn desk_agent_intents_share_current_window_and_desk_scope() {
     for intent in &intents {
         assert!(matches!(
             shell.desk_agent(wrong, intent.clone(), &[], Ok(())),
+            Err(Refusal::NotFound)
+        ));
+    }
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Create { title: "Other desk".into() }),
+        DeskResponseV1::Selected { id: other } if other != id
+    ));
+    for intent in &intents {
+        assert!(matches!(
+            shell.desk_agent(scope, intent.clone(), &[], Ok(())),
             Err(Refusal::NotFound)
         ));
     }
@@ -5333,6 +5352,347 @@ mod desk_agent_review {
             panic!("expected admission");
         };
         (scope, work, revision, command)
+    }
+
+    #[tokio::test]
+    async fn retrying_a_reserved_followup_keeps_its_original_request() {
+        use crate::shell::work_planning_tests::drive;
+        use crate::work_runtime::WorkRuntimeService;
+        use crate::{actor::CommandQueue, Handle};
+
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, parent, expected, command) = create(&mut shell, desk);
+        let followup = Intent::Ask {
+            desk,
+            command: WorkCommandId::generate(),
+            about: Some(parent),
+            text: "Include the meeting date.".into(),
+            context: vec![],
+        };
+        let DeskAgentResult::Start {
+            work: child,
+            replayed: false,
+            started: false,
+            ..
+        } = shell
+            .desk_agent(scope, followup.clone(), &[], Ok(()))
+            .unwrap()
+        else {
+            panic!("expected a new follow-up request")
+        };
+        let WorkReply::AgentAdmitted {
+            receipt,
+            projection,
+            ..
+        } = desk_fixture_call(
+            shell.store.as_ref(),
+            scope.profile,
+            WorkRequest::RuntimeCommand {
+                id: parent,
+                expected,
+                command,
+                intent: routine_agent_intent(),
+            },
+        )
+        .unwrap()
+        else {
+            panic!("parent admission")
+        };
+        let queue = CommandQueue::new();
+        let runtime = WorkRuntimeService::new(Handle::new(queue.clone()));
+        let _attempt = drive(
+            &mut shell,
+            &queue,
+            runtime.begin_node(
+                scope.profile,
+                parent,
+                projection.work.revision,
+                receipt.execution,
+                projection.executions[0].spec.nodes[0].node,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let retry = shell.desk_agent(scope, followup, &[parent], Ok(()));
+        let WorkReply::Runtime(state) = desk_fixture_call(
+            shell.store.as_ref(),
+            scope.profile,
+            WorkRequest::RuntimeRead { id: child },
+        )
+        .unwrap() else {
+            panic!("follow-up read")
+        };
+        assert!(state.executions.is_empty());
+        let WorkReply::Runtime(state) = desk_fixture_call(
+            shell.store.as_ref(),
+            scope.profile,
+            WorkRequest::RuntimeRead { id: parent },
+        )
+        .unwrap() else {
+            panic!("parent read")
+        };
+        let steered = state.executions[0]
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, WorkStepKindV1::Steer { .. }));
+        let applied = matches!(retry, Ok(DeskAgentResult::Applied));
+        assert_eq!(
+            (applied, steered),
+            (false, false),
+            "retry of an unstarted follow-up"
+        );
+    }
+
+    #[tokio::test]
+    async fn command_replays_use_the_original_receipt_after_the_request_changes() {
+        use crate::shell::work_planning_tests::drive;
+        use crate::work_runtime::WorkRuntimeService;
+        use crate::{actor::CommandQueue, Handle};
+        use zephium_core::work::desk::DeskAgentReceipt;
+        use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, expected, command) = create(&mut shell, desk);
+        let queue = CommandQueue::new();
+        let runtime = WorkRuntimeService::new(Handle::new(queue.clone()));
+        let apply = |shell: &Shell, request| {
+            desk_fixture_call(shell.store.as_ref(), scope.profile, request).unwrap()
+        };
+        let read = |shell: &Shell| {
+            let WorkReply::Runtime(state) = apply(shell, WorkRequest::RuntimeRead { id: work })
+            else {
+                panic!("request read");
+            };
+            state
+        };
+        let admit = |shell: &Shell, expected, command| {
+            let WorkReply::AgentAdmitted {
+                projection,
+                receipt,
+                ..
+            } = apply(
+                shell,
+                WorkRequest::RuntimeCommand {
+                    id: work,
+                    expected,
+                    command,
+                    intent: routine_agent_intent(),
+                },
+            )
+            else {
+                panic!("request admission");
+            };
+            let run = projection
+                .executions
+                .iter()
+                .find(|run| run.id == receipt.execution)
+                .unwrap();
+            (projection.work.revision, run.id, run.spec.nodes[0].node)
+        };
+        let update = |shell: &Shell, update| {
+            apply(
+                shell,
+                WorkRequest::RuntimeUpdate {
+                    id: work,
+                    expected: read(shell).work.revision,
+                    update,
+                },
+            )
+        };
+
+        let (revision, execution, node) = admit(&shell, expected, command);
+        let attempt = drive(
+            &mut shell,
+            &queue,
+            runtime.begin_node(scope.profile, work, revision, execution, node),
+        )
+        .await
+        .unwrap();
+        let ask = zephium_core::work::WorkStepId::generate();
+        let publish_step = |shell: &Shell, step| {
+            update(
+                shell,
+                WorkRuntimeUpdate::BeginStep {
+                    execution,
+                    attempt: attempt.attempt(),
+                    step,
+                    artifacts: vec![],
+                    evidence: None,
+                    file: None,
+                },
+            );
+        };
+        publish_step(&shell, serde_json::from_value(serde_json::json!({
+            "id": ask, "turn": 1, "status": "running", "kind": {
+                "kind": "ask", "purpose": "question", "prompt": "Which draft?", "options": ["First", "Second"]
+            }
+        })).unwrap());
+        let DeskResponseV1::Selected { id: other } = shell.desk_intent(DeskIntentV1::Create {
+            title: "Other desk".into(),
+        }) else {
+            panic!("other desk selection");
+        };
+        let other_scope = shell.desk_agent_scope(other).unwrap();
+        let Ok(DeskAgentResult::Read { elsewhere, .. }) =
+            shell.desk_agent(other_scope, Intent::Read { desk: other }, &[work], Ok(()))
+        else {
+            panic!("selected desk read");
+        };
+        assert!(
+            matches!(elsewhere.as_slice(), [counts] if counts.desk == desk && counts.waiting == 1 && counts.working == 0)
+        );
+        assert!(matches!(
+            shell.desk_intent(DeskIntentV1::Open { id: desk }),
+            DeskResponseV1::Selected { id } if id == desk
+        ));
+
+        let steer = Intent::Ask {
+            desk,
+            command: WorkCommandId::generate(),
+            about: Some(work),
+            text: "Include the date.".into(),
+            context: vec![],
+        };
+        let answer = Intent::Answer {
+            desk,
+            command: WorkCommandId::generate(),
+            request: work,
+            ask,
+            choice: None,
+            option: Some(1),
+        };
+        for intent in [&steer, &answer] {
+            assert!(matches!(
+                shell.desk_agent(scope, intent.clone(), &[work], Ok(())),
+                Ok(DeskAgentResult::Applied)
+            ));
+        }
+        publish_step(&shell, serde_json::from_value(serde_json::json!({
+            "id": zephium_core::work::WorkStepId::generate(), "turn": 2, "status": "succeeded", "kind": {
+                "kind": "finish", "budget_ended": true, "followups": []
+            }
+        })).unwrap());
+        update(
+            &shell,
+            WorkRuntimeUpdate::Settle {
+                execution,
+                attempt: attempt.attempt(),
+                status: WorkAttemptStatus::Succeeded,
+                usage: Some(WorkUsage::default()),
+                artifacts: vec![],
+                intervention: None,
+            },
+        );
+
+        let again = Intent::Again {
+            desk,
+            command: WorkCommandId::generate(),
+            request: work,
+        };
+        let child = match shell.desk_agent(scope, again.clone(), &[], Ok(())).unwrap() {
+            DeskAgentResult::Start { work, .. } => work,
+            _ => panic!("new child"),
+        };
+        let continuation = WorkCommandId::generate();
+        let keep_going = Intent::KeepGoing {
+            desk,
+            command: continuation,
+            request: work,
+        };
+        let DeskAgentResult::Start { revision, .. } = shell
+            .desk_agent(scope, keep_going.clone(), &[], Ok(()))
+            .unwrap()
+        else {
+            panic!("continue the request");
+        };
+        let (revision, continued, node) = admit(&shell, revision, continuation);
+        let _continued = drive(
+            &mut shell,
+            &queue,
+            runtime.begin_node(scope.profile, work, revision, continued, node),
+        )
+        .await
+        .unwrap();
+        let stop = Intent::Stop {
+            desk,
+            command: WorkCommandId::generate(),
+            request: work,
+        };
+        assert!(matches!(
+            shell.desk_agent(scope, stop.clone(), &[work], Ok(())),
+            Ok(DeskAgentResult::Applied)
+        ));
+        let (_, pending, _, _) = create(&mut shell, desk);
+        let stop_pending = Intent::Stop {
+            desk,
+            command: WorkCommandId::generate(),
+            request: pending,
+        };
+        assert!(matches!(
+            shell.desk_agent(scope, stop_pending.clone(), &[], Ok(())),
+            Ok(DeskAgentResult::Applied)
+        ));
+
+        let root = Intent::Ask {
+            desk,
+            command,
+            text: "Review notes".into(),
+            context: vec![],
+            about: None,
+        };
+        let cases = [
+            (root, Some((work, true))),
+            (steer, None),
+            (answer.clone(), None),
+            (again, Some((child, false))),
+            (keep_going, Some((work, true))),
+            (stop, None),
+            (stop_pending, None),
+        ];
+        let before = read(&shell);
+        for (intent, expected) in cases {
+            let DeskAgentResult::Replay(receipt) = shell
+                .desk_agent(scope, intent, &[work], Err(Refusal::Model))
+                .unwrap()
+            else {
+                panic!("expected only a replay");
+            };
+            match (receipt, expected) {
+                (DeskAgentReceipt::Applied, None) => {}
+                (DeskAgentReceipt::Start { work, started }, Some(expected)) => {
+                    assert_eq!((work, started), expected);
+                }
+                _ => panic!("unexpected receipt"),
+            }
+        }
+        let Intent::Answer { command, .. } = answer else {
+            panic!("answer intent");
+        };
+        for changed in [
+            Intent::Answer {
+                desk,
+                command,
+                request: work,
+                ask,
+                choice: None,
+                option: Some(0),
+            },
+            Intent::Stop {
+                desk,
+                command,
+                request: work,
+            },
+        ] {
+            assert!(matches!(
+                shell.desk_agent(scope, changed, &[], Ok(())),
+                Err(Refusal::Busy)
+            ));
+        }
+        let after = read(&shell);
+        assert_eq!(before.work.revision, after.work.revision);
+        assert_eq!(after.executions.len(), 2);
+        assert_eq!(after.executions[1].status, WorkExecutionStatus::Cancelled);
     }
 
     #[test]

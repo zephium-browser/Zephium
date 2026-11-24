@@ -1,10 +1,10 @@
 use super::*;
-use crate::home::{DeskAgentResult, DeskAgentScope};
+use crate::home::{DeskAgentCheck, DeskAgentResult, DeskAgentScope};
 use zephium_core::search::SearchEngine;
 use zephium_core::work::{
     desk::{
-        validate_desk_agent_context, validate_desk_agent_text, DeskAgentCreate, DeskAgentRecord,
-        DeskAgentRecords, DeskAgentSelection, DeskRequestState,
+        validate_desk_agent_context, validate_desk_agent_text, DeskAgentCreate, DeskAgentReceipt,
+        DeskAgentRecord, DeskAgentRecords, DeskAgentSelection, DeskRequestState,
     },
     runtime::{WorkExecutionFact, WorkExecutionStatus, WorkRuntimeIntent, WorkStepKindV1},
     WorkId, WorkRevision, WorkStepId,
@@ -69,8 +69,42 @@ impl Shell {
         if !self.home_on() || !self.desk_profile(profile) {
             return Err(DeskAgentRefusalV1::NotFound);
         }
-        self.desk_check_space(profile, space, desk)?;
+        if self.desk_read_selection(profile, space)? != Some(desk) {
+            return Err(DeskAgentRefusalV1::NotFound);
+        }
         Ok(DeskAgentScope { profile, space })
+    }
+
+    pub(in crate::shell) fn desk_agent_check(
+        &mut self,
+        intent: &DeskAgentIntentV1,
+    ) -> Result<DeskAgentCheck, DeskAgentRefusalV1> {
+        let scope = self.desk_agent_scope(intent.desk())?;
+        Ok((scope, self.desk_agent_replay(scope, intent)?))
+    }
+
+    fn desk_agent_replay(
+        &self,
+        scope: DeskAgentScope,
+        intent: &DeskAgentIntentV1,
+    ) -> Result<Option<DeskAgentReceipt>, DeskAgentRefusalV1> {
+        let Some((command, input)) = intent.replay_input() else {
+            return Ok(None);
+        };
+        let DeskReply::AgentReceipt(receipt) = self.desk_request(
+            scope.profile,
+            DeskCall::AgentReplay {
+                environment: intent.desk(),
+                space: scope.space,
+                command,
+                input,
+            },
+            true,
+        )?
+        else {
+            return Err(DeskAgentRefusalV1::Busy);
+        };
+        Ok(receipt)
     }
 
     pub(in crate::shell) fn desk_agent(
@@ -83,6 +117,9 @@ impl Shell {
         let desk = intent.desk();
         if self.desk_agent_scope(desk)? != scope {
             return Err(DeskAgentRefusalV1::NotFound);
+        }
+        if let Some(receipt) = self.desk_agent_replay(scope, &intent)? {
+            return Ok(DeskAgentResult::Replay(receipt));
         }
         let DeskAgentScope { profile, space } = scope;
         use DeskAgentIntentV1 as Intent;
@@ -112,10 +149,31 @@ impl Shell {
                 Ok(DeskAgentResult::Read {
                     records,
                     pictures: contents.pictures,
-                    foreground: self.selected_desk(profile, space) == Some(desk),
                     tabs,
                     elsewhere,
                 })
+            }
+            Intent::ReadArtifact {
+                request,
+                execution,
+                artifact,
+                ..
+            } => {
+                let DeskReply::AgentArtifact(data) = self.desk_request(
+                    profile,
+                    DeskCall::AgentArtifact {
+                        environment: desk,
+                        space,
+                        work: request,
+                        execution,
+                        artifact,
+                    },
+                    true,
+                )?
+                else {
+                    return Err(DeskAgentRefusalV1::Busy);
+                };
+                Ok(DeskAgentResult::Artifact(data))
             }
             Intent::Ask {
                 command,
@@ -207,24 +265,26 @@ impl Shell {
                     return Ok(DeskAgentResult::Applied);
                 }
                 let record = self.desk_agent_record(scope, desk, request)?;
-                if let Some(execution) = running_execution(&record) {
-                    if execution.status != WorkExecutionStatus::CancelRequested {
-                        self.desk_agent_runtime(
-                            scope,
-                            desk,
-                            command,
-                            &record,
-                            WorkRuntimeIntent::Cancel {
-                                execution: execution.id,
-                                intervention: None,
-                            },
-                        )?;
-                    }
-                } else if !matches!(record.state(),
-                    DeskRequestState::Settled(run) if run.status == WorkExecutionStatus::Cancelled)
-                {
-                    return Err(DeskAgentRefusalV1::NotWaiting);
-                }
+                let execution = running_execution(&record)
+                    .or_else(|| match record.state() {
+                        DeskRequestState::Settled(run)
+                            if run.status == WorkExecutionStatus::Cancelled =>
+                        {
+                            Some(run)
+                        }
+                        _ => None,
+                    })
+                    .ok_or(DeskAgentRefusalV1::NotWaiting)?;
+                self.desk_agent_runtime(
+                    scope,
+                    desk,
+                    command,
+                    &record,
+                    WorkRuntimeIntent::Cancel {
+                        execution: execution.id,
+                        intervention: None,
+                    },
+                )?;
                 Ok(DeskAgentResult::Applied)
             }
             Intent::Answer {
@@ -404,16 +464,14 @@ impl Shell {
                 orphaned,
                 may_create: may_start.is_ok(),
             },
-            None if may_start.is_ok() => DeskCall::AgentCreate {
-                environment: desk,
-                space: scope.space,
-                input,
-            },
-            None => DeskCall::AgentReplay {
-                environment: desk,
-                space: scope.space,
-                input,
-            },
+            None => {
+                may_start?;
+                DeskCall::AgentCreate {
+                    environment: desk,
+                    space: scope.space,
+                    input,
+                }
+            }
         };
         let DeskReply::AgentCreated {
             work,
@@ -528,9 +586,6 @@ impl Shell {
         visit: WorkStepId,
     ) -> Result<(), WorkError> {
         let DeskAgentScope { profile, space } = scope;
-        if self.desk_selection(profile, space)? != Some(desk) {
-            return Err(WorkError::NotFound);
-        }
         let work = record.work.work.id;
         let origin = Some((work, visit));
         let contents = self.desk_contents(profile, space, desk)?;

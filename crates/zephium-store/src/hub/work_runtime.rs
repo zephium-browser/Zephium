@@ -1,5 +1,6 @@
 //! Same actor, same profile transaction, same Work revision as authoring.
 use super::*;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zephium_core::work::{
     artifact::{WorkArtifactDataV1, WorkArtifactV1},
@@ -11,6 +12,59 @@ const MAX_EXECUTION_BYTES: usize = 524288;
 const MAX_RUNTIME_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_WORK_RECEIPT_BYTES: usize = 512;
 const MAX_HUMAN_WAITS_PER_WORK: usize = MAX_WORK_EXECUTIONS * MAX_LEAD_STEPS;
+
+fn command_digest(input: impl Serialize) -> Result<Vec<u8>, WorkError> {
+    let input = serde_json::to_vec(&input).map_err(|_| WorkError::Invalid)?;
+    if input.len() > MAX_WORK_REQUEST_BYTES {
+        return Err(WorkError::Capacity);
+    }
+    Ok(Sha256::digest(input).to_vec())
+}
+
+pub(super) fn desk_command_digest(
+    expected: WorkRevision,
+    intent: &WorkRuntimeIntent,
+) -> Result<Vec<u8>, WorkError> {
+    command_digest((true, expected, intent, serde_json::Value::Null))
+}
+
+pub(super) fn desk_answer_replay(
+    conn: &Connection,
+    work: WorkId,
+    execution: WorkExecutionId,
+    step: WorkStepId,
+    choice: Option<bool>,
+    option: Option<u8>,
+) -> Result<WorkRuntimeIntent, WorkError> {
+    let asked = rows(conn, work)?
+        .into_iter()
+        .find(|run| run.fact.id == execution)
+        .and_then(|run| run.fact.steps.into_iter().find(|fact| fact.id == step))
+        .ok_or(WorkError::OutcomeUnknown)?;
+    match (asked.kind, choice, option) {
+        (WorkStepKindV1::Ask { options, .. }, None, Some(index)) => {
+            let answer = options
+                .into_iter()
+                .nth(usize::from(index))
+                .ok_or(WorkError::Conflict)?;
+            Ok(WorkRuntimeIntent::AnswerStep {
+                execution,
+                step,
+                answer,
+            })
+        }
+        (WorkStepKindV1::Ask { .. }, Some(false), None) => {
+            Ok(WorkRuntimeIntent::DeclineAsk { execution, step })
+        }
+        (_, Some(approve), None) => Ok(WorkRuntimeIntent::ApproveStep {
+            execution,
+            step,
+            approve,
+            for_run: false,
+        }),
+        _ => Err(WorkError::Conflict),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct RuntimeClock {
@@ -431,16 +485,11 @@ pub(super) fn command_observed(
             }
         }
     };
-    let input = if origin == CommandOrigin::Desk {
-        serde_json::to_vec(&(true, expected, &intent, &context))
+    let digest = if origin == CommandOrigin::Desk {
+        desk_command_digest(expected, &intent)
     } else {
-        serde_json::to_vec(&(expected, &intent, &context))
-    }
-    .map_err(|_| WorkError::Invalid)?;
-    if input.len() > MAX_WORK_REQUEST_BYTES {
-        return Err(WorkError::Capacity);
-    }
-    let digest = Sha256::digest(input).to_vec();
+        command_digest((expected, &intent, &context))
+    }?;
     let previous: Option<(Vec<u8>, String)> = tx.query_row("SELECT request_digest, CASE WHEN length(CAST(body AS BLOB)) <= ?3 THEN body END FROM work_commands WHERE work_id = ?1 AND command_id = ?2", params![id.to_string(), command.to_string(), MAX_WORK_RECEIPT_BYTES], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
     if let Some((previous_digest, body)) = previous {
         if previous_digest != digest {
@@ -932,11 +981,19 @@ pub(super) fn command_observed(
         WorkRuntimeIntent::Cancel {
             execution,
             intervention,
-        } => {
+        } => 'cancel: {
             let mut row = all
                 .into_iter()
                 .find(|r| r.fact.id == execution)
                 .ok_or(WorkError::NotFound)?;
+            if origin == CommandOrigin::Desk
+                && matches!(
+                    row.fact.status,
+                    WorkExecutionStatus::CancelRequested | WorkExecutionStatus::Cancelled
+                )
+            {
+                break 'cancel execution;
+            }
             if row.fact.status.terminal() {
                 return Err(WorkError::Conflict);
             }
