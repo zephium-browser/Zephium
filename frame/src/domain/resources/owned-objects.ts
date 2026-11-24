@@ -162,12 +162,19 @@ export class OwnedObjects {
       this.#loading.add(id);
       void this.#call({ kind: "get", id })
         .then((response) => {
-          if (response.kind === "record" && response.record.draft.content.kind === "object")
+          if (
+            !this.#stopped &&
+            response?.kind === "record" &&
+            response.record?.id === id &&
+            response.record.draft?.content?.kind === "object" &&
+            response.record.draft.content.object?.data
+          )
             this.#admit(response.record);
         })
+        .catch(() => {})
         .finally(() => {
           this.#loading.delete(id);
-          this.#read.add(id);
+          if (!this.#stopped) this.#read.add(id);
         });
     }
   }

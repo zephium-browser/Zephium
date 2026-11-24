@@ -442,8 +442,14 @@ for (const theme of ["dark", "light"])
           timeout: 10_000,
         })
         .toBeGreaterThan(2);
+      const tools = () =>
+        Array.from(bar().element().querySelectorAll("button[aria-keyshortcuts]"))
+          .slice(0, 6)
+          .map((button) => button.getBoundingClientRect().x);
+      const before = tools();
       await lay();
       await settle();
+      expect(tools()).toEqual(before);
       await snap("full", theme, width);
 
       homeDesk.setMode("select");
@@ -451,6 +457,7 @@ for (const theme of ["dark", "light"])
       await expect.poll(picked).toEqual(["e:el-table"]);
       await expect.element(bar().getByText("1 selected")).toBeVisible();
       await settle();
+      expect(tools()).toEqual(before);
       await snap("one", theme, width);
 
       const others = ["e:el-checklist", "e:el-note"].filter((id) => stop(id));
@@ -477,6 +484,106 @@ const inView = (element: string) => {
     box.bottom <= canvas.bottom
   );
 };
+
+test.each(["loaded", "refused"] as const)(
+  "the restart shows the table above the trail before and after its body is %s",
+  async (outcome) => {
+    await page.viewport(900, 700);
+    native.searches = picturedWire(fixture.todayWire()).wires;
+    seed();
+    const desk = native.desk?.id;
+    assert(desk);
+    const call = native.deskCall.getMockImplementation();
+    assert(call);
+    const saved = await call({ kind: "contents", desk });
+    assert(saved.kind === "contents");
+    const placement = { x: 168, y: -248 };
+    saved.contents.things = [
+      {
+        element: "restored-note",
+        resource: "note-trip",
+        kind: "note",
+        title: "Lisbon",
+        placement: { x: 0, y: 0 },
+      },
+      {
+        element: "restored-table",
+        resource: "object-sheet",
+        kind: "table",
+        title: "Where to stay",
+        placement,
+      },
+    ];
+    let publish = () => {};
+    const contents = new Promise<typeof saved>((resolve) => {
+      publish = () => resolve(saved);
+    });
+    native.deskCall.mockImplementation((intent) =>
+      intent.kind === "contents" ? contents : call(intent),
+    );
+    let settleBody = () => {};
+    const bodyReady = new Promise<void>((resolve) => {
+      settleBody = resolve;
+    });
+    native.resourceCall.mockImplementation(async (profile, intent) => {
+      if (intent.kind !== "get" || intent.id !== "object-sheet")
+        return { profile, response: resources(intent) };
+      await bodyReady;
+      return {
+        profile,
+        response: outcome === "loaded" ? resources(intent) : { kind: "error", error: "not_found" },
+      };
+    });
+    let loadNote = () => {};
+    const noteReady = new Promise<void>((resolve) => {
+      loadNote = resolve;
+    });
+    native.noteCall.mockImplementation(async (profile, intent) => {
+      if (intent.kind === "get" && intent.id === "note-trip") await noteReady;
+      return { profile, response: notes(intent) };
+    });
+    desks.connectPlacement(undefined);
+
+    await open();
+    await expect
+      .poll(() => document.querySelectorAll(".home-canvas [data-canvas-stop]").length)
+      .toBeGreaterThan(2);
+    publish();
+    const table = page.getByRole("article", { name: "Where to stay" });
+    const tableTop = () => card("restored-table")?.getBoundingClientRect().top ?? -Infinity;
+    const trailTop = () => stop("s:q-payments")?.getBoundingClientRect().top ?? -Infinity;
+    const checkPlacement = async () => {
+      await expect.poll(() => inView("restored-table")).toBe(true);
+      const canvas = document.querySelector(".home-canvas");
+      const node = card("restored-table")?.closest(".svelte-flow__node");
+      assert(canvas && node);
+      expect(tableTop() - canvas.getBoundingClientRect().top).toBeGreaterThanOrEqual(72);
+      expect(tableTop()).toBeLessThan(trailTop());
+      const position = new DOMMatrix(getComputedStyle(node).transform);
+      expect({ x: position.m41, y: position.m42 }).toEqual(placement);
+    };
+    await expect.element(table).toBeVisible();
+    await expect
+      .poll(() => native.resourceCall)
+      .toHaveBeenCalledWith(PROFILE, { kind: "get", id: "object-sheet" });
+    await expect.element(table.getByRole("grid")).not.toBeInTheDocument();
+    await expect.element(table.getByText("This couldn’t be shown.")).not.toBeInTheDocument();
+    await checkPlacement();
+
+    const beforeTable = tableTop();
+    const beforeTrail = trailTop();
+    loadNote();
+    await expect.poll(trailTop).toBeGreaterThan(beforeTrail);
+    expect(tableTop()).toBeCloseTo(beforeTable);
+    await checkPlacement();
+
+    settleBody();
+    if (outcome === "loaded")
+      await expect.element(table.getByRole("columnheader", { name: "Place" })).toBeVisible();
+    else await expect.element(table.getByText("This couldn’t be shown.")).toBeVisible();
+    await checkPlacement();
+  },
+);
 
 test("on an empty desk the first note lands in view with its title ready to type", async () => {
   await page.viewport(1440, 900);

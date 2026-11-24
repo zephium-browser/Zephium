@@ -104,7 +104,7 @@ export class Desks {
     if (this.available) void this.refresh();
   }
 
-  connectPlacement(port: PlacementOverride | null) {
+  connectPlacement(port: PlacementOverride | null | undefined) {
     this.placementOverride = port;
     this.clearPlacements();
   }

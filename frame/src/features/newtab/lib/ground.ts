@@ -26,12 +26,13 @@ function contour(
   width: number,
   height: number,
   notch: Notch,
+  center = width / 2,
 ): { foot: number; path: string } | null {
   const span = notchWidth(width, notch);
   const depth = Math.min(notch.height, height - notch.flare);
   const { radius: r, flare: f } = notch;
   if (span < 2 * r || depth < r + f) return null;
-  const left = n((width - span) / 2);
+  const left = n(Math.max(f + 8, Math.min(center - span / 2, width - f - 8 - span)));
   const right = n((width + span) / 2);
   return {
     foot: n(left - f),
@@ -66,8 +67,10 @@ export function roundedRect(x: number, y: number, w: number, h: number, r: numbe
 
 /** The same notch rising into the bottom edge, traced right to left: the
  *  top one turned half round. */
-function footContour(width: number, height: number, notch: Notch): string {
-  const cut = contour(width, height, notch);
+type FootNotch = Notch & { center?: number };
+
+function footContour(width: number, height: number, notch: FootNotch): string {
+  const cut = contour(width, height, notch, width - (notch.center ?? width / 2));
   if (!cut) return "";
   const turned = cut.path.replace(
     /A([\d.]+) ([\d.]+) 0 0 ([01]) (-?[\d.]+) (-?[\d.]+)|([VH])(-?[\d.]+)/gu,
@@ -97,7 +100,7 @@ export function groundPath(
   height: number,
   notch: Notch,
   openings: readonly string[] = [],
-  foot: Notch | null = null,
+  foot: FootNotch | null = null,
 ): string {
   if (width <= 0 || height <= 0) return "";
   const cut = contour(width, height, notch);

@@ -10,7 +10,7 @@ export type DeskStage = {
   onviewport: (view: Readonly<Viewport>) => void;
   onwork: (work: Readonly<Rect> | null) => void;
   /** What is drawn on the desk hands up its tools, stood in a notch of the window's foot; null takes them away. */
-  tools: (tools: Snippet | null) => void;
+  tools: (tools: Snippet<[(width: number, rtl: boolean) => void]> | null) => void;
 };
 
 /** The canvas's camera and where its work stands, once there is both: the ground is drawn under it. */

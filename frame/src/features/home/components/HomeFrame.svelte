@@ -94,7 +94,7 @@
     /** Draws what a thing the person put on the desk holds, by what owns its kind. */
     element?: ElementView | null;
     /** Hands the desk's tools up to the window that stands them in its foot. */
-    ontools?: (tools: Snippet | null) => void;
+    ontools?: (tools: Snippet<[(width: number, rtl: boolean) => void]> | null) => void;
   } = $props();
 
   onMount(() => home.retain());
@@ -323,28 +323,34 @@
   let wanted = $state(false);
   const needed = $derived(!!profile && (wanted || things.length > 0));
   let resources = $state.raw<DeskResources | null>(null);
-  let pending: Promise<DeskResources | null> | null = null;
+  const activeResources = $derived(resources?.profile === profile ? resources : null);
+  let pending: { profile: string; load: Promise<DeskResources | null> } | null = null;
   function ensure(): Promise<DeskResources | null> {
     const id = profile;
     if (!id) return Promise.resolve(null);
     if (resources?.profile === id) return Promise.resolve(resources);
-    pending ??= loadResources().then(({ DeskResources }) => {
-      pending = null;
-      if (profile !== id) return null;
-      if (resources?.profile !== id) {
+    if (pending?.profile === id) return pending.load;
+    const load = loadResources()
+      .then(({ DeskResources }) => {
+        if (pending?.load !== load || profile !== id) return null;
         resources?.stop();
         resources = new DeskResources(id);
-      }
-      return resources;
-    });
-    return pending;
+        return resources;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (pending?.load === load) pending = null;
+      });
+    pending = { profile: id, load };
+    return load;
   }
   $effect(() => {
-    if (needed) untrack(() => void ensure());
+    if (needed && profile) untrack(() => void ensure());
   });
   $effect(() => {
     const id = profile;
     return () => {
+      if (pending?.profile === id) pending = null;
       if (resources && resources.profile === id) {
         resources.stop();
         resources = null;
@@ -352,7 +358,7 @@
     };
   });
   $effect(() => {
-    const store = resources?.owned;
+    const store = activeResources?.owned;
     const ids = things.flatMap((one) => (one.kind === "note" ? [] : [one.resource]));
     if (store && ids.length) untrack(() => void store.load(ids));
   });
@@ -528,12 +534,13 @@
   };
 </script>
 
-{#snippet deskTools()}<DeskTools
+{#snippet deskTools(onprimarywidth: (width: number, rtl: boolean) => void)}<DeskTools
     mode={homeDesk.mode}
     chosen={chosen.length}
     {removable}
     {tidyable}
     busy={making || !!placements?.adding}
+    {onprimarywidth}
     onmode={(next) => homeDesk.setMode(next)}
     onadd={(kind) => void add(kind)}
     ontidy={() => homeDesk.tidy(chosen.length ? "selection" : "all")}
@@ -550,8 +557,8 @@
             elements={element
               ? {
                   view: element,
-                  owned: resources?.owned ?? null,
-                  notes: resources?.notes ?? null,
+                  owned: activeResources?.owned ?? null,
+                  notes: activeResources?.notes ?? null,
                   fresh: landing,
                 }
               : null}

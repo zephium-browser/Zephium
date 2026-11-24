@@ -52,6 +52,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+test("an unavailable or malformed read settles without a body", async () => {
+  mocks.call.mockRejectedValueOnce(new Error("unavailable"));
+  mocks.call.mockResolvedValueOnce({ kind: "record", record: { ...record(), draft: null } });
+  const owned = new OwnedObjects("profile");
+  await owned.load(["missing", "block"]);
+  await vi.waitFor(() =>
+    expect([owned.read("missing"), owned.read("block")]).toEqual([true, true]),
+  );
+  expect(owned.get("missing")).toBeUndefined();
+  expect(owned.get("block")).toBeUndefined();
+  owned.stop();
+});
+
 test("a conflict preserves the draft and never overwrites a newer record", async () => {
   mocks.call.mockResolvedValueOnce({ kind: "record", record: record() });
   const owned = new OwnedObjects("profile");

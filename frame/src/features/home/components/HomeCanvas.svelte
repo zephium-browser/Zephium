@@ -33,7 +33,7 @@
   import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
-  import { ACROSS, EDGE, keepInView, settle } from "../lib/view";
+  import { ACROSS, DESK_MIN_ZOOM, EDGE, frameRestoredCards, keepInView, settle } from "../lib/view";
   import AddressNode from "./nodes/AddressNode.svelte";
   import ChildNode from "./nodes/ChildNode.svelte";
   import DayMark from "./nodes/DayMark.svelte";
@@ -357,16 +357,40 @@
   const ARRIVING_MS = 1500;
   let settledOn: string | null = null;
   let since = 0;
+  let sawCards = false;
+  let framingCards = false;
   const settled = (key: string | null) => {
     settledOn = key;
     since = performance.now();
     touched = false;
+    framingCards = false;
   };
   $effect.pre(() => {
-    if (placed || width <= 0) return;
-    applyView(atRest());
-    settled(lead);
-    placed = true;
+    if (width <= 0 || height <= 0) return;
+    const cards = sawCards ? [] : laid.nodes.filter((node) => node.kind === "element");
+    if (placed && !cards.length) return;
+    untrack(() => {
+      const initial = !placed;
+      if (initial) {
+        applyView(atRest());
+        settled(lead);
+      }
+      const first = cards[0];
+      if (first) {
+        sawCards = true;
+        if (!touched && !elements?.fresh) {
+          const cardBounds = bounds(cards.map((node) => node.box));
+          if (cardBounds) {
+            const front = lead ? laid.lanes[lead]?.head : undefined;
+            const next = frameRestoredCards(view, cardBounds, first.box, room(), front);
+            if (!initial && camera) glide(next, 0);
+            else applyView(next);
+            framingCards = true;
+          }
+        }
+      }
+      placed = true;
+    });
   });
   let rests: number | null = null;
   $effect(() => {
@@ -396,6 +420,11 @@
     const lanes = laid.lanes;
     untrack(() => {
       if (!placed) return;
+      if (framingCards) {
+        anchor = null;
+        placementChanged = false;
+        return;
+      }
       if (anchor && !dragging.size && !placementChanged) {
         const now = lanes[anchor.lane]?.top;
         if (now !== undefined && now !== anchor.top) {
@@ -431,7 +460,7 @@
     untrack(() => {
       if (dragging.size || lane.placement) return;
       if (key !== settledOn) settled(key);
-      else if (touched || performance.now() - since > ARRIVING_MS) return;
+      else if (framingCards || touched || performance.now() - since > ARRIVING_MS) return;
       glide(settleOn(lane), duration("page"));
     });
   });
@@ -448,7 +477,7 @@
     if (first) return;
     untrack(() => {
       const lane = lead ? laid.lanes[lead] : undefined;
-      if (!lane || now.width <= 0 || dragging.size || lane.placement) return;
+      if (!lane || now.width <= 0 || dragging.size || lane.placement || framingCards) return;
       const next = touched ? keepInView(view, lane.head, now) : settleOn(lane);
       if (!near(next, view)) {
         aim = null;
@@ -641,6 +670,7 @@
   function stopFollowing() {
     settledOn = lead;
     touched = true;
+    framingCards = false;
     anchor = null;
     if (aim) camera?.glide(view, 0);
     aim = null;
@@ -868,7 +898,7 @@
       edges={[]}
       {nodeTypes}
       bind:viewport={() => view, applyView}
-      zoom={{ min: 0.3, max: 1.5 }}
+      zoom={{ min: DESK_MIN_ZOOM, max: 1.5 }}
       virtualize
       nodeExtent={unbounded}
       zIndexMode="manual"
@@ -878,6 +908,7 @@
         showTip(null);
         if (!event) return;
         touched = true;
+        framingCards = false;
         aim = null;
       }}
       onpaneclick={() => {

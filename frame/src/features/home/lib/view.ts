@@ -1,4 +1,4 @@
-import type { Rect, Viewport } from "$shared/canvas";
+import { bounds, type Rect, type Viewport } from "$shared/canvas";
 
 /**
  * A view the desk goes to by itself, moved so that nothing drawn above
@@ -44,6 +44,7 @@ export const EDGE = 48;
 const FURTHEST = 0.8;
 /** The furthest a request's head is seen from so all of it reads across the room. */
 export const ACROSS = 0.75;
+export const DESK_MIN_ZOOM = 0.3;
 
 /**
  * The view moved the least that brings all of `head` into sight: under the
@@ -62,6 +63,25 @@ export function keepInView(view: Viewport, head: Rect, room: Room): Viewport {
   let dy = Math.min(0, room.height - room.bottom - EDGE / 4 - bottom);
   if (top + dy < floor) dy = floor - top;
   return dx === 0 && dy === 0 ? view : { ...view, x: view.x + dx, y: view.y + dy };
+}
+
+export function frameRestoredCards(
+  view: Viewport,
+  cards: Rect,
+  first: Rect,
+  room: Room,
+  lead?: Rect,
+): Viewport {
+  const width = room.width - EDGE;
+  const height = room.height - room.top - room.bottom - EDGE / 2;
+  const fit = (box: Rect) => Math.min(view.zoom, width / box.width, height / box.height);
+  const overview = lead && bounds([cards, lead]);
+  if (overview && fit(overview) >= DESK_MIN_ZOOM)
+    return keepInView({ ...view, zoom: fit(overview) }, overview, room);
+  const zoom = fit(cards);
+  return zoom >= DESK_MIN_ZOOM
+    ? keepInView({ ...view, zoom }, cards, room)
+    : keepInView(view, first, room);
 }
 
 /**

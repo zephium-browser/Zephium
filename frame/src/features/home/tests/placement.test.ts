@@ -5,7 +5,7 @@ import type { HomeModel } from "$domain/home";
 import { cart, lisbon, LISBON_LENGTH, many, standingDesks } from "$shared/testing/desk-agents";
 import { agentLane, deskDays } from "../lib/desk-days";
 import { agentFit, layout, type Laid } from "../lib/layout";
-import { ACROSS, EDGE, keepInView, settle, type Room } from "../lib/view";
+import { ACROSS, EDGE, frameRestoredCards, keepInView, settle, type Room } from "../lib/view";
 import * as fixture from "./fixtures";
 
 const inset = { top: 72, bottom: 28 };
@@ -119,4 +119,25 @@ describe("keeping a head in sight", () => {
     const wide = { ...head, width: 2000 };
     expect(keepInView({ x: -500, y: 200, zoom: 1 }, wide, room).x).toBe(EDGE / 2);
   });
+});
+
+it("frames restored card bounds without changing their canvas coordinates", () => {
+  const room = { width: 800, height: 600, ...inset };
+  const table = { x: 168, y: -248, width: 448, height: 196 };
+  const note = { x: 0, y: 120, width: 320, height: 168 };
+  const all = {
+    x: 0,
+    y: table.y,
+    width: table.x + table.width,
+    height: note.y + note.height - table.y,
+  };
+  const view = { x: 48, y: 100, zoom: 1 };
+  expect(inSight(table, view, room)).toBe(false);
+  const restored = frameRestoredCards(view, all, table, room);
+  expect(inSight(table, restored, room)).toBe(true);
+  expect(inSight(note, restored, room)).toBe(true);
+
+  const far = frameRestoredCards(view, { ...all, height: 100_000 }, table, room);
+  expect(inSight(table, far, room)).toBe(true);
+  expect(far.zoom).toBe(view.zoom);
 });

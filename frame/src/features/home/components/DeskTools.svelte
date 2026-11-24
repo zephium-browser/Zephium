@@ -22,6 +22,7 @@
     removable = false,
     tidyable = false,
     busy = false,
+    onprimarywidth,
     onmode,
     onadd,
     ontidy,
@@ -36,6 +37,7 @@
     /** Something in view of Tidy stands where the person put it. */
     tidyable?: boolean;
     busy?: boolean;
+    onprimarywidth: (width: number, rtl: boolean) => void;
     onmode: (mode: "move" | "select") => void;
     onadd: (kind: DeskElementKind) => void;
     ontidy: () => void;
@@ -56,6 +58,12 @@
     ];
 
   let bar = $state<HTMLElement>();
+  let primary = $state<HTMLElement>();
+  $effect(() => {
+    void m.desk_tools();
+    if (bar && primary)
+      onprimarywidth(primary.offsetWidth, getComputedStyle(bar).direction === "rtl");
+  });
   // One stop for the whole bar; the arrows go along it.
   function rove(event: KeyboardEvent) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -121,34 +129,44 @@
   bind:this={bar}
   onkeydown={rove}
 >
-  <div class="modes" data-mode={mode}>
-    <span class="thumb" aria-hidden="true"></span>
-    {#each MODES as one (one.mode)}{@render tool(
+  <div class="primary" bind:this={primary}>
+    <div class="modes" data-mode={mode}>
+      <span class="thumb" aria-hidden="true"></span>
+      {#each MODES as one (one.mode)}{@render tool(
+          one.icon,
+          one.label(),
+          one.key,
+          () => onmode(one.mode),
+          mode === one.mode,
+        )}{/each}
+    </div>
+    <span class="rule" aria-hidden="true"></span>
+    {#each ADDS as one (one.kind)}{@render tool(
         one.icon,
         one.label(),
         one.key,
-        () => onmode(one.mode),
-        mode === one.mode,
+        () => onadd(one.kind),
+        undefined,
+        busy,
       )}{/each}
   </div>
-  <span class="rule" aria-hidden="true"></span>
-  {#each ADDS as one (one.kind)}{@render tool(
-      one.icon,
-      one.label(),
-      one.key,
-      () => onadd(one.kind),
-      undefined,
-      busy,
-    )}{/each}
-  {#if chosen > 0}
-    <span class="rule" aria-hidden="true"></span>
-    <span class="chosen" role="status">{m.desk_chosen({ count: chosen })}</span>
-    {#if tidyable}{@render tool(ArrangeIcon, m.desk_tool_tidy(), null, ontidy)}{/if}
-    {#if removable}{@render tool(MinusSignSquareIcon, m.desk_tool_remove(), null, onremove)}{/if}
-    {@render tool(Cancel01Icon, m.desk_tool_clear(), "Esc", onclear)}
-  {:else if tidyable}
-    <span class="rule" aria-hidden="true"></span>
-    {@render tool(ArrangeIcon, m.desk_tool_tidy_hint(), null, ontidy)}
+  {#if chosen > 0 || tidyable}
+    <div class="actions">
+      <span class="rule" aria-hidden="true"></span>
+      {#if chosen > 0}
+        <span class="chosen" role="status">{m.desk_chosen({ count: chosen })}</span>
+        {#if tidyable}{@render tool(ArrangeIcon, m.desk_tool_tidy(), null, ontidy)}{/if}
+        {#if removable}{@render tool(
+            MinusSignSquareIcon,
+            m.desk_tool_remove(),
+            null,
+            onremove,
+          )}{/if}
+        {@render tool(Cancel01Icon, m.desk_tool_clear(), "Esc", onclear)}
+      {:else}
+        {@render tool(ArrangeIcon, m.desk_tool_tidy_hint(), null, ontidy)}
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -156,10 +174,26 @@
   .desk-tools {
     display: flex;
     align-items: center;
-    gap: 2px;
+    min-inline-size: 0;
     block-size: 100%;
-    padding-inline: 6px;
     outline: none;
+  }
+
+  .primary,
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .primary {
+    flex: none;
+    padding-inline: 6px;
+  }
+
+  .actions {
+    min-inline-size: 0;
+    padding-inline-end: 6px;
   }
 
   .modes {
@@ -234,12 +268,14 @@
   }
 
   .chosen {
-    padding-inline: 6px 4px;
+    min-inline-size: 0;
+    overflow: hidden;
     color: var(--color-label-secondary);
     font-size: var(--text-label);
     font-weight: 550;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   /* What a tool is and its key, once the pointer has rested on it. */

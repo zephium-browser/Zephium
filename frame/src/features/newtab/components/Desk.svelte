@@ -39,25 +39,43 @@
   /** The band at the top that moves the window. */
   const TOP = NOTCH.height;
   /** The notch the desk's tools stand in, rising from the window's foot. */
-  const FOOT = { height: 52, radius: 20, flare: 16, inset: 4 };
+  const FOOT = { height: 52, radius: 20, flare: 16, inset: 4, actions: 184 };
 
   let width = $state(0);
   let height = $state(0);
   let fieldWidth = $derived(notchWidth(width, NOTCH));
-  let tools = $state.raw<Snippet | null>(null);
+  let tools = $state.raw<Parameters<DeskStage["tools"]>[0]>(null);
   let toolsWidth = $state(0);
-  let foot = $derived<Notch | null>(
+  let primaryWidth = $state(0);
+  let rtl = $state(false);
+  const footMargin = FOOT.flare + 8 + FOOT.inset;
+  const toolsStart = $derived(
+    Math.max(
+      footMargin,
+      Math.min((width - primaryWidth) / 2, width - footMargin - primaryWidth - FOOT.actions),
+    ),
+  );
+  const toolsMax = $derived(Math.max(0, width - toolsStart - footMargin));
+  let foot = $derived<(Notch & { center: number }) | null>(
     tools && toolsWidth > 0
       ? {
           width: toolsWidth + FOOT.inset * 2,
           height: FOOT.height,
           radius: FOOT.radius,
           flare: FOOT.flare,
+          center: primaryWidth
+            ? rtl
+              ? width - toolsStart - toolsWidth / 2
+              : toolsStart + toolsWidth / 2
+            : width / 2,
         }
       : null,
   );
-  let footWidth = $derived(foot ? notchWidth(width, foot) : 0);
   let sheet = $derived(groundPath(width, height, NOTCH, [], foot));
+  function sizeTools(primary: number, rightToLeft: boolean) {
+    primaryWidth = primary;
+    rtl = rightToLeft;
+  }
   // The frame the grain's pools stand in: the desk's own middle.
   const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
   // The dots are the desk's: they follow the camera the canvas reports, and
@@ -80,6 +98,7 @@
     },
     tools(next) {
       tools = next;
+      if (!next) primaryWidth = 0;
     },
   };
   let camera = $derived<DeskCamera | null>(docked && view && work ? { view, work } : null);
@@ -172,10 +191,12 @@
 
   {#if tools}<div
       class="tools"
+      class:measured={primaryWidth > 0}
       style:height={`${FOOT.height}px`}
-      style:max-width={`${Math.max(0, footWidth - FOOT.inset * 2)}px`}
+      style:inset-inline-start={primaryWidth ? `${toolsStart}px` : undefined}
+      style:max-width={primaryWidth ? `${toolsMax}px` : undefined}
     >
-      <div class="tools-row" bind:clientWidth={toolsWidth}>{@render tools()}</div>
+      <div class="tools-row" bind:clientWidth={toolsWidth}>{@render tools(sizeTools)}</div>
     </div>{/if}
 
   <div
@@ -267,16 +288,19 @@
     position: absolute;
     z-index: 3;
     inset-block-end: 0;
-    inset-inline: 0;
     display: flex;
-    justify-content: center;
-    margin-inline: auto;
     inline-size: max-content;
+  }
+
+  .tools:not(.measured) {
+    inset-inline: 0;
+    margin-inline: auto;
   }
 
   .tools-row {
     display: flex;
     align-items: center;
+    min-inline-size: 0;
     block-size: 100%;
   }
 
