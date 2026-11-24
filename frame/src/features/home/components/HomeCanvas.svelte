@@ -13,11 +13,11 @@
   import type { AgentRequest } from "$domain/desk-agents";
   import { homeTop, type HomeTop, type MadeView } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { AGENT_SPAN, AXIS, layout, type HomeNode } from "../lib/layout";
+  import { AXIS, agentFit, layout, type HomeNode, type LaidLane } from "../lib/layout";
   import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
-  import { clearOfTop } from "../lib/view";
+  import { ACROSS, EDGE, keepInView, settle } from "../lib/view";
   import AddressNode from "./nodes/AddressNode.svelte";
   import ChildNode from "./nodes/ChildNode.svelte";
   import DayMark from "./nodes/DayMark.svelte";
@@ -124,6 +124,9 @@
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
   let root = $state<HTMLDivElement>();
+  let width = $state(0);
+  let height = $state(0);
+  let beside = $derived(agentFit((width - EDGE * 2) / ACROSS));
   let laid = $derived(
     layout(deskDays(home, agents), home.today.key, {
       expanded,
@@ -131,6 +134,7 @@
       lead,
       shown,
       marked,
+      beside,
     }),
   );
 
@@ -189,78 +193,52 @@
     return new Set(path);
   });
 
-  const EDGE = 48;
-  let width = $state(0);
-  let height = $state(0);
   let view = $state({ x: 0, y: 0, zoom: 1 });
   let placed = $state(false);
   let camera: CanvasCamera | undefined;
   /** The person moved the view since the desk last went somewhere by itself. */
   let touched = false;
+  /** Where the desk is going by itself, until it is there or the person moves it. */
+  let aim: Viewport | null = null;
 
   /** What is drawn above a box on the desk, lines aside. */
   const aboveOf = (box: Rect) =>
     laid.nodes
       .filter((node) => node.kind !== "lines" && node.box.y + node.box.height <= box.y)
       .map((node) => node.box);
-  // Wherever the desk goes by itself, it never leaves a neighbour cut by the
-  // window's top edge, whose last line would read as a stray label.
-  const clear = (next: Viewport, box: Rect) =>
-    clearOfTop(next, box, aboveOf(box), inset.top + EDGE / 4, inset.top);
-  const moves = (next: Viewport) =>
-    Math.abs(next.x - view.x) >= 1 || Math.abs(next.y - view.y) >= 1 || next.zoom !== view.zoom;
-  // A search stands with its request near the middle of the room, since that
-  // is where its tree grows from, a little high so the trail under it shows;
-  // a tree taller than the room is seen from a little further off, never so
-  // far that its words stop reading.
-  const FURTHEST = 0.8;
-  function frame(box: Rect, fit = false): Viewport {
-    const top = inset.top + EDGE / 2;
-    const space = height - inset.bottom - EDGE / 2 - top;
-    // A wide tree, the agent's, is seen from a little further off so all of it reads across.
-    const wide = Math.max(box.width, AGENT_SPAN);
-    const across = fit ? Math.max(0.75, (width - EDGE * 2) / wide) : 1;
-    const zoom = Math.min(1, across, Math.max(FURTHEST, space / Math.max(1, box.height)));
-    const tall = box.height * zoom;
-    // With air to spare it stands a little high; without, it is centred in
-    // all the room there is, so its foot is cut only when nothing else fits.
-    const y =
-      tall <= space
-        ? top + (space - tall) * 0.4
-        : inset.top + (height - inset.top - inset.bottom - tall) / 2;
-    const next = { x: EDGE - box.x * zoom, y: y - box.y * zoom, zoom };
-    // Tidying what stands above it never costs the search its own foot.
-    const cleared = clear(next, box);
-    const foot = (box.y + box.height) * zoom + cleared.y;
-    return foot <= height - inset.bottom ? cleared : next;
+  const room = () => ({ width, height, top: inset.top, bottom: inset.bottom });
+  const settleOn = (lane: LaidLane) => settle(room(), lane, aboveOf(lane.reach));
+  const near = (a: Viewport, b: Viewport) =>
+    Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && a.zoom === b.zoom;
+  function glide(next: Viewport, ms: number) {
+    if (!camera || near(next, aim ?? view)) return;
+    aim = next;
+    camera.glide(next, reducedMotion() ? 0 : ms);
   }
-  /** A finished request shows its result first, with as much of the way to it as fits behind. */
-  function frameLane(lane: { box: Rect; focus?: Rect }, key: string): Viewport {
-    const next = frame(lane.box, key.startsWith("agent:"));
-    if (!lane.focus) return next;
-    const right = (lane.focus.x + lane.focus.width) * next.zoom + next.x;
-    const room = width - EDGE;
-    return right > room ? { ...next, x: next.x - (right - room) } : next;
-  }
-  const inView = (box: Rect) =>
-    box.y * view.zoom + view.y >= inset.top &&
-    (box.y + box.height) * view.zoom + view.y <= height - inset.bottom &&
-    box.x * view.zoom + view.x >= 0 &&
-    (box.x + box.width) * view.zoom + view.x <= width;
-  let firstHead: Rect | null = null;
   // Where the desk rests: on the search in front, or with its trail under the day's words.
-  function atRest(head: Rect | null): Viewport {
+  function atRest(): Viewport {
     const all = lead || rest === null ? null : bounds(laid.nodes.map((node) => node.box));
     if (all) return { x: Math.max(EDGE, width / 2 - AXIS) - all.x, y: rest! - all.y, zoom: 1 };
     const key = lead ?? Object.keys(laid.lanes)[0];
     const lane = key ? laid.lanes[key] : undefined;
-    if (head && lane?.box === head) return frameLane(lane, key!);
-    return head ? frame(head) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
+    return lane ? settleOn(lane) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
   }
+
+  // A request coming to the front is settled on once, however the view was
+  // left. While it is still arriving it is settled on again as it grows,
+  // unless the person moves the view; after that nothing moves by itself.
+  const ARRIVING_MS = 1500;
+  let settledOn: string | null = null;
+  let since = 0;
+  const settled = (key: string | null) => {
+    settledOn = key;
+    since = performance.now();
+    touched = false;
+  };
   $effect.pre(() => {
     if (placed || width <= 0) return;
-    firstHead = laid.head;
-    view = atRest(firstHead);
+    view = atRest();
+    settled(lead);
     placed = true;
   });
   let rests: number | null = null;
@@ -272,50 +250,81 @@
     untrack(
       () =>
         void tick().then(() => {
-          touched = false;
-          const next = atRest(laid.head);
-          if (camera && moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("base"));
+          settled(lead);
+          glide(atRest(), duration("base"));
         }),
     );
   });
 
-  // What the person is looking at stays where it is when something before it grows.
-  let anchor: { lane: string; y: number } | null = null;
+  // What the person is looking at stays where it is when something before it
+  // grows: the request in front while any of it is in sight, else the lane
+  // nearest the middle, held by where it starts, which nothing in it moves.
+  let anchor: { lane: string; top: number } | null = null;
+  const inSight = (box: Rect) =>
+    box.y * view.zoom + view.y < height - inset.bottom &&
+    (box.y + box.height) * view.zoom + view.y > inset.top &&
+    box.x * view.zoom + view.x < width &&
+    (box.x + box.width) * view.zoom + view.x > 0;
   $effect.pre(() => {
     const lanes = laid.lanes;
     untrack(() => {
       if (!placed) return;
       if (anchor) {
-        const now = lanes[anchor.lane]?.box.y;
-        if (now !== undefined && now !== anchor.y)
-          view = { ...view, y: view.y - (now - anchor.y) * view.zoom };
+        const now = lanes[anchor.lane]?.top;
+        if (now !== undefined && now !== anchor.top) {
+          view = { ...view, y: view.y - (now - anchor.top) * view.zoom };
+          aim = null;
+        }
+      }
+      const front = lead ? lanes[lead] : undefined;
+      if (lead && front && inSight(front.box)) {
+        anchor = { lane: lead, top: front.top };
+        return;
       }
       const middle = (height / 2 - view.y) / view.zoom;
-      let best: { lane: string; y: number; off: number } | null = null;
-      for (const [lane, { box }] of Object.entries(lanes)) {
+      let best: { lane: string; top: number; off: number } | null = null;
+      for (const [lane, { box, top }] of Object.entries(lanes)) {
         const off =
           middle < box.y
             ? box.y - middle
             : middle > box.y + box.height
               ? middle - box.y - box.height
               : 0;
-        if (!best || off < best.off) best = { lane, y: box.y, off };
+        if (!best || off < best.off) best = { lane, top, off };
       }
-      anchor = best && { lane: best.lane, y: best.y };
+      anchor = best && { lane: best.lane, top: best.top };
     });
   });
 
-  // The desk follows its lead search as it grows, gently, until the person moves the view.
   $effect(() => {
-    const lane = lead ? laid.lanes[lead] : undefined;
-    if (!lane || !placed || lane.box === firstHead) return;
+    const key = lead;
+    const lane = key ? laid.lanes[key] : undefined;
+    if (!lane || !placed) return;
     untrack(() => {
-      if (touched || !camera) return;
-      // The agent's tree is laid so a step never moves what is drawn; the view
-      // stays as still, until what grows would leave the room.
-      if (lead!.startsWith("agent:") && inView(lane.box)) return;
-      const next = frameLane(lane, lead!);
-      if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("page"));
+      if (key !== settledOn) settled(key);
+      else if (touched || performance.now() - since > ARRIVING_MS) return;
+      glide(settleOn(lane), duration("page"));
+    });
+  });
+
+  // As the window changes size the request in front stays settled, or, once
+  // the person has moved the view, keeps its head in sight.
+  let sized = "";
+  $effect(() => {
+    const now = room();
+    const size = `${now.width}x${now.height}/${now.top}/${now.bottom}`;
+    if (!placed || size === sized) return;
+    const first = sized === "";
+    sized = size;
+    if (first) return;
+    untrack(() => {
+      const lane = lead ? laid.lanes[lead] : undefined;
+      if (!lane || now.width <= 0) return;
+      const next = touched ? keepInView(view, lane.head, now) : settleOn(lane);
+      if (!near(next, view)) {
+        aim = null;
+        view = next;
+      }
     });
   });
 
@@ -347,10 +356,9 @@
     await tick();
     const lane = laid.lanes[search];
     if (!lane || !camera) return;
-    touched = false;
+    settled(search);
     if (keyed) camera.focus(lane.first ?? `s:${search}`);
-    const next = frameLane(lane, search);
-    if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("base"));
+    glide(settleOn(lane), duration("base"));
   }
   function openSearch(search: string) {
     if (opened.includes(search)) return;
@@ -518,7 +526,9 @@
       {keyboard}
       onmovestart={(event) => {
         showTip(null);
-        if (event) touched = true;
+        if (!event) return;
+        touched = true;
+        aim = null;
       }}
       onpaneclick={() => (selected = [])}
       oncamera={(ready) => {

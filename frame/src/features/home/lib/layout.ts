@@ -142,15 +142,24 @@ export type Laid = {
   stops: readonly Stop[];
   /** The stop the keyboard starts on. */
   first: string | null;
-  /** What the lead search takes up, for the first view. */
-  head: Box | null;
   /** Each entry's room on the canvas, the nodes drawn for it, and what to show first of it. */
-  lanes: Readonly<
-    Record<string, { box: Box; nodes: readonly string[]; first: string | null; focus?: Box }>
-  >;
+  lanes: Readonly<Record<string, LaidLane>>;
   /** Each node's parent on its tree. */
   parents: ReadonlyMap<string, string>;
   height: number;
+};
+
+export type LaidLane = {
+  box: Box;
+  /** Where the lane starts, which nothing drawn in it changes. */
+  top: number;
+  /** What must stay in sight while it is in front: the words asked, and an agent's reply. */
+  head: Box;
+  /** What the view takes in when it goes to the lane: all of it, and the room it grows into. */
+  reach: Box;
+  nodes: readonly string[];
+  first: string | null;
+  focus?: Box;
 };
 
 export type View = {
@@ -164,6 +173,8 @@ export type View = {
   shown: ReadonlySet<string>;
   /** The row a page was opened from, marked on return. */
   marked: { search: string; entry: string } | null;
+  /** Pictures along each part of a request with its result beside its words, or 0 with it under them. */
+  beside?: number;
 };
 
 /** A node before it is placed: its size, where lines meet it, and what grows from it. */
@@ -486,6 +497,8 @@ type Lane = {
   parents: [string, string][];
   first: string | null;
   focus?: Box;
+  head?: Box;
+  reach?: Box;
 };
 
 type Parent = { id: string; stop: string | null; box: Box; port: number };
@@ -635,15 +648,16 @@ export function requestLines(text: string): number {
   const room = AGENT.request.width - 40;
   return Math.min(3, Math.max(1, Math.ceil((Array.from(text).length * 9) / room)));
 }
+const REQUEST_X = SIZE.request.width - AGENT.request.width;
 const requestHeight = (text: string) => 6 + requestLines(text) * AGENT.request.line + 5 + 16 + 8;
 const A_PART = SIZE.request.width + 32;
 const A_VISIT = A_PART + AGENT.part.width + 20;
 const VISIT_GAP = 12;
 /** Pictures drawn along a part: the first, the second, and the newest past them. */
 export const VISITS = 3;
-const A_RESULT = A_VISIT + VISITS * (AGENT.visit.width + VISIT_GAP) - VISIT_GAP + 36;
 /** How wide a request to the agent stands once it has a result, from its words to its made things. */
-export const AGENT_SPAN = A_RESULT + AGENT.made.width;
+export const AGENT_SPAN =
+  A_VISIT + VISITS * (AGENT.visit.width + VISIT_GAP) - VISIT_GAP + 36 + AGENT.made.width;
 /** Parts drawn before the rest wait behind a "more". */
 export const PARTS = 6;
 /** Made things drawn under the reply before the rest wait behind a "more". */
@@ -653,17 +667,37 @@ const BAND_GAP = 18;
 const MADE_GAP = 14;
 const PORT = AGENT.visit.sheet / 2;
 
-/** The visits a part draws, at most three: the first two, and the newest past them. */
-export function drawnVisits(visits: readonly AgentVisit[]): {
+/** The visits a part draws, at most `most`: the first ones, and the newest past them. */
+export function drawnVisits(
+  visits: readonly AgentVisit[],
+  most: number = VISITS,
+): {
   shown: AgentVisit[];
   more: number;
 } {
-  if (visits.length <= VISITS) return { shown: [...visits], more: 0 };
+  if (visits.length <= most) return { shown: [...visits], more: 0 };
   return {
-    shown: [...visits.slice(0, VISITS - 1), visits[visits.length - 1]!],
-    more: visits.length - VISITS,
+    shown: [...visits.slice(0, most - 1), visits[visits.length - 1]!],
+    more: visits.length - most,
   };
 }
+
+/** Where the result stands with `visits` pictures along each part. */
+const resultAt = (visits: number) =>
+  A_VISIT + visits * (AGENT.visit.width + VISIT_GAP) - VISIT_GAP + 36;
+/** The head of a request beside its result: from its words to its reply. */
+const headSpan = (visits: number) => resultAt(visits) + AGENT.made.width - REQUEST_X;
+/**
+ * How a request to the agent fits a room `room` canvas units wide: its result
+ * beside its words with as many pictures along each part as leave room for
+ * both, or 0 where even one does not and its result goes under its words.
+ */
+export function agentFit(room: number): number {
+  for (let visits = VISITS; visits > 0; visits--) if (headSpan(visits) <= room) return visits;
+  return 0;
+}
+/** The room a plan takes under a request's words before its parts are known. */
+const PLAN = 3 * (BAND + BAND_GAP) - BAND_GAP;
 
 /** The height of the sheet the agent asks the person in, from what it holds. */
 function askHeight(ask: AgentAsk): number {
@@ -697,8 +731,10 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
   const lane: Lane = { nodes: [], stops: [], lines: [], parents: [], first: null };
   const rid = request.id;
   const id = `g:${rid}`;
+  const beside = view.beside ?? VISITS;
+  const fit = { visits: beside || VISITS, under: beside === 0 };
   const reqBox = {
-    x: SIZE.request.width - AGENT.request.width,
+    x: REQUEST_X,
     y: top + PORT - AGENT.request.port,
     width: AGENT.request.width,
     height: requestHeight(request.text),
@@ -755,6 +791,7 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     const way = stop(wayId, box, { kind: "way", request: rid });
     way.moves.up = id;
     head.moves.down = wayId;
+    under += AGENT.way.height + 8;
   }
 
   const all = view.expanded.has(`agent/${rid}`);
@@ -775,7 +812,7 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     lane.nodes.push({ kind: "part", id: pid, box: pbox, request, part });
     lane.parents.push([pid, id]);
     partStops.push(stop(pid, pbox, { kind: "detail", stop: pid }));
-    const { shown, more } = drawnVisits(part.visits);
+    const { shown, more } = drawnVisits(part.visits, fit.visits);
     const kids: (Kid & { width: number })[] = [];
     const stops: Stop[] = [];
     let previous = pid;
@@ -795,7 +832,7 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
         request,
         visit,
         found,
-        more: k === VISITS - 1 ? more : 0,
+        more: k === shown.length - 1 ? more : 0,
       });
       lane.parents.push([vid, previous]);
       previous = vid;
@@ -856,11 +893,19 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     more.moves.left = id;
   }
 
-  // What it found and made gathers at the right: the reply at the head, the made things under it.
+  // What it found and made gathers at the right, or under its words where the
+  // room is narrow: the reply at the head, the made things under it.
   const result: Stop[] = [];
+  const resultX = fit.under ? reqBox.x + reqBox.width - AGENT.reply.width : resultAt(fit.visits);
+  const rbox = {
+    x: resultX,
+    y: fit.under ? under + 8 : top + PORT - AGENT.reply.port,
+    ...AGENT.reply,
+  };
+  lane.head = bounds([reqBox, rbox])!;
+  lane.reach = bounds([lane.head, { x: reqBox.x, y: top, width: 1, height: PLAN }])!;
   if (request.reply || request.made.length) {
     const replyId = `gr:${rid}`;
-    const rbox = { x: A_RESULT, y: top + PORT - AGENT.reply.port, ...AGENT.reply };
     const target = {
       id: replyId,
       at: { x: rbox.x, y: rbox.y + AGENT.reply.port },
@@ -877,7 +922,7 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     for (const thing of made) {
       const mid = `gm:${rid}/${thing.id}`;
       const box = {
-        x: A_RESULT,
+        x: resultX,
         y,
         width: AGENT.made.width,
         height: AGENT.made.sheet + 6 + AGENT.made.caption,
@@ -891,14 +936,15 @@ function placeAgent(request: AgentRequest, top: number, day: string, view: View)
     const hidden = request.made.length - MADE;
     if (hidden > 0) {
       const mid = `gm:${rid}/more`;
-      const box = { x: A_RESULT, y, ...SIZE.more };
+      const box = { x: resultX, y, ...SIZE.more };
       lane.nodes.push({ kind: "more", id: mid, box, count: showAll ? 0 : hidden });
       result.push(stop(mid, box, { kind: "more", key: `made/${rid}` }));
     }
-    lane.lines.push(...gather(target, working ? [] : ends, faces));
+    lane.lines.push(...gather(target, working || fit.under ? [] : ends, faces));
+    const results = new Set([replyId, ...result.map((one) => one.node)]);
     if (!working)
       lane.focus = bounds(
-        lane.nodes.filter((node) => node.box.x >= A_RESULT).map((node) => node.box),
+        lane.nodes.filter((node) => results.has(node.id)).map((node) => node.box),
       )!;
   }
 
@@ -983,11 +1029,9 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   const nodes: HomeNode[] = [];
   const stops: Stop[] = [];
   const parents = new Map<string, string>();
-  const lanes: Record<string, { box: Box; nodes: string[]; first: string | null; focus?: Box }> =
-    {};
+  const lanes: Record<string, LaidLane> = {};
   const roots: string[] = [];
   let first: string | null = null;
-  let head: Box | null = null;
   let bottom: number | null = null;
   let after: "day" | "folded" | "lane" = "lane";
   for (const day of days) {
@@ -1003,8 +1047,10 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
       const folded = isFolded(entry, view);
       const gap =
         after === "day" ? AFTER_DAY : folded && after === "folded" ? FOLDED_GAP : LANE_GAP;
-      const lane = laidEntry(entry, bottom === null ? 0 : snap(bottom + gap), day.key, view);
+      const top = bottom === null ? 0 : snap(bottom + gap);
+      const lane = laidEntry(entry, top, day.key, view);
       const box = bounds(lane.nodes.map((node) => node.box))!;
+      const words = lane.head ?? lane.nodes[0]!.box;
       if (lane.lines.length)
         nodes.push({
           kind: "lines",
@@ -1023,6 +1069,9 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
       const start = lane.first ?? lane.stops[0]?.id ?? null;
       lanes[entry.id] = {
         box,
+        top,
+        head: words,
+        reach: bounds([box, lane.reach ?? words])!,
         nodes: [
           ...(lane.lines.length ? [`l:${entry.id}`] : []),
           ...lane.nodes.map((node) => node.id),
@@ -1030,10 +1079,7 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
         first: start,
         ...(lane.focus ? { focus: lane.focus } : {}),
       };
-      if (entry.id === view.lead) {
-        first = start;
-        head = box;
-      }
+      if (entry.id === view.lead) first = start;
       bottom = box.y + box.height;
       after = folded ? "folded" : "lane";
     }
@@ -1046,13 +1092,9 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     if (index < roots.length - 1) stop.moves.down ??= roots[index + 1]!;
   });
   // With no lead, the newest is in front.
-  if (!head) {
-    const newest = Object.values(lanes)[0];
-    head = newest?.box ?? null;
-    first = newest?.first ?? null;
-  }
+  if (!view.lead || !lanes[view.lead]) first = Object.values(lanes)[0]?.first ?? null;
   first ??= stops[0]?.id ?? null;
-  return { nodes, stops, first, head, lanes, parents, height: bottom ?? 0 };
+  return { nodes, stops, first, lanes, parents, height: bottom ?? 0 };
 }
 
 /** A path moved so that `origin` is its zero. */
