@@ -137,7 +137,8 @@ fn run_mode(mode: Qualification) -> Result<(), super::ProbeFailure> {
             AgentRuntimeConfig::STANDARD,
             AgentProviderTransportConfig::STANDARD,
         ),
-        load_macos_probe_openai_credential().map_err(|_| Error::Keychain)?,
+        load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+            .map_err(|_| Error::Keychain)?,
         task,
     );
     let result = zephium_engine::run_macos_agentic_work_application_probe(profile, move |engine| {
@@ -396,7 +397,9 @@ fn run_mode(mode: Qualification) -> Result<(), super::ProbeFailure> {
                     if next_profile != profile {
                         return Some(Err("successor_profile"));
                     }
-                    let Ok(credential) = load_macos_probe_openai_credential() else {
+                    let Ok(credential) =
+                        load_macos_probe_openai_credential(crate::PROBE_CREDENTIAL_IDENTITY)
+                    else {
                         return Some(Err("successor_keychain"));
                     };
                     let request = TrustedWorkRequest::new(

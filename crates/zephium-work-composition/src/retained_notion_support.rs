@@ -74,7 +74,7 @@ pub(super) fn load_parts(
         operations,
         max_model_calls,
     )?;
-    let credential = load_probe_openai_credential().map_err(|_| "credential")?;
+    let credential = load_probe_openai_credential("app.zephium").map_err(|_| "credential")?;
     if std::time::Instant::now() >= deadline {
         return Err("deadline");
     }

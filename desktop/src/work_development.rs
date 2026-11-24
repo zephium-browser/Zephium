@@ -708,7 +708,7 @@ fn prepare(request: Request, deadline: Instant) -> Result<PreparedInvocation, &'
     let local_actions = local_actions
         .map(|actions| prepare_local_actions(origin, actions))
         .transpose()?;
-    let credential = load_macos_probe_openai_credential()
+    let credential = load_macos_probe_openai_credential("app.zephium")
         .map_err(|_| "development Keychain credential unavailable")?;
     if Instant::now() >= deadline {
         return Err("Work deadline elapsed during preparation");

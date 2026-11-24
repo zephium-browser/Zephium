@@ -3,19 +3,61 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use zephium_core::work::model::{WorkModelError, WorkModelProvider};
+use tokio::sync::{oneshot, Semaphore};
+use tokio::time::Instant;
 
-use super::{LeadCredential, LeadSecret, LeadSecretFuture};
+#[cfg(feature = "probe-harness")]
+use zephium_core::work::model::WorkModelError;
+use zephium_core::work::model::WorkModelProvider;
 
-/// Shared with the development OpenAI credential and every older loader.
-#[cfg(target_os = "macos")]
-const ACCOUNT: &str = "development";
+use super::LeadSecret;
+#[cfg(feature = "probe-harness")]
+use super::{LeadCredential, LeadSecretFuture};
+
+pub(crate) const OPENAI_SERVICE: &str = "app.zephium.agent-provider.openai";
+pub(crate) const TYPESAFE_SERVICE: &str = "app.zephium.agent-provider.typesafe";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) const PROVIDER_ACCOUNT: &str = "development";
+
+/// Maximum time to get a model key, including time spent waiting for locks.
+pub const KEY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const NATIVE_READ_SLOTS: usize = 1;
+
+/// Runs one blocking credential read at a time. An expired caller drops its
+/// result channel while the worker keeps the slot until the native call ends.
+pub async fn read_before<T: Send + 'static>(
+    deadline: Instant,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, LeadKeyError> {
+    static READER: Semaphore = Semaphore::const_new(NATIVE_READ_SLOTS);
+    tokio::time::timeout_at(deadline, async {
+        let slot = READER
+            .acquire()
+            .await
+            .map_err(|_| LeadKeyError::Inaccessible)?;
+        let (sender, receiver) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if !sender.is_closed() && Instant::now() < deadline {
+                let _ = sender.send(read());
+            }
+        });
+        let result = receiver.await;
+        if Instant::now() >= deadline {
+            return Err(LeadKeyError::AwaitingApproval);
+        }
+        result.map_err(|_| LeadKeyError::Inaccessible)
+    })
+    .await
+    .map_err(|_| LeadKeyError::AwaitingApproval)?
+}
 
 /// The Keychain service holding `provider`'s key, if it takes one.
 pub fn service(provider: WorkModelProvider) -> Option<&'static str> {
     Some(match provider {
-        WorkModelProvider::OpenAi => "app.zephium.agent-provider.openai",
+        WorkModelProvider::OpenAi => OPENAI_SERVICE,
         WorkModelProvider::Anthropic => "app.zephium.agent-provider.anthropic",
         WorkModelProvider::Google => "app.zephium.agent-provider.google",
         WorkModelProvider::DeepSeek => "app.zephium.agent-provider.deepseek",
@@ -38,8 +80,7 @@ pub enum LeadKeyError {
     Inaccessible,
     /// The value is not a usable key.
     Invalid,
-    /// An earlier Keychain call is waiting on a prompt the person has not
-    /// answered; this one never reached the Keychain.
+    /// The deadline expired during native access or while waiting for a turn.
     AwaitingApproval,
 }
 
@@ -63,6 +104,8 @@ fn cached(provider: WorkModelProvider) -> Option<Arc<LeadSecret>> {
 pub trait KeyVault: Send + Sync {
     /// Read a key off the async executor.
     fn load(&self, provider: WorkModelProvider) -> Result<Arc<LeadSecret>, LeadKeyError>;
+    /// Retain a key only after the caller accepts its timely result.
+    fn remember(&self, _provider: WorkModelProvider, _secret: Arc<LeadSecret>) {}
     /// Replace a key off the async executor.
     fn store(&self, provider: WorkModelProvider, secret: LeadSecret) -> Result<(), LeadKeyError>;
     /// Remove a key off the async executor.
@@ -76,6 +119,11 @@ pub struct SystemVault;
 impl KeyVault for SystemVault {
     fn load(&self, provider: WorkModelProvider) -> Result<Arc<LeadSecret>, LeadKeyError> {
         load(provider)
+    }
+    fn remember(&self, provider: WorkModelProvider, secret: Arc<LeadSecret>) {
+        if let Ok(mut cache) = cache().lock() {
+            cache.insert(provider, secret);
+        }
     }
     fn store(&self, provider: WorkModelProvider, secret: LeadSecret) -> Result<(), LeadKeyError> {
         store(provider, secret)
@@ -94,11 +142,7 @@ pub fn load(provider: WorkModelProvider) -> Result<Arc<LeadSecret>, LeadKeyError
         return Ok(secret);
     }
     let service = service(provider).ok_or(LeadKeyError::Missing)?;
-    let secret = Arc::new(platform::read(service)?);
-    if let Ok(mut cache) = cache().lock() {
-        cache.insert(provider, secret.clone());
-    }
-    Ok(secret)
+    platform::read(service, None).map(Arc::new)
 }
 
 /// Stores `secret` as `provider`'s key, replacing any earlier one. Blocking.
@@ -121,11 +165,8 @@ pub fn clear(provider: WorkModelProvider) -> Result<(), LeadKeyError> {
 
 /// Whether an item exists, from its attributes only (never its secret). Blocking.
 pub fn present(provider: WorkModelProvider) -> Result<bool, LeadKeyError> {
-    if cached(provider).is_some() {
-        return Ok(true);
-    }
     let service = service(provider).ok_or(LeadKeyError::Missing)?;
-    platform::present(service)
+    platform::present(service, None)
 }
 
 /// Stores the separate TypeSafe/Jev decision credential at its existing fixed
@@ -135,147 +176,98 @@ pub fn store_typesafe(secret: LeadSecret) -> Result<(), LeadKeyError> {
     if secret.expose().len() > crate::MAX_AGENT_PROVIDER_CREDENTIAL_BYTES {
         return Err(LeadKeyError::Invalid);
     }
-    platform::write("app.zephium.agent-provider.typesafe", &secret)
+    platform::write(TYPESAFE_SERVICE, &secret)
 }
 
 /// Removes only the fixed TypeSafe/Jev decision credential. Missing succeeds.
 /// Blocking; no secret is read back to perform removal.
 pub fn clear_typesafe() -> Result<(), LeadKeyError> {
-    platform::delete("app.zephium.agent-provider.typesafe")
+    platform::delete(TYPESAFE_SERVICE)
 }
 
-/// Reads the provider's Keychain key once per process, again after a refusal.
-pub struct KeychainCredential(WorkModelProvider);
+/// Whether the running identity has a TypeSafe item, from its attributes.
+pub fn typesafe_present() -> Result<bool, LeadKeyError> {
+    platform::present(TYPESAFE_SERVICE, None)
+}
 
+/// Loads one probe key for an explicitly supplied identity.
+#[cfg(feature = "probe-harness")]
+pub fn load_for_probe(
+    provider: WorkModelProvider,
+    identifier: &str,
+) -> Result<Arc<LeadSecret>, LeadKeyError> {
+    platform::read(
+        service(provider).ok_or(LeadKeyError::Missing)?,
+        Some(identifier),
+    )
+    .map(Arc::new)
+}
+
+/// Checks one probe key for an explicitly supplied identity.
+#[cfg(feature = "probe-harness")]
+pub fn present_for_probe(
+    provider: WorkModelProvider,
+    identifier: &str,
+) -> Result<bool, LeadKeyError> {
+    platform::present(
+        service(provider).ok_or(LeadKeyError::Missing)?,
+        Some(identifier),
+    )
+}
+
+/// Credential owned by a release-excluded smoke probe.
+#[cfg(feature = "probe-harness")]
+pub struct KeychainCredential {
+    provider: WorkModelProvider,
+    identifier: &'static str,
+    cached: Mutex<Option<Arc<LeadSecret>>>,
+}
+
+#[cfg(feature = "probe-harness")]
 impl KeychainCredential {
-    /// The key source for `provider`.
-    pub fn new(provider: WorkModelProvider) -> Self {
-        Self(provider)
+    /// Creates the probe key source for the given provider and identity.
+    pub fn new(provider: WorkModelProvider, identifier: &'static str) -> Self {
+        Self {
+            provider,
+            identifier,
+            cached: Mutex::new(None),
+        }
     }
 }
 
+#[cfg(feature = "probe-harness")]
 impl LeadCredential for KeychainCredential {
     fn secret(&self) -> LeadSecretFuture<'_> {
-        let provider = self.0;
         Box::pin(async move {
-            if let Some(secret) = cached(provider) {
+            if let Some(secret) = self.cached.lock().ok().and_then(|cache| cache.clone()) {
                 return Ok(secret);
             }
-            match tokio::task::spawn_blocking(move || load(provider)).await {
-                Ok(Ok(secret)) => Ok(secret),
-                Ok(Err(LeadKeyError::Missing | LeadKeyError::Invalid)) => {
-                    Err(WorkModelError::MissingKey)
-                }
-                // Not the provider refusing the key: the Keychain is busy.
-                Ok(Err(LeadKeyError::AwaitingApproval)) => Err(WorkModelError::MissingKey),
-                Ok(Err(LeadKeyError::Inaccessible)) | Err(_) => Err(WorkModelError::Unauthorized),
+            let provider = self.provider;
+            let identifier = self.identifier;
+            let secret = read_before(Instant::now() + KEY_READ_TIMEOUT, move || {
+                load_for_probe(provider, identifier)
+            })
+            .await
+            .and_then(std::convert::identity)
+            .map_err(|_| WorkModelError::MissingKey)?;
+            if let Ok(mut cache) = self.cached.lock() {
+                *cache = Some(secret.clone());
             }
+            Ok(secret)
         })
     }
 
     fn rejected(&self) {
-        forget(self.0);
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod platform {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
-    use security_framework::os::macos::keychain::SecKeychain;
-    use security_framework::os::macos::passwords::find_generic_password;
-    use security_framework_sys::base::errSecItemNotFound;
-    use zeroize::Zeroizing;
-
-    use super::{LeadKeyError, LeadSecret, ACCOUNT};
-
-    fn login() -> Result<SecKeychain, LeadKeyError> {
-        let path = dirs::home_dir()
-            .ok_or(LeadKeyError::Inaccessible)?
-            .join("Library/Keychains/login.keychain-db");
-        SecKeychain::open(path).map_err(|_| LeadKeyError::Inaccessible)
-    }
-
-    fn search(service: &str, keychain: &SecKeychain) -> ItemSearchOptions {
-        let mut options = ItemSearchOptions::new();
-        options
-            .class(ItemClass::generic_password())
-            .keychains(std::slice::from_ref(keychain))
-            .service(service)
-            .account(ACCOUNT);
-        options
-    }
-
-    fn turn() -> Result<zephium_credentials::Turn, LeadKeyError> {
-        crate::provider_transport::keychain_turn().map_err(|_| LeadKeyError::AwaitingApproval)
-    }
-
-    pub(super) fn read(service: &str) -> Result<LeadSecret, LeadKeyError> {
-        let _turn = turn()?;
-        match read_once(service) {
-            Err(LeadKeyError::Inaccessible) => {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                read_once(service)
-            }
-            read => read,
-        }
-    }
-
-    fn read_once(service: &str) -> Result<LeadSecret, LeadKeyError> {
-        let keychain = login()?;
-        let (password, _item) = find_generic_password(Some(&[keychain]), service, ACCOUNT)
-            .map_err(|error| {
-                if error.code() == errSecItemNotFound {
-                    LeadKeyError::Missing
-                } else {
-                    LeadKeyError::Inaccessible
-                }
-            })?;
-        let bytes = Zeroizing::new(password.as_ref().to_vec());
-        let text = std::str::from_utf8(&bytes).map_err(|_| LeadKeyError::Invalid)?;
-        LeadSecret::new(text.to_owned()).map_err(|_| LeadKeyError::Invalid)
-    }
-
-    pub(super) fn write(service: &str, secret: &LeadSecret) -> Result<(), LeadKeyError> {
-        let _turn = turn()?;
-        let keychain = login()?;
-        // Replace by delete + add: updating in place would first read the
-        // old secret, which prompts when another binary created the item.
-        let _ = search(service, &keychain).delete();
-        keychain
-            .add_generic_password(service, ACCOUNT, secret.expose().as_bytes())
-            .or_else(|_| {
-                keychain.set_generic_password(service, ACCOUNT, secret.expose().as_bytes())
-            })
-            .map_err(|_| LeadKeyError::Inaccessible)
-    }
-
-    pub(super) fn delete(service: &str) -> Result<(), LeadKeyError> {
-        let _turn = turn()?;
-        let keychain = login()?;
-        match search(service, &keychain).delete() {
-            Ok(()) => Ok(()),
-            Err(error) if error.code() == errSecItemNotFound => Ok(()),
-            Err(_) => Err(LeadKeyError::Inaccessible),
-        }
-    }
-
-    pub(super) fn present(service: &str) -> Result<bool, LeadKeyError> {
-        let _turn = turn()?;
-        let keychain = login()?;
-        let mut options = search(service, &keychain);
-        options.load_attributes(true);
-        match options.search() {
-            Ok(items) => Ok(!items.is_empty()),
-            Err(error) if error.code() == errSecItemNotFound => Ok(false),
-            Err(_) => Err(LeadKeyError::Inaccessible),
+        if let Ok(mut cache) = self.cached.lock() {
+            *cache = None;
         }
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod platform {
-    use super::{LeadKeyError, LeadSecret};
-    use zephium_credentials::VaultError;
+    use super::{LeadKeyError, LeadSecret, PROVIDER_ACCOUNT};
+    use zephium_credentials::{CredentialIdentity, VaultError};
 
     fn map(error: VaultError) -> LeadKeyError {
         match error {
@@ -286,12 +278,23 @@ mod platform {
         }
     }
 
-    pub(super) fn read(service: &str) -> Result<LeadSecret, LeadKeyError> {
+    pub(super) fn read(
+        service: &str,
+        identifier: Option<&str>,
+    ) -> Result<LeadSecret, LeadKeyError> {
+        let identity = identifier
+            .map(CredentialIdentity::new)
+            .transpose()
+            .map_err(map)?;
+        let identity = identity
+            .as_ref()
+            .or_else(|| zephium_credentials::running_identity());
         let _turn = crate::provider_transport::keychain_turn().map_err(map)?;
-        let loaded = match zephium_credentials::read(service) {
+        let read = || zephium_credentials::read_password(identity, service, PROVIDER_ACCOUNT);
+        let loaded = match read() {
             Err(VaultError::Inaccessible) => {
                 std::thread::sleep(std::time::Duration::from_millis(40));
-                zephium_credentials::read(service)
+                read()
             }
             loaded => loaded,
         };
@@ -302,17 +305,29 @@ mod platform {
 
     pub(super) fn write(service: &str, secret: &LeadSecret) -> Result<(), LeadKeyError> {
         let _turn = crate::provider_transport::keychain_turn().map_err(map)?;
-        zephium_credentials::write(service, secret.expose().as_bytes()).map_err(map)
+        zephium_credentials::replace_provider_password(
+            service,
+            PROVIDER_ACCOUNT,
+            secret.expose().as_bytes(),
+        )
+        .map_err(map)
     }
 
     pub(super) fn delete(service: &str) -> Result<(), LeadKeyError> {
         let _turn = crate::provider_transport::keychain_turn().map_err(map)?;
-        zephium_credentials::delete(service).map_err(map)
+        zephium_credentials::delete_password(service, PROVIDER_ACCOUNT).map_err(map)
     }
 
-    pub(super) fn present(service: &str) -> Result<bool, LeadKeyError> {
+    pub(super) fn present(service: &str, identifier: Option<&str>) -> Result<bool, LeadKeyError> {
+        let identity = identifier
+            .map(CredentialIdentity::new)
+            .transpose()
+            .map_err(map)?;
+        let identity = identity
+            .as_ref()
+            .or_else(|| zephium_credentials::running_identity());
         let _turn = crate::provider_transport::keychain_turn().map_err(map)?;
-        zephium_credentials::present(service).map_err(map)
+        zephium_credentials::password_present(identity, service, PROVIDER_ACCOUNT).map_err(map)
     }
 }
 
@@ -320,7 +335,7 @@ mod platform {
 mod platform {
     use super::{LeadKeyError, LeadSecret};
 
-    pub(super) fn read(_: &str) -> Result<LeadSecret, LeadKeyError> {
+    pub(super) fn read(_: &str, _: Option<&str>) -> Result<LeadSecret, LeadKeyError> {
         Err(LeadKeyError::Missing)
     }
     pub(super) fn write(_: &str, _: &LeadSecret) -> Result<(), LeadKeyError> {
@@ -329,7 +344,7 @@ mod platform {
     pub(super) fn delete(_: &str) -> Result<(), LeadKeyError> {
         Ok(())
     }
-    pub(super) fn present(_: &str) -> Result<bool, LeadKeyError> {
+    pub(super) fn present(_: &str, _: Option<&str>) -> Result<bool, LeadKeyError> {
         Ok(false)
     }
 }
@@ -337,6 +352,34 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn release_only_store_has_no_key_for_development_or_qa() {
+        use zephium_credentials::{native_name, CredentialIdentity, LogicalName, RELEASE_IDENTITY};
+
+        let service = service(WorkModelProvider::OpenAi).unwrap();
+        for logical in [
+            LogicalName::Keychain {
+                service,
+                account: Some(PROVIDER_ACCOUNT),
+            },
+            LogicalName::CredentialManager {
+                target: service,
+                inventory: false,
+            },
+        ] {
+            let target = |id| {
+                let identity = CredentialIdentity::new(id).unwrap();
+                native_name(Some(&identity), logical).unwrap().name
+            };
+            let released = HashMap::from([(target(RELEASE_IDENTITY), b"fixture")]);
+            assert!(released.contains_key(&target(RELEASE_IDENTITY)));
+            for identity in ["app.zephium.dev", "app.zephium.home-qa"] {
+                assert!(!released.contains_key(&target(identity)));
+            }
+        }
+    }
 
     #[test]
     fn typesafe_setup_refuses_beyond_its_loader_bound_before_any_native_write() {

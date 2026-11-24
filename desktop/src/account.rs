@@ -541,11 +541,14 @@ mod hosted {
         fn secret(&self) -> LeadSecretFuture<'_> {
             let service = self.0.clone();
             Box::pin(async move {
-                // The first read after launch may touch the vault.
-                let token = tokio::task::spawn_blocking(move || service.bearer())
-                    .await
-                    .map_err(|_| WorkModelError::MissingKey)?
-                    .map_err(|_| WorkModelError::MissingKey)?;
+                use zephium_agentic::lead::keys;
+                let token = keys::read_before(
+                    tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+                    move || service.bearer(),
+                )
+                .await
+                .map_err(|_| WorkModelError::MissingKey)?
+                .map_err(|_| WorkModelError::MissingKey)?;
                 LeadSecret::new(token.expose().to_owned())
                     .map(Arc::new)
                     .map_err(|_| WorkModelError::MissingKey)

@@ -218,13 +218,17 @@ async fn public_decision_settings(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let primary = if choice == WorkDecisionChoiceV1::Recommended {
         let key_epoch = super::work_decision::typesafe_presence_epoch();
-        let loaded =
-            tokio::task::spawn_blocking(zephium_agentic::load_development_typesafe_credential)
-                .await
-                .ok()
-                .and_then(Result::ok);
-        super::work_decision::observe_typesafe_key(profile, key_epoch, loaded.is_some());
-        loaded.and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok())
+        let loaded = read_provider_key(zephium_agentic::load_development_typesafe_credential).await;
+        match &loaded {
+            Ok(_) => super::work_decision::observe_typesafe_key(profile, key_epoch, true),
+            Err(zephium_agentic::AgentProviderVaultError::Missing) => {
+                super::work_decision::observe_typesafe_key(profile, key_epoch, false);
+            }
+            Err(_) => {}
+        }
+        loaded
+            .ok()
+            .and_then(|key| zephium_agentic::JevDecisionClient::direct(transport, key).ok())
     } else {
         None
     };
@@ -260,27 +264,33 @@ async fn public_decision_settings(
     }))
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn read_provider_key<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, zephium_agentic::AgentProviderVaultError> + Send + 'static,
+) -> Result<T, zephium_agentic::AgentProviderVaultError> {
+    use zephium_agentic::{lead::keys, AgentProviderVaultError};
+    keys::read_before(tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT, read)
+        .await
+        .map_err(|error| match error {
+            keys::LeadKeyError::AwaitingApproval => AgentProviderVaultError::AwaitingApproval,
+            _ => AgentProviderVaultError::Inaccessible,
+        })?
+}
+
 async fn credential() -> Result<zephium_agentic::AgentProviderCredential, WorkError> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let started = std::time::Instant::now();
         record_diagnostic(format_args!("work: phase=credential state=requested"));
-        let loaded =
-            tokio::task::spawn_blocking(zephium_agentic::load_development_openai_credential).await;
-        let fault = match &loaded {
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(format!("{error:?}")),
-            Err(_) => Some("Join".to_owned()),
-        };
+        let loaded = read_provider_key(zephium_agentic::load_development_openai_credential).await;
+        let fault = loaded.as_ref().err();
         record_diagnostic(format_args!(
             "work: phase=credential available={} fault={:?} elapsed_ms={}",
             fault.is_none(),
             fault,
             started.elapsed().as_millis()
         ));
-        loaded
-            .map_err(|_| WorkError::Unavailable)
-            .and_then(|result| result.map_err(|_| WorkError::Unavailable))
+        loaded.map_err(|_| WorkError::Unavailable)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

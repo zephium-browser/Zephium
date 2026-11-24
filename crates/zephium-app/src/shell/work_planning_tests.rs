@@ -325,7 +325,7 @@ async fn planning_live_openai_through_application_and_reopened_store() {
         AgentProviderTransport::try_new(AgentProviderTransportConfig::STANDARD).unwrap();
     let provider = OpenAiWorkPlanner::try_new(
         transport.clone(),
-        load_macos_development_openai_credential().unwrap(),
+        load_macos_development_openai_credential("app.zephium").unwrap(),
         config,
     )
     .unwrap();
