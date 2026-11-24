@@ -159,7 +159,7 @@ fn a_missing_destination_file_keeps_the_usable_legacy_frame() {
     let frames = crate::WorkFrameStore::new(root(&hub).join("work-frames"));
     let pixels = png(3, 2);
     frames.put(P1.into(), &source, &pixels).unwrap();
-    let name = put(&mut hub, &desk, frame_node(&source), pixels.clone()).unwrap();
+    let name = seed_committed_legacy_picture(&mut hub, &desk, &source, &pixels);
     std::fs::remove_file(picture_path(&hub, P1, desk.id, &name)).unwrap();
     let _ = call(&mut hub, P1, DeskCall::ImportFrames);
     assert_eq!(
@@ -927,9 +927,9 @@ fn an_unreadable_receipt_ledger_reports_uncertain_custody() {
 fn reopening_selects_the_committed_picture_and_reclaims_the_other_version() {
     let (temp, mut hub) = fixture();
     let desk = new_desk(&mut hub, P1, 3);
-    let node = DeskPictureNode::Frame {
-        attempt: 1.into(),
-        step: 2.into(),
+    save_search_on(&mut hub, &desk, 1, "picture");
+    let node = DeskPictureNode::Results {
+        search: SearchId(1),
     };
     let original = png(3, 2);
     let replacement = png(4, 3);
@@ -983,7 +983,7 @@ fn an_interrupted_frame_unlink_retires_the_remaining_sidecar_on_retry() {
     let frames = crate::WorkFrameStore::new(root(&hub).join("work-frames"));
     let pixels = png(3, 2);
     frames.put(P1.into(), &source, &pixels).unwrap();
-    let name = put(&mut hub, &desk, frame_node(&source), pixels.clone()).unwrap();
+    let name = seed_committed_legacy_picture(&mut hub, &desk, &source, &pixels);
     let sidecar = root(&hub)
         .join("work-frames")
         .join(desk.profile.to_string())

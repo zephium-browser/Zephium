@@ -1298,6 +1298,7 @@ impl Driver {
                 self.probe.record_activity(WorkActivityV1::Finishing);
                 let mut step = self.step(
                     WorkStepKindV1::Finish {
+                        budget_ended: false,
                         followups: turn.followups,
                         title: None,
                     },

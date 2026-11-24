@@ -157,6 +157,34 @@ pub(crate) fn has_execution_driver(
 }
 /// A same-process orphan retains its durable facts and reservations, but the
 /// projection cannot describe it as live just because abandonment failed to save.
+pub(crate) fn waiting_steps(projection: &WorkRuntimeProjection) -> Vec<WorkStepId> {
+    projection
+        .executions
+        .iter()
+        .rev()
+        .find(|run| {
+            run.status == WorkExecutionStatus::Running && !projection.interrupted.contains(&run.id)
+        })
+        .into_iter()
+        .flat_map(|run| &run.steps)
+        .filter(|step| {
+            use WorkStepKindV1 as Kind;
+            step.status == WorkStepStatus::Running
+                && match &step.kind {
+                    Kind::Ask { answer, .. } => answer.is_none(),
+                    Kind::Confirm { confirm } => confirm.decision.is_none(),
+                    Kind::WriteFile { decision, .. }
+                    | Kind::EditFile { decision, .. }
+                    | Kind::MoveFile { decision, .. }
+                    | Kind::DeleteFile { decision, .. }
+                    | Kind::RunCommand { decision, .. } => decision.is_none(),
+                    _ => false,
+                }
+        })
+        .map(|step| step.id)
+        .collect()
+}
+
 pub(crate) fn project_driver_liveness(profile: ProfileId, projection: &mut WorkRuntimeProjection) {
     let registered = lifetimes().lock().unwrap_or_else(|e| e.into_inner());
     for execution in &projection.executions {

@@ -284,6 +284,15 @@ impl crate::Shell {
                 {
                     crate::work_runtime::project_driver_liveness(profile, projection);
                     crate::work_runtime::revoke_published(profile, projection);
+                    if changes {
+                        if let Some(queue) = &queue {
+                            let _ = queue.try_push(crate::Command::WorkWaiting {
+                                profile,
+                                work: projection.work.id,
+                                steps: crate::work_runtime::waiting_steps(projection),
+                            });
+                        }
+                    }
                 }
                 if desk_write
                     && result

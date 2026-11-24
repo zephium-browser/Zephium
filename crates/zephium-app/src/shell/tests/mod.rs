@@ -2444,7 +2444,10 @@ type Screen = Arc<Mutex<ItemsState>>;
 
 fn apply_projection(view: &mut ItemsState, p: Projection) {
     match p {
-        Projection::WorkChanged(_) | Projection::WorkEnvironmentChanged(_) => {}
+        Projection::WorkChanged(_)
+        | Projection::WorkEnvironmentChanged(_)
+        | Projection::DeskAgentsChanged(_)
+        | Projection::WorkWaiting { .. } => {}
         Projection::Items(s) => *view = s,
         Projection::Tab(t) => {
             if let Some(slot) = view.tabs.iter_mut().find(|x| x.id == t.id) {

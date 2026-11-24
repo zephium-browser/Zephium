@@ -1429,6 +1429,7 @@ fn agent_admission_mints_the_plan_and_steps_commit_while_the_attempt_runs() {
                 4,
                 3,
                 WorkStepKindV1::Finish {
+                    budget_ended: false,
                     followups: vec![],
                     title: None,
                 },
@@ -1720,6 +1721,7 @@ impl AgentSettlementFixture {
         self.step(
             11,
             WorkStepKindV1::Finish {
+                budget_ended: false,
                 followups: vec![],
                 title: None,
             },
@@ -2215,6 +2217,7 @@ fn lead_runs_keep_parts_inputs_and_linear_revisions_across_runs() {
     let mut finish = step(
         2,
         WorkStepKindV1::Finish {
+            budget_ended: false,
             followups: vec![],
             title: None,
         },

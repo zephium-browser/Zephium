@@ -92,6 +92,28 @@ fn rows(conn: &Connection, id: WorkId) -> Result<Vec<Row>, WorkError> {
     }
     Ok(result)
 }
+pub(super) fn has_step(
+    conn: &Connection,
+    work: WorkId,
+    step: WorkStepId,
+) -> Result<bool, WorkError> {
+    Ok(rows(conn, work)?
+        .iter()
+        .any(|row| row.fact.steps.iter().any(|entry| entry.id == step)))
+}
+
+pub(super) fn has_frame(
+    conn: &Connection,
+    work: WorkId,
+    attempt: WorkAttemptId,
+    step: WorkStepId,
+) -> Result<bool, WorkError> {
+    Ok(rows(conn, work)?.iter().any(|row| {
+        row.fact.attempts.iter().any(|entry| entry.id == attempt)
+            && row.fact.steps.iter().any(|entry| entry.id == step)
+    }))
+}
+
 /// Joins the original result without inventing an observation session or worker.
 pub(super) fn validate_artifact_reference(
     conn: &Connection,

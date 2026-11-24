@@ -2396,6 +2396,29 @@ fn a_running_work_reaches_the_desk_delete_reply() {
         shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk }),
         DeskResponseV1::Confirmation { confirmation: current, .. } if current != confirmation
     ));
+    let scope = shell.desk_agent_scope(desk).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            shell.desk_agent(
+                scope,
+                zephium_ipc::desk_agent::DeskAgentIntentV1::Stop {
+                    desk,
+                    request: id,
+                    command: WorkCommandId::generate(),
+                },
+                &[],
+                Ok(()),
+            ),
+            Ok(crate::home::DeskAgentResult::Applied)
+        ));
+    }
+    let WorkReply::Runtime(projected) = apply(WorkRequest::RuntimeRead { id }) else {
+        panic!("missing cancelled work");
+    };
+    assert_eq!(
+        projected.executions[0].status,
+        WorkExecutionStatus::Cancelled
+    );
 }
 
 #[test]
@@ -2999,6 +3022,7 @@ fn opening_a_search_page_reports_a_full_desk() {
     let address = "https://example.com/place";
     for id in 0..MAX_DESK_PAGES {
         let page = DeskPage {
+            agent: None,
             id: DeskPageId::from(id as u128),
             search: None,
             parent: None,
@@ -5205,4 +5229,73 @@ fn an_unsaved_parent_leaves_every_opened_child_ordinary() {
     assert_ordinary_tab(&shell, child, address);
     assert!(shell.items.tab(child).unwrap().desk_admission.is_none());
     assert!(shell.desk_projection().unwrap().pages == before);
+}
+
+#[test]
+fn desk_agent_intents_share_current_window_and_desk_scope() {
+    use crate::home::DeskAgentScope;
+    use zephium_core::work::{WorkCommandId, WorkId, WorkStepId};
+    use zephium_ipc::desk_agent::{DeskAgentIntentV1 as Intent, DeskAgentRefusalV1 as Refusal};
+
+    let (_directory, mut shell, id, _) = review_desk_with_search();
+    let scope = shell.desk_agent_scope(id).unwrap();
+    let wrong = DeskAgentScope {
+        space: SpaceId::generate(),
+        ..scope
+    };
+    let request = WorkId::generate();
+    let visit = WorkStepId::generate();
+    let command = WorkCommandId::generate();
+    let intents = [
+        Intent::Read { desk: id },
+        Intent::Ask {
+            desk: id,
+            command,
+            text: "Ask".into(),
+            context: vec![],
+            about: None,
+        },
+        Intent::Stop {
+            desk: id,
+            command,
+            request,
+        },
+        Intent::Answer {
+            desk: id,
+            command,
+            request,
+            ask: visit,
+            choice: None,
+            option: Some(0),
+        },
+        Intent::Again {
+            desk: id,
+            command,
+            request,
+        },
+        Intent::KeepGoing {
+            desk: id,
+            command,
+            request,
+        },
+        Intent::OpenVisit {
+            desk: id,
+            request,
+            visit,
+        },
+        Intent::Forget { desk: id, request },
+    ];
+    for intent in &intents {
+        assert!(matches!(
+            shell.desk_agent(wrong, intent.clone(), &[], Ok(())),
+            Err(Refusal::NotFound)
+        ));
+    }
+    shell.handle(Command::Run("window.newPrivate".into()));
+    for intent in intents {
+        assert!(matches!(
+            shell.desk_agent(scope, intent, &[], Ok(())),
+            Err(Refusal::Private)
+        ));
+    }
 }

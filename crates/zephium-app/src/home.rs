@@ -205,6 +205,35 @@ pub struct MarkRequests {
     pub held: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DeskAgentScope {
+    pub profile: ProfileId,
+    pub space: SpaceId,
+}
+
+pub enum DeskAgentResult {
+    Read {
+        records: Box<zephium_core::work::desk::DeskAgentRecords>,
+        pictures: Vec<zephium_core::work::desk::DeskPictureEntry>,
+        foreground: bool,
+        tabs: Vec<(
+            zephium_core::work::WorkId,
+            zephium_core::work::WorkStepId,
+            zephium_core::ids::ItemId,
+        )>,
+        elsewhere: Vec<zephium_ipc::desk_agent::DeskAgentElsewhereV1>,
+    },
+    Start {
+        work: zephium_core::work::WorkId,
+        revision: zephium_core::work::WorkRevision,
+        command: zephium_core::work::WorkCommandId,
+        context: Option<zephium_core::work::desk::DeskAgentSelection>,
+        replayed: bool,
+        started: bool,
+    },
+    Applied,
+}
+
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
 pub enum HomeCommand {
@@ -212,6 +241,17 @@ pub enum HomeCommand {
     Desk {
         intent: Box<zephium_ipc::desk::DeskIntentV1>,
         done: Reply<zephium_ipc::desk::DeskResponseV1>,
+    },
+    DeskAgentScope {
+        desk: zephium_core::work::WorkEnvironmentId,
+        done: Reply<Result<DeskAgentScope, zephium_ipc::desk_agent::DeskAgentRefusalV1>>,
+    },
+    DeskAgent {
+        scope: DeskAgentScope,
+        intent: Box<zephium_ipc::desk_agent::DeskAgentIntentV1>,
+        active: Vec<zephium_core::work::WorkId>,
+        may_start: Result<(), zephium_ipc::desk_agent::DeskAgentRefusalV1>,
+        done: Reply<Result<DeskAgentResult, zephium_ipc::desk_agent::DeskAgentRefusalV1>>,
     },
     DeskPicture {
         profile: ProfileId,
@@ -295,6 +335,8 @@ impl fmt::Debug for HomeCommand {
         formatter.write_str(match self {
             Self::Attach(_) => "Home::Attach",
             Self::Desk { .. } => "Home::Desk",
+            Self::DeskAgentScope { .. } => "Home::DeskAgentScope",
+            Self::DeskAgent { .. } => "Home::DeskAgent",
             Self::DeskPicture { .. } => "Home::DeskPicture",
             Self::Folded { .. } => "Home::Folded",
             Self::DeliverFrame { .. } => "Home::DeliverFrame",

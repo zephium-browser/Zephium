@@ -70,6 +70,17 @@ impl WorkProviders {
         profile: ProfileId,
         input: WorkOperationV1,
     ) -> WorkOperationStateV1 {
+        self.run_with_desk_context(shell, profile, input, None)
+            .await
+    }
+
+    pub(crate) async fn run_with_desk_context(
+        &self,
+        shell: zephium_app::Handle,
+        profile: ProfileId,
+        input: WorkOperationV1,
+        desk_context: Option<zephium_core::work::desk::DeskAgentSelection>,
+    ) -> WorkOperationStateV1 {
         let work = input.work();
         let phase = match &input {
             WorkOperationV1::ReadPublic { .. } => "public_read",
@@ -84,7 +95,7 @@ impl WorkProviders {
         record_diagnostic(format_args!(
             "work: work={work} phase={phase} state=admitted"
         ));
-        let state = match self.try_run(shell, profile, input).await {
+        let state = match self.try_run(shell, profile, input, desk_context).await {
             Ok(state) => state,
             Err(error) => WorkOperationStateV1::Refused {
                 error: error.into(),
@@ -117,6 +128,7 @@ impl WorkProviders {
         shell: zephium_app::Handle,
         profile: ProfileId,
         input: WorkOperationV1,
+        desk_context: Option<zephium_core::work::desk::DeskAgentSelection>,
     ) -> Result<WorkOperationStateV1, WorkError> {
         match input {
             WorkOperationV1::Run {
@@ -126,7 +138,7 @@ impl WorkProviders {
             } => {
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 {
-                    let _ = (shell, command, context, signed_in);
+                    let _ = (shell, command, context, signed_in, desk_context);
                     Err(WorkError::Unavailable)
                 }
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -147,7 +159,8 @@ impl WorkProviders {
                         record_diagnostic(format_args!("work: phase=lead state=no_model"));
                         return Err(WorkError::Unavailable);
                     };
-                    self.lead(shell, profile, command, context, models).await
+                    self.lead(shell, profile, command, context, desk_context, models)
+                        .await
                 }
             }
             // The earlier runtime's public read, planning, review and start

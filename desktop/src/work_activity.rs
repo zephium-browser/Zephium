@@ -257,6 +257,18 @@ impl WorkActivity {
             .filter(|signal| current(signal, state))
             .collect()
     }
+    pub(crate) fn desk_pages(&self, state: &WorkRuntimeProjection) -> Vec<WorkPageV1> {
+        let tracked = self.page_observers.lock().is_ok_and(|observers| {
+            observers
+                .values()
+                .any(|(_, observer)| observer.scope() == (state.work.profile, state.work.id))
+        });
+        if tracked {
+            self.read_pages(state)
+        } else {
+            Vec::new()
+        }
+    }
     pub(crate) fn read_pages(&self, state: &WorkRuntimeProjection) -> Vec<WorkPageV1> {
         let retired = self.retired.read().unwrap_or_else(|p| p.into_inner());
         if retired.contains(&state.work.profile) {
@@ -306,15 +318,19 @@ impl WorkActivity {
             observer.is_alive() || observer.scope() != (state.work.profile, state.work.id)
         });
         let executions: Vec<_> = state.executions.iter().map(|e| e.id).collect();
-        pages.retain(|_, (execution, _)| executions.contains(execution));
-        self.page_owners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|attempt, _| pages.contains_key(attempt));
         let profile = state.work.profile;
         let work = state.work.id;
+        let mut owners = self.page_owners.lock().unwrap_or_else(|p| p.into_inner());
+        pages.retain(|attempt, (execution, _)| {
+            owners
+                .get(attempt)
+                .is_some_and(|owner| *owner != (profile, work) || executions.contains(execution))
+        });
+        owners.retain(|attempt, _| pages.contains_key(attempt));
+        drop(owners);
         let mut live: Vec<WorkPageV1> = pages
             .iter()
+            .filter(|(_, (execution, _))| executions.contains(execution))
             .flat_map(|(attempt, (execution, opened))| {
                 opened.iter().map(|page| WorkPageV1 {
                     execution: *execution,
@@ -404,7 +420,13 @@ impl WorkActivity {
                 })
             })
         });
+        let Ok(owners) = self.page_owners.lock() else {
+            return;
+        };
         for (attempt, (execution, opened)) in pages {
+            if owners.get(attempt) != Some(&(profile, work)) {
+                continue;
+            }
             for page in opened.iter().filter(|page| !page.live) {
                 let Some(frame) = &page.frame else {
                     continue;
@@ -748,6 +770,7 @@ mod tests {
         ProfileId,
         WorkId,
         WorkEnvironmentId,
+        (WorkAttemptId, WorkExecutionId, WorkStepId),
     ) {
         use zephium_core::ids::SpaceId;
         use zephium_core::profiles::ProfileKind;
@@ -756,6 +779,7 @@ mod tests {
             WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent,
             WorkEnvironmentReference, WorkEnvironmentReply,
         };
+        use zephium_core::work::runtime::*;
         use zephium_core::work::{WorkAuthor, WorkCommandId};
         let directory = tempfile::tempdir().unwrap();
         let profile = ProfileId::generate();
@@ -821,12 +845,72 @@ mod tests {
                 reference: WorkEnvironmentReference::Objective { objective: work },
             },
         });
+        let WorkReply::AgentAdmitted {
+            projection,
+            receipt,
+            ..
+        } = call(WorkRequest::RuntimeCommand {
+            id: work,
+            expected: zephium_core::work::WorkRevision::INITIAL,
+            command: WorkCommandId::generate(),
+            intent: routine_agent_intent(),
+        })
+        else {
+            panic!("agent admitted");
+        };
+        let attempt = WorkAttemptId::generate();
+        let execution = receipt.execution;
+        let node = projection.executions[0].spec.nodes[0].node;
+        let WorkReply::RuntimeStarted { projection, .. } = call(WorkRequest::RuntimeUpdate {
+            id: work,
+            expected: receipt.applied_revision,
+            update: WorkRuntimeUpdate::Begin {
+                execution,
+                attempt,
+                node,
+            },
+        }) else {
+            panic!("attempt started");
+        };
+        let step = WorkStepId::generate();
+        call(WorkRequest::RuntimeUpdate {
+            id: work,
+            expected: projection.work.revision,
+            update: WorkRuntimeUpdate::BeginStep {
+                execution,
+                attempt,
+                step: WorkStepFact {
+                    id: step,
+                    turn: 1,
+                    kind: WorkStepKindV1::Read {
+                        url: "https://example.com/".to_owned(),
+                        collection: None,
+                        goal: None,
+                        verbatim: None,
+                    },
+                    status: WorkStepStatus::Running,
+                    usage: None,
+                    artifacts: Vec::new(),
+                    evidence: None,
+                    note: None,
+                    measurements: None,
+                    local: None,
+                    account: None,
+                    part: None,
+                    model_fault: None,
+                },
+                artifacts: Vec::new(),
+                evidence: None,
+                file: None,
+            },
+        });
         (
             directory,
             WorkActivity::new(Some(store)),
             profile,
             work,
             snapshot.id,
+            (attempt, execution, step),
         )
     }
 
@@ -875,12 +959,7 @@ mod tests {
 
     #[test]
     fn evicted_mailbox_preserves_the_newest_frame_under_its_real_desk() {
-        let (_directory, activity, profile, work, desk) = canvas();
-        let (attempt, execution, step) = (
-            WorkAttemptId::generate(),
-            WorkExecutionId::generate(),
-            WorkStepId::generate(),
-        );
+        let (_directory, activity, profile, work, desk, (attempt, execution, step)) = canvas();
         assert_eq!(activity.owner(profile, work), Some(desk));
         for generation in [1, 2] {
             activity.persist_evicted(
@@ -908,14 +987,9 @@ mod tests {
 
     #[test]
     fn a_failed_frame_write_retains_pixels_and_retries_after_the_backoff() {
-        let (directory, activity, profile, work, desk) = canvas();
+        let (directory, activity, profile, work, desk, (attempt, execution, step)) = canvas();
         let root = directory.path().join("desk-pictures");
         std::fs::write(&root, b"blocked").unwrap();
-        let (attempt, execution, step) = (
-            WorkAttemptId::generate(),
-            WorkExecutionId::generate(),
-            WorkStepId::generate(),
-        );
         let pages = BTreeMap::from([(attempt, (execution, vec![fixture_page(step, 1)]))]);
         *activity.pages.lock().unwrap() = pages.clone();
         activity

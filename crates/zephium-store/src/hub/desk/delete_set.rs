@@ -109,8 +109,9 @@ const DESK_CHILD_ROWS: &[&str] = &[
     "SELECT * FROM work_environment_selection WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY space_id",
     "SELECT * FROM work_environment_checkpoints WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY expected_revision",
     "SELECT * FROM work_environment_refs WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY kind,target",
+    "SELECT * FROM desk_agent_commands WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY command_id",
     "SELECT * FROM desk_searches WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
-    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms,agent_origin FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
 ];
 
 const HELD_PICTURES: &str =
@@ -512,6 +513,14 @@ mod tests {
                 "NO ACTION",
             ),
             ("desk_pages", "desk_pages", "parent_id", "id", "NO ACTION"),
+            (
+                "work_environments",
+                "desk_agent_commands",
+                "environment_id",
+                "id",
+                "CASCADE",
+            ),
+            ("works", "desk_agent_commands", "work_id", "id", "SET NULL"),
             ("works", "work_plans", "work_id", "id", "CASCADE"),
             ("works", "work_questions", "work_id", "id", "CASCADE"),
             ("works", "work_events", "work_id", "id", "CASCADE"),

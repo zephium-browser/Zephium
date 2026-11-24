@@ -17,6 +17,9 @@ use zephium_core::work::{DeskPageId, WorkCommandId, WorkEnvironmentId, WorkError
 use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
 
 use super::*;
+
+#[path = "desk_agents.rs"]
+mod agents;
 use crate::home::{DeskProjection, MapRestore};
 
 const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -32,12 +35,35 @@ struct VerifiedDesks {
 }
 
 #[derive(Default)]
+struct AgentChanges {
+    scope: Option<(ProfileId, SpaceId)>,
+    desks: HashSet<WorkEnvironmentId>,
+}
+
+impl AgentChanges {
+    fn mark(&mut self, scope: (ProfileId, SpaceId), desk: WorkEnvironmentId) -> bool {
+        if self.scope != Some(scope) {
+            self.scope = Some(scope);
+            self.desks.clear();
+        }
+        self.desks.len() < MAX_DESKS_PER_PROFILE && self.desks.insert(desk)
+    }
+
+    fn observed(&mut self, scope: (ProfileId, SpaceId)) {
+        if self.scope == Some(scope) {
+            self.desks.clear();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Desks {
     active: Option<(ProfileId, SpaceId, WorkEnvironmentId)>,
     verified: HashMap<ProfileId, VerifiedDesks>,
     searches: HashMap<SearchId, WorkEnvironmentId>,
     failed: HashSet<SearchId>,
     unsaved: HashSet<SearchId>,
+    agents: AgentChanges,
 }
 
 impl Shell {
@@ -1285,6 +1311,7 @@ impl Shell {
             return Err(WorkError::Unavailable);
         };
         let page = DeskPage {
+            agent: None,
             id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
             search: search.or_else(|| awaited.and_then(|page| page.search)),
             parent: awaited.and_then(|page| (page.desk == desk).then_some(page.parent).flatten()),

@@ -226,6 +226,16 @@ impl Shell {
                 done.finish(records);
             }
             HomeCommand::Desk { intent, done } => done.finish(self.desk_intent(*intent)),
+            HomeCommand::DeskAgentScope { desk, done } => done.finish(self.desk_agent_scope(desk)),
+            HomeCommand::DeskAgent {
+                scope,
+                intent,
+                active,
+                may_start,
+                done,
+            } => {
+                done.finish(self.desk_agent(scope, *intent, &active, may_start));
+            }
             HomeCommand::DeskPicture {
                 profile,
                 desk,

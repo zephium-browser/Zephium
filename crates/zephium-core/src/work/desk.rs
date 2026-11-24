@@ -9,6 +9,153 @@ use sha2::{Digest, Sha256};
 
 pub const MAX_DESKS_PER_PROFILE: usize = 2048;
 pub const MAX_DESK_SEARCHES: usize = 32;
+pub const MAX_DESK_AGENTS: usize = 32;
+pub const MAX_DESK_AGENT_CONTEXT: usize = 16;
+pub const MAX_DESK_AGENT_TEXT: usize = 2_000;
+pub const MAX_DESK_AGENT_THREAD: usize = 16;
+pub const MAX_DESK_AGENT_COMMANDS: usize = 8_192;
+pub const MAX_DESK_AGENT_CONTEXT_BYTES: usize = 4_096;
+pub const MAX_DESK_AGENT_ASK_FACTS: usize = 6;
+pub const MAX_DESK_AGENT_FACT_CHARS: usize = 240;
+
+pub fn desk_exact_preview(text: &str, limit: usize) -> bool {
+    text.chars().count() <= limit
+        && !text.contains("://")
+        && !text.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+pub fn desk_confirm_preview(
+    confirmation: &runtime::WorkConfirmV1,
+    safe: impl Fn(&str) -> bool,
+) -> bool {
+    let field = |text: &str| desk_exact_preview(text, MAX_DESK_AGENT_FACT_CHARS) && safe(text);
+    confirmation.facts.len() < MAX_DESK_AGENT_ASK_FACTS
+        && field(&confirmation.headline)
+        && field(&confirmation.action)
+        && field(&confirmation.site)
+        && confirmation
+            .text
+            .as_deref()
+            .is_none_or(|text| desk_exact_preview(text, MAX_DESK_AGENT_TEXT) && safe(text))
+        && confirmation
+            .facts
+            .iter()
+            .all(|fact| field(&fact.label) && field(&fact.value))
+}
+
+pub struct DeskLocalApprovalPreview<'a> {
+    pub exact: Option<&'a str>,
+    pub facts: Vec<(&'static str, &'a str)>,
+}
+
+pub fn desk_local_approval_preview(
+    kind: &runtime::WorkStepKindV1,
+    safe: impl Fn(&str) -> bool,
+) -> Option<DeskLocalApprovalPreview<'_>> {
+    use runtime::WorkStepKindV1 as Kind;
+    let (exact, facts) = match kind {
+        Kind::WriteFile { path, content, .. } => {
+            (Some(content.as_str()), vec![("File", path.as_str())])
+        }
+        Kind::EditFile {
+            path,
+            old,
+            new,
+            replacements,
+            ..
+        } if replacements.is_empty() => (
+            Some(new.as_str()),
+            vec![("File", path.as_str()), ("Replace", old.as_str())],
+        ),
+        Kind::MoveFile { from, to, .. } => {
+            (None, vec![("From", from.as_str()), ("To", to.as_str())])
+        }
+        Kind::DeleteFile { path, .. } => (None, vec![("File", path.as_str())]),
+        Kind::RunCommand { cwd, command, .. } => {
+            (Some(command.as_str()), vec![("Folder", cwd.as_str())])
+        }
+        _ => return None,
+    };
+    (exact.is_none_or(|text| desk_exact_preview(text, MAX_DESK_AGENT_TEXT) && safe(text))
+        && facts
+            .iter()
+            .all(|(_, text)| desk_exact_preview(text, MAX_DESK_AGENT_FACT_CHARS) && safe(text)))
+    .then_some(DeskLocalApprovalPreview { exact, facts })
+}
+
+pub fn validate_desk_agent_text(text: &str) -> Result<(), WorkError> {
+    validate_text(text, MAX_DESK_AGENT_TEXT * 4)?;
+    if text.trim().is_empty() || text.chars().count() > MAX_DESK_AGENT_TEXT
+        || text.chars().any(|c| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeskAgentCreate {
+    pub command: WorkCommandId,
+    pub text: String,
+    pub context: Vec<DeskContextItem>,
+    pub about: Option<WorkId>,
+}
+
+#[derive(Clone)]
+pub struct DeskAgentSelection {
+    pub desk: WorkEnvironmentId,
+    pub space: SpaceId,
+    pub items: Vec<DeskContextItem>,
+}
+
+#[derive(Clone)]
+pub struct DeskAgentRecord {
+    pub work: Box<runtime::WorkRuntimeProjection>,
+    pub root: Option<WorkId>,
+    pub about: Option<WorkId>,
+    pub context: Vec<DeskContextItem>,
+    pub at: u64,
+}
+
+#[derive(Clone)]
+pub struct DeskAgentRecords {
+    pub name: String,
+    pub records: Vec<DeskAgentRecord>,
+    pub omitted: u16,
+    pub unreadable: u16,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeskContextItem {
+    Element {
+        element: WorkElementId,
+    },
+    Search {
+        #[serde(with = "search_hex")]
+        #[cfg_attr(feature = "ipc-types", specta(type = String))]
+        search: SearchId,
+    },
+    Page {
+        page: DeskPageId,
+    },
+    Artifact {
+        work: WorkId,
+        execution: WorkExecutionId,
+        artifact: WorkArtifactId,
+    },
+}
+
+pub fn validate_desk_agent_context(items: &[DeskContextItem]) -> Result<(), WorkError> {
+    if items.len() > MAX_DESK_AGENT_CONTEXT {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
 pub const MAX_DESK_PAGES: usize = 256;
 pub const MAX_DESK_TAB_PAGES: usize = crate::session::MAX_SESSION_ITEMS;
 pub const MAX_DESK_SEARCH_TEXT_BYTES: usize = crate::home::MAX_SEARCH_TEXT_BYTES;
@@ -129,6 +276,7 @@ pub struct DeskPage {
     pub id: DeskPageId,
     pub search: Option<SearchId>,
     pub parent: Option<DeskPageId>,
+    pub agent: Option<(WorkId, WorkStepId)>,
     pub row: Option<PageRow>,
     /// The tab showing it, while one does.
     pub tab: Option<ItemId>,
@@ -327,6 +475,35 @@ pub enum DeskCall {
     Read {
         id: WorkEnvironmentId,
     },
+    AgentCreate {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        input: DeskAgentCreate,
+    },
+    AgentRuntime {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: WorkId,
+        command: WorkCommandId,
+        expected: WorkRevision,
+        intent: runtime::WorkRuntimeIntent,
+    },
+    AgentForget {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: WorkId,
+        expected: WorkRevision,
+    },
+    AgentRead {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: Option<WorkId>,
+    },
+    AgentContext {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        items: Vec<DeskContextItem>,
+    },
     /// Rebuilds the durable page bindings of restored tabs.
     TabPages {
         live: Vec<ItemId>,
@@ -449,6 +626,11 @@ impl DeskCall {
         match self {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
+            Self::AgentContext { items, .. } => validate_desk_agent_context(items),
+            Self::AgentCreate { input, .. } => {
+                validate_desk_agent_text(&input.text)?;
+                validate_desk_agent_context(&input.context)
+            }
             Self::ReconcileTabClaims { agreements } if agreements.len() > MAX_DESK_TAB_PAGES => {
                 Err(WorkError::Capacity)
             }
@@ -596,6 +778,14 @@ pub struct DeskErasure {
 
 #[derive(Clone)]
 pub enum DeskReply {
+    AgentCreated {
+        work: WorkId,
+        revision: WorkRevision,
+        replayed: bool,
+        started: bool,
+    },
+    Agents(Box<DeskAgentRecords>),
+    AgentRuntime(Box<runtime::WorkRuntimeProjection>),
     Held {
         desks: Vec<HeldDesk>,
         next: Option<i64>,

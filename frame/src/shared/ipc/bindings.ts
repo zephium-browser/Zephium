@@ -705,6 +705,7 @@ export const commands = {
 	desk?: HomeDeskV1 | null,
 } | null>("home_snapshot"),
 	deskCall: (intent: DeskIntentV1) => __TAURI_INVOKE<DeskResponseV1>("desk_call", { intent }),
+	deskAgentCall: (intent: DeskAgentIntentV1_Deserialize) => __TAURI_INVOKE<DeskAgentResponseV1_Serialize>("desk_agent_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
 	homeOpenResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_open_results", { search }),
@@ -771,6 +772,7 @@ export const events = {
 	workChanged: makeEvent<WorkChanged>("work-changed"),
 	workEnvironmentChanged: makeEvent<WorkEnvironmentChanged>("work-environment-changed"),
 	zephiumAccountChanged: makeEvent<AccountChanged>("zephium:account-changed"),
+	zephiumDeskAgentsChanged: makeEvent<DeskAgentsChanged>("zephium:desk-agents-changed"),
 	zephiumImportProgress: makeEvent<ImportJobView>("zephium:import-progress"),
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
@@ -1347,6 +1349,216 @@ export type DefaultBrowserStatus = {
 	 */
 	can_request: boolean,
 };
+
+export type DeskAgentAskStateV1 = "waiting" | "allowed" | "denied" | "expired";
+
+export type DeskAgentAskV1 = {
+	id: WorkStepId,
+	headline: string,
+	exact: string | null,
+	facts: DeskAgentFactV1[],
+	host: string,
+	picture: string | null,
+	choices: DeskAgentChoiceV1[],
+	options: DeskAgentOptionV1[],
+	state: DeskAgentAskStateV1,
+	at: number,
+	of: number,
+};
+
+export type DeskAgentChoiceV1 = "allow" | "deny" | "allow_site";
+
+export type DeskAgentDetailV1 = {
+	steps: DeskAgentStepV1[],
+	sources: DeskAgentSourceV1[],
+	model: string | null,
+	seconds: number,
+	cost: string | null,
+};
+
+export type DeskAgentElsewhereV1 = {
+	desk: WorkEnvironmentId,
+	name: string,
+	working: number,
+	waiting: number,
+};
+
+export type DeskAgentEndV1 = { kind: "stopped" } | { kind: "budget" } | { kind: "provider"; fix: DeskAgentProviderFixV1 } | { kind: "closed" } | { kind: "unknown"; site: string } | { kind: "failed" };
+
+export type DeskAgentFactV1 = {
+	label: string,
+	value: string,
+};
+
+export type DeskAgentFoundV1 = {
+	id: string,
+	text: string,
+	visit: WorkStepId | null,
+};
+
+export type DeskAgentIntentV1 = DeskAgentIntentV1_Serialize | DeskAgentIntentV1_Deserialize;
+
+export type DeskAgentIntentV1_Deserialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Deserialize[]; about: WorkId | null }) & { ask?: never; choice?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; context?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never };
+
+export type DeskAgentIntentV1_Serialize = ({ kind: "read"; desk: WorkEnvironmentId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; request?: never; text?: never; visit?: never } | ({ kind: "ask"; desk: WorkEnvironmentId; command: WorkCommandId; text: string; context: DeskContextItem_Serialize[]; about: WorkId | null }) & { ask?: never; choice?: never; option?: never; request?: never; visit?: never } | ({ kind: "stop"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "answer"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId; ask: WorkStepId; choice: DeskAgentChoiceV1 | null; option: number | null }) & { about?: never; context?: never; text?: never; visit?: never } | ({ kind: "again"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "keep_going"; desk: WorkEnvironmentId; command: WorkCommandId; request: WorkId }) & { about?: never; ask?: never; choice?: never; context?: never; option?: never; text?: never; visit?: never } | ({ kind: "open_visit"; desk: WorkEnvironmentId; request: WorkId; visit: WorkStepId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never } | ({ kind: "forget"; desk: WorkEnvironmentId; request: WorkId }) & { about?: never; ask?: never; choice?: never; command?: never; context?: never; option?: never; text?: never; visit?: never };
+
+export type DeskAgentMadeKindV1 = "document" | "table" | "chart" | "checklist" | "plan" | "code" | "picks";
+
+export type DeskAgentMadeV1 = DeskAgentMadeV1_Serialize | DeskAgentMadeV1_Deserialize;
+
+export type DeskAgentMadeV1_Deserialize = {
+	id: WorkArtifactId,
+	kind: DeskAgentMadeKindV1,
+	title: string,
+	data: WorkArtifactDataV1_Deserialize,
+};
+
+export type DeskAgentMadeV1_Serialize = {
+	id: WorkArtifactId,
+	kind: DeskAgentMadeKindV1,
+	title: string,
+	data: WorkArtifactDataV1_Serialize,
+};
+
+export type DeskAgentOmittedV1 = {
+	parts: number,
+	visits: number,
+	found: number,
+	made: number,
+	steps: number,
+	sources: number,
+	asks: number,
+};
+
+export type DeskAgentOptionV1 = {
+	index: number,
+	label: string,
+};
+
+export type DeskAgentPartStateV1 = "working" | "waiting" | "done" | "failed" | "stopped";
+
+export type DeskAgentPartV1 = {
+	id: WorkPartId,
+	title: string,
+	state: DeskAgentPartStateV1,
+	now: string | null,
+	visits: DeskAgentVisitV1[],
+	found: DeskAgentFoundV1[],
+};
+
+export type DeskAgentProviderFixV1 = "settings" | "later";
+
+export type DeskAgentRefusalV1 = "running" | "full" | "model" | "busy" | "unknown" | "private" | "ai_off" | "not_found" | "invalid" | "not_waiting";
+
+export type DeskAgentReplyV1 = {
+	headline: string,
+	text: string,
+};
+
+export type DeskAgentRequestV1 = DeskAgentRequestV1_Serialize | DeskAgentRequestV1_Deserialize;
+
+export type DeskAgentRequestV1_Deserialize = {
+	id: WorkId,
+	root: WorkId | null,
+	about: WorkId | null,
+	text: string,
+	at: number | null,
+	state: DeskAgentStateV1,
+	now: string | null,
+	end: DeskAgentEndV1 | null,
+	parts: DeskAgentPartV1[],
+	visits: DeskAgentVisitV1[],
+	reply: DeskAgentReplyV1 | null,
+	made: DeskAgentMadeV1_Deserialize[],
+	asks: DeskAgentAskV1[],
+	detail: DeskAgentDetailV1,
+	omitted: DeskAgentOmittedV1,
+};
+
+export type DeskAgentRequestV1_Serialize = {
+	id: WorkId,
+	root: WorkId | null,
+	about: WorkId | null,
+	text: string,
+	at: number | null,
+	state: DeskAgentStateV1,
+	now: string | null,
+	end: DeskAgentEndV1 | null,
+	parts: DeskAgentPartV1[],
+	visits: DeskAgentVisitV1[],
+	reply: DeskAgentReplyV1 | null,
+	made: DeskAgentMadeV1_Serialize[],
+	asks: DeskAgentAskV1[],
+	detail: DeskAgentDetailV1,
+	omitted: DeskAgentOmittedV1,
+};
+
+export type DeskAgentResponseV1 = DeskAgentResponseV1_Serialize | DeskAgentResponseV1_Deserialize;
+
+export type DeskAgentResponseV1_Deserialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Deserialize }) & { refusal?: never; request?: never } | ({ kind: "admitted"; request: WorkId }) & { refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { request?: never; snapshot?: never };
+
+export type DeskAgentResponseV1_Serialize = ({ kind: "snapshot"; snapshot: DeskAgentSnapshotV1_Serialize }) & { refusal?: never; request?: never } | ({ kind: "admitted"; request: WorkId }) & { refusal?: never; snapshot?: never } | ({ kind: "applied" }) & { refusal?: never; request?: never; snapshot?: never } | ({ kind: "refused"; refusal: DeskAgentRefusalV1 }) & { request?: never; snapshot?: never };
+
+export type DeskAgentSnapshotV1 = DeskAgentSnapshotV1_Serialize | DeskAgentSnapshotV1_Deserialize;
+
+export type DeskAgentSnapshotV1_Deserialize = {
+	desk: WorkEnvironmentId,
+	requests: DeskAgentRequestV1_Deserialize[],
+	elsewhere: DeskAgentElsewhereV1[],
+	running: number,
+	omitted: number,
+	unreadable: number,
+};
+
+export type DeskAgentSnapshotV1_Serialize = {
+	desk: WorkEnvironmentId,
+	requests: DeskAgentRequestV1_Serialize[],
+	elsewhere: DeskAgentElsewhereV1[],
+	running: number,
+	omitted: number,
+	unreadable: number,
+};
+
+export type DeskAgentSourceV1 = {
+	title: string,
+	host: string,
+};
+
+export type DeskAgentStateV1 = "starting" | "working" | "waiting" | "done" | "stopped" | "failed" | "interrupted" | "unknown";
+
+export type DeskAgentStepV1 = {
+	id: WorkStepId,
+	text: string,
+	part: WorkPartId | null,
+};
+
+export type DeskAgentVisitKindV1 = "page" | "search";
+
+export type DeskAgentVisitStateV1 = "live" | "read" | "failed" | "signin";
+
+export type DeskAgentVisitV1 = {
+	id: WorkStepId,
+	kind: DeskAgentVisitKindV1,
+	title: string,
+	host: string,
+	engine: SearchEngine | null,
+	icon: IconRef | null,
+	picture: string | null,
+	state: DeskAgentVisitStateV1,
+	tab: ItemId | null,
+};
+
+export type DeskAgentsChanged = DeskAgentsChangedV1;
+
+export type DeskAgentsChangedV1 = {
+	desk: WorkEnvironmentId,
+};
+
+export type DeskContextItem = DeskContextItem_Serialize | DeskContextItem_Deserialize;
+
+export type DeskContextItem_Deserialize = ({ kind: "element"; element: WorkElementId }) & { artifact?: never; execution?: never; page?: never; search?: never; work?: never } | ({ kind: "search"; search: string }) & { artifact?: never; element?: never; execution?: never; page?: never; work?: never } | ({ kind: "page"; page: DeskPageId }) & { artifact?: never; element?: never; execution?: never; search?: never; work?: never } | ({ kind: "artifact"; work: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { element?: never; page?: never; search?: never };
+
+export type DeskContextItem_Serialize = ({ kind: "element"; element: WorkElementId }) & { artifact?: never; execution?: never; page?: never; search?: never; work?: never } | ({ kind: "search"; search: string }) & { artifact?: never; element?: never; execution?: never; page?: never; work?: never } | ({ kind: "page"; page: DeskPageId }) & { artifact?: never; element?: never; execution?: never; search?: never; work?: never } | ({ kind: "artifact"; work: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { element?: never; page?: never; search?: never };
 
 export type DeskIntentV1 = { kind: "list"; after: WorkEnvironmentId | null; limit: number } | { kind: "create"; title: string } | { kind: "open"; id: WorkEnvironmentId } | { kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string } | { kind: "confirm_delete"; id: WorkEnvironmentId } | { kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision } | { kind: "find"; query: string; limit: number } | { kind: "held_list"; after: string | null; limit: number } | { kind: "held_delete"; key: string; confirmation: WorkRevision } | { kind: "held_move"; key: string; confirmation: WorkRevision; space: string } | { kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId };
 
@@ -8130,31 +8342,31 @@ export type WorkStepKindV1 = WorkStepKindV1_Serialize | WorkStepKindV1_Deseriali
 
 export type WorkStepKindV1_Deserialize =
 /**  One model turn; `note` on the step is what the agent said. */
-({ kind: "turn" }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search"; query: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read"; url: string; collection?: WorkBrowseCollection | null;
+({ kind: "turn" }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search"; query: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read"; url: string; collection?: WorkBrowseCollection | null;
 /**  A page task: the agent works toward this goal on the url's site. */
 goal?: string | null;
 /**
  *  Words a page task types or posts exactly as written, line breaks
  *  included; the goal stays a short instruction.
  */
-verbatim?: string | null }) & { answer?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never } | ({ kind: "discover"; query: string; collection?: WorkBrowseCollection | null }) & { answer?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+verbatim?: string | null }) & { answer?: never; budget_ended?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never } | ({ kind: "discover"; query: string; collection?: WorkBrowseCollection | null }) & { answer?: never; budget_ended?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A revision-checked edit of an admitted owned block. */
-({ kind: "edit_block"; resource: string; expected_revision: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "edit_block"; resource: string; expected_revision: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  Objects the agent placed on the canvas from this turn. */
-({ kind: "publish" }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "ask"; prompt: string; options: string[]; answer?: string | null;
+({ kind: "publish" }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "ask"; prompt: string; options: string[]; answer?: string | null;
 /**  Why it asks, so the question shows where it belongs. */
-purpose?: WorkAskPurposeV1 | null }) & { call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; path?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+purpose?: WorkAskPurposeV1 | null }) & { budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; path?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**
  *  A message the person sent while the agent ran; the agent reads it at
  *  its next turn.
  */
-({ kind: "steer"; text: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "steer"; text: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  Directory listing inside a granted folder. */
-({ kind: "list"; path: string; depth?: number | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read_file"; path: string; offset?: number | null; limit?: number | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; new?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search_files"; path: string; query: string; glob?: string | null; regex?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "list"; path: string; depth?: number | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read_file"; path: string; offset?: number | null; limit?: number | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; new?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search_files"; path: string; query: string; glob?: string | null; regex?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A proposed whole-file write; `decision` is the person's answer. */
-({ kind: "write_file"; path: string; content: string; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "write_file"; path: string; content: string; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A proposed replacement of one exact passage. */
-({ kind: "edit_file"; path: string; old: string; new: string; replacements?: WorkFileReplacementV1[]; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; offset?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "move_file"; from: string; to: string; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; url?: never; verbatim?: never } | ({ kind: "delete_file"; path: string; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "run_command"; cwd: string; command: string; timeout_secs?: number | null; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; confirm?: never; content?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "finish";
+({ kind: "edit_file"; path: string; old: string; new: string; replacements?: WorkFileReplacementV1[]; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; offset?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "move_file"; from: string; to: string; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; url?: never; verbatim?: never } | ({ kind: "delete_file"; path: string; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "run_command"; cwd: string; command: string; timeout_secs?: number | null; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; confirm?: never; content?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "finish"; budget_ended?: boolean;
 /**  Up to three short next requests the person may choose. */
 followups?: string[];
 /**  The work's name, given by its first run: a short noun phrase. */
@@ -8164,40 +8376,40 @@ title?: string | null }) & { answer?: never; call?: never; collection?: never; c
  *  they decide. Every field is Rust's reading of the page, never the
  *  model's words; the status is the receipt once it settles.
  */
-({ kind: "confirm"; confirm: WorkConfirmV1_Deserialize }) & { answer?: never; call?: never; collection?: never; command?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "confirm"; confirm: WorkConfirmV1_Deserialize }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**
  *  A call to an installed tool or connected service, settled as it is
  *  recorded; the note is its row for people.
  */
-({ kind: "call"; call: WorkConnectionCallV1_Deserialize }) & { answer?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never };
+({ kind: "call"; call: WorkConnectionCallV1_Deserialize }) & { answer?: never; budget_ended?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never };
 
 export type WorkStepKindV1_Serialize =
 /**  One model turn; `note` on the step is what the agent said. */
-({ kind: "turn" }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search"; query: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read"; url: string; collection?: WorkBrowseCollection | null;
+({ kind: "turn" }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search"; query: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read"; url: string; collection?: WorkBrowseCollection | null;
 /**  A page task: the agent works toward this goal on the url's site. */
 goal?: string | null;
 /**
  *  Words a page task types or posts exactly as written, line breaks
  *  included; the goal stays a short instruction.
  */
-verbatim?: string | null }) & { answer?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never } | ({ kind: "discover"; query: string; collection?: WorkBrowseCollection | null }) & { answer?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+verbatim?: string | null }) & { answer?: never; budget_ended?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never } | ({ kind: "discover"; query: string; collection?: WorkBrowseCollection | null }) & { answer?: never; budget_ended?: never; call?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A revision-checked edit of an admitted owned block. */
-({ kind: "edit_block"; resource: string; expected_revision: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "edit_block"; resource: string; expected_revision: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  Objects the agent placed on the canvas from this turn. */
-({ kind: "publish" }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "ask"; prompt: string; options: string[]; answer?: string | null;
+({ kind: "publish" }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "ask"; prompt: string; options: string[]; answer?: string | null;
 /**  Why it asks, so the question shows where it belongs. */
-purpose?: WorkAskPurposeV1 | null }) & { call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; path?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+purpose?: WorkAskPurposeV1 | null }) & { budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; path?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**
  *  A message the person sent while the agent ran; the agent reads it at
  *  its next turn.
  */
-({ kind: "steer"; text: string }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "steer"; text: string }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  Directory listing inside a granted folder. */
-({ kind: "list"; path: string; depth: number | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read_file"; path: string; offset: number | null; limit: number | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; new?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search_files"; path: string; query: string; glob: string | null; regex: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "list"; path: string; depth: number | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "read_file"; path: string; offset: number | null; limit: number | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; new?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "search_files"; path: string; query: string; glob: string | null; regex: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A proposed whole-file write; `decision` is the person's answer. */
-({ kind: "write_file"; path: string; content: string; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "write_file"; path: string; content: string; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**  A proposed replacement of one exact passage. */
-({ kind: "edit_file"; path: string; old: string; new: string; replacements?: WorkFileReplacementV1[]; decision?: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; offset?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "move_file"; from: string; to: string; decision: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; url?: never; verbatim?: never } | ({ kind: "delete_file"; path: string; decision: boolean | null }) & { answer?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "run_command"; cwd: string; command: string; timeout_secs: number | null; decision: boolean | null }) & { answer?: never; call?: never; collection?: never; confirm?: never; content?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "finish";
+({ kind: "edit_file"; path: string; old: string; new: string; replacements?: WorkFileReplacementV1[]; decision?: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; offset?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "move_file"; from: string; to: string; decision: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; url?: never; verbatim?: never } | ({ kind: "delete_file"; path: string; decision: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "run_command"; cwd: string; command: string; timeout_secs: number | null; decision: boolean | null }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; confirm?: never; content?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; title?: never; to?: never; url?: never; verbatim?: never } | ({ kind: "finish"; budget_ended?: boolean;
 /**  Up to three short next requests the person may choose. */
 followups?: string[];
 /**  The work's name, given by its first run: a short noun phrase. */
@@ -8207,12 +8419,12 @@ title?: string | null }) & { answer?: never; call?: never; collection?: never; c
  *  they decide. Every field is Rust's reading of the page, never the
  *  model's words; the status is the receipt once it settles.
  */
-({ kind: "confirm"; confirm: WorkConfirmV1_Serialize }) & { answer?: never; call?: never; collection?: never; command?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
+({ kind: "confirm"; confirm: WorkConfirmV1_Serialize }) & { answer?: never; budget_ended?: never; call?: never; collection?: never; command?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never } |
 /**
  *  A call to an installed tool or connected service, settled as it is
  *  recorded; the note is its row for people.
  */
-({ kind: "call"; call: WorkConnectionCallV1_Serialize }) & { answer?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never };
+({ kind: "call"; call: WorkConnectionCallV1_Serialize }) & { answer?: never; budget_ended?: never; collection?: never; command?: never; confirm?: never; content?: never; cwd?: never; decision?: never; depth?: never; expected_revision?: never; followups?: never; from?: never; glob?: never; goal?: never; limit?: never; new?: never; offset?: never; old?: never; options?: never; path?: never; prompt?: never; purpose?: never; query?: never; regex?: never; replacements?: never; resource?: never; text?: never; timeout_secs?: never; title?: never; to?: never; url?: never; verbatim?: never };
 
 /**
  *  Closed counts for one browser step: durations, call counts and exact

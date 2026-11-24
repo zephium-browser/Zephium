@@ -2,6 +2,8 @@
 //! erasure. Every erasure decides what goes from `work_environment_refs`
 //! inside the transaction that deletes; files follow only after commit.
 use super::environment_store::{read as read_desk, summary};
+#[path = "desk/agents.rs"]
+mod agents;
 #[path = "desk/delete_set.rs"]
 mod delete_set;
 use delete_set::{delete_confirmation, DeleteSet, FetchedOwnership, FetchedTarget};
@@ -467,8 +469,36 @@ fn node_on_desk(
                     )
             }))
         }
-        // The application attests the frame; the run it came from is its own.
-        DeskPictureNode::Frame { .. } => Ok(true),
+        DeskPictureNode::Frame { attempt, step } => {
+            let mut works = conn
+                .prepare_cached(
+                    "SELECT target FROM work_environment_refs
+                 WHERE environment_id=?1 AND kind='objective'
+                 ORDER BY target LIMIT ?2",
+                )
+                .map_err(db)?;
+            let ids = works
+                .query_map(
+                    params![
+                        desk.to_string(),
+                        zephium_core::work::environment::MAX_ENVIRONMENT_ELEMENTS
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(db)?;
+            for id in ids {
+                let Ok(id) = id else { continue };
+                let Some(work) = WorkId::parse(&id) else {
+                    continue;
+                };
+                if owner_of(conn, work)? == Some(desk)
+                    && runtime_store::has_frame(conn, work, *attempt, *step).unwrap_or(false)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
     }
 }
 
@@ -1954,6 +1984,17 @@ fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
                 Some(tab) => Some(ItemId::parse(tab).filter(|id| id.to_string() == tab)?),
                 None => None,
             },
+            agent: match text(11)? {
+                Some(origin) => {
+                    let (work, step) = origin.split_once('/')?;
+                    let parsed = (WorkId::parse(work)?, WorkStepId::parse(step)?);
+                    if parsed.0.to_string() != work || parsed.1.to_string() != step {
+                        return None;
+                    }
+                    Some(parsed)
+                }
+                None => None,
+            },
             url: text(6)??.to_owned(),
             title: text(7)??.to_owned(),
             host: text(8)??.to_owned(),
@@ -2023,13 +2064,24 @@ const PAGE_COLUMNS: &str = "CASE WHEN length(CAST(p.id AS BLOB))=26 THEN p.id EN
     CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
     CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
     p.opened_ms,p.closed_ms";
+const PAGE_AGENT_ORIGIN: &str =
+    "CASE WHEN p.agent_origin IS NULL OR length(CAST(p.agent_origin AS BLOB))=53
+          THEN p.agent_origin ELSE X'' END";
 
 pub(super) fn desk_pages(
     conn: &Connection,
     id: WorkEnvironmentId,
 ) -> Result<(Vec<DeskPage>, u16), WorkError> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(db)?;
+    let origin = if version >= 45 {
+        PAGE_AGENT_ORIGIN
+    } else {
+        "NULL"
+    };
     let mut pages = conn.prepare_cached(&format!(
-        "SELECT {PAGE_COLUMNS} FROM desk_pages p WHERE p.environment_id=?5 ORDER BY p.opened_ms,p.id LIMIT ?6"
+        "SELECT {PAGE_COLUMNS},{origin} FROM desk_pages p WHERE p.environment_id=?5 ORDER BY p.opened_ms,p.id LIMIT ?6"
     )).map_err(db)?;
     let rows = pages
         .query(params![
@@ -2046,7 +2098,7 @@ pub(super) fn desk_pages(
 
 fn claimed_pages(conn: &Connection) -> Result<rusqlite::CachedStatement<'_>, WorkError> {
     conn.prepare_cached(&format!(
-        "SELECT {PAGE_COLUMNS},
+        "SELECT {PAGE_COLUMNS},{PAGE_AGENT_ORIGIN},
                 CASE WHEN length(CAST(e.id AS BLOB))=26 THEN e.id END,
                 CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END
          FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
@@ -2057,9 +2109,9 @@ fn claimed_pages(conn: &Connection) -> Result<rusqlite::CachedStatement<'_>, Wor
 
 fn read_tab_page(profile: ProfileId, row: &rusqlite::Row<'_>) -> Option<DeskTabPage> {
     let page = read_page(row).ok().flatten()?;
-    let raw_desk = row.get_ref(11).ok()?.as_str().ok()?;
+    let raw_desk = row.get_ref(12).ok()?.as_str().ok()?;
     let desk = WorkEnvironmentId::parse(raw_desk).filter(|id| id.to_string() == raw_desk)?;
-    let raw_space = row.get_ref(12).ok()?.as_str().ok()?;
+    let raw_space = row.get_ref(13).ok()?.as_str().ok()?;
     let space = SpaceId::parse(raw_space).filter(|id| id.to_string() == raw_space)?;
     Some(DeskTabPage {
         profile,
@@ -2405,6 +2457,7 @@ fn save_page(
     let slot = page.row.as_ref().map(|row| i64::from(row.slot));
     let entry = page.row.as_ref().map(|row| &row.entry);
     let opened = millis(page.opened_ms)?;
+    let agent_origin = page.agent.map(|(work, step)| format!("{work}/{step}"));
     let values = params![
         id,
         key,
@@ -2417,29 +2470,54 @@ fn save_page(
         page.title,
         page.host,
         opened,
-        page.closed_ms.map(millis).transpose()?
+        page.closed_ms.map(millis).transpose()?,
+        agent_origin,
     ];
     let previous = holder(tx, "desk_pages", &id)?;
     if previous.as_ref().is_some_and(|holder| holder != &key) {
         return Err(WorkError::Conflict);
     }
-    let content_changed = previous.is_none() || tx.query_row(
-        "SELECT NOT (search_id IS ?3 AND parent_id IS ?4 AND row_slot IS ?5 AND row_entry IS ?6
-                  AND url IS ?7 AND title IS ?8 AND host IS ?9 AND opened_ms IS ?10)
-         FROM desk_pages WHERE id=?1 AND environment_id=?2",
-        params![id, key, search, parent, slot, entry, page.url, page.title, page.host, opened],
-        |row| row.get::<_, bool>(0),
-    ).map_err(db)?;
+    let (same_content, same_origin) = if previous.is_some() {
+        tx.query_row(
+            "SELECT search_id IS ?3 AND parent_id IS ?4 AND row_slot IS ?5 AND row_entry IS ?6
+                    AND url IS ?7 AND title IS ?8 AND host IS ?9 AND opened_ms IS ?10,
+                    agent_origin IS ?11
+             FROM desk_pages WHERE id=?1 AND environment_id=?2",
+            params![
+                id,
+                key,
+                search,
+                parent,
+                slot,
+                entry,
+                page.url,
+                page.title,
+                page.host,
+                opened,
+                agent_origin
+            ],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .map_err(db)?
+    } else {
+        (false, false)
+    };
+    if let Some((work, step)) = page.agent.filter(|_| !same_origin) {
+        if owner_of(tx, work)? != Some(environment) || !runtime_store::has_step(tx, work, step)? {
+            return Err(WorkError::Conflict);
+        }
+    }
+    let content_changed = !same_content || !same_origin;
     if content_changed {
         content_written(tx, environment)?;
     }
     let changed = match previous {
         Some(_) => tx.execute(
-            "UPDATE desk_pages SET search_id=?3,parent_id=?4,row_slot=?5,row_entry=?6,tab_id=?7,url=?8,title=?9,host=?10,opened_ms=?11,closed_ms=?12 WHERE id=?1 AND environment_id=?2",
+            "UPDATE desk_pages SET search_id=?3,parent_id=?4,row_slot=?5,row_entry=?6,tab_id=?7,url=?8,title=?9,host=?10,opened_ms=?11,closed_ms=?12,agent_origin=?13 WHERE id=?1 AND environment_id=?2",
             values,
         ),
         None => tx.execute(
-            "INSERT INTO desk_pages(id,environment_id,search_id,parent_id,row_slot,row_entry,tab_id,url,title,host,opened_ms,closed_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            "INSERT INTO desk_pages(id,environment_id,search_id,parent_id,row_slot,row_entry,tab_id,url,title,host,opened_ms,closed_ms,agent_origin) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             values,
         ),
     }
@@ -2579,6 +2657,47 @@ fn owner_of(conn: &Connection, objective: WorkId) -> Result<Option<WorkEnvironme
 }
 
 /// Every desk that holds an objective, for a frame of its work.
+fn validate_agent_context(
+    conn: &Connection,
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    space: SpaceId,
+    items: &[DeskContextItem],
+) -> Result<(), WorkError> {
+    validate_desk_agent_context(items)?;
+    require_desk(conn, desk)?;
+    let snapshot = read_desk(conn, profile, desk)?;
+    if snapshot.space != space || snapshot.lifecycle != WorkLifecycle::Active {
+        return Err(WorkError::NotFound);
+    }
+    for item in items {
+        let present = match *item {
+            DeskContextItem::Element { element } => {
+                snapshot.elements.iter().any(|node| node.id == element)
+            }
+            DeskContextItem::Search { search } => search_on_desk(conn, desk, search)?,
+            DeskContextItem::Page { page } => page_on_desk(conn, desk, page)?,
+            DeskContextItem::Artifact {
+                work,
+                execution,
+                artifact,
+            } => {
+                if owner_of(conn, work)? != Some(desk) {
+                    return Err(WorkError::NotFound);
+                }
+                runtime_store::validate_artifact_reference(
+                    conn, profile, work, execution, artifact,
+                )?;
+                true
+            }
+        };
+        if !present {
+            return Err(WorkError::NotFound);
+        }
+    }
+    Ok(())
+}
+
 fn holders_of(conn: &Connection, objective: WorkId) -> Result<Vec<WorkEnvironmentId>, WorkError> {
     let rows = conn
         .prepare_cached(
@@ -3049,12 +3168,17 @@ impl Hub {
             DeskCall::HeldList { .. }
             | DeskCall::Read { .. }
             | DeskCall::Contents { .. }
+            | DeskCall::AgentContext { .. }
+            | DeskCall::AgentRead { .. }
             | DeskCall::TabPages { .. }
             | DeskCall::PictureList { .. }
             | DeskCall::PictureRead { .. }
             | DeskCall::Find { .. }
             | DeskCall::OwnerOf { .. } => {}
-            DeskCall::HeldDelete { .. }
+            DeskCall::AgentCreate { .. }
+            | DeskCall::AgentRuntime { .. }
+            | DeskCall::AgentForget { .. }
+            | DeskCall::HeldDelete { .. }
             | DeskCall::HeldMove { .. }
             | DeskCall::SearchSave { .. }
             | DeskCall::ReconcileTabClaims { .. }
@@ -3155,6 +3279,137 @@ impl Hub {
                     held_pictures,
                     unreadable: bad_searches.saturating_add(bad_pages),
                 })))
+            }
+            DeskCall::AgentCreate {
+                environment,
+                space,
+                input,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, environment)?;
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                let reply = agents::create(&tx, profile, environment, space, input)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(reply)
+            }
+            DeskCall::AgentRuntime {
+                environment,
+                space,
+                work,
+                command,
+                expected,
+                intent,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                if !matches!(
+                    intent,
+                    runtime::WorkRuntimeIntent::Cancel {
+                        intervention: None,
+                        ..
+                    } | runtime::WorkRuntimeIntent::AnswerStep { .. }
+                        | runtime::WorkRuntimeIntent::ApproveStep { .. }
+                        | runtime::WorkRuntimeIntent::Steer { .. }
+                ) {
+                    return Err(WorkError::Invalid);
+                }
+                self.require_writable_desk(profile, environment)?;
+                let clock = runtime_store::RuntimeClock {
+                    session: self.work_runtime_session,
+                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
+                        .map_err(unavailable)?,
+                };
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                agents::require_objective(&tx, profile, environment, space, work)?;
+                let (reply, write) = super::apply(
+                    &tx,
+                    profile,
+                    clock,
+                    port::WorkRequest::RuntimeCommand {
+                        id: work,
+                        expected,
+                        command,
+                        intent,
+                    },
+                )?;
+                let port::WorkReply::RuntimeCommand { projection, .. } = reply else {
+                    return Err(WorkError::Invalid);
+                };
+                if write {
+                    tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                }
+                Ok(DeskReply::AgentRuntime(projection))
+            }
+            DeskCall::AgentForget {
+                environment,
+                space,
+                work,
+                expected,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_complete_desk_inventory()?;
+                self.require_writable_desk(profile, environment)?;
+                let protected = self.protected_work_media();
+                let clock = runtime_store::RuntimeClock {
+                    session: self.work_runtime_session,
+                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
+                        .map_err(unavailable)?,
+                };
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                let retired =
+                    agents::forget(&tx, profile, environment, space, work, expected, clock)?;
+                if retired {
+                    record_media_cleanup(&tx, work, protected).map_err(db)?;
+                }
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                if retired {
+                    self.resume_desk_works(profile);
+                }
+                Ok(DeskReply::Saved)
+            }
+            DeskCall::AgentRead {
+                environment,
+                space,
+                work,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                let clock = runtime_store::RuntimeClock {
+                    session: self.work_runtime_session,
+                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
+                        .map_err(unavailable)?,
+                };
+                agents::read(
+                    self.desk_conn(profile)?,
+                    profile,
+                    environment,
+                    space,
+                    work,
+                    clock,
+                )
+            }
+            DeskCall::AgentContext {
+                environment,
+                space,
+                items,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                validate_agent_context(
+                    self.desk_conn(profile)?,
+                    profile,
+                    environment,
+                    space,
+                    &items,
+                )?;
+                Ok(DeskReply::Saved)
             }
             DeskCall::TabPages { live, limit } => {
                 tab_pages(self.desk_conn(profile)?, profile, live, limit).map(DeskReply::TabPages)
@@ -3924,8 +4179,8 @@ impl Hub {
                 kept = kept.saturating_add(1);
                 continue;
             }
-            let holders = match holders_of(conn, record.work) {
-                Ok(holders) if !holders.is_empty() => holders,
+            let holders = match (owner_of(conn, record.work), holders_of(conn, record.work)) {
+                (Ok(Some(owner)), Ok(holders)) if holders.as_slice() == [owner] => holders,
                 _ => {
                     kept = kept.saturating_add(1);
                     continue;

@@ -13,13 +13,14 @@ use zephium_ipc::work::{WorkOperationStateV1, WorkOperationV1};
 
 type Key = (ProfileId, WorkCommandId);
 const MAX_OPERATIONS: usize = 16;
-const MAX_ACTIVE: usize = 4;
+pub(super) const MAX_ACTIVE: usize = 4;
 
 struct Operation {
     input: WorkOperationV1,
     state: WorkOperationStateV1,
     task: Option<tokio::task::JoinHandle<()>>,
     acknowledged: bool,
+    desk: bool,
 }
 struct Registry {
     closing: bool,
@@ -28,6 +29,7 @@ struct Registry {
     preference: Option<PendingPreference>,
     entries: BTreeMap<Key, Operation>,
     retired: BTreeMap<Key, WorkOperationV1>,
+    desk_reservations: usize,
 }
 struct PendingPreference {
     operation_id: String,
@@ -43,6 +45,7 @@ impl Default for Registry {
             preference: None,
             entries: BTreeMap::new(),
             retired: BTreeMap::new(),
+            desk_reservations: 0,
         }
     }
 }
@@ -50,6 +53,9 @@ impl Registry {
     // An acknowledgement may race the task's final destructor. Retain that
     // owner until finished and reclaim it on the next user operation.
     fn reap_acknowledged(&mut self) {
+        self.entries.retain(|_, entry| {
+            !entry.desk || entry.task.as_ref().is_some_and(|task| !task.is_finished())
+        });
         let keys: Vec<_> = self
             .entries
             .iter()
@@ -80,6 +86,19 @@ impl Drop for Registry {
 #[derive(Clone, Default)]
 pub(crate) struct WorkOperations(Arc<Mutex<Registry>>);
 
+pub(crate) struct DeskOperationReservation {
+    owner: WorkOperations,
+    held: bool,
+}
+impl Drop for DeskOperationReservation {
+    fn drop(&mut self) {
+        if self.held {
+            if let Ok(mut registry) = self.owner.0.lock() {
+                registry.desk_reservations -= 1;
+            }
+        }
+    }
+}
 impl WorkOperations {
     pub(crate) fn with_enablement(ai_enabled: bool, work_enabled: bool) -> Self {
         Self(Arc::new(Mutex::new(Registry {
@@ -89,6 +108,7 @@ impl WorkOperations {
             preference: None,
             entries: BTreeMap::new(),
             retired: BTreeMap::new(),
+            desk_reservations: 0,
         })))
     }
 
@@ -190,8 +210,78 @@ impl WorkOperations {
     where
         F: Future<Output = WorkOperationStateV1> + Send + 'static,
     {
+        self.admit_inner(key, input, None, run)
+    }
+
+    pub(crate) fn reserve_desk(
+        &self,
+    ) -> Result<DeskOperationReservation, zephium_ipc::desk_agent::DeskAgentRefusalV1> {
+        use zephium_ipc::desk_agent::DeskAgentRefusalV1 as Refusal;
+        let mut registry = self.0.lock().map_err(|_| Refusal::Busy)?;
+        registry.reap_acknowledged();
+        if registry.closing || registry.preference.is_some() || !registry.work_enabled {
+            return Err(Refusal::Busy);
+        }
+        if !registry.ai_enabled {
+            return Err(Refusal::AiOff);
+        }
+        if registry
+            .entries
+            .values()
+            .filter(|entry| matches!(entry.state, WorkOperationStateV1::Pending { .. }))
+            .count()
+            + registry.desk_reservations
+            >= MAX_ACTIVE
+        {
+            return Err(Refusal::Running);
+        }
+        if registry.entries.len() + registry.desk_reservations >= MAX_OPERATIONS {
+            return Err(Refusal::Busy);
+        }
+        registry.desk_reservations += 1;
+        Ok(DeskOperationReservation {
+            owner: self.clone(),
+            held: true,
+        })
+    }
+
+    pub(crate) fn admit_desk<F>(
+        &self,
+        key: Key,
+        input: WorkOperationV1,
+        reservation: DeskOperationReservation,
+        done: impl FnOnce() + Send + 'static,
+        run: F,
+    ) -> Result<WorkOperationStateV1, WorkError>
+    where
+        F: Future<Output = WorkOperationStateV1> + Send + 'static,
+    {
+        self.admit_inner(key, input, Some((reservation, Box::new(done))), run)
+    }
+
+    fn admit_inner<F>(
+        &self,
+        key: Key,
+        input: WorkOperationV1,
+        mut desk_start: Option<(DeskOperationReservation, Box<dyn FnOnce() + Send>)>,
+        run: F,
+    ) -> Result<WorkOperationStateV1, WorkError>
+    where
+        F: Future<Output = WorkOperationStateV1> + Send + 'static,
+    {
         let mut registry = self.0.lock().map_err(|_| WorkError::Unavailable)?;
         registry.reap_acknowledged();
+        let desk = desk_start.is_some();
+        let done = if let Some((mut reservation, done)) = desk_start.take() {
+            if !Arc::ptr_eq(&reservation.owner.0, &self.0) {
+                return Err(WorkError::Invalid);
+            }
+            registry.desk_reservations -= 1;
+            reservation.held = false;
+            Some(done)
+        } else {
+            None
+        };
         if registry.closing {
             return Err(WorkError::Shutdown);
         }
@@ -217,7 +307,9 @@ impl WorkOperations {
             .values()
             .filter(|entry| matches!(entry.state, WorkOperationStateV1::Pending { .. }))
             .count();
-        if active >= MAX_ACTIVE || registry.entries.len() >= MAX_OPERATIONS {
+        if active + registry.desk_reservations >= MAX_ACTIVE
+            || registry.entries.len() + registry.desk_reservations >= MAX_OPERATIONS
+        {
             return Err(WorkError::Capacity);
         }
         let state = WorkOperationStateV1::Pending { work: input.work() };
@@ -232,6 +324,9 @@ impl WorkOperations {
                     }
                 }
             }
+            if let Some(done) = done {
+                done();
+            }
         });
         registry.entries.insert(
             key,
@@ -240,9 +335,46 @@ impl WorkOperations {
                 state: state.clone(),
                 task: Some(task),
                 acknowledged: false,
+                desk,
             },
         );
         Ok(state)
+    }
+
+    pub(crate) fn desk_active(
+        &self,
+        profile: ProfileId,
+    ) -> Result<(u8, Vec<zephium_core::work::WorkId>), zephium_ipc::desk_agent::DeskAgentRefusalV1>
+    {
+        use zephium_ipc::desk_agent::DeskAgentRefusalV1 as Refusal;
+        let mut registry = self.0.lock().map_err(|_| Refusal::Busy)?;
+        registry.reap_acknowledged();
+        if registry.closing || registry.preference.is_some() {
+            return Err(Refusal::Busy);
+        }
+        if !registry.ai_enabled {
+            return Err(Refusal::AiOff);
+        }
+        if !registry.work_enabled {
+            return Err(Refusal::Busy);
+        }
+        let pending: Vec<_> = registry
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                matches!(entry.state, WorkOperationStateV1::Pending { .. })
+                    && entry.task.as_ref().is_some_and(|task| !task.is_finished())
+            })
+            .collect();
+        let owned = pending
+            .iter()
+            .filter(|((owner, _), _)| *owner == profile)
+            .map(|(_, entry)| entry.input.work())
+            .collect();
+        Ok((
+            u8::try_from(pending.len()).map_err(|_| Refusal::Busy)?,
+            owned,
+        ))
     }
 
     pub(crate) fn observe(
@@ -573,5 +705,38 @@ mod tests {
             dropped.load(std::sync::atomic::Ordering::SeqCst),
             MAX_ACTIVE
         );
+    }
+}
+
+#[cfg(test)]
+mod desk_tests {
+    use super::*;
+    use zephium_ipc::desk_agent::DeskAgentRefusalV1;
+
+    #[test]
+    fn desk_starts_reserve_the_app_wide_capacity_before_any_store_write() {
+        let operations = WorkOperations::default();
+        let mut reservations: Vec<_> = (0..MAX_ACTIVE)
+            .map(|_| operations.reserve_desk().unwrap())
+            .collect();
+        assert!(matches!(
+            operations.reserve_desk(),
+            Err(DeskAgentRefusalV1::Running)
+        ));
+        reservations.pop();
+        assert!(operations.reserve_desk().is_ok());
+    }
+
+    #[test]
+    fn desk_operations_report_ai_disabled_separately() {
+        let operations = WorkOperations::with_enablement(false, true);
+        assert!(matches!(
+            operations.desk_active(ProfileId::generate()),
+            Err(DeskAgentRefusalV1::AiOff)
+        ));
+        assert!(matches!(
+            operations.reserve_desk(),
+            Err(DeskAgentRefusalV1::AiOff)
+        ));
     }
 }

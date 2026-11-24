@@ -1301,6 +1301,12 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
                     error: zephium_ipc::work::WorkFailureV1::Unavailable,
                 })
             }
+            crate::home::HomeCommand::DeskAgentScope { done, .. } => {
+                done.finish(Err(zephium_ipc::desk_agent::DeskAgentRefusalV1::Busy));
+            }
+            crate::home::HomeCommand::DeskAgent { done, .. } => {
+                done.finish(Err(zephium_ipc::desk_agent::DeskAgentRefusalV1::Busy));
+            }
             crate::home::HomeCommand::DeskPicture { done, .. } => done.finish(None),
             crate::home::HomeCommand::DeliverFrame { done, .. } => done.finish(None),
             crate::home::HomeCommand::ReadPicture { done, .. } => done.finish(None),
