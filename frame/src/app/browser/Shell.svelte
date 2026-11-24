@@ -1,5 +1,6 @@
 <script lang="ts">
   const loadWorkWorkspace = () => import("./WorkWorkspace.svelte");
+  const loadDeskMade = () => import("./DeskMade.svelte");
   // Loaded on the first visit to Work, the only place it shows.
   let accountButton: ReturnType<typeof importAccountButton> | null = null;
   function importAccountButton() {
@@ -73,6 +74,8 @@
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
   import { desks } from "$domain/desks";
+  import { deskAgents } from "$domain/desk-agents";
+  import type { FieldAsk } from "$features/newtab";
   import type { HomeField } from "$domain/home";
   import { preferences } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
@@ -246,6 +249,12 @@
       closeDeskMenu();
     });
   });
+  // The agent works on the desk in front, and never in a private window.
+  $effect(() => {
+    const scope = deskScope;
+    const desk = desks.selected;
+    untrack(() => deskAgents.follow(scope, desk));
+  });
   onMount(() => {
     const stop = events.homeChanged.listen(({ payload }) => {
       if (payload.profile === deskProfile && payload.space === deskSpace && desks.available)
@@ -257,6 +266,7 @@
         () => {},
       );
       desks.follow(null);
+      deskAgents.follow(null, null);
       closeDeskMenu();
     };
   });
@@ -354,6 +364,10 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  // The agent is offered only where it can take a request: never private, never with AI off.
+  let agentRefusal = $derived(
+    deskAgents.available && !incognito && preferences.aiEnabled() ? null : m.desk_agent_not_yet(),
+  );
   // The column's body settles in only when the environment changes, never on launch.
   let modeSwitched = $state(false);
   let shownMode: boolean | null = null;
@@ -610,6 +624,8 @@
         }}
         onheld={(held) => (homeHeld = held)}
         onready={(enter) => (homeEnter = enter)}
+        made={loadDeskMade}
+        onsettings={() => void browserPage.open("settings")}
       />{/snippet}</LazyView
   >{/snippet}
 
@@ -854,7 +870,7 @@
       page and the new tab never changes the window's shape. The inline start
       inset matches the core layout gap between chrome and content.
     -->
-      {#snippet field()}{#key tabs.activeId()}<LazyView
+      {#snippet field(ask?: FieldAsk)}{#key tabs.activeId()}<LazyView
             loader={loadNewTabSearch}
             loadingLabel={m.surface_loading()}
             failureLabel={m.surface_render_failed()}
@@ -867,6 +883,9 @@
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
+                agent={ask?.agent && deskAgents.current
+                  ? { agents: deskAgents.current, back: ask.back }
+                  : null}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -883,6 +902,7 @@
                   docked={homeSearching}
                   fresh={homeSearching && homeFresh}
                   {incognito}
+                  {agentRefusal}
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}
                 />{/snippet}</LazyView

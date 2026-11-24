@@ -1,5 +1,6 @@
 export type * from "./lib/types";
-export { centreSize, comparable, picksSheet } from "./lib/centre";
+export { centreSize } from "./lib/centre";
+export { comparable, picksSheet } from "./lib/picks-sheet";
 export { objectFoot, objectPage, objectProbe } from "./lib/host";
 
 // What Work's canvas still draws with, until Work as a place is removed.

@@ -1,10 +1,12 @@
 import { preferences } from "$domain/preferences";
+import { deskAgents } from "$domain/desk-agents";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { SearchResult } from "$shared/ipc/bindings";
+import type { AgentPort } from "$shared/ipc/desk-agent-wire";
 import NewTabSearch from "../components/NewTabSearch.svelte";
 
 const native = vi.hoisted(() => ({
@@ -53,14 +55,20 @@ vi.mock("$shared/ipc/bindings", async () => {
     newtabCancel: native.cancel,
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  await deskAgents.connect(null);
+  deskAgents.follow(null, null);
   preferences.dispose();
   vi.clearAllMocks();
   delete document.documentElement.dataset.theme;
 });
 
 /** The field hangs in a notch whose height it fills, as on the page. */
-async function mount(props: { tabId: string; opens?: "down" | "up" }) {
+async function mount(props: {
+  tabId: string;
+  opens?: "down" | "up";
+  agent?: { agents: NonNullable<typeof deskAgents.current>; back: () => void };
+}) {
   const screen = await render(NewTabSearch, {
     ...props,
     loadMenu: () => import("$shared/ui/Menu"),
@@ -487,4 +495,78 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
   await expect.element(field).toHaveValue("!yt cats");
   await vi.waitFor(() => expect(document.activeElement).toBe(field.element()));
   expect(screen.container.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("youtube");
+});
+
+async function agentField(running = 0) {
+  const desk = "desk-test";
+  const call = vi.fn<AgentPort["call"]>();
+  deskAgents.follow("profile/space", desk);
+  await deskAgents.connect({
+    read: async () => ({ desk, requests: [], elsewhere: [], running }),
+    watch: () => () => {},
+    call,
+  });
+  const agents = deskAgents.current!;
+  await agents.refresh();
+  const back = vi.fn();
+  const screen = await mount({ tabId: "tab-1", agent: { agents, back } });
+  const input = screen.getByRole("combobox", { name: "Ask the agent" });
+  return { input, screen, call, back, desk };
+}
+
+test("agent words stay out of web suggestions and remain in the field on refusal", async () => {
+  const { input, screen, call, back, desk } = await agentField();
+  call
+    .mockResolvedValueOnce({ kind: "refused", refusal: "model" })
+    .mockResolvedValueOnce({ kind: "admitted", request: "request-1" });
+  const words = "Compare compact desks";
+  await input.fill(words);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(screen.getByText("Choose a model in Settings to ask the agent.", { exact: true }))
+    .toBeVisible();
+  await expect.element(input).toHaveValue(words);
+  await expect.element(input).toHaveAttribute("aria-expanded", "false");
+  expect(native.search).not.toHaveBeenCalled();
+  expect(native.run).not.toHaveBeenCalled();
+  expect(back).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => back.mock.calls.length).toBe(1);
+  expect(call.mock.calls).toEqual([
+    [{ kind: "ask", desk, text: words }],
+    [{ kind: "ask", desk, text: words }],
+  ]);
+  await screen.rerender({ agent: null });
+  await expect
+    .element(screen.getByRole("combobox", { name: "Search the web or enter an address" }))
+    .toHaveValue("");
+});
+
+test("the field names the running limit before Enter and sends no request at the limit", async () => {
+  const { input, screen, call, back } = await agentField(4);
+  const limit = screen.getByText("Four agents are working. Stop one or wait for one to finish.", {
+    exact: true,
+  });
+  await expect.element(limit).toBeVisible();
+  await input.fill("Plan a trip");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).toHaveValue("Plan a trip");
+  expect(call).not.toHaveBeenCalled();
+  expect(back).not.toHaveBeenCalled();
+  expect(native.search).not.toHaveBeenCalled();
+});
+
+test("committing composed text in agent mode does not send it to web suggestions", async () => {
+  const { input, call, desk } = await agentField();
+  call.mockResolvedValue({ kind: "admitted", request: "request-1" });
+  const field = input.element() as HTMLInputElement;
+  field.focus();
+  const words = "旅の計画";
+  field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  field.value = words;
+  field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => call.mock.calls).toEqual([[{ kind: "ask", desk, text: words }]]);
+  expect(native.search).not.toHaveBeenCalled();
 });

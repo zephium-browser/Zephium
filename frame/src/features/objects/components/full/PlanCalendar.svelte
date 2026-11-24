@@ -1,9 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { Popover } from "bits-ui";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
-  import "$shared/ui/Menu/popover.css";
   import type { ObjectActions, OwnedData, PlanView } from "../../lib/types";
   import {
     CALENDAR,
@@ -16,6 +14,7 @@
     type CalendarWeek,
   } from "../../lib/plan-calendar";
   import { Tick02Icon } from "../../lib/icons";
+  const loadMore = () => import("./DayMore.svelte");
   /**
    * A dated plan as its weeks. Only the weeks that hold something stand; a run
    * of quiet ones is one line. A month the person turns to keeps all its weeks.
@@ -245,38 +244,23 @@
                 {/each}
                 {#if day.steps.length > SHOWN}
                   <li class="rest">
-                    <Popover.Root>
-                      <Popover.Trigger
-                        class="more nodrag nopan"
-                        aria-label={`${m.work_plan_more_events({ count: day.steps.length - shown.length })}, ${spoken(day)}`}
-                        >{m.work_plan_more_events({
-                          count: day.steps.length - shown.length,
-                        })}</Popover.Trigger
+                    {#await loadMore() then { default: DayMore }}<DayMore
+                        count={m.work_plan_more_events({ count: day.steps.length - shown.length })}
+                        label={`${m.work_plan_more_events({ count: day.steps.length - shown.length })}, ${spoken(day)}`}
+                        day={spoken(day)}
                       >
-                      <Popover.Portal>
-                        <Popover.Content
-                          class="ui-menu ui-popover"
-                          data-menu-material="opaque"
-                          side="bottom"
-                          align="start"
-                          sideOffset={6}
-                          collisionPadding={12}
-                          aria-label={spoken(day)}
-                        >
-                          <div class="all" style:--item={`${CALENDAR.item}px`}>
-                            <p>{spoken(day)}</p>
-                            <ul>
-                              {#each day.steps as index (index)}
-                                {@const step = object.steps[index]!}
-                                <li class="chip {step.kind}" class:done={step.done}>
-                                  {@render event(index)}
-                                </li>
-                              {/each}
-                            </ul>
-                          </div>
-                        </Popover.Content>
-                      </Popover.Portal>
-                    </Popover.Root>
+                        <div class="all" style:--item={`${CALENDAR.item}px`}>
+                          <p>{spoken(day)}</p>
+                          <ul>
+                            {#each day.steps as index (index)}
+                              {@const step = object.steps[index]!}
+                              <li class="chip {step.kind}" class:done={step.done}>
+                                {@render event(index)}
+                              </li>
+                            {/each}
+                          </ul>
+                        </div>
+                      </DayMore>{/await}
                   </li>
                 {/if}
               </ul>
@@ -632,6 +616,8 @@
     flex-direction: column;
     gap: 8px;
     inline-size: 232px;
+    max-inline-size: 100%;
+    min-block-size: 0;
   }
 
   .all ul {
@@ -645,6 +631,7 @@
   }
 
   .all p {
+    flex: none;
     margin: 0;
     padding-inline: 2px;
     color: var(--color-muted);

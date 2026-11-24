@@ -10,9 +10,11 @@
   import { favicons } from "$domain/favicons";
   import type { HomeModel, Place } from "$domain/home";
   import type { SearchMark } from "$domain/desks";
-  import { homeTop, type HomeTop } from "../lib/context";
+  import type { AgentRequest } from "$domain/desk-agents";
+  import { homeTop, type HomeTop, type MadeView } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { AXIS, layout, type HomeNode } from "../lib/layout";
+  import { AGENT_SPAN, AXIS, layout, type HomeNode } from "../lib/layout";
+  import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
   import { clearOfTop } from "../lib/view";
@@ -29,10 +31,14 @@
   import ResultsNode from "./nodes/ResultsNode.svelte";
   import SectionNode from "./nodes/SectionNode.svelte";
   import SiteNode from "./nodes/SiteNode.svelte";
+  import AgentLazy from "./nodes/AgentLazy.svelte";
   import HoverCard from "./HoverCard.svelte";
 
   let {
     home,
+    agents = [],
+    made = null,
+    settling = () => false,
     open: opened = [],
     lead = null,
     centre = null,
@@ -51,6 +57,12 @@
     onready,
   }: {
     home: HomeModel;
+    /** The requests to the agent on this desk, set among the searches by when they were asked. */
+    agents?: readonly AgentRequest[];
+    /** Draws what the agent made, by what owns its kinds. */
+    made?: MadeView | null;
+    /** A stop or an answer was sent for this request and is not settled yet. */
+    settling?: (request: string) => boolean;
     /** Earlier searches drawn as trees; today's always are. */
     open?: readonly string[];
     /** The search the keyboard and the first view go to. */
@@ -97,13 +109,23 @@
     folded: FoldedNode,
     day: DayMark,
     lines: Lines,
+    // The agent's nodes are fetched only once a request to it is drawn.
+    agent: AgentLazy,
+    part: AgentLazy,
+    visit: AgentLazy,
+    reply: AgentLazy,
+    made: AgentLazy,
+    ask: AgentLazy,
+    way: AgentLazy,
+    agentFolded: AgentLazy,
   };
+  const loadDetail = () => import("./DetailCard.svelte");
 
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
   let root = $state<HTMLDivElement>();
   let laid = $derived(
-    layout([home.today, ...home.earlier], home.today.key, {
+    layout(deskDays(home, agents), home.today.key, {
       expanded,
       open: opened,
       lead,
@@ -192,10 +214,13 @@
   // a tree taller than the room is seen from a little further off, never so
   // far that its words stop reading.
   const FURTHEST = 0.8;
-  function frame(box: Rect): Viewport {
+  function frame(box: Rect, fit = false): Viewport {
     const top = inset.top + EDGE / 2;
     const space = height - inset.bottom - EDGE / 2 - top;
-    const zoom = Math.min(1, Math.max(FURTHEST, space / Math.max(1, box.height)));
+    // A wide tree, the agent's, is seen from a little further off so all of it reads across.
+    const wide = Math.max(box.width, AGENT_SPAN);
+    const across = fit ? Math.max(0.75, (width - EDGE * 2) / wide) : 1;
+    const zoom = Math.min(1, across, Math.max(FURTHEST, space / Math.max(1, box.height)));
     const tall = box.height * zoom;
     // With air to spare it stands a little high; without, it is centred in
     // all the room there is, so its foot is cut only when nothing else fits.
@@ -209,11 +234,27 @@
     const foot = (box.y + box.height) * zoom + cleared.y;
     return foot <= height - inset.bottom ? cleared : next;
   }
+  /** A finished request shows its result first, with as much of the way to it as fits behind. */
+  function frameLane(lane: { box: Rect; focus?: Rect }, key: string): Viewport {
+    const next = frame(lane.box, key.startsWith("agent:"));
+    if (!lane.focus) return next;
+    const right = (lane.focus.x + lane.focus.width) * next.zoom + next.x;
+    const room = width - EDGE;
+    return right > room ? { ...next, x: next.x - (right - room) } : next;
+  }
+  const inView = (box: Rect) =>
+    box.y * view.zoom + view.y >= inset.top &&
+    (box.y + box.height) * view.zoom + view.y <= height - inset.bottom &&
+    box.x * view.zoom + view.x >= 0 &&
+    (box.x + box.width) * view.zoom + view.x <= width;
   let firstHead: Rect | null = null;
   // Where the desk rests: on the search in front, or with its trail under the day's words.
   function atRest(head: Rect | null): Viewport {
     const all = lead || rest === null ? null : bounds(laid.nodes.map((node) => node.box));
     if (all) return { x: Math.max(EDGE, width / 2 - AXIS) - all.x, y: rest! - all.y, zoom: 1 };
+    const key = lead ?? Object.keys(laid.lanes)[0];
+    const lane = key ? laid.lanes[key] : undefined;
+    if (head && lane?.box === head) return frameLane(lane, key!);
     return head ? frame(head) : { x: EDGE, y: inset.top + EDGE, zoom: 1 };
   }
   $effect.pre(() => {
@@ -266,11 +307,14 @@
 
   // The desk follows its lead search as it grows, gently, until the person moves the view.
   $effect(() => {
-    const box = lead ? laid.lanes[lead]?.box : undefined;
-    if (!box || !placed || box === firstHead) return;
+    const lane = lead ? laid.lanes[lead] : undefined;
+    if (!lane || !placed || lane.box === firstHead) return;
     untrack(() => {
       if (touched || !camera) return;
-      const next = frame(box);
+      // The agent's tree is laid so a step never moves what is drawn; the view
+      // stays as still, until what grows would leave the room.
+      if (lead!.startsWith("agent:") && inView(lane.box)) return;
+      const next = frameLane(lane, lead!);
       if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("page"));
     });
   });
@@ -305,13 +349,17 @@
     if (!lane || !camera) return;
     touched = false;
     if (keyed) camera.focus(lane.first ?? `s:${search}`);
-    const next = frame(lane.box);
+    const next = frameLane(lane, search);
     if (moves(next)) camera.glide(next, reducedMotion() ? 0 : duration("base"));
   }
   function openSearch(search: string) {
     if (opened.includes(search)) return;
     const keyed = !!root?.contains(document.activeElement);
     onopen?.(search);
+    if (search.startsWith("agent:")) {
+      void go(search, keyed);
+      return;
+    }
     void go(search, false).then(() => {
       if (keyed) camera?.focus(`s:${search}`);
     });
@@ -336,6 +384,8 @@
     else if (action.kind === "open") openSearch(action.search);
     else if (action.kind === "menu") flip(shown, `${action.search}/${action.row}`);
     else if (action.kind === "menuAll") shown.add(`${action.search}/${action.row}/all`);
+    else if (action.kind === "detail")
+      selected = selected.length === 1 && selected[0] === action.stop ? [] : [action.stop];
     else intent(action);
   }
   /** Shows what a section holds, or folds it: a menu's from what is held, a page's by reading it. */
@@ -389,19 +439,49 @@
     else resting = setTimeout(() => (hovered = id), REST_MS);
   }
   onDestroy(() => clearTimeout(resting));
+  const placeBeside = (rect: Rect, wide: number) => {
+    const left = rect.x * view.zoom + view.x;
+    const right = left + rect.width * view.zoom + 12;
+    return {
+      x: right + wide < width ? right : Math.max(8, left - wide - 12),
+      y: Math.max(8, rect.y * view.zoom + view.y),
+    };
+  };
+  // One selected part of the agent's work shows what it holds beside it, leaving
+  // the node, the cable it hangs from and what hangs from it in sight.
+  const onScreen = (box: Rect): Rect => ({
+    x: box.x * view.zoom + view.x,
+    y: box.y * view.zoom + view.y,
+    width: box.width * view.zoom,
+    height: box.height * view.zoom,
+  });
+  let detail = $derived.by(() => {
+    if (selected.length !== 1) return null;
+    const stop = byStop.get(selected[0]!);
+    const node = stop ? byNode.get(stop.node) : undefined;
+    const held =
+      node?.kind === "agent" ||
+      node?.kind === "part" ||
+      (node?.kind === "reply" && node.request.reply);
+    if (!stop || !node || !held) return null;
+    return {
+      node,
+      stop: stop.id,
+      room: {
+        x: 8,
+        y: inset.top + 8,
+        width: width - 16,
+        height: height - inset.top - inset.bottom - 16,
+      },
+    };
+  });
   let tip = $derived.by(() => {
+    if (hovered && hovered === detail?.stop) return null;
     const stop = hovered ? byStop.get(hovered) : undefined;
     const node = stop ? byNode.get(stop.node) : undefined;
     const said = stop && node ? tipOf(node, stop.id) : null;
     if (!stop || !said) return null;
-    const rect = stop.rect;
-    const left = rect.x * view.zoom + view.x;
-    const right = left + rect.width * view.zoom + 12;
-    return {
-      tip: said,
-      x: right + 280 < width ? right : Math.max(8, left - 292),
-      y: Math.max(8, rect.y * view.zoom + view.y),
-    };
+    return { tip: said, ...placeBeside(stop.rect, 280) };
   });
 
   const top: HomeTop = {
@@ -418,6 +498,10 @@
     icon: (ref) => (ref ? icon(ref) : null),
     mark: (place) => mark(place),
     saved: (search) => saved(search),
+    get made() {
+      return made;
+    },
+    settling: (request) => settling(request),
   };
   setContext(homeTop, top);
 </script>
@@ -447,6 +531,13 @@
       }}
     />
   {/if}
+  {#if detail}{#await loadDetail() then { default: DetailCard }}<DetailCard
+        node={detail.node}
+        nodes={byNode}
+        parents={laid.parents}
+        room={detail.room}
+        {onScreen}
+      />{/await}{/if}
   {#if tip}<HoverCard tip={tip.tip} x={tip.x} y={tip.y} />{/if}
 </div>
 

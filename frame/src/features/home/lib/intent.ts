@@ -1,4 +1,5 @@
 import type { MapNetwork } from "$shared/ipc/bindings";
+import type { AskChoice } from "$domain/desk-agents";
 
 /** What the person did on Home's canvas, by ids only; the stage acts on it. */
 export type HomeIntent =
@@ -13,4 +14,11 @@ export type HomeIntent =
   | { kind: "address"; entry: string }
   | { kind: "forget"; search: string }
   | { kind: "again"; search: string }
-  | { kind: "field" };
+  | { kind: "field" }
+  | { kind: "visit"; request: string; visit: string }
+  | { kind: "reply"; request: string }
+  | { kind: "made"; request: string; made: string }
+  | { kind: "stop"; request: string }
+  | { kind: "answer"; request: string; ask: string; choice: AskChoice }
+  | { kind: "way"; request: string }
+  | { kind: "forgetAgent"; request: string };

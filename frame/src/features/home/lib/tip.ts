@@ -2,6 +2,7 @@ import * as m from "$shared/i18n/messages";
 import type { HomeNode } from "./layout";
 import { NETWORK_NAME } from "./marks";
 import { refusal, sectionRefusal } from "./refusal";
+import { MADE_WORD, partSaid, requestSaid } from "./agent";
 
 /** What a node is, from what is already held: nothing here asks for more. */
 export type Tip = {
@@ -101,6 +102,39 @@ export function tipOf(node: HomeNode, stop: string): Tip | null {
         kind: m.home_hover_page(),
         title: node.entry.title || node.entry.host,
         host: node.entry.title ? node.entry.host : null,
+      };
+    case "agent":
+    case "agentFolded":
+      return {
+        ...base,
+        kind: m.agent_hover_request(),
+        title: node.request.text,
+        note: requestSaid(node.request).text,
+      };
+    case "part":
+      return {
+        ...base,
+        kind: m.agent_hover_part(),
+        title: node.part.title,
+        note: partSaid(node.part).text,
+      };
+    case "visit":
+      return {
+        ...base,
+        kind: node.visit.kind === "search" ? m.agent_hover_search() : m.agent_hover_page(),
+        title: node.visit.title,
+        host: node.visit.kind === "search" ? null : node.visit.host,
+        note: node.found?.text ?? (node.visit.state === "live" ? m.agent_visit_live() : null),
+      };
+    case "reply":
+      return node.request.reply
+        ? { ...base, kind: m.agent_hover_reply(), title: node.request.reply.headline }
+        : null;
+    case "made":
+      return {
+        ...base,
+        kind: `${m.agent_hover_made()} · ${MADE_WORD[node.made.kind]()}`,
+        title: node.made.title || MADE_WORD[node.made.kind](),
       };
     default:
       return null;

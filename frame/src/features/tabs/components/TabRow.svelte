@@ -15,6 +15,7 @@
   import CaptureControl from "$shared/ui/CaptureControl";
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
+  import { deskAgents } from "$domain/desk-agents";
   import { closeOnMiddleClick } from "../lib/middle-click";
   import type { Snippet } from "svelte";
 
@@ -75,6 +76,10 @@
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
   let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  // A page the agent is using now carries its mark until it lets go.
+  let driven = $derived(!home && !!deskAgents.current?.driving.includes(tab.id));
+  // The mark is fetched the first time a page is the agent's, so startup never pays for it.
+  const loadBadge = () => import("./AgentBadge.svelte");
 </script>
 
 <li
@@ -97,7 +102,9 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
-    aria-label={home ? (name ?? m.desk_name()) : tab.title || m.untitled_tab()}
+    aria-label={home
+      ? (name ?? m.desk_name())
+      : `${tab.title || m.untitled_tab()}${driven ? `. ${m.agent_driving()}` : ""}`}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -109,15 +116,19 @@
     {#if home}<span class="home-mark"><Icon icon={DeskIcon} size={16} /></span><span
         class="tab-label"
         aria-hidden="true">{name ?? m.desk_name()}</span
-      >{:else}<FavIcon
-        image={favicons.image(tab.icon)}
-        tone={favicons.tone(tab.icon)}
-        loading={tab.loading}
-        size={16}
-        lit={active}
-        {fallback}
-        notched={!!tab.audio}
-      />{/if}
+      >{:else}<span class="icon"
+        ><FavIcon
+          image={favicons.image(tab.icon)}
+          tone={favicons.tone(tab.icon)}
+          loading={tab.loading}
+          size={16}
+          lit={active}
+          {fallback}
+          notched={!!tab.audio}
+        />{#if driven}{#await loadBadge() then { default: AgentBadge }}<AgentBadge
+              title={m.agent_driving()}
+            />{/await}{/if}</span
+      >{/if}
     <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
   </button>
   {@render trailing?.()}
@@ -246,6 +257,12 @@
     white-space: nowrap;
     mask-image: var(--mask-fade-end);
     transition: margin-inline-end var(--motion-fast) var(--ease-out);
+  }
+
+  .icon {
+    position: relative;
+    display: inline-flex;
+    flex: none;
   }
 
   .home-mark {

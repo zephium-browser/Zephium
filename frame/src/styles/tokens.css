@@ -287,6 +287,10 @@
   --color-agent-eye: #15151d;
   --color-agent-ground: rgb(0 0 0 / 0.5);
 
+  /* The desk agent's one mark: two halves of one lilac, the near one lit. */
+  --color-agent-mark: #c9bcff;
+  --color-agent-mark-deep: #8270e8;
+
   /* The lead's looks: a two-tone body per figure, so the lead never reads as a
      helper. The visor is dark glass in both themes; the eyes are lit. */
   --color-lead-orb: #8e9bff;
@@ -772,6 +776,8 @@
   --color-agent-connection: #a795ee;
   --color-agent-deep: #2b2a4a;
   --color-agent-ground: rgb(24 24 48 / 0.2);
+  --color-agent-mark: #8a72ea;
+  --color-agent-mark-deep: #4f3fb0;
   --color-lead-orb: #7584f5;
   --color-lead-orb-to: #b673f2;
   --color-lead-drop: #45b2f0;

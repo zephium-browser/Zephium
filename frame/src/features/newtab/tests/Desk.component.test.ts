@@ -16,7 +16,8 @@ async function mount(agentRefusal: string | null) {
   return screen;
 }
 
-const checked = () => document.querySelector('[role="radio"][aria-checked="true"]')?.textContent;
+const asking = () =>
+  document.querySelector('button[aria-label="Ask the agent"]')?.getAttribute("aria-pressed");
 const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
 
 async function mountWithStage({ fresh = false } = {}) {
@@ -39,17 +40,20 @@ test("with an agent to ask, Tab in the field switches what it asks and Shift+Tab
   const screen = await mount(null);
   const input = screen.getByRole("textbox", { name: "Search" });
   await input.click();
-  expect(checked()).toBe("Search");
+  await expect
+    .element(screen.getByRole("button", { name: "Ask the agent" }))
+    .toHaveAttribute("aria-pressed", "false");
 
   await userEvent.keyboard("{Tab}");
-  expect(checked()).toBe("Agent");
+  expect(asking()).toBe("true");
+  expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("agent");
   await expect.element(input).toHaveFocus();
   await userEvent.keyboard("{Tab}");
-  expect(checked()).toBe("Search");
+  expect(asking()).toBe("false");
 
   await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
   await expect.element(input).not.toHaveFocus();
-  expect(checked()).toBe("Search");
+  expect(asking()).toBe("false");
 });
 
 test("with no agent to ask, Tab moves on from the field like anywhere else", async () => {
@@ -57,28 +61,26 @@ test("with no agent to ask, Tab moves on from the field like anywhere else", asy
   const screen = await mount("No agent here.");
   const input = screen.getByRole("textbox", { name: "Search" });
   await expect
-    .element(screen.getByRole("radiogroup", { name: "What to ask" }))
+    .element(screen.getByRole("button", { name: "Ask the agent" }))
     .not.toBeInTheDocument();
   await input.click();
   await userEvent.keyboard("{Tab}");
   await expect.element(input).not.toHaveFocus();
-  expect(checked()).toBeUndefined();
+  expect(asking()).toBeUndefined();
 });
 
-test("refusing an available agent removes the switch and returns the field to Search", async () => {
+test("refusing an available agent removes its control and returns the field to Search", async () => {
   const screen = await mount(null);
-  const group = screen.getByRole("radiogroup", { name: "What to ask" });
-  await group.getByRole("radio", { name: "Agent" }).click();
-  expect(checked()).toBe("Agent");
+  const toggle = screen.getByRole("button", { name: "Ask the agent" });
+  await toggle.click();
+  expect(asking()).toBe("true");
 
   await screen.rerender({ agentRefusal: "No agent here." });
-  await expect.element(group).not.toBeInTheDocument();
+  await expect.element(toggle).not.toBeInTheDocument();
   expect(screen.container.querySelector(".field")?.getAttribute("data-mode")).toBe("search");
 
   await screen.rerender({ agentRefusal: null });
-  await expect
-    .element(group.getByRole("radio", { name: "Search" }))
-    .toHaveAttribute("aria-checked", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
 });
 
 test("the ground follows the camera the canvas reports, and a still desk draws nothing", async () => {

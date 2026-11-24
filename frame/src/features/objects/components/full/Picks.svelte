@@ -5,7 +5,7 @@
   import FlightCard from "./FlightCard.svelte";
   import Title from "./Title.svelte";
   import Sheet from "./Sheet.svelte";
-  import { comparable, picksSheet } from "../../lib/centre";
+  import { comparable, picksSheet } from "../../lib/picks-sheet";
   import { getContext } from "svelte";
   import { objectPage, type ObjectPage } from "../../lib/host";
   /** A card's least and widest width, pictured or plain, and the gap between cards. */

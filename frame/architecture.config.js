@@ -112,6 +112,18 @@ export const architecture = {
             message:
               "Import the module public API (index.ts), not another module's implementation.",
           },
+          {
+            from: element("app"),
+            allow: {
+              to: {
+                element: {
+                  type: "features",
+                  captured: { module: "objects" },
+                  fileInternalPath: "desk/index.ts",
+                },
+              },
+            },
+          },
         ],
       },
     ],

@@ -17,10 +17,15 @@
   import { favicons } from "$domain/favicons";
   import { tabs } from "$domain/tabs";
   import { desks, deskRefusalText, type DeskRefusal } from "$domain/desks";
+  import { deskAgents } from "$domain/desk-agents";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
   import type { HomeIntent } from "../lib/intent";
+  import type { MadeView } from "../lib/context";
+  import { deskDays } from "../lib/desk-days";
+  // Fetched the first time something the agent made is opened.
+  const loadMadeSheet = () => import("./MadeSheet.svelte");
 
   type Canvas = Component<ComponentProps<typeof HomeCanvas>>;
   let {
@@ -37,6 +42,8 @@
     onready,
     onviewport,
     onwork,
+    made = null,
+    onsettings,
   }: {
     /** How much of the top the field's band covers. */
     top?: number;
@@ -63,6 +70,10 @@
     onviewport?: (view: Readonly<Viewport>) => void;
     /** Where what is drawn stands on the desk; null once nothing is. */
     onwork?: (work: Readonly<Rect> | null) => void;
+    /** Draws what the agent made, on the desk and full size, by what owns its kinds. */
+    made?: MadeView | null;
+    /** Opens Settings, where the agent's model is chosen. */
+    onsettings?: () => void;
   } = $props();
 
   onMount(() => home.retain());
@@ -71,7 +82,10 @@
   let entries = $derived<readonly Entry[]>(
     [model.today, ...model.earlier].flatMap((day) => day.entries),
   );
-  let searched = $derived(entries.length > 0);
+  // The agent keeps nothing in a private window, so nothing of it is drawn there.
+  let agents = $derived((kept && deskAgents.current?.requests) || []);
+  let days = $derived(deskDays(model, agents));
+  let searched = $derived(entries.length > 0 || agents.length > 0);
   // Said once native has answered, so the welcome does not flash back while Home is read again.
   const front = new Front();
   $effect(() => {
@@ -92,8 +106,8 @@
   $effect.pre(() => {
     if (!home.ready()) return;
     const active = desk;
-    const newest = model.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
-    const held = new Set(entries.map((entry) => entry.id));
+    const newest = days[0]?.entries.find((entry) => entry.kind !== "address")?.id ?? null;
+    const held = new Set(days.flatMap((day) => day.entries.map((entry) => entry.id)));
     untrack(() => {
       if (active !== previousDesk) {
         previousDesk = active;
@@ -105,6 +119,7 @@
         reopenSerial++;
         reopening = false;
         resulted.clear();
+        showing = null;
       }
       if (front.follow(newest, held) && newest) fresh = { search: newest, acted: false };
     });
@@ -210,8 +225,52 @@
       }
       case "field":
         return onfield?.();
+      case "visit":
+        return void deskAgents.current?.openVisit(intent.request, intent.visit);
+      case "reply":
+      case "made": {
+        const request = agents.find((one) => one.id === intent.request);
+        const thing =
+          intent.kind === "made" ? request?.made.find((one) => one.id === intent.made) : null;
+        if (request && thing !== undefined && made)
+          showing = { request: request.id, made: thing?.id ?? null };
+        return;
+      }
+      case "stop":
+        return void deskAgents.current?.stop(intent.request);
+      case "answer":
+        return void deskAgents.current?.answer(intent.request, intent.ask, intent.choice);
+      case "forgetAgent":
+        return void deskAgents.current?.forget(intent.request);
+      case "way":
+        return wayOn(intent.request);
     }
   }
+  /** The one way on from how a request ended. */
+  function wayOn(id: string) {
+    const request = agents.find((one) => one.id === id);
+    const end = request?.end;
+    if (!request || !end) return;
+    if (end.kind === "budget") return void deskAgents.current?.keepGoing(id);
+    if (end.kind === "provider" && end.fix === "settings") return onsettings?.();
+    if (end.kind === "unknown") {
+      const visit = request.parts
+        .flatMap((part) => part.visits)
+        .findLast((one) => one.host === end.site);
+      return visit ? void deskAgents.current?.openVisit(id, visit.id) : undefined;
+    }
+    return void deskAgents.current?.again(id);
+  }
+  // What the agent made, open full size over the desk, by ids so it follows what native reports.
+  let showing = $state.raw<{ request: string; made: string | null } | null>(null);
+  let shown = $derived.by(() => {
+    if (!showing) return null;
+    const request = agents.find((one) => one.id === showing!.request);
+    if (!request) return null;
+    if (showing.made === null) return request.reply ? { request, made: null } : null;
+    const thing = request.made.find((one) => one.id === showing!.made);
+    return thing ? { request, made: thing } : null;
+  });
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
@@ -291,6 +350,9 @@
     <div class="canvas">
       {#if Canvas}{#key desk}<Canvas
             home={model}
+            {agents}
+            {made}
+            settling={(request) => !!deskAgents.current?.pending.has(request)}
             open={front.open}
             lead={front.lead}
             centre={front.centre}
@@ -311,6 +373,12 @@
           />{/key}{/if}
     </div>
   {/if}
+  {#if shown && made}{#await Promise.all( [loadMadeSheet(), made()] ) then [{ default: MadeSheet }, { default: View }]}<MadeSheet
+        request={shown.request}
+        made={shown.made}
+        onclose={() => (showing = null)}
+        ><View request={shown.request} made={shown.made} /></MadeSheet
+      >{/await}{/if}
   {#if failed}
     <p class="status" role="status">
       <span>{m.home_canvas_failed()}</span>

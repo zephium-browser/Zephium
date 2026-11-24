@@ -5,6 +5,7 @@
   import Icon from "$shared/ui/Icon";
   import { tabs } from "$domain/tabs";
   import { desks, type DeskNotice } from "$domain/desks";
+  import { deskAgents } from "$domain/desk-agents";
   import TabRow from "./TabRow.svelte";
   import { deskLabel } from "../lib/desk-words";
 
@@ -107,6 +108,10 @@
     const timer = setTimeout(() => (said = serial), NOTE_READ);
     return () => clearTimeout(timer);
   });
+  // The agent at work on another desk of this Space, fetched only while it is.
+  const agents = $derived(kept ? deskAgents.current : null);
+  const away = $derived(!!agents?.elsewhere.length);
+  const loadAway = () => import("./AgentAway.svelte");
   // The list is drawn the first time it is asked for, and kept.
   const loadShelf = () => import("./DeskShelf.svelte");
 </script>
@@ -149,7 +154,15 @@
         event.preventDefault();
         close(true);
       }
-    }}><Icon icon={DeskIcon} size={16} /></button
+    }}
+    ><Icon
+      icon={DeskIcon}
+      size={16}
+    />{#if agents && away}{#await loadAway() then { default: AgentAway }}<AgentAway
+          {agents}
+          rail
+          onopen={flip}
+        />{/await}{/if}</button
   >
   {#if note && !open}<span class="sr-only" role="status">{wording[note]()}</span>{/if}
   {#if open}<div class="rail-shelf" bind:this={panel} popover="manual">
@@ -188,12 +201,20 @@
         </li>
       {/if}
     </ul>
+    {#if agents && away && !open}{#await loadAway() then { default: AgentAway }}<AgentAway
+          {agents}
+          onopen={flip}
+        />{/await}{/if}
     {#if open}<div class="fold">{@render contents()}</div>{/if}
     {#if note}<p class="note fold" role="status">{wording[note]()}</p>{/if}
   </div>
 {/if}
 
 <style>
+  .rail-item {
+    position: relative;
+  }
+
   .rail-shelf {
     position: fixed;
     inset: auto;

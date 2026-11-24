@@ -1,6 +1,7 @@
 import type { Point } from "$shared/canvas";
 
-export type LineState = "drawn" | "reading" | "refused";
+/** Drawn; still being read; leading to where the agent is now; or what could not be read. */
+export type LineState = "drawn" | "reading" | "live" | "refused";
 
 /** One child's whole route from its parent, along the cable they share. */
 export type Line = {
@@ -8,6 +9,11 @@ export type Line = {
   to: string;
   d: string;
   state: LineState;
+  /**
+   * The way to the page the agent is on now, which the shimmer's band travels:
+   * in along the cable to the part, then on along its row to the page.
+   */
+  band?: { d: string; phase: "in" | "on" };
 };
 
 export type Kid = { id: string; at: Point; state: LineState };
@@ -26,10 +32,13 @@ const ROUND = 0.5523;
  * leaves in turn. A child too near the parent's level for two full turns
  * stays on the way out longer and turns tighter, inside its siblings' turn.
  */
-function route(from: Point, to: Point): string {
+function route(from: Point, to: Point, near: "from" | "to" = "from"): string {
   const rise = to.y - from.y;
   if (Math.abs(rise) < 0.5) return `M ${from.x},${from.y} L ${to.x},${to.y}`;
-  const spine = Math.min(from.x + SPINE, (from.x + to.x) / 2);
+  const spine =
+    near === "from"
+      ? Math.min(from.x + SPINE, (from.x + to.x) / 2)
+      : Math.max(to.x - SPINE, (from.x + to.x) / 2);
   const turn = Math.min(TURN, Math.abs(rise) / 2, spine - from.x, to.x - spine);
   const way = Math.sign(rise);
   const pull = turn * (1 - ROUND);
@@ -51,4 +60,47 @@ export function fan(parent: string, from: Point, kids: readonly Kid[]): Line[] {
     d: route(from, kid.at),
     state: kid.state,
   }));
+}
+
+/** One straight run along a row of things, from each to the next. */
+export function row(
+  parent: string,
+  from: Point,
+  kids: readonly (Kid & { width: number })[],
+): Line[] {
+  let at = from;
+  let previous = parent;
+  return kids.map((kid) => {
+    const line = { from: previous, to: kid.id, d: route(at, kid.at), state: kid.state };
+    at = { x: kid.at.x + kid.width, y: kid.at.y };
+    previous = kid.id;
+    return line;
+  });
+}
+
+/**
+ * The cable that gathers several ends into one thing and runs on down to
+ * what hangs under it: every route shares the spine just before the thing,
+ * so the ends come together the way a parent's children leave it.
+ */
+export function gather(
+  target: Kid,
+  ends: readonly { id: string; at: Point; state: LineState }[],
+  under: readonly Kid[],
+): Line[] {
+  const spine = target.at.x - SPINE;
+  return [
+    ...ends.map((end) => ({
+      from: end.id,
+      to: target.id,
+      d: route(end.at, target.at, "to"),
+      state: end.state,
+    })),
+    ...under.map((kid) => ({
+      from: target.id,
+      to: kid.id,
+      d: route({ x: spine - SPINE, y: target.at.y }, kid.at),
+      state: kid.state,
+    })),
+  ];
 }

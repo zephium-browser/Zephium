@@ -13,6 +13,8 @@ import type {
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { favicons } from "$domain/favicons";
+import { deskAgents } from "$domain/desk-agents";
+import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
@@ -23,6 +25,8 @@ import * as fixture from "$shared/testing/home-scenes";
 import { deskScene } from "$shared/testing/desk-scenes";
 import { wireSearch } from "$shared/testing/home-wire";
 import { picturedWire } from "$shared/testing/home-pictures";
+import { cart, lisbon, standingDesks } from "$shared/testing/desk-agents";
+import type { AgentPort, AgentRequest } from "$shared/ipc/desk-agent-wire";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
@@ -67,6 +71,14 @@ vi.mock("$shared/ipc/bindings", async () => {
     homeOpenResults: accepted,
     homeFocusSearch: accepted,
     homeForgetSearch: accepted,
+    newtabSearchContext: async () => ({
+      window_id: "window",
+      profile_id: "profile-a",
+      space_id: "space-a",
+      session_id: "newtab:home:1",
+      request_id: "",
+    }),
+    newtabCancel: async () => true,
   });
 });
 
@@ -82,7 +94,11 @@ beforeEach(() => {
   native.chromeModal.mockClear();
   icons = [];
 });
-afterEach(() => {
+afterEach(async () => {
+  await deskAgents.connect(null);
+  deskAgents.follow(null, null);
+  preferences.dispose();
+  delete document.documentElement.dataset.reduceMotion;
   sidebar.adoptMode("default");
   uiCommands.dispose();
   favicons.dispose();
@@ -506,3 +522,301 @@ test("native menu intents open the shelf and create a desk once", async () => {
   await expect.element(page.getByRole("button", { name: "Empty desk", exact: true })).toBeVisible();
   expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
 });
+
+async function offerAgent(requests: AgentRequest[] = []) {
+  useShelf();
+  let visible = requests;
+  let changed = () => {};
+  const call = vi.fn<AgentPort["call"]>().mockResolvedValue({ kind: "applied" });
+  const read = vi.fn<AgentPort["read"]>(async (_scope, desk) => ({
+    desk,
+    requests: visible,
+    elsewhere: [],
+    running: 0,
+  }));
+  await deskAgents.connect({
+    read,
+    watch: (next) => {
+      changed = next;
+      return () => {
+        changed = () => {};
+      };
+    },
+    call,
+  });
+  return {
+    read,
+    call,
+    show(requests: AgentRequest[]) {
+      visible = requests;
+      changed();
+    },
+  };
+}
+
+const searchField = () =>
+  page.getByRole("combobox", { name: "Search the web or enter an address" });
+const agentToggle = () => page.getByRole("button", { name: "Ask the agent", exact: true });
+const agentStop = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
+const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
+
+test("Tab moves the field's one mark between the toggle and the agent input", async () => {
+  await offerAgent();
+  await open();
+  const field = searchField();
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => agentToggle().element().querySelector("svg.agent-mark")).not.toBeNull();
+  await field.click();
+  await userEvent.keyboard("{Tab}");
+  const ask = page.getByRole("combobox", { name: "Ask the agent" });
+  await expect.element(ask).toHaveFocus();
+  await expect.element(ask).toHaveAttribute("placeholder", "Ask the agent to do it for you");
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(markCount).toBe(1);
+  await expect
+    .poll(() => document.querySelector(".desk .agent-lead svg.agent-mark"))
+    .not.toBeNull();
+  expect(agentToggle().element().querySelector("svg.agent-mark")).toBeNull();
+
+  await userEvent.keyboard("{Tab}");
+  await expect.element(field).toHaveFocus();
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(markCount).toBe(1);
+  await userEvent.keyboard("{Tab}{Escape}");
+  await expect.element(field).toHaveFocus();
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a connected port offers no agent choice or read in a private window", async () => {
+  const agent = await offerAgent([cart()]);
+  await open({ private: true, tabs: [TABS[0]!] });
+  await expect.element(searchField()).toBeVisible();
+  await expect.element(agentToggle()).not.toBeInTheDocument();
+  await expect.poll(markCount).toBe(0);
+  expect(agent.read).not.toHaveBeenCalled();
+});
+
+test("switching AI off removes the agent choice and returns the field to search", async () => {
+  await preferences.init();
+  await offerAgent();
+  await open();
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+  await searchField().click();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+  emitNativeEvent("uiCommand", "preference.ai.enabled=false");
+  await expect.poll(preferences.aiEnabled).toBe(false);
+  await expect.element(agentToggle()).not.toBeInTheDocument();
+  await expect.element(searchField()).toHaveFocus();
+  await expect.poll(markCount).toBe(0);
+});
+
+const ASK_RECORDS = {
+  allowed: "You allowed it",
+  denied: "You said no, so it wasn’t done",
+  expired: "No answer came, so it wasn’t done",
+} as const;
+
+test.each(["allowed", "denied", "expired"] as const)(
+  "an ask presents its details and turns into a quiet %s record",
+  async (state) => {
+    const waiting = cart();
+    const headline = "<b>Review checkout</b>";
+    const ask = {
+      ...waiting.ask!,
+      headline,
+      exact: "<img src=x>\nDelivery Thursday",
+      at: 1,
+      of: 3,
+      facts: Array.from({ length: 7 }, (_, at) => ({
+        label: `Fact ${at + 1}`,
+        value: `Value ${at + 1}`,
+      })),
+      choices: ["deny", "allow", "allow_site"] as const,
+    };
+    const agent = await offerAgent([{ ...waiting, ask }]);
+    await page.viewport(1440, 900);
+    await open();
+
+    const sheet = page.getByRole("group", { name: `The agent asks: ${headline}` });
+    await expect.element(sheet).toBeVisible();
+    await expect.element(sheet.getByText(headline, { exact: true })).toBeVisible();
+    expect(sheet.element().querySelector(".exact p")?.textContent).toBe(ask.exact);
+    expect(sheet.element().querySelector("img, b")).toBeNull();
+    await expect.element(sheet.getByText("1 of 3", { exact: true })).toBeVisible();
+    expect(sheet.element().querySelectorAll("dt")).toHaveLength(6);
+    const host = sheet.element().querySelector<HTMLSpanElement>(".host");
+    assert(host);
+    await expect.element(host).toBeVisible();
+    expect(host.lastChild?.nodeValue).toBe("amazon.com");
+    await expect.element(page.getByText("Needs you", { exact: true })).toHaveLength(1);
+    const deny = sheet.getByRole("button", { name: "Don’t" });
+    const allow = sheet.getByRole("button", { name: "Allow", exact: true });
+    const site = sheet.getByRole("button", { name: "Allow on amazon.com for this request" });
+    await expect.element(site).toBeEnabled();
+    expect(getComputedStyle(allow.element()).backgroundColor).not.toBe(
+      getComputedStyle(deny.element()).backgroundColor,
+    );
+
+    if (state !== "expired") {
+      const field = searchField();
+      await field.click();
+      await expect.element(field).toHaveFocus();
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(deny).toHaveFocus();
+      if (state === "allowed") {
+        await userEvent.keyboard("{ArrowRight}");
+        await expect.element(allow).toHaveFocus();
+      }
+      await userEvent.keyboard("{Enter}");
+      await expect.element(sheet).toHaveAttribute("aria-busy", "true");
+      for (const button of [deny, allow, site]) await expect.element(button).toBeDisabled();
+      expect(agent.call).toHaveBeenCalledExactlyOnceWith({
+        kind: "answer",
+        request: waiting.id,
+        ask: ask.id,
+        choice: state === "allowed" ? "allow" : "deny",
+        desk: expect.any(String),
+      });
+    }
+    const settled = cart(state);
+    agent.show([{ ...settled, ask: { ...ask, state } }]);
+    await expect.element(sheet).not.toBeInTheDocument();
+    await expect.element(page.getByText(ASK_RECORDS[state], { exact: true })).toBeVisible();
+    await expect.element(allow).not.toBeInTheDocument();
+    expect(agent.call).toHaveBeenCalledTimes(state === "expired" ? 0 : 1);
+  },
+);
+
+test("the live cable and words stay still with reduced motion as work arrives", async () => {
+  const agent = await offerAgent([lisbon(7)]);
+  await page.viewport(1440, 900);
+  await open();
+  const root = document.documentElement;
+  const paths = () => [...document.querySelectorAll<SVGPathElement>(".home-canvas .lines .band")];
+  await expect.poll(() => paths().length).toBeGreaterThan(1);
+  await expect
+    .poll(() => paths().some((path) => getComputedStyle(path).animationName !== "none"))
+    .toBe(true);
+  root.dataset.reduceMotion = "true";
+  await expect
+    .poll(() =>
+      paths().every(
+        (path) =>
+          getComputedStyle(path).animationName === "none" &&
+          getComputedStyle(path).strokeDasharray === "none",
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => document.querySelector(".home-canvas .request .shimmer[data-still]"))
+    .not.toBeNull();
+
+  const positions = () =>
+    new Map(
+      Array.from(document.querySelectorAll<HTMLElement>(".home-canvas .svelte-flow__node")).flatMap(
+        (node) =>
+          node.dataset.id && /^g[pv]?:a-lisbon/u.test(node.dataset.id)
+            ? [[node.dataset.id, node.style.transform]]
+            : [],
+      ),
+    );
+  const before = positions();
+  expect(before.size).toBeGreaterThan(3);
+  agent.show([lisbon(8)]);
+  await expect
+    .element(page.getByText("Viva Viagem card · €6.80/day", { exact: true }))
+    .toBeInTheDocument();
+  for (const [id, transform] of before) expect(positions().get(id), id).toBe(transform);
+});
+
+test("keyboard opens a selected part's detail beside the drawn work and Escape dismisses it", async () => {
+  const request = standingDesks();
+  const first = request.parts[0]!;
+  const hostile = "<img src=x> Part";
+  await offerAgent([
+    { ...request, parts: [{ ...first, title: hostile }, ...request.parts.slice(1)] },
+  ]);
+  document.documentElement.dataset.reduceMotion = "true";
+  await page.viewport(1920, 1050);
+  await open();
+  const selected = () => agentStop(`gp:${request.id}/${first.id}`);
+  await expect.poll(selected).not.toBeNull();
+  selected()?.focus({ preventScroll: true });
+  await userEvent.keyboard("{Enter}");
+  const detail = page.getByRole("region", { name: hostile });
+  await expect.element(detail).toBeVisible();
+  await expect.element(detail.getByText(hostile, { exact: true })).toBeVisible();
+  expect(detail.element().querySelector("img")).toBeNull();
+  expect(getComputedStyle(detail.element()).animationName).toBe("none");
+
+  const noCover = (left: Element, right: Element) => {
+    const a = left.getBoundingClientRect();
+    const b = right.getBoundingClientRect();
+    return a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom;
+  };
+  await expect.poll(() => noCover(detail.element(), selected()!)).toBe(true);
+  await expect.poll(() => noCover(detail.element(), agentStop(`g:${request.id}`)!)).toBe(true);
+  for (const visit of [first.visits[0]!, first.visits[1]!, first.visits.at(-1)!])
+    await expect
+      .poll(() => noCover(detail.element(), agentStop(`gv:${request.id}/${visit.id}`)!))
+      .toBe(true);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(detail).not.toBeInTheDocument();
+});
+
+test("opening a folded request by keyboard moves focus to its reply and folds the request in front", async () => {
+  const front = lisbon(7);
+  const earlier = { ...standingDesks(), at: front.at - 60_000 };
+  await offerAgent([front, earlier]);
+  document.documentElement.dataset.reduceMotion = "true";
+  await page.viewport(1440, 900);
+  await open();
+  const folded = () => agentStop(`g:${earlier.id}`);
+  await expect
+    .poll(() => folded()?.closest(".svelte-flow__node-agentFolded") ?? null)
+    .not.toBeNull();
+  expect(agentStop(`gr:${earlier.id}`)).toBeNull();
+  folded()?.focus({ preventScroll: true });
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-canvas-stop"))
+    .toBe(`gr:${earlier.id}`);
+  await expect
+    .poll(() => agentStop(`g:${front.id}`)?.closest(".svelte-flow__node-agentFolded") ?? null)
+    .not.toBeNull();
+  await expect
+    .poll(() => agentStop(`g:${front.id}`)?.querySelector(".shimmer") ?? null)
+    .not.toBeNull();
+});
+
+for (const theme of ["light", "dark"])
+  for (const [width, height] of SIZES)
+    test(`the desk Picks face uses tint only in ${theme} at ${width}`, async () => {
+      const made = standingDesks();
+      const picks = made.made.find((item) => item.kind === "picks")!;
+      await offerAgent([made]);
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.reduceMotion = "true";
+      await page.viewport(width, height);
+      await open();
+      const card = () => agentStop(`gm:${made.id}/${picks.id}`);
+      const best = () => card()?.querySelector(".pick.best") ?? null;
+      await expect.poll(best).not.toBeNull();
+      const other = card()?.querySelector(".pick:not(.best)");
+      const sheet = () => card()!.querySelector(".sheet")!;
+      const base = () => getComputedStyle(sheet());
+      const background = base().backgroundColor;
+      const shadow = base().boxShadow;
+      card()?.click();
+      await expect.poll(() => card()?.getAttribute("aria-pressed")).toBe("true");
+      expect(base().backgroundColor).not.toBe(background);
+      expect(base().boxShadow).toBe(shadow);
+      const style = getComputedStyle(best()!);
+      expect(style.backgroundColor).not.toBe(getComputedStyle(other!).backgroundColor);
+      expect(style.borderTopWidth).toBe("0px");
+      expect(style.outlineStyle).toBe("none");
+      expect(style.boxShadow).toBe("none");
+      await snap("picks-tint", theme, width);
+    });

@@ -6,6 +6,7 @@
   import * as m from "$shared/i18n/messages";
   import SearchField from "$shared/ui/SearchField";
   import IconButton from "$shared/ui/IconButton";
+  import type { DeskAgents } from "$domain/desk-agents";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
   import { createSearchSurface } from "../lib/search-surface.svelte";
@@ -22,6 +23,7 @@
     watchDesk,
     onleave,
     onready,
+    agent = null,
     opens = "down",
   }: {
     onsettings?: () => void;
@@ -38,6 +40,11 @@
     onready?: (field: { focus: () => void; ask: (text: string) => void }) => void;
     /** Which way the suggestions open: up from a field at the window's foot. */
     opens?: "down" | "up";
+    /**
+     * Set while the desk's field asks the agent: what is typed goes to it on
+     * Enter, never to a search's suggestions.
+     */
+    agent?: { agents: DeskAgents; back: () => void } | null;
   } = $props();
   const homed = untrack(() => !!home);
 
@@ -56,6 +63,62 @@
         }
       : undefined,
   });
+
+  let asking = $derived(!!agent);
+  // The words for the agent are the field's own: none reach the search's suggestions.
+  let said = $state("");
+  let refusal = $state<string | null>(null);
+  let sending = $state(false);
+  let was = false;
+  $effect.pre(() => {
+    const now = asking;
+    untrack(() => {
+      if (now === was) return;
+      was = now;
+      refusal = null;
+      if (now) {
+        said = surface.query;
+        if (surface.query) surface.changed("");
+      } else if (said) {
+        surface.changed(said);
+        said = "";
+      }
+    });
+  });
+  // Said before asking, from what native last reported; native still decides.
+  let note = $derived(agent?.agents.limit ? agent.agents.refusalText(agent.agents.limit) : null);
+  const loadMark = () => import("$shared/ui/AgentMark");
+  async function send() {
+    const text = said.trim();
+    const to = agent;
+    if (!text || sending || !to) return;
+    if (to.agents.limit) {
+      refusal = to.agents.refusalText(to.agents.limit);
+      return;
+    }
+    sending = true;
+    refusal = null;
+    const asked = await to.agents.ask(text);
+    sending = false;
+    if (!asked.ok) {
+      refusal = to.agents.refusalText(asked.refusal ?? "busy");
+      return;
+    }
+    said = "";
+    to.back();
+  }
+  function agentKey(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" && onleave) {
+      event.preventDefault();
+      onleave();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      agent?.back();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      void send();
+    }
+  }
 
   let input = $state<HTMLInputElement>();
   let root: HTMLDivElement;
@@ -136,6 +199,7 @@
   function keydown(event: KeyboardEvent) {
     // See LauncherPanel: WebKit's committing keydown arrives after compositionend.
     if (surface.composing || event.isComposing || event.keyCode === 229) return;
+    if (asking) return agentKey(event);
     if (event.key === "Backspace" && surface.backspace()) {
       event.preventDefault();
     } else if (event.key === "ArrowDown" && !visible && onleave) {
@@ -190,14 +254,21 @@
   <div class="bar" data-glass-text>
     <SearchField
       size="page"
-      label={surface.activeShortcut
-        ? m.search_shortcut_label({ name: surface.activeShortcut.name })
-        : m.search_web()}
-      placeholder={m.search_web_short()}
-      value={surface.query}
+      label={asking
+        ? m.desk_agent_ask()
+        : surface.activeShortcut
+          ? m.search_shortcut_label({ name: surface.activeShortcut.name })
+          : m.search_web()}
+      placeholder={asking ? m.desk_agent_placeholder() : m.search_web_short()}
+      value={asking ? said : surface.query}
       bind:ref={input}
-      oninput={surface.changed}
-      onsubmit={() => surface.submit()}
+      oninput={asking
+        ? (next) => {
+            said = next;
+            refusal = null;
+          }
+        : surface.changed}
+      onsubmit={() => (asking ? void send() : surface.submit())}
       inputProps={{
         role: "combobox",
         "aria-controls": "newtab-search-results",
@@ -213,7 +284,7 @@
         autocorrect: "off",
         // Room for the clear control, which is placed over the field rather
         // than threaded through the shared primitive for one caller's sake.
-        style: surface.query ? "padding-inline-end: 40px" : undefined,
+        style: (asking ? said : surface.query) ? "padding-inline-end: 40px" : undefined,
         onkeydown: keydown,
         onfocus: () => {
           focused = true;
@@ -221,31 +292,45 @@
           surface.focused();
         },
         onblur: () => (focused = false),
-        oncompositionstart: surface.compositionStart,
-        oncompositionend: (event) => surface.compositionEnd(event.currentTarget.value),
+        oncompositionstart: () => {
+          if (!asking) surface.compositionStart();
+        },
+        oncompositionend: (event) => {
+          const text = event.currentTarget.value;
+          if (asking) {
+            said = text;
+            refusal = null;
+          } else surface.compositionEnd(text);
+        },
       }}
     >
-      {#snippet lead()}<EngineMenu
-          query={surface.query}
-          awake={focused || parked || active}
-          {loadMenu}
-          {onsettings}
-          onpick={picked}
-        />{/snippet}
+      {#snippet lead()}{#if asking}<span class="agent-lead"
+            >{#await loadMark() then { default: AgentMark }}<AgentMark size={16} />{/await}</span
+          >{:else}<EngineMenu
+            query={surface.query}
+            awake={focused || parked || active}
+            {loadMenu}
+            {onsettings}
+            onpick={picked}
+          />{/if}{/snippet}
     </SearchField>
-    {#if surface.query}
+    {#if asking ? said : surface.query}
       <span class="clear">
         <IconButton
           icon={Cancel01Icon}
           label={m.panel_clear_search()}
           onclick={() => {
-            surface.changed("");
+            if (asking) said = "";
+            else surface.changed("");
             input?.focus();
           }}
         />
       </span>
     {/if}
   </div>
+  {#if asking && (refusal ?? note)}
+    <p class="refusal" role="status">{refusal ?? note}</p>
+  {/if}
 
   {#if visible}
     <div
@@ -319,6 +404,31 @@
     height: 44px;
     font-size: 15px;
     letter-spacing: -0.008em;
+  }
+
+  .agent-lead {
+    display: grid;
+    flex: none;
+    place-items: center;
+    inline-size: 24px;
+    block-size: 24px;
+  }
+
+  /* Why the agent did not take the words: one quiet line under the field,
+     which keeps them. */
+  .refusal {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: calc(100% + 10px);
+    inset-inline: 18px;
+    margin: 0;
+    padding: 7px 12px;
+    border-radius: var(--radius-inset);
+    background: var(--color-raised);
+    box-shadow: var(--shadow-float);
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    line-height: 17px;
   }
 
   .clear {

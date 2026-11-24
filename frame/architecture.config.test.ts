@@ -54,6 +54,20 @@ describe("frontend architecture enforcement", () => {
       ),
     ).not.toContain("boundaries/dependencies");
   });
+  it("allows the desk object entry from composition without exposing its components", async () => {
+    expect(
+      await violations(
+        "src/app/browser/Probe.svelte",
+        '<script>import { loadDeskFace } from "$features/objects/desk";</script>',
+      ),
+    ).not.toContain("boundaries/dependencies");
+    expect(
+      await violations(
+        "src/features/work/lib/probe.ts",
+        'export { loadDeskFace } from "$features/objects/desk";',
+      ),
+    ).toContain("boundaries/dependencies");
+  });
 });
 
 describe("feature module roles", () => {

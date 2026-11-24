@@ -14,6 +14,7 @@
     );
   });
   let lit = $derived(item.lines.filter((line) => top.lit(line.to)));
+  let bands = $derived(item.lines.flatMap((line) => (line.band ? [line.band] : [])));
 </script>
 
 <svg
@@ -25,7 +26,7 @@
 >
   <!-- Routes of one parent run over each other: drawn solid and dimmed together, they are one cable. -->
   <g class="cable">
-    {#each item.lines as line (line.to)}
+    {#each item.lines as line (`${line.from}>${line.to}`)}
       <path
         d={line.d}
         class={line.state}
@@ -34,8 +35,12 @@
       />
     {/each}
   </g>
-  {#each lit as line (line.to)}
+  {#each lit as line (`${line.from}>${line.to}`)}
     <path d={line.d} class="lit" />
+  {/each}
+  <!-- To the page the agent is on now, the shimmer's band of light travels the cable. -->
+  {#each bands as band, n (n)}
+    <path d={band.d} class="band" data-phase={band.phase} pathLength="1" />
   {/each}
 </svg>
 
@@ -64,8 +69,53 @@
   }
 
   /* A line to a node still being read, or one that could not be: quieter, never moving. */
-  .reading {
+  .reading,
+  .live {
     stroke-dasharray: 2 5;
+  }
+
+  /* The shimmer's band and timing, along the cable: in to the part, on to
+     the page, a rest, and again. Behind the pictures it shows in their gaps. */
+  .band {
+    stroke: var(--shimmer-lit, var(--color-text));
+    stroke-width: 1.5;
+    stroke-dasharray: 0.3 1.7;
+    stroke-dashoffset: 0.3;
+    opacity: 0.85;
+    animation: 2.4s linear infinite;
+  }
+
+  .band[data-phase="in"] {
+    animation-name: band-in;
+  }
+
+  .band[data-phase="on"] {
+    stroke-dasharray: 0.5 1.5;
+    stroke-dashoffset: 0.5;
+    animation-name: band-on;
+  }
+
+  @keyframes band-in {
+    0% {
+      stroke-dashoffset: 0.3;
+    }
+
+    50%,
+    100% {
+      stroke-dashoffset: -1;
+    }
+  }
+
+  @keyframes band-on {
+    0%,
+    44% {
+      stroke-dashoffset: 0.5;
+    }
+
+    72%,
+    100% {
+      stroke-dashoffset: -1;
+    }
   }
 
   .refused {
@@ -88,13 +138,24 @@
     }
   }
 
+  /* Without motion the line into the live page is simply lit, whole and still. */
   @media (prefers-reduced-motion: reduce) {
     .grow {
       animation: none;
+    }
+
+    .band[data-phase] {
+      animation: none;
+      stroke-dasharray: none;
     }
   }
 
   :global(:root[data-reduce-motion="true"]) .grow {
     animation: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .band[data-phase] {
+    animation: none;
+    stroke-dasharray: none;
   }
 </style>

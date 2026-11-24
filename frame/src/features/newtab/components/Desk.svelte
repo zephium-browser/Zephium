@@ -4,8 +4,7 @@
   import * as m from "$shared/i18n/messages";
   import DeskDay from "./DeskDay.svelte";
   import DeskGround from "./DeskGround.svelte";
-  import FieldSwitch from "./FieldSwitch.svelte";
-  import type { FieldMode } from "../lib/field";
+  import type { FieldAsk, FieldMode } from "../lib/field";
   import type { DeskCamera, DeskStage } from "../lib/desk";
   import { groundPath, notchWidth, type Notch } from "../lib/ground";
 
@@ -19,8 +18,8 @@
     ontasks,
     ontime,
   }: {
-    /** The one field. */
-    search: Snippet;
+    /** The one field, told whether it asks the agent. */
+    search: Snippet<[FieldAsk]>;
     /** What is on the desk, inset from the field's band. */
     canvas?: Snippet<[DeskStage]>;
     /** The desk has something on it. */
@@ -98,6 +97,14 @@
   $effect(() => {
     if (agentRefusal !== null) untrack(() => (mode = "search"));
   });
+  // Fetched only once the agent is offered, so a desk without it never pays for it.
+  const loadToggle = () => import("./AgentToggle.svelte");
+  const ask: FieldAsk = {
+    get agent() {
+      return mode === "agent";
+    },
+    back: () => (mode = "search"),
+  };
   /*
    * Tab in the field changes what the request is, and only while there is
    * something to change to: with the agent unavailable Tab moves on as
@@ -152,10 +159,13 @@
     style:height={`${NOTCH.height}px`}
     onkeydowncapture={keydown}
   >
-    <div class="row">{@render search()}</div>
-    <!-- The choice is offered once there are two things to choose between. -->
+    <div class="row">{@render search(ask)}</div>
+    <!-- The agent is offered only where it can take a request. -->
     {#if agentRefusal === null}<div class="mode">
-        <FieldSwitch {mode} onchange={(next) => (mode = next)} />
+        {#await loadToggle() then { default: AgentToggle }}<AgentToggle
+            on={mode === "agent"}
+            onchange={(on) => (mode = on ? "agent" : "search")}
+          />{/await}
       </div>{/if}
   </div>
 </section>

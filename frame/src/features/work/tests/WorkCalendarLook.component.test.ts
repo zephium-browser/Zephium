@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import ObjectsSheet from "./ObjectsSheet.svelte";
 import { objectHeight, objectWidth } from "../lib/board/object-size";
 import type { PlanView } from "../lib/board/types";
@@ -78,9 +78,24 @@ test.each([
     }
     document.documentElement.dataset.theme = "dark";
     if (name === "study") {
-      await screen.getByRole("button", { name: /more/ }).first().click();
+      const more = screen.getByRole("button", { name: /more/ }).first();
+      await more.click();
+      const day = screen.getByRole("dialog");
+      await expect.element(day).toBeVisible();
+      await expect.element(day).toHaveFocus();
       await new Promise((done) => setTimeout(done, 1000));
       await page.screenshot({ path: "../../../../../target/work-calendar/study-more.png" });
+      await userEvent.keyboard("{Tab}");
+      await expect.element(day).toHaveFocus();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(day).not.toBeInTheDocument();
+      await expect.element(more).toHaveFocus();
+      await expect.element(more).toHaveAttribute("aria-expanded", "false");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(day).toBeVisible();
+      const heading = screen.getByRole("grid").getByRole("columnheader").first();
+      await heading.click();
+      await expect.element(day).not.toBeInTheDocument();
     }
     await screen.unmount();
   },
