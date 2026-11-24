@@ -93,6 +93,8 @@ pub enum WorkError {
     Unavailable,
     Shutdown,
     OutcomeUnknown,
+    Expired,
+    AiOff,
     /// Private context was selected for a route that discloses public data
     /// only; the request needs the reviewed-plan path and one approval.
     ReviewRequired,

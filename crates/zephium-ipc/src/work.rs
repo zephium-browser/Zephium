@@ -472,6 +472,7 @@ impl From<WorkError> for WorkFailureV1 {
             WorkError::Shutdown => Self::Shutdown,
             WorkError::OutcomeUnknown => Self::OutcomeUnknown,
             WorkError::ReviewRequired => Self::ReviewRequired,
+            WorkError::Expired | WorkError::AiOff => Self::Conflict,
         }
     }
 }

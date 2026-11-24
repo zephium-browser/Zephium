@@ -176,7 +176,6 @@ async fn apply(
                 .records
                 .into_iter()
                 .map(|record| {
-                    let live = active.contains(&record.work.work.id);
                     let frames = if foreground {
                         owner.providers.activity.desk_pages(&record.work)
                     } else {
@@ -189,7 +188,7 @@ async fn apply(
                         tabs: &tabs,
                         live: &frames,
                     };
-                    request(record, live, &pictures)
+                    request(record, &pictures)
                 })
                 .collect();
             for desk in &mut elsewhere {
@@ -219,7 +218,7 @@ async fn apply(
             started,
         } => {
             if replayed {
-                return if started || active.contains(&work) {
+                return if started {
                     Ok(DeskAgentResponseV1::Admitted { request: work })
                 } else {
                     Err(Refusal::Unknown)

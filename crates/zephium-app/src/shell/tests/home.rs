@@ -5299,3 +5299,222 @@ fn desk_agent_intents_share_current_window_and_desk_scope() {
         ));
     }
 }
+
+#[cfg(feature = "work-runtime")]
+mod desk_agent_review {
+    use super::*;
+    use crate::home::{DeskAgentResult, DeskAgentScope};
+    use zephium_core::work::{
+        port::*, runtime::*, WorkCommandId, WorkEnvironmentId, WorkId, WorkRevision,
+    };
+    use zephium_ipc::desk_agent::{DeskAgentIntentV1 as Intent, DeskAgentRefusalV1 as Refusal};
+
+    fn create(
+        shell: &mut Shell,
+        desk: WorkEnvironmentId,
+    ) -> (DeskAgentScope, WorkId, WorkRevision, WorkCommandId) {
+        let scope = shell.desk_agent_scope(desk).unwrap();
+        let command = WorkCommandId::generate();
+        let result = shell
+            .desk_agent(
+                scope,
+                Intent::Ask {
+                    desk,
+                    command,
+                    text: "Review notes".into(),
+                    about: None,
+                    context: vec![],
+                },
+                &[],
+                Ok(()),
+            )
+            .unwrap();
+        let DeskAgentResult::Start { work, revision, .. } = result else {
+            panic!("expected admission");
+        };
+        (scope, work, revision, command)
+    }
+
+    #[test]
+    fn a_stop_acknowledgment_before_dispatch_must_prevent_the_pending_start() {
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, expected, command) = create(&mut shell, desk);
+        let stop = shell.desk_agent(
+            scope,
+            Intent::Stop {
+                desk,
+                request: work,
+                command: WorkCommandId::generate(),
+            },
+            &[],
+            Ok(()),
+        );
+        match stop {
+            Err(Refusal::Busy | Refusal::NotWaiting | Refusal::Unknown) => (),
+            Ok(DeskAgentResult::Applied) => assert!(
+                desk_fixture_call(
+                    shell.store.as_ref(),
+                    scope.profile,
+                    WorkRequest::RuntimeCommand {
+                        id: work,
+                        expected,
+                        command,
+                        intent: routine_agent_intent()
+                    }
+                )
+                .is_err(),
+                "the desk acknowledged Stop while the pending start was still admissible"
+            ),
+            _ => panic!("unexpected stop disposition"),
+        }
+    }
+
+    #[test]
+    fn a_desk_can_forget_a_confirmed_same_process_orphan() {
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, expected, command) = create(&mut shell, desk);
+        desk_fixture_call(
+            shell.store.as_ref(),
+            scope.profile,
+            WorkRequest::RuntimeCommand {
+                id: work,
+                expected,
+                command,
+                intent: routine_agent_intent(),
+            },
+        )
+        .unwrap();
+        let DeskAgentResult::Read { records, .. } = shell
+            .desk_agent(scope, Intent::Read { desk }, &[], Ok(()))
+            .unwrap()
+        else {
+            panic!("read desk");
+        };
+        let record = &records.records[0];
+        assert!(record
+            .work
+            .interrupted
+            .contains(&record.work.executions[0].id));
+        assert!(matches!(
+            shell.desk_agent(
+                scope,
+                Intent::Forget {
+                    desk,
+                    request: work
+                },
+                &[],
+                Ok(())
+            ),
+            Ok(DeskAgentResult::Applied)
+        ));
+    }
+
+    #[test]
+    fn again_requires_settlement_of_an_interrupted_inflight_read() {
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, expected, command) = create(&mut shell, desk);
+        let apply = |req| desk_fixture_call(shell.store.as_ref(), scope.profile, req).unwrap();
+        let WorkReply::AgentAdmitted {
+            projection,
+            receipt,
+            ..
+        } = apply(WorkRequest::RuntimeCommand {
+            id: work,
+            expected,
+            command,
+            intent: routine_agent_intent(),
+        })
+        else {
+            panic!("agent admission");
+        };
+        let execution = receipt.execution;
+        let node = projection.executions[0].spec.nodes[0].node;
+        let attempt = zephium_core::work::WorkAttemptId::generate();
+        apply(WorkRequest::RuntimeUpdate {
+            id: work,
+            expected: projection.work.revision,
+            update: WorkRuntimeUpdate::Begin {
+                execution,
+                attempt,
+                node,
+            },
+        });
+        let WorkReply::Runtime(projection) = apply(WorkRequest::RuntimeRead { id: work }) else {
+            panic!("run projection");
+        };
+        let step = serde_json::from_value(
+            serde_json::json!({"id":zephium_core::work::WorkStepId::generate(),"turn":1,
+            "status":"running","kind":{"kind":"read","url":"https://github.com/"}}),
+        )
+        .unwrap();
+        apply(WorkRequest::RuntimeUpdate {
+            id: work,
+            expected: projection.work.revision,
+            update: WorkRuntimeUpdate::BeginStep {
+                execution,
+                attempt,
+                step,
+                artifacts: vec![],
+                evidence: None,
+                file: None,
+            },
+        });
+        let DeskAgentResult::Read { records, .. } = shell
+            .desk_agent(scope, Intent::Read { desk }, &[], Ok(()))
+            .unwrap()
+        else {
+            panic!("desk read");
+        };
+        assert!(records.records[0].work.interrupted.contains(&execution));
+        assert!(matches!(
+            shell.desk_agent(
+                scope,
+                Intent::Again {
+                    desk,
+                    request: work,
+                    command: WorkCommandId::generate()
+                },
+                &[],
+                Ok(())
+            ),
+            Err(Refusal::Unknown)
+        ));
+    }
+
+    #[test]
+    fn again_refuses_while_the_original_worker_is_starting() {
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, _, _) = create(&mut shell, desk);
+        let again = shell.desk_agent(
+            scope,
+            Intent::Again {
+                desk,
+                request: work,
+                command: WorkCommandId::generate(),
+            },
+            &[work],
+            Ok(()),
+        );
+        assert!(matches!(
+            again,
+            Err(Refusal::Running | Refusal::Busy | Refusal::NotWaiting)
+        ));
+    }
+
+    #[test]
+    fn a_space_switch_revokes_delivery_of_the_old_desk_frame() {
+        let (_dir, mut shell, desk, _) = review_desk_with_search();
+        let (scope, work, _, _) = create(&mut shell, desk);
+        assert!(shell.desk_live_frame_is_owned(scope.profile, work));
+        shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+            name: "Studio".into(),
+            look: Default::default(),
+        })));
+        assert_ne!(shell.windows.focused().unwrap().space, scope.space);
+        assert!(matches!(
+            shell.desk_agent_scope(desk),
+            Err(Refusal::NotFound)
+        ));
+        assert!(!shell.desk_live_frame_is_owned(scope.profile, work));
+    }
+}

@@ -483,7 +483,8 @@ impl WorkActivity {
     }
 
     fn owner(&self, profile: ProfileId, objective: WorkId) -> Option<WorkEnvironmentId> {
-        let DeskReply::Owner(desk) = self.call(profile, DeskCall::OwnerOf { objective })? else {
+        let DeskReply::Owner(desk) = self.call(profile, DeskCall::AgentOwnerOf { objective })?
+        else {
             return None;
         };
         desk

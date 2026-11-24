@@ -5,9 +5,8 @@ use zephium_core::{
     work::{
         artifact::{WorkArtifactDataV1, WorkArtifactV1},
         desk::{
-            desk_confirm_preview, desk_exact_preview, desk_local_approval_preview, DeskAgentRecord,
-            DeskPictureEntry, DeskPictureNode, MAX_DESK_AGENT_ASK_FACTS, MAX_DESK_AGENT_FACT_CHARS,
-            MAX_DESK_AGENT_TEXT,
+            desk_ask_subject, desk_decision, desk_display, desk_display_media, DeskAgentRecord,
+            DeskDecision, DeskPictureEntry, DeskPictureNode, DeskRequestState, MAX_DESK_AGENT_TEXT,
         },
         parts::{WorkPartNeedV1, WorkPartStateV1},
         runtime::*,
@@ -23,34 +22,15 @@ const MAX_MADE: usize = 24;
 const MAX_STEPS: usize = 200;
 const MAX_SOURCES: usize = 64;
 const MAX_ASKS: usize = 64;
-const MAX_FACTS: usize = MAX_DESK_AGENT_ASK_FACTS;
+#[cfg(test)]
+const MAX_FACTS: usize = zephium_core::work::desk::MAX_DESK_AGENT_ASK_FACTS;
 const MAX_TITLE: usize = 240;
 const MAX_LINE: usize = 480;
+const MAX_PICTURE_URL: usize = MAX_TITLE;
 const MAX_ARTIFACT_WIRE_BYTES: usize = 16 * 1024;
 
-fn unsafe_display_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
 pub(super) fn display(raw: &str, max: usize) -> String {
-    if zephium_agentic::contains_recognized_secret(raw) {
-        return String::new();
-    }
-    let clean: String = raw.chars().filter(|c| !unsafe_display_char(*c)).collect();
-    if zephium_agentic::contains_recognized_secret(&clean) {
-        return String::new();
-    }
-    clean
-        .split_whitespace()
-        .filter(|word| !word.contains("://"))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(max)
-        .collect()
+    desk_display(raw, max, zephium_agentic::contains_recognized_secret)
 }
 
 fn host(url: &str) -> String {
@@ -89,11 +69,11 @@ impl AgentPictures<'_> {
         if let Some((page, frame)) = self.live.iter().find_map(|page| {
             (page.execution == run.id && page.step == step).then_some((page, page.frame.as_ref()?))
         }) {
-            return Some(super::media::live_desk_picture_url(
-                page.attempt,
-                step,
-                frame.generation,
-            ));
+            return desk_display_media(
+                &super::media::live_desk_picture_url(page.attempt, step, frame.generation),
+                MAX_PICTURE_URL,
+                zephium_agentic::contains_recognized_secret,
+            );
         }
         let found = self
             .pictures
@@ -103,12 +83,11 @@ impl AgentPictures<'_> {
                 if id == step && run.attempts.iter().any(|entry| entry.id == attempt))
             })
             .max_by_key(|picture| picture.seen_ms)?;
-        Some(super::media::desk_picture_url(
-            self.profile,
-            self.desk,
-            &found.name,
-            found.seen_ms,
-        ))
+        desk_display_media(
+            &super::media::desk_picture_url(self.profile, self.desk, &found.name, found.seen_ms),
+            MAX_PICTURE_URL,
+            zephium_agentic::contains_recognized_secret,
+        )
     }
 }
 
@@ -175,218 +154,177 @@ fn visit(
 }
 
 fn waiting_ask(
+    work: WorkId,
     run: &WorkExecutionFact,
     step: &WorkStepFact,
-    active: bool,
-    pictures: &AgentPictures<'_>,
-    omitted: &mut u16,
+    live: bool,
+    expired: bool,
 ) -> Option<DeskAgentAskV1> {
-    use DeskAgentAskStateV1::{Allowed, Denied, Expired, Waiting};
-    use DeskAgentChoiceV1::{Allow, AllowSite, Deny};
+    use DeskAgentAskStateV1::{Allowed, DecideElsewhere, Denied, Expired, Waiting};
+    use DeskAgentChoiceV1::{Allow, Deny};
     use WorkStepKindV1 as Kind;
-
-    let mut exact = None;
-    let mut facts = Vec::new();
-    let mut host_text = String::new();
-    let mut picture = None;
-    let mut choices = vec![Allow, Deny];
-    let mut native_options = Vec::new();
-    let (headline, answered) = match &step.kind {
+    let decision = desk_decision(step, zephium_agentic::contains_recognized_secret)?;
+    let answered = match &step.kind {
         Kind::Ask {
-            prompt,
             purpose,
             answer,
             options,
+            ..
         } => {
-            let headline = match purpose {
-                Some(WorkAskPurposeV1::Address) => {
-                    host_text = host(prompt);
-                    "Open a page".to_owned()
-                }
-                _ => display(prompt, MAX_LINE),
-            };
-            if *purpose == Some(WorkAskPurposeV1::Entry) && options.len() == 3 {
-                choices.push(AllowSite);
-            } else if options.len() != 2
-                || matches!(purpose, None | Some(WorkAskPurposeV1::Question))
-            {
-                choices.clear();
-                native_options = options
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, label)| {
-                        let label = display(label, MAX_TITLE);
-                        (!label.is_empty()).then_some(DeskAgentOptionV1 {
-                            index: index as u8,
-                            label,
-                        })
-                    })
-                    .collect();
-            }
-            let answered = answer.as_ref().map(|answer| options.last() != Some(answer));
-            (headline, answered)
-        }
-        Kind::Confirm { confirm } => {
-            exact = confirm
-                .text
-                .as_deref()
-                .filter(|text| {
-                    desk_exact_preview(text, MAX_DESK_AGENT_TEXT)
-                        && !zephium_agentic::contains_recognized_secret(text)
-                        && !text.is_empty()
-                })
-                .map(str::to_owned);
-            let action = display(&confirm.action, MAX_DESK_AGENT_FACT_CHARS);
-            let mut preview = capped(
-                confirm.facts.iter().filter_map(|fact| {
-                    let label = display(&fact.label, MAX_TITLE);
-                    let value = display(&fact.value, MAX_TITLE);
-                    (!label.is_empty() && !value.is_empty())
-                        .then_some(DeskAgentFactV1 { label, value })
-                }),
-                MAX_FACTS - 1,
-                omitted,
-            );
-            if !action.is_empty() {
-                facts.push(DeskAgentFactV1 {
-                    label: "Action".to_owned(),
-                    value: action,
-                });
-            }
-            facts.append(&mut preview);
-            host_text = display(&confirm.site, MAX_TITLE);
-            picture = confirm.page.and_then(|page| pictures.picture(run, page));
-            if !desk_confirm_preview(confirm, |text| {
-                !zephium_agentic::contains_recognized_secret(text)
-            }) {
-                choices = vec![Deny];
-            } else if confirm.run_option {
-                choices.push(AllowSite);
-            }
-            (
-                display(&confirm.headline, MAX_LINE),
-                confirm
-                    .decision
-                    .map(|decision| decision != WorkConfirmDecisionV1::Declined),
-            )
-        }
-        Kind::WriteFile { decision, .. }
-        | Kind::EditFile { decision, .. }
-        | Kind::MoveFile { decision, .. }
-        | Kind::DeleteFile { decision, .. }
-        | Kind::RunCommand { decision, .. } => {
-            let headline = match &step.kind {
-                Kind::WriteFile { .. } => "Write a file",
-                Kind::EditFile { .. } => "Edit a file",
-                Kind::MoveFile { .. } => "Move a file",
-                Kind::DeleteFile { .. } => "Delete a file",
-                _ => "Run a command",
-            };
-            if let Some(preview) = desk_local_approval_preview(&step.kind, |text| {
-                !zephium_agentic::contains_recognized_secret(text)
-            }) {
-                exact = preview.exact.map(str::to_owned);
-                facts = preview
-                    .facts
-                    .into_iter()
-                    .map(|(label, value)| DeskAgentFactV1 {
-                        label: label.to_owned(),
-                        value: value.to_owned(),
-                    })
-                    .collect();
+            if step.ask_declined() {
+                Some(false)
             } else {
-                choices = vec![Deny];
+                answer.as_ref().map(|answer| {
+                    matches!(purpose, None | Some(WorkAskPurposeV1::Question))
+                        || options.last() != Some(answer)
+                })
             }
-            (headline.to_owned(), *decision)
         }
-        _ => return None,
+        Kind::Confirm { confirm } => confirm
+            .decision
+            .map(|decision| decision != WorkConfirmDecisionV1::Declined),
+        kind => kind.file_decision(),
     };
     let state = match answered {
         Some(true) => Allowed,
         Some(false) => Denied,
-        None if active && step.status == WorkStepStatus::Running => Waiting,
-        None if matches!(
-            step.note.as_deref(),
-            Some("Waiting for your answer" | "Waiting for your decision")
-        ) =>
+        None if expired
+            || matches!(
+                step.note.as_deref(),
+                Some("Waiting for your answer" | "Waiting for your decision")
+            ) =>
         {
             Expired
         }
+        None if live && step.waiting_for_human() => match decision {
+            DeskDecision::Elsewhere => DecideElsewhere,
+            _ => Waiting,
+        },
         None => return None,
     };
-    if !matches!(state, Waiting) {
-        choices.clear();
-        native_options.clear();
-    }
-    Some(DeskAgentAskV1 {
+    let mut ask = DeskAgentAskV1 {
         id: step.id,
-        headline: if headline.is_empty() {
-            "Your decision is needed".into()
-        } else {
-            headline
-        },
-        exact,
-        facts,
-        host: host_text,
-        picture,
-        choices,
-        options: native_options,
+        part: step.part,
+        asked_by: step.part.map_or_else(
+            || display("Lead", MAX_TITLE),
+            |id| {
+                run.parts
+                    .iter()
+                    .find(|part| part.id == id)
+                    .map(|part| display(&part.title, MAX_TITLE))
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| display("Helper", MAX_TITLE))
+            },
+        ),
+        elsewhere: None,
+        headline: display(desk_ask_subject(step), MAX_LINE),
+        exact: None,
+        facts: Vec::new(),
+        host: String::new(),
+        picture: None,
+        choices: Vec::new(),
+        options: Vec::new(),
         state,
         at: 0,
         of: 0,
-    })
-}
-
-fn display_artifact(data: &WorkArtifactDataV1) -> bool {
-    let Ok(encoded) = serde_json::to_vec(data) else {
-        return false;
     };
-    if encoded.len() > MAX_ARTIFACT_WIRE_BYTES {
-        return false;
-    }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&encoded) else {
-        return false;
-    };
-    fn safe(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::String(text) => {
-                !text.contains("://")
-                    && !zephium_agentic::contains_recognized_secret(text)
-                    && !text
-                        .chars()
-                        .any(|ch| unsafe_display_char(ch) && ch != '\n' && ch != '\t')
+    match decision {
+        DeskDecision::Ask { subject, choices } => {
+            ask.headline = display(subject, MAX_DESK_AGENT_TEXT);
+            if matches!(state, Waiting) {
+                ask.choices.push(Deny);
+                ask.options = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| DeskAgentOptionV1 {
+                        index: index as u8,
+                        label: display(label, MAX_TITLE),
+                    })
+                    .collect();
             }
-            serde_json::Value::Array(items) => items.iter().all(safe),
-            serde_json::Value::Object(fields) => fields.iter().all(|(key, value)| {
-                !key.contains("://")
-                    && !key.chars().any(unsafe_display_char)
-                    && !zephium_agentic::contains_recognized_secret(key)
-                    && safe(value)
-            }),
-            _ => true,
         }
+        DeskDecision::Operation(preview) => {
+            ask.exact = preview.exact.map(|text| display(text, MAX_DESK_AGENT_TEXT));
+            ask.facts = preview
+                .facts
+                .into_iter()
+                .map(|(label, value)| DeskAgentFactV1 {
+                    label: display(label, MAX_TITLE),
+                    value: display(value, MAX_TITLE),
+                })
+                .collect();
+            if matches!(state, Waiting) {
+                ask.choices.extend([Allow, Deny]);
+            }
+        }
+        DeskDecision::Elsewhere if matches!(state, DecideElsewhere) => {
+            ask.choices.push(Deny);
+            ask.elsewhere = Some(DeskAgentNativeAskV1 {
+                work,
+                execution: run.id,
+                step: step.id,
+            });
+        }
+        DeskDecision::Elsewhere => {}
     }
-    safe(&value)
+    Some(ask)
 }
 
-fn made(run: &WorkExecutionFact, artifact: &WorkArtifactV1) -> Option<DeskAgentMadeV1> {
-    use DeskAgentMadeKindV1 as Kind;
-    use WorkArtifactDataV1 as Data;
+fn display_artifact(data: &WorkArtifactDataV1) -> Option<WorkArtifactDataV1> {
+    let encoded = serde_json::to_vec(data).ok()?;
+    if encoded.len() > MAX_ARTIFACT_WIRE_BYTES {
+        return None;
+    }
+    fn sanitize(value: &mut serde_json::Value) -> Option<()> {
+        match value {
+            serde_json::Value::String(text) => *text = display(text, MAX_DESK_AGENT_TEXT),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    sanitize(item)?;
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for (key, mut value) in std::mem::take(fields) {
+                    let key = display(&key, MAX_DESK_AGENT_TEXT);
+                    if key.is_empty() || fields.contains_key(&key) {
+                        return None;
+                    }
+                    sanitize(&mut value)?;
+                    fields.insert(key, value);
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+    let mut value = serde_json::from_slice(&encoded).ok()?;
+    sanitize(&mut value)?;
+    if serde_json::to_vec(&value).ok()?.len() > MAX_ARTIFACT_WIRE_BYTES {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+fn kept_data<'a>(
+    run: &'a WorkExecutionFact,
+    artifact: &'a WorkArtifactV1,
+) -> Option<&'a WorkArtifactDataV1> {
     let edit = run
         .user_artifacts
         .iter()
         .find(|edit| edit.artifact == artifact.id);
-    if edit.is_some_and(|edit| edit.decision == Some(WorkArtifactDecision::Rejected))
-        || run
-            .artifacts
-            .iter()
-            .any(|next| next.revises == Some(artifact.id))
-    {
+    if edit.is_some_and(|edit| edit.decision == Some(WorkArtifactDecision::Rejected)) {
         return None;
     }
-    let data = edit
-        .and_then(|edit| edit.edited_data.as_ref())
-        .unwrap_or(&artifact.data);
+    Some(
+        edit.and_then(|edit| edit.edited_data.as_ref())
+            .unwrap_or(&artifact.data),
+    )
+}
+
+fn made(artifact: &WorkArtifactV1, data: &WorkArtifactDataV1) -> Option<DeskAgentMadeV1> {
+    use DeskAgentMadeKindV1 as Kind;
+    use WorkArtifactDataV1 as Data;
     let kind = match data {
         Data::Document { .. } | Data::List { .. } | Data::Answer { .. } => Kind::Document,
         Data::Table { .. } | Data::Sheet { .. } => Kind::Table,
@@ -398,63 +336,46 @@ fn made(run: &WorkExecutionFact, artifact: &WorkArtifactV1) -> Option<DeskAgentM
         _ => return None,
     };
     let title = display(&artifact.title, MAX_TITLE);
-    (!title.is_empty() && display_artifact(data)).then(|| DeskAgentMadeV1 {
+    Some(DeskAgentMadeV1 {
         id: artifact.id,
         kind,
         title,
-        data: data.clone(),
+        data: display_artifact(data)?,
     })
 }
 
 fn state(
-    record: &DeskAgentRecord,
-    run: &WorkExecutionFact,
+    request: &DeskRequestState<'_>,
     waiting: bool,
 ) -> (DeskAgentStateV1, Option<DeskAgentEndV1>) {
     use DeskAgentEndV1 as End;
     use DeskAgentStateV1 as State;
-    let interrupted =
-        record.work.interrupted.contains(&run.id) || run.status == WorkExecutionStatus::Interrupted;
-    let uncertain = run
-        .steps
-        .iter()
-        .rev()
-        .find(|step| step.status == WorkStepStatus::OutcomeUnknown);
-    if let Some(step) = uncertain {
-        let site = match &step.kind {
-            WorkStepKindV1::Read { url, .. } => host(url),
-            WorkStepKindV1::Confirm { confirm } => display(&confirm.site, MAX_TITLE),
-            _ => String::new(),
-        };
-        return (State::Unknown, Some(End::Unknown { site }));
-    }
-    if interrupted {
-        return (State::Interrupted, Some(End::Closed));
-    }
-    if run
-        .attempts
-        .iter()
-        .any(|attempt| attempt.status == WorkAttemptStatus::OutcomeUnknown)
-    {
-        return (
-            State::Unknown,
-            Some(End::Unknown {
-                site: String::new(),
-            }),
-        );
-    }
-    if !run.status.terminal() {
-        return (
-            if waiting {
-                State::Waiting
-            } else if run.status == WorkExecutionStatus::Approved {
-                State::Starting
-            } else {
-                State::Working
-            },
-            None,
-        );
-    }
+    let run = match request {
+        DeskRequestState::NotStarted => return (State::NotStarted, None),
+        DeskRequestState::Starting => return (State::Starting, None),
+        DeskRequestState::Interrupted => return (State::Interrupted, Some(End::Closed)),
+        DeskRequestState::Unknown { step, .. } => {
+            let site = match step.map(|step| &step.kind) {
+                Some(WorkStepKindV1::Read { url, .. }) => host(url),
+                Some(WorkStepKindV1::Confirm { confirm }) => display(&confirm.site, MAX_TITLE),
+                _ => String::new(),
+            };
+            return (State::Unknown, Some(End::Unknown { site }));
+        }
+        DeskRequestState::Active(run) => {
+            return (
+                if waiting {
+                    State::Waiting
+                } else if run.status == WorkExecutionStatus::Approved {
+                    State::Starting
+                } else {
+                    State::Working
+                },
+                None,
+            );
+        }
+        DeskRequestState::Settled(run) => run,
+    };
     if let Some(fault) = run.steps.iter().rev().find_map(|step| step.model_fault) {
         use WorkModelFaultV1 as Fault;
         let fix = match fault {
@@ -482,25 +403,19 @@ fn state(
     }
 }
 
-pub(super) fn request(
-    record: DeskAgentRecord,
-    active: bool,
-    pictures: &AgentPictures<'_>,
-) -> DeskAgentRequestV1 {
+pub(super) fn request(record: DeskAgentRecord, pictures: &AgentPictures<'_>) -> DeskAgentRequestV1 {
     let id = record.work.work.id;
+    let request_state = record.state();
+    let (state_without_wait, end) = state(&request_state, false);
     let mut result = DeskAgentRequestV1 {
         id,
         root: record.root,
         about: record.about,
         text: display(&record.work.work.objective, MAX_DESK_AGENT_TEXT),
         at: record.at,
-        state: if active {
-            DeskAgentStateV1::Starting
-        } else {
-            DeskAgentStateV1::Failed
-        },
+        state: state_without_wait,
         now: None,
-        end: (!active).then_some(DeskAgentEndV1::Failed),
+        end,
         parts: Vec::new(),
         visits: Vec::new(),
         reply: None,
@@ -513,21 +428,30 @@ pub(super) fn request(
         return result;
     };
     let live = !run.status.terminal() && !record.work.interrupted.contains(&run.id);
-    let mut omitted_facts = 0;
     let mut asks = capped(
-        run.steps
-            .iter()
-            .filter_map(|step| waiting_ask(run, step, live, pictures, &mut omitted_facts)),
+        run.steps.iter().filter_map(|step| {
+            waiting_ask(id, run, step, live, record.expired_waits.contains(&step.id))
+        }),
         MAX_ASKS,
         &mut result.omitted.asks,
     );
     let waiting = asks
         .iter()
-        .filter(|ask| matches!(ask.state, DeskAgentAskStateV1::Waiting))
+        .filter(|ask| {
+            matches!(
+                ask.state,
+                DeskAgentAskStateV1::Waiting | DeskAgentAskStateV1::DecideElsewhere
+            )
+        })
         .count() as u16;
     for (position, ask) in asks
         .iter_mut()
-        .filter(|ask| matches!(ask.state, DeskAgentAskStateV1::Waiting))
+        .filter(|ask| {
+            matches!(
+                ask.state,
+                DeskAgentAskStateV1::Waiting | DeskAgentAskStateV1::DecideElsewhere
+            )
+        })
         .enumerate()
     {
         ask.at = position as u16 + 1;
@@ -538,7 +462,7 @@ pub(super) fn request(
             .parts
             .iter()
             .any(|part| part.state == WorkPartStateV1::Waiting);
-    (result.state, result.end) = state(&record, run, needs_you);
+    (result.state, result.end) = state(&request_state, needs_you);
     result.asks = asks;
 
     let visits = capped(
@@ -575,7 +499,7 @@ pub(super) fn request(
             .iter_mut()
             .filter(|(owner, _)| *owner == part.id)
             .map(|(_, text)| DeskAgentFoundV1 {
-                id: part.id.to_string(),
+                id: display(&part.id.to_string(), MAX_TITLE),
                 text: std::mem::take(text),
                 visit: None,
             })
@@ -621,19 +545,34 @@ pub(super) fn request(
         .collect();
     result.now = result.parts.iter().rev().find_map(|part| part.now.clone());
 
-    for artifact in run.artifacts.iter().rev() {
-        if let WorkArtifactDataV1::Reply { headline, text, .. } = &artifact.data {
-            result.reply = Some(DeskAgentReplyV1 {
+    let superseded: BTreeSet<_> = record
+        .work
+        .executions
+        .iter()
+        .flat_map(|run| &run.artifacts)
+        .filter_map(|artifact| artifact.revises)
+        .collect();
+    let kept = || {
+        record.work.executions.iter().flat_map(|run| {
+            run.artifacts
+                .iter()
+                .filter(|artifact| !superseded.contains(&artifact.id))
+                .filter_map(move |artifact| Some((artifact, kept_data(run, artifact)?)))
+        })
+    };
+    for (_, data) in kept() {
+        if let WorkArtifactDataV1::Reply { headline, text, .. } = data {
+            let reply = DeskAgentReplyV1 {
                 headline: display(headline, MAX_TITLE),
                 text: display(text, MAX_DESK_AGENT_TEXT),
-            });
-            break;
+            };
+            if result.reply.replace(reply).is_some() {
+                result.omitted.replies = result.omitted.replies.saturating_add(1);
+            }
         }
     }
     result.made = capped(
-        run.artifacts
-            .iter()
-            .filter_map(|artifact| made(run, artifact)),
+        kept().filter_map(|(artifact, data)| made(artifact, data)),
         MAX_MADE,
         &mut result.omitted.made,
     );
@@ -673,9 +612,9 @@ pub(super) fn request(
         / 1000;
     if let Some(usage) = run.attempts.iter().rev().find_map(|attempt| attempt.usage) {
         if usage.accounting == WorkUsageAccounting::Exact {
-            result.detail.cost = Some(format!(
-                "USD {:.2}",
-                f64::from(usage.cost_micro_usd) / 1_000_000.0
+            result.detail.cost = Some(display(
+                &format!("USD {:.2}", f64::from(usage.cost_micro_usd) / 1_000_000.0),
+                MAX_TITLE,
             ));
         }
     }
@@ -732,11 +671,13 @@ mod tests {
             about: None,
             context: vec![],
             at: 1,
+            pending_start: false,
+            expired_waits: vec![],
         };
         let response = DeskAgentResponseV1::Snapshot {
             snapshot: DeskAgentSnapshotV1 {
                 desk,
-                requests: vec![request(run, false, &pictures)],
+                requests: vec![request(run, &pictures)],
                 elsewhere: vec![],
                 running: 0,
                 omitted: 0,
@@ -771,3 +712,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "desk_agent_projection_review.rs"]
+mod review;

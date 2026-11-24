@@ -1,13 +1,280 @@
 use super::*;
 use zephium_core::work::environment::WorkEnvironmentEdit;
 
-fn objective_ids(desk: &WorkEnvironmentSnapshot) -> impl Iterator<Item = WorkId> + '_ {
-    desk.elements
-        .iter()
-        .filter_map(|element| match element.reference {
-            WorkEnvironmentReference::Objective { objective } => Some(objective),
-            _ => None,
+fn objective_ids(conn: &Connection, desk: WorkEnvironmentId) -> Result<Vec<WorkId>, WorkError> {
+    let mut statement = conn.prepare_cached(
+        "SELECT work_id FROM desk_agent_commands WHERE environment_id=?1 AND work_id IS NOT NULL
+         UNION SELECT target FROM work_environment_refs WHERE environment_id=?1 AND kind='objective'"
+    ).map_err(db)?;
+    let ids = statement
+        .query_map([desk.to_string()], |row| row.get::<_, String>(0))
+        .map_err(db)?;
+    ids.map(|id| WorkId::parse(&id.map_err(db)?).ok_or(WorkError::Invalid))
+        .collect()
+}
+
+type StartKey = (WorkId, WorkCommandId);
+
+fn reserve(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    space: SpaceId,
+    (work, command): StartKey,
+    session: WorkRuntimeSessionId,
+) -> Result<(), WorkError> {
+    let added = tx
+        .execute(
+            "INSERT INTO desk_agent_starts VALUES (?1,?2,?3,?4,?5,?6,'pending',NULL,NULL)
+         ON CONFLICT(command_id) DO NOTHING",
+            params![
+                command.to_string(),
+                profile.to_string(),
+                space.to_string(),
+                desk.to_string(),
+                work.to_string(),
+                session.to_string()
+            ],
+        )
+        .map_err(db)?;
+    if added != 1 {
+        return Err(WorkError::Conflict);
+    }
+    Ok(())
+}
+
+fn start_proved(
+    conn: &Connection,
+    profile: ProfileId,
+    desk: WorkEnvironmentId,
+    space: SpaceId,
+    (work, command): StartKey,
+) -> Result<Option<bool>, WorkError> {
+    let receipt = conn.query_row(
+        "SELECT s.state,e.execution_id,CASE WHEN length(CAST(c.body AS BLOB))<=?6 THEN c.body END
+         FROM desk_agent_starts s
+         LEFT JOIN work_commands c ON c.work_id=s.work_id AND c.command_id=s.command_id
+         LEFT JOIN work_executions e ON e.work_id=s.work_id AND e.execution_id=s.execution_id
+         WHERE s.command_id=?1 AND s.profile_id=?2 AND s.space_id=?3
+            AND s.environment_id=?4 AND s.work_id=?5",
+        params![command.to_string(), profile.to_string(), space.to_string(), desk.to_string(),
+            work.to_string(), runtime_store::MAX_WORK_RECEIPT_BYTES],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
+    ).optional().map_err(db)?;
+    match receipt {
+        None => Ok(None),
+        Some((state, _, _)) if state != "consumed" => Ok(Some(false)),
+        Some((_, Some(execution), Some(body))) => {
+            let receipt: runtime::WorkCommandReceipt =
+                serde_json::from_str(&body).map_err(|_| WorkError::OutcomeUnknown)?;
+            if receipt.command != command || receipt.execution.to_string() != execution {
+                return Err(WorkError::OutcomeUnknown);
+            }
+            Ok(Some(true))
+        }
+        _ => Err(WorkError::OutcomeUnknown),
+    }
+}
+
+pub(in crate::hub) fn check_start(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    spaces: &HashSet<SpaceId>,
+    settings: Result<(), WorkError>,
+    (work, command): StartKey,
+    session: WorkRuntimeSessionId,
+) -> Result<bool, WorkError> {
+    let reservation = tx
+        .query_row(
+            "SELECT profile_id,space_id,environment_id,work_id,owner_session,state
+         FROM desk_agent_starts WHERE command_id=?1",
+            [command.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db)?;
+    let Some((owner, space, desk, request, incarnation, state)) = reservation else {
+        return Ok(false);
+    };
+    if owner != profile.to_string() || request != work.to_string() {
+        return Err(WorkError::NotFound);
+    }
+    let space = SpaceId::parse(&space).ok_or(WorkError::Invalid)?;
+    let desk = WorkEnvironmentId::parse(&desk).ok_or(WorkError::Invalid)?;
+    if !spaces.contains(&space) {
+        return Err(WorkError::NotFound);
+    }
+    require_objective(tx, profile, desk, space, work)?;
+    if state == "consumed" {
+        return match start_proved(tx, profile, desk, space, (work, command))? {
+            Some(true) => Ok(false),
+            _ => Err(WorkError::OutcomeUnknown),
+        };
+    }
+    if incarnation != session.to_string() || state != "pending" {
+        return Err(WorkError::Conflict);
+    }
+    settings?;
+    let selected = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_environment_selection WHERE space_id=?1 AND environment_id=?2)",
+        params![space.to_string(), desk.to_string()], |row| row.get::<_, bool>(0),
+    ).map_err(db)?;
+    if !selected {
+        return Err(WorkError::NotFound);
+    }
+    let record = record(
+        tx,
+        profile,
+        desk,
+        work,
+        runtime_store::RuntimeClock {
+            session,
+            tick_ms: 0,
+        },
+    )?;
+    validate_agent_context(tx, profile, desk, space, &record.context)?;
+    Ok(true)
+}
+
+pub(in crate::hub) fn consume_start(
+    tx: &Transaction<'_>,
+    (work, command): StartKey,
+    receipt: &runtime::WorkCommandReceipt,
+) -> Result<(), WorkError> {
+    if receipt.command != command
+        || tx
+            .execute(
+                "UPDATE desk_agent_starts SET state='consumed',execution_id=?3
+         WHERE command_id=?1 AND work_id=?2 AND state='pending'",
+                params![
+                    command.to_string(),
+                    work.to_string(),
+                    receipt.execution.to_string()
+                ],
+            )
+            .map_err(db)?
+            != 1
+    {
+        return Err(WorkError::OutcomeUnknown);
+    }
+    Ok(())
+}
+
+fn pending_start(
+    conn: &Connection,
+    work: WorkId,
+    clock: runtime_store::RuntimeClock,
+) -> Result<bool, WorkError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM desk_agent_starts
+            WHERE work_id=?1 AND owner_session=?2 AND state='pending')",
+        params![work.to_string(), clock.session.to_string()],
+        |row| row.get(0),
+    )
+    .map_err(db)
+}
+
+pub(super) fn cancel_start(
+    tx: &Transaction<'_>,
+    work: WorkId,
+    command: Option<WorkCommandId>,
+    session: WorkRuntimeSessionId,
+) -> Result<bool, WorkError> {
+    let command = command.map(|id| id.to_string());
+    if let Some(command) = &command {
+        let replayed: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM desk_agent_starts WHERE work_id=?1 AND cancel_command_id=?2)",
+            params![work.to_string(), command], |row| row.get(0),
+        ).map_err(db)?;
+        if replayed {
+            return Ok(true);
+        }
+    }
+    let changed = tx
+        .execute(
+            "UPDATE desk_agent_starts SET state='cancelled',cancel_command_id=?3
+         WHERE work_id=?1 AND owner_session=?2 AND state='pending'",
+            params![work.to_string(), session.to_string(), command],
+        )
+        .map_err(db)?;
+    Ok(changed != 0)
+}
+
+pub(super) fn continue_request(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    (desk, space): (WorkEnvironmentId, SpaceId),
+    (work, command): StartKey,
+    (expected, orphaned, may_create): (WorkRevision, Vec<WorkExecutionId>, bool),
+    clock: runtime_store::RuntimeClock,
+) -> Result<DeskReply, WorkError> {
+    require_objective(tx, profile, desk, space, work)?;
+    let mut record = record(tx, profile, desk, work, clock)?;
+    let revision = record.work.work.revision;
+    if let Some(started) = start_proved(tx, profile, desk, space, (work, command))? {
+        let create_command: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM desk_agent_commands WHERE command_id=?1)",
+                [command.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(db)?;
+        if create_command {
+            return Err(WorkError::Conflict);
+        }
+        return Ok(DeskReply::AgentCreated {
+            work,
+            revision,
+            replayed: true,
+            started,
+        });
+    }
+    if !may_create || revision != expected {
+        return Err(WorkError::Conflict);
+    }
+    record.work.interrupted.extend(orphaned);
+    let run = match record.state() {
+        DeskRequestState::Settled(run) => run,
+        DeskRequestState::Unknown { .. } => return Err(WorkError::OutcomeUnknown),
+        DeskRequestState::Active(_) | DeskRequestState::Starting => return Err(WorkError::Running),
+        _ => return Err(WorkError::Conflict),
+    };
+    if !run.agent_budget_ended()
+        || !record.work.executions.iter().all(|run| {
+            run.steps
+                .iter()
+                .all(|step| desk_budget_step_can_repeat(&step.kind))
         })
+    {
+        return Err(WorkError::OutcomeUnknown);
+    }
+    if tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM desk_agent_commands WHERE work_id=?1)",
+            [work.to_string()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db)?
+    {
+        reserve(tx, profile, desk, space, (work, command), clock.session)?;
+    } else {
+        return Err(WorkError::NotFound);
+    }
+    Ok(DeskReply::AgentCreated {
+        work,
+        revision,
+        replayed: false,
+        started: false,
+    })
 }
 
 fn thread_root(
@@ -38,18 +305,32 @@ fn thread_root(
     Ok((count < MAX_DESK_AGENT_THREAD - 1).then_some(root))
 }
 
+pub(super) enum CreateRequest {
+    Ask {
+        may_create: bool,
+    },
+    Again {
+        expected: WorkRevision,
+        orphaned: Vec<WorkExecutionId>,
+        may_create: bool,
+    },
+}
+
 pub(super) fn create(
     tx: &Transaction<'_>,
     profile: ProfileId,
-    desk: WorkEnvironmentId,
-    space: SpaceId,
+    (desk, space): (WorkEnvironmentId, SpaceId),
     input: DeskAgentCreate,
+    clock: runtime_store::RuntimeClock,
+    request: CreateRequest,
 ) -> Result<DeskReply, WorkError> {
     let current = read_desk(tx, profile, desk)?;
     if current.space != space || current.lifecycle != WorkLifecycle::Active {
         return Err(WorkError::NotFound);
     }
-    let digest = Sha256::digest(serde_json::to_vec(&input).map_err(|_| WorkError::Invalid)?);
+    let again = matches!(request, CreateRequest::Again { .. });
+    let digest =
+        Sha256::digest(serde_json::to_vec(&(again, &input)).map_err(|_| WorkError::Invalid)?);
     let receipt = tx
         .query_row(
             "SELECT environment_id,work_id,digest FROM desk_agent_commands WHERE command_id=?1",
@@ -72,17 +353,12 @@ pub(super) fn create(
         if prior != digest.as_slice() {
             return Err(WorkError::Conflict);
         }
-        if owner_of(tx, work)? != Some(desk) || !objective_ids(&current).any(|id| id == work) {
+        if owner_of(tx, work)? != Some(desk) {
             return Err(WorkError::NotFound);
         }
         let snapshot = super::super::read(tx, profile, work)?;
-        let started = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_executions WHERE work_id=?1)",
-                [work.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(db)?;
+        let started =
+            start_proved(tx, profile, desk, space, (work, input.command))?.unwrap_or(false);
         return Ok(DeskReply::AgentCreated {
             work,
             revision: snapshot.revision,
@@ -90,16 +366,43 @@ pub(super) fn create(
             started,
         });
     }
+    match request {
+        CreateRequest::Ask { may_create: false }
+        | CreateRequest::Again {
+            may_create: false, ..
+        } => {
+            return Err(WorkError::NotFound);
+        }
+        CreateRequest::Ask { may_create: true } => {}
+        CreateRequest::Again {
+            expected,
+            orphaned,
+            may_create: true,
+        } => {
+            let original = input.about.ok_or(WorkError::Invalid)?;
+            let mut original = record(tx, profile, desk, original, clock)?;
+            if original.work.work.revision != expected {
+                return Err(WorkError::Conflict);
+            }
+            original.work.interrupted.extend(orphaned);
+            match original.state() {
+                DeskRequestState::Settled(_) | DeskRequestState::Interrupted => {}
+                DeskRequestState::Unknown { .. } => return Err(WorkError::OutcomeUnknown),
+                DeskRequestState::Starting | DeskRequestState::Active(_) => {
+                    return Err(WorkError::Running)
+                }
+                DeskRequestState::NotStarted => return Err(WorkError::Conflict),
+            }
+        }
+    }
     validate_agent_context(tx, profile, desk, space, &input.context)?;
-    if objective_ids(&current).count() >= MAX_DESK_AGENTS {
+    if objective_ids(tx, desk)?.len() >= MAX_DESK_AGENTS {
         return Err(WorkError::Capacity);
     }
     let root =
         match input.about {
             Some(parent) => {
-                if owner_of(tx, parent)? != Some(desk)
-                    || !objective_ids(&current).any(|id| id == parent)
-                {
+                if owner_of(tx, parent)? != Some(desk) {
                     return Err(WorkError::NotFound);
                 }
                 let already_steered: bool = tx.query_row(
@@ -147,6 +450,14 @@ pub(super) fn create(
         ],
     )
     .map_err(db)?;
+    reserve(
+        tx,
+        profile,
+        desk,
+        space,
+        (work, input.command),
+        clock.session,
+    )?;
     Ok(DeskReply::AgentCreated {
         work,
         revision: snapshot.revision,
@@ -198,6 +509,8 @@ fn record(
         about: None,
         context: Vec::new(),
         at,
+        pending_start: pending_start(conn, work, clock)?,
+        expired_waits: runtime_store::expired_waits(conn, work, clock)?,
     };
     if let Some((root, about, context)) = metadata {
         let parse = |id: Option<String>| {
@@ -225,7 +538,8 @@ pub(super) fn read(
     if current.space != space || current.lifecycle != WorkLifecycle::Active {
         return Err(WorkError::NotFound);
     }
-    let mut ids: Vec<_> = objective_ids(&current).collect();
+    let mut ids = objective_ids(conn, desk)?;
+    ids.retain(|id| owner_of(conn, *id).is_ok_and(|owner| owner == Some(desk)));
     let mut records = DeskAgentRecords {
         name: current.title,
         records: Vec::new(),
@@ -268,7 +582,6 @@ pub(super) fn require_objective(
     if snapshot.space != space
         || snapshot.lifecycle != WorkLifecycle::Active
         || owner_of(conn, work)? != Some(desk)
-        || !objective_ids(&snapshot).any(|id| id == work)
     {
         return Err(WorkError::NotFound);
     }
@@ -278,40 +591,38 @@ pub(super) fn require_objective(
 pub(super) fn forget(
     tx: &Transaction<'_>,
     profile: ProfileId,
-    desk: WorkEnvironmentId,
-    space: SpaceId,
+    (desk, space): (WorkEnvironmentId, SpaceId),
     work: WorkId,
     expected: WorkRevision,
+    orphaned: Vec<WorkExecutionId>,
     clock: runtime_store::RuntimeClock,
 ) -> Result<bool, WorkError> {
     let current = require_objective(tx, profile, desk, space, work)?;
-    let projection = runtime_store::projection(tx, profile, work, clock)?;
-    if projection.work.revision != expected {
+    let mut record = record(tx, profile, desk, work, clock)?;
+    if record.work.work.revision != expected {
         return Err(WorkError::Conflict);
     }
-    if projection
-        .executions
-        .iter()
-        .any(|run| !run.status.terminal() && !projection.interrupted.contains(&run.id))
-    {
+    record.work.interrupted.extend(orphaned);
+    if matches!(
+        record.state(),
+        DeskRequestState::Active(_) | DeskRequestState::Unknown { active: true, .. }
+    ) {
         return Err(WorkError::Running);
     }
-    let element = current
-        .elements
-        .iter()
-        .find(|element| {
-            element.reference == WorkEnvironmentReference::Objective { objective: work }
-        })
-        .ok_or(WorkError::NotFound)?;
-    let edited = current.edit(
-        WorkEnvironmentEdit::Remove {
-            element: element.id,
-        },
-        WorkElementId::generate(),
-        WorkAreaId::generate(),
-        WorkRelationId::generate(),
-    )?;
-    super::super::environment_store::write(tx, &edited, false)?;
+    cancel_start(tx, work, None, clock.session)?;
+    if let Some(element) = current.elements.iter().find(|element| {
+        element.reference == WorkEnvironmentReference::Objective { objective: work }
+    }) {
+        let edited = current.edit(
+            WorkEnvironmentEdit::Remove {
+                element: element.id,
+            },
+            WorkElementId::generate(),
+            WorkAreaId::generate(),
+            WorkRelationId::generate(),
+        )?;
+        super::super::environment_store::write(tx, &edited, false)?;
+    }
     if holders_of(tx, work)?.is_empty() {
         retire_work(tx, work, expected)?;
         return Ok(true);

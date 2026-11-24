@@ -93,6 +93,10 @@ pub struct WorkLocalStepV1 {
     pub proposal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview_incomplete: bool,
     /// A folder question's known starting path; absent for a choose-any-folder picker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -136,6 +140,18 @@ impl WorkLocalStepV1 {
         }
         if let Some(digest) = &self.before_digest {
             validate_digest(digest)?;
+        }
+        if let Some(path) = &self.approval_path {
+            if !matches!(
+                kind,
+                WorkStepKindV1::WriteFile { .. } | WorkStepKindV1::EditFile { .. }
+            ) {
+                return Err(WorkError::Invalid);
+            }
+            validate_file_path(path)?;
+        }
+        if self.preview_incomplete && !matches!(kind, WorkStepKindV1::Confirm { .. }) {
+            return Err(WorkError::Invalid);
         }
         let folder_ask = matches!(
             kind,

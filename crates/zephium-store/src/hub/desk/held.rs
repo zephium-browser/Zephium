@@ -237,7 +237,10 @@ fn require_idle_references(conn: &Connection, key: i64) -> Result<(), WorkError>
             "SELECT w.id,w.revision FROM work_environment_refs r
              JOIN works w ON w.id=r.target
              WHERE r.environment_id=(SELECT id FROM work_environments WHERE rowid=?1)
-             AND r.kind='objective' ORDER BY w.id LIMIT ?2",
+             AND r.kind='objective'
+             UNION SELECT w.id,w.revision FROM desk_agent_commands a JOIN works w ON w.id=a.work_id
+             WHERE a.environment_id=(SELECT id FROM work_environments WHERE rowid=?1)
+             ORDER BY id LIMIT ?2",
         )
         .map_err(db)?;
     let rows = statement

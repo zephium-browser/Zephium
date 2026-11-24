@@ -4,13 +4,10 @@ use zephium_core::search::SearchEngine;
 use zephium_core::work::{
     desk::{
         validate_desk_agent_context, validate_desk_agent_text, DeskAgentCreate, DeskAgentRecord,
-        DeskAgentRecords, DeskAgentSelection,
+        DeskAgentRecords, DeskAgentSelection, DeskRequestState,
     },
-    runtime::{
-        WorkAskPurposeV1, WorkExecutionFact, WorkExecutionStatus, WorkRuntimeIntent,
-        WorkStepKindV1, WorkStepStatus,
-    },
-    WorkId, WorkStepId,
+    runtime::{WorkExecutionFact, WorkExecutionStatus, WorkRuntimeIntent, WorkStepKindV1},
+    WorkId, WorkRevision, WorkStepId,
 };
 use zephium_ipc::desk_agent::{
     DeskAgentChoiceV1, DeskAgentElsewhereV1, DeskAgentIntentV1, DeskAgentRefusalV1,
@@ -23,7 +20,7 @@ impl Shell {
         };
         let (profile, space) = (window.profile, window.space);
         let Ok(DeskReply::Owner(Some(desk))) =
-            self.desk_request(profile, DeskCall::OwnerOf { objective: work }, false)
+            self.desk_request(profile, DeskCall::AgentOwnerOf { objective: work }, false)
         else {
             return;
         };
@@ -91,7 +88,10 @@ impl Shell {
         use DeskAgentIntentV1 as Intent;
         match intent {
             Intent::Read { .. } => {
-                let records = self.desk_agent_records(scope, desk, None)?;
+                let mut records = self.desk_agent_records(scope, desk, None)?;
+                for record in &mut records.records {
+                    record.pending_start &= active.contains(&record.work.work.id);
+                }
                 let contents = self.desk_contents(profile, space, desk)?;
                 let tabs = contents
                     .pages
@@ -145,7 +145,6 @@ impl Shell {
                         return Ok(DeskAgentResult::Applied);
                     }
                 }
-                may_start?;
                 self.desk_agent_create(
                     scope,
                     desk,
@@ -155,24 +154,25 @@ impl Shell {
                         context,
                         about,
                     },
+                    may_start,
+                    None,
                 )
             }
             Intent::Again {
                 command, request, ..
             } => {
                 let record = self.desk_agent_record(scope, desk, request)?;
-                if running_execution(&record).is_some() {
+                match record.state() {
+                    DeskRequestState::Active(_) | DeskRequestState::Starting => {
+                        return Err(DeskAgentRefusalV1::Running);
+                    }
+                    DeskRequestState::Unknown { .. } => return Err(DeskAgentRefusalV1::Unknown),
+                    DeskRequestState::NotStarted => return Err(DeskAgentRefusalV1::NotWaiting),
+                    DeskRequestState::Settled(_) | DeskRequestState::Interrupted => {}
+                }
+                if active.contains(&request) {
                     return Err(DeskAgentRefusalV1::Running);
                 }
-                if record.work.executions.iter().any(|run| {
-                    run.steps.iter().any(|step| step.status == WorkStepStatus::OutcomeUnknown)
-                        || run.attempts.iter().any(|attempt| {
-                            attempt.status == zephium_core::work::runtime::WorkAttemptStatus::OutcomeUnknown
-                        })
-                }) {
-                    return Err(DeskAgentRefusalV1::Unknown);
-                }
-                may_start?;
                 self.desk_agent_create(
                     scope,
                     desk,
@@ -182,27 +182,48 @@ impl Shell {
                         context: record.context,
                         about: Some(request),
                     },
+                    may_start,
+                    Some((record.work.work.revision, record.work.interrupted)),
                 )
             }
             Intent::Stop {
                 command, request, ..
             } => {
-                let record = self.desk_agent_record(scope, desk, request)?;
-                if let Some(execution) = running_execution(&record)
-                    .filter(|execution| execution.status != WorkExecutionStatus::CancelRequested)
-                {
-                    self.desk_agent_runtime(
-                        scope,
-                        desk,
+                let DeskReply::AgentStartCancelled(cancelled) = self.desk_request(
+                    profile,
+                    DeskCall::AgentCancelStart {
+                        environment: desk,
+                        space,
+                        work: request,
                         command,
-                        &record,
-                        WorkRuntimeIntent::Cancel {
-                            execution: execution.id,
-                            intervention: None,
-                        },
-                    )?;
-                } else if active.contains(&request) && record.work.executions.is_empty() {
+                    },
+                    true,
+                )?
+                else {
                     return Err(DeskAgentRefusalV1::Busy);
+                };
+                if cancelled {
+                    self.desk_agent_changed(scope, desk);
+                    return Ok(DeskAgentResult::Applied);
+                }
+                let record = self.desk_agent_record(scope, desk, request)?;
+                if let Some(execution) = running_execution(&record) {
+                    if execution.status != WorkExecutionStatus::CancelRequested {
+                        self.desk_agent_runtime(
+                            scope,
+                            desk,
+                            command,
+                            &record,
+                            WorkRuntimeIntent::Cancel {
+                                execution: execution.id,
+                                intervention: None,
+                            },
+                        )?;
+                    }
+                } else if !matches!(record.state(),
+                    DeskRequestState::Settled(run) if run.status == WorkExecutionStatus::Cancelled)
+                {
+                    return Err(DeskAgentRefusalV1::NotWaiting);
                 }
                 Ok(DeskAgentResult::Applied)
             }
@@ -215,6 +236,25 @@ impl Shell {
                 ..
             } => {
                 let record = self.desk_agent_record(scope, desk, request)?;
+                if record.expired_waits.contains(&ask)
+                    && record
+                        .work
+                        .executions
+                        .iter()
+                        .flat_map(|run| &run.steps)
+                        .any(|step| {
+                            step.id == ask
+                                && match &step.kind {
+                                    WorkStepKindV1::Ask { answer, .. } => answer.is_none(),
+                                    WorkStepKindV1::Confirm { confirm } => {
+                                        confirm.decision.is_none()
+                                    }
+                                    kind => kind.file_decision().is_none(),
+                                }
+                        })
+                {
+                    return Err(DeskAgentRefusalV1::Expired);
+                }
                 let execution = running_execution(&record).ok_or(DeskAgentRefusalV1::NotWaiting)?;
                 let intent = answer_intent(execution, ask, choice, option)
                     .ok_or(DeskAgentRefusalV1::NotWaiting)?;
@@ -225,66 +265,46 @@ impl Shell {
                 command, request, ..
             } => {
                 let record = self.desk_agent_record(scope, desk, request)?;
-                let Some(execution) = running_execution(&record) else {
-                    if active.contains(&request) {
-                        return Err(DeskAgentRefusalV1::Busy);
-                    }
-                    if !record
-                        .work
-                        .executions
-                        .last()
-                        .is_some_and(WorkExecutionFact::agent_budget_ended)
-                    {
-                        return Err(DeskAgentRefusalV1::NotWaiting);
-                    }
-                    if record.work.executions.iter().any(|run| {
-                        run.steps.iter().any(|step| step.status == WorkStepStatus::OutcomeUnknown || matches!(
-                            step.kind,
-                            WorkStepKindV1::Confirm { .. } | WorkStepKindV1::Call { .. }
-                            | WorkStepKindV1::WriteFile { .. } | WorkStepKindV1::EditFile { .. }
-                            | WorkStepKindV1::MoveFile { .. } | WorkStepKindV1::DeleteFile { .. }
-                            | WorkStepKindV1::RunCommand { .. } | WorkStepKindV1::EditBlock { .. }
-                            | WorkStepKindV1::Read { goal: Some(_), .. }
-                        )) || run.attempts.iter().any(|attempt| {
-                            attempt.status == zephium_core::work::runtime::WorkAttemptStatus::OutcomeUnknown
-                        })
-                    }) {
-                        return Err(DeskAgentRefusalV1::Unknown);
-                    }
-                    may_start?;
-                    let context = (!record.context.is_empty()).then_some(DeskAgentSelection {
+                let DeskReply::AgentCreated {
+                    work,
+                    revision,
+                    replayed,
+                    started,
+                } = self
+                    .desk_request(
+                        profile,
+                        DeskCall::AgentContinue {
+                            environment: desk,
+                            space,
+                            work: request,
+                            command,
+                            expected: record.work.work.revision,
+                            orphaned: record.work.interrupted,
+                            may_create: may_start.is_ok(),
+                        },
+                        true,
+                    )
+                    .map_err(|error| match error {
+                        WorkError::Conflict => {
+                            may_start.err().unwrap_or(DeskAgentRefusalV1::NotWaiting)
+                        }
+                        _ => error.into(),
+                    })?
+                else {
+                    return Err(DeskAgentRefusalV1::Busy);
+                };
+                Ok(DeskAgentResult::Start {
+                    work,
+                    revision,
+                    command,
+                    context: (!record.context.is_empty()).then_some(DeskAgentSelection {
                         desk,
                         space,
                         items: record.context,
-                    });
-                    return Ok(DeskAgentResult::Start {
-                        work: request,
-                        revision: record.work.work.revision,
-                        command,
-                        context,
-                        replayed: false,
-                        started: false,
-                    });
-                };
-                let ask = execution
-                    .steps
-                    .iter()
-                    .find(|step| {
-                        step.status == WorkStepStatus::Running
-                            && matches!(
-                                step.kind,
-                                WorkStepKindV1::Ask {
-                                    purpose: Some(WorkAskPurposeV1::Budget),
-                                    answer: None,
-                                    ..
-                                }
-                            )
-                    })
-                    .ok_or(DeskAgentRefusalV1::NotWaiting)?;
-                let intent = answer_intent(execution, ask.id, Some(DeskAgentChoiceV1::Allow), None)
-                    .ok_or(DeskAgentRefusalV1::NotWaiting)?;
-                self.desk_agent_runtime(scope, desk, command, &record, intent)?;
-                Ok(DeskAgentResult::Applied)
+                    }),
+                    replayed,
+                    started,
+                })
             }
             Intent::OpenVisit { request, visit, .. } => {
                 let record = self.desk_agent_record(scope, desk, request)?;
@@ -296,7 +316,10 @@ impl Shell {
                     return Err(DeskAgentRefusalV1::Running);
                 }
                 let record = self.desk_agent_record(scope, desk, request)?;
-                if running_execution(&record).is_some() {
+                if matches!(
+                    record.state(),
+                    DeskRequestState::Active(_) | DeskRequestState::Unknown { active: true, .. }
+                ) {
                     return Err(DeskAgentRefusalV1::Running);
                 }
                 self.desk_request(
@@ -306,6 +329,7 @@ impl Shell {
                         space,
                         work: request,
                         expected: record.work.work.revision,
+                        orphaned: record.work.interrupted.clone(),
                     },
                     true,
                 )?;
@@ -362,6 +386,8 @@ impl Shell {
         scope: DeskAgentScope,
         desk: WorkEnvironmentId,
         input: DeskAgentCreate,
+        may_start: Result<(), DeskAgentRefusalV1>,
+        original: Option<(WorkRevision, Vec<zephium_core::work::WorkExecutionId>)>,
     ) -> Result<DeskAgentResult, DeskAgentRefusalV1> {
         let command = input.command;
         let context = (!input.context.is_empty()).then(|| DeskAgentSelection {
@@ -369,20 +395,40 @@ impl Shell {
             space: scope.space,
             items: input.context.clone(),
         });
+        let call = match original {
+            Some((expected, orphaned)) => DeskCall::AgentAgain {
+                environment: desk,
+                space: scope.space,
+                input,
+                expected,
+                orphaned,
+                may_create: may_start.is_ok(),
+            },
+            None if may_start.is_ok() => DeskCall::AgentCreate {
+                environment: desk,
+                space: scope.space,
+                input,
+            },
+            None => DeskCall::AgentReplay {
+                environment: desk,
+                space: scope.space,
+                input,
+            },
+        };
         let DeskReply::AgentCreated {
             work,
             revision,
             replayed,
             started,
-        } = self.desk_request(
-            scope.profile,
-            DeskCall::AgentCreate {
-                environment: desk,
-                space: scope.space,
-                input,
-            },
-            true,
-        )?
+        } = self
+            .desk_request(scope.profile, call, true)
+            .map_err(|error| {
+                if error == WorkError::NotFound {
+                    may_start.err().unwrap_or(DeskAgentRefusalV1::NotFound)
+                } else {
+                    error.into()
+                }
+            })?
         else {
             return Err(DeskAgentRefusalV1::Busy);
         };
@@ -443,9 +489,11 @@ impl Shell {
     ) -> Vec<DeskAgentElsewhereV1> {
         let mut desks = std::collections::BTreeMap::new();
         for work in active {
-            let Ok(DeskReply::Owner(Some(desk))) =
-                self.desk_request(scope.profile, DeskCall::OwnerOf { objective: *work }, false)
-            else {
+            let Ok(DeskReply::Owner(Some(desk))) = self.desk_request(
+                scope.profile,
+                DeskCall::AgentOwnerOf { objective: *work },
+                false,
+            ) else {
                 continue;
             };
             if desk == current {
@@ -463,7 +511,7 @@ impl Shell {
                 working: 0,
                 waiting: 0,
             });
-            if run.steps.iter().any(is_waiting) {
+            if run.steps.iter().any(|step| step.waiting_for_human()) {
                 entry.waiting += 1;
             } else {
                 entry.working += 1;
@@ -566,106 +614,232 @@ fn running_execution(record: &DeskAgentRecord) -> Option<&WorkExecutionFact> {
         .find(|run| !run.status.terminal() && !record.work.interrupted.contains(&run.id))
 }
 
-fn is_waiting(step: &zephium_core::work::runtime::WorkStepFact) -> bool {
-    use WorkStepKindV1 as Kind;
-    step.status == WorkStepStatus::Running
-        && match &step.kind {
-            Kind::Ask { answer, .. } => answer.is_none(),
-            Kind::Confirm { confirm } => confirm.decision.is_none(),
-            Kind::WriteFile { decision, .. }
-            | Kind::EditFile { decision, .. }
-            | Kind::MoveFile { decision, .. }
-            | Kind::DeleteFile { decision, .. }
-            | Kind::RunCommand { decision, .. } => decision.is_none(),
-            _ => false,
-        }
-}
-
 fn answer_intent(
     run: &WorkExecutionFact,
     ask: WorkStepId,
     choice: Option<DeskAgentChoiceV1>,
     option: Option<u8>,
 ) -> Option<WorkRuntimeIntent> {
+    use zephium_core::work::desk::{desk_decision, DeskDecision};
     use DeskAgentChoiceV1 as Choice;
     let step = run
         .steps
         .iter()
-        .find(|step| step.id == ask && is_waiting(step))?;
-    if let WorkStepKindV1::Ask {
-        options, purpose, ..
-    } = &step.kind
-    {
-        let answer = match (option, choice) {
-            (Some(index), None) => options.get(usize::from(index)),
-            (None, Some(choice)) => match (purpose, choice) {
-                (Some(WorkAskPurposeV1::Entry), Choice::AllowSite) if options.len() == 3 => {
-                    options.get(1)
-                }
-                (_, Choice::AllowSite) | (None | Some(WorkAskPurposeV1::Question), _) => None,
-                (_, Choice::Allow)
-                    if options.len() == 2 || *purpose == Some(WorkAskPurposeV1::Entry) =>
-                {
-                    options.first()
-                }
-                (_, Choice::Deny)
-                    if options.len() == 2 || *purpose == Some(WorkAskPurposeV1::Entry) =>
-                {
-                    options.last()
-                }
-                _ => None,
-            },
-            _ => None,
-        }?
-        .clone();
-        Some(WorkRuntimeIntent::AnswerStep {
-            execution: run.id,
-            step: ask,
-            answer,
-        })
-    } else {
-        if option.is_some() {
-            return None;
-        }
-        let choice = choice?;
-        if !matches!(choice, Choice::Deny) {
-            let safe = |text: &str| {
-                #[cfg(feature = "work-runtime")]
-                return crate::work_context::require_model_safe_text(text).is_ok();
-                #[cfg(not(feature = "work-runtime"))]
-                {
-                    let _ = text;
-                    false
-                }
-            };
-            let complete = match &step.kind {
-                WorkStepKindV1::Confirm { confirm } => {
-                    zephium_core::work::desk::desk_confirm_preview(confirm, safe)
-                }
-                kind => zephium_core::work::desk::desk_local_approval_preview(kind, safe).is_some(),
-            };
-            if !complete {
-                return None;
-            }
-        }
-        let for_run = matches!(choice, Choice::AllowSite);
-        if for_run
-            && !matches!(&step.kind, WorkStepKindV1::Confirm { confirm } if confirm.run_option)
+        .find(|step| step.id == ask && step.waiting_for_human())?;
+    let execution = run.id;
+    let decision = desk_decision(step, |text| {
+        #[cfg(feature = "work-runtime")]
+        return zephium_agentic::contains_recognized_secret(text);
+        #[cfg(not(feature = "work-runtime"))]
         {
-            return None;
+            let _ = text;
+            true
         }
-        Some(WorkRuntimeIntent::ApproveStep {
-            execution: run.id,
-            step: ask,
-            approve: !matches!(choice, Choice::Deny),
-            for_run,
-        })
+    })?;
+    match (decision, choice, option) {
+        (DeskDecision::Ask { choices, .. }, None, Some(index)) => {
+            Some(WorkRuntimeIntent::AnswerStep {
+                execution,
+                step: ask,
+                answer: choices.get(usize::from(index))?.clone(),
+            })
+        }
+        (_, Some(Choice::Deny), None) if matches!(step.kind, WorkStepKindV1::Ask { .. }) => {
+            Some(WorkRuntimeIntent::DeclineAsk {
+                execution,
+                step: ask,
+            })
+        }
+        (DeskDecision::Operation(_), Some(Choice::Allow), None) | (_, Some(Choice::Deny), None) => {
+            Some(WorkRuntimeIntent::ApproveStep {
+                execution,
+                step: ask,
+                approve: matches!(choice, Some(Choice::Allow)),
+                for_run: false,
+            })
+        }
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "work-runtime")]
+    #[test]
+    fn desk_answers_admit_only_exact_questions_and_prepared_single_file_changes() {
+        use serde_json::{json, Value};
+        use zephium_core::work::runtime::{routine_agent_intent, MAX_WORK_ASK_OPTIONS};
+
+        let WorkRuntimeIntent::BeginAgent { limits, grant } = routine_agent_intent() else {
+            panic!("routine agent");
+        };
+        let id = zephium_core::work::WorkExecutionId::generate();
+        let mut run: WorkExecutionFact = serde_json::from_value(json!({
+            "authorization":"user_directed_agent", "id":id, "approved_revision":"3",
+            "spec":{"plan_revision":"2", "limits":limits, "request":"Review notes",
+                "nodes":[{"node":id, "limits":limits, "capability":{"kind":"agent","grant":grant}}]},
+            "status":"running", "attempts":[], "artifacts":[]
+        })).unwrap();
+        let step = WorkStepId::generate();
+        let at = |kind, local| {
+            serde_json::from_value(json!({
+                "id":step, "turn":1, "status":"running", "kind":kind, "local":local
+            }))
+            .unwrap()
+        };
+
+        let questions = [
+            (Value::Null, vec!["First", "Second"], true),
+            (json!("question"), vec!["First", "Second"], true),
+            (json!("question"), vec!["First", "First"], false),
+            (json!("question"), vec!["First", "First  choice"], false),
+            (json!("question"), vec!["First", "First\u{200b}"], false),
+            (json!("question"), vec!["Café", "Cafe\u{301}"], false),
+            (
+                json!("question"),
+                vec!["Read https://example.com/one", "Second"],
+                false,
+            ),
+            (json!("question"), vec![], false),
+            (
+                json!("entry"),
+                vec!["Allow", "Always for GitHub", "Not now"],
+                false,
+            ),
+            (
+                json!("screenshot"),
+                vec!["Allow", "Always allow", "Not now"],
+                false,
+            ),
+            (json!("budget"), vec!["Keep going", "Stop"], false),
+            (json!("context"), vec!["Allow", "Not now"], false),
+            (
+                json!("connection"),
+                vec!["Use the connection", "Always the website", "Not now"],
+                false,
+            ),
+            (json!("confirm"), vec!["Allow", "Not now"], false),
+            (json!("folder"), vec!["Choose folder…", "Not now"], false),
+            (json!("folder"), vec!["Allow", "Not now"], false),
+            (
+                json!("address"),
+                vec!["Open", "Trust for this run", "Not now"],
+                false,
+            ),
+        ];
+        for (purpose, options, allowed) in questions {
+            run.steps = vec![at(
+                json!({"kind":"ask", "purpose":purpose, "prompt":"Which draft?",
+                "options":options}),
+                Value::Null,
+            )];
+            for index in 0..=u8::MAX {
+                assert_eq!(
+                    answer_intent(&run, step, None, Some(index)).is_some(),
+                    allowed && usize::from(index) < options.len(),
+                    "{purpose} index {index}",
+                );
+            }
+            assert!(answer_intent(&run, step, Some(DeskAgentChoiceV1::Allow), None).is_none());
+            assert!(matches!(
+                answer_intent(&run, step, Some(DeskAgentChoiceV1::Deny), None),
+                Some(WorkRuntimeIntent::DeclineAsk { .. })
+            ));
+        }
+        assert!(serde_json::from_str::<DeskAgentChoiceV1>(r#""allow_site""#).is_err());
+
+        let write = json!({"kind":"write_file", "path":"/Notes/draft", "content":"Complete text"});
+        let edit =
+            json!({"kind":"edit_file", "path":"/Notes/draft", "old":"Original", "new":"New"});
+        let local = json!({"approval_path":"/Notes/draft"});
+        let long = "x".repeat(zephium_core::work::desk::MAX_DESK_AGENT_TEXT + 1);
+        let mut operations = vec![
+            (write.clone(), local.clone(), true, true),
+            (write, Value::Null, false, true),
+            (edit, local.clone(), true, true),
+            (
+                json!({"kind":"write_file", "path":"/Notes/draft", "content":long}),
+                local.clone(),
+                false,
+                true,
+            ),
+            (
+                json!({"kind":"edit_file", "path":"/Notes/draft", "old":"", "new":"",
+                    "replacements":[{"old":"A","new":"B"},{"old":"C","new":"D"}]}),
+                local,
+                false,
+                true,
+            ),
+            (
+                json!({"kind":"move_file", "from":"/Notes/draft", "to":"/Notes/final"}),
+                Value::Null,
+                false,
+                true,
+            ),
+            (
+                json!({"kind":"delete_file", "path":"/Notes/draft"}),
+                Value::Null,
+                false,
+                true,
+            ),
+        ];
+        for (class, scope, waits) in [
+            ("read", "none", false),
+            ("write", "folder", true),
+            ("ask", "command", true),
+        ] {
+            operations.push((json!({"kind":"run_command", "cwd":"/Notes", "command":"pwd"}),
+                json!({"policy":{"class":class,"scope":scope,"reason":"project_execution","root":"/Notes"}}),
+                false, waits));
+        }
+        for category in [
+            "communication",
+            "purchase",
+            "destructive",
+            "save",
+            "edit",
+            "type",
+        ] {
+            for run_option in [false, true] {
+                if run_option && !matches!(category, "edit" | "type") {
+                    continue;
+                }
+                operations.push((
+                    json!({"kind":"confirm","confirm":{"site":"example.com", "category":category,
+                    "headline":"Make a site change?", "action":"Save", "text":"Words",
+                    "run_option":run_option}}),
+                    Value::Null,
+                    false,
+                    true,
+                ));
+            }
+        }
+        for (kind, local, allow, deny) in operations {
+            run.steps = vec![at(kind.clone(), local)];
+            assert_eq!(
+                answer_intent(&run, step, Some(DeskAgentChoiceV1::Allow), None).is_some(),
+                allow,
+                "{kind}"
+            );
+            assert_eq!(
+                answer_intent(&run, step, Some(DeskAgentChoiceV1::Deny), None).is_some(),
+                deny,
+                "{kind}"
+            );
+            for index in 0..MAX_WORK_ASK_OPTIONS as u8 {
+                assert!(
+                    answer_intent(&run, step, None, Some(index)).is_none(),
+                    "{kind}"
+                );
+                assert!(
+                    answer_intent(&run, step, Some(DeskAgentChoiceV1::Allow), Some(index))
+                        .is_none()
+                );
+            }
+        }
+    }
 
     #[test]
     fn desk_agent_changes_coalesce_until_the_space_is_observed() {

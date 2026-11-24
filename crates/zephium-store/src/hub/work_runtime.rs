@@ -9,6 +9,8 @@ use zephium_core::work::{
 
 const MAX_EXECUTION_BYTES: usize = 524288;
 const MAX_RUNTIME_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_WORK_RECEIPT_BYTES: usize = 512;
+const MAX_HUMAN_WAITS_PER_WORK: usize = MAX_WORK_EXECUTIONS * MAX_LEAD_STEPS;
 
 #[derive(Clone, Copy)]
 pub(super) struct RuntimeClock {
@@ -92,6 +94,72 @@ fn rows(conn: &Connection, id: WorkId) -> Result<Vec<Row>, WorkError> {
     }
     Ok(result)
 }
+pub(super) fn expired_waits(
+    conn: &Connection,
+    work: WorkId,
+    clock: RuntimeClock,
+) -> Result<Vec<WorkStepId>, WorkError> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT h.step_id FROM work_human_waits h JOIN work_executions e
+            ON e.work_id=h.work_id AND e.execution_id=h.execution_id
+         WHERE h.work_id=?1 AND (e.owner_session<>?2 OR h.deadline_tick_ms<=?3)
+         LIMIT ?4",
+        )
+        .map_err(db)?;
+    let steps = statement
+        .query_map(
+            params![
+                work.to_string(),
+                clock.session.to_string(),
+                clock.tick_ms,
+                MAX_HUMAN_WAITS_PER_WORK + 1
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(db)?;
+    let mut expired = Vec::new();
+    for step in steps {
+        if expired.len() == MAX_HUMAN_WAITS_PER_WORK {
+            return Err(WorkError::Capacity);
+        }
+        expired.push(WorkStepId::parse(&step.map_err(db)?).ok_or(WorkError::Invalid)?);
+    }
+    Ok(expired)
+}
+
+fn require_wait(
+    conn: &Connection,
+    work: WorkId,
+    execution: WorkExecutionId,
+    step: WorkStepId,
+    clock: RuntimeClock,
+) -> Result<(), WorkError> {
+    let expired = conn
+        .query_row(
+            "SELECT e.owner_session<>?4, h.deadline_tick_ms
+         FROM work_executions e LEFT JOIN work_human_waits h
+            ON e.work_id=h.work_id AND e.execution_id=h.execution_id AND h.step_id=?3
+         WHERE e.work_id=?1 AND e.execution_id=?2",
+            params![
+                work.to_string(),
+                execution.to_string(),
+                step.to_string(),
+                clock.session.to_string()
+            ],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .optional()
+        .map_err(db)?;
+    match expired {
+        Some((foreign, Some(deadline))) if foreign || clock.tick_ms >= deadline => {
+            Err(WorkError::Expired)
+        }
+        Some((_, None)) => Err(WorkError::Conflict),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn has_step(
     conn: &Connection,
     work: WorkId,
@@ -262,6 +330,13 @@ pub(super) struct RuntimeIntentInput {
     pub(super) context: Option<zephium_core::work::context::WorkContextDisclosureV1>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommandOrigin {
+    Work,
+    Desk,
+    AuthoritativeOrphan,
+}
+
 pub(super) fn command(
     tx: &Transaction<'_>,
     profile: ProfileId,
@@ -271,7 +346,16 @@ pub(super) fn command(
     command: WorkCommandId,
     input: RuntimeIntentInput,
 ) -> Result<(WorkReply, bool), WorkError> {
-    command_observed(tx, profile, session, id, expected, command, input, false)
+    command_observed(
+        tx,
+        profile,
+        session,
+        id,
+        expected,
+        command,
+        input,
+        CommandOrigin::Work,
+    )
 }
 
 pub(super) fn acknowledge_orphan(
@@ -294,12 +378,12 @@ pub(super) fn acknowledge_orphan(
             intent: WorkRuntimeIntent::AcknowledgeInterruption { execution },
             context: None,
         },
-        true,
+        CommandOrigin::AuthoritativeOrphan,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn command_observed(
+pub(super) fn command_observed(
     tx: &Transaction<'_>,
     profile: ProfileId,
     session: RuntimeClock,
@@ -307,10 +391,20 @@ fn command_observed(
     expected: WorkRevision,
     command: WorkCommandId,
     input: RuntimeIntentInput,
-    orphan_attested: bool,
+    origin: CommandOrigin,
 ) -> Result<(WorkReply, bool), WorkError> {
     let RuntimeIntentInput { intent, context } = input;
     let mut current = read(tx, profile, id)?;
+    if let WorkRuntimeIntent::AnswerStep {
+        execution, step, ..
+    }
+    | WorkRuntimeIntent::ApproveStep {
+        execution, step, ..
+    }
+    | WorkRuntimeIntent::DeclineAsk { execution, step } = &intent
+    {
+        require_wait(tx, id, *execution, *step, session)?;
+    }
     let direct = matches!(intent, WorkRuntimeIntent::ReadPublic { .. });
     let agent = matches!(intent, WorkRuntimeIntent::BeginAgent { .. });
     if context.is_some() && !direct && !agent {
@@ -337,13 +431,17 @@ fn command_observed(
             }
         }
     };
-    let input =
-        serde_json::to_vec(&(expected, &intent, &context)).map_err(|_| WorkError::Invalid)?;
+    let input = if origin == CommandOrigin::Desk {
+        serde_json::to_vec(&(true, expected, &intent, &context))
+    } else {
+        serde_json::to_vec(&(expected, &intent, &context))
+    }
+    .map_err(|_| WorkError::Invalid)?;
     if input.len() > MAX_WORK_REQUEST_BYTES {
         return Err(WorkError::Capacity);
     }
     let digest = Sha256::digest(input).to_vec();
-    let previous: Option<(Vec<u8>, String)> = tx.query_row("SELECT request_digest, CASE WHEN length(CAST(body AS BLOB)) <= 512 THEN body END FROM work_commands WHERE work_id = ?1 AND command_id = ?2", params![id.to_string(), command.to_string()], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
+    let previous: Option<(Vec<u8>, String)> = tx.query_row("SELECT request_digest, CASE WHEN length(CAST(body AS BLOB)) <= ?3 THEN body END FROM work_commands WHERE work_id = ?1 AND command_id = ?2", params![id.to_string(), command.to_string(), MAX_WORK_RECEIPT_BYTES], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
     if let Some((previous_digest, body)) = previous {
         if previous_digest != digest {
             return Err(WorkError::Conflict);
@@ -477,6 +575,14 @@ fn command_observed(
                 .iter_mut()
                 .find(|s| s.id == step)
                 .ok_or(WorkError::NotFound)?;
+            if origin == CommandOrigin::Desk {
+                use zephium_core::work::desk::{desk_decision, DeskDecision};
+                if !matches!(desk_decision(asked, zephium_agentic::contains_recognized_secret),
+                    Some(DeskDecision::Ask { choices, .. }) if choices.contains(&answer))
+                {
+                    return Err(WorkError::Invalid);
+                }
+            }
             let WorkStepKindV1::Ask {
                 answer: pending, ..
             } = &mut asked.kind
@@ -488,6 +594,32 @@ fn command_observed(
             }
             *pending = Some(answer);
             asked.status = WorkStepStatus::Succeeded;
+            row.fact.validate(
+                &read_plan(tx, id, row.fact.spec.plan_revision)?,
+                expected.next()?,
+            )?;
+            write(tx, id, &row.fact)?;
+            execution
+        }
+        WorkRuntimeIntent::DeclineAsk { execution, step } => {
+            let mut row = all
+                .into_iter()
+                .find(|row| row.fact.id == execution)
+                .ok_or(WorkError::NotFound)?;
+            if row.fact.status != WorkExecutionStatus::Running || !row.fact.is_agent() {
+                return Err(WorkError::Conflict);
+            }
+            let asked = row
+                .fact
+                .steps
+                .iter_mut()
+                .find(|asked| asked.id == step)
+                .ok_or(WorkError::NotFound)?;
+            if !asked.waiting_for_human() || !matches!(asked.kind, WorkStepKindV1::Ask { .. }) {
+                return Err(WorkError::Conflict);
+            }
+            asked.status = WorkStepStatus::Cancelled;
+            asked.note = Some(WORK_ASK_DECLINED.into());
             row.fact.validate(
                 &read_plan(tx, id, row.fact.spec.plan_revision)?,
                 expected.next()?,
@@ -514,6 +646,18 @@ fn command_observed(
                 .iter_mut()
                 .find(|s| s.id == step)
                 .ok_or(WorkError::NotFound)?;
+            if origin == CommandOrigin::Desk {
+                use zephium_core::work::desk::{desk_decision, DeskDecision};
+                if for_run
+                    || (approve
+                        && !matches!(
+                            desk_decision(proposed, zephium_agentic::contains_recognized_secret),
+                            Some(DeskDecision::Operation(_))
+                        ))
+                {
+                    return Err(WorkError::Invalid);
+                }
+            }
             if let WorkStepKindV1::Confirm { confirm } = &mut proposed.kind {
                 if proposed.status != WorkStepStatus::Running || confirm.decision.is_some() {
                     return Err(WorkError::Conflict);
@@ -831,7 +975,7 @@ fn command_observed(
                 .ok_or(WorkError::NotFound)?;
             if row.fact.status.terminal()
                 || (row.owner == session.session
-                    && (!orphan_attested
+                    && (origin != CommandOrigin::AuthoritativeOrphan
                         || !(row
                             .fact
                             .attempts
@@ -844,7 +988,7 @@ fn command_observed(
             {
                 return Err(WorkError::Conflict);
             }
-            if orphan_attested {
+            if origin == CommandOrigin::AuthoritativeOrphan {
                 row.fact.close_pending_steps(
                     "Work lost its driver; in-flight outcomes remain unconfirmed",
                 );
@@ -1419,6 +1563,24 @@ pub(super) fn update(
                 evidence,
                 file,
             )?;
+            if step.waiting_for_human() {
+                let wait_ms = i64::try_from(WORK_HUMAN_WAIT.as_millis())
+                    .map_err(|_| WorkError::Unavailable)?;
+                let deadline = session
+                    .tick_ms
+                    .checked_add(wait_ms)
+                    .ok_or(WorkError::Unavailable)?;
+                tx.execute(
+                    "INSERT INTO work_human_waits VALUES (?1,?2,?3,?4)",
+                    params![
+                        id.to_string(),
+                        execution.to_string(),
+                        step.id.to_string(),
+                        deadline
+                    ],
+                )
+                .map_err(db)?;
+            }
             row.fact.steps.push(step);
             row.fact.refresh_accounts();
         }

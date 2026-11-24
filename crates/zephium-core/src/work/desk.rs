@@ -18,31 +18,75 @@ pub const MAX_DESK_AGENT_CONTEXT_BYTES: usize = 4_096;
 pub const MAX_DESK_AGENT_ASK_FACTS: usize = 6;
 pub const MAX_DESK_AGENT_FACT_CHARS: usize = 240;
 
-pub fn desk_exact_preview(text: &str, limit: usize) -> bool {
-    text.chars().count() <= limit
-        && !text.contains("://")
-        && !text.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+pub fn desk_display(raw: &str, limit: usize, secret: impl Fn(&str) -> bool) -> String {
+    display_text(raw, limit, false, secret)
 }
 
-pub fn desk_confirm_preview(
-    confirmation: &runtime::WorkConfirmV1,
-    safe: impl Fn(&str) -> bool,
-) -> bool {
-    let field = |text: &str| desk_exact_preview(text, MAX_DESK_AGENT_FACT_CHARS) && safe(text);
-    confirmation.facts.len() < MAX_DESK_AGENT_ASK_FACTS
-        && field(&confirmation.headline)
-        && field(&confirmation.action)
-        && field(&confirmation.site)
-        && confirmation
-            .text
-            .as_deref()
-            .is_none_or(|text| desk_exact_preview(text, MAX_DESK_AGENT_TEXT) && safe(text))
-        && confirmation
-            .facts
-            .iter()
-            .all(|fact| field(&fact.label) && field(&fact.value))
+pub fn desk_display_media(
+    url: &str,
+    limit: usize,
+    secret: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let display = display_text(url, limit, true, secret);
+    (!display.is_empty() && display == url).then_some(display)
+}
+
+fn display_text(raw: &str, limit: usize, media: bool, secret: impl Fn(&str) -> bool) -> String {
+    if secret(raw) {
+        return String::new();
+    }
+    let clean: String = raw
+        .chars()
+        .filter_map(|character| match character {
+            '<' => Some('‹'),
+            '>' => Some('›'),
+            '&' => Some('＆'),
+            '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}' => None,
+            character if character.is_control() => None,
+            character => Some(character),
+        })
+        .collect();
+    let mut final_text = String::new();
+    for word in clean
+        .split_whitespace()
+        .filter(|word| media || !word.contains("://"))
+    {
+        if !final_text.is_empty() {
+            final_text.push(' ');
+        }
+        final_text.push_str(word);
+    }
+    if secret(&final_text) {
+        return String::new();
+    }
+    if let Some((index, _)) = final_text.char_indices().nth(limit) {
+        final_text.truncate(index);
+    }
+    if secret(&final_text) {
+        String::new()
+    } else {
+        final_text
+    }
+}
+
+pub fn desk_exact_preview(text: &str, limit: usize) -> bool {
+    desk_display(text, limit, |_| false) == text
 }
 
 pub struct DeskLocalApprovalPreview<'a> {
@@ -69,13 +113,6 @@ pub fn desk_local_approval_preview(
             Some(new.as_str()),
             vec![("File", path.as_str()), ("Replace", old.as_str())],
         ),
-        Kind::MoveFile { from, to, .. } => {
-            (None, vec![("From", from.as_str()), ("To", to.as_str())])
-        }
-        Kind::DeleteFile { path, .. } => (None, vec![("File", path.as_str())]),
-        Kind::RunCommand { cwd, command, .. } => {
-            (Some(command.as_str()), vec![("Folder", cwd.as_str())])
-        }
         _ => return None,
     };
     (exact.is_none_or(|text| desk_exact_preview(text, MAX_DESK_AGENT_TEXT) && safe(text))
@@ -83,6 +120,142 @@ pub fn desk_local_approval_preview(
             .iter()
             .all(|(_, text)| desk_exact_preview(text, MAX_DESK_AGENT_FACT_CHARS) && safe(text)))
     .then_some(DeskLocalApprovalPreview { exact, facts })
+}
+
+pub enum DeskDecision<'a> {
+    Ask {
+        subject: &'a str,
+        choices: &'a [String],
+    },
+    Operation(DeskLocalApprovalPreview<'a>),
+    Elsewhere,
+}
+
+pub fn desk_decision(
+    step: &runtime::WorkStepFact,
+    secret: impl Fn(&str) -> bool,
+) -> Option<DeskDecision<'_>> {
+    use runtime::{WorkAskPurposeV1 as Purpose, WorkStepKindV1 as Kind};
+    let exact = |text: &str, limit| desk_display(text, limit, &secret) == text;
+    Some(match &step.kind {
+        Kind::Ask {
+            prompt,
+            options,
+            purpose,
+            ..
+        } => match purpose {
+            None | Some(Purpose::Question)
+                if !prompt.is_empty()
+                    && exact(prompt, MAX_DESK_AGENT_TEXT)
+                    && !options.is_empty()
+                    && options.len() <= runtime::MAX_WORK_ASK_OPTIONS
+                    && options.iter().enumerate().all(|(index, option)| {
+                        !option.is_empty()
+                            && option.is_ascii()
+                            && exact(option, MAX_DESK_AGENT_FACT_CHARS)
+                            && !options[..index].contains(option)
+                    }) =>
+            {
+                DeskDecision::Ask {
+                    subject: prompt,
+                    choices: options,
+                }
+            }
+            None
+            | Some(
+                Purpose::Question
+                | Purpose::Entry
+                | Purpose::Screenshot
+                | Purpose::Budget
+                | Purpose::Context
+                | Purpose::Connection
+                | Purpose::Confirm
+                | Purpose::Folder
+                | Purpose::Address,
+            ) => DeskDecision::Elsewhere,
+        },
+        Kind::WriteFile { .. } | Kind::EditFile { .. } => {
+            let path = step
+                .local
+                .as_ref()
+                .and_then(|local| local.approval_path.as_deref());
+            match (
+                path,
+                desk_local_approval_preview(&step.kind, |text| !secret(text)),
+            ) {
+                (Some(path), Some(mut preview)) if exact(path, MAX_DESK_AGENT_FACT_CHARS) => {
+                    if preview
+                        .facts
+                        .first()
+                        .is_some_and(|(_, requested)| path != *requested)
+                    {
+                        preview.facts.insert(0, ("Resolved file", path));
+                    }
+                    if preview.facts.len() <= MAX_DESK_AGENT_ASK_FACTS {
+                        DeskDecision::Operation(preview)
+                    } else {
+                        DeskDecision::Elsewhere
+                    }
+                }
+                _ => DeskDecision::Elsewhere,
+            }
+        }
+        Kind::Confirm { .. } | Kind::MoveFile { .. } | Kind::DeleteFile { .. } => {
+            DeskDecision::Elsewhere
+        }
+        Kind::RunCommand { .. }
+            if step
+                .local
+                .as_ref()
+                .and_then(|local| local.policy.as_ref())
+                .is_some_and(|policy| {
+                    policy.scope != runtime::WorkCommandApprovalScopeV1::None
+                }) =>
+        {
+            DeskDecision::Elsewhere
+        }
+        _ => return None,
+    })
+}
+
+pub fn desk_ask_subject(step: &runtime::WorkStepFact) -> &'static str {
+    use runtime::{WorkAskPurposeV1 as Purpose, WorkStepKindV1 as Kind};
+    match &step.kind {
+        Kind::Ask { purpose, .. } => match purpose {
+            Some(Purpose::Entry) => "Use a signed-in site",
+            Some(Purpose::Screenshot) => "Take a screenshot",
+            Some(Purpose::Budget) => "Continue after a budget limit",
+            Some(Purpose::Context) => "Read personal context",
+            Some(Purpose::Connection) => "Use a connected service",
+            Some(Purpose::Folder) => "Choose a folder",
+            Some(Purpose::Address) => "Open a page",
+            Some(Purpose::Confirm) => "Confirm an action",
+            None | Some(Purpose::Question) => "Answer a question",
+        },
+        Kind::WriteFile { .. }
+            if step
+                .local
+                .as_ref()
+                .is_some_and(|local| local.before_digest.is_some()) =>
+        {
+            "Replace a file"
+        }
+        Kind::WriteFile { .. } => "Create a file",
+        Kind::EditFile { .. } => "Edit a file",
+        Kind::MoveFile { .. } => "Move a file",
+        Kind::DeleteFile { .. } => "Move a file to Trash",
+        Kind::RunCommand { .. } => "Run a command",
+        Kind::Confirm { .. }
+            if step
+                .local
+                .as_ref()
+                .is_some_and(|local| local.preview_incomplete) =>
+        {
+            "Review the full site action"
+        }
+        Kind::Confirm { .. } => "Confirm an action",
+        _ => "Your decision is needed",
+    }
 }
 
 pub fn validate_desk_agent_text(text: &str) -> Result<(), WorkError> {
@@ -118,6 +291,89 @@ pub struct DeskAgentRecord {
     pub about: Option<WorkId>,
     pub context: Vec<DeskContextItem>,
     pub at: u64,
+    pub pending_start: bool,
+    pub expired_waits: Vec<WorkStepId>,
+}
+
+pub fn desk_budget_step_can_repeat(kind: &runtime::WorkStepKindV1) -> bool {
+    use runtime::{WorkAskPurposeV1 as Purpose, WorkStepKindV1 as Kind};
+    matches!(
+        kind,
+        Kind::Turn
+            | Kind::Publish
+            | Kind::Ask {
+                purpose: None | Some(Purpose::Question | Purpose::Budget),
+                ..
+            }
+            | Kind::Steer { .. }
+            | Kind::Search { .. }
+            | Kind::Discover { .. }
+            | Kind::Read { goal: None, .. }
+            | Kind::List { .. }
+            | Kind::ReadFile { .. }
+            | Kind::SearchFiles { .. }
+            | Kind::Finish { .. }
+    )
+}
+
+pub enum DeskRequestState<'a> {
+    NotStarted,
+    Starting,
+    Active(&'a runtime::WorkExecutionFact),
+    Settled(&'a runtime::WorkExecutionFact),
+    Interrupted,
+    Unknown {
+        step: Option<&'a runtime::WorkStepFact>,
+        active: bool,
+    },
+}
+
+impl DeskAgentRecord {
+    pub fn state(&self) -> DeskRequestState<'_> {
+        use runtime::{WorkAttemptStatus, WorkExecutionStatus, WorkStepStatus};
+        let interrupted = |run: &runtime::WorkExecutionFact| {
+            self.work.interrupted.contains(&run.id)
+                || run.status == WorkExecutionStatus::Interrupted
+        };
+        let active = self
+            .work
+            .executions
+            .iter()
+            .rev()
+            .find(|run| !run.status.terminal() && !interrupted(run));
+        for run in self.work.executions.iter().rev() {
+            if let Some(step) = run.steps.iter().rev().find(|step| {
+                step.status == WorkStepStatus::OutcomeUnknown
+                    || (interrupted(run)
+                        && step.interruption_status() == WorkStepStatus::OutcomeUnknown)
+            }) {
+                return DeskRequestState::Unknown {
+                    step: Some(step),
+                    active: active.is_some(),
+                };
+            }
+            if run.attempts.iter().any(|attempt| {
+                attempt.status == WorkAttemptStatus::OutcomeUnknown
+                    || (interrupted(run) && attempt.status == WorkAttemptStatus::Running)
+            }) {
+                return DeskRequestState::Unknown {
+                    step: None,
+                    active: active.is_some(),
+                };
+            }
+        }
+        if let Some(run) = active {
+            return DeskRequestState::Active(run);
+        }
+        if self.pending_start {
+            return DeskRequestState::Starting;
+        }
+        match self.work.executions.last() {
+            Some(run) if interrupted(run) => DeskRequestState::Interrupted,
+            Some(run) => DeskRequestState::Settled(run),
+            None => DeskRequestState::NotStarted,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -480,6 +736,34 @@ pub enum DeskCall {
         space: SpaceId,
         input: DeskAgentCreate,
     },
+    AgentReplay {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        input: DeskAgentCreate,
+    },
+    AgentAgain {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        input: DeskAgentCreate,
+        expected: WorkRevision,
+        orphaned: Vec<WorkExecutionId>,
+        may_create: bool,
+    },
+    AgentContinue {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: WorkId,
+        command: WorkCommandId,
+        expected: WorkRevision,
+        orphaned: Vec<WorkExecutionId>,
+        may_create: bool,
+    },
+    AgentCancelStart {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        work: WorkId,
+        command: WorkCommandId,
+    },
     AgentRuntime {
         environment: WorkEnvironmentId,
         space: SpaceId,
@@ -493,6 +777,7 @@ pub enum DeskCall {
         space: SpaceId,
         work: WorkId,
         expected: WorkRevision,
+        orphaned: Vec<WorkExecutionId>,
     },
     AgentRead {
         environment: WorkEnvironmentId,
@@ -593,6 +878,9 @@ pub enum DeskCall {
     OwnerOf {
         objective: WorkId,
     },
+    AgentOwnerOf {
+        objective: WorkId,
+    },
     /// Moves agent frames from the old per-profile folder under their desks.
     ImportFrames,
 }
@@ -627,7 +915,16 @@ impl DeskCall {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
             Self::AgentContext { items, .. } => validate_desk_agent_context(items),
-            Self::AgentCreate { input, .. } => {
+            Self::AgentAgain { orphaned, .. }
+            | Self::AgentContinue { orphaned, .. }
+            | Self::AgentForget { orphaned, .. }
+                if orphaned.len() > runtime::MAX_WORK_EXECUTIONS =>
+            {
+                Err(WorkError::Capacity)
+            }
+            Self::AgentCreate { input, .. }
+            | Self::AgentReplay { input, .. }
+            | Self::AgentAgain { input, .. } => {
                 validate_desk_agent_text(&input.text)?;
                 validate_desk_agent_context(&input.context)
             }
@@ -784,6 +1081,7 @@ pub enum DeskReply {
         replayed: bool,
         started: bool,
     },
+    AgentStartCancelled(bool),
     Agents(Box<DeskAgentRecords>),
     AgentRuntime(Box<runtime::WorkRuntimeProjection>),
     Held {

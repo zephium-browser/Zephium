@@ -167,20 +167,7 @@ pub(crate) fn waiting_steps(projection: &WorkRuntimeProjection) -> Vec<WorkStepI
         })
         .into_iter()
         .flat_map(|run| &run.steps)
-        .filter(|step| {
-            use WorkStepKindV1 as Kind;
-            step.status == WorkStepStatus::Running
-                && match &step.kind {
-                    Kind::Ask { answer, .. } => answer.is_none(),
-                    Kind::Confirm { confirm } => confirm.decision.is_none(),
-                    Kind::WriteFile { decision, .. }
-                    | Kind::EditFile { decision, .. }
-                    | Kind::MoveFile { decision, .. }
-                    | Kind::DeleteFile { decision, .. }
-                    | Kind::RunCommand { decision, .. } => decision.is_none(),
-                    _ => false,
-                }
-        })
+        .filter(|step| step.waiting_for_human())
         .map(|step| step.id)
         .collect()
 }

@@ -1350,10 +1350,13 @@ export type DefaultBrowserStatus = {
 	can_request: boolean,
 };
 
-export type DeskAgentAskStateV1 = "waiting" | "allowed" | "denied" | "expired";
+export type DeskAgentAskStateV1 = "waiting" | "decide_elsewhere" | "allowed" | "denied" | "expired";
 
 export type DeskAgentAskV1 = {
 	id: WorkStepId,
+	part: WorkPartId | null,
+	asked_by: string,
+	elsewhere: DeskAgentNativeAskV1 | null,
 	headline: string,
 	exact: string | null,
 	facts: DeskAgentFactV1[],
@@ -1366,7 +1369,7 @@ export type DeskAgentAskV1 = {
 	of: number,
 };
 
-export type DeskAgentChoiceV1 = "allow" | "deny" | "allow_site";
+export type DeskAgentChoiceV1 = "allow" | "deny";
 
 export type DeskAgentDetailV1 = {
 	steps: DeskAgentStepV1[],
@@ -1420,6 +1423,12 @@ export type DeskAgentMadeV1_Serialize = {
 	data: WorkArtifactDataV1_Serialize,
 };
 
+export type DeskAgentNativeAskV1 = {
+	work: WorkId,
+	execution: WorkExecutionId,
+	step: WorkStepId,
+};
+
 export type DeskAgentOmittedV1 = {
 	parts: number,
 	visits: number,
@@ -1428,6 +1437,7 @@ export type DeskAgentOmittedV1 = {
 	steps: number,
 	sources: number,
 	asks: number,
+	replies: number,
 };
 
 export type DeskAgentOptionV1 = {
@@ -1448,7 +1458,7 @@ export type DeskAgentPartV1 = {
 
 export type DeskAgentProviderFixV1 = "settings" | "later";
 
-export type DeskAgentRefusalV1 = "running" | "full" | "model" | "busy" | "unknown" | "private" | "ai_off" | "not_found" | "invalid" | "not_waiting";
+export type DeskAgentRefusalV1 = "running" | "full" | "model" | "busy" | "unknown" | "private" | "ai_off" | "not_found" | "invalid" | "not_waiting" | "expired";
 
 export type DeskAgentReplyV1 = {
 	headline: string,
@@ -1524,7 +1534,7 @@ export type DeskAgentSourceV1 = {
 	host: string,
 };
 
-export type DeskAgentStateV1 = "starting" | "working" | "waiting" | "done" | "stopped" | "failed" | "interrupted" | "unknown";
+export type DeskAgentStateV1 = "not_started" | "starting" | "working" | "waiting" | "done" | "stopped" | "failed" | "interrupted" | "unknown";
 
 export type DeskAgentStepV1 = {
 	id: WorkStepId,
@@ -6542,6 +6552,8 @@ export type WorkLocalStepV1_Deserialize = {
 	output?: WorkCommandOutputV1 | null,
 	proposal?: string | null,
 	before_digest?: string | null,
+	approval_path?: string | null,
+	preview_incomplete?: boolean,
 	/**  A folder question's known starting path; absent for a choose-any-folder picker. */
 	folder?: string | null,
 };
@@ -6553,6 +6565,8 @@ export type WorkLocalStepV1_Serialize = {
 	output?: WorkCommandOutputV1 | null,
 	proposal?: string | null,
 	before_digest?: string | null,
+	approval_path?: string | null,
+	preview_incomplete?: boolean,
 	/**  A folder question's known starting path; absent for a choose-any-folder picker. */
 	folder?: string | null,
 };
@@ -7868,7 +7882,7 @@ intervention?: WorkInterventionV1_Deserialize | null }) & { answer?: never; appr
  */
 ({ kind: "begin_agent"; grant: WorkAgentGrantV1_Deserialize; limits: WorkExecutionLimits }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; execution?: never; for_run?: never; intervention?: never; scope?: never; spec?: never; step?: never; text?: never } |
 /**  Answer a question the running agent asked; allowed while it runs. */
-({ kind: "answer_step"; execution: WorkExecutionId; step: WorkStepId; answer: string }) & { approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } |
+({ kind: "answer_step"; execution: WorkExecutionId; step: WorkStepId; answer: string }) & { approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } | ({ kind: "decline_ask"; execution: WorkExecutionId; step: WorkStepId }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } |
 /**  Hand the running agent a message; it reads it at its next turn. */
 ({ kind: "steer"; execution: WorkExecutionId; text: string }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; step?: never } |
 /**
@@ -7895,7 +7909,7 @@ intervention?: WorkInterventionV1_Serialize | null }) & { answer?: never; approv
  */
 ({ kind: "begin_agent"; grant: WorkAgentGrantV1_Serialize; limits: WorkExecutionLimits }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; execution?: never; for_run?: never; intervention?: never; scope?: never; spec?: never; step?: never; text?: never } |
 /**  Answer a question the running agent asked; allowed while it runs. */
-({ kind: "answer_step"; execution: WorkExecutionId; step: WorkStepId; answer: string }) & { approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } |
+({ kind: "answer_step"; execution: WorkExecutionId; step: WorkStepId; answer: string }) & { approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } | ({ kind: "decline_ask"; execution: WorkExecutionId; step: WorkStepId }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; text?: never } |
 /**  Hand the running agent a message; it reads it at its next turn. */
 ({ kind: "steer"; execution: WorkExecutionId; text: string }) & { answer?: never; approve?: never; artifact?: never; data?: never; decision?: never; evidence?: never; for_run?: never; grant?: never; intervention?: never; limits?: never; scope?: never; spec?: never; step?: never } |
 /**

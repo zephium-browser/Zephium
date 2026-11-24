@@ -24,7 +24,7 @@ pub struct Migration {
 // Bound both the merged schema and historical Work QA schemas during upgrade.
 const MAX_SCHEMA_OBJECTS: i64 = 192;
 const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
-const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 208;
+const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -2924,7 +2924,34 @@ fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          CREATE TRIGGER IF NOT EXISTS desk_agent_commands_scrub AFTER UPDATE OF work_id ON desk_agent_commands
          WHEN NEW.work_id IS NULL
          BEGIN UPDATE desk_agent_commands SET digest=zeroblob(32),root_id=NULL,about_id=NULL,context='[]'
-               WHERE command_id=NEW.command_id; END;"
+               WHERE command_id=NEW.command_id; END;
+         CREATE TABLE IF NOT EXISTS desk_agent_starts (
+            command_id TEXT PRIMARY KEY CHECK(length(command_id)=26),
+            profile_id TEXT NOT NULL CHECK(length(profile_id)=26),
+            space_id TEXT NOT NULL CHECK(length(space_id)=26),
+            environment_id TEXT NOT NULL CHECK(length(environment_id)=26),
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            owner_session TEXT NOT NULL CHECK(length(owner_session)=26),
+            state TEXT NOT NULL CHECK(state IN ('pending','cancelled','consumed')),
+            execution_id TEXT CHECK(execution_id IS NULL OR length(execution_id)=26),
+            cancel_command_id TEXT CHECK(cancel_command_id IS NULL OR length(cancel_command_id)=26),
+            CHECK((state='consumed')=(execution_id IS NOT NULL)),
+            CHECK(cancel_command_id IS NULL OR state='cancelled')
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_work ON desk_agent_starts(work_id,state);
+         CREATE UNIQUE INDEX IF NOT EXISTS desk_agent_one_pending_start
+            ON desk_agent_starts(work_id,owner_session) WHERE state='pending';
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_desk ON desk_agent_starts(environment_id,state);
+         CREATE TRIGGER IF NOT EXISTS desk_agent_starts_capacity BEFORE INSERT ON desk_agent_starts
+         WHEN (SELECT count(*) FROM desk_agent_starts)>={MAX_DESK_AGENT_COMMANDS}
+         BEGIN SELECT RAISE(ABORT,'Desk command capacity'); END;
+         CREATE TABLE IF NOT EXISTS work_human_waits (
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            execution_id TEXT NOT NULL CHECK(length(execution_id)=26),
+            step_id TEXT NOT NULL CHECK(length(step_id)=26),
+            deadline_tick_ms INTEGER NOT NULL CHECK(deadline_tick_ms>=0),
+            PRIMARY KEY (work_id,execution_id,step_id)
+         ) STRICT, WITHOUT ROWID;"
     ))
 }
 
@@ -3030,7 +3057,7 @@ mod tests {
         (42, 0x0a776a657630d8f3),
         (43, 0x0bf3bbb551d0ab21),
         (44, 0xe128a91a56c8feb2),
-        (45, 0x07e2c1c0f74817bf),
+        (45, 0x45865edda1411930),
     ];
 
     #[test]
@@ -5809,5 +5836,41 @@ mod tests {
             .query_row("SELECT count(*) FROM favicons", [], |row| row.get(0))
             .unwrap();
         assert_eq!((history, favicons), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod desk_agent_migration_review {
+    use super::*;
+
+    #[test]
+    fn rolling_back_v45_preserves_v44_and_the_next_open_can_upgrade() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        apply(&mut conn, &PROFILE[..44]).unwrap();
+        let before = schema_manifest(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        desk_agents_v45(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 45).unwrap();
+        tx.rollback().unwrap();
+        drop(conn);
+
+        let mut reopened = Connection::open(path).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            44
+        );
+        assert_eq!(schema_manifest(&reopened).unwrap(), before);
+        apply(&mut reopened, PROFILE).unwrap();
+        apply(&mut reopened, PROFILE).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            45
+        );
     }
 }

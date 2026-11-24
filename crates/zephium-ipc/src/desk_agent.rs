@@ -76,7 +76,6 @@ impl DeskAgentIntentV1 {
 pub enum DeskAgentChoiceV1 {
     Allow,
     Deny,
-    AllowSite,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
@@ -92,12 +91,15 @@ pub enum DeskAgentRefusalV1 {
     NotFound,
     Invalid,
     NotWaiting,
+    Expired,
 }
 
 impl From<zephium_core::work::WorkError> for DeskAgentRefusalV1 {
     fn from(error: zephium_core::work::WorkError) -> Self {
         use zephium_core::work::WorkError;
         match error {
+            WorkError::Expired => Self::Expired,
+            WorkError::AiOff => Self::AiOff,
             WorkError::Running => Self::Running,
             WorkError::Capacity => Self::Full,
             WorkError::NotFound | WorkError::ProfileUnavailable => Self::NotFound,
@@ -143,6 +145,7 @@ pub struct DeskAgentElsewhereV1 {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DeskAgentStateV1 {
+    NotStarted,
     Starting,
     Working,
     Waiting,
@@ -257,6 +260,7 @@ pub struct DeskAgentReplyV1 {
 #[serde(rename_all = "snake_case")]
 pub enum DeskAgentAskStateV1 {
     Waiting,
+    DecideElsewhere,
     Allowed,
     Denied,
     Expired,
@@ -265,6 +269,9 @@ pub enum DeskAgentAskStateV1 {
 #[derive(Clone, Serialize, Type)]
 pub struct DeskAgentAskV1 {
     pub id: WorkStepId,
+    pub part: Option<WorkPartId>,
+    pub asked_by: String,
+    pub elsewhere: Option<DeskAgentNativeAskV1>,
     pub headline: String,
     pub exact: Option<String>,
     pub facts: Vec<DeskAgentFactV1>,
@@ -275,6 +282,13 @@ pub struct DeskAgentAskV1 {
     pub state: DeskAgentAskStateV1,
     pub at: u16,
     pub of: u16,
+}
+
+#[derive(Clone, Serialize, Type)]
+pub struct DeskAgentNativeAskV1 {
+    pub work: WorkId,
+    pub execution: zephium_core::work::WorkExecutionId,
+    pub step: WorkStepId,
 }
 
 #[derive(Clone, Serialize, Type)]
@@ -320,6 +334,7 @@ pub struct DeskAgentOmittedV1 {
     pub steps: u16,
     pub sources: u16,
     pub asks: u16,
+    pub replies: u16,
 }
 
 #[derive(Clone, Serialize, Type)]

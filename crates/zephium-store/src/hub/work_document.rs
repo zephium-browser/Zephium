@@ -501,6 +501,40 @@ impl Hub {
                     ..
                 }
             );
+        let start = match &request {
+            WorkRequest::RuntimeCommand {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            }
+            | WorkRequest::RuntimeCommandDisclosed {
+                id,
+                command,
+                intent: runtime::WorkRuntimeIntent::BeginAgent { .. },
+                ..
+            } => Some((*id, *command)),
+            _ => None,
+        };
+        let scope = start.map(|_| {
+            use zephium_core::ports::store::AppSettingReadback;
+            let settings =
+                ["ai.enabled", "work.enabled"]
+                    .into_iter()
+                    .try_for_each(|key| match self.app_setting_readback(key) {
+                        AppSettingReadback::Missing => Ok(()),
+                        AppSettingReadback::Value(value) if value == "true" => Ok(()),
+                        AppSettingReadback::Value(value) if value == "false" => {
+                            Err(if key == "ai.enabled" {
+                                WorkError::AiOff
+                            } else {
+                                WorkError::Unavailable
+                            })
+                        }
+                        _ => Err(WorkError::Unavailable),
+                    });
+            (self.desk_spaces(profile), settings)
+        });
         let generation = self.desk_generation;
         let protected = self.protected_work_media();
         let applied = (|| {
@@ -511,7 +545,31 @@ impl Hub {
                     .map_err(|_| WorkError::Unavailable)?
             };
             let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
+            let consume = if let Some((key, (spaces, settings))) = start.zip(scope.as_ref()) {
+                desk_store::agents::check_start(
+                    &tx,
+                    profile,
+                    spaces,
+                    *settings,
+                    key,
+                    runtime_session.session,
+                )?
+                .then_some(key)
+            } else {
+                None
+            };
             let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if let Some(key) = consume {
+                let WorkReply::AgentAdmitted {
+                    receipt,
+                    replayed: false,
+                    ..
+                } = &reply
+                else {
+                    return Err(WorkError::OutcomeUnknown);
+                };
+                desk_store::agents::consume_start(&tx, key, receipt)?;
+            }
             if let WorkReply::Deleted { id } = &reply {
                 desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
             }

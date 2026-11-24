@@ -1634,11 +1634,22 @@ impl Shell {
         profile: ProfileId,
         work: zephium_core::work::WorkId,
     ) -> bool {
-        self.desk_is_focused(profile)
-            && matches!(
-                self.desk_call(profile, DeskCall::OwnerOf { objective: work }),
-                Ok(DeskReply::Owner(Some(_)))
-            )
+        let Ok(DeskReply::Owner(Some(desk))) =
+            self.desk_call(profile, DeskCall::AgentOwnerOf { objective: work })
+        else {
+            return false;
+        };
+        self.desk_in_front(profile, desk)
+    }
+
+    fn desk_in_front(&self, profile: ProfileId, desk: WorkEnvironmentId) -> bool {
+        if !self.desk_is_focused(profile) {
+            return false;
+        }
+        let Some(space) = self.windows.focused().map(|window| window.space) else {
+            return false;
+        };
+        self.selected_desk(profile, space) == Some(desk)
     }
 
     pub(super) fn desk_read_picture(
@@ -1647,7 +1658,7 @@ impl Shell {
         desk: WorkEnvironmentId,
         name: DeskPictureName,
     ) -> Option<(DeskPictureMime, Vec<u8>)> {
-        if !self.desk_is_focused(profile) {
+        if !self.desk_in_front(profile, desk) {
             return None;
         }
         match self

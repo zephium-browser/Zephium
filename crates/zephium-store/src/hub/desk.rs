@@ -3,7 +3,7 @@
 //! inside the transaction that deletes; files follow only after commit.
 use super::environment_store::{read as read_desk, summary};
 #[path = "desk/agents.rs"]
-mod agents;
+pub(super) mod agents;
 #[path = "desk/delete_set.rs"]
 mod delete_set;
 use delete_set::{delete_confirmation, DeleteSet, FetchedOwnership, FetchedTarget};
@@ -474,6 +474,7 @@ fn node_on_desk(
                 .prepare_cached(
                     "SELECT target FROM work_environment_refs
                  WHERE environment_id=?1 AND kind='objective'
+                 UNION SELECT work_id FROM desk_agent_commands WHERE environment_id=?1 AND work_id IS NOT NULL
                  ORDER BY target LIMIT ?2",
                 )
                 .map_err(db)?;
@@ -1808,7 +1809,7 @@ fn commit_erasure_with_media(
         });
     }
     let set = DeleteSet::load(&tx, &desks)?;
-    require_idle_desk_works(&tx, set.works.iter().copied().map(Ok))?;
+    require_idle_desk_works(&tx, set.guarded_works.iter().copied().map(Ok))?;
     let mut works = Vec::new();
     let mut media = Vec::new();
     let mut blobs = set.blobs;
@@ -2645,15 +2646,34 @@ fn find(
 }
 
 fn owner_of(conn: &Connection, objective: WorkId) -> Result<Option<WorkEnvironmentId>, WorkError> {
-    conn.query_row(
-        "SELECT r.environment_id FROM work_environment_refs r JOIN work_environments e ON e.id=r.environment_id WHERE e.indexed=1 AND r.kind='objective' AND r.target=?1 ORDER BY e.opened_ms DESC,e.id DESC LIMIT 1",
-        [objective.to_string()],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(db)?
-    .map(|id| WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable))
-    .transpose()
+    let key = objective.to_string();
+    let record = conn
+        .query_row(
+            "SELECT environment_id FROM desk_agent_commands WHERE work_id=?1",
+            [&key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db)?;
+    if let Some(id) = record {
+        return Ok(Some(
+            WorkEnvironmentId::parse(&id).ok_or(WorkError::Invalid)?,
+        ));
+    }
+    let former_request = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM desk_agent_starts WHERE work_id=?1)",
+            [&key],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db)?;
+    if former_request {
+        return Ok(None);
+    }
+    match holders_of(conn, objective)?.as_slice() {
+        [holder] => Ok(Some(*holder)),
+        _ => Ok(None),
+    }
 }
 
 /// Every desk that holds an objective, for a frame of its work.
@@ -2673,7 +2693,19 @@ fn validate_agent_context(
     for item in items {
         let present = match *item {
             DeskContextItem::Element { element } => {
-                snapshot.elements.iter().any(|node| node.id == element)
+                let Some(node) = snapshot.elements.iter().find(|node| node.id == element) else {
+                    return Err(WorkError::NotFound);
+                };
+                match &node.reference {
+                    WorkEnvironmentReference::Objective { objective }
+                    | WorkEnvironmentReference::Artifact { objective, .. }
+                    | WorkEnvironmentReference::Subject { objective, .. }
+                    | WorkEnvironmentReference::Finding { objective, .. }
+                    | WorkEnvironmentReference::Source { objective, .. } => {
+                        owner_of(conn, *objective)? == Some(desk)
+                    }
+                    _ => true,
+                }
             }
             DeskContextItem::Search { search } => search_on_desk(conn, desk, search)?,
             DeskContextItem::Page { page } => page_on_desk(conn, desk, page)?,
@@ -3048,7 +3080,15 @@ impl Hub {
         Ok(())
     }
 
-    fn desk_spaces(&self, profile: ProfileId) -> HashSet<SpaceId> {
+    fn desk_agent_clock(&self) -> Result<runtime_store::RuntimeClock, WorkError> {
+        Ok(runtime_store::RuntimeClock {
+            session: self.work_runtime_session,
+            tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
+                .map_err(unavailable)?,
+        })
+    }
+
+    pub(super) fn desk_spaces(&self, profile: ProfileId) -> HashSet<SpaceId> {
         self.session_scopes
             .iter()
             .filter(|(owner, _)| *owner == profile)
@@ -3170,13 +3210,18 @@ impl Hub {
             | DeskCall::Contents { .. }
             | DeskCall::AgentContext { .. }
             | DeskCall::AgentRead { .. }
+            | DeskCall::AgentReplay { .. }
             | DeskCall::TabPages { .. }
             | DeskCall::PictureList { .. }
             | DeskCall::PictureRead { .. }
             | DeskCall::Find { .. }
-            | DeskCall::OwnerOf { .. } => {}
+            | DeskCall::OwnerOf { .. }
+            | DeskCall::AgentOwnerOf { .. } => {}
             DeskCall::AgentCreate { .. }
             | DeskCall::AgentRuntime { .. }
+            | DeskCall::AgentAgain { .. }
+            | DeskCall::AgentContinue { .. }
+            | DeskCall::AgentCancelStart { .. }
             | DeskCall::AgentForget { .. }
             | DeskCall::HeldDelete { .. }
             | DeskCall::HeldMove { .. }
@@ -3280,19 +3325,98 @@ impl Hub {
                     unreadable: bad_searches.saturating_add(bad_pages),
                 })))
             }
-            DeskCall::AgentCreate {
+            call @ (DeskCall::AgentCreate { .. }
+            | DeskCall::AgentReplay { .. }
+            | DeskCall::AgentAgain { .. }) => {
+                let may_create = matches!(call, DeskCall::AgentCreate { .. });
+                let (environment, space, input, request) = match call {
+                    DeskCall::AgentCreate {
+                        environment,
+                        space,
+                        input,
+                    }
+                    | DeskCall::AgentReplay {
+                        environment,
+                        space,
+                        input,
+                    } => (
+                        environment,
+                        space,
+                        input,
+                        agents::CreateRequest::Ask { may_create },
+                    ),
+                    DeskCall::AgentAgain {
+                        environment,
+                        space,
+                        input,
+                        expected,
+                        orphaned,
+                        may_create,
+                    } => (
+                        environment,
+                        space,
+                        input,
+                        agents::CreateRequest::Again {
+                            expected,
+                            orphaned,
+                            may_create,
+                        },
+                    ),
+                    _ => return Err(WorkError::Invalid),
+                };
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, environment)?;
+                let clock = self.desk_agent_clock()?;
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                let reply =
+                    agents::create(&tx, profile, (environment, space), input, clock, request)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(reply)
+            }
+            DeskCall::AgentContinue {
                 environment,
                 space,
-                input,
+                work,
+                command,
+                expected,
+                orphaned,
+                may_create,
             } => {
                 if !space_available || !self.desk_spaces(profile).contains(&space) {
                     return Err(WorkError::NotFound);
                 }
                 self.require_writable_desk(profile, environment)?;
+                let clock = self.desk_agent_clock()?;
                 let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
-                let reply = agents::create(&tx, profile, environment, space, input)?;
+                let reply = agents::continue_request(
+                    &tx,
+                    profile,
+                    (environment, space),
+                    (work, command),
+                    (expected, orphaned, may_create),
+                    clock,
+                )?;
                 tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
                 Ok(reply)
+            }
+            DeskCall::AgentCancelStart {
+                environment,
+                space,
+                work,
+                command,
+            } => {
+                if !space_available || !self.desk_spaces(profile).contains(&space) {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, environment)?;
+                let session = self.work_runtime_session;
+                let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
+                agents::require_objective(&tx, profile, environment, space, work)?;
+                let cancelled = agents::cancel_start(&tx, work, Some(command), session)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(DeskReply::AgentStartCancelled(cancelled))
             }
             DeskCall::AgentRuntime {
                 environment,
@@ -3311,29 +3435,28 @@ impl Hub {
                         intervention: None,
                         ..
                     } | runtime::WorkRuntimeIntent::AnswerStep { .. }
+                        | runtime::WorkRuntimeIntent::DeclineAsk { .. }
                         | runtime::WorkRuntimeIntent::ApproveStep { .. }
                         | runtime::WorkRuntimeIntent::Steer { .. }
                 ) {
                     return Err(WorkError::Invalid);
                 }
                 self.require_writable_desk(profile, environment)?;
-                let clock = runtime_store::RuntimeClock {
-                    session: self.work_runtime_session,
-                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
-                        .map_err(unavailable)?,
-                };
+                let clock = self.desk_agent_clock()?;
                 let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
                 agents::require_objective(&tx, profile, environment, space, work)?;
-                let (reply, write) = super::apply(
+                let (reply, write) = runtime_store::command_observed(
                     &tx,
                     profile,
                     clock,
-                    port::WorkRequest::RuntimeCommand {
-                        id: work,
-                        expected,
-                        command,
+                    work,
+                    expected,
+                    command,
+                    runtime_store::RuntimeIntentInput {
                         intent,
+                        context: None,
                     },
+                    runtime_store::CommandOrigin::Desk,
                 )?;
                 let port::WorkReply::RuntimeCommand { projection, .. } = reply else {
                     return Err(WorkError::Invalid);
@@ -3348,6 +3471,7 @@ impl Hub {
                 space,
                 work,
                 expected,
+                orphaned,
             } => {
                 if !space_available || !self.desk_spaces(profile).contains(&space) {
                     return Err(WorkError::NotFound);
@@ -3355,14 +3479,17 @@ impl Hub {
                 self.require_complete_desk_inventory()?;
                 self.require_writable_desk(profile, environment)?;
                 let protected = self.protected_work_media();
-                let clock = runtime_store::RuntimeClock {
-                    session: self.work_runtime_session,
-                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
-                        .map_err(unavailable)?,
-                };
+                let clock = self.desk_agent_clock()?;
                 let tx = self.desk_conn(profile)?.transaction().map_err(db)?;
-                let retired =
-                    agents::forget(&tx, profile, environment, space, work, expected, clock)?;
+                let retired = agents::forget(
+                    &tx,
+                    profile,
+                    (environment, space),
+                    work,
+                    expected,
+                    orphaned,
+                    clock,
+                )?;
                 if retired {
                     record_media_cleanup(&tx, work, protected).map_err(db)?;
                 }
@@ -3380,11 +3507,7 @@ impl Hub {
                 if !space_available || !self.desk_spaces(profile).contains(&space) {
                     return Err(WorkError::NotFound);
                 }
-                let clock = runtime_store::RuntimeClock {
-                    session: self.work_runtime_session,
-                    tick_ms: i64::try_from(self.work_runtime_epoch.elapsed().as_millis())
-                        .map_err(unavailable)?,
-                };
+                let clock = self.desk_agent_clock()?;
                 agents::read(
                     self.desk_conn(profile)?,
                     profile,
@@ -3676,6 +3799,19 @@ impl Hub {
                 find(&tx, profile, space, &query, limit)
             }
             DeskCall::OwnerOf { objective } => {
+                let conn = self.desk_read_conn(profile)?;
+                let id = conn.query_row(
+                    "SELECT r.environment_id FROM work_environment_refs r JOIN work_environments e ON e.id=r.environment_id
+                     WHERE e.indexed=1 AND r.kind='objective' AND r.target=?1
+                     ORDER BY e.opened_ms DESC,e.id DESC LIMIT 1",
+                    [objective.to_string()], |row| row.get::<_, String>(0),
+                ).optional().map_err(db)?;
+                let owner = id
+                    .map(|id| WorkEnvironmentId::parse(&id).ok_or(WorkError::Unavailable))
+                    .transpose()?;
+                Ok(DeskReply::Owner(owner))
+            }
+            DeskCall::AgentOwnerOf { objective } => {
                 owner_of(self.desk_read_conn(profile)?, objective).map(DeskReply::Owner)
             }
             DeskCall::ImportFrames => {
