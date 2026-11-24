@@ -1,6 +1,5 @@
 <script lang="ts">
-  import BoardDiagram from "../components/board/Diagram.svelte";
-  import type { DiagramWay } from "../lib/diagram";
+  import { DiagramDrawing as BoardDiagram, type DiagramWay } from "$features/objects";
   import type { DiagramView } from "../lib/board/types";
   /** Each diagram drawn one way at its own full size, never scaled to a result's width. */
   let {

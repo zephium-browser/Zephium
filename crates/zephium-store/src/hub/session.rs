@@ -339,9 +339,11 @@ pub(super) fn discard_profile_backup(
         Ok(Some(backup)) => backup,
         Ok(None) => return Ok(false),
         Err(_) => {
-            return meta
-                .execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])
-                .map(|removed| removed > 0);
+            let removed = meta.execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])? > 0;
+            if removed {
+                super::work_document::desk_store::hold_desk_inventory(meta)?;
+            }
+            return Ok(removed);
         }
     };
     let state = (version == SESSION_SCHEMA_VERSION)
@@ -360,6 +362,7 @@ pub(super) fn discard_profile_backup(
             "session backup disposal did not remove its row",
         ));
     }
+    super::work_document::desk_store::hold_desk_inventory(meta)?;
     Ok(true)
 }
 
@@ -436,9 +439,9 @@ impl Hub {
             return Ok(());
         }
         let result = (|| {
-            self.meta
-                .execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])?;
-            let remains: bool = self.meta.query_row(
+            let tx = self.meta.transaction()?;
+            let removed = tx.execute("DELETE FROM session_snapshot_backup WHERE id = 1", [])?;
+            let remains: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM session_snapshot_backup WHERE id = 1)",
                 [],
                 |row| row.get(0),
@@ -446,6 +449,10 @@ impl Hub {
             if remains {
                 return Err(invalid_data("expired session backup was not removed"));
             }
+            if removed != 0 {
+                super::work_document::desk_store::hold_desk_inventory(&tx)?;
+            }
+            tx.commit()?;
             checkpoint_session_backup(&self.meta)
         })();
         if let Err(error) = result {
@@ -469,6 +476,7 @@ impl Hub {
         let tx = self.meta.transaction()?;
         let removed = discard_profile_backup(&tx, profile)?;
         if let (Some(source), Some(replacement)) = (&self.pending_session_backup, &replacement) {
+            super::work_document::desk_store::hold_desk_inventory(&tx)?;
             // A later load must not turn the just-erased raw source into a
             // pending backup again. Keep the current canonical session.
             if tx.execute(
@@ -1020,10 +1028,15 @@ mod qa_settings_recovery_tests {
                 ],
             )
             .unwrap();
-        let reader = Connection::open(dir.path().join("meta.sqlite")).unwrap();
+        let reader = Connection::open_with_flags(
+            dir.path().join("meta.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         reader
             .execute_batch("BEGIN; SELECT * FROM session_snapshot_backup;")
             .unwrap();
+        drop(hub);
         let mut reopened = Hub::open_for_new_process(dir.path().to_path_buf()).unwrap();
         assert_eq!(reopened.load().unwrap(), Some(SessionState::default()));
         let pending = reopened.pending_profile_deletions().unwrap();
@@ -1978,6 +1991,7 @@ impl Hub {
         let backup_saved_at = now_secs();
         let mut inserted_backup = false;
         if let Some(source) = &self.pending_session_backup {
+            super::work_document::desk_store::hold_desk_inventory(&tx)?;
             inserted_backup = tx.execute(
                 "INSERT INTO session_snapshot_backup(id, saved_at, schema_version, data)
                  VALUES (1, ?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
@@ -2047,7 +2061,10 @@ impl Hub {
              ON CONFLICT(id) DO UPDATE SET schema_version = ?1, data = ?2",
             params![SESSION_SCHEMA_VERSION, snapshot],
         )?;
+        let desk_generation = super::work_document::desk_store::commit_session_generation(&tx)?;
         tx.commit()?;
+        self.desk_generation = desk_generation;
+        self.desk_session_generation = desk_generation;
         self.pending_session_backup = None;
         if inserted_backup {
             self.session_backup_expiry = Some(SessionBackupExpiry {
@@ -2090,6 +2107,9 @@ impl Hub {
         // exact journal authorization plus native-erasure proof permits purge.
         self.profiles
             .retain(|profile, _| self.registry.contains(profile));
+        if self.reconcile_desk_inventory().is_err() {
+            eprintln!("store: desk inventory reconciliation deferred");
+        }
         self.session_backup_checkpoint_pending |= composer_erased;
         if self.session_backup_checkpoint_pending {
             checkpoint_session_backup(&self.meta)?;
@@ -2099,6 +2119,13 @@ impl Hub {
     }
 
     pub(crate) fn load(&mut self) -> rusqlite::Result<Option<SessionState>> {
+        Ok(self.load_with_restore()?.map(|(state, _)| state))
+    }
+
+    pub(super) fn load_with_restore(
+        &mut self,
+    ) -> rusqlite::Result<Option<(SessionState, zephium_core::ports::store::SessionRestore)>> {
+        use zephium_core::ports::store::SessionRestore;
         if self.recovery_required.is_some() {
             return Err(invalid_data("authoritative session requires recovery"));
         }
@@ -2163,9 +2190,11 @@ impl Hub {
                 ));
             }
             let canonical = core_session::canonicalize(state.clone());
-            if canonical != state || version != SESSION_SCHEMA_VERSION {
+            let repaired = canonical != state || version != SESSION_SCHEMA_VERSION;
+            if repaired {
                 // Restore compatibility repairs immediately, but retain their
                 // exact source until the replacing transaction backs it up.
+                super::work_document::desk_store::hold_desk_inventory(&self.meta)?;
                 self.pending_session_backup = Some(SessionBackupSource {
                     version,
                     data: data.into_bytes(),
@@ -2178,7 +2207,12 @@ impl Hub {
                 .iter()
                 .map(|space| (space.profile, space.id))
                 .collect();
-            return Ok(Some(canonical));
+            let restore = if repaired {
+                SessionRestore::Repaired
+            } else {
+                SessionRestore::Complete
+            };
+            return Ok(Some((canonical, restore)));
         }
 
         // One-time compatibility reader for databases created before the
@@ -2307,7 +2341,7 @@ impl Hub {
                 "compatibility session is not in exact canonical form",
             ));
         }
-        Ok(Some(out))
+        Ok(Some((out, SessionRestore::Repaired)))
     }
 
     pub(crate) fn recovery_reason(&self) -> Option<&str> {
@@ -2486,6 +2520,7 @@ impl Hub {
         };
         let mut restarted = restarted_session(&self.registry, preserved.as_deref());
         super::work_composer::recover_spaces(&self.meta, &mut restarted)?;
+        super::work_document::desk_store::hold_desk_inventory(&self.meta)?;
         self.recovery_required = None;
         if let Err(error) = self.save(&restarted) {
             self.recovery_required = Some(reason);
@@ -2983,4 +3018,61 @@ mod essentials_per_space_tests {
         assert!(decode_snapshot(&value.to_string(), 2).is_none());
         assert!(decode_snapshot(&value.to_string(), 1).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn session_restore_completion_is_measured_against_the_saved_rows() {
+    use zephium_core::ports::store::SessionRestore;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut hub = Hub::open(directory.path().to_path_buf()).unwrap();
+    let profile = ProfileId::from(1);
+    let space = SpaceId::from(2);
+    let mut state = SessionState {
+        profiles: vec![PersistedProfile {
+            id: profile,
+            name: "Home".into(),
+            kind: ProfileKind::Default,
+        }],
+        spaces: vec![PersistedSpace {
+            id: space,
+            profile,
+            name: "Desk".into(),
+            look: Default::default(),
+        }],
+        active_space: Some(space),
+        ..Default::default()
+    };
+    hub.save(&state).unwrap();
+    assert_eq!(
+        hub.load_with_restore().unwrap(),
+        Some((state.clone(), SessionRestore::Complete))
+    );
+
+    let complete = state.clone();
+    state.items.push(PersistedItem {
+        id: ItemId::from(4),
+        parent: Some(ItemId::from(5)),
+        placement: Placement::Space {
+            space,
+            section: SpaceSection::Today,
+        },
+        kind: PersistedKind::Tab {
+            url: "https://example.com/".into(),
+            title: String::new(),
+            zoom: 1.0,
+            last_active_ms: None,
+        },
+    });
+    hub.meta
+        .execute(
+            "UPDATE session_snapshot SET data=?1 WHERE id=1",
+            [serde_json::to_string(&state).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(
+        hub.load_with_restore().unwrap(),
+        Some((complete, SessionRestore::Repaired))
+    );
 }

@@ -3,7 +3,7 @@
   import SubjectPicture from "./SubjectPicture.svelte";
   import HostGlyph from "./HostGlyph.svelte";
   import { displayHost } from "$shared/ui/data/Artifact";
-  import PlayMark from "../objects/PlayMark.svelte";
+  import { PlayMark } from "$features/objects";
   import type { CanvasItem } from "../../lib/canvas-model";
   import * as m from "$shared/i18n/messages";
   let { item, selected, onplay }: { item: CanvasItem; selected: boolean; onplay?: () => void } =

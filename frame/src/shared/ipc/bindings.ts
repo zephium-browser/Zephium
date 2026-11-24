@@ -702,7 +702,9 @@ export const commands = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Serialize[],
+	desk?: HomeDeskV1 | null,
 } | null>("home_snapshot"),
+	deskCall: (intent: DeskIntentV1) => __TAURI_INVOKE<DeskResponseV1>("desk_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
 	homeOpenResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_open_results", { search }),
@@ -751,10 +753,10 @@ export const events = {
 	homeChangedV1: makeEvent<HomeChangedV1>("home-changed-v1"),
 	homeMapChangedV1: makeEvent<HomeMapChangedV1_Deserialize>("home-map-changed-v1"),
 	homeShowV1: makeEvent<HomeShowV1>("home-show-v1"),
-	itemsChanged: makeEvent<ItemsChanged>("items-changed"),
+	itemsChanged: makeEvent<ItemsChanged_Deserialize>("items-changed"),
 	layoutChanged: makeEvent<LayoutChanged>("layout-changed"),
 	mediaPlayerChanged: makeEvent<MediaPlayerChanged>("media-player-changed"),
-	miniChanged: makeEvent<MiniChanged>("mini-changed"),
+	miniChanged: makeEvent<MiniChanged_Deserialize>("mini-changed"),
 	noteOpenRequested: makeEvent<NoteOpenRequested>("note-open-requested"),
 	notesChanged: makeEvent<NotesChanged>("notes-changed"),
 	operationProcessed: makeEvent<OperationProcessed>("operation-processed"),
@@ -762,7 +764,7 @@ export const events = {
 	resourceChanged: makeEvent<ResourceChanged>("resource-changed"),
 	runtimeStatusChanged: makeEvent<RuntimeStatusChanged>("runtime-status-changed"),
 	searchChanged: makeEvent<SearchChanged>("search-changed"),
-	tabChanged: makeEvent<TabChanged>("tab-changed"),
+	tabChanged: makeEvent<TabChanged_Deserialize>("tab-changed"),
 	uiCommand: makeEvent<UiCommand>("ui-command"),
 	webExtensionAccessRequested: makeEvent<WebExtensionAccessRequested>("web-extension-access-requested"),
 	webExtensionStoreClicked: makeEvent<WebExtensionStoreClicked>("web-extension-store-clicked"),
@@ -1346,6 +1348,15 @@ export type DefaultBrowserStatus = {
 	can_request: boolean,
 };
 
+export type DeskIntentV1 = { kind: "list"; after: WorkEnvironmentId | null; limit: number } | { kind: "create"; title: string } | { kind: "open"; id: WorkEnvironmentId } | { kind: "rename"; id: WorkEnvironmentId; revision: WorkRevision; title: string } | { kind: "confirm_delete"; id: WorkEnvironmentId } | { kind: "delete"; id: WorkEnvironmentId; confirmation: WorkRevision } | { kind: "find"; query: string; limit: number } | { kind: "held_list"; after: string | null; limit: number } | { kind: "held_delete"; key: string; confirmation: WorkRevision } | { kind: "held_move"; key: string; confirmation: WorkRevision; space: string } | { kind: "open_page"; desk: WorkEnvironmentId; page: DeskPageId };
+
+/** One page opened on a desk; outlives the tab that showed it. */
+export type DeskPageId = string;
+
+export type DeskResponseV1 = { kind: "listed"; desks: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number } | { kind: "selected"; id: WorkEnvironmentId } | { kind: "renamed"; id: WorkEnvironmentId; revision: WorkRevision } | { kind: "confirmation"; id: WorkEnvironmentId; confirmation: WorkRevision; unreadable: number } | { kind: "erased"; files_pending: boolean; held: number } | { kind: "found"; desks: WorkEnvironmentSummary[]; held: number } | { kind: "held"; desks: HeldDeskV1[]; next: string | null } | { kind: "applied" } | { kind: "error"; error: WorkFailureV1 };
+
+export type DeskSaveRefusal = "capacity" | "unavailable" | "conflict" | "corrupt";
+
 /**
  *  Split divider hit-strip in window logical coordinates; the chrome renders
  *  these as drag targets on platforms without native stage dividers.
@@ -1666,6 +1677,17 @@ export type FocusView = {
 
 export type HapticKind = "align" | "level";
 
+export type HeldDeskReasonV1 = "unreadable_identity" | "unreadable_body" | "unreadable_view" | "unreadable_children" | "ownership_conflict" | "missing_space";
+
+export type HeldDeskV1 = {
+	key: string,
+	id: WorkEnvironmentId | null,
+	space: string | null,
+	title: string | null,
+	reason: HeldDeskReasonV1,
+	confirmation: WorkRevision,
+};
+
 /**
  *  One request from a history surface. Reads and deletions share one bounded
  *  entry point, as resource calls do.
@@ -1709,6 +1731,33 @@ export type HistoryVisitView = {
 export type HomeChangedV1 = {
 	profile: string,
 	space: string,
+};
+
+export type HomeDeskAssetV1 = {
+	element: WorkElementId,
+	picture: string,
+};
+
+export type HomeDeskPageV1 = {
+	id: DeskPageId,
+	parent: DeskPageId | null,
+	search: string | null,
+	tab: string | null,
+	closed: boolean,
+	slot: number | null,
+	entry: string | null,
+	title: string,
+	host: string,
+	picture: string | null,
+};
+
+export type HomeDeskV1 = {
+	id: WorkEnvironmentId,
+	pages: HomeDeskPageV1[],
+	pictures_dropped: boolean,
+	held: number,
+	unreadable: number,
+	assets: HomeDeskAssetV1[],
 };
 
 export type HomeInsideAdmissionV1 = {
@@ -1798,6 +1847,8 @@ export type HomeSearchV1_Deserialize = {
 	engine: SearchEngine,
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
+	failed?: boolean,
+	unsaved?: boolean,
 	map: HomeMapV1_Deserialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1817,6 +1868,8 @@ export type HomeSearchV1_Serialize = {
 	engine: SearchEngine,
 	/**  A tab shows the search's results page. */
 	results_open: boolean,
+	failed?: boolean,
+	unsaved?: boolean,
 	map: HomeMapV1_Serialize | null,
 	pages: HomePageV1[],
 	/**  The results page as its tab was last captured. */
@@ -1846,6 +1899,7 @@ export type HomeSnapshotV1_Deserialize = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Deserialize[],
+	desk?: HomeDeskV1 | null,
 };
 
 /**  The searches on Home of one profile and space, newest first. */
@@ -1853,6 +1907,7 @@ export type HomeSnapshotV1_Serialize = {
 	profile: string,
 	space: string,
 	searches: HomeSearchV1_Serialize[],
+	desk?: HomeDeskV1 | null,
 };
 
 /**
@@ -1921,9 +1976,15 @@ export type ImportStateView = "queued" | "running" | "done" | "partial" | "faile
 
 export type ItemId = string;
 
-export type ItemsChanged = ItemsState;
+export type ItemsChanged = ItemsChanged_Serialize | ItemsChanged_Deserialize;
 
-export type ItemsState = {
+export type ItemsChanged_Deserialize = ItemsState_Deserialize;
+
+export type ItemsChanged_Serialize = ItemsState_Serialize;
+
+export type ItemsState = ItemsState_Serialize | ItemsState_Deserialize;
+
+export type ItemsState_Deserialize = {
 	projection_revision: string,
 	/**
 	 *  `None` is reserved for the frame's cold pre-bootstrap state. Native
@@ -1934,7 +1995,25 @@ export type ItemsState = {
 	active_space_id: string | null,
 	nodes: SidebarNodeView[],
 	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
-	tabs: TabView[],
+	tabs: TabView_Deserialize[],
+	active: string | null,
+	split_group: SplitGroupView | null,
+	/**  A new tab in this window's profile and space is Home. */
+	home?: boolean,
+};
+
+export type ItemsState_Serialize = {
+	projection_revision: string,
+	/**
+	 *  `None` is reserved for the frame's cold pre-bootstrap state. Native
+	 *  snapshots are emitted only with an exact focused profile and space.
+	 */
+	profile: ProfileView | null,
+	spaces: SpaceView[],
+	active_space_id: string | null,
+	nodes: SidebarNodeView[],
+	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
+	tabs: TabView_Serialize[],
 	active: string | null,
 	split_group: SplitGroupView | null,
 	/**  A new tab in this window's profile and space is Home. */
@@ -2209,7 +2288,11 @@ export type MediaPlayerView = {
 	can_mute: boolean,
 };
 
-export type MiniChanged = MiniView;
+export type MiniChanged = MiniChanged_Serialize | MiniChanged_Deserialize;
+
+export type MiniChanged_Deserialize = MiniView_Deserialize;
+
+export type MiniChanged_Serialize = MiniView_Serialize;
 
 /**  What a mini window's toolbar may ask of its page or its window. */
 export type MiniIntent = "back" | "forward" | "reload" | "open_in_main" | "close" |
@@ -2229,9 +2312,33 @@ export type MiniSpaceView = {
  *  A mini window's chrome: its window and the one page in it, if any yet.
  *  The page's URL and title are untrusted and only ever shown as text.
  */
-export type MiniView = {
+export type MiniView = MiniView_Serialize | MiniView_Deserialize;
+
+/**
+ *  A mini window's chrome: its window and the one page in it, if any yet.
+ *  The page's URL and title are untrusted and only ever shown as text.
+ */
+export type MiniView_Deserialize = {
 	window: number | null,
-	tab: TabView | null,
+	tab: TabView_Deserialize | null,
+	/**
+	 *  Where "Open in Zephium" can put the page: its profile's spaces, in
+	 *  sidebar order.
+	 */
+	spaces: MiniSpaceView[],
+	/**  The space "Open in Zephium" uses unless the person picks another. */
+	space: string | null,
+	/**  The window stays above other applications' windows. */
+	pinned: boolean,
+};
+
+/**
+ *  A mini window's chrome: its window and the one page in it, if any yet.
+ *  The page's URL and title are untrusted and only ever shown as text.
+ */
+export type MiniView_Serialize = {
+	window: number | null,
+	tab: TabView_Serialize | null,
 	/**
 	 *  Where "Open in Zephium" can put the page: its profile's spaces, in
 	 *  sidebar order.
@@ -2384,7 +2491,9 @@ export type OperationDisposition = {
  *  became indeterminate and entered explicit reconciliation; it never means a
  *  page load, renderer callback, or unknown store transaction succeeded.
  */
-export type OperationOutcome = "applied" | "no_op" | "rejected" | "native_admission_failed" | "deferred";
+export type OperationOutcome = "applied" | "no_op" | "rejected" | "native_admission_failed" | "deferred" | { opened_not_kept: {
+	refusal: DeskSaveRefusal,
+} };
 
 export type OperationProcessed = OperationDisposition;
 
@@ -3628,7 +3737,11 @@ export type TabCertificateProblem =
 /**  Self-signed, or from an issuer the system does not trust. */
 "untrusted" | "name_mismatch" | "revoked" | "other";
 
-export type TabChanged = TabView;
+export type TabChanged = TabChanged_Serialize | TabChanged_Deserialize;
+
+export type TabChanged_Deserialize = TabView_Deserialize;
+
+export type TabChanged_Serialize = TabView_Serialize;
 
 /**
  *  Browser chrome's bounded tab renderer choice. Future extension-owned
@@ -3725,7 +3838,9 @@ export type TabSwitcherState = {
 	keyboard: boolean,
 };
 
-export type TabView = {
+export type TabView = TabView_Serialize | TabView_Deserialize;
+
+export type TabView_Deserialize = {
 	id: string,
 	/**
 	 *  Process-local monotonically increasing projection revision, encoded as
@@ -3773,6 +3888,58 @@ export type TabView = {
 	home?: boolean,
 	/**  The search on Home this tab was opened from. */
 	search?: TabSearchView | null,
+	desk_id?: WorkEnvironmentId | null,
+};
+
+export type TabView_Serialize = {
+	id: string,
+	/**
+	 *  Process-local monotonically increasing projection revision, encoded as
+	 *  fixed-width hexadecimal so JavaScript can compare it without losing
+	 *  integer precision. Privileged chrome rejects an older per-tab delta
+	 *  after a newer presentation barrier has applied.
+	 */
+	projection_revision: string,
+	title: string,
+	url: string | null,
+	/**  Explicit content owner. Internal pages never carry a navigable URL. */
+	content: TabContentView,
+	loading: boolean,
+	/**  What the page asked for that waits on the person. */
+	page_request?: PageRequestView | null,
+	/**  Names the request shown, for its answer. */
+	page_request_serial?: number | null,
+	/**
+	 *  Transient native residency state. It never replaces the committed URL
+	 *  or title, and an explicit retry remains a fresh navigation intent.
+	 */
+	availability?: TabAvailability | null,
+	/**
+	 *  The last navigation the person asked for that did not load, until the
+	 *  next attempt or commit. Never carries native error text.
+	 */
+	failure?: TabFailure | null,
+	/**
+	 *  The page is from an origin whose certificate the person chose to
+	 *  continue past; chrome must never show it as secure.
+	 */
+	certificate_exception: boolean,
+	can_go_back: boolean,
+	can_go_forward: boolean,
+	icon: IconRef | null,
+	capture?: MediaCaptureView | null,
+	/**
+	 *  The page's zoom in whole percent, while the tab has a page to zoom. It
+	 *  is the level just asked for until the view reports it applied.
+	 */
+	zoom?: number | null,
+	/**  Present while the page plays sound, and for as long as it is muted. */
+	audio?: TabAudioView | null,
+	/**  The tab is the space's Home: an untouched new tab while Home is on. */
+	home?: boolean,
+	/**  The search on Home this tab was opened from. */
+	search?: TabSearchView | null,
+	desk_id?: WorkEnvironmentId | null,
 };
 
 /**
@@ -5566,9 +5733,9 @@ export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId
 
 export type WorkEnvironmentReply = WorkEnvironmentReply_Serialize | WorkEnvironmentReply_Deserialize;
 
-export type WorkEnvironmentReply_Deserialize = ({ kind: "composer"; draft: WorkComposerDraft }) & { applied_revision?: never; applied_view_revision?: never; command?: never; expected?: never; next?: never; replayed?: never; selected?: never; snapshot?: never; works?: never } | ({ kind: "checkpointed"; expected: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { applied_revision?: never; command?: never; draft?: never; next?: never; selected?: never; works?: never } | ({ kind: "snapshot"; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; next?: never; replayed?: never; selected?: never; works?: never } | ({ kind: "applied"; command: WorkCommandId; applied_revision: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { draft?: never; expected?: never; next?: never; selected?: never; works?: never } | ({ kind: "page"; works: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; replayed?: never; snapshot?: never };
+export type WorkEnvironmentReply_Deserialize = ({ kind: "composer"; draft: WorkComposerDraft }) & { applied_revision?: never; applied_view_revision?: never; command?: never; expected?: never; held?: never; next?: never; replayed?: never; selected?: never; snapshot?: never; works?: never } | ({ kind: "checkpointed"; expected: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { applied_revision?: never; command?: never; draft?: never; held?: never; next?: never; selected?: never; works?: never } | ({ kind: "snapshot"; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; held?: never; next?: never; replayed?: never; selected?: never; works?: never } | ({ kind: "applied"; command: WorkCommandId; applied_revision: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Deserialize }) & { draft?: never; expected?: never; held?: never; next?: never; selected?: never; works?: never } | ({ kind: "page"; works: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held?: number }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; replayed?: never; snapshot?: never };
 
-export type WorkEnvironmentReply_Serialize = ({ kind: "composer"; draft: WorkComposerDraft }) & { applied_revision?: never; applied_view_revision?: never; command?: never; expected?: never; next?: never; replayed?: never; selected?: never; snapshot?: never; works?: never } | ({ kind: "checkpointed"; expected: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Serialize }) & { applied_revision?: never; command?: never; draft?: never; next?: never; selected?: never; works?: never } | ({ kind: "snapshot"; snapshot: WorkEnvironmentSnapshot_Serialize }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; next?: never; replayed?: never; selected?: never; works?: never } | ({ kind: "applied"; command: WorkCommandId; applied_revision: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Serialize }) & { draft?: never; expected?: never; next?: never; selected?: never; works?: never } | ({ kind: "page"; works: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; replayed?: never; snapshot?: never };
+export type WorkEnvironmentReply_Serialize = ({ kind: "composer"; draft: WorkComposerDraft }) & { applied_revision?: never; applied_view_revision?: never; command?: never; expected?: never; held?: never; next?: never; replayed?: never; selected?: never; snapshot?: never; works?: never } | ({ kind: "checkpointed"; expected: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Serialize }) & { applied_revision?: never; command?: never; draft?: never; held?: never; next?: never; selected?: never; works?: never } | ({ kind: "snapshot"; snapshot: WorkEnvironmentSnapshot_Serialize }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; held?: never; next?: never; replayed?: never; selected?: never; works?: never } | ({ kind: "applied"; command: WorkCommandId; applied_revision: WorkRevision; applied_view_revision: WorkRevision; replayed: boolean; snapshot: WorkEnvironmentSnapshot_Serialize }) & { draft?: never; expected?: never; held?: never; next?: never; selected?: never; works?: never } | ({ kind: "page"; works: WorkEnvironmentSummary[]; next: WorkEnvironmentId | null; selected: WorkEnvironmentId | null; held: number }) & { applied_revision?: never; applied_view_revision?: never; command?: never; draft?: never; expected?: never; replayed?: never; snapshot?: never };
 
 export type WorkEnvironmentSnapshot = WorkEnvironmentSnapshot_Serialize | WorkEnvironmentSnapshot_Deserialize;
 
@@ -5619,6 +5786,7 @@ export type WorkEnvironmentSummary = {
 	searches: number,
 	pages: number,
 	pictures: number,
+	unreadable?: number,
 	/**  It holds nothing yet. */
 	empty: boolean,
 };
@@ -5823,7 +5991,7 @@ export type WorkExpectedOutput = {
 
 export type WorkFactKindV1 = "text" | "yes" | "no" | "partial" | "rating";
 
-export type WorkFailureV1 = "invalid" | "capacity" | "conflict" | "not_found" | "profile_unavailable" | "unavailable" | "shutdown" | "outcome_unknown" | "review_required";
+export type WorkFailureV1 = "invalid" | "capacity" | "conflict" | "running" | "corrupt_run" | "not_found" | "profile_unavailable" | "unavailable" | "shutdown" | "outcome_unknown" | "review_required";
 
 export type WorkFieldUpdateV1 = WorkFieldUpdateV1_Serialize | WorkFieldUpdateV1_Deserialize;
 

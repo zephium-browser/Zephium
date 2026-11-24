@@ -86,6 +86,8 @@ pub enum WorkError {
     Invalid,
     Capacity,
     Conflict,
+    Running,
+    CorruptRun,
     NotFound,
     ProfileUnavailable,
     Unavailable,

@@ -2,8 +2,7 @@
   import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
   import type { NoteView, ObjectActions } from "../../lib/board/types";
-  import Inline from "./Inline.svelte";
-  import { noteBlocks } from "./markdown";
+  import { Inline, noteBlocks } from "$features/objects";
   /**
    * Words written on the canvas itself: no card. Click to write, and the text
    * grows as it is written; it is Markdown in the notes store underneath.

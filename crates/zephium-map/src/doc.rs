@@ -274,12 +274,110 @@ pub struct Alternate {
     pub title: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Truncation {
+    Snapshot,
+    SourceBytes,
+    InputBytes,
+    ArenaElements,
+    ArenaDepth,
+    ArenaTextBytes,
+    ArenaAttributes,
+    ArenaTextRuns,
+    ArenaTree,
+    PendingText,
+    UnfinishedToken,
+    LiveHandles,
+    LiveMarkup,
+    Nodes,
+    Depth,
+    TextBytes,
+    NodeTextBytes,
+    UrlBytes,
+    AttributeBytes,
+    HeadItems,
+}
+
+impl Truncation {
+    pub const ALL: [Self; 20] = [
+        Self::Snapshot,
+        Self::SourceBytes,
+        Self::InputBytes,
+        Self::ArenaElements,
+        Self::ArenaDepth,
+        Self::ArenaTextBytes,
+        Self::ArenaAttributes,
+        Self::ArenaTextRuns,
+        Self::ArenaTree,
+        Self::PendingText,
+        Self::UnfinishedToken,
+        Self::LiveHandles,
+        Self::LiveMarkup,
+        Self::Nodes,
+        Self::Depth,
+        Self::TextBytes,
+        Self::NodeTextBytes,
+        Self::UrlBytes,
+        Self::AttributeBytes,
+        Self::HeadItems,
+    ];
+
+    pub const fn class(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::SourceBytes => "source_bytes",
+            Self::InputBytes => "input_bytes",
+            Self::ArenaElements => "arena_elements",
+            Self::ArenaDepth => "arena_depth",
+            Self::ArenaTextBytes => "arena_text_bytes",
+            Self::ArenaAttributes => "arena_attributes",
+            Self::ArenaTextRuns => "arena_text_runs",
+            Self::ArenaTree => "arena_tree",
+            Self::PendingText => "pending_text",
+            Self::UnfinishedToken => "unfinished_token",
+            Self::LiveHandles => "live_handles",
+            Self::LiveMarkup => "live_markup",
+            Self::Nodes => "nodes",
+            Self::Depth => "depth",
+            Self::TextBytes => "text_bytes",
+            Self::NodeTextBytes => "node_text_bytes",
+            Self::UrlBytes => "url_bytes",
+            Self::AttributeBytes => "attribute_bytes",
+            Self::HeadItems => "head_items",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Truncations(u32);
+
+impl Truncations {
+    pub fn insert(&mut self, reason: Truncation) {
+        self.0 |= 1 << reason as u32;
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub fn contains(self, reason: Truncation) -> bool {
+        self.0 & (1 << reason as u32) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Truncation> {
+        Truncation::ALL
+            .into_iter()
+            .filter(move |reason| self.contains(*reason))
+    }
+}
+
 pub struct Doc {
     page: Url,
     pub(crate) menu_links: std::collections::BTreeMap<usize, Vec<MenuLink>>,
     nodes: Vec<Node>,
     head: Head,
     truncated: bool,
+    truncations: Truncations,
 }
 pub(crate) struct MenuLink {
     pub url: Url,
@@ -304,6 +402,13 @@ impl Doc {
     pub fn body_truncated(&self) -> bool {
         self.truncated
     }
+    pub fn truncations(&self) -> Truncations {
+        self.truncations
+    }
+    pub fn record_body_truncation(&mut self, reason: Truncation) {
+        self.truncated = true;
+        self.truncations.insert(reason);
+    }
 }
 
 pub struct DocBuilder {
@@ -326,6 +431,7 @@ impl DocBuilder {
                 nodes: Vec::new(),
                 head: Head::default(),
                 truncated: false,
+                truncations: Truncations::default(),
             },
             limits,
             text_bytes: 0,
@@ -338,6 +444,20 @@ impl DocBuilder {
 
     pub fn mark_truncated(&mut self) {
         self.doc.truncated = true;
+    }
+
+    fn record_truncation(&mut self, reason: Truncation) {
+        self.doc.record_body_truncation(reason);
+    }
+
+    fn record_text_truncation(&mut self, node_room: usize) {
+        let total_room = self.limits.text_bytes as usize - self.text_bytes;
+        if node_room <= total_room {
+            self.record_truncation(Truncation::NodeTextBytes);
+        }
+        if total_room <= node_room {
+            self.record_truncation(Truncation::TextBytes);
+        }
     }
 
     pub fn push(&mut self, node: Node) -> Result<u32, DocError> {

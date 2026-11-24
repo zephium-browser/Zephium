@@ -8,7 +8,7 @@
   import Prose from "./Prose.svelte";
   import EntityCard from "./EntityCard.svelte";
   import Gallery from "./Gallery.svelte";
-  import Diagram from "./Diagram.svelte";
+  import { DiagramDrawing } from "$features/objects";
   import Table from "./Table.svelte";
   import Chart from "./Chart.svelte";
   import Comparison from "./Comparison.svelte";
@@ -102,7 +102,11 @@
     {:else if block.kind === "prose"}<Prose {block} {sources} onevidence={actions?.evidence} />
     {:else if block.kind === "entity"}<EntityCard entity={block.entity} {sources} {actions} wide />
     {:else if block.kind === "gallery"}<Gallery {block} {sources} {actions} {open} width={inner} />
-    {:else if block.kind === "diagram"}<Diagram {block} width={inner} {actions} />
+    {:else if block.kind === "diagram"}<DiagramDrawing
+        diagram={block.diagram}
+        width={inner}
+        ask={actions?.ask}
+      />
     {:else if block.kind === "table"}<Table {block} {actions} {open} />
     {:else if block.kind === "chart"}<Chart {block} width={inner} {actions} {open} />
     {:else if block.kind === "comparison"}<Comparison {block} {actions} {open} />

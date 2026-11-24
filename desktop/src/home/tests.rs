@@ -1,9 +1,13 @@
+use super::results::{Budgets, MAX_RESULTS_REREADS, RESULTS_READ_TIMEOUT};
 use super::*;
-use zephium_app::home::{HomePage, ResultsDocument};
+use zephium_app::home::{HomePage, ResultsDocument, ResultsRefusal};
 use zephium_core::home::{PageRow, Search};
 use zephium_core::ids::{ItemId, SpaceId};
 use zephium_core::ports::engine::PageHtml;
+use zephium_core::search::SearchEngine;
+use zephium_map::session::Failure;
 use zephium_map_driver::wire::{MapAlso, MapAlsoKind, MapEntry, MapNetwork, MapNotes, MapPlace};
+use zephium_map_driver::{Reading, ResultsPage, ResultsSource};
 
 fn place(seq: u32, slot: u8, title: &str) -> MapChange {
     MapChange::Place {
@@ -169,6 +173,8 @@ fn records(title: &str, host: &str, text: &str) -> HomeRecords {
     let space = SpaceId::generate();
     let tab = ItemId::generate();
     HomeRecords {
+        desk: None,
+        unsaved: Vec::new(),
         profile,
         space,
         searches: vec![Search {
@@ -322,6 +328,7 @@ fn a_full_window_refuses_a_map_until_one_has_finished() {
         maps.insert(
             MapId(id),
             LiveMap {
+                private: false,
                 search: SearchId(id),
                 window: 1,
                 profile: ProfileId::generate(),
@@ -357,7 +364,10 @@ fn shell(answers: Answers, sent: Arc<Mutex<Vec<&'static str>>>) -> Dispatch {
             return false;
         };
         let (name, done) = match *command {
-            HomeCommand::ReadResults { done, .. } => ("results", Some(done)),
+            HomeCommand::ReadResults { ready, done, .. } => {
+                ready.finish(());
+                ("results", Some(done))
+            }
             HomeCommand::ReadAgain { done, .. } => ("again", Some(done)),
             HomeCommand::ReadAbandoned { .. } => ("abandoned", None),
             _ => ("other", None),
@@ -389,9 +399,12 @@ fn source(dispatch: Dispatch, timeout: Duration) -> ShellResults {
         map: MapId(3),
         engine: SearchEngine::DuckDuckGo,
         query: "acme".into(),
-        timeout,
-        interval: Duration::from_millis(1),
-        elapsed: Arc::default(),
+        budgets: Budgets {
+            read: timeout,
+            interval: Duration::from_millis(1),
+            ..Budgets::default()
+        },
+        stats: Arc::default(),
     }
 }
 
@@ -408,7 +421,7 @@ fn a_results_page_is_read_again_until_it_has_drawn_its_results() {
     let drawn = "<main><article><h2><a href='https://acme.com/'>Acme</a></h2></article></main>";
     let answers: Answers = Arc::new(Mutex::new(vec![
         document("<main></main>"),
-        document("<main><script>draw()</script></main>"),
+        document("<main><p>Loading…</p></main>"),
         document(drawn),
     ]));
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -457,6 +470,107 @@ fn an_unanswered_read_times_out_and_tells_the_shell() {
 }
 
 #[test]
+fn an_unchanged_draw_stops_after_the_second_read() {
+    let answers = Arc::new(Mutex::new(vec![
+        document("<main><p>Loading…</p><script>change(1)</script></main>"),
+        document("<main><p>Loading…</p><script>change(2)</script></main>"),
+    ]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers, sent.clone()), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert!(run(results.load(url)).is_ok());
+    assert_eq!(*sent.lock().unwrap(), ["results", "again", "abandoned"]);
+    let stats = results.stats.lock().unwrap();
+    assert_eq!((stats.asked, stats.answered, stats.rereads), (2, 2, 1));
+}
+
+#[test]
+fn changing_draws_stop_at_the_retry_limit() {
+    let answers = Arc::new(Mutex::new(
+        (0..=MAX_RESULTS_REREADS)
+            .map(|n| document(&format!("<main><p>Loading {n}</p></main>")))
+            .collect(),
+    ));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers.clone(), sent), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert!(run(results.load(url)).is_ok());
+    assert!(answers.lock().unwrap().is_empty());
+    let stats = results.stats.lock().unwrap();
+    assert_eq!(stats.rereads, MAX_RESULTS_REREADS);
+    assert_eq!(stats.asked, MAX_RESULTS_REREADS + 1);
+}
+
+#[test]
+fn a_native_refusal_returns_its_class_without_waiting_or_retrying() {
+    use zephium_core::ports::engine::DocumentReadRefusal;
+
+    let answers = Arc::new(Mutex::new(vec![Err(ResultsRefusal::Document(
+        DocumentReadRefusal::CallbackDropped,
+    ))]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let results = source(shell(answers, sent.clone()), RESULTS_READ_TIMEOUT);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Unavailable));
+    assert_eq!(*sent.lock().unwrap(), ["results", "abandoned"]);
+    let stats = results.stats.lock().unwrap();
+    assert_eq!((stats.asked, stats.answered, stats.rereads), (1, 0, 0));
+    assert_eq!(stats.dropped, [("callback_dropped", 1)].into());
+}
+
+#[test]
+fn load_and_read_timeouts_have_independent_budgets() {
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    let retained = Arc::new(Mutex::new(Vec::new()));
+    let silent: Dispatch = Arc::new(move |command| {
+        retained.lock().unwrap().push(command);
+        true
+    });
+    let mut results = source(silent, RESULTS_READ_TIMEOUT);
+    results.budgets.load = Duration::from_millis(20);
+    assert_eq!(run(results.load(url.clone())).err(), Some(Failure::Timeout));
+    {
+        let stats = results.stats.lock().unwrap();
+        assert_eq!(stats.asked, 0);
+        assert_eq!(stats.dropped, [("load_timeout", 1)].into());
+    }
+
+    let slow: Dispatch = Arc::new(move |command| {
+        if let Command::Home(command) = command {
+            if let HomeCommand::ReadResults { ready, done, .. } = *command {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    ready.finish(());
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    done.finish(document("<main></main>"));
+                });
+            }
+        }
+        true
+    });
+    let results = source(slow, Duration::from_millis(10));
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Timeout));
+    let stats = results.stats.lock().unwrap();
+    assert_eq!(stats.asked, 1);
+    assert_eq!(stats.dropped, [("read_timeout", 1)].into());
+}
+
+#[test]
+fn a_retry_cannot_start_after_the_read_budget() {
+    let answers = Arc::new(Mutex::new(vec![document("<main></main>")]));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut results = source(shell(answers, sent.clone()), Duration::from_millis(250));
+    results.budgets.interval = Duration::from_secs(1);
+    let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
+    assert_eq!(run(results.load(url)).err(), Some(Failure::Timeout));
+    assert_eq!(*sent.lock().unwrap(), ["results", "abandoned"]);
+    assert_eq!(
+        results.stats.lock().unwrap().dropped,
+        [("retry_timeout", 1)].into()
+    );
+}
+
+#[test]
 fn malformed_ids_never_name_a_search() {
     for raw in [
         "",
@@ -496,7 +610,7 @@ fn only_the_main_window_may_ask_for_home() {
     }
     let source = include_str!("../home.rs");
     let commands: Vec<&str> = source.split("#[tauri::command]").skip(1).collect();
-    assert_eq!(commands.len(), 6);
+    assert_eq!(commands.len(), 7);
     for command in commands {
         let body = &command[..command.find("\n}\n").unwrap()];
         assert!(
@@ -506,6 +620,28 @@ fn only_the_main_window_may_ask_for_home() {
     }
     assert!(source.contains("if !authorize(caller, HOME_POLICY, name) {"));
     assert_eq!(source.matches("CallerPolicy::").count(), 1);
+}
+
+#[test]
+fn a_persisted_page_row_cannot_project_its_address_as_an_entry() {
+    use zephium_core::home::PageRow;
+    for entry in ["https://example.com/?text=sensitive", "../file", ""] {
+        let row = PageRow {
+            slot: 0,
+            entry: entry.into(),
+        };
+        assert_eq!(super::shown_row(Some(&row)), (None, None));
+    }
+    let row = PageRow {
+        slot: SLOTS - 1,
+        entry: "a".repeat(zephium_core::work::desk::MAX_DESK_ROW_ENTRY_BYTES),
+    };
+    assert_eq!(super::shown_row(Some(&row)).0, Some(SLOTS - 1));
+    let too_long = PageRow {
+        slot: row.slot,
+        entry: format!("{}a", row.entry),
+    };
+    assert_eq!(super::shown_row(Some(&too_long)), (None, None));
 }
 
 #[test]
@@ -630,6 +766,7 @@ fn live_runtime() -> tokio::runtime::Runtime {
 
 fn live(search: u64, driver: Option<Driver>) -> LiveMap {
     LiveMap {
+        private: false,
         search: SearchId(search),
         window: 1,
         profile: ProfileId::generate(),
@@ -813,4 +950,88 @@ fn an_accepted_inside_streams_its_content_with_no_waiting_mark_first() {
     ));
     let folded = host.view(MapId(5)).unwrap();
     assert_eq!(folded.seq, after.last().map(MapChange::seq));
+}
+
+#[test]
+fn desk_arguments_are_bounded_before_owned_intent_decoding() {
+    use super::decode_desk_intent;
+    use serde_json::json;
+    use zephium_core::work::{
+        desk::MAX_DESK_FIND_QUERY_BYTES, environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkError,
+    };
+
+    let space = SpaceId::from(0xabc).to_string();
+    let id = zephium_core::work::WorkEnvironmentId::from(0xdef).to_string();
+    for (mut intent, field) in [
+        (
+            json!({"kind":"create","title":"t".repeat(MAX_ENVIRONMENT_TITLE_BYTES)}),
+            "title",
+        ),
+        (
+            json!({"kind":"rename","id":id,"revision":"1","title":"é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2)}),
+            "title",
+        ),
+        (
+            json!({"kind":"find","query":"q".repeat(MAX_DESK_FIND_QUERY_BYTES),"limit":1}),
+            "query",
+        ),
+        (
+            json!({"kind":"held_list","after":i64::MIN.to_string(),"limit":1}),
+            "after",
+        ),
+        (
+            json!({"kind":"held_delete","key":i64::MIN.to_string(),"confirmation":"1"}),
+            "key",
+        ),
+        (
+            json!({"kind":"held_move","key":"1","confirmation":"1","space":space}),
+            "space",
+        ),
+        (json!({"kind":"list","after":id,"limit":1}), "after"),
+        (json!({"kind":"open","id":id}), "id"),
+        (json!({"kind":"open_page","desk":id,"page":id}), "page"),
+        (
+            json!({"kind":"delete","id":id,"confirmation":i64::MAX.to_string()}),
+            "confirmation",
+        ),
+    ] {
+        assert!(decode_desk_intent(Some(&intent)).is_ok(), "{field}");
+        intent[field] = json!(format!("{}x", intent[field].as_str().unwrap()));
+        assert!(
+            matches!(decode_desk_intent(Some(&intent)), Err(WorkError::Capacity)),
+            "{field}"
+        );
+    }
+    assert!(decode_desk_intent(Some(&json!({"kind":"confirm_delete","id":id}))).is_ok());
+    assert!(matches!(
+        decode_desk_intent(Some(&json!({"kind":"confirm_deletex","id":id}))),
+        Err(WorkError::Capacity)
+    ));
+    for intent in [
+        json!({"kind":"open","id":id.to_ascii_lowercase()}),
+        json!({"kind":"held_move","key":"1","confirmation":"1","space":space.to_ascii_lowercase()}),
+        json!({"kind":"held_list","after":"01","limit":1}),
+        json!({"kind":"held_list","after":"+1","limit":1}),
+        json!({"kind":"held_delete","key":"-0","confirmation":"1"}),
+        json!({"kind":"held_delete","key":"-9223372036854775809","confirmation":"1"}),
+        json!({"kind":"create","title":[]}),
+        json!({"kind":"create","title":"valid","extra":{}}),
+    ] {
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn the_snapshot_marks_an_unsaved_search_even_without_desk_contents() {
+    let mut records = records("Page", "example.com", "Example");
+    let host = idle_host();
+    assert!(!snapshot(&host, records.clone()).searches[0].unsaved);
+    records.unsaved.push(records.searches[0].id);
+    let projected = snapshot(&host, records);
+    assert!(projected.desk.is_none());
+    assert!(projected.searches[0].unsaved);
+    assert!(!projected.searches[0].failed);
 }

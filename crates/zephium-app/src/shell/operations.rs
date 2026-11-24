@@ -559,6 +559,7 @@ impl Shell {
                 OperationReason::ItemLimitReached,
             );
         }
+        self.desk_track_new_tab(id);
         let effects = self.items.navigate(id, &input);
         mutation_result(self.commit(effects))
     }
@@ -687,6 +688,7 @@ impl Shell {
         else {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         };
+        self.desk_track_home_navigation(id);
         if let Some(context) = self
             .search
             .context

@@ -161,15 +161,39 @@ fn erased(reply: Result<DeskReply, WorkError>) -> DeskErasure {
 }
 
 fn delete(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError> {
+    delete_confirmed(hub, desk, desk.revision)
+}
+
+fn delete_confirmed(
+    hub: &mut Hub,
+    desk: &WorkEnvironmentSnapshot,
+    expected: WorkRevision,
+) -> Result<DeskReply, WorkError> {
     call(
         hub,
         profile_number(desk),
         DeskCall::Delete {
             id: desk.id,
             space: desk.space,
-            expected: desk.revision,
+            expected,
         },
     )
+}
+
+fn read_confirmation(
+    hub: &mut Hub,
+    desk: &WorkEnvironmentSnapshot,
+) -> Result<WorkRevision, WorkError> {
+    let DeskReply::Desk(record) = call(hub, profile_number(desk), DeskCall::Read { id: desk.id })?
+    else {
+        panic!("record")
+    };
+    Ok(record.revision)
+}
+
+fn delete_current(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> Result<DeskReply, WorkError> {
+    let expected = read_confirmation(hub, desk)?;
+    delete_confirmed(hub, desk, expected)
 }
 
 fn objective(hub: &mut Hub, profile: u128, id: u128) -> WorkSnapshot {
@@ -375,22 +399,24 @@ fn picture_path(
     desk_dir(hub, profile, desk).join(format!("{}.png", name.as_str()))
 }
 
-fn media(hub: &mut Hub, id: u128, content: &[u8], fetched: bool, related: &[ResourceId]) -> String {
+fn media(hub: &mut Hub, id: u128, width: u32, fetched: bool, related: &[ResourceId]) -> String {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(content));
+    let height = 2;
+    let content = png(width, height);
+    let digest = format!("{:x}", Sha256::digest(&content));
     hub.media
         .as_ref()
         .unwrap()
-        .put(P1.into(), &digest, content)
+        .put(P1.into(), &digest, &content)
         .unwrap();
     let origin = if fetched {
-        serde_json::json!({"kind":"fetched","url":"https://img.example/a.png","observed_at":"1"})
+        serde_json::json!({"kind":"fetched","url":"https://example.com/a.png","observed_at":"2026-11-23"})
     } else {
         serde_json::json!({"kind":"imported"})
     };
     let body = serde_json::json!({
         "title":"Picture","pinned":false,
-        "content":{"kind":"media","asset":{"version":1,"kind":"image","mime":"image/png","bytes":content.len(),"digest":digest,"name":"a.png","origin":origin}},
+        "content":{"kind":"media","asset":{"version":1,"kind":"image","mime":"image/png","bytes":content.len(),"digest":digest,"name":"a.png","origin":origin,"width":width,"height":height}},
         "related":related.iter().map(ToString::to_string).collect::<Vec<_>>()
     });
     sql(
@@ -457,7 +483,7 @@ fn deleting_one_of_two_desks_sharing_an_objective_keeps_it_its_runs_and_the_othe
     let runs = executions(&mut hub, shared.id);
     assert_eq!(runs, 1);
 
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert_eq!(erasure.desks, vec![a.id]);
     assert!(erasure.works.is_empty() && erasure.media.is_empty());
     assert!(!erasure.files_pending && !erasure.more);
@@ -483,7 +509,7 @@ fn an_exclusive_objective_goes_with_its_desk_and_a_running_one_refuses_everythin
         WorkEnvironmentReference::Objective { objective: idle.id },
     )
     .unwrap();
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert_eq!(erasure.works, vec![idle.id]);
     assert!(!work_exists(&mut hub, P1, idle.id));
     assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
@@ -499,7 +525,7 @@ fn an_exclusive_objective_goes_with_its_desk_and_a_running_one_refuses_everythin
     )
     .unwrap();
     let picture = pictured(&mut hub, &c, 9);
-    assert_eq!(delete(&mut hub, &c).err(), Some(WorkError::Conflict));
+    assert_eq!(delete_current(&mut hub, &c).err(), Some(WorkError::Running));
     assert!(desk_row(&mut hub, P1, c.id));
     assert!(work_exists(&mut hub, P1, running.id));
     assert_eq!(executions(&mut hub, running.id), 1);
@@ -516,15 +542,94 @@ fn an_exclusive_objective_goes_with_its_desk_and_a_running_one_refuses_everythin
 }
 
 #[test]
+fn a_corrupt_run_refuses_ordinary_and_held_deletion() {
+    let (_temp, mut hub) = fixture();
+    let work = running_objective(&mut hub, 62);
+    let desk = new_desk(&mut hub, P1, 3);
+    let desk = add(
+        &mut hub,
+        &desk,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    let picture = pictured(&mut hub, &desk, 9);
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE work_executions SET body='{}' WHERE work_id=?1",
+        &[&work.id.to_string()],
+    );
+    assert_eq!(
+        delete_current(&mut hub, &desk).err(),
+        Some(WorkError::CorruptRun)
+    );
+    let intent = hold_desk_with_unreadable_body(&mut hub, desk.id);
+    assert_eq!(
+        call(&mut hub, P1, intent).err(),
+        Some(WorkError::CorruptRun)
+    );
+    assert!(desk_row(&mut hub, P1, desk.id));
+    assert_eq!(executions(&mut hub, work.id), 1);
+    assert!(picture.is_file());
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
+}
+
+fn hold_desk_with_unreadable_body(hub: &mut Hub, id: WorkEnvironmentId) -> DeskCall {
+    sql(
+        hub,
+        P1,
+        "UPDATE work_environments SET indexed=0,body='{}' WHERE id=?1",
+        &[&id.to_string()],
+    );
+    let DeskReply::Held { desks, .. } = call(
+        hub,
+        P1,
+        DeskCall::HeldList {
+            after: None,
+            limit: 1,
+        },
+    )
+    .unwrap() else {
+        panic!("held desk list");
+    };
+    let held = &desks[0];
+    assert_eq!(held.id, Some(id));
+    DeskCall::HeldDelete {
+        key: held.key,
+        expected: held.confirmation,
+    }
+}
+
+#[test]
+fn a_running_work_refuses_held_desk_deletion() {
+    let (_temp, mut hub) = fixture();
+    let work = running_objective(&mut hub, 62);
+    let desk = new_desk(&mut hub, P1, 3);
+    let desk = add(
+        &mut hub,
+        &desk,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    let picture = pictured(&mut hub, &desk, 9);
+    let intent = hold_desk_with_unreadable_body(&mut hub, desk.id);
+    assert_eq!(call(&mut hub, P1, intent).err(), Some(WorkError::Running));
+    assert!(desk_row(&mut hub, P1, desk.id));
+    assert_eq!(executions(&mut hub, work.id), 1);
+    assert!(picture.is_file());
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
+}
+
+#[test]
 fn only_fetched_media_no_one_else_holds_goes_and_imported_media_and_folders_stay() {
     let (temp, mut hub) = fixture();
     let a = new_desk(&mut hub, P1, 3);
     let b = new_desk(&mut hub, P1, 3);
-    let only = media(&mut hub, 71, b"only-here", true, &[]);
-    let shared = media(&mut hub, 72, b"shared", true, &[]);
-    let imported = media(&mut hub, 73, b"imported", false, &[]);
-    let linked = media(&mut hub, 74, b"linked", true, &[]);
-    media(&mut hub, 75, b"note", false, &[ResourceId::from(74)]);
+    let only = media(&mut hub, 71, 3, true, &[]);
+    let shared = media(&mut hub, 72, 4, true, &[]);
+    let imported = media(&mut hub, 73, 5, false, &[]);
+    let linked = media(&mut hub, 74, 6, true, &[]);
+    media(&mut hub, 75, 7, false, &[ResourceId::from(74)]);
     let folder = temp.path().join("granted");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("plan.txt"), b"kept").unwrap();
@@ -563,7 +668,7 @@ fn only_fetched_media_no_one_else_holds_goes_and_imported_media_and_folders_stay
             .blob_path(P1.into(), digest)
             .unwrap()
     };
-    let erasure = erased(delete(&mut hub, &desk));
+    let erasure = erased(delete_current(&mut hub, &desk));
     assert_eq!(erasure.media, vec![only.clone()]);
     assert!(!resource(&mut hub, 71));
     for kept in [72, 73, 74, 75] {
@@ -589,7 +694,7 @@ fn another_profiles_directory_with_the_same_desk_name_survives() {
         b"theirs",
     )
     .unwrap();
-    erased(delete(&mut hub, &a));
+    erased(delete_current(&mut hub, &a));
     assert!(!desk_dir(&hub, P1, a.id).exists());
     assert_eq!(
         std::fs::read(other.join("0123456789abcdef0123456789abcdef.png")).unwrap(),
@@ -610,7 +715,7 @@ fn a_linked_desk_directory_fails_closed_and_stays_journaled() {
     let dir = desk_dir(&hub, P1, a.id);
     std::fs::remove_dir_all(&dir).unwrap();
     std::os::unix::fs::symlink(&outside, &dir).unwrap();
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert!(erasure.files_pending);
     assert!(!desk_row(&mut hub, P1, a.id));
     assert_eq!(std::fs::read(outside.join(&name)).unwrap(), b"outside");
@@ -630,6 +735,11 @@ fn a_linked_desk_directory_fails_closed_and_stays_journaled() {
 #[test]
 fn a_crash_between_commit_and_unlink_completes_on_reopen() {
     let (temp, mut hub) = fixture();
+    let count = |hub: &Hub, profile, query| {
+        hub.profiles[&ProfileId::from(profile)]
+            .query_row(query, [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
     let idle = objective(&mut hub, P1, 63);
     let a = new_desk(&mut hub, P1, 3);
     let a = add(
@@ -651,22 +761,130 @@ fn a_crash_between_commit_and_unlink_completes_on_reopen() {
         height: 2,
     };
     frames.put(P1.into(), &record, &png(3, 2)).unwrap();
+    #[cfg(feature = "work-execution")]
+    adversarial_tests::seed_work_picture(&mut hub, &idle);
     STOP_AFTER_ERASURE_COMMIT.with(|stop| stop.set(true));
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert!(erasure.files_pending);
     assert!(picture.is_file());
     assert_eq!(frames.list(P1.into(), idle.id).len(), 1);
-    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 1);
-    drop(hub);
-    let mut hub = open(temp.path());
+    assert_eq!(count(&hub, P1, "SELECT count(*) FROM desk_erasure"), 1);
     assert_eq!(
-        count(&mut hub, P1, "SELECT count(*) FROM desk_erasure_works"),
+        count(
+            &hub,
+            P1,
+            "SELECT count(*) FROM desk_erasure_works WHERE media_done=0"
+        ),
         usize::from(cfg!(feature = "work-execution")) as i64
     );
+    drop(hub);
+    let mut hub = open(temp.path());
+    hub.profile_conn(P1.into()).unwrap();
     assert!(!picture.exists() && !desk_dir(&hub, P1, a.id).exists());
     assert!(frames.list(P1.into(), idle.id).is_empty());
-    call(&mut hub, P1, DeskCall::OwnerOf { objective: idle.id }).unwrap();
-    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
+    #[cfg(feature = "work-execution")]
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &idle), 0);
+    assert_eq!(count(&hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
+}
+
+fn pending_record_cleanup(hub: &mut Hub, desk: &WorkEnvironmentSnapshot) -> WorkSnapshot {
+    let work = objective(hub, P1, 80);
+    let desk = add(
+        hub,
+        desk,
+        WorkEnvironmentReference::Objective { objective: work.id },
+    )
+    .unwrap();
+    adversarial_tests::seed_work_picture(hub, &work);
+    hub.meta
+        .execute_batch(
+            "CREATE TEMP TRIGGER pause_record_cleanup BEFORE DELETE ON work_record_media
+         BEGIN SELECT RAISE(ABORT,'test cleanup paused'); END;",
+        )
+        .unwrap();
+    assert!(erased(delete_current(hub, &desk)).files_pending);
+    assert_eq!(adversarial_tests::protected_picture_count(hub, &work), 1);
+    hub.meta
+        .execute_batch("DROP TRIGGER pause_record_cleanup")
+        .unwrap();
+    work
+}
+
+#[test]
+fn a_desk_write_retries_pending_cleanup() {
+    let (_temp, mut hub) = fixture();
+    let kept = new_desk(&mut hub, P1, 3);
+    let erased = new_desk(&mut hub, P1, 3);
+    let work = pending_record_cleanup(&mut hub, &erased);
+
+    save_search_on(&mut hub, &kept, 1, "saved");
+
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &work), 0);
+}
+
+#[test]
+fn opening_a_desk_retries_pending_cleanup() {
+    let (_temp, mut hub) = fixture();
+    let kept = new_desk(&mut hub, P1, 3);
+    let erased = new_desk(&mut hub, P1, 3);
+    let work = pending_record_cleanup(&mut hub, &erased);
+
+    environment(&mut hub, P1, WorkEnvironmentCall::Open { id: kept.id }).unwrap();
+
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &work), 0);
+}
+
+#[test]
+fn a_profile_maintenance_turn_retries_pending_cleanup() {
+    let (_temp, mut hub) = fixture();
+    let erased = new_desk(&mut hub, P1, 3);
+    let work = pending_record_cleanup(&mut hub, &erased);
+
+    hub.profile_conn(P1.into()).unwrap();
+
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &work), 0);
+}
+
+#[test]
+fn repeated_desk_reads_leave_pending_cleanup_and_write_nothing() {
+    let (_temp, mut hub) = fixture();
+    let kept = new_desk(&mut hub, P1, 3);
+    let picture = pictured(&mut hub, &kept, 7);
+    let name = DeskPictureName::of(&DeskPictureNode::Results {
+        search: SearchId(7),
+    })
+    .unwrap();
+    let erased = new_desk(&mut hub, P1, 3);
+    let work = pending_record_cleanup(&mut hub, &erased);
+    let changes = |hub: &Hub| {
+        (
+            hub.meta.total_changes(),
+            hub.profiles[&kept.profile].total_changes(),
+        )
+    };
+    let before = changes(&hub);
+
+    for _ in 0..1_000 {
+        assert!(matches!(
+            call(
+                &mut hub,
+                P1,
+                DeskCall::PictureRead {
+                    environment: kept.id,
+                    name: name.clone(),
+                }
+            ),
+            Ok(DeskReply::Picture { .. })
+        ));
+        assert!(matches!(
+            call(&mut hub, P1, DeskCall::Contents { id: kept.id }),
+            Ok(DeskReply::Contents(_))
+        ));
+    }
+
+    assert_eq!(changes(&hub), before);
+    assert_eq!(adversarial_tests::protected_picture_count(&hub, &work), 1);
+    assert!(picture.is_file());
 }
 
 #[test]
@@ -806,13 +1024,19 @@ fn startup_tidying_needs_a_restored_session_and_deletes_only_missing_spaces() {
     let (temp, mut hub) = fixture();
     let kept = new_desk(&mut hub, P1, 3);
     let gone = new_desk(&mut hub, P1, 4);
-    let young = new_desk(&mut hub, P1, 4);
     let theirs = new_desk(&mut hub, P2, 5);
+    drop(hub);
+    let mut hub = open(temp.path());
+    let young = new_desk(&mut hub, P1, 4);
     sql(
         &mut hub,
         P1,
-        "UPDATE work_environments SET created_ms=1 WHERE id IN (?1,?2)",
-        &[&gone.id.to_string(), &kept.id.to_string()],
+        "UPDATE work_environments SET created_ms=1 WHERE id IN (?1,?2,?3)",
+        &[
+            &gone.id.to_string(),
+            &kept.id.to_string(),
+            &young.id.to_string(),
+        ],
     );
     hub.save(&sessions(&[(3, P1), (5, P2)])).unwrap();
 
@@ -887,7 +1111,7 @@ fn unregistered_profiles_are_refused_and_write_nothing() {
 
 #[test]
 fn untouched_desks_are_removed_and_anything_done_keeps_a_desk() {
-    let (_temp, mut hub) = fixture();
+    let (temp, mut hub) = fixture();
     let left = new_desk(&mut hub, P1, 3);
     let searched = new_desk(&mut hub, P1, 3);
     save_search_on(&mut hub, &searched, 7, "ramen");
@@ -911,6 +1135,9 @@ fn untouched_desks_are_removed_and_anything_done_keeps_a_desk() {
     }
     let front = new_desk(&mut hub, P1, 3);
     let behind = new_desk(&mut hub, P1, 3);
+    // Only desks from an earlier process start are old enough.
+    drop(hub);
+    let mut hub = open(temp.path());
     let fresh = new_desk(&mut hub, P1, 3);
     sql(
         &mut hub,
@@ -967,7 +1194,7 @@ fn find_matches_titles_searches_and_page_titles_in_one_space() {
     assert!(found(&mut hub, "osaka", true) == Ok(vec![]));
     assert!(found(&mut hub, "\"*) OR (", true) == Ok(vec![]));
     assert!(found(&mut hub, "ram", false) == Err(WorkError::NotFound));
-    erased(delete(&mut hub, &a));
+    erased(delete_current(&mut hub, &a));
     assert!(found(&mut hub, "ram", true) == Ok(vec![]));
     assert_eq!(
         count(
@@ -1105,6 +1332,9 @@ fn old_frames_move_under_their_desk_and_orphans_go() {
         .put(P1.into(), &record(owned.id, 1), &png(3, 2))
         .unwrap();
     frames
+        .put(P1.into(), &record(owned.id, 5), &png(5, 2))
+        .unwrap();
+    frames
         .put(P1.into(), &record(owned.id, 2), b"not a png")
         .unwrap();
     frames
@@ -1116,13 +1346,23 @@ fn old_frames_move_under_their_desk_and_orphans_go() {
     let DeskReply::Imported {
         moved,
         dropped,
+        kept,
         more,
     } = call(&mut hub, P1, DeskCall::ImportFrames).unwrap()
     else {
         panic!("imported")
     };
-    assert_eq!((moved, dropped, more), (1, 2, false));
-    assert!(frames.list(P1.into(), owned.id).is_empty());
+    // The unusable frame of a held, live work stays where it was.
+    assert_eq!((moved, dropped, kept, more), (2, 1, 2, false));
+    let unusable = root(&hub)
+        .join("work-frames")
+        .join(ProfileId::from(P1).to_string())
+        .join(format!(
+            "{}-{}.json",
+            WorkAttemptId::from(2),
+            WorkStepId::from(102)
+        ));
+    assert!(unusable.is_file());
     assert!(frames.list(P1.into(), 99.into()).is_empty());
     assert_eq!(frames.list(P1.into(), loose.id).len(), 1);
     let DeskReply::Pictures(pictures) =
@@ -1130,26 +1370,26 @@ fn old_frames_move_under_their_desk_and_orphans_go() {
     else {
         panic!("pictures")
     };
-    assert_eq!(pictures.len(), 1);
-    assert!(
-        pictures[0].node
-            == DeskPictureNode::Frame {
-                attempt: 1.into(),
-                step: 101.into()
-            }
-    );
-    let DeskReply::Picture { bytes, .. } = call(
-        &mut hub,
-        P1,
-        DeskCall::PictureRead {
-            environment: a.id,
-            name: pictures[0].name.clone(),
-        },
-    )
-    .unwrap() else {
-        panic!("picture")
-    };
-    assert_eq!(bytes.0, png(3, 2));
+    assert_eq!(pictures.len(), 2);
+    for (attempt, step, width) in [(1, 101, 3), (5, 105, 5)] {
+        let node = DeskPictureNode::Frame {
+            attempt: attempt.into(),
+            step: step.into(),
+        };
+        let entry = pictures.iter().find(|entry| entry.node == node).unwrap();
+        let DeskReply::Picture { bytes, .. } = call(
+            &mut hub,
+            P1,
+            DeskCall::PictureRead {
+                environment: a.id,
+                name: entry.name.clone(),
+            },
+        )
+        .unwrap() else {
+            panic!("picture");
+        };
+        assert_eq!(bytes.0, png(width, 2));
+    }
 }
 
 #[test]
@@ -1364,8 +1604,12 @@ fn pictures_are_checked_named_by_node_and_read_back_exactly() {
         },
     )
     .unwrap();
+    // Each replacement is a new version; the replaced files are gone.
     assert!(!picture_path(&hub, P1, a.id, &name).exists());
-    let jpeg_path = desk_dir(&hub, P1, a.id).join(format!("{}.jpg", name.as_str()));
+    assert!(!desk_dir(&hub, P1, a.id)
+        .join(format!("{}.1.png", name.as_str()))
+        .exists());
+    let jpeg_path = desk_dir(&hub, P1, a.id).join(format!("{}.2.jpg", name.as_str()));
     assert!(jpeg_path.is_file());
     std::fs::write(&jpeg_path, b"\xff\xd8\xff").unwrap();
     assert_eq!(read(&mut hub).err(), Some(WorkError::NotFound));
@@ -1382,6 +1626,7 @@ fn pictures_are_checked_named_by_node_and_read_back_exactly() {
 fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
     let (_temp, mut hub) = fixture();
     let a = new_desk(&mut hub, P1, 3);
+    let stale = read_confirmation(&mut hub, &a).unwrap();
     let renamed = change(
         &mut hub,
         &a,
@@ -1390,13 +1635,17 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
         },
     )
     .unwrap();
-    assert_eq!(delete(&mut hub, &a).err(), Some(WorkError::Conflict));
+    assert_eq!(
+        delete_confirmed(&mut hub, &a, stale).err(),
+        Some(WorkError::Conflict)
+    );
+    let expected = read_confirmation(&mut hub, &renamed).unwrap();
     let elsewhere = WorkEnvironmentSnapshot {
         space: 4.into(),
         ..renamed.clone()
     };
     assert_eq!(
-        delete(&mut hub, &elsewhere).err(),
+        delete_confirmed(&mut hub, &elsewhere, expected).err(),
         Some(WorkError::NotFound)
     );
     assert_eq!(
@@ -1406,7 +1655,7 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
             DeskCall::Delete {
                 id: renamed.id,
                 space: renamed.space,
-                expected: renamed.revision,
+                expected,
             },
             false,
         )
@@ -1424,8 +1673,11 @@ fn deletion_refuses_stale_revisions_other_spaces_and_live_spaces() {
         Some(WorkError::Conflict)
     );
     assert!(desk_row(&mut hub, P1, a.id));
-    assert_eq!(delete(&mut hub, &renamed).err(), None);
-    assert_eq!(delete(&mut hub, &renamed).err(), Some(WorkError::NotFound));
+    assert_eq!(delete_confirmed(&mut hub, &renamed, expected).err(), None);
+    assert_eq!(
+        delete_confirmed(&mut hub, &renamed, expected).err(),
+        Some(WorkError::NotFound)
+    );
 }
 
 #[test]
@@ -1435,6 +1687,8 @@ fn a_space_is_erased_a_batch_at_a_time() {
         new_desk(&mut hub, P1, 4);
     }
     let other = new_desk(&mut hub, P1, 3);
+    // The Space is removed in a committed session before its desks go.
+    hub.save(&sessions(&[(3, P1), (5, P2)])).unwrap();
     let space = |hub: &mut Hub| {
         erased(call_with(
             hub,
@@ -1485,7 +1739,19 @@ fn a_profile_holds_at_most_2048_desks() {
 }
 
 fn v41() -> Connection {
-    let mut conn = Connection::open_in_memory().unwrap();
+    migrate_to_v41(Connection::open_in_memory().unwrap())
+}
+
+fn registered_v41() -> (tempfile::TempDir, Connection) {
+    let (temp, hub) = fixture();
+    drop(hub);
+    let path = temp
+        .path()
+        .join(format!("profile-{}.sqlite", ProfileId::from(P1)));
+    (temp, migrate_to_v41(Connection::open(path).unwrap()))
+}
+
+fn migrate_to_v41(mut conn: Connection) -> Connection {
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     let at = crate::migrations::PROFILE
         .iter()
@@ -1520,7 +1786,9 @@ type DeskRow = (String, i64, i64, bool, bool);
 
 #[test]
 fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
-    let mut conn = v41();
+    use crate::migrations::{apply, validate_current, PROFILE};
+
+    let (temp, mut conn) = registered_v41();
     let shared: WorkId = 80.into();
     legacy_work(&conn, shared, 5_000_000);
     let desk = |id: u128, title: &str, elements: Vec<WorkEnvironmentReference>| {
@@ -1572,7 +1840,9 @@ fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
         [],
     )
     .unwrap();
-    crate::migrations::apply(&mut conn, crate::migrations::PROFILE).unwrap();
+    let v42 = &PROFILE[..PROFILE.partition_point(|migration| migration.version <= 42)];
+    apply(&mut conn, v42).unwrap();
+    assert_eq!(validate_current(&conn, v42).unwrap(), 42);
     let refs = |conn: &Connection| {
         conn.prepare("SELECT environment_id,kind,target FROM work_environment_refs ORDER BY 1,2,3")
             .unwrap()
@@ -1640,10 +1910,22 @@ fn v42_derives_references_times_and_find_rows_from_every_v41_desk() {
     assert_eq!(refs(&conn), derived);
     assert_eq!(rows(&conn), stored);
     assert_eq!(finds(&conn, "kyoto"), 1);
+
+    apply(&mut conn, PROFILE).unwrap();
     assert_eq!(
-        crate::migrations::validate_current(&conn, crate::migrations::PROFILE).unwrap(),
-        42
+        validate_current(&conn, PROFILE).unwrap(),
+        PROFILE.last().unwrap().version
     );
+    assert_eq!(refs(&conn), derived);
+    assert!(rows(&conn).iter().all(|(_, _, _, indexed, _)| !indexed));
+    assert_eq!(finds(&conn, "kyoto"), 1);
+    drop(conn);
+
+    let mut hub = open(temp.path());
+    let conn = hub.profile_conn(P1.into()).unwrap();
+    assert_eq!(refs(conn), derived);
+    assert_eq!(rows(conn), stored);
+    assert_eq!(finds(conn, "kyoto"), 1);
 }
 
 #[test]
@@ -1664,7 +1946,7 @@ fn an_unreadable_desk_makes_every_erasure_keep_shared_records() {
         "UPDATE work_environments SET body='{}',indexed=0 WHERE id=?1",
         &[&unreadable.id.to_string()],
     );
-    let erasure = erased(delete(&mut hub, &a));
+    let erasure = erased(delete_current(&mut hub, &a));
     assert_eq!(erasure.desks, vec![a.id]);
     assert!(erasure.works.is_empty());
     assert!(work_exists(&mut hub, P1, work.id));
@@ -1689,5 +1971,632 @@ fn a_journal_entry_never_removes_the_directory_of_a_desk_that_exists() {
     assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 1);
 }
 
+#[test]
+fn a_desk_with_a_journal_entry_is_deleted_when_the_delete_confirms_it() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let path = pictured(&mut hub, &desk, 7);
+    sql(
+        &mut hub,
+        P1,
+        "INSERT INTO desk_erasure(environment_id,recorded_ms,files_done,works_done) VALUES (?1,1,1,1)",
+        &[&desk.id.to_string()],
+    );
+    assert_eq!(delete(&mut hub, &desk).unwrap_err(), WorkError::Conflict);
+    let erasure = erased(delete_current(&mut hub, &desk));
+    assert_eq!(erasure.desks, vec![desk.id]);
+    assert!(!desk_row(&mut hub, P1, desk.id));
+    assert!(!path.exists());
+    assert_eq!(count(&mut hub, P1, "SELECT count(*) FROM desk_erasure"), 0);
+}
+
+#[test]
+fn a_picture_or_view_write_does_not_change_what_a_delete_confirms() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 7, "saved");
+    let DeskReply::Desk(record) = call(&mut hub, P1, DeskCall::Read { id: desk.id }).unwrap()
+    else {
+        panic!("record")
+    };
+    put(
+        &mut hub,
+        &desk,
+        DeskPictureNode::Results {
+            search: SearchId(7),
+        },
+        png(3, 2),
+    )
+    .unwrap();
+    environment(&mut hub, P1, WorkEnvironmentCall::Open { id: desk.id }).unwrap();
+    let erasure = erased(call(
+        &mut hub,
+        P1,
+        DeskCall::Delete {
+            id: desk.id,
+            space: desk.space,
+            expected: record.revision,
+        },
+    ));
+    assert_eq!(erasure.desks, vec![desk.id]);
+}
+
+#[test]
+fn a_selected_desk_survives_tidying_with_an_empty_front_list_after_a_restart() {
+    let (temp, mut hub) = fixture();
+    let behind = new_desk(&mut hub, P1, 3);
+    let selected = new_desk(&mut hub, P1, 3);
+    drop(hub);
+    let mut hub = open(temp.path());
+    environment(&mut hub, P1, WorkEnvironmentCall::Open { id: selected.id }).unwrap();
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE work_environments SET created_ms=1",
+        &[],
+    );
+    let erasure = erased(call(
+        &mut hub,
+        P1,
+        DeskCall::RemoveUntouched { keep: vec![] },
+    ));
+    assert_eq!(erasure.desks, vec![behind.id]);
+    assert!(desk_row(&mut hub, P1, selected.id));
+    assert!(
+        erased(call(&mut hub, P1, DeskCall::Leave { id: selected.id }))
+            .desks
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_repaired_session_does_not_authorize_deleting_its_space() {
+    let (temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 4);
+    let mut partial = sessions(&[(3, P1), (4, P1), (5, P2)]);
+    partial.spaces[1].profile = 99.into();
+    hub.meta
+        .execute(
+            "UPDATE session_snapshot SET data=?1 WHERE id=1",
+            [serde_json::to_string(&partial).unwrap()],
+        )
+        .unwrap();
+    drop(hub);
+    let mut hub = open(temp.path());
+    assert!(hub.pending_session_backup.is_some());
+    assert_eq!(
+        call_with(
+            &mut hub,
+            P1,
+            DeskCall::DeleteSpace { space: desk.space },
+            false
+        )
+        .unwrap_err(),
+        WorkError::Unavailable
+    );
+    assert_eq!(
+        call(&mut hub, P1, DeskCall::ForgetMissingSpaces).unwrap_err(),
+        WorkError::Unavailable
+    );
+    assert!(desk_row(&mut hub, P1, desk.id));
+}
+
+#[test]
+fn a_repaired_session_keeps_its_hold_across_an_automatic_save_and_restart() {
+    let (temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 4);
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE work_environments SET created_ms=1",
+        &[],
+    );
+    let mut partial = sessions(&[(3, P1), (4, P1), (5, P2)]);
+    partial.spaces[1].profile = 99.into();
+    hub.meta
+        .execute(
+            "UPDATE session_snapshot SET data=?1 WHERE id=1",
+            [serde_json::to_string(&partial).unwrap()],
+        )
+        .unwrap();
+    drop(hub);
+    let mut hub = open(temp.path());
+    hub.save(&sessions(&[(3, P1), (5, P2)])).unwrap();
+    drop(hub);
+    let mut hub = open(temp.path());
+    assert_eq!(
+        call(&mut hub, P1, DeskCall::ForgetMissingSpaces).unwrap_err(),
+        WorkError::Unavailable
+    );
+    assert!(desk_row(&mut hub, P1, desk.id));
+}
+
+#[test]
+fn a_desk_in_an_unsaved_space_waits_for_a_session_saved_after_it() {
+    let (temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 6);
+    drop(hub);
+    let mut hub = open(temp.path());
+    assert!(erased(call(&mut hub, P1, DeskCall::ForgetMissingSpaces))
+        .desks
+        .is_empty());
+    assert!(desk_row(&mut hub, P1, desk.id));
+    hub.save(&sessions(&[(3, P1), (4, P1), (5, P2)])).unwrap();
+    assert_eq!(
+        erased(call(&mut hub, P1, DeskCall::ForgetMissingSpaces)).desks,
+        vec![desk.id]
+    );
+}
+
+#[test]
+fn tidying_sets_aside_an_unreadable_id_and_still_removes_its_neighbours() {
+    let (temp, mut hub) = fixture();
+    let old = new_desk(&mut hub, P1, 3);
+    drop(hub);
+    let mut hub = open(temp.path());
+    let fresh = new_desk(&mut hub, P1, 3);
+    sql(&mut hub, P1, "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view,created_ms,indexed,created_gen) VALUES (CAST(X'ff' || ?1 AS TEXT),?2,1,1,'{\"elements\":[],\"areas\":[]}','{}',1,1,0)",
+        &[&"a".repeat(25), &old.space.to_string()]);
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE work_environments SET created_ms=1",
+        &[],
+    );
+    let erasure = erased(call(
+        &mut hub,
+        P1,
+        DeskCall::RemoveUntouched {
+            keep: vec![fresh.id],
+        },
+    ));
+    assert_eq!((erasure.desks, erasure.held), (vec![old.id], 1));
+    assert_eq!(
+        count(&mut hub, P1, "SELECT count(*) FROM work_environments"),
+        2
+    );
+}
+
+#[test]
+fn a_new_request_after_an_erasure_is_admitted_and_a_changed_replay_conflicts() {
+    use zephium_core::resources::{MediaImport, MediaOrigin, ResourceError, ResourceResponse};
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let import = |request: &str, bytes: Vec<u8>| MediaImport {
+        request_id: request.into(),
+        name: "picture.png".into(),
+        origin: MediaOrigin::Fetched {
+            url: "https://example.com/picture.png".into(),
+            observed_at: "2026-11-23".into(),
+        },
+        bytes: bytes.into(),
+    };
+    let ResourceResponse::Applied { record, .. } =
+        hub.import_media(P1.into(), import("desk-image-request-0001", png(3, 2)))
+    else {
+        panic!("media import")
+    };
+    let desk = add(
+        &mut hub,
+        &desk,
+        WorkEnvironmentReference::Resource {
+            resource: ResourceId::parse(&record.id).unwrap(),
+        },
+    )
+    .unwrap();
+    erased(delete_current(&mut hub, &desk));
+    assert!(matches!(
+        hub.import_media(P1.into(), import("desk-image-request-0001", png(4, 2))),
+        ResourceResponse::Error {
+            error: ResourceError::Conflict
+        }
+    ));
+    assert!(matches!(
+        hub.import_media(P1.into(), import("desk-image-request-0002", png(3, 2))),
+        ResourceResponse::Applied { .. }
+    ));
+    assert_eq!(
+        count(&mut hub, P1, "SELECT count(*) FROM user_resources"),
+        1
+    );
+}
+
+#[test]
+fn a_replacement_that_cannot_take_a_new_version_keeps_the_picture() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 7, "saved");
+    let node = DeskPictureNode::Results {
+        search: SearchId(7),
+    };
+    let name = put(&mut hub, &desk, node.clone(), png(3, 2)).unwrap();
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE desk_pictures SET version=4294967295",
+        &[],
+    );
+    assert_eq!(
+        put(&mut hub, &desk, node, png(4, 2)),
+        Err(WorkError::Capacity)
+    );
+    assert_eq!(
+        count(
+            &mut hub,
+            P1,
+            &format!(
+                "SELECT version FROM desk_pictures WHERE name='{}'",
+                name.as_str()
+            )
+        ),
+        4_294_967_295
+    );
+}
+
+#[test]
+fn a_small_picture_makes_room_under_the_profile_byte_ceiling() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 7, "saved");
+    let rows = (MAX_PROFILE_PICTURE_BYTES / MAX_DESK_PICTURE_BYTES as u64) as i64;
+    sql(
+        &mut hub,
+        P1,
+        "INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<?2-1) SELECT ?1,printf('%032x',i),'{}','image/png',?3,i+1 FROM n",
+        &[&desk.id.to_string(), &rows, &(MAX_DESK_PICTURE_BYTES as i64)],
+    );
+    put(
+        &mut hub,
+        &desk,
+        DeskPictureNode::Results {
+            search: SearchId(7),
+        },
+        png(1, 1),
+    )
+    .unwrap();
+    assert_eq!(
+        count(&mut hub, P1, "SELECT count(*) FROM desk_pictures"),
+        rows
+    );
+    assert_eq!(
+        count(
+            &mut hub,
+            P1,
+            &format!("SELECT count(*) FROM desk_pictures WHERE name='{:032x}'", 0)
+        ),
+        0
+    );
+    assert!(
+        count(&mut hub, P1, "SELECT sum(bytes) FROM desk_pictures")
+            <= MAX_PROFILE_PICTURE_BYTES as i64
+    );
+}
+
+#[cfg(feature = "work-execution")]
+fn seed_record_media(
+    hub: &mut Hub,
+    work: WorkId,
+    records: &[u16],
+) -> Vec<zephium_core::work::media::WorkRecordMediaRefV1> {
+    use zephium_core::work::media::{WorkRecordMediaOriginV1, WorkRecordMediaRefV1};
+    let mut run = [0_u8; 96];
+    run[0] = 1;
+    run[1] = zephium_agentic::AgentWorkDisposition::Succeeded as u8;
+    run[15] = 3;
+    run[16..32].copy_from_slice(&zephium_agentic::AgentWorkIncarnation::generate().bytes());
+    run[47] = 1;
+    run[63] = 1;
+    let run = zephium_agentic::AgentWorkRecord::decode(run).unwrap();
+    let profile = ProfileId::from(P1);
+    let extraction = zephium_core::work::WorkArtifactId::from(33);
+    hub.meta.execute("INSERT INTO agent_work_runs(run_key,record,terminal,result_profile,settled) VALUES (?1,?2,1,?3,1)",
+        params![run.key().as_slice(), run.as_bytes().as_slice(), profile.to_string()]).unwrap();
+    hub.meta.execute("INSERT INTO agent_work_artifacts(run_key,profile_id,artifact_id,digest,body) VALUES (?1,?2,?3,?4,?5)",
+        params![run.key().as_slice(), profile.to_string(), extraction.bytes().as_slice(), [0_u8; 32].as_slice(), b"capture fixture".as_slice()]).unwrap();
+    records
+        .iter()
+        .map(|&record| {
+            let media = WorkRecordMediaRefV1 {
+                profile,
+                work,
+                execution: 30.into(),
+                attempt: 31.into(),
+                step: 32.into(),
+                extraction,
+                record,
+                source: "ab".repeat(32),
+                digest: "cd".repeat(32),
+                width: 3,
+                height: 2,
+                origin: WorkRecordMediaOriginV1::NativeCrop,
+            };
+            hub.meta.execute("INSERT INTO work_record_media(profile_id,work_id,execution_id,attempt_id,step_id,record_index,extraction_id,metadata,png) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![profile.to_string(), work.to_string(), media.execution.to_string(), media.attempt.to_string(), media.step.to_string(), record, extraction.bytes().as_slice(), serde_json::to_vec(&media).unwrap(), png(3, 2)]).unwrap();
+            media
+        })
+        .collect()
+}
+
+#[cfg(feature = "work-execution")]
+#[test]
+fn an_edited_copy_keeps_the_pictures_it_shows_wherever_it_moved_them() {
+    let (_temp, mut hub) = fixture();
+    let work = WorkId::from(70);
+    let media = seed_record_media(&mut hub, work, &[0, 1, 2]);
+    let edited = serde_json::json!({
+        "version": 1,
+        "data": {"kind": "table", "sections": [{"rows": [{"cells": [{"record_media": media[2]}]}]}]},
+        "revises": {"basis": "user", "work": work.to_string()},
+    });
+    sql(&mut hub, P1, "INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text) VALUES (?1,'object',1,'Edited picks',0,0,1,1,?2,'')",
+        &[&ResourceId::generate().to_string(), &edited.to_string()]);
+    let rows = |hub: &Hub| -> Vec<i64> {
+        let mut statement = hub
+            .meta
+            .prepare("SELECT record_index FROM work_record_media ORDER BY record_index")
+            .unwrap();
+        statement
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert!(hub.remove_record_media(P1.into(), work));
+    assert_eq!(rows(&hub), vec![2]);
+    sql(
+        &mut hub,
+        P1,
+        "UPDATE user_resources SET body=?1",
+        &[&format!("{{\"broken\": \"{work}\"")],
+    );
+    assert!(hub.remove_record_media(P1.into(), work));
+    assert_eq!(
+        rows(&hub),
+        vec![2],
+        "an unreadable copy keeps what it may show"
+    );
+    sql(&mut hub, P1, "DELETE FROM user_resources", &[]);
+    assert!(hub.remove_record_media(P1.into(), work));
+    assert!(rows(&hub).is_empty());
+}
+
 #[path = "adversarial_tests.rs"]
 mod adversarial_tests;
+
+#[path = "reconciliation_tests.rs"]
+mod reconciliation_tests;
+
+#[path = "rule_tests.rs"]
+mod rule_tests;
+
+#[test]
+fn desk_actor_refuses_private_profile_rows_and_picture_files() {
+    let (directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let private = 88_u128;
+    let search = search(1, "private fixture");
+    for request in [
+        DeskCall::SearchSave {
+            environment: desk.id,
+            search,
+        },
+        DeskCall::PicturePut {
+            key: DeskPictureKey {
+                environment: desk.id,
+                node: DeskPictureNode::Results {
+                    search: SearchId(1),
+                },
+            },
+            mime: DeskPictureMime::Png,
+            bytes: png(1, 1),
+        },
+    ] {
+        assert!(matches!(
+            call(&mut hub, private, request),
+            Err(WorkError::ProfileUnavailable)
+        ));
+    }
+    let profile = ProfileId::from(private);
+    assert!(!directory
+        .path()
+        .join(format!("profile-{profile}.sqlite"))
+        .exists());
+    assert!(!directory.path().join("desk-pictures").exists());
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: desk.id }).unwrap()
+    else {
+        panic!("desk contents");
+    };
+    assert!(contents.searches.is_empty());
+    assert!(contents.pictures.is_empty());
+}
+
+#[test]
+fn a_successful_picture_write_clears_the_dropped_flag() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 1, "fixture");
+    hub.desk_conn(P1.into())
+        .unwrap()
+        .execute(
+            "UPDATE work_environments SET pictures_dropped=1 WHERE id=?1",
+            [desk.id.to_string()],
+        )
+        .unwrap();
+    put(
+        &mut hub,
+        &desk,
+        DeskPictureNode::Results {
+            search: SearchId(1),
+        },
+        png(1, 1),
+    )
+    .unwrap();
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: desk.id }).unwrap()
+    else {
+        panic!("desk contents");
+    };
+    assert!(!contents.pictures_dropped);
+    assert_eq!(contents.pictures.len(), 1);
+}
+
+#[test]
+fn restoring_tab_pages_never_assigns_one_logical_tab_to_two_desks() {
+    let (_directory, mut hub) = fixture();
+    let first = new_desk(&mut hub, P1, 3);
+    let second = new_desk(&mut hub, P1, 3);
+    let tab = ItemId::from(0xabcd);
+    for (id, desk) in [(1, first.id), (2, second.id)] {
+        let mut value = page(id, None, "Page");
+        value.tab = (id == 1).then_some(tab);
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk,
+                page: value,
+            },
+        )
+        .unwrap();
+    }
+    // The database index compares stored text. Both spellings decode to the same tab.
+    hub.desk_conn(P1.into())
+        .unwrap()
+        .execute(
+            "UPDATE desk_pages SET tab_id=?1 WHERE id=?2",
+            params![
+                tab.to_string().to_ascii_lowercase(),
+                DeskPageId::from(2).to_string()
+            ],
+        )
+        .unwrap();
+    if let Ok(DeskReply::TabPages(records)) = call(
+        &mut hub,
+        P1,
+        DeskCall::TabPages {
+            live: vec![tab],
+            limit: MAX_DESK_TAB_PAGES,
+        },
+    ) {
+        let owners: Vec<_> = records
+            .pages
+            .iter()
+            .filter(|record| record.page.tab == Some(tab))
+            .collect();
+        assert!(
+            owners.len() <= 1,
+            "two durable desks claimed the same restored tab"
+        );
+        assert!(owners.iter().all(|record| record.desk == first.id));
+    }
+}
+
+#[test]
+fn tab_page_limits_count_only_live_canonical_unambiguous_claims() {
+    let (_directory, mut hub) = fixture();
+    let first = new_desk(&mut hub, P1, 3).id;
+    let second = new_desk(&mut hub, P1, 4).id;
+    for (id, desk) in [(1, first), (2, first), (3, first), (4, second)] {
+        let mut value = page(id, None, "Page");
+        value.tab = Some(ItemId::from(id + 0xabc));
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk,
+                page: value,
+            },
+        )
+        .unwrap();
+    }
+    let first_tab = ItemId::from(1 + 0xabc);
+    let other = ItemId::from(4 + 0xabc);
+    let get = |hub: &mut Hub, live, limit| {
+        let DeskReply::TabPages(result) =
+            call(hub, P1, DeskCall::TabPages { live, limit }).unwrap()
+        else {
+            panic!("expected a roster");
+        };
+        result
+    };
+    let exact = get(&mut hub, vec![first_tab, other], 2);
+    assert_eq!(exact.pages.len(), 2);
+    assert!(!exact.truncated);
+    assert_eq!(exact.unreadable, 0);
+    let partial = get(&mut hub, vec![first_tab, other], 1);
+    assert_eq!(partial.pages.len(), 1);
+    assert!(partial.truncated);
+
+    hub.desk_conn(P1.into())
+        .unwrap()
+        .execute(
+            "UPDATE desk_pages SET tab_id=?1 WHERE id=?2",
+            params![
+                first_tab.to_string().to_ascii_lowercase(),
+                DeskPageId::from(4).to_string()
+            ],
+        )
+        .unwrap();
+    let ambiguous = get(&mut hub, vec![first_tab, other], 1);
+    assert!(ambiguous.pages.is_empty());
+    assert_eq!(ambiguous.unreadable, 1);
+    assert!(!ambiguous.truncated);
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: second }).unwrap()
+    else {
+        panic!("expected desk contents");
+    };
+    assert!(contents.pages.is_empty());
+    assert_eq!(contents.unreadable, 1);
+    let saved: String = hub
+        .desk_conn(P1.into())
+        .unwrap()
+        .query_row(
+            "SELECT tab_id FROM desk_pages WHERE id=?",
+            [DeskPageId::from(4).to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, first_tab.to_string().to_ascii_lowercase());
+}
+
+#[test]
+fn a_delayed_detach_cannot_close_a_reopened_page() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3).id;
+    let mut saved = page(1, None, "Page");
+    let old = ItemId::from(14);
+    let new = ItemId::from(15);
+    saved.tab = Some(new);
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk,
+            page: saved.clone(),
+        },
+    )
+    .unwrap();
+    for tab in [old, new, new] {
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageDetach {
+                environment: desk,
+                page: saved.id,
+                tab,
+                closed_ms: saved.opened_ms + 1,
+            },
+        )
+        .unwrap();
+        let (pages, _) = desk_pages(hub.desk_conn(P1.into()).unwrap(), desk).unwrap();
+        if tab == old {
+            assert_eq!(pages[0], saved);
+        } else {
+            assert_eq!(pages[0].tab, None);
+            assert_eq!(pages[0].closed_ms, Some(saved.opened_ms + 1));
+            assert_eq!(pages[0].url, saved.url);
+        }
+    }
+}

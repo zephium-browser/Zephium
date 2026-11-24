@@ -1,8 +1,13 @@
-import { diagramLayout, diagramWidth } from "../diagram";
+import {
+  calendarHeight,
+  calendarRowsFor,
+  calendarWidth,
+  diagramLayout,
+  diagramWidth,
+  versus,
+} from "$features/objects";
 import { BOARD } from "./layout";
 import type { ObjectView, SheetColumn } from "./types";
-import { versus } from "./versus";
-import { calendarHeight, calendarRowsFor, calendarWidth } from "./plan-calendar";
 
 type Range = { min: number; ideal: number; max: number };
 

@@ -2358,6 +2358,14 @@ impl WebviewEngine {
         id: ItemId,
         f: impl FnOnce(&mut host::EngineHost) + Send + 'static,
     ) -> NativeDispatch {
+        self.run_for_active_item_with_token(id, move |host, _| f(host))
+    }
+
+    fn run_for_active_item_with_token(
+        &self,
+        id: ItemId,
+        f: impl FnOnce(&mut host::EngineHost, Arc<AtomicBool>) + Send + 'static,
+    ) -> NativeDispatch {
         let Some(active) = lock_retirement_gate(&self.retirement).active_item(id) else {
             return NativeDispatch::Rejected;
         };
@@ -2369,7 +2377,7 @@ impl WebviewEngine {
                 let host_active = active.clone();
                 let admitted = host::try_with(move |host| {
                     if host_active.load(Ordering::Acquire) {
-                        f(host);
+                        f(host, host_active);
                     }
                 });
                 if !admitted
@@ -3579,7 +3587,7 @@ impl Engine for WebviewEngine {
     }
 
     fn read_document(&self, id: ItemId, read: DocumentReadId) -> NativeDispatch {
-        self.run_for_active_item(id, move |h| h.read_document(id, read))
+        self.run_for_active_item_with_token(id, move |h, token| h.read_document(id, read, token))
     }
 
     fn save_page(&self, id: ItemId) -> NativeDispatch {
@@ -5147,9 +5155,11 @@ mod tests {
             EngineEvent::DocumentRead {
                 id,
                 read: DocumentReadId(1),
-                url: "https://late.invalid/".into(),
-                html: zephium_core::ports::engine::PageHtml("<p>late</p>".into()),
-                truncated: false,
+                result: Ok(zephium_core::ports::engine::DocumentSnapshot {
+                    url: "https://late.invalid/".into(),
+                    html: zephium_core::ports::engine::PageHtml("<p>late</p>".into()),
+                    truncated: false,
+                }),
             },
             EngineEvent::SplitChanged {
                 window: 1,

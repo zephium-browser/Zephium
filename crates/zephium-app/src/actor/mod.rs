@@ -724,6 +724,35 @@ impl Handle {
             Some(profile),
         )
     }
+    pub fn store_desk_asset(
+        &self,
+        profile: zephium_core::ids::ProfileId,
+        environment: zephium_core::work::WorkEnvironmentId,
+        element: zephium_core::work::WorkElementId,
+        digest: [u8; zephium_core::work::desk::DESK_ASSET_DIGEST_BYTES],
+        bytes: Vec<u8>,
+    ) -> Result<crate::WorkDocumentRequest, zephium_core::work::WorkError> {
+        use zephium_core::work::desk::{
+            DeskCall, DeskPictureKey, DeskPictureMime, DeskPictureNode,
+        };
+        use zephium_core::work::port::WorkRequest;
+        let mime = DeskPictureMime::sniff(&bytes).ok_or(zephium_core::work::WorkError::Invalid)?;
+        self.submit_work_document(
+            WorkRequest::Desk {
+                call: DeskCall::PicturePut {
+                    key: DeskPictureKey {
+                        environment,
+                        node: DeskPictureNode::Asset { element, digest },
+                    },
+                    mime,
+                    bytes,
+                },
+                space_available: false,
+            },
+            Some(profile),
+        )
+    }
+
     pub(crate) fn submit_work_document(
         &self,
         request: zephium_core::work::port::WorkRequest,
@@ -1267,6 +1296,14 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
                 done.finish(Err(crate::home::ResultsRefusal::Unavailable))
             }
             crate::home::HomeCommand::Records { done } => done.finish(None),
+            crate::home::HomeCommand::Desk { done, .. } => {
+                done.finish(zephium_ipc::desk::DeskResponseV1::Error {
+                    error: zephium_ipc::work::WorkFailureV1::Unavailable,
+                })
+            }
+            crate::home::HomeCommand::DeskPicture { done, .. } => done.finish(None),
+            crate::home::HomeCommand::DeliverFrame { done, .. } => done.finish(None),
+            crate::home::HomeCommand::ReadPicture { done, .. } => done.finish(None),
             _ => {}
         },
         _ => {}

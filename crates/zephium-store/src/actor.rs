@@ -290,6 +290,7 @@ enum Cmd {
         zephium_core::resources::ResourceDone,
         ResourcePermit,
     ),
+    IssueFetchedRequest(ProfileId, Sender<Option<String>>),
     ImportMedia(
         ProfileId,
         zephium_core::resources::MediaImport,
@@ -567,17 +568,22 @@ impl SqliteStore {
 
     /// `dir` is the app data directory; the hub lays out `meta.sqlite` plus
     /// one `profile-<ulid>.sqlite` per profile inside it.
-    pub fn open(dir: impl AsRef<Path>) -> rusqlite::Result<Self> {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self, crate::StoreOpenError> {
         let mut hub = Hub::open(dir.as_ref().to_path_buf())?;
         // Fail before the shell/UI starts if even a compatibility snapshot
         // cannot be read. Startup must never turn storage failure into a new,
         // empty authoritative session.
         if let Err(error) = hub.load_authoritative() {
             if hub.recovery_reason().is_none() {
-                return Err(error);
+                return Err(error.into());
             }
         }
-        Self::spawn(hub)
+        Ok(Self::spawn(hub)?)
+    }
+
+    pub fn issue_fetched_request(&self, profile: ProfileId) -> Option<String> {
+        self.ask(|reply| Cmd::IssueFetchedRequest(profile, reply))
+            .flatten()
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
@@ -590,14 +596,14 @@ impl SqliteStore {
     pub fn open_with_windows_work_storage(
         dir: impl AsRef<Path>,
         storage: crate::WindowsWorkStorage,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, crate::StoreOpenError> {
         let mut hub = Hub::open_with_windows_work_storage(dir.as_ref().to_path_buf(), storage)?;
         if let Err(error) = hub.load_authoritative() {
             if hub.recovery_reason().is_none() {
-                return Err(error);
+                return Err(error.into());
             }
         }
-        Self::spawn(hub)
+        Ok(Self::spawn(hub)?)
     }
 
     fn spawn(hub: Hub) -> rusqlite::Result<Self> {
@@ -776,6 +782,21 @@ impl SqliteStore {
         }
         self.shutdown_clean.store(true, Ordering::Release);
         StoreShutdownOutcome::Clean
+    }
+}
+
+impl Drop for SqliteStore {
+    fn drop(&mut self) {
+        let on_another_thread = self
+            .lifecycle
+            .get_mut()
+            .unwrap_or_else(|error| error.into_inner())
+            .join
+            .as_ref()
+            .is_some_and(|join| join.thread().id() != thread::current().id());
+        if on_another_thread {
+            let _ = self.shutdown_until(Instant::now() + STORE_RPC_TIMEOUT);
+        }
     }
 }
 
@@ -1929,7 +1950,8 @@ fn actor(
             if !matches!(
                 &cmd,
                 Some(Cmd::Flush(_) | Cmd::Shutdown(_) | Cmd::PendingProfileDeletions(_))
-            ) {
+            ) && !matches!(&cmd, Some(Cmd::WorkDocument(profile, ..)) if !hub.knows(*profile))
+            {
                 let _ = flush_settings(&mut hub, &pending_settings, &mut setting_retry, false);
                 let _ = flush_visits(
                     &mut hub,
@@ -2156,6 +2178,16 @@ fn actor(
                 };
                 drop(admission);
                 done(response);
+            }
+            Some(Cmd::IssueFetchedRequest(profile, reply)) => {
+                let request = if hub.knows(profile)
+                    || (flush(&mut hub, &mut pending) && hub.knows(profile))
+                {
+                    hub.issue_fetched_request(profile)
+                } else {
+                    None
+                };
+                let _ = reply.send(request);
             }
             Some(Cmd::ImportMedia(profile, import, done, admission)) => {
                 let response = if !hub.knows(profile) && !flush(&mut hub, &mut pending) {
@@ -2459,26 +2491,47 @@ fn actor(
                 let _ = reply.send(result);
             }
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
-                let composer = matches!(
-                    request.as_ref(),
-                    zephium_core::work::port::WorkRequest::Environment {
-                        call: zephium_core::work::environment::WorkEnvironmentCall::ComposerRead { .. }
-                            | zephium_core::work::environment::WorkEnvironmentCall::ComposerSave { .. },
+                use zephium_core::work::environment::WorkEnvironmentCall;
+                use zephium_core::work::port::WorkRequest;
+                let composer_space = match request.as_ref() {
+                    WorkRequest::Environment {
+                        call:
+                            WorkEnvironmentCall::ComposerRead { space }
+                            | WorkEnvironmentCall::ComposerSave { space, .. },
+                        space_available,
                         ..
-                    }
-                );
+                    } => Some((*space, *space_available)),
+                    _ => None,
+                };
+                // The session mailbox can already attest a newly created composer scope.
+                let pending_composer_owner = composer_space.is_some_and(|(space, available)| {
+                    available
+                        && pending.as_ref().is_some_and(|save| {
+                            save.state.profiles.iter().any(|owner| owner.id == profile)
+                                && save
+                                    .state
+                                    .spaces
+                                    .iter()
+                                    .any(|area| area.id == space && area.profile == profile)
+                        })
+                });
                 // Startup tidying judges Spaces by the session, so it must
                 // see the latest one.
-                let session_bound = composer
+                let session_bound = composer_space.is_some()
                     || matches!(
                         request.as_ref(),
                         zephium_core::work::port::WorkRequest::Desk {
                             call: zephium_core::work::desk::DeskCall::ForgetMissingSpaces
-                                | zephium_core::work::desk::DeskCall::DeleteSpace { .. },
+                                | zephium_core::work::desk::DeskCall::DeleteSpace { .. }
+                                | zephium_core::work::desk::DeskCall::HeldList { .. }
+                                | zephium_core::work::desk::DeskCall::HeldDelete { .. }
+                                | zephium_core::work::desk::DeskCall::HeldMove { .. },
                             ..
                         }
                     );
-                let result = if session_bound && !flush(&mut hub, &mut pending) {
+                let result = if !hub.knows(profile) && !pending_composer_owner {
+                    Err(zephium_core::work::WorkError::ProfileUnavailable)
+                } else if session_bound && !flush(&mut hub, &mut pending) {
                     Err(zephium_core::work::WorkError::Unavailable)
                 } else {
                     hub.work_document(profile, *request)
@@ -2828,6 +2881,7 @@ fn session_load(hub: &mut Hub) -> SessionLoad {
             if profiles.is_empty() {
                 SessionLoad::Loaded {
                     state: authoritative.state,
+                    restore: authoritative.restore,
                     blocker_configs: authoritative.blocker_configs,
                 }
             } else {

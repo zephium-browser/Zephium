@@ -57,6 +57,7 @@ impl Shell {
         let mut active_space = None;
         let mut splits = None;
         let mut session_absent = false;
+        let mut restored_fully = false;
         let mut blocker_configs = None;
         let mut load = self.store.load_session();
         if let SessionLoad::RecoveryRequired { reason } = &load {
@@ -80,8 +81,11 @@ impl Shell {
         match load {
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs: loaded_blocker_configs,
             } => {
+                restored_fully = !self.session_set_aside
+                    && restore == zephium_core::ports::store::SessionRestore::Complete;
                 let restored = session::restore(state);
                 self.recently_closed = restored.recently_closed;
                 self.profiles = restored.profiles;
@@ -345,6 +349,7 @@ impl Shell {
         self.hydrate_favicon_cache(profile, space);
         self.apply(fx);
         let _ = self.relayout();
+        self.desk_bootstrap(restored_fully);
         self.home_keep_one_per_space();
         self.project_items();
         self.project_browser_page();

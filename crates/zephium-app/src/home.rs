@@ -37,11 +37,22 @@ pub struct MapStart {
     pub query: String,
 }
 
+pub struct MapRestore<'a> {
+    pub map: MapId,
+    pub search: SearchId,
+    pub window: WindowId,
+    pub profile: ProfileId,
+    pub body: &'a zephium_core::work::desk::DeskSearchBody,
+}
+
 /// Hosts the maps. Calls come from the shell's thread and never wait on it.
 pub trait HomeMaps: Send + Sync {
     fn start(&self, start: MapStart) -> Result<MapKind, MapRefusal>;
     /// The host still holds the map's driver, running or finished.
     fn holds(&self, map: MapId) -> bool;
+    fn restore(&self, _start: MapRestore<'_>) -> bool {
+        false
+    }
     fn forget(&self, map: MapId);
     /// Drops everything the host remembers for a profile.
     fn forget_profile(&self, profile: ProfileId);
@@ -81,6 +92,8 @@ pub enum ResultsRefusal {
     Unavailable,
     /// The page left the engine's results, for a consent or sign-in page.
     Redirected,
+    Dispatch,
+    Document(zephium_core::ports::engine::DocumentReadRefusal),
 }
 
 type Done<T> = Arc<Mutex<Option<Box<dyn FnOnce(T) + Send>>>>;
@@ -170,12 +183,52 @@ pub struct HomeRecords {
     pub pages: Vec<Vec<HomePage>>,
     /// Marks of each search.
     pub marks: Vec<HomeMarks>,
+    pub desk: Option<DeskProjection>,
+    pub unsaved: Vec<SearchId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskProjection {
+    pub profile: ProfileId,
+    pub id: zephium_core::work::WorkEnvironmentId,
+    pub pages: Vec<zephium_core::work::desk::DeskPage>,
+    pub pictures: Vec<zephium_core::work::desk::DeskPictureEntry>,
+    pub failed: Vec<SearchId>,
+    pub pictures_dropped: bool,
+    pub held_pictures: u16,
+    pub unreadable: u16,
+}
+
+#[derive(Default)]
+pub struct MarkRequests {
+    pub wanted: Vec<String>,
+    pub held: Vec<String>,
 }
 
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
 pub enum HomeCommand {
     Attach(HomeMapsAttachment),
+    Desk {
+        intent: Box<zephium_ipc::desk::DeskIntentV1>,
+        done: Reply<zephium_ipc::desk::DeskResponseV1>,
+    },
+    DeskPicture {
+        profile: ProfileId,
+        desk: zephium_core::work::WorkEnvironmentId,
+        name: zephium_core::work::desk::DeskPictureName,
+        done: Reply<Option<(zephium_core::work::desk::DeskPictureMime, Vec<u8>)>>,
+    },
+    DeliverFrame {
+        profile: ProfileId,
+        work: zephium_core::work::WorkId,
+        bytes: Arc<Vec<u8>>,
+        done: Reply<Option<Arc<Vec<u8>>>>,
+    },
+    Folded {
+        map: MapId,
+        body: zephium_core::work::desk::DeskSearchBody,
+    },
     Records {
         done: Reply<Option<HomeRecords>>,
     },
@@ -183,6 +236,7 @@ pub enum HomeCommand {
     ReadResults {
         map: MapId,
         url: url::Url,
+        ready: Reply<()>,
         done: ResultsReply,
     },
     /// The page read had no results drawn yet: read it again as it is now.
@@ -216,7 +270,7 @@ pub enum HomeCommand {
     Marks {
         map: MapId,
         icons: Vec<(HomeNode, String)>,
-        done: Reply<Vec<String>>,
+        done: Reply<MarkRequests>,
     },
     /// An icon fetched for a map's nodes, as the fixed raster.
     Icon {
@@ -240,6 +294,10 @@ impl fmt::Debug for HomeCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Attach(_) => "Home::Attach",
+            Self::Desk { .. } => "Home::Desk",
+            Self::DeskPicture { .. } => "Home::DeskPicture",
+            Self::Folded { .. } => "Home::Folded",
+            Self::DeliverFrame { .. } => "Home::DeliverFrame",
             Self::Records { .. } => "Home::Records",
             Self::ReadResults { .. } => "Home::ReadResults",
             Self::ReadAgain { .. } => "Home::ReadAgain",

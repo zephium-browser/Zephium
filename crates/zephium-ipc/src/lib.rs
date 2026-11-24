@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod desk;
 pub mod page_assist;
 mod time;
 pub mod work;
@@ -72,6 +73,9 @@ pub struct TabView {
     #[serde(default)]
     #[specta(optional)]
     pub search: Option<TabSearchView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub desk_id: Option<zephium_core::work::WorkEnvironmentId>,
 }
 
 /// The search a tab came from: its id on Home, the words asked and whether
@@ -1423,6 +1427,16 @@ pub enum OperationOutcome {
     Rejected,
     NativeAdmissionFailed,
     Deferred,
+    OpenedNotKept { refusal: DeskSaveRefusal },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskSaveRefusal {
+    Capacity,
+    Unavailable,
+    Conflict,
+    Corrupt,
 }
 
 /// Stable, non-page-derived detail for an operation outcome. Keeping this an
@@ -1871,6 +1885,10 @@ pub struct PanelOwner {
 #[derive(Clone, Debug)]
 pub enum Projection {
     WorkEnvironmentChanged(work::WorkEnvironmentChangedV1),
+    DeskErased {
+        profile: zephium_core::ids::ProfileId,
+        erasure: zephium_core::work::desk::DeskErasure,
+    },
     WorkChanged(work::WorkChangedV1),
     PanelOwner(PanelOwner),
     TabSwitcher {

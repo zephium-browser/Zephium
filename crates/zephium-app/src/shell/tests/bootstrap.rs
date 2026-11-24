@@ -681,23 +681,40 @@ fn degraded_ancillary_profiles_are_recorded_without_blocking_exact_session_boots
     let store = Arc::new(FakeStore::default());
     let profile = ProfileId::from(31_000);
     let space = SpaceId::from(31_001);
+    let healthy = ProfileId::from(31_002);
+    let healthy_space = SpaceId::from(31_003);
     *store.saved.lock().unwrap() = Some(SessionState {
-        profiles: vec![PersistedProfile {
-            id: profile,
-            name: "Personal".into(),
-            kind: ProfileKind::Default,
-        }],
-        spaces: vec![PersistedSpace {
-            id: space,
-            profile,
-            name: "Space".into(),
-            look: Default::default(),
-        }],
+        profiles: vec![
+            PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            },
+            PersistedProfile {
+                id: healthy,
+                name: "Studio".into(),
+                kind: ProfileKind::Named,
+            },
+        ],
+        spaces: vec![
+            PersistedSpace {
+                id: space,
+                profile,
+                name: "Space".into(),
+                look: Default::default(),
+            },
+            PersistedSpace {
+                id: healthy_space,
+                profile: healthy,
+                name: "Studio".into(),
+                look: Default::default(),
+            },
+        ],
         active_space: Some(space),
         ..SessionState::default()
     });
     store.degraded_profiles.lock().unwrap().push(profile);
-    let (mut shell, _engine, _screen) = setup_with(store);
+    let (mut shell, _engine, _screen) = setup_with(store.clone());
 
     shell.handle(Command::Bootstrap);
 
@@ -707,6 +724,8 @@ fn degraded_ancillary_profiles_are_recorded_without_blocking_exact_session_boots
         std::collections::HashSet::from([profile])
     );
     assert!(shell.profiles.get(profile).is_some());
+    assert!(shell.profiles.get(healthy).is_some());
+    assert!(store.desk_startup_erasure.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -891,4 +910,44 @@ fn startup_opens_the_destination_when_the_restored_active_tab_is_elsewhere() {
     assert!(engine
         .calls()
         .contains(&format!("create {fresh} {destination} [default]")));
+}
+
+#[test]
+fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasure() {
+    let store = Arc::new(FakeStore::default());
+    let (mut first, _, _) = setup_with(store.clone());
+    first.handle(Command::Bootstrap);
+    let space = first.windows.focused().unwrap().space;
+    let missing_parent = ItemId::generate();
+    let tab = ItemId::generate();
+    store
+        .saved
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .items
+        .push(PersistedItem {
+            id: tab,
+            parent: Some(missing_parent),
+            placement: Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            },
+            kind: PersistedKind::Tab {
+                url: "https://example.com/".into(),
+                title: String::new(),
+                zoom: 1.0,
+                last_active_ms: None,
+            },
+        });
+    let (mut restarted, _, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert!(restarted.bootstrapped);
+    assert!(restarted.spaces.get(space).is_some());
+    assert!(restarted.items.get(tab).is_none());
+    assert!(
+        store.desk_startup_erasure.lock().unwrap().is_empty(),
+        "the app dispatched startup erasure after a partial restore"
+    );
 }

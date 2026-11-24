@@ -4,7 +4,9 @@ use crate::home::{
     ResultsDocument, ResultsRefusal,
 };
 use zephium_core::home::{HomeMode, MapId, Origin, SearchId, SearchKind, MAX_SEARCHES_PER_PROFILE};
-use zephium_core::ports::engine::{DocumentReadId, PageHtml};
+use zephium_core::ports::engine::{
+    DocumentReadId, DocumentReadRefusal, DocumentSnapshot, PageHtml,
+};
 use zephium_core::search::SearchEngine;
 
 #[derive(Default)]
@@ -43,12 +45,19 @@ type Seen = Arc<Mutex<Vec<Projection>>>;
 fn home_shell(
     answer: Result<MapKind, MapRefusal>,
 ) -> (Shell, Arc<FakeEngine>, Arc<FakeMaps>, Seen) {
+    home_shell_with_store(answer, Arc::new(FakeStore::default()))
+}
+
+fn home_shell_with_store(
+    answer: Result<MapKind, MapRefusal>,
+    store: crate::SharedStore,
+) -> (Shell, Arc<FakeEngine>, Arc<FakeMaps>, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
     let engine = Arc::new(FakeEngine::default());
     let mut shell = Shell::new(
         engine.clone(),
-        Arc::new(FakeStore::default()),
+        store,
         Arc::new(FakeChrome),
         Box::new(move |projection| sink.lock().unwrap().push(projection)),
     );
@@ -170,9 +179,11 @@ fn answered(shell: &mut Shell, tab: ItemId, read: DocumentReadId, url: &str, htm
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read,
-        url: url.into(),
-        html: PageHtml(html.into()),
-        truncated: false,
+        result: Ok(DocumentSnapshot {
+            url: url.into(),
+            html: PageHtml(html.into()),
+            truncated: false,
+        }),
     }));
 }
 
@@ -316,12 +327,14 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
 
     let other = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url("tea near shibuya"),
         done,
     });
     assert_eq!(other.try_recv().unwrap(), Err(ResultsRefusal::Unknown));
     let unknown = read(&mut shell, |done| HomeCommand::ReadResults {
         map: MapId(map.0 + 99),
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -329,6 +342,7 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
 
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -346,24 +360,23 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
     assert_eq!(asked.len(), 1);
     let id: u64 = asked[0].rsplit(' ').next().unwrap().parse().unwrap();
 
-    // A read answered for another request is not this one's.
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read: DocumentReadId(id + 1),
-        url: url.to_string(),
-        html: PageHtml("<main>late</main>".into()),
-        truncated: false,
+        result: Err(DocumentReadRefusal::CallbackDropped),
     }));
     assert!(answer.try_recv().is_err());
-    shell.handle(Command::Engine(EngineEvent::DocumentRead {
-        id: tab,
-        read: DocumentReadId(id),
-        url: url.to_string(),
-        html: PageHtml("<main>results</main>".into()),
-        truncated: false,
-    }));
+    let mut rewritten = url;
+    rewritten.query_pairs_mut().append_pair("source", "history");
+    answered(
+        &mut shell,
+        tab,
+        DocumentReadId(id),
+        rewritten.as_str(),
+        "<main>results</main>",
+    );
     let document = answer.try_recv().unwrap().unwrap();
-    assert_eq!(document.url, url);
+    assert_eq!(document.url, rewritten);
     assert_eq!(document.html.0, "<main>results</main>");
     assert_ne!(front(&shell), tab);
     assert!(
@@ -383,11 +396,27 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
     shell.handle(Command::Engine(EngineEvent::DocumentRead {
         id: tab,
         read: DocumentReadId(id),
-        url: "https://consent.google.com/ml?continue=x".into(),
-        html: PageHtml("<form></form>".into()),
-        truncated: false,
+        result: Ok(DocumentSnapshot {
+            url: "https://consent.google.com/ml?continue=x".into(),
+            html: PageHtml("<form></form>".into()),
+            truncated: false,
+        }),
     }));
     assert_eq!(again.try_recv().unwrap(), Err(ResultsRefusal::Redirected));
+
+    let refused = read(&mut shell, |done| HomeCommand::ReadAgain { map, done });
+    shell.handle(Command::Engine(EngineEvent::DocumentRead {
+        id: tab,
+        read: read_id(&engine, 2),
+        result: Err(DocumentReadRefusal::CallbackDropped),
+    }));
+    assert_eq!(
+        refused.try_recv().unwrap(),
+        Err(ResultsRefusal::Document(
+            DocumentReadRefusal::CallbackDropped
+        ))
+    );
+    assert!(shell.home.reads.is_empty());
 }
 
 #[test]
@@ -398,6 +427,7 @@ fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
     let url = engine_url("coffee near shibuya");
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -408,6 +438,7 @@ fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
 
     let abandoned = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url,
         done,
     });
@@ -636,6 +667,7 @@ fn home_commands_and_documents_log_no_address() {
     let url = engine_url("coffee near shibuya");
     let command = HomeCommand::ReadResults {
         map: MapId(1),
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done: Reply::new(|_| {}),
     };
@@ -900,6 +932,7 @@ fn kept_search(shell: &mut Shell, home: ItemId, text: &str) -> zephium_core::hom
 fn results_tab(shell: &mut Shell, map: MapId, text: &str) -> ItemId {
     let _answer = read(shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url(text),
         done,
     });
@@ -948,6 +981,7 @@ fn at_most_eight_results_reads_wait_at_once() {
         let map = kept_search(&mut shell, home, &text).map.unwrap();
         waiting.push(read(&mut shell, |done| HomeCommand::ReadResults {
             map,
+            ready: Reply::new(|_| {}),
             url: engine_url(&text),
             done,
         }));
@@ -958,6 +992,7 @@ fn at_most_eight_results_reads_wait_at_once() {
     let tabs = tabs + 1;
     let refused = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url(&text),
         done,
     });
@@ -980,6 +1015,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let rewritten = format!("{url}&ia=web");
     let first = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1002,6 +1038,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     // The engine rewrote the address: the same tab is read as it is.
     let again = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1026,6 +1063,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let navigated = navigations(&engine, tab);
     let back = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1050,6 +1088,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
     let _ = shell.handle_operation(Command::Close(tab));
     let _fresh = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1077,6 +1116,7 @@ fn a_results_tab_showing_another_page_is_never_read() {
     for (at, shown) in elsewhere.iter().enumerate() {
         let answer = read(&mut shell, |done| HomeCommand::ReadResults {
             map,
+            ready: Reply::new(|_| {}),
             url: url.clone(),
             done,
         });
@@ -1104,6 +1144,7 @@ fn a_results_tab_showing_another_page_is_never_read() {
     // A document that comes back as another search's is not this one's.
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1129,6 +1170,7 @@ fn view_source_still_works_while_home_reads_a_results_page() {
     let url = engine_url("coffee near shibuya");
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1211,6 +1253,7 @@ fn asking_again_restarts_a_map_whose_driver_is_gone_and_reuses_one_still_held() 
     // The host gave up its driver: a new map for the same search.
     let waiting = read(&mut shell, |done| HomeCommand::ReadResults {
         map: first,
+        ready: Reply::new(|_| {}),
         url: engine_url("coffee near shibuya"),
         done,
     });
@@ -1446,6 +1489,7 @@ fn forgetting_a_search_closes_its_results_tab_only_if_never_in_front() {
     let map = unseen.map.unwrap();
     let answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: engine_url("unseen"),
         done,
     });
@@ -1593,8 +1637,8 @@ fn marks(shell: &mut Shell, map: MapId, icons: Vec<(HomeNode, &str)>) -> Vec<Str
             .into_iter()
             .map(|(node, origin)| (node, origin.to_owned()))
             .collect(),
-        done: Reply::new(move |wanted| {
-            let _ = send.send(wanted);
+        done: Reply::new(move |requests: crate::home::MarkRequests| {
+            let _ = send.send(requests.wanted);
         }),
     })));
     receive.try_recv().unwrap()
@@ -1613,6 +1657,7 @@ fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
     let url = engine_url("coffee near shibuya");
     let _answer = read(&mut shell, |done| HomeCommand::ReadResults {
         map,
+        ready: Reply::new(|_| {}),
         url: url.clone(),
         done,
     });
@@ -1927,4 +1972,1287 @@ fn a_picture_key_for_another_profile_reads_nothing_from_this_window() {
         None,
         "nor is its search read under this profile"
     );
+}
+
+fn fixture_png() -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVt8AAAAASUVORK5CYII=")
+        .unwrap()
+}
+
+#[test]
+fn durable_desk_restart_rebuilds_origins_keeps_closed_pages_and_checks_picture_scope() {
+    use zephium_core::work::desk::{DeskPictureName, DeskPictureNode, MAX_DESK_FIND_TERMS};
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    use zephium_ipc::work::WorkFailureV1;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = Arc::new(zephium_store::SqliteStore::open(root).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), store.clone());
+    assert!(shell.bootstrapped);
+    let window = shell.windows.focused().unwrap();
+    let profile = window.profile;
+    let DeskResponseV1::Selected { id: desk } = shell.desk_intent(DeskIntentV1::Create {
+        title: "Example places".into(),
+    }) else {
+        panic!("desk creation failed");
+    };
+    assert_eq!(
+        run_from_home(&mut shell, "example place", "search", false).outcome,
+        OperationOutcome::Applied
+    );
+    let search = shell.home_records().unwrap().searches[0].id;
+    let open = |shell: &mut Shell, label| {
+        let url = url::Url::parse("https://example.com/place").unwrap();
+        assert_eq!(
+            shell
+                .home_intent(HomeCommand::OpenPage {
+                    search,
+                    slot: 0,
+                    entry: label,
+                    url: Some(url),
+                })
+                .outcome,
+            OperationOutcome::Applied
+        );
+        front(shell)
+    };
+    let first = open(&mut shell, "site".into());
+    loaded(&mut shell, first, "https://example.com/place");
+    let closed = open(&mut shell, "also-0".into());
+    loaded(&mut shell, closed, "https://example.com/place");
+    shell.home_preview_taken(closed, &fixture_png());
+    shell.close_in_any_space(closed);
+    assert!(shell.items.tab(closed).is_none());
+    shell.persist();
+    assert!(store.flush());
+    let before = shell.desk_projection().unwrap();
+    let closed_page = before
+        .pages
+        .iter()
+        .find(|page| page.closed_ms.is_some())
+        .unwrap();
+    let name = DeskPictureName::of(&DeskPictureNode::Page {
+        page: closed_page.id,
+    })
+    .unwrap();
+    assert!(root
+        .join("desk-pictures")
+        .join(profile.to_string())
+        .join(desk.to_string())
+        .is_dir());
+    drop(shell);
+    drop(store);
+
+    let store = Arc::new(zephium_store::SqliteStore::open(root).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Err(MapRefusal::NotAMap), store);
+    assert_eq!(shell.home_origin(first).unwrap().search, search);
+    let rebuilt = shell.desk_projection().unwrap();
+    assert_eq!(before.pages, rebuilt.pages);
+    assert_eq!(before.pictures, rebuilt.pictures);
+    // The pending-map envelope is valid store JSON, while the map port cannot restore it.
+    assert_eq!(rebuilt.failed, vec![search]);
+    assert_eq!(shell.home_records().unwrap().searches[0].id, search);
+    let read_picture = |profile, name: DeskPictureName| {
+        let (send, receive) = std::sync::mpsc::channel();
+        (
+            HomeCommand::DeskPicture {
+                profile,
+                desk,
+                name,
+                done: Reply::new(move |reply| send.send(reply).unwrap()),
+            },
+            receive,
+        )
+    };
+    let (command, receive) = read_picture(profile, name.clone());
+    shell.home_command(command);
+    assert_eq!(receive.recv().unwrap().unwrap().1, fixture_png());
+    let (command, receive) = read_picture(ProfileId::generate(), name.clone());
+    shell.home_command(command);
+    assert!(receive.recv().unwrap().is_none());
+
+    let DeskResponseV1::Confirmation { confirmation, .. } =
+        shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk })
+    else {
+        panic!("missing confirmation");
+    };
+    let DeskResponseV1::Listed { desks, .. } = shell.desk_intent(DeskIntentV1::List {
+        after: None,
+        limit: 1,
+    }) else {
+        panic!("missing desk");
+    };
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Rename {
+            id: desk,
+            revision: desks[0].revision,
+            title: "Renamed".into(),
+        }),
+        DeskResponseV1::Renamed { .. }
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Delete {
+            id: desk,
+            confirmation
+        }),
+        DeskResponseV1::Error {
+            error: WorkFailureV1::Conflict
+        }
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Find {
+            query: "place ".repeat(MAX_DESK_FIND_TERMS + 1),
+            limit: 1,
+        }),
+        DeskResponseV1::Error {
+            error: WorkFailureV1::Capacity
+        }
+    ));
+    let (command, receive) = read_picture(profile, name.clone());
+    shell.home_command(command);
+    assert!(receive.recv().unwrap().is_some());
+    let DeskResponseV1::Confirmation { confirmation, .. } =
+        shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk })
+    else {
+        panic!("missing fresh confirmation");
+    };
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Delete {
+            id: desk,
+            confirmation
+        }),
+        DeskResponseV1::Erased { .. }
+    ));
+    let (command, receive) = read_picture(profile, name);
+    shell.home_command(command);
+    assert!(receive.recv().unwrap().is_none());
+}
+
+#[test]
+fn a_private_home_does_not_admit_a_durable_desk() {
+    use zephium_ipc::{
+        desk::{DeskIntentV1, DeskResponseV1},
+        work::WorkFailureV1,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), store.clone());
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let profile = shell.windows.focused().unwrap().profile;
+    assert!(shell.incognito_profile(profile));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Create {
+            title: "Private".into()
+        }),
+        DeskResponseV1::Error {
+            error: WorkFailureV1::ProfileUnavailable
+        }
+    ));
+    let _ = run_from_home(&mut shell, "secret place", "search", false);
+    let bytes = fixture_png();
+    let tab = front(&shell);
+    shell.home_preview_taken(tab, &bytes);
+    assert!(shell.desk_projection().is_none());
+    assert!(store.flush());
+    assert!(!directory.path().join("desk-pictures").exists());
+    assert!(!directory
+        .path()
+        .join(format!("profile-{profile}.sqlite"))
+        .exists());
+}
+
+#[test]
+fn desk_ipc_replies_preserve_deletion_refusals() {
+    use zephium_core::work::{WorkEnvironmentId, WorkError, WorkRevision};
+    use zephium_ipc::desk::DeskIntentV1;
+
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _, _, _) = home_shell_with_store(Err(MapRefusal::NotAMap), store.clone());
+    let confirmation = WorkRevision::new(1).unwrap();
+    let ordinary = DeskIntentV1::Delete {
+        id: WorkEnvironmentId::from(1),
+        confirmation,
+    };
+    let held = DeskIntentV1::HeldDelete {
+        key: "1".into(),
+        confirmation,
+    };
+    for (intent, refusal, wire) in [
+        (ordinary.clone(), WorkError::Running, "running"),
+        (held.clone(), WorkError::Running, "running"),
+        (ordinary, WorkError::Conflict, "conflict"),
+        (held.clone(), WorkError::Capacity, "capacity"),
+        (held, WorkError::CorruptRun, "corrupt_run"),
+    ] {
+        *store.desk_delete_refusal.lock().unwrap() = Some(refusal);
+        let (send, receive) = std::sync::mpsc::channel();
+        shell.home_command(HomeCommand::Desk {
+            intent: Box::new(intent),
+            done: Reply::new(move |reply| send.send(reply).unwrap()),
+        });
+        assert_eq!(
+            serde_json::to_value(receive.recv().unwrap()).unwrap(),
+            serde_json::json!({ "kind": "error", "error": wire })
+        );
+    }
+}
+
+#[test]
+fn a_running_work_reaches_the_desk_delete_reply() {
+    use zephium_core::work::{environment::*, port::*, runtime::*, *};
+    use zephium_ipc::{desk::DeskIntentV1, desk::DeskResponseV1, work::WorkFailureV1};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Err(MapRefusal::NotAMap), store.clone());
+    let profile = shell.windows.focused().unwrap().profile;
+    let DeskResponseV1::Selected { id: desk } = shell.desk_intent(DeskIntentV1::Create {
+        title: "Research".into(),
+    }) else {
+        panic!("desk creation failed");
+    };
+    let apply = |request| {
+        let (send, receive) = std::sync::mpsc::channel();
+        store
+            .work_document(
+                profile,
+                request,
+                Box::new(move |reply| send.send(reply).unwrap()),
+            )
+            .unwrap();
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    };
+    let id = WorkId::generate();
+    let WorkReply::Snapshot(work) = apply(WorkRequest::Create {
+        id,
+        objective: "Summarize research".into(),
+        author: WorkAuthor::User,
+    }) else {
+        panic!("work creation failed");
+    };
+    apply(WorkRequest::Environment {
+        call: WorkEnvironmentCall::Command {
+            command: WorkCommandId::generate(),
+            intent: WorkEnvironmentIntent::Edit {
+                id: desk,
+                expected: WorkRevision::new(1).unwrap(),
+                edit: WorkEnvironmentEdit::Add {
+                    reference: WorkEnvironmentReference::Objective { objective: id },
+                    area: None,
+                },
+            },
+        },
+        space_available: true,
+        browser_available: false,
+        note_available: false,
+    });
+    let node = WorkPlanNodeId::generate();
+    let WorkReply::Snapshot(work) = apply(WorkRequest::Edit {
+        id,
+        expected: work.revision,
+        author: WorkAuthor::User,
+        edit: WorkEdit::ReplaceDraft {
+            draft: WorkPlanDraft {
+                id: WorkPlanId::generate(),
+                nodes: vec![WorkPlanNode {
+                    id: node,
+                    objective: "Summarize sources".into(),
+                    dependencies: vec![],
+                    outputs: vec![WorkExpectedOutput {
+                        name: "summary".into(),
+                        description: "Cited findings".into(),
+                        review: WorkOutputReview::SourceMappedNeedsReview,
+                    }],
+                }],
+            },
+        },
+    }) else {
+        panic!("draft update failed");
+    };
+    let limits = WorkExecutionLimits {
+        model_tokens: 8000,
+        cost_micro_usd: 10000,
+        operations: 32,
+        timeout_seconds: 300,
+        max_workers: 1,
+    };
+    apply(WorkRequest::RuntimeCommand {
+        id,
+        expected: work.revision,
+        command: WorkCommandId::generate(),
+        intent: WorkRuntimeIntent::Approve {
+            spec: WorkExecutionSpec {
+                request: None,
+                context: None,
+                plan_revision: work.plan.as_ref().unwrap().revision,
+                limits,
+                nodes: vec![WorkNodeExecutionSpec {
+                    node,
+                    parent: None,
+                    capability: WorkCapability::Synthesize,
+                    limits,
+                }],
+            },
+        },
+    });
+    let DeskResponseV1::Confirmation { confirmation, .. } =
+        shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk })
+    else {
+        panic!("missing confirmation");
+    };
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Delete {
+            id: desk,
+            confirmation
+        }),
+        DeskResponseV1::Error {
+            error: WorkFailureV1::Running
+        }
+    ));
+    let WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot }) =
+        apply(WorkRequest::Environment {
+            call: WorkEnvironmentCall::Read { id: desk },
+            space_available: false,
+            browser_available: false,
+            note_available: false,
+        })
+    else {
+        panic!("missing desk after running refusal");
+    };
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Rename {
+            id: desk,
+            revision: snapshot.revision,
+            title: "Current research".into(),
+        }),
+        DeskResponseV1::Renamed { .. }
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Delete {
+            id: desk,
+            confirmation
+        }),
+        DeskResponseV1::Error {
+            error: WorkFailureV1::Conflict
+        }
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk }),
+        DeskResponseV1::Confirmation { confirmation: current, .. } if current != confirmation
+    ));
+}
+
+#[test]
+fn deleting_a_space_erases_only_its_desks_after_the_session_removes_it() {
+    use crate::SpaceCommand;
+    use zephium_core::work::desk::{DeskCall, DeskReply};
+    use zephium_core::work::port::{WorkReply, WorkRequest};
+    use zephium_core::work::WorkError;
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), store.clone());
+    let profile = shell.windows.focused().unwrap().profile;
+    let create = |shell: &mut Shell| {
+        let DeskResponseV1::Selected { id } = shell.desk_intent(DeskIntentV1::Create {
+            title: "Example".into(),
+        }) else {
+            panic!("desk creation failed");
+        };
+        assert_eq!(
+            run_from_home(shell, "example place", "search", false).outcome,
+            OperationOutcome::Applied
+        );
+        id
+    };
+    let kept = create(&mut shell);
+    assert_ne!(
+        shell
+            .handle_operation(Command::Space(Box::new(SpaceCommand::Create {
+                name: "Studio".into(),
+                look: Default::default(),
+            })))
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    let space = shell.windows.focused().unwrap().space;
+    let removed = create(&mut shell);
+    assert_ne!(
+        shell
+            .handle_operation(Command::Space(Box::new(SpaceCommand::Delete(space))))
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    assert!(shell.spaces.get(space).is_none());
+
+    let lookup = |id| {
+        let (send, receive) = std::sync::mpsc::channel();
+        store
+            .work_document(
+                profile,
+                WorkRequest::Desk {
+                    call: DeskCall::Contents { id },
+                    space_available: false,
+                },
+                Box::new(move |value| send.send(value).unwrap()),
+            )
+            .unwrap();
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    };
+    assert!(
+        matches!(lookup(kept), Ok(WorkReply::Desk(DeskReply::Contents(desk))) if desk.searches.len() == 1)
+    );
+    assert!(matches!(lookup(removed), Err(WorkError::NotFound)));
+}
+
+fn review_desk_with_search() -> (
+    tempfile::TempDir,
+    Shell,
+    zephium_core::work::WorkEnvironmentId,
+    SearchId,
+) {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), store);
+    let DeskResponseV1::Selected { id } = shell.desk_intent(DeskIntentV1::Create {
+        title: "Places".into(),
+    }) else {
+        panic!("could not create the fixture desk");
+    };
+    assert_eq!(
+        run_from_home(&mut shell, "example place", "search", false).outcome,
+        OperationOutcome::Applied
+    );
+    let search = only_search(&shell).id;
+    (directory, shell, id, search)
+}
+
+fn review_open_search_page(
+    shell: &mut Shell,
+    search: SearchId,
+    address: &str,
+) -> OperationDisposition {
+    shell.home_intent(HomeCommand::OpenPage {
+        search,
+        slot: 0,
+        entry: "site".into(),
+        url: Some(url::Url::parse(address).unwrap()),
+    })
+}
+
+#[test]
+fn sidebar_projects_open_tabs_from_both_desks_in_the_focused_space() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, seen) = home_shell_with_store(Ok(MapKind::Place), store);
+    let profile = shell.windows.focused().unwrap().profile;
+    let add_page = |shell: &mut Shell, title: &str, address: &str| {
+        let DeskResponseV1::Selected { id } = shell.desk_intent(DeskIntentV1::Create {
+            title: title.into(),
+        }) else {
+            panic!("could not create desk");
+        };
+        assert_eq!(
+            run_from_home(shell, title, "search", false).outcome,
+            OperationOutcome::Applied
+        );
+        let search = only_search(shell).id;
+        assert_eq!(
+            review_open_search_page(shell, search, address).outcome,
+            OperationOutcome::Applied
+        );
+        let tab = front(shell);
+        assert!(seen.lock().unwrap().iter().any(|projection| {
+            matches!(projection, Projection::Tab(view) if view.id == tab.to_string() && view.desk_id == Some(id))
+        }));
+        loaded(shell, tab, address);
+        (tab, id)
+    };
+    let first = add_page(&mut shell, "First desk", "https://example.com/first");
+    let second = add_page(&mut shell, "Second desk", "https://example.com/second");
+    assert_ne!(first.1, second.1);
+    let assert_membership = |shell: &Shell| {
+        let snapshot = shell.items_snapshot().unwrap();
+        let members: Vec<_> = snapshot
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                tab.desk_id
+                    .map(|desk| (ItemId::parse(&tab.id).unwrap(), desk))
+            })
+            .collect();
+        assert_eq!(members.len(), 2);
+        assert!(members.contains(&first));
+        assert!(members.contains(&second));
+    };
+    assert_membership(&shell);
+
+    assert_ne!(
+        shell
+            .handle_operation(Command::CreateProfile {
+                name: "Work".into(),
+                avatar: zephium_core::profiles::ProfileAvatar::initial(ProfileId::from(9)),
+                photo: None,
+                switch: true,
+            })
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    assert_ne!(shell.windows.focused().unwrap().profile, profile);
+    let foreign = add_page(&mut shell, "Work desk", "https://example.com/work");
+    assert!(shell
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .all(|tab| { tab.id != first.0.to_string() && tab.id != second.0.to_string() }));
+    shell.handle(Command::SwitchProfile(profile));
+    assert_membership(&shell);
+    assert!(shell.items.tab(foreign.0).is_some());
+    assert!(shell
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .all(|tab| tab.id != foreign.0.to_string()));
+
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = shell.items_snapshot().unwrap();
+    assert_eq!(
+        private.profile.unwrap().kind,
+        zephium_ipc::ProfileKindView::Incognito
+    );
+    assert!(private
+        .tabs
+        .iter()
+        .any(|tab| tab.id == front(&shell).to_string()));
+    assert!(private
+        .tabs
+        .iter()
+        .all(|tab| { serde_json::to_value(tab).unwrap().get("desk_id").is_none() }));
+}
+
+fn review_page_and_destination(shell: &mut Shell, search: SearchId) -> (ItemId, SpaceId) {
+    use crate::SpaceCommand;
+    let source = shell.windows.focused().unwrap().space;
+    let space_command = |shell: &mut Shell, intent| {
+        assert_ne!(
+            shell
+                .handle_operation(Command::Space(Box::new(intent)))
+                .outcome,
+            OperationOutcome::Rejected
+        );
+    };
+    space_command(
+        shell,
+        SpaceCommand::Create {
+            name: "Studio".into(),
+            look: Default::default(),
+        },
+    );
+    let destination = shell.windows.focused().unwrap().space;
+    space_command(shell, SpaceCommand::Switch(source));
+    let address = "https://example.com/place";
+    assert_eq!(
+        review_open_search_page(shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let tab = front(shell);
+    loaded(shell, tab, address);
+    (tab, destination)
+}
+
+#[test]
+fn moving_a_desk_page_detaches_the_search_projection_in_its_old_space() {
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let source = shell.windows.focused().unwrap().space;
+    let (tab, space) = review_page_and_destination(&mut shell, search);
+    let tab_id = tab.to_string();
+    assert!(shell
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .any(|view| { view.id == tab_id && view.desk_id == Some(desk) }));
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::MoveTab {
+        tab,
+        space,
+    })));
+    assert!(shell
+        .desk_projection()
+        .unwrap()
+        .pages
+        .iter()
+        .all(|page| page.tab != Some(tab)));
+    let records = shell.home_records().unwrap();
+    assert_eq!(records.space, source);
+    assert!(
+        records
+            .pages
+            .iter()
+            .flatten()
+            .all(|page| page.tab != Some(tab)),
+        "the old Space still projects the moved tab as a live search page"
+    );
+    assert!(shell
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .all(|view| view.id != tab_id));
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(space))));
+    let snapshot = shell.items_snapshot().unwrap();
+    let moved = snapshot.tabs.iter().find(|view| view.id == tab_id).unwrap();
+    assert!(serde_json::to_value(moved)
+        .unwrap()
+        .get("desk_id")
+        .is_none());
+}
+
+#[test]
+fn opening_a_search_page_reports_a_full_desk() {
+    use zephium_core::work::desk::{DeskCall, DeskPage, DeskReply, MAX_DESK_PAGES};
+    use zephium_core::work::port::{WorkReply, WorkRequest};
+    use zephium_core::work::DeskPageId;
+    use zephium_ipc::DeskSaveRefusal;
+
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let profile = shell.windows.focused().unwrap().profile;
+    let address = "https://example.com/place";
+    for id in 0..MAX_DESK_PAGES {
+        let page = DeskPage {
+            id: DeskPageId::from(id as u128),
+            search: None,
+            parent: None,
+            row: None,
+            tab: None,
+            url: address.into(),
+            title: String::new(),
+            host: "example.com".into(),
+            opened_ms: 1,
+            closed_ms: Some(2),
+        };
+        let (done, reply) = std::sync::mpsc::channel();
+        shell
+            .store
+            .work_document(
+                profile,
+                WorkRequest::Desk {
+                    call: DeskCall::PageSave {
+                        environment: desk,
+                        page,
+                    },
+                    space_available: false,
+                },
+                Box::new(move |value| done.send(value).unwrap()),
+            )
+            .unwrap();
+        assert!(matches!(
+            reply
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            Ok(WorkReply::Desk(DeskReply::Saved))
+        ));
+    }
+    let before = shell.desk_projection().unwrap().pages;
+    let previous = front(&shell);
+    let outcome = review_open_search_page(&mut shell, search, address).outcome;
+    assert_eq!(
+        outcome,
+        OperationOutcome::OpenedNotKept {
+            refusal: DeskSaveRefusal::Capacity
+        }
+    );
+    let tab = front(&shell);
+    assert_ne!(tab, previous);
+    loaded(&mut shell, tab, address);
+    assert_ordinary_tab(&shell, tab, address);
+    let pages = shell.desk_projection().unwrap().pages;
+    assert!(pages == before);
+    assert_eq!(pages.len(), MAX_DESK_PAGES);
+    assert!(pages.iter().all(|page| page.search != Some(search)));
+    assert_ne!(
+        outcome,
+        OperationOutcome::Applied,
+        "the desk acknowledged a new search page after its durable roster was full"
+    );
+
+    shell.home_intent(HomeCommand::FocusSearch { search });
+    let home = front(&shell);
+    assert!(shell.is_home_tab(home));
+    let query = "another example place";
+    let results_url = shell.search.engine.search(query).unwrap();
+    assert_eq!(
+        run_from_home(&mut shell, query, "search", true).outcome,
+        OperationOutcome::OpenedNotKept {
+            refusal: DeskSaveRefusal::Capacity
+        }
+    );
+    assert_eq!(front(&shell), home);
+    loaded(&mut shell, home, results_url.as_str());
+    assert_ordinary_tab(&shell, home, results_url.as_str());
+    assert!(shell.desk_projection().unwrap().pages == before);
+}
+
+#[test]
+fn opening_search_results_with_an_unavailable_store_keeps_an_ordinary_tab() {
+    use zephium_ipc::DeskSaveRefusal;
+
+    let (_directory, mut shell, _, search) = review_desk_with_search();
+    let address = "https://example.com/place";
+    assert_eq!(
+        review_open_search_page(&mut shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let previous = front(&shell);
+    loaded(&mut shell, previous, address);
+    let before = shell.desk_projection().unwrap().pages;
+    let record = shell.home.searches.get(search).unwrap();
+    let results_url = record.engine.search(&record.text).unwrap();
+
+    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let result = shell.home_intent(HomeCommand::OpenResults { search });
+    shell.store = real;
+
+    assert_eq!(
+        result.outcome,
+        OperationOutcome::OpenedNotKept {
+            refusal: DeskSaveRefusal::Unavailable
+        }
+    );
+    let tab = front(&shell);
+    assert_ne!(tab, previous);
+    loaded(&mut shell, tab, results_url.as_str());
+    assert_ordinary_tab(&shell, tab, results_url.as_str());
+    assert!(shell.desk_projection().unwrap().pages == before);
+    assert!(shell.home.searches.get(search).unwrap().results.is_none());
+}
+
+fn assert_ordinary_tab(shell: &Shell, tab: ItemId, address: &str) {
+    let item = shell.items.tab(tab).unwrap();
+    assert_eq!(item.content, zephium_core::item::TabContent::Web);
+    assert_eq!(item.url.as_ref().map(url::Url::as_str), Some(address));
+    assert!(shell.desk_current_binding(tab).is_none());
+    assert!(!shell.home.origins.contains_key(&tab));
+}
+
+#[test]
+fn a_regular_desk_reports_when_its_new_search_cannot_be_saved() {
+    let (_directory, mut shell, _, _) = review_desk_with_search();
+    shell.store = Arc::new(FakeStore::default());
+    let result = run_from_home(&mut shell, "another example place", "search", false);
+    assert_ne!(
+        result.outcome,
+        OperationOutcome::Applied,
+        "the store returned Unavailable and the new request was reported as applied"
+    );
+}
+
+#[test]
+fn a_failed_page_detach_stops_writing_navigation_to_the_previous_space() {
+    let (_directory, mut shell, _, search) = review_desk_with_search();
+    let (tab, space) = review_page_and_destination(&mut shell, search);
+    let store = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::MoveTab {
+        tab,
+        space,
+    })));
+    shell.store = store;
+    if matches!(shell.items.get(tab).unwrap().placement, Placement::Space { space: owner, .. } if owner == space)
+    {
+        let address = "https://example.com/studio";
+        loaded(&mut shell, tab, address);
+        assert!(shell.desk_projection().unwrap().pages.iter().all(|page| page.url != address),
+            "the durable record in the old Space followed the moved tab's navigation after a refused detach");
+    }
+}
+
+#[test]
+fn a_restored_folder_cannot_stand_in_for_an_open_desk_page() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let (directory, mut shell, desk, search) = review_desk_with_search();
+    let address = "https://example.com/place";
+    assert_eq!(
+        review_open_search_page(&mut shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let tab = front(&shell);
+    loaded(&mut shell, tab, address);
+    let page = shell
+        .desk_projection()
+        .unwrap()
+        .pages
+        .into_iter()
+        .find(|page| page.tab == Some(tab))
+        .unwrap()
+        .id;
+    shell.persist();
+    assert!(shell.store.flush());
+    let SessionLoad::Loaded { mut state, .. } = shell.store.load_session() else {
+        panic!("missing fixture session");
+    };
+    state
+        .items
+        .iter_mut()
+        .find(|item| item.id == tab)
+        .unwrap()
+        .kind = PersistedKind::Folder {
+        name: "Folder".into(),
+    };
+    state.active_item = None;
+    shell.store.save_session(state);
+    assert!(shell.store.flush());
+    drop(shell);
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), store);
+    assert!(shell
+        .items
+        .get(tab)
+        .is_some_and(|item| item.tab().is_none()));
+    let snapshot = shell.items_snapshot().unwrap();
+    let tab_id = tab.to_string();
+    assert!(snapshot.tabs.iter().all(|view| view.id != tab_id));
+    assert!(snapshot.nodes.iter().any(|node| {
+        node.id == tab_id && matches!(node.kind, zephium_ipc::SidebarNodeKindView::Folder { .. })
+    }));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::OpenPage { desk, page }),
+        DeskResponseV1::Applied
+    ));
+    let reopened = shell
+        .desk_projection()
+        .unwrap()
+        .pages
+        .into_iter()
+        .find(|stored| stored.id == page)
+        .unwrap();
+    assert!(
+        reopened
+            .tab
+            .is_some_and(|live| shell.items.tab(live).is_some()),
+        "open_page acknowledged a folder as the live tab and left the saved page inaccessible"
+    );
+}
+
+#[test]
+fn every_tab_page_writer_rechecks_placement_profile_and_tab_kind() {
+    use zephium_core::item::{Item, ItemKind};
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let profile = shell.windows.focused().unwrap().profile;
+    let other = ProfileId::generate();
+    let private = ProfileId::generate();
+    for (id, kind) in [
+        (other, ProfileKind::Named),
+        (private, ProfileKind::Incognito),
+    ] {
+        assert!(shell.profiles.insert(Profile {
+            id,
+            kind,
+            name: "Other".into()
+        }));
+    }
+    let destinations = [profile, other, private].map(|profile| {
+        let space = SpaceId::generate();
+        assert!(shell.spaces.insert(Space {
+            id: space,
+            profile,
+            name: "Elsewhere".into(),
+            look: Default::default(),
+        }));
+        Placement::Space {
+            space,
+            section: SpaceSection::Today,
+        }
+    });
+    let saved_url = "https://example.com/saved";
+    let changed = url::Url::parse("https://example.com/unrelated").unwrap();
+    for invalid in ["moved", "folder", "another profile", "private"] {
+        for writer in ["navigate", "title", "close", "preview", "reopen"] {
+            assert_eq!(
+                review_open_search_page(&mut shell, search, saved_url).outcome,
+                OperationOutcome::Applied
+            );
+            let tab = front(&shell);
+            loaded(&mut shell, tab, saved_url);
+            let page = shell
+                .desk_projection()
+                .unwrap()
+                .pages
+                .into_iter()
+                .find(|page| page.tab == Some(tab))
+                .unwrap();
+            match invalid {
+                "moved" => assert!(shell.items.move_tab_to_root(tab, destinations[0], None)),
+                "another profile" => {
+                    assert!(shell.items.move_tab_to_root(tab, destinations[1], None))
+                }
+                "private" => assert!(shell.items.move_tab_to_root(tab, destinations[2], None)),
+                "folder" => {
+                    let placement = shell.items.get(tab).unwrap().placement;
+                    shell.items.remove(tab);
+                    assert!(shell.items.insert(Item {
+                        id: tab,
+                        parent: None,
+                        placement,
+                        kind: ItemKind::Folder {
+                            name: "Folder".into()
+                        },
+                    }));
+                }
+                _ => unreachable!(),
+            }
+            shell.items.set_title(tab, "Unrelated title".into());
+            assert!(shell
+                .home_records()
+                .unwrap()
+                .pages
+                .iter()
+                .flatten()
+                .all(|page| page.tab != Some(tab)));
+            match writer {
+                "navigate" => shell.desk_navigated(tab, &changed),
+                "title" => shell.desk_titled(tab),
+                "close" => shell.desk_tab_closed(tab),
+                "preview" => assert!(!shell.desk_page_picture(tab, &fixture_png())),
+                "reopen" => assert!(matches!(
+                    shell.desk_intent(DeskIntentV1::OpenPage {
+                        desk,
+                        page: page.id
+                    }),
+                    DeskResponseV1::Applied
+                )),
+                _ => unreachable!(),
+            }
+            let projected = shell.desk_projection().unwrap();
+            let retained = projected
+                .pages
+                .iter()
+                .find(|candidate| candidate.id == page.id)
+                .unwrap();
+            assert_eq!(retained.url, page.url, "{invalid}: {writer}");
+            assert_eq!(retained.title, page.title, "{invalid}: {writer}");
+            assert_ne!(retained.tab, Some(tab), "{invalid}: {writer}");
+            assert_eq!(retained.tab.is_some(), writer == "reopen");
+            assert!(!projected.pictures.iter().any(|picture| picture.node
+                == zephium_core::work::desk::DeskPictureNode::Page { page: page.id }));
+        }
+    }
+}
+
+#[test]
+fn a_refused_search_retries_on_a_write_or_tick_and_is_discarded_on_leaving() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    for plain in [false, true] {
+        let (_directory, mut shell, desk, _) = review_desk_with_search();
+        let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+        let result = run_from_home(&mut shell, "unsaved desk search", "search", plain);
+        assert_eq!(result.outcome, OperationOutcome::Deferred);
+        let unsaved = shell.home_records().unwrap().unsaved;
+        assert_eq!(unsaved.len(), 1);
+        assert!(shell.desk_projection().is_none());
+        shell.store = real;
+        if plain {
+            shell.handle(Command::Tick);
+        } else {
+            use zephium_core::work::{
+                environment::{WorkEnvironmentCall, WorkEnvironmentReply},
+                port::{WorkReply, WorkRequest},
+            };
+            let profile = shell.windows.focused().unwrap().profile;
+            let (done, result) = std::sync::mpsc::channel();
+            shell
+                .store
+                .work_document(
+                    profile,
+                    WorkRequest::Environment {
+                        call: WorkEnvironmentCall::Read { id: desk },
+                        space_available: true,
+                        browser_available: false,
+                        note_available: false,
+                    },
+                    Box::new(move |value| done.send(value).unwrap()),
+                )
+                .unwrap();
+            let WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot }) = result
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap()
+            else {
+                panic!("expected a desk")
+            };
+            assert!(matches!(
+                shell.desk_intent(DeskIntentV1::Rename {
+                    id: desk,
+                    revision: snapshot.revision,
+                    title: "Retried".into()
+                }),
+                DeskResponseV1::Renamed { .. }
+            ));
+        }
+        assert!(shell.home_records().unwrap().unsaved.is_empty());
+        assert!(shell.desk_search_is_durable(unsaved[0]));
+    }
+
+    let (_directory, mut shell, _, _) = review_desk_with_search();
+    let source = shell.windows.focused().unwrap().space;
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+        name: "Other".into(),
+        look: Default::default(),
+    })));
+    let destination = shell.windows.focused().unwrap().space;
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(
+        source,
+    ))));
+    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    assert_eq!(
+        run_from_home(&mut shell, "discarded search", "search", false).outcome,
+        OperationOutcome::Deferred
+    );
+    let id = shell.home_records().unwrap().unsaved[0];
+    shell.store = real;
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(
+        destination,
+    ))));
+    assert_eq!(shell.windows.focused().unwrap().space, destination);
+    assert!(shell.home.searches.get(id).is_none());
+    shell.handle(Command::Tick);
+    assert!(!shell.desk_search_is_durable(id));
+}
+
+#[test]
+fn an_existing_page_reopens_its_search_row_and_retains_its_id() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let address = "https://example.com/place";
+    assert_eq!(
+        review_open_search_page(&mut shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let old = front(&shell);
+    loaded(&mut shell, old, address);
+    shell.close_in_any_space(old);
+    let page = shell.desk_projection().unwrap().pages[0].id;
+    assert!(!shell.home_records().unwrap().pages[0][0].open);
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::OpenPage { desk, page }),
+        DeskResponseV1::Applied
+    ));
+    let new = front(&shell);
+    assert_ne!(new, old);
+    let records = shell.home_records().unwrap();
+    assert_eq!(records.pages[0].len(), 1);
+    assert_eq!(records.pages[0][0].tab, Some(new));
+    assert!(records.pages[0][0].open);
+    assert_eq!(shell.desk_projection().unwrap().pages[0].id, page);
+    let before = shell.desk_projection().unwrap().pages;
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::OpenPage { desk, page }),
+        DeskResponseV1::Selected { id } if id == desk
+    ));
+    assert_eq!(front(&shell), new);
+    assert!(shell.desk_projection().unwrap().pages == before);
+}
+
+#[test]
+fn desk_intents_propagate_refusal_and_invalid_create_never_publishes() {
+    use zephium_core::work::{environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkRevision};
+    use zephium_ipc::desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response};
+    use zephium_ipc::work::WorkFailureV1;
+
+    let (_directory, mut shell, id, _) = review_desk_with_search();
+    let fake = Arc::new(FakeStore::default());
+    shell.store = fake.clone();
+    let space = shell.windows.focused().unwrap().space.to_string();
+    let revision = WorkRevision::INITIAL;
+    assert!(matches!(
+        shell.desk_intent(Intent::Create {
+            title: "x".repeat(MAX_ENVIRONMENT_TITLE_BYTES + 1)
+        }),
+        Response::Error { .. }
+    ));
+    assert!(fake.saved.lock().unwrap().is_none());
+    for intent in [
+        Intent::List {
+            after: None,
+            limit: 1,
+        },
+        Intent::Create {
+            title: "Valid".into(),
+        },
+        Intent::Open { id },
+        Intent::Rename {
+            id,
+            revision,
+            title: "Valid".into(),
+        },
+        Intent::ConfirmDelete { id },
+        Intent::Delete {
+            id,
+            confirmation: revision,
+        },
+        Intent::Find {
+            query: "desk".into(),
+            limit: 1,
+        },
+        Intent::HeldList {
+            after: None,
+            limit: 1,
+        },
+        Intent::HeldDelete {
+            key: "1".into(),
+            confirmation: revision,
+        },
+        Intent::HeldMove {
+            key: "1".into(),
+            confirmation: revision,
+            space,
+        },
+        Intent::OpenPage {
+            desk: id,
+            page: 1_u128.into(),
+        },
+    ] {
+        assert!(matches!(
+            shell.desk_intent(intent),
+            Response::Error {
+                error: WorkFailureV1::Unavailable
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_malformed_address_search_projects_failed_when_loaded() {
+    use zephium_core::work::{
+        desk::{DeskCall, DeskReply, DeskSearch, DeskSearchBody},
+        port::{WorkReply, WorkRequest},
+    };
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let (_directory, mut shell, desk, _) = review_desk_with_search();
+    let profile = shell.windows.focused().unwrap().profile;
+    let id = SearchId::generate();
+    let (done, result) = std::sync::mpsc::channel();
+    shell
+        .store
+        .work_document(
+            profile,
+            WorkRequest::Desk {
+                call: DeskCall::SearchSave {
+                    environment: desk,
+                    search: DeskSearch {
+                        id,
+                        text: "example.com".into(),
+                        kind: SearchKind::Address,
+                        engine: SearchEngine::default(),
+                        asked_ms: 1,
+                        body: DeskSearchBody::new(r#"{"v":1,"unexpected":true}"#.into()).unwrap(),
+                    },
+                },
+                space_available: true,
+            },
+            Box::new(move |value| done.send(value).unwrap()),
+        )
+        .unwrap();
+    assert!(matches!(
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        Ok(WorkReply::Desk(DeskReply::Saved))
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Create {
+            title: "Another".into()
+        }),
+        DeskResponseV1::Selected { .. }
+    ));
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Open { id: desk }),
+        DeskResponseV1::Selected { .. }
+    ));
+    assert!(shell.desk_projection().unwrap().failed.contains(&id));
+    assert!(shell
+        .home_records()
+        .unwrap()
+        .searches
+        .iter()
+        .any(|search| search.id == id));
+}
+
+#[test]
+fn bootstrap_selection_and_reopen_respect_roster_withheld_ownership() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let (_directory, mut shell, desk, search) = review_desk_with_search();
+    let address = "https://example.com/place";
+    assert_eq!(
+        review_open_search_page(&mut shell, search, address).outcome,
+        OperationOutcome::Applied
+    );
+    let tab = front(&shell);
+    loaded(&mut shell, tab, address);
+    assert!(shell.desk_current_binding(tab).is_some());
+    let page = shell.desk_projection().unwrap().pages[0].id;
+    shell.persist();
+    assert!(shell.store.flush());
+    let SessionLoad::Loaded { state, .. } = shell.store.load_session() else {
+        panic!("expected session");
+    };
+    let filtered = Arc::new(FakeStore {
+        saved: Mutex::new(Some(state)),
+        desk_store_without_live_tab: Some((shell.store.clone(), tab)),
+        ..Default::default()
+    });
+    let (mut restored, _, _, _) = home_shell_with_store(Ok(MapKind::Place), filtered);
+    assert!(restored.items.tab(tab).is_some());
+    assert!(restored.desk_current_binding(tab).is_none());
+    assert!(restored
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .any(|view| { view.id == tab.to_string() && view.desk_id.is_none() }));
+    assert_eq!(restored.desk_projection().unwrap().pages[0].tab, None);
+
+    assert!(matches!(
+        restored.desk_intent(DeskIntentV1::Create {
+            title: "Other".into()
+        }),
+        DeskResponseV1::Selected { .. }
+    ));
+    assert!(matches!(
+        restored.desk_intent(DeskIntentV1::Open { id: desk }),
+        DeskResponseV1::Selected { .. }
+    ));
+    assert!(restored.desk_current_binding(tab).is_none());
+    assert!(restored
+        .items_snapshot()
+        .unwrap()
+        .tabs
+        .iter()
+        .any(|view| { view.id == tab.to_string() && view.desk_id.is_none() }));
+    assert_eq!(restored.desk_projection().unwrap().pages[0].tab, None);
+
+    assert!(matches!(
+        restored.desk_intent(DeskIntentV1::OpenPage { desk, page }),
+        DeskResponseV1::Applied
+    ));
+    let reopened = restored.desk_projection().unwrap().pages.remove(0);
+    assert_eq!(reopened.id, page);
+    assert_ne!(reopened.tab, Some(tab));
+    assert_eq!(reopened.tab, Some(front(&restored)));
 }

@@ -23,6 +23,11 @@ pub(crate) struct DeskPictureStore {
 pub(crate) struct ProfileState {
     pub(crate) resumed: bool,
     pub(crate) sweep_due: bool,
+    /// A foreground open is being applied; the age sweep waits for it.
+    pub(crate) sweep_held: bool,
+    pub(crate) journal_due: bool,
+    /// The last erasure journal entry a turn finished, for a fair next turn.
+    pub(crate) journal_cursor: Option<Vec<u8>>,
     pub(crate) scan: Scan,
 }
 
@@ -42,6 +47,7 @@ pub(crate) enum Found {
         desk: WorkEnvironmentId,
         name: DeskPictureName,
         mime: DeskPictureMime,
+        version: u32,
         path: PathBuf,
     },
     Temporary(PathBuf),
@@ -95,18 +101,29 @@ fn publish(temporary: &Path, path: &Path) -> std::io::Result<()> {
     std::fs::rename(temporary, path)
 }
 
-pub(crate) fn file_name(name: &DeskPictureName, mime: DeskPictureMime) -> String {
-    format!("{}.{}", name.as_str(), mime.extension())
+/// `<name>.<ext>` at version 0, `<name>.<version>.<ext>` after it.
+pub(crate) fn file_name(name: &DeskPictureName, mime: DeskPictureMime, version: u32) -> String {
+    match version {
+        0 => format!("{}.{}", name.as_str(), mime.extension()),
+        _ => format!("{}.{version}.{}", name.as_str(), mime.extension()),
+    }
 }
 
-fn parse_file(file: &str) -> Option<(DeskPictureName, DeskPictureMime)> {
-    let (stem, extension) = file.split_once('.')?;
+fn parse_file(file: &str) -> Option<(DeskPictureName, DeskPictureMime, u32)> {
+    let (stem, rest) = file.split_once('.')?;
+    let (version, extension) = match rest.split_once('.') {
+        None => (0, rest),
+        Some((digits, extension)) => {
+            let version: u32 = digits.parse().ok()?;
+            (version > 0 && version.to_string() == digits).then_some((version, extension))?
+        }
+    };
     let mime = match extension {
         "jpg" => DeskPictureMime::Jpeg,
         "png" => DeskPictureMime::Png,
         _ => return None,
     };
-    Some((DeskPictureName::parse(stem)?, mime))
+    Some((DeskPictureName::parse(stem)?, mime, version))
 }
 
 fn is_temporary(file: &str) -> bool {
@@ -179,6 +196,7 @@ impl DeskPictureStore {
         desk: WorkEnvironmentId,
         name: &DeskPictureName,
         mime: DeskPictureMime,
+        version: u32,
         bytes: &[u8],
     ) -> std::io::Result<()> {
         if bytes.is_empty() || bytes.len() > MAX_DESK_PICTURE_BYTES {
@@ -189,7 +207,7 @@ impl DeskPictureStore {
         for path in [&self.root, &profile_dir, &dir] {
             create_directory(path)?;
         }
-        let path = dir.join(file_name(name, mime));
+        let path = dir.join(file_name(name, mime, version));
         if let Ok(meta) = std::fs::symlink_metadata(&path) {
             if !meta.file_type().is_file() {
                 return Err(denied());
@@ -244,12 +262,13 @@ impl DeskPictureStore {
         desk: WorkEnvironmentId,
         name: &DeskPictureName,
         mime: DeskPictureMime,
+        version: u32,
         expected: usize,
     ) -> Option<Vec<u8>> {
         let path = self
             .existing_desk_dir(profile, desk)
             .ok()??
-            .join(file_name(name, mime));
+            .join(file_name(name, mime, version));
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if !meta.file_type().is_file() || meta.len() != expected as u64 {
             return None;
@@ -270,11 +289,12 @@ impl DeskPictureStore {
         desk: WorkEnvironmentId,
         name: &DeskPictureName,
         mime: DeskPictureMime,
+        version: u32,
     ) -> std::io::Result<()> {
         let Some(dir) = self.existing_desk_dir(profile, desk)? else {
             return Ok(());
         };
-        remove_entry(&dir.join(file_name(name, mime)))
+        remove_entry(&dir.join(file_name(name, mime, version)))
     }
 
     /// Removes one desk's directory: renamed aside first, so a partial removal
@@ -338,11 +358,12 @@ impl DeskPictureStore {
                 }
                 let file = entry.file_name();
                 let Some(file) = file.to_str() else { continue };
-                let found = if let Some((name, mime)) = parse_file(file) {
+                let found = if let Some((name, mime, version)) = parse_file(file) {
                     Found::File {
                         desk,
                         name,
                         mime,
+                        version,
                         path: entry.path(),
                     }
                 } else if is_temporary(file) {
@@ -415,11 +436,17 @@ mod tests {
     #[test]
     fn names_temporaries_and_unknown_files_are_told_apart() {
         let name = "0123456789abcdef0123456789abcdef";
-        assert!(parse_file(&format!("{name}.png")).is_some());
+        assert_eq!(parse_file(&format!("{name}.png")).map(|f| f.2), Some(0));
         assert!(parse_file(&format!("{name}.jpg")).is_some());
+        assert_eq!(parse_file(&format!("{name}.7.png")).map(|f| f.2), Some(7));
         for refused in [
             format!("{name}.gif"),
             format!("{name}.png.bak"),
+            format!("{name}.0.png"),
+            format!("{name}.07.png"),
+            format!("{name}.-1.png"),
+            format!("{name}.4294967296.png"),
+            format!("{name}.1.2.png"),
             format!("{}.png", name.to_uppercase()),
             "notes.png".into(),
         ] {
@@ -446,18 +473,18 @@ mod tests {
         std::os::unix::fs::symlink(&outside, profile_dir.join(desk.to_string())).unwrap();
         let name = DeskPictureName::parse("0123456789abcdef0123456789abcdef").unwrap();
         assert!(store
-            .write(profile, desk, &name, DeskPictureMime::Png, b"png")
+            .write(profile, desk, &name, DeskPictureMime::Png, 0, b"png")
             .is_err());
         assert!(store.erase_desk(profile, desk).is_err());
         assert!(store
-            .read(profile, desk, &name, DeskPictureMime::Png, 3)
+            .read(profile, desk, &name, DeskPictureMime::Png, 0, 3)
             .is_none());
         assert_eq!(std::fs::read(outside.join("kept")).unwrap(), b"kept");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
         let other = ProfileId::from(7);
         std::os::unix::fs::symlink(&outside, store.root.join(other.to_string())).unwrap();
         assert!(store
-            .write(other, desk, &name, DeskPictureMime::Png, b"png")
+            .write(other, desk, &name, DeskPictureMime::Png, 0, b"png")
             .is_err());
         assert!(store.erase_desk(other, desk).is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);

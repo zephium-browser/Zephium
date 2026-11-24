@@ -762,13 +762,14 @@ async fn a_results_failure_ends_the_map() {
     );
     let over = "a".repeat(page::MAX_RESULTS_PAGE_BYTES + 1);
     let fake = Arc::new(Fake::new(html(&over)));
-    let (_driver, mut rx) = start(&fake, request("acme"));
+    let (driver, mut rx) = start(&fake, request("acme"));
     assert_eq!(
         outcome(&rest(&mut rx).await).0,
         Outcome::Failed {
-            failure: WireFailure::Limit
+            failure: WireFailure::Unreadable
         }
     );
+    assert_eq!(driver.counts().truncated_results, 1);
 }
 
 #[tokio::test(start_paused = true)]

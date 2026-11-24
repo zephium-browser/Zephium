@@ -264,6 +264,7 @@ impl Shell {
                 self.items.move_tab_to_root(id, today, before);
             }
         }
+        self.desk_track_new_tab(id);
         Some((id, self.focus_tab(id)))
     }
 

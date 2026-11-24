@@ -6,14 +6,21 @@ use std::{
 };
 use zephium_app::work_runtime::{WorkAttemptObserver, WorkPageFrame, WorkPageFrames};
 use zephium_core::ids::ProfileId;
+use zephium_core::ports::store::Store;
+use zephium_core::work::desk::{
+    DeskCall, DeskPictureKey, DeskPictureMime, DeskPictureName, DeskPictureNode, DeskReply,
+};
+use zephium_core::work::port::{WorkReply, WorkRequest};
+use zephium_core::work::WorkEnvironmentId;
 use zephium_core::work::{runtime::*, WorkAttemptId, WorkExecutionId, WorkId, WorkStepId};
 use zephium_ipc::work::{WorkChangedV1, WorkPageFrameV1, WorkPageV1, WorkSignalV1};
-use zephium_store::{WorkFrameRecord, WorkFrameStore};
+use zephium_store::{SqliteStore, WorkFrameRecord};
 
 const MAX_PAGE_ATTEMPTS: usize = 8;
 const MAX_STORED_WORKS: usize = 8;
 const MAX_ATTEMPT_PAGES: usize = 16;
 const MAX_FRAME_RETRIES: usize = MAX_PAGE_ATTEMPTS * MAX_ATTEMPT_PAGES;
+const STORE_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_RETRY_DELAY: Duration = Duration::from_secs(5);
 type FrameKey = (WorkAttemptId, WorkStepId, u64);
 type PageChanged = Arc<dyn Fn(WorkChangedV1) + Send + Sync>;
@@ -42,24 +49,34 @@ pub(crate) struct WorkActivity {
     /// Pages of recent attempts, kept after the attempt ends so their last
     /// frame outlives the run for this app session.
     pages: Mutex<BTreeMap<WorkAttemptId, (WorkExecutionId, Vec<WorkPageFrame>)>>,
-    page_profiles: Mutex<BTreeMap<WorkAttemptId, ProfileId>>,
-    frames: Option<Arc<WorkFrameStore>>,
+    page_owners: Mutex<BTreeMap<WorkAttemptId, (ProfileId, WorkId)>>,
+    frames: Option<Arc<SqliteStore>>,
     /// Frames already written this session, by attempt, step and generation.
     persisted: Mutex<BTreeSet<FrameKey>>,
     /// Failed writes retry on a later activity read, without a background timer.
     retry_after: Mutex<BTreeMap<FrameKey, Instant>>,
     /// Stored frames of recently read works, listed once per session.
-    stored: Mutex<BTreeMap<WorkId, (ProfileId, Vec<WorkFrameRecord>)>>,
+    stored: Mutex<BTreeMap<(ProfileId, WorkId), StoredFrames>>,
     page_changed: Mutex<Option<PageChanged>>,
     retired: std::sync::RwLock<BTreeSet<ProfileId>>,
 }
+struct StoredFrames {
+    desk: WorkEnvironmentId,
+    frames: Vec<WorkFrameRecord>,
+}
+
+pub(crate) enum FrameSource {
+    Live(ProfileId, WorkId, Arc<Vec<u8>>),
+    Stored(ProfileId, WorkEnvironmentId, DeskPictureName),
+}
+
 impl WorkActivity {
-    pub(crate) fn new(frames: Option<Arc<WorkFrameStore>>) -> Self {
+    pub(crate) fn new(frames: Option<Arc<SqliteStore>>) -> Self {
         Self {
             observers: Mutex::default(),
             page_observers: Mutex::default(),
             pages: Mutex::default(),
-            page_profiles: Mutex::default(),
+            page_owners: Mutex::default(),
             frames,
             persisted: Mutex::default(),
             retry_after: Mutex::default(),
@@ -71,14 +88,11 @@ impl WorkActivity {
     pub(crate) fn retire_profile(&self, profile: ProfileId) -> std::io::Result<()> {
         let mut retired = self.retired.write().unwrap_or_else(|p| p.into_inner());
         retired.insert(profile);
-        if let Some(frames) = &self.frames {
-            frames.retire_profile(profile)?;
-        }
         let mut attempts = BTreeSet::new();
-        self.page_profiles
+        self.page_owners
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|attempt, owner| {
+            .retain(|attempt, (owner, _)| {
                 let keep = *owner != profile;
                 if !keep {
                     attempts.insert(*attempt);
@@ -95,10 +109,10 @@ impl WorkActivity {
             });
         }
         if let Ok(mut stored) = self.stored.lock() {
-            stored.retain(|_, (owner, records)| {
+            stored.retain(|(owner, _), stored| {
                 let keep = *owner != profile;
                 if !keep {
-                    attempts.extend(records.iter().map(|record| record.attempt));
+                    attempts.extend(stored.frames.iter().map(|record| record.attempt));
                 }
                 keep
             });
@@ -129,20 +143,20 @@ impl WorkActivity {
     }
     fn cache_pages(
         &self,
-        profile: ProfileId,
+        owner: (ProfileId, WorkId),
         attempt: WorkAttemptId,
         execution: WorkExecutionId,
         opened: Vec<WorkPageFrame>,
         pages: &mut BTreeMap<WorkAttemptId, (WorkExecutionId, Vec<WorkPageFrame>)>,
     ) {
-        let mut owners = self.page_profiles.lock().unwrap_or_else(|p| p.into_inner());
+        let mut owners = self.page_owners.lock().unwrap_or_else(|p| p.into_inner());
         if pages.len() >= MAX_PAGE_ATTEMPTS && !pages.contains_key(&attempt) {
             if let Some(oldest) = pages.keys().next().copied() {
                 pages.remove(&oldest);
                 owners.remove(&oldest);
             }
         }
-        owners.insert(attempt, profile);
+        owners.insert(attempt, owner);
         pages.insert(attempt, (execution, opened));
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -210,7 +224,7 @@ impl WorkActivity {
         execution: WorkExecutionId,
         pages: Vec<WorkPageFrame>,
     ) {
-        let Some(frames) = &self.frames else {
+        let Some(desk) = self.owner(profile, work) else {
             return;
         };
         for page in pages {
@@ -227,13 +241,8 @@ impl WorkActivity {
                 width: frame.width,
                 height: frame.height,
             };
-            if frames.put(profile, &record, &frame.png).is_ok() {
-                if let Ok(mut stored) = self.stored.lock() {
-                    if let Some((_, records)) = stored.get_mut(&work) {
-                        records.retain(|r| !(r.attempt == attempt && r.step == record.step));
-                        records.push(record);
-                    }
-                }
+            if self.put(profile, desk, &record, &frame.png) {
+                self.remember_stored(profile, work, desk, record);
             }
         }
     }
@@ -284,7 +293,13 @@ impl WorkActivity {
                     .collect();
                 opened.extend(dropped);
             }
-            self.cache_pages(state.work.profile, *attempt, *execution, opened, &mut pages);
+            self.cache_pages(
+                (state.work.profile, state.work.id),
+                *attempt,
+                *execution,
+                opened,
+                &mut pages,
+            );
         }
         // Consume the final update before releasing a completed mailbox.
         observers.retain(|_, (_, observer)| {
@@ -292,7 +307,7 @@ impl WorkActivity {
         });
         let executions: Vec<_> = state.executions.iter().map(|e| e.id).collect();
         pages.retain(|_, (execution, _)| executions.contains(execution));
-        self.page_profiles
+        self.page_owners
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|attempt, _| pages.contains_key(attempt));
@@ -318,7 +333,7 @@ impl WorkActivity {
             })
             .collect();
         self.persist(profile, work, &pages);
-        let mut stored = self.stored_records(profile, work);
+        let mut stored = self.stored_records(state);
         stored.retain(|record| {
             executions.contains(&record.execution)
                 && !live
@@ -358,7 +373,7 @@ impl WorkActivity {
         pages: &BTreeMap<WorkAttemptId, (WorkExecutionId, Vec<WorkPageFrame>)>,
         now: Instant,
     ) {
-        let Some(frames) = &self.frames else {
+        let Some(desk) = self.owner(profile, work) else {
             return;
         };
         let Ok(mut retry_after) = self.retry_after.lock() else {
@@ -414,70 +429,269 @@ impl WorkActivity {
                     width: frame.width,
                     height: frame.height,
                 };
-                if frames.put(profile, &record, &frame.png).is_ok() {
+                if self.put(profile, desk, &record, &frame.png) {
                     persisted.insert(key);
                     retry_after.remove(&key);
-                    if let Ok(mut stored) = self.stored.lock() {
-                        if let Some((_, records)) = stored.get_mut(&work) {
-                            records.retain(|r| {
-                                !(r.attempt == record.attempt && r.step == record.step)
-                            });
-                            records.push(record);
-                        }
-                    }
+                    self.remember_stored(profile, work, desk, record);
                 } else {
                     retry_after.insert(key, now + FRAME_RETRY_DELAY);
                 }
             }
         }
     }
-    fn stored_records(&self, profile: ProfileId, work: WorkId) -> Vec<WorkFrameRecord> {
-        let Some(frames) = &self.frames else {
-            return Vec::new();
+    fn call(&self, profile: ProfileId, call: DeskCall) -> Option<DeskReply> {
+        let store = self.frames.as_ref()?;
+        let (done, receive) = std::sync::mpsc::sync_channel(1);
+        store
+            .work_document(
+                profile,
+                WorkRequest::Desk {
+                    call,
+                    space_available: false,
+                },
+                Box::new(move |result| {
+                    let _ = done.try_send(result);
+                }),
+            )
+            .ok()?;
+        let WorkReply::Desk(reply) = receive.recv_timeout(STORE_TIMEOUT).ok()?.ok()? else {
+            return None;
         };
-        let Ok(mut stored) = self.stored.lock() else {
-            return Vec::new();
-        };
-        if let Some((_, records)) = stored.get(&work) {
-            return records.clone();
-        }
-        if stored.len() >= MAX_STORED_WORKS {
-            let oldest = stored.keys().next().copied();
-            if let Some(oldest) = oldest {
-                stored.remove(&oldest);
-            }
-        }
-        let records = frames.list(profile, work);
-        stored.insert(work, (profile, records.clone()));
-        records
+        Some(reply)
     }
-    pub(crate) fn frame(&self, attempt: WorkAttemptId, step: WorkStepId) -> Option<Arc<Vec<u8>>> {
-        let retired = self.retired.read().unwrap_or_else(|p| p.into_inner());
-        let owner = self.page_profiles.lock().ok()?.get(&attempt).copied();
-        if let Some(png) = self.pages.lock().ok().and_then(|pages| {
-            if owner.is_none_or(|profile| retired.contains(&profile)) {
-                return None;
+
+    fn owner(&self, profile: ProfileId, objective: WorkId) -> Option<WorkEnvironmentId> {
+        let DeskReply::Owner(desk) = self.call(profile, DeskCall::OwnerOf { objective })? else {
+            return None;
+        };
+        desk
+    }
+
+    fn put(
+        &self,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+        record: &WorkFrameRecord,
+        png: &[u8],
+    ) -> bool {
+        if png.len() > zephium_core::work::desk::MAX_DESK_PICTURE_BYTES {
+            return false;
+        }
+        let node = DeskPictureNode::Frame {
+            attempt: record.attempt,
+            step: record.step,
+        };
+        matches!(
+            self.call(
+                profile,
+                DeskCall::PicturePut {
+                    key: DeskPictureKey {
+                        environment: desk,
+                        node
+                    },
+                    mime: DeskPictureMime::Png,
+                    bytes: png.to_vec(),
+                }
+            ),
+            Some(DeskReply::PictureStored { .. })
+        )
+    }
+
+    fn remember_stored(
+        &self,
+        profile: ProfileId,
+        work: WorkId,
+        desk: WorkEnvironmentId,
+        record: WorkFrameRecord,
+    ) {
+        if let Ok(mut stored) = self.stored.lock() {
+            if let Some(cached) = stored
+                .get_mut(&(profile, work))
+                .filter(|cached| cached.desk == desk)
+            {
+                cached
+                    .frames
+                    .retain(|old| old.attempt != record.attempt || old.step != record.step);
+                cached.frames.push(record);
             }
-            pages
-                .get(&attempt)?
-                .1
-                .iter()
-                .find(|page| page.step == step)?
-                .frame
-                .as_ref()
-                .map(|frame| frame.png.clone())
+        }
+    }
+
+    fn stored_records(&self, state: &WorkRuntimeProjection) -> Vec<WorkFrameRecord> {
+        let profile = state.work.profile;
+        let work = state.work.id;
+        let Some(desk) = self.owner(profile, work) else {
+            return Vec::new();
+        };
+        let key = (profile, work);
+        if let Some(cached) = self.stored.lock().ok().and_then(|stored| {
+            stored
+                .get(&key)
+                .filter(|record| record.desk == desk)
+                .map(|record| record.frames.clone())
         }) {
-            return Some(png);
+            return cached;
         }
-        let frames = self.frames.as_ref()?;
-        let stored = self.stored.lock().ok()?;
-        let (profile, _) = stored.values().find(|(_, records)| {
-            records
-                .iter()
-                .any(|record| record.attempt == attempt && record.step == step)
-        })?;
-        frames.read(*profile, attempt, step).map(Arc::new)
+        let pictures = match self.call(profile, DeskCall::PictureList { environment: desk }) {
+            Some(DeskReply::Pictures(pictures) | DeskReply::PicturesWithHeld { pictures, .. }) => {
+                pictures
+            }
+            _ => return Vec::new(),
+        };
+        let mut frames = Vec::new();
+        for picture in pictures {
+            let DeskPictureNode::Frame { attempt, step } = picture.node else {
+                continue;
+            };
+            let Some((execution, url)) = frame_step(state, attempt, step) else {
+                continue;
+            };
+            let Some(DeskReply::Picture { bytes, mime }) = self.call(
+                profile,
+                DeskCall::PictureRead {
+                    environment: desk,
+                    name: picture.name,
+                },
+            ) else {
+                continue;
+            };
+            let format = match mime {
+                DeskPictureMime::Png => image::ImageFormat::Png,
+                DeskPictureMime::Jpeg => image::ImageFormat::Jpeg,
+            };
+            let Ok((width, height)) =
+                image::ImageReader::with_format(std::io::Cursor::new(bytes.0), format)
+                    .into_dimensions()
+            else {
+                continue;
+            };
+            frames.push(WorkFrameRecord {
+                work,
+                execution,
+                attempt,
+                step,
+                url: url.to_owned(),
+                generation: 0,
+                width,
+                height,
+            });
+        }
+        if let Ok(mut stored) = self.stored.lock() {
+            if stored.len() >= MAX_STORED_WORKS && !stored.contains_key(&key) {
+                stored.pop_first();
+            }
+            stored.insert(
+                key,
+                StoredFrames {
+                    desk,
+                    frames: frames.clone(),
+                },
+            );
+        }
+        frames
     }
+
+    pub(crate) fn forget_desks(
+        &self,
+        profile: ProfileId,
+        erasure: &zephium_core::work::desk::DeskErasure,
+    ) {
+        if let Ok(mut stored) = self.stored.lock() {
+            stored.retain(|(owner, work), frames| {
+                *owner != profile
+                    || !(erasure.works.contains(work) || erasure.desks.contains(&frames.desk))
+            });
+        }
+        if erasure.works.is_empty() {
+            return;
+        }
+        let mut attempts = BTreeSet::new();
+        let erased =
+            |owner: (ProfileId, WorkId)| owner.0 == profile && erasure.works.contains(&owner.1);
+        if let Ok(mut watched) = self.page_observers.lock() {
+            watched.retain(|id, (_, pages)| {
+                let gone = erased(pages.scope());
+                if gone {
+                    attempts.insert(*id);
+                }
+                !gone
+            });
+        }
+        if let Ok(mut owners) = self.page_owners.lock() {
+            owners.retain(|id, owner| {
+                let gone = erased(*owner);
+                if gone {
+                    attempts.insert(*id);
+                }
+                !gone
+            });
+        }
+        if let Ok(mut observers) = self.observers.lock() {
+            observers.retain(|id, _| !attempts.contains(id));
+        }
+        if let Ok(mut pages) = self.pages.lock() {
+            pages.retain(|id, _| !attempts.contains(id));
+        }
+        if let Ok(mut persisted) = self.persisted.lock() {
+            persisted.retain(|(id, _, _)| !attempts.contains(id));
+        }
+        if let Ok(mut retry) = self.retry_after.lock() {
+            retry.retain(|(id, _, _), _| !attempts.contains(id));
+        }
+    }
+
+    pub(crate) fn frame(
+        &self,
+        attempt: WorkAttemptId,
+        step: WorkStepId,
+        generation: u32,
+    ) -> Option<FrameSource> {
+        let retired = self.retired.read().unwrap_or_else(|p| p.into_inner());
+        let owner = self.page_owners.lock().ok()?.get(&attempt).copied();
+        if let Some((profile, work)) = owner.filter(|(profile, _)| !retired.contains(profile)) {
+            if let Some(pixels) = self.pages.lock().ok().and_then(|pages| {
+                pages
+                    .get(&attempt)?
+                    .1
+                    .iter()
+                    .find(|page| page.step == step)?
+                    .frame
+                    .as_ref()
+                    .filter(|frame| {
+                        u32::try_from(frame.generation).unwrap_or(u32::MAX) == generation
+                    })
+                    .map(|frame| frame.png.clone())
+            }) {
+                return Some(FrameSource::Live(profile, work, pixels));
+            }
+        }
+        let stored = self.stored.lock().ok()?;
+        let ((profile, _), stored) = stored.iter().find(|((profile, _), stored)| {
+            !retired.contains(profile)
+                && stored.frames.iter().any(|frame| {
+                    frame.attempt == attempt && frame.step == step && frame.generation == generation
+                })
+        })?;
+        let name = DeskPictureName::of(&DeskPictureNode::Frame { attempt, step }).ok()?;
+        Some(FrameSource::Stored(*profile, stored.desk, name))
+    }
+}
+
+fn frame_step(
+    state: &WorkRuntimeProjection,
+    attempt: WorkAttemptId,
+    step: WorkStepId,
+) -> Option<(WorkExecutionId, &str)> {
+    state.executions.iter().find_map(|execution| {
+        if !execution.attempts.iter().any(|entry| entry.id == attempt) {
+            return None;
+        }
+        let fact = execution.steps.iter().find(|entry| entry.id == step)?;
+        match &fact.kind {
+            WorkStepKindV1::Read { url, .. } => Some((execution.id, url.as_str())),
+            _ => None,
+        }
+    })
 }
 
 /// Each page's reader and title, from its step: the part it works for, or
@@ -528,6 +742,214 @@ fn current(signal: &WorkSignalV1, state: &WorkRuntimeProjection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn canvas() -> (
+        tempfile::TempDir,
+        WorkActivity,
+        ProfileId,
+        WorkId,
+        WorkEnvironmentId,
+    ) {
+        use zephium_core::ids::SpaceId;
+        use zephium_core::profiles::ProfileKind;
+        use zephium_core::session::{PersistedProfile, PersistedSpace, SessionState};
+        use zephium_core::work::environment::{
+            WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent,
+            WorkEnvironmentReference, WorkEnvironmentReply,
+        };
+        use zephium_core::work::{WorkAuthor, WorkCommandId};
+        let directory = tempfile::tempdir().unwrap();
+        let profile = ProfileId::generate();
+        let space = SpaceId::generate();
+        let store = Arc::new(SqliteStore::open(directory.path()).unwrap());
+        store.save_session(SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![PersistedSpace {
+                id: space,
+                profile,
+                name: "Desk".into(),
+                look: Default::default(),
+            }],
+            active_space: Some(space),
+            ..SessionState::default()
+        });
+        assert!(store.flush());
+        let call = |request| {
+            let (done, receive) = std::sync::mpsc::sync_channel(1);
+            store
+                .work_document(
+                    profile,
+                    request,
+                    Box::new(move |result| done.send(result).unwrap()),
+                )
+                .unwrap();
+            receive.recv_timeout(STORE_TIMEOUT).unwrap().unwrap()
+        };
+        let work = WorkId::generate();
+        call(WorkRequest::Create {
+            author: WorkAuthor::User,
+            id: work,
+            objective: "Fixture".into(),
+        });
+        let environment = |intent| {
+            call(WorkRequest::Environment {
+                call: WorkEnvironmentCall::Command {
+                    command: WorkCommandId::generate(),
+                    intent,
+                },
+                space_available: true,
+                browser_available: false,
+                note_available: false,
+            })
+        };
+        let WorkReply::Environment(WorkEnvironmentReply::Applied { snapshot, .. }) =
+            environment(WorkEnvironmentIntent::Create {
+                space,
+                title: "Desk".into(),
+            })
+        else {
+            panic!("desk created");
+        };
+        environment(WorkEnvironmentIntent::Edit {
+            id: snapshot.id,
+            expected: snapshot.revision,
+            edit: WorkEnvironmentEdit::Add {
+                area: None,
+                reference: WorkEnvironmentReference::Objective { objective: work },
+            },
+        });
+        (
+            directory,
+            WorkActivity::new(Some(store)),
+            profile,
+            work,
+            snapshot.id,
+        )
+    }
+
+    fn pixels(value: u8) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 2, image::Rgb([value; 3]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn fixture_page(step: WorkStepId, generation: u64) -> WorkPageFrame {
+        WorkPageFrame {
+            step,
+            url: "https://example.com/".into(),
+            live: false,
+            frame: Some(Arc::new(zephium_agentic::WorkBrowserFrame {
+                generation,
+                width: 4,
+                height: 2,
+                png: Arc::new(pixels(generation as u8)),
+            })),
+        }
+    }
+
+    fn picture(
+        activity: &WorkActivity,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+        attempt: WorkAttemptId,
+        step: WorkStepId,
+    ) -> Option<Vec<u8>> {
+        let name = DeskPictureName::of(&DeskPictureNode::Frame { attempt, step }).unwrap();
+        let DeskReply::Picture { bytes, .. } = activity.call(
+            profile,
+            DeskCall::PictureRead {
+                environment: desk,
+                name,
+            },
+        )?
+        else {
+            return None;
+        };
+        Some(bytes.0)
+    }
+
+    #[test]
+    fn evicted_mailbox_preserves_the_newest_frame_under_its_real_desk() {
+        let (_directory, activity, profile, work, desk) = canvas();
+        let (attempt, execution, step) = (
+            WorkAttemptId::generate(),
+            WorkExecutionId::generate(),
+            WorkStepId::generate(),
+        );
+        assert_eq!(activity.owner(profile, work), Some(desk));
+        for generation in [1, 2] {
+            activity.persist_evicted(
+                profile,
+                work,
+                attempt,
+                execution,
+                vec![fixture_page(step, generation)],
+            );
+        }
+        assert_eq!(
+            picture(&activity, profile, desk, attempt, step),
+            Some(pixels(2))
+        );
+        assert!(picture(&activity, ProfileId::generate(), desk, attempt, step).is_none());
+        assert!(picture(
+            &activity,
+            profile,
+            WorkEnvironmentId::generate(),
+            attempt,
+            step
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_failed_frame_write_retains_pixels_and_retries_after_the_backoff() {
+        let (directory, activity, profile, work, desk) = canvas();
+        let root = directory.path().join("desk-pictures");
+        std::fs::write(&root, b"blocked").unwrap();
+        let (attempt, execution, step) = (
+            WorkAttemptId::generate(),
+            WorkExecutionId::generate(),
+            WorkStepId::generate(),
+        );
+        let pages = BTreeMap::from([(attempt, (execution, vec![fixture_page(step, 1)]))]);
+        *activity.pages.lock().unwrap() = pages.clone();
+        activity
+            .page_owners
+            .lock()
+            .unwrap()
+            .insert(attempt, (profile, work));
+        let now = Instant::now();
+        activity.persist_at(profile, work, &pages, now);
+        assert!(activity.persisted.lock().unwrap().is_empty());
+        assert!(
+            matches!(activity.frame(attempt, step, 1), Some(FrameSource::Live(owner, objective, frame))
+            if owner == profile && objective == work && frame.as_ref() == &pixels(1))
+        );
+        std::fs::remove_file(root).unwrap();
+        activity.persist_at(
+            profile,
+            work,
+            &pages,
+            now + FRAME_RETRY_DELAY - Duration::from_millis(1),
+        );
+        assert!(picture(&activity, profile, desk, attempt, step).is_none());
+        activity.persist_at(profile, work, &pages, now + FRAME_RETRY_DELAY);
+        assert_eq!(
+            picture(&activity, profile, desk, attempt, step),
+            Some(pixels(1))
+        );
+        assert!(activity
+            .persisted
+            .lock()
+            .unwrap()
+            .contains(&(attempt, step, 1)));
+    }
+
     #[test]
     fn profile_retirement_clears_completed_cached_pages_after_other_owners_are_evicted() {
         let activity = WorkActivity::new(None);
@@ -535,7 +957,7 @@ mod tests {
         let attempt = WorkAttemptId::from(1);
         let step = WorkStepId::from(2);
         activity.cache_pages(
-            profile,
+            (profile, WorkId::from(4)),
             attempt,
             WorkExecutionId::from(3),
             vec![WorkPageFrame {
@@ -553,107 +975,55 @@ mod tests {
         );
         assert!(activity.page_observers.lock().unwrap().is_empty());
         assert!(activity.stored.lock().unwrap().is_empty());
-        assert!(activity.frame(attempt, step).is_some());
+        assert!(activity.frame(attempt, step, 1).is_some());
         activity.retire_profile(profile).unwrap();
-        assert!(activity.frame(attempt, step).is_none());
+        assert!(activity.frame(attempt, step, 1).is_none());
         assert!(activity.pages.lock().unwrap().is_empty());
-        assert!(activity.page_profiles.lock().unwrap().is_empty());
+        assert!(activity.page_owners.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn evicted_mailbox_preserves_newest_frame_in_its_original_scope() {
-        let temp = tempfile::tempdir().unwrap();
-        let frames = Arc::new(WorkFrameStore::new(temp.path().join("frames")));
-        let activity = WorkActivity::new(Some(frames.clone()));
-        let profile = ProfileId::generate();
-        let work = WorkId::generate();
-        let attempt = WorkAttemptId::generate();
-        let execution = WorkExecutionId::generate();
-        let step = WorkStepId::generate();
-        assert!(activity.stored_records(profile, work).is_empty());
-        for generation in [1, 2] {
-            activity.persist_evicted(
-                profile,
-                work,
-                attempt,
-                execution,
-                vec![WorkPageFrame {
+    fn a_lost_desk_invalidates_the_cached_legacy_route() {
+        let activity = WorkActivity::new(None);
+        let profile = ProfileId::from(1);
+        let work = WorkId::from(2);
+        let desk = WorkEnvironmentId::from(3);
+        let attempt = WorkAttemptId::from(4);
+        let step = WorkStepId::from(5);
+        activity.stored.lock().unwrap().insert(
+            (profile, work),
+            StoredFrames {
+                desk,
+                frames: vec![WorkFrameRecord {
+                    work,
+                    execution: WorkExecutionId::from(6),
+                    attempt,
                     step,
-                    url: "https://fixture.invalid/final".into(),
-                    live: false,
-                    frame: Some(Arc::new(zephium_agentic::WorkBrowserFrame {
-                        generation,
-                        width: 4,
-                        height: 2,
-                        png: Arc::new(vec![generation as u8]),
-                    })),
+                    url: String::new(),
+                    generation: 0,
+                    width: 4,
+                    height: 2,
                 }],
-            );
-        }
-        let stored = activity.stored_records(profile, work);
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].generation, 2);
-        assert_eq!(stored[0].execution, execution);
-        assert_eq!(frames.read(profile, attempt, step), Some(vec![2]));
-        assert!(frames.read(ProfileId::generate(), attempt, step).is_none());
-        assert!(frames.list(profile, WorkId::generate()).is_empty());
-        assert_eq!(activity.frame(attempt, step).unwrap().as_slice(), &[2]);
-    }
-
-    #[test]
-    fn failed_frame_write_keeps_live_pixels_and_retries_only_after_backoff() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("frames");
-        std::fs::write(&root, b"temporary unavailable directory").unwrap();
-        let frames = Arc::new(WorkFrameStore::new(root.clone()));
-        let activity = WorkActivity::new(Some(frames.clone()));
-        let profile = ProfileId::generate();
-        let work = WorkId::generate();
-        let attempt = WorkAttemptId::generate();
-        let step = WorkStepId::generate();
-        let pages = BTreeMap::from([(
-            attempt,
-            (
-                WorkExecutionId::generate(),
-                vec![WorkPageFrame {
-                    step,
-                    url: "https://fixture.invalid/".into(),
-                    live: false,
-                    frame: Some(Arc::new(zephium_agentic::WorkBrowserFrame {
-                        generation: 1,
-                        width: 4,
-                        height: 2,
-                        png: Arc::new(vec![1, 2, 3]),
-                    })),
-                }],
-            ),
-        )]);
-        *activity.pages.lock().unwrap() = pages.clone();
-        activity
-            .page_profiles
-            .lock()
-            .unwrap()
-            .insert(attempt, profile);
-        let now = Instant::now();
-        activity.persist_at(profile, work, &pages, now);
-        assert!(activity.persisted.lock().unwrap().is_empty());
-        assert_eq!(
-            activity.frame(attempt, step).unwrap().as_slice(),
-            &[1, 2, 3]
+            },
         );
-        std::fs::remove_file(&root).unwrap();
-        activity.persist_at(profile, work, &pages, now + Duration::from_secs(1));
-        assert!(frames.read(profile, attempt, step).is_none());
-        activity.persist_at(profile, work, &pages, now + FRAME_RETRY_DELAY);
-        assert_eq!(frames.read(profile, attempt, step), Some(vec![1, 2, 3]));
-        assert!(activity
-            .persisted
-            .lock()
-            .unwrap()
-            .contains(&(attempt, step, 1)));
-        assert!(activity.retry_after.lock().unwrap().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
-        activity.persist_at(profile, work, &pages, now + FRAME_RETRY_DELAY * 2);
-        assert!(frames.read(profile, attempt, step).is_none());
+        assert!(
+            matches!(activity.frame(attempt, step, 0), Some(FrameSource::Stored(owner, id, _)) if owner == profile && id == desk)
+        );
+        activity.forget_desks(
+            ProfileId::from(2),
+            &zephium_core::work::desk::DeskErasure {
+                desks: vec![desk],
+                ..Default::default()
+            },
+        );
+        assert!(activity.frame(attempt, step, 0).is_some());
+        activity.forget_desks(
+            profile,
+            &zephium_core::work::desk::DeskErasure {
+                desks: vec![desk],
+                ..Default::default()
+            },
+        );
+        assert!(activity.frame(attempt, step, 0).is_none());
     }
 }

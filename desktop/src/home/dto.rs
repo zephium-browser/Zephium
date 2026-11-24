@@ -9,6 +9,39 @@ pub(crate) struct HomeSnapshotV1 {
     pub(crate) profile: String,
     pub(crate) space: String,
     pub(crate) searches: Vec<HomeSearchV1>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) desk: Option<HomeDeskV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct HomeDeskV1 {
+    pub(crate) id: zephium_core::work::WorkEnvironmentId,
+    pub(crate) pages: Vec<HomeDeskPageV1>,
+    pub(crate) pictures_dropped: bool,
+    pub(crate) held: u16,
+    pub(crate) unreadable: u16,
+    pub(crate) assets: Vec<HomeDeskAssetV1>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct HomeDeskAssetV1 {
+    pub(crate) element: zephium_core::work::WorkElementId,
+    pub(crate) picture: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub(crate) struct HomeDeskPageV1 {
+    pub(crate) id: zephium_core::work::DeskPageId,
+    pub(crate) parent: Option<zephium_core::work::DeskPageId>,
+    pub(crate) search: Option<String>,
+    pub(crate) tab: Option<String>,
+    pub(crate) closed: bool,
+    pub(crate) slot: Option<u8>,
+    pub(crate) entry: Option<String>,
+    pub(crate) title: String,
+    pub(crate) host: String,
+    pub(crate) picture: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -31,6 +64,12 @@ pub(crate) struct HomeSearchV1 {
     pub(crate) engine: SearchEngine,
     /// A tab shows the search's results page.
     pub(crate) results_open: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) failed: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) unsaved: bool,
     pub(crate) map: Option<HomeMapV1>,
     pub(crate) pages: Vec<HomePageV1>,
     /// The results page as its tab was last captured.

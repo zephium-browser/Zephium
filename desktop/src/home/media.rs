@@ -4,19 +4,21 @@
 //! When the search has ended and its marks have settled, one line says how
 //! it went, in classes and counts only.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use zephium_app::home::{HomeCommand, Reply};
+use zephium_app::home::{HomeCommand, MarkRequests, Reply};
 use zephium_core::home::HomeNode;
+use zephium_map::session::Failure;
 use zephium_map_driver::media::{
-    icon_candidates, icon_origin, read_raster, IconAsk, MediaPlan, RobotsBook, ICON_READ_TIMEOUT,
-    MAX_ICON_BYTES, MAX_PICTURE_BYTES, PICTURE_READ_TIMEOUT,
+    icon_candidates, icon_origin, read_raster, IconAsk, MediaPlan, MediaRefusal, RobotsBook,
+    ICON_READ_TIMEOUT, MAX_ICON_BYTES, MAX_PICTURE_BYTES, PICTURE_READ_TIMEOUT,
 };
-use zephium_map_driver::wire::{MapChange, MapFailure, MapOutcome};
+use zephium_map_driver::wire::{MapChange, MapFailure, MapOutcome, ResultDelivery};
 use zephium_map_driver::{Counts, Driver, Fetcher, RasterFetcher};
 
-use super::{Dispatch, Host, RECORDS_TIMEOUT};
+use super::{results::ReadStats, Dispatch, Host, RECORDS_TIMEOUT};
 use crate::Command;
 
 /// Icon and picture reads in flight across every map at once.
@@ -67,13 +69,20 @@ impl MediaJob {
 
 /// What a folded change asks for: the icon of each listed result, or the
 /// icon and picture of a place that was read.
-pub(crate) fn plan(media: &MapMedia, driver: &Driver, change: &MapChange) -> Option<MediaJob> {
+pub(crate) fn plan(
+    media: &MapMedia,
+    driver: &Driver,
+    change: &MapChange,
+    ledger: &Ledger,
+) -> Option<MediaJob> {
     let mut asks = Vec::new();
     let mut job = MediaJob::default();
     match change {
         MapChange::FirstLayer { .. } => {
             for (index, url) in driver.also().iter().enumerate() {
+                ledger.picture_outcome(MarkClass::NoImageLink);
                 let (Ok(index), Some(origin)) = (u8::try_from(index), icon_origin(url)) else {
+                    ledger.icon_outcome(MarkClass::NotPublic);
                     continue;
                 };
                 asks.push(IconAsk {
@@ -83,7 +92,7 @@ pub(crate) fn plan(media: &MapMedia, driver: &Driver, change: &MapChange) -> Opt
                 });
             }
         }
-        MapChange::Place { slot, .. } => {
+        MapChange::Place { slot, complete, .. } => {
             let place = driver.media(*slot)?;
             media.robots.learn(&place.robots);
             if let Some((entry, origin)) = place
@@ -98,22 +107,32 @@ pub(crate) fn plan(media: &MapMedia, driver: &Driver, change: &MapChange) -> Opt
                 });
             }
             let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
-            job.picture = place
-                .picture
-                .filter(|url| media.reads && plan.picture(*slot, url) == Ok(true))
-                .map(|url| (*slot, url));
+            match place.picture {
+                Some(url) => match plan.picture(*slot, &url) {
+                    Ok(true) if media.reads => job.picture = Some((*slot, url)),
+                    Ok(true) => ledger.picture_outcome(MarkClass::Private),
+                    Ok(false) => {}
+                    Err(reason) => ledger.picture_outcome(reason.into()),
+                },
+                None if *complete => ledger.picture_outcome(MarkClass::NoImageLink),
+                None => {}
+            }
         }
         _ => return None,
     }
     let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
     for ask in asks {
-        let Ok(planned) = plan.icon(&ask) else {
-            continue;
+        let planned = match plan.icon(&ask) {
+            Ok(planned) => planned,
+            Err(reason) => {
+                ledger.icon_outcome(reason.into());
+                continue;
+            }
         };
         if planned.bind {
             job.binds.push((ask.node, ask.origin.clone()));
         }
-        if planned.fetch && media.reads {
+        if planned.fetch {
             job.fetch.push(ask);
         }
     }
@@ -129,17 +148,79 @@ pub(crate) enum SlotClass {
     Failed(MapFailure),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MarkClass {
+    Fetched,
+    Held,
+    Robots,
+    Missing,
+    Timeout,
+    Limit,
+    Decode,
+    NoImageLink,
+    NotPublic,
+    Private,
+    Unavailable,
+}
+
+impl MarkClass {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fetched => "fetched",
+            Self::Held => "held",
+            Self::Robots => "robots",
+            Self::Missing => "missing",
+            Self::Timeout => "timeout",
+            Self::Limit => "limit",
+            Self::Decode => "decode",
+            Self::NoImageLink => "no_image_link",
+            Self::NotPublic => "not_public",
+            Self::Private => "private",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl From<MediaRefusal> for MarkClass {
+    fn from(refusal: MediaRefusal) -> Self {
+        match refusal {
+            MediaRefusal::NotPublic => Self::NotPublic,
+            MediaRefusal::Robots | MediaRefusal::Read(Failure::Robots) => Self::Robots,
+            MediaRefusal::Bound | MediaRefusal::Read(Failure::Limit) => Self::Limit,
+            MediaRefusal::Read(Failure::Missing) => Self::Missing,
+            MediaRefusal::Read(Failure::Timeout) => Self::Timeout,
+            MediaRefusal::Read(Failure::ContentType | Failure::Unreadable) => Self::Decode,
+            MediaRefusal::Read(_) => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Default)]
+struct MarkOutcomes {
+    icons: BTreeMap<MarkClass, u32>,
+    pictures: BTreeMap<MarkClass, u32>,
+}
+
+fn class_counts(classes: impl Iterator<Item = (&'static str, u32)>) -> String {
+    let counts: Vec<_> = classes
+        .map(|(class, count)| format!("{class}:{count}"))
+        .collect();
+    if counts.is_empty() {
+        "none".to_owned()
+    } else {
+        counts.join(",")
+    }
+}
+
 /// One finished search in classes and counts. Built only from enums and
 /// numbers, so no address, word or page text can reach it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SearchLine {
     pub(crate) outcome: MapOutcome,
     pub(crate) slots: [SlotClass; 2],
-    pub(crate) results_ms: u32,
+    pub(crate) results: ResultDelivery,
     pub(crate) session_ms: u32,
     pub(crate) counts: Counts,
-    pub(crate) pictures: u32,
-    pub(crate) icons: u32,
 }
 
 pub(crate) fn failure_class(failure: MapFailure) -> &'static str {
@@ -167,24 +248,54 @@ fn slot_class(slot: SlotClass) -> &'static str {
 }
 
 impl SearchLine {
-    pub(crate) fn text(&self) -> String {
+    fn text(&self, reads: &ReadStats, media: &MarkOutcomes) -> String {
         let (outcome, failure) = match self.outcome {
             MapOutcome::Done => ("done", "none"),
             MapOutcome::Cancelled => ("cancelled", "none"),
             MapOutcome::Failed { failure } => ("failed", failure_class(failure)),
         };
+        let read_drops = class_counts(reads.dropped.iter().map(|(&class, &n)| (class, n)));
+        let parse_limits = class_counts(reads.parse_limits.iter().map(|(&class, &n)| (class, n)));
+        let icon_outcomes = class_counts(media.icons.iter().map(|(&class, &n)| (class.name(), n)));
+        let picture_outcomes =
+            class_counts(media.pictures.iter().map(|(&class, &n)| (class.name(), n)));
+        let icons = media
+            .icons
+            .get(&MarkClass::Fetched)
+            .copied()
+            .unwrap_or_default();
+        let pictures = media
+            .pictures
+            .get(&MarkClass::Fetched)
+            .copied()
+            .unwrap_or_default();
         format!(
             "home: search outcome={outcome} failure={failure} slots={},{} results_ms={} \
-             session_ms={} fetches={} bytes={} anonymous_unavailable={} pictures={} icons={}",
+             load_ms={} first_read_ms={} reads_asked={} reads_answered={} reads_dropped={read_drops} \
+             rereads={} parse_limits={parse_limits} truncated_results={} results_found={} \
+             results_sent={} results_dropped=official_site:{},social:{},repeat:{},limit:{},invalid:{} \
+             session_ms={} fetches={} bytes={} anonymous_unavailable={} picture_outcomes={picture_outcomes} \
+             icon_outcomes={icon_outcomes} pictures={pictures} icons={icons}",
             slot_class(self.slots[0]),
             slot_class(self.slots[1]),
-            self.results_ms,
+            reads.results_ms,
+            reads.load_ms,
+            reads.first_read_ms,
+            reads.asked,
+            reads.answered,
+            reads.rereads,
+            self.counts.truncated_results,
+            self.results.found,
+            self.results.sent,
+            self.results.official_site,
+            self.results.social,
+            self.results.repeat,
+            self.results.limit,
+            self.results.invalid,
             self.session_ms,
             self.counts.fetches,
             self.counts.bytes,
             self.counts.anonymous_unavailable,
-            self.pictures,
-            self.icons,
         )
     }
 }
@@ -192,9 +303,8 @@ impl SearchLine {
 /// What a search's line waits on: its end and every mark still being read.
 #[derive(Default)]
 pub(crate) struct Ledger {
-    pub(crate) results_ms: Arc<AtomicU32>,
-    icons: AtomicU32,
-    pictures: AtomicU32,
+    pub(super) reads: Arc<Mutex<ReadStats>>,
+    media: Mutex<MarkOutcomes>,
     pending: AtomicU32,
     end: Mutex<Option<SearchLine>>,
     written: AtomicBool,
@@ -212,8 +322,14 @@ impl Ledger {
         self.settle(log);
     }
 
-    fn count(counter: &AtomicU32) {
-        let _ = counter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1));
+    fn icon_outcome(&self, class: MarkClass) {
+        let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
+        *media.icons.entry(class).or_default() += 1;
+    }
+
+    fn picture_outcome(&self, class: MarkClass) {
+        let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
+        *media.pictures.entry(class).or_default() += 1;
     }
 
     pub(crate) fn ended(&self, line: SearchLine, log: &Log) {
@@ -228,16 +344,17 @@ impl Ledger {
         if self.pending.load(Ordering::Acquire) != 0 {
             return;
         }
-        let Some(mut line) = *self.end.lock().unwrap_or_else(PoisonError::into_inner) else {
+        let Some(line) = *self.end.lock().unwrap_or_else(PoisonError::into_inner) else {
             return;
         };
         if self.written.swap(true, Ordering::AcqRel) {
             return;
         }
-        line.results_ms = self.results_ms.load(Ordering::Acquire);
-        line.icons = self.icons.load(Ordering::Acquire);
-        line.pictures = self.pictures.load(Ordering::Acquire);
-        log(&line.text());
+        let text = line.text(
+            &self.reads.lock().unwrap_or_else(PoisonError::into_inner),
+            &self.media.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        log(&text);
     }
 }
 
@@ -283,29 +400,33 @@ pub(crate) fn spawn(
         let Some(host) = weak.upgrade() else {
             return;
         };
-        let wanted = if job.binds.is_empty() {
-            Vec::new()
+        let requests = if job.binds.is_empty() {
+            MarkRequests::default()
         } else {
             marks(&host.dispatch, map, job.binds).await
         };
-        for ask in job
-            .fetch
-            .into_iter()
-            .filter(|ask| wanted.contains(&ask.origin))
-        {
-            let pending = Pending::new(&ledger, &host.log);
-            let (weak, media, ledger) = (Arc::downgrade(&host), media.clone(), ledger.clone());
-            host.runtime.spawn(async move {
-                let _pending = pending;
-                icon(weak, map, &media, &ledger, ask).await;
-            });
+        for ask in job.fetch {
+            if requests.held.contains(&ask.origin) {
+                ledger.icon_outcome(MarkClass::Held);
+            } else if !media.reads {
+                ledger.icon_outcome(MarkClass::Private);
+            } else if requests.wanted.contains(&ask.origin) {
+                let pending = Pending::new(&ledger, &host.log);
+                let (weak, media, ledger) = (Arc::downgrade(&host), media.clone(), ledger.clone());
+                host.runtime.spawn(async move {
+                    let _pending = pending;
+                    ledger.icon_outcome(icon(weak, map, &media, ask).await);
+                });
+            } else {
+                ledger.icon_outcome(MarkClass::Unavailable);
+            }
         }
         if let Some((slot, url)) = job.picture {
             let pending = Pending::new(&ledger, &host.log);
             let weak = Arc::downgrade(&host);
             host.runtime.spawn(async move {
                 let _pending = pending;
-                picture(weak, map, &media, &ledger, slot, url).await;
+                ledger.picture_outcome(picture(weak, map, &media, slot, url).await);
             });
         }
     });
@@ -315,13 +436,13 @@ async fn marks(
     dispatch: &Dispatch,
     map: zephium_core::home::MapId,
     icons: Vec<(HomeNode, String)>,
-) -> Vec<String> {
+) -> MarkRequests {
     let (answer, answered) = tokio::sync::oneshot::channel();
     let done = Reply::new(move |wanted| {
         let _ = answer.send(wanted);
     });
     if !send(dispatch, HomeCommand::Marks { map, icons, done }) {
-        return Vec::new();
+        return MarkRequests::default();
     }
     tokio::time::timeout(RECORDS_TIMEOUT, answered)
         .await
@@ -341,15 +462,15 @@ async fn icon(
     host: Weak<Host>,
     map: zephium_core::home::MapId,
     media: &MapMedia,
-    ledger: &Ledger,
     ask: IconAsk,
-) {
+) -> MarkClass {
+    let mut outcome = MarkClass::Missing;
     for candidate in &ask.candidates {
         let Some((live, permit)) = permit(&host).await else {
-            return;
+            return MarkClass::Unavailable;
         };
         if !live.has(map) {
-            return;
+            return MarkClass::Unavailable;
         }
         drop(live);
         let read = read_raster(
@@ -362,40 +483,46 @@ async fn icon(
         )
         .await;
         drop(permit);
-        let Ok(bytes) = read else {
-            continue;
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                outcome = reason.into();
+                continue;
+            }
         };
         let Some(rgba) = tokio::task::spawn_blocking(move || crate::raster::icon(&bytes))
             .await
             .ok()
             .flatten()
         else {
+            outcome = MarkClass::Decode;
             continue;
         };
         let Some(live) = host.upgrade().filter(|live| live.has(map)) else {
-            return;
+            return MarkClass::Unavailable;
         };
         let origin = ask.origin.clone();
-        if send(&live.dispatch, HomeCommand::Icon { map, origin, rgba }) {
-            Ledger::count(&ledger.icons);
-        }
-        return;
+        return if send(&live.dispatch, HomeCommand::Icon { map, origin, rgba }) {
+            MarkClass::Fetched
+        } else {
+            MarkClass::Unavailable
+        };
     }
+    outcome
 }
 
 async fn picture(
     host: Weak<Host>,
     map: zephium_core::home::MapId,
     media: &MapMedia,
-    ledger: &Ledger,
     slot: u8,
     url: tauri::Url,
-) {
+) -> MarkClass {
     let Some((live, permit)) = permit(&host).await else {
-        return;
+        return MarkClass::Unavailable;
     };
     if !live.has(map) {
-        return;
+        return MarkClass::Unavailable;
     }
     drop(live);
     let read = read_raster(
@@ -408,22 +535,25 @@ async fn picture(
     )
     .await;
     drop(permit);
-    let Ok(bytes) = read else {
-        return;
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(reason) => return reason.into(),
     };
     let Some(bytes) = tokio::task::spawn_blocking(move || crate::raster::picture(&bytes))
         .await
         .ok()
         .flatten()
     else {
-        return;
+        return MarkClass::Decode;
     };
     let Some(live) = host.upgrade().filter(|live| live.has(map)) else {
-        return;
+        return MarkClass::Unavailable;
     };
     let node = HomeNode::Place(slot);
     if send(&live.dispatch, HomeCommand::Picture { map, node, bytes }) {
-        Ledger::count(&ledger.pictures);
+        MarkClass::Fetched
+    } else {
+        MarkClass::Unavailable
     }
 }
 

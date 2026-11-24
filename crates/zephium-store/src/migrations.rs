@@ -23,6 +23,7 @@ pub struct Migration {
 
 // Bound both the merged schema and historical Work QA schemas during upgrade.
 const MAX_SCHEMA_OBJECTS: i64 = 192;
+const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -310,7 +311,13 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let count = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
         row.get::<_, i64>(0)
     })?;
-    if !(0..=MAX_SCHEMA_OBJECTS).contains(&count) {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let max_objects = if version == 44 {
+        MAX_PROFILE_V44_SCHEMA_OBJECTS
+    } else {
+        MAX_SCHEMA_OBJECTS
+    };
+    if !(0..=max_objects).contains(&count) {
         return Err(invalid_schema("database schema object count exceeds limit"));
     }
 
@@ -345,7 +352,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
             _ => {
                 return Err(invalid_schema(
                     "schema SQL exceeds limit or has invalid type",
-                ))
+                ));
             }
         };
         manifest.push(SchemaObject {
@@ -668,10 +675,18 @@ fn migrate_local_external_native_source(tx: &Transaction) -> rusqlite::Result<()
         1,
     );
     for (existing, local) in [
-        ("x'e3da979db873ec00b4f1b8be4496b5428f961db187b5c4588f3d5b30d60426da',x'4e86c0e24ae61e3cc7078300975eaff4a296bcf1192df0285140e21715fc9239'", "56ffb419362f319ef825913f3727022f7c12c7e69890dc91324a2b7e8cd7b5aa"),
-        ("x'9378c48279f1efef79cd8fb2a8c0227214e13961084dd2c5f64585248c3d1368',x'b8d3da2d3adb78aaa3a4c44ae0402664bd6e9a2600de328b192bd7116076a71e'", "64340b026ee26f834b57ac14d459f241ce92ad2d60a86a6c887288ae98b9a750"),
+        (
+            "x'e3da979db873ec00b4f1b8be4496b5428f961db187b5c4588f3d5b30d60426da',x'4e86c0e24ae61e3cc7078300975eaff4a296bcf1192df0285140e21715fc9239'",
+            "56ffb419362f319ef825913f3727022f7c12c7e69890dc91324a2b7e8cd7b5aa",
+        ),
+        (
+            "x'9378c48279f1efef79cd8fb2a8c0227214e13961084dd2c5f64585248c3d1368',x'b8d3da2d3adb78aaa3a4c44ae0402664bd6e9a2600de328b192bd7116076a71e'",
+            "64340b026ee26f834b57ac14d459f241ce92ad2d60a86a6c887288ae98b9a750",
+        ),
     ] {
-        if create.matches(existing).count() != 2 { return Err(invalid_schema("native v19 domain template changed")); }
+        if create.matches(existing).count() != 2 {
+            return Err(invalid_schema("native v19 domain template changed"));
+        }
         create = create.replace(existing, &format!("{existing},x'{local}'"));
     }
     rebuild_native_source_table(
@@ -1853,6 +1868,17 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 30,
+        up: |tx| {
+            // Desk generations: every process start and session commit
+            // advances the counter; the session keeps the one it was saved at.
+            tx.execute_batch(
+                "ALTER TABLE state ADD COLUMN desk_generation INTEGER NOT NULL DEFAULT 0 CHECK(desk_generation>=0);
+                 ALTER TABLE state ADD COLUMN desk_session_generation INTEGER CHECK(desk_session_generation IS NULL OR desk_session_generation>=0);",
+            )
+        },
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -2824,6 +2850,14 @@ pub static PROFILE: &[Migration] = &[
             crate::hub::backfill_desks(tx)
         },
     },
+    Migration {
+        version: 43,
+        up: |tx| tx.execute_batch(include_str!("desk_schema_v2.sql")),
+    },
+    Migration {
+        version: 44,
+        up: crate::hub::reconcile_desks_v44,
+    },
 ];
 
 #[cfg(test)]
@@ -2881,6 +2915,7 @@ mod tests {
         (27, 0x6c555aa33142ef81),
         (28, 0xdce79131820ba8c9),
         (29, 0xe7926065f4d26c22),
+        (30, 0x04e258ec8546a086),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),
@@ -2925,6 +2960,8 @@ mod tests {
         (40, 0x7ff9aa66128d00ab),
         (41, 0x98234ca2f9d7e6bb),
         (42, 0x0a776a657630d8f3),
+        (43, 0x0bf3bbb551d0ab21),
+        (44, 0xe128a91a56c8feb2),
     ];
 
     #[test]
@@ -3145,7 +3182,10 @@ mod tests {
             assert_eq!(validate_current(&conn, PROFILE).unwrap(), version as i64);
             apply(&mut conn, PROFILE).unwrap();
             apply(&mut conn, PROFILE).unwrap();
-            assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+            assert_eq!(
+                validate_current(&conn, PROFILE).unwrap(),
+                PROFILE.last().unwrap().version
+            );
             assert_eq!(
                 conn.query_row("SELECT title FROM history", [], |r| r.get::<_, String>(0))
                     .unwrap(),
@@ -3284,7 +3324,10 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+        assert_eq!(
+            validate_current(&conn, PROFILE).unwrap(),
+            PROFILE.last().unwrap().version
+        );
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3327,7 +3370,10 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 42);
+        assert_eq!(
+            validate_current(&conn, PROFILE).unwrap(),
+            PROFILE.last().unwrap().version
+        );
         assert_eq!(
             conn.query_row("SELECT title FROM history", [], |row| row
                 .get::<_, String>(0))
@@ -4651,7 +4697,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(42));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(44));
     }
 
     #[test]

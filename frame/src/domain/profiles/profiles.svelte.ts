@@ -13,7 +13,7 @@ import {
 import { events } from "$shared/ipc/native-events";
 import { forgetDrafts } from "$shared/lib/drafts";
 import { observe } from "$shared/lib/observe";
-import { operations, settle, type Settlement } from "$domain/operations";
+import { operations, settle, settleDisposition, type Settlement } from "$domain/operations";
 
 let view = $state.raw<ProfilesView | null>(null);
 let deletedProfile = $state<string | null>(null);
@@ -141,17 +141,13 @@ export const remove = async (id: string, operationId?: string): Promise<Deletion
   }
   if (!operationId && pendingDeletions.size >= MAX_PENDING_DELETIONS) return { state: "failed" };
   const result: Settlement = operationId
-    ? await operations.waitForDisposition(operationId, 5000).then((reply): Settlement =>
-        reply.state === "processed"
-          ? {
-              outcome:
-                reply.disposition.outcome === "native_admission_failed"
-                  ? "rejected"
-                  : reply.disposition.outcome,
-              disposition: reply.disposition,
-            }
-          : { outcome: "failed", reason: "unresolved", operation_id: operationId },
-      )
+    ? await operations
+        .waitForDisposition(operationId, 5000)
+        .then((reply): Settlement =>
+          reply.state === "processed"
+            ? settleDisposition(reply.disposition)
+            : { outcome: "failed", reason: "unresolved", operation_id: operationId },
+        )
     : await settle(commands.profilesDelete(id), 5000);
   if (applied(result)) {
     if (

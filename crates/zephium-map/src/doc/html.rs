@@ -22,6 +22,7 @@ impl Doc {
             return Err(DocError::Input);
         }
         let dom = decode::parse(bytes, charset_label, limits);
+        builder.doc.truncations.merge(dom.truncations);
         let mut base = page.clone();
         let Some(root) = dom
             .node(0)
@@ -166,7 +167,7 @@ impl DocBuilder {
     fn resolve(&mut self, node: &NodeRef, attr: &str, base: &Url) -> Option<Url> {
         let raw = node.attr(attr)?;
         if node.clipped(attr) || raw.len() > self.limits.url_bytes as usize {
-            self.mark_truncated();
+            self.record_truncation(Truncation::UrlBytes);
             return None;
         }
         if raw.trim().is_empty() {
@@ -176,7 +177,7 @@ impl DocBuilder {
         match check_url(&url, self.limits.url_bytes as usize) {
             Ok(()) => Some(url),
             Err(KeyError::UrlLength) => {
-                self.mark_truncated();
+                self.record_truncation(Truncation::UrlBytes);
                 None
             }
             Err(_) => None,
@@ -187,7 +188,7 @@ impl DocBuilder {
         let end =
             value.floor_char_boundary(room.min(self.limits.text_bytes as usize - self.text_bytes));
         if end < value.len() {
-            self.mark_truncated();
+            self.record_text_truncation(room);
         }
         &value[..end]
     }
@@ -249,7 +250,7 @@ impl DocBuilder {
                 }
                 if has("alternate") || has("feed") {
                     if self.doc.head.alternates.len() >= MAX_HEAD_ITEMS {
-                        self.mark_truncated();
+                        self.record_truncation(Truncation::HeadItems);
                         return;
                     }
                     if let Some(url) = self.resolve(node, "href", base) {
@@ -274,12 +275,16 @@ impl DocBuilder {
                     .children()
                     .find(|c| c.is_text())
                     .map_or("", |c| c.text());
-                if node.loss()
-                    || self.doc.head.linked_data.len() >= MAX_HEAD_ITEMS
-                    || raw.len() > limit.min(self.limits.text_bytes as usize - self.text_bytes)
-                {
-                    self.mark_truncated();
-                } else {
+                let list_full = self.doc.head.linked_data.len() >= MAX_HEAD_ITEMS;
+                let text_full =
+                    raw.len() > limit.min(self.limits.text_bytes as usize - self.text_bytes);
+                if list_full {
+                    self.record_truncation(Truncation::HeadItems);
+                }
+                if text_full {
+                    self.record_text_truncation(limit);
+                }
+                if !node.loss() && !list_full && !text_full {
                     self.text_bytes += raw.len();
                     self.doc.head.linked_data.push(raw.to_string());
                 }
@@ -353,11 +358,11 @@ impl DocBuilder {
             - node.name.len()
             - node.element_id.as_deref().map_or(0, str::len);
         let separator = !verbatim && gap && !node.text.is_empty();
-        let room = room.min(self.limits.text_bytes as usize - self.text_bytes);
+        let cap = room.min(self.limits.text_bytes as usize - self.text_bytes);
         let extra = usize::from(separator);
-        let end = raw.floor_char_boundary(room.saturating_sub(extra));
+        let end = raw.floor_char_boundary(cap.saturating_sub(extra));
         if end < raw.len() {
-            self.mark_truncated();
+            self.record_text_truncation(room);
         }
         if end > 0 {
             self.text_bytes += extra + end;
@@ -383,7 +388,7 @@ impl DocBuilder {
                 continue;
             }
             if out.len() + usize::from(gap) + c.len_utf8() > cap {
-                self.mark_truncated();
+                self.record_text_truncation(room);
                 break;
             }
             if gap {
@@ -469,7 +474,8 @@ impl DocBuilder {
             node.marks.insert(excluded);
             match self.push(node) {
                 Ok(at) => self.append(at as usize, &words, verbatim, gap),
-                Err(DocError::Nodes | DocError::Depth) => self.mark_truncated(),
+                Err(DocError::Nodes) => self.record_truncation(Truncation::Nodes),
+                Err(DocError::Depth) => self.record_truncation(Truncation::Depth),
                 Err(e) => return Err(e),
             }
         }
@@ -492,7 +498,7 @@ impl DocBuilder {
 
     fn fit_parent(&mut self, parent: Option<usize>, level: usize) -> (Option<usize>, usize) {
         if level >= self.limits.depth as usize {
-            self.mark_truncated();
+            self.record_truncation(Truncation::Depth);
             (
                 parent.and_then(|at| self.doc.nodes[at].parent_index()),
                 level.saturating_sub(1),
@@ -560,7 +566,7 @@ impl DocBuilder {
             };
             let size = url.as_str().len();
             if size > self.limits.text_bytes as usize - self.text_bytes {
-                self.mark_truncated();
+                self.record_truncation(Truncation::TextBytes);
                 break;
             }
             self.text_bytes += size;
@@ -617,9 +623,12 @@ impl DocBuilder {
             }
             let formatting = FORMATTING_TAGS.contains(&n.tag());
             self.gap |= !formatting;
-            if self.doc.nodes.len() >= self.limits.nodes as usize || self.limits.depth as usize == 0
-            {
-                self.mark_truncated();
+            if self.doc.nodes.len() >= self.limits.nodes as usize {
+                self.record_truncation(Truncation::Nodes);
+                continue;
+            }
+            if self.limits.depth == 0 {
+                self.record_truncation(Truncation::Depth);
                 continue;
             }
             if tag_is(&n, "script")
@@ -701,15 +710,15 @@ impl DocBuilder {
                     node.name = self.words(name.chars());
                 }
                 if let Some(id) = n.attr("id") {
-                    if !n.clipped("id")
-                        && id.len()
-                            <= (self.limits.node_text_bytes as usize)
-                                .min(self.limits.text_bytes as usize - self.text_bytes)
-                                - node.name.len()
-                    {
-                        node.element_id = Some(id.to_string());
-                    } else {
+                    let room = self.limits.node_text_bytes as usize;
+                    if n.clipped("id") {
                         self.mark_truncated();
+                    } else if id.len() + node.name.len()
+                        > room.min(self.limits.text_bytes as usize - self.text_bytes)
+                    {
+                        self.record_text_truncation(room);
+                    } else {
+                        node.element_id = Some(id.to_string());
                     }
                 }
                 if role == Role::CodeBlock {

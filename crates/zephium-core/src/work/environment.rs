@@ -735,6 +735,8 @@ pub struct WorkEnvironmentSummary {
     pub searches: u16,
     pub pages: u16,
     pub pictures: u16,
+    #[serde(default)]
+    pub unreadable: u16,
     /// It holds nothing yet.
     pub empty: bool,
 }
@@ -770,6 +772,8 @@ pub enum WorkEnvironmentReply {
         works: Vec<WorkEnvironmentSummary>,
         next: Option<WorkEnvironmentId>,
         selected: Option<WorkEnvironmentId>,
+        #[serde(default)]
+        held: u16,
     },
 }
 

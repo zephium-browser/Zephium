@@ -10,12 +10,14 @@ use sha2::{Digest, Sha256};
 pub const MAX_DESKS_PER_PROFILE: usize = 2048;
 pub const MAX_DESK_SEARCHES: usize = 32;
 pub const MAX_DESK_PAGES: usize = 256;
+pub const MAX_DESK_TAB_PAGES: usize = crate::session::MAX_SESSION_ITEMS;
 pub const MAX_DESK_SEARCH_TEXT_BYTES: usize = crate::home::MAX_SEARCH_TEXT_BYTES;
 pub const MAX_DESK_SEARCH_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_DESK_PAGE_URL_BYTES: usize = 8 * 1024;
 pub const MAX_DESK_PAGE_TITLE_BYTES: usize = crate::home::MAX_PAGE_TITLE_BYTES;
 pub const MAX_DESK_PAGE_HOST_BYTES: usize = crate::home::MAX_PAGE_HOST_BYTES;
 pub const MAX_DESK_ROW_ENTRY_BYTES: usize = 64;
+pub const DESK_ASSET_DIGEST_BYTES: usize = 32;
 /// Searches and pages of every desk in a profile, apart from Work's budget.
 pub const MAX_DESK_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_DESK_PICTURE_BYTES: usize = 1024 * 1024;
@@ -79,19 +81,24 @@ pub mod search_hex {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeskSearchBody(String);
 impl DeskSearchBody {
+    pub fn failed() -> Self {
+        Self(r#"{"v":1,"failed":true}"#.into())
+    }
+
     pub fn new(body: String) -> Result<Self, WorkError> {
-        #[derive(Deserialize)]
-        struct Versioned {
-            v: u32,
-        }
         if body.is_empty() {
             return Err(WorkError::Invalid);
         }
         if body.len() > MAX_DESK_SEARCH_BODY_BYTES {
             return Err(WorkError::Capacity);
         }
-        let versioned: Versioned = serde_json::from_str(&body).map_err(|_| WorkError::Invalid)?;
-        if versioned.v == 0 {
+        #[derive(Deserialize)]
+        struct Version {
+            #[serde(rename = "v")]
+            _version: std::num::NonZeroU32,
+        }
+        serde_json::from_str::<Version>(&body).map_err(|_| WorkError::Invalid)?;
+        if !body.trim_start().starts_with('{') {
             return Err(WorkError::Invalid);
         }
         Ok(Self(body))
@@ -183,12 +190,19 @@ pub enum DeskPictureNode {
     Page {
         page: DeskPageId,
     },
+    Asset {
+        element: WorkElementId,
+        digest: [u8; DESK_ASSET_DIGEST_BYTES],
+    },
     Frame {
         attempt: WorkAttemptId,
         step: WorkStepId,
     },
 }
 impl DeskPictureNode {
+    pub fn asset_digest(bytes: &[u8]) -> [u8; DESK_ASSET_DIGEST_BYTES] {
+        Sha256::digest(bytes).into()
+    }
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
             Self::Row { entry, .. } => required(entry, MAX_DESK_ROW_ENTRY_BYTES),
@@ -287,8 +301,30 @@ pub struct DeskPictureEntry {
 /// application actor admits each one for the profile and Space it owns.
 #[derive(Clone)]
 pub enum DeskCall {
+    HeldList {
+        after: Option<i64>,
+        limit: u16,
+    },
+    HeldDelete {
+        key: i64,
+        expected: WorkRevision,
+    },
+    HeldMove {
+        key: i64,
+        expected: WorkRevision,
+        space: SpaceId,
+    },
     /// Every search and page of one desk, with their addresses.
     Read {
+        id: WorkEnvironmentId,
+    },
+    /// Rebuilds the durable page bindings of restored tabs.
+    TabPages {
+        live: Vec<ItemId>,
+        limit: usize,
+    },
+    /// Reads the tree and its picture roster without computing a deletion token.
+    Contents {
         id: WorkEnvironmentId,
     },
     SearchSave {
@@ -299,6 +335,12 @@ pub enum DeskCall {
     PageSave {
         environment: WorkEnvironmentId,
         page: DeskPage,
+    },
+    PageDetach {
+        environment: WorkEnvironmentId,
+        page: DeskPageId,
+        tab: ItemId,
+        closed_ms: u64,
     },
     /// The tab closed: the node stays with its address, title and picture.
     PageClose {
@@ -352,12 +394,30 @@ pub enum DeskCall {
     /// Moves agent frames from the old per-profile folder under their desks.
     ImportFrames,
 }
+pub fn find_terms(query: &str) -> impl Iterator<Item = &str> {
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+}
+
 impl DeskCall {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
+            Self::HeldList { limit, .. }
+                if *limit == 0 || usize::from(*limit) > MAX_HELD_DESK_RESULTS =>
+            {
+                Err(WorkError::Invalid)
+            }
             Self::SearchSave { search, .. } => search.validate(),
             Self::PageSave { page, .. } => page.validate(),
-            Self::PageClose { closed_ms, .. } => millis(*closed_ms),
+            Self::PageClose { closed_ms, .. } | Self::PageDetach { closed_ms, .. } => {
+                millis(*closed_ms)
+            }
+            Self::TabPages { live, limit }
+                if live.len() > MAX_DESK_TAB_PAGES || *limit > MAX_DESK_TAB_PAGES =>
+            {
+                Err(WorkError::Capacity)
+            }
             Self::PicturePut { key, mime, bytes } => {
                 if bytes.is_empty() {
                     return Err(WorkError::Invalid);
@@ -372,6 +432,9 @@ impl DeskCall {
             }
             Self::Find { query, limit, .. } => {
                 bounded(query, MAX_DESK_FIND_QUERY_BYTES)?;
+                if find_terms(query).nth(MAX_DESK_FIND_TERMS).is_some() {
+                    return Err(WorkError::Capacity);
+                }
                 if *limit == 0 || usize::from(*limit) > MAX_DESK_FIND_RESULTS {
                     return Err(WorkError::Invalid);
                 }
@@ -385,16 +448,67 @@ impl DeskCall {
     }
 }
 
+pub const MAX_HELD_DESK_RESULTS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldDeskReason {
+    UnreadableIdentity,
+    UnreadableBody,
+    UnreadableView,
+    UnreadableChildren,
+    OwnershipConflict,
+    MissingSpace,
+}
+
+#[derive(Clone)]
+pub struct HeldDesk {
+    pub key: i64,
+    pub id: Option<WorkEnvironmentId>,
+    pub space: Option<SpaceId>,
+    pub title: Option<String>,
+    pub reason: HeldDeskReason,
+    pub confirmation: WorkRevision,
+}
+
 #[derive(Clone)]
 pub struct DeskRecord {
     pub id: WorkEnvironmentId,
     pub space: SpaceId,
+    /// The confirmation for the content and incarnation removed by Delete.
+    pub revision: WorkRevision,
     pub searches: Vec<DeskSearch>,
     pub pages: Vec<DeskPage>,
     /// The 30-day rule removed this desk's pictures.
     pub pictures_dropped: bool,
     /// Stored rows that no longer validate; they are left as they are.
     pub unreadable: u16,
+}
+
+#[derive(Clone)]
+pub struct DeskContents {
+    pub id: WorkEnvironmentId,
+    pub space: SpaceId,
+    pub searches: Vec<DeskSearch>,
+    pub pages: Vec<DeskPage>,
+    pub pictures: Vec<DeskPictureEntry>,
+    pub pictures_dropped: bool,
+    pub held_pictures: u16,
+    pub unreadable: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeskTabPage {
+    pub profile: crate::ids::ProfileId,
+    pub desk: WorkEnvironmentId,
+    pub space: SpaceId,
+    pub page: DeskPage,
+}
+
+#[derive(Clone, Default)]
+pub struct DeskTabPages {
+    pub pages: Vec<DeskTabPage>,
+    pub truncated: bool,
+    pub unreadable: u32,
 }
 
 /// What an erasure removed. `works` and `media` name what callers must drop
@@ -408,11 +522,19 @@ pub struct DeskErasure {
     pub media: Vec<String>,
     pub files_pending: bool,
     pub more: bool,
+    /// Selected desks whose stored identity is unreadable; they were kept.
+    pub held: u16,
 }
 
 #[derive(Clone)]
 pub enum DeskReply {
+    Held {
+        desks: Vec<HeldDesk>,
+        next: Option<i64>,
+    },
     Desk(Box<DeskRecord>),
+    TabPages(DeskTabPages),
+    Contents(Box<DeskContents>),
     Saved,
     Picture {
         mime: DeskPictureMime,
@@ -422,12 +544,24 @@ pub enum DeskReply {
         name: DeskPictureName,
     },
     Pictures(Vec<DeskPictureEntry>),
+    PicturesWithHeld {
+        pictures: Vec<DeskPictureEntry>,
+        held: u16,
+    },
     Erased(DeskErasure),
     Found(Vec<WorkEnvironmentSummary>),
+    FoundWithHeld {
+        matches: Vec<WorkEnvironmentSummary>,
+        held: u16,
+    },
     Owner(Option<WorkEnvironmentId>),
+    /// `moved` and `dropped` count frames whose old files are gone; `kept`
+    /// frames stay in the old folder (no desk holds their live work, or their
+    /// picture cannot be used); `more` means another call has work to do.
     Imported {
         moved: u16,
         dropped: u16,
+        kept: u16,
         more: bool,
     },
 }
@@ -447,6 +581,7 @@ redacted!(
     DeskPictureEntry,
     DeskCall,
     DeskRecord,
+    DeskContents,
     DeskReply
 );
 

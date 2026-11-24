@@ -17,6 +17,8 @@ mod download_sites;
 mod downloads;
 mod favicons;
 mod filesystem;
+mod store_lock;
+pub use store_lock::StoreOpenError;
 mod history;
 pub mod media;
 mod page_permissions;
@@ -32,8 +34,7 @@ mod userscripts;
 mod windows_work_storage;
 mod work_composer;
 mod work_document;
-pub(crate) use work_document::desk_store::backfill as backfill_desks;
-#[cfg(feature = "work-execution")]
+pub(crate) use work_document::desk_store::{backfill as backfill_desks, reconcile_desks_v44};
 mod work_record_media;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use windows_work_storage::WindowsWorkStorage;
@@ -108,8 +109,18 @@ pub struct Hub {
     dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
     desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
-    /// When this Hub opened; startup tidying leaves younger desks alone.
+    #[cfg(test)]
     desk_epoch_ms: i64,
+    /// The desk generation counter as this Hub last advanced it; None while
+    /// it is unreadable, which leaves new desks unordered and protected.
+    desk_generation: Option<i64>,
+    /// The generation this process started at.
+    desk_open_generation: Option<i64>,
+    /// The generation the latest committed session carries.
+    desk_session_generation: Option<i64>,
+    desk_media_cursor: HashMap<ProfileId, (Vec<u8>, Vec<u8>)>,
+    desk_record_media_cursor: HashMap<ProfileId, Vec<u8>>,
+    desk_fetched_cursor: HashMap<ProfileId, Option<String>>,
     meta: Connection,
     profiles: HashMap<ProfileId, Connection>,
     registry: HashSet<ProfileId>,
@@ -143,22 +154,24 @@ pub struct Hub {
     ambiguous_page_permission_commit_once: bool,
     #[cfg(test)]
     ambiguous_time_commit_once: bool,
+    _store_lock: Option<std::fs::File>,
 }
 
 pub(crate) struct AuthoritativeLoad {
     pub(crate) state: SessionState,
+    pub(crate) restore: zephium_core::ports::store::SessionRestore,
     pub(crate) blocker_configs: Vec<ProfileBlockerConfig>,
 }
 
 impl Hub {
-    pub fn open(dir: PathBuf) -> rusqlite::Result<Self> {
+    pub fn open(dir: PathBuf) -> Result<Self, StoreOpenError> {
         Self::open_with_deletion_process_generation(dir, deletion_process_generation())
     }
 
     fn open_with_deletion_process_generation(
         dir: PathBuf,
         deletion_process_generation: ProfileId,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         Self::open_prepared(
             dir,
             deletion_process_generation,
@@ -171,7 +184,7 @@ impl Hub {
     pub(crate) fn open_with_windows_work_storage(
         dir: PathBuf,
         storage: WindowsWorkStorage,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         Self::open_prepared(dir, deletion_process_generation(), Some(storage))
     }
 
@@ -181,7 +194,7 @@ impl Hub {
         #[cfg(all(windows, feature = "work-execution"))] windows_work_storage: Option<
             WindowsWorkStorage,
         >,
-    ) -> rusqlite::Result<Self> {
+    ) -> Result<Self, StoreOpenError> {
         // Pin every derived database path to the canonical application-data
         // directory selected at startup. Final components are still opened
         // with NOFOLLOW and verified by file identity below.
@@ -192,8 +205,9 @@ impl Hub {
             .file_type()
             .is_dir()
         {
-            return Err(rusqlite::Error::InvalidPath(dir));
+            return Err(rusqlite::Error::InvalidPath(dir).into());
         }
+        let store_lock = store_lock::acquire(&dir)?;
         let mut meta = open_meta_database(&dir.join("meta.sqlite"))?;
         configure(&meta)?;
         migrations::apply(&mut meta, migrations::META)?;
@@ -217,7 +231,14 @@ impl Hub {
             desk_pictures: Some(crate::desk_pictures::DeskPictureStore::new(
                 dir.join("desk-pictures"),
             )),
+            #[cfg(test)]
             desk_epoch_ms: now_ms(),
+            desk_generation: None,
+            desk_open_generation: None,
+            desk_session_generation: None,
+            desk_media_cursor: HashMap::new(),
+            desk_record_media_cursor: HashMap::new(),
+            desk_fetched_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -239,6 +260,7 @@ impl Hub {
             ambiguous_page_permission_commit_once: false,
             #[cfg(test)]
             ambiguous_time_commit_once: false,
+            _store_lock: Some(store_lock),
         };
         if let Err(error) = hub.arm_session_backup_expiry() {
             eprintln!("store: session backup expiration deferred: {error}");
@@ -251,13 +273,15 @@ impl Hub {
         if authoritative && hub.recovery_required.is_none() {
             match hub.load_authoritative() {
                 Ok(Some(_)) => {}
-                Ok(None) => return Err(invalid_data("authoritative session snapshot is absent")),
+                Ok(None) => {
+                    return Err(invalid_data("authoritative session snapshot is absent").into())
+                }
                 // `load` records semantic/corruption failures before
                 // returning. Keep the hub available in explicit read-only
                 // recovery mode instead of making the caller treat this as a
                 // first run.
                 Err(_) if hub.recovery_required.is_some() => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         if hub.recovery_required.is_none() {
@@ -268,7 +292,8 @@ impl Hub {
             if !journal.is_empty() && !authoritative {
                 return Err(invalid_data(
                     "profile deletion journal has no valid authoritative session",
-                ));
+                )
+                .into());
             }
             // Windows cannot portably flush a directory handle after unlink.
             // A completed local tombstone therefore survives until a later
@@ -278,10 +303,17 @@ impl Hub {
             hub.reconcile_completed_profile_deletion_tombstones()?;
             hub.degraded_profiles =
                 harden_registered_profile_files(&dir, &hub.registry, authoritative, authoritative)?;
+            if !hub.degraded_profiles.is_empty() {
+                work_document::desk_store::hold_desk_inventory(&hub.meta)?;
+            }
         }
         hub.legacy_state_purged = authoritative;
         if hub.recovery_required.is_some() {
             return Ok(hub);
+        }
+        hub.start_desk_generation();
+        if authoritative && hub.reconcile_desk_inventory().is_err() {
+            eprintln!("store: desk inventory reconciliation deferred");
         }
         let primary = dir.join("default.sqlite");
         let backup = dir.join("default.sqlite.bak");
@@ -312,7 +344,8 @@ impl Hub {
                 Some(_) => {
                     return Err(rusqlite::Error::InvalidParameterName(
                         "invalid legacy import state".into(),
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -330,7 +363,7 @@ impl Hub {
         let mut meta = Connection::open_in_memory()?;
         configure(&meta)?;
         migrations::apply(&mut meta, migrations::META)?;
-        Ok(Self {
+        let mut hub = Self {
             work_runtime_session: zephium_core::work::WorkRuntimeSessionId::generate(),
             work_runtime_epoch: std::time::Instant::now(),
             #[cfg(feature = "work-execution")]
@@ -342,7 +375,14 @@ impl Hub {
             dir: None,
             media: None,
             desk_pictures: None,
+            #[cfg(test)]
             desk_epoch_ms: now_ms(),
+            desk_generation: None,
+            desk_open_generation: None,
+            desk_session_generation: None,
+            desk_media_cursor: HashMap::new(),
+            desk_record_media_cursor: HashMap::new(),
+            desk_fetched_cursor: HashMap::new(),
             meta,
             profiles: HashMap::new(),
             registry: HashSet::new(),
@@ -364,7 +404,18 @@ impl Hub {
             ambiguous_page_permission_commit_once: false,
             #[cfg(test)]
             ambiguous_time_commit_once: false,
-        })
+            _store_lock: None,
+        };
+        hub.start_desk_generation();
+        Ok(hub)
+    }
+
+    /// A process start advances the desk generation; the committed session
+    /// keeps the generation it was saved at.
+    fn start_desk_generation(&mut self) {
+        self.desk_generation = work_document::desk_store::advance_generation(&self.meta).ok();
+        self.desk_open_generation = self.desk_generation;
+        self.desk_session_generation = work_document::desk_store::session_generation(&self.meta);
     }
 
     fn load_registry(&mut self) -> rusqlite::Result<()> {
@@ -406,6 +457,15 @@ impl Hub {
     }
 
     fn profile_conn(&mut self, id: ProfileId) -> rusqlite::Result<&mut Connection> {
+        if !self.ensure_profile_conn(id)? && !self.desk_inventory_on_hold()? {
+            self.maintain_open_profile(id, false);
+        }
+        self.profiles
+            .get_mut(&id)
+            .ok_or(rusqlite::Error::InvalidQuery)
+    }
+
+    fn ensure_profile_conn(&mut self, id: ProfileId) -> rusqlite::Result<bool> {
         if self.recovery_required.is_some() {
             return Err(invalid_data("session recovery mode is read-only"));
         }
@@ -414,33 +474,83 @@ impl Hub {
                 "profile ancillary storage is degraded and read-disabled",
             ));
         }
-        use std::collections::hash_map::Entry;
-        let media = self.media.clone();
-        let pictures = self.desk_pictures.clone();
-        let frames = self.dir.as_ref().map(|dir| dir.join("work-frames"));
-        let conn = match self.profiles.entry(id) {
-            Entry::Occupied(slot) => slot.into_mut(),
-            Entry::Vacant(slot) => {
-                let mut conn = match &self.dir {
-                    Some(dir) => open_database(&dir.join(format!("profile-{id}.sqlite")))?,
-                    None => Connection::open_in_memory()?,
-                };
-                filesystem::configure_profile(&conn)?;
-                migrations::apply(&mut conn, migrations::PROFILE)?;
-                history::enforce_history_budget(&conn)?;
-                resources::prune_receipts(&conn)?;
-                slot.insert(conn)
-            }
+        if self.profiles.contains_key(&id) {
+            return Ok(false);
+        }
+        let hold = self.desk_inventory_on_hold()?;
+        let mut conn = match &self.dir {
+            Some(dir) => open_database(&dir.join(format!("profile-{id}.sqlite")))?,
+            None => Connection::open_in_memory()?,
         };
-        if let Some(media) = media {
+        filesystem::configure_profile(&conn)?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        migrations::apply(&mut conn, migrations::PROFILE)?;
+        let verification_resolved = work_document::desk_store::verify_desks(&mut conn, id)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        history::enforce_history_budget(&conn)?;
+        resources::prune_receipts(&conn)?;
+        self.profiles.insert(id, conn);
+        if !hold {
+            self.maintain_open_profile(id, verification_resolved);
+        }
+        Ok(true)
+    }
+
+    fn desk_inventory_on_hold(&self) -> rusqlite::Result<bool> {
+        Ok(self.pending_session_backup.is_some()
+            || !self.degraded_profiles.is_empty()
+            || work_document::desk_store::desk_inventory_held(&self.meta)?)
+    }
+
+    fn maintain_open_profile(&mut self, id: ProfileId, verification_resolved: bool) {
+        self.advance_fetched_cleanup(id, verification_resolved);
+        let Some(conn) = self.profiles.get_mut(&id) else {
+            return;
+        };
+        if let Some(media) = &self.media {
             if media.reconcile_orphans(id, conn).is_err() {
                 eprintln!("store: media orphan reconciliation deferred");
             }
         }
-        if let (Some(pictures), Some(frames)) = (pictures, frames) {
-            work_document::desk_store::maintain(&pictures, &frames, id, conn);
+        if let (Some(pictures), Some(dir)) = (&self.desk_pictures, &self.dir) {
+            work_document::desk_store::maintain(pictures, &dir.join("work-frames"), id, conn);
         }
-        Ok(conn)
+        self.resume_desk_works(id);
+    }
+
+    fn recheck_fetched_cleanup(&mut self, profile: ProfileId) {
+        self.advance_fetched_cleanup(profile, true);
+    }
+
+    fn advance_fetched_cleanup(&mut self, profile: ProfileId, full_pass: bool) {
+        let Some(conn) = self.profiles.get_mut(&profile) else {
+            return;
+        };
+        let cursor = self.desk_fetched_cursor.entry(profile).or_default();
+        match work_document::desk_store::resume_fetched_cleanup(conn, cursor, full_pass) {
+            Ok(true) => {
+                if let Some(media) = &self.media {
+                    media.retry_orphan_scan(profile);
+                }
+            }
+            Ok(false) => {}
+            Err(_) => eprintln!("store: fetched media reconciliation deferred"),
+        }
+    }
+
+    fn protected_work_media(&self) -> bool {
+        #[cfg(all(windows, feature = "work-execution"))]
+        return self.windows_work_storage.is_some();
+        #[cfg(not(all(windows, feature = "work-execution")))]
+        false
+    }
+
+    #[cfg(not(feature = "work-execution"))]
+    fn with_work_connection<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Connection) -> Result<T, zephium_agentic::AgentWorkJournalError>,
+    ) -> Result<T, zephium_agentic::AgentWorkJournalError> {
+        operation(&mut self.meta)
     }
 
     pub fn knows(&self, profile: ProfileId) -> bool {
@@ -459,6 +569,7 @@ impl Hub {
     }
 }
 
+#[cfg(test)]
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

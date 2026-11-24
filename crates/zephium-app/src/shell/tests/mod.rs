@@ -1229,6 +1229,9 @@ pub(crate) struct FakeStore {
     /// What `set_aside_session` restarts with; `None` cannot set aside.
     pub(crate) set_aside: Mutex<Option<SessionState>>,
     degraded_profiles: Mutex<Vec<ProfileId>>,
+    desk_startup_erasure: Mutex<Vec<ProfileId>>,
+    desk_store_without_live_tab: Option<(crate::SharedStore, ItemId)>,
+    desk_delete_refusal: Mutex<Option<zephium_core::work::WorkError>>,
     site_preferences: Mutex<Arc<zephium_core::blocker::BlockerSitePreferences>>,
     site_store_calls: std::sync::atomic::AtomicUsize,
     site_updates_held: std::sync::atomic::AtomicBool,
@@ -1347,6 +1350,62 @@ impl FakeStore {
 }
 
 impl Store for FakeStore {
+    fn work_document(
+        &self,
+        profile: ProfileId,
+        request: zephium_core::work::port::WorkRequest,
+        completion: zephium_core::work::port::WorkCompletion,
+    ) -> Result<(), zephium_core::work::WorkError> {
+        use zephium_core::work::{desk::DeskCall, port::WorkRequest, WorkError};
+        if let Some((store, hidden)) = &self.desk_store_without_live_tab {
+            if matches!(
+                &request,
+                WorkRequest::Desk {
+                    call: DeskCall::TabPages { .. },
+                    ..
+                }
+            ) {
+                let hidden = *hidden;
+                return store.work_document(
+                    profile,
+                    request,
+                    Box::new(move |mut reply| {
+                        use zephium_core::work::{desk::DeskReply, port::WorkReply};
+                        if let Ok(WorkReply::Desk(DeskReply::TabPages(roster))) = &mut reply {
+                            roster
+                                .pages
+                                .retain(|record| record.page.tab != Some(hidden));
+                        }
+                        completion(reply);
+                    }),
+                );
+            }
+            return store.work_document(profile, request, completion);
+        }
+        if matches!(
+            request,
+            WorkRequest::Desk {
+                call: DeskCall::ForgetMissingSpaces | DeskCall::RemoveUntouched { .. },
+                ..
+            }
+        ) {
+            self.desk_startup_erasure.lock().unwrap().push(profile);
+        }
+        if matches!(
+            request,
+            WorkRequest::Desk {
+                call: DeskCall::Delete { .. } | DeskCall::HeldDelete { .. },
+                ..
+            }
+        ) {
+            if let Some(error) = self.desk_delete_refusal.lock().unwrap().take() {
+                completion(Err(error));
+                return Ok(());
+            }
+        }
+        Err(WorkError::Unavailable)
+    }
+
     fn popup_sites(
         &self,
         profile: ProfileId,
@@ -1646,8 +1705,15 @@ impl Store for FakeStore {
                     .collect()
             });
         if profiles.is_empty() {
+            use zephium_core::ports::store::SessionRestore;
+            let restore = if session::canonicalize(state.clone()) == state {
+                SessionRestore::Complete
+            } else {
+                SessionRestore::Repaired
+            };
             SessionLoad::Loaded {
                 state,
+                restore,
                 blocker_configs,
             }
         } else {
@@ -2365,7 +2431,9 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         | Projection::Mini(_)
         | Projection::MiniClosed(_)
         | Projection::ExternalTabsOpened => {}
-        Projection::HomeChanged { .. } | Projection::HomeShow { .. } => {}
+        Projection::HomeChanged { .. }
+        | Projection::HomeShow { .. }
+        | Projection::DeskErased { .. } => {}
     }
 }
 

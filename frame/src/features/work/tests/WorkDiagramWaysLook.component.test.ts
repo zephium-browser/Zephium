@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import DiagramWays from "./DiagramWays.svelte";
-import { layoutDiagram } from "../lib/diagram";
+import { layoutDiagram } from "$features/objects";
 import type { DiagramView } from "../lib/board/types";
 
 vi.mock("$domain/favicons", async (original) => {

@@ -28,7 +28,7 @@ impl ProfileDeletionJournalEntry {
 
 impl Hub {
     #[cfg(test)]
-    pub(crate) fn open_for_new_process(dir: PathBuf) -> rusqlite::Result<Self> {
+    pub(crate) fn open_for_new_process(dir: PathBuf) -> Result<Self, super::StoreOpenError> {
         Self::open_with_deletion_process_generation(dir, new_deletion_process_generation())
     }
 
@@ -624,6 +624,10 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM work_environments;
          DELETE FROM desk_fts;
          DELETE FROM desk_payload_usage;
+         DELETE FROM desk_fetched_cleanup;
+         DELETE FROM desk_protected_erasure;
+         DELETE FROM desk_held_cleanup;
+         DELETE FROM desk_record_media_cleanup;
          DELETE FROM desk_erasure_works;
          DELETE FROM desk_erasure;
          DELETE FROM work_authoring_commands;
@@ -882,6 +886,13 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed) VALUES('00000000000000000000000001','task',1,?1,0,0,1,1,?2,?1,0)",params![PROFILE_SCRUB_MARKER,body]).unwrap();
         conn.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,'00000000000000000000000001',1,1)",params![PROFILE_SCRUB_MARKER,vec![1_u8;32]]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO desk_fetched_cleanup VALUES ('00000000000000000000000001','0000000000000000000000000C');
+             INSERT INTO desk_held_cleanup VALUES (CAST('0000000000000000000000000C' AS BLOB),0);
+             INSERT INTO desk_protected_erasure VALUES ('0000000000000000000000000C','0000000000000000000000000D');
+             INSERT INTO desk_record_media_cleanup VALUES ('0000000000000000000000000D',1);",
+        )
+        .unwrap();
         conn.execute("INSERT INTO task_lists(id,title,revision,deleted) VALUES('00000000000000000000000002',?1,1,0)",[PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO task_list_receipts(request_id,digest,list_id,retained) VALUES(?1,?2,'00000000000000000000000002',1)",params![PROFILE_SCRUB_MARKER,vec![2_u8;32]]).unwrap();
         conn.execute(
@@ -933,15 +944,19 @@ mod tests {
             "chats",
             "desk_erasure",
             "desk_erasure_works",
+            "desk_fetched_cleanup",
             "desk_fts",
             "desk_fts_config",
             "desk_fts_content",
             "desk_fts_data",
             "desk_fts_docsize",
             "desk_fts_idx",
+            "desk_held_cleanup",
             "desk_pages",
             "desk_payload_usage",
             "desk_pictures",
+            "desk_protected_erasure",
+            "desk_record_media_cleanup",
             "desk_searches",
             "download_cleanup",
             "download_preferences",
@@ -1060,6 +1075,10 @@ mod tests {
             "desk_payload_usage",
             "desk_erasure",
             "desk_erasure_works",
+            "desk_fetched_cleanup",
+            "desk_held_cleanup",
+            "desk_protected_erasure",
+            "desk_record_media_cleanup",
             "work_memories",
             "work_context_consent",
         ] {

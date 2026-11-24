@@ -53,6 +53,14 @@ pub(crate) enum StartupProblem {
 }
 
 impl StartupProblem {
+    pub(crate) fn from_store_open(error: &zephium_store::StoreOpenError) -> Self {
+        if matches!(error, zephium_store::StoreOpenError::AlreadyOpen) {
+            Self::ProfileInUse
+        } else {
+            Self::classify(&error.to_string())
+        }
+    }
+
     fn title(self) -> &'static str {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if self == Self::RendererFailed {
@@ -148,9 +156,8 @@ impl StartupProblem {
                  Zephium again. Nothing was deleted.\n\nDetails: {detail}"
             ),
             Self::StillClosing => "Zephium is still closing. Wait a moment, then open it again.".to_owned(),
-            Self::ProfileInUse => "Zephium's data is still in use by another copy of Zephium that \
-                 hasn't finished closing. Wait a few seconds and open it again; if it keeps \
-                 happening, end Zephium in Task Manager or restart your computer."
+            Self::ProfileInUse => "Your profile is still in use by another copy of Zephium. \
+                 Close that copy or wait for it to finish closing, then open Zephium again."
                 .to_owned(),
             Self::Other => format!(
                 "Something went wrong while starting Zephium. Try opening it again.\n\n\
@@ -558,5 +565,23 @@ mod tests {
             .downcast::<StartupFailure>()
             .expect("the typed failure survives the boxed setup error");
         assert_eq!(back.problem(), StartupProblem::WebViewOutdated);
+    }
+}
+
+#[cfg(test)]
+mod store_open_tests {
+    #[test]
+    fn second_open_is_presented_as_profile_in_use() {
+        use super::StartupProblem;
+        let directory = tempfile::tempdir().unwrap();
+        let first = zephium_store::SqliteStore::open(directory.path()).unwrap();
+        let Err(error) = zephium_store::SqliteStore::open(directory.path()) else {
+            panic!("second writer was admitted");
+        };
+        assert!(matches!(error, zephium_store::StoreOpenError::AlreadyOpen));
+        let problem = StartupProblem::from_store_open(&error);
+        drop(first);
+        assert_eq!(problem, StartupProblem::ProfileInUse);
+        assert!(problem.message_with_log("", None).contains("still in use"));
     }
 }

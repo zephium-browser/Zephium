@@ -665,11 +665,6 @@ pub fn read_results_with_stats(
             wall: Wall::Unreadable,
         };
     }
-    if doc.body_truncated() {
-        return ResultsRead::Wall {
-            wall: Wall::Unreadable,
-        };
-    }
     let normalized_host = own.trim_end_matches('.').to_ascii_lowercase();
     let rules = Rules {
         engine,
@@ -751,6 +746,11 @@ pub fn read_results_with_stats(
     page.groups(&mut layer, &rules, first_title.unwrap_or(page.nodes.len()));
     page.enrich(&mut layer, &rules, query, &excluded);
     if layer.organic.is_empty() {
+        if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
+            return ResultsRead::Wall {
+                wall: Wall::Unreadable,
+            };
+        }
         for (phrases, wall) in [
             (CHALLENGE, Wall::Challenge),
             (NO_RESULTS, Wall::NoResults),

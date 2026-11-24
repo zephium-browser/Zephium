@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({
   onDisposition: vi.fn(),
   result: vi.fn(),
 }));
-vi.mock("$domain/operations", () => ({
+vi.mock("$domain/operations", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$domain/operations")>()),
   settle: mocks.settle,
   operations: {
     waitForDisposition: mocks.waitForDisposition,

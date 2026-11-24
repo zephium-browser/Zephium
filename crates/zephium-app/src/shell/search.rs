@@ -380,11 +380,17 @@ impl Shell {
             }
         }
         let opened = self.operation_navigate(id, url.clone());
-        if opened.outcome != OperationOutcome::Rejected {
-            match &asked {
+        if matches!(
+            opened.outcome,
+            OperationOutcome::Applied | OperationOutcome::Deferred
+        ) {
+            let saved = match &asked {
                 Some(Some(query)) => self.home_ran(id, super::home::HomeAsk::Search(query), &url),
                 Some(None) => self.home_ran(id, super::home::HomeAsk::Address, &url),
-                None => {}
+                None => Ok(()),
+            };
+            if let Err(disposition) = saved {
+                return disposition;
             }
         }
         opened

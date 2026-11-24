@@ -131,6 +131,12 @@ pub enum ProfileDeletionFinalizeOutcome {
 /// opens again once that version is back, so it is never set aside.
 pub const NEWER_SESSION_REASON: &str = "authoritative session is newer than supported";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionRestore {
+    Complete,
+    Repaired,
+}
+
 /// Result of reading the authoritative browser session.
 ///
 /// `Failed` is deliberately distinct from `Absent`: callers may initialize a
@@ -141,6 +147,7 @@ pub enum SessionLoad {
     Absent,
     Loaded {
         state: SessionState,
+        restore: SessionRestore,
         /// Exact blocker configuration cohort for every profile registered in
         /// `state`. Missing or extra rows are storage corruption, never an
         /// invitation for the application to invent a default.

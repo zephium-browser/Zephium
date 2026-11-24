@@ -14,7 +14,7 @@ import {
   tripScene,
   type BoardScene,
 } from "./board-fixtures";
-import { layoutDiagram } from "../lib/diagram";
+import { layoutDiagram } from "$features/objects";
 
 /** Admitted pictures and page frames are served by native; here they are drawn. */
 vi.mock("$domain/resources", async (original) => {

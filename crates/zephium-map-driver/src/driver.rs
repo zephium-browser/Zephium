@@ -83,6 +83,7 @@ fn bump(counter: &AtomicU32) {
 struct Published {
     slots: [Option<PublishedPlace>; SLOTS],
     also: Vec<Url>,
+    result_delivery: wire::ResultDelivery,
 }
 
 struct PublishedPlace {
@@ -101,7 +102,7 @@ struct OpenRequest {
 enum Publication {
     Place(usize, Box<PublishedPlace>),
     PlaceFailed(usize),
-    Also(Vec<Url>),
+    Also(Vec<Url>, wire::ResultDelivery),
 }
 
 pub struct Driver {
@@ -244,6 +245,10 @@ impl Driver {
     /// The first layer's results, in the order the wire lists them.
     pub fn also(&self) -> Vec<Url> {
         self.shared.published().also.clone()
+    }
+
+    pub fn result_delivery(&self) -> wire::ResultDelivery {
+        self.shared.published().result_delivery
     }
 
     pub fn counts(&self) -> Counts {
@@ -575,7 +580,10 @@ impl Run {
                 match self.unsent.take() {
                     Some(Publication::Place(index, place)) => published.slots[index] = Some(*place),
                     Some(Publication::PlaceFailed(index)) => published.slots[index] = None,
-                    Some(Publication::Also(targets)) => published.also = targets,
+                    Some(Publication::Also(targets, delivery)) => {
+                        published.also = targets;
+                        published.result_delivery = delivery;
+                    }
                     None => {}
                 }
                 permit.send(change);
@@ -694,14 +702,15 @@ impl Run {
                 .await
                 .unwrap_or(Err(Failure::Timeout));
             let result = match loaded {
-                Ok(page) => {
-                    if page.truncated || page.html.len() > page::MAX_RESULTS_SOURCE_BYTES {
+                Ok(page) => task::spawn_blocking(move || {
+                    let result = page::parse(&page);
+                    if result.as_ref().is_ok_and(zephium_map::Doc::truncated) {
                         bump(&shared.truncated_results);
                     }
-                    task::spawn_blocking(move || page::parse(&page))
-                        .await
-                        .unwrap_or(Err(Failure::Unavailable))
-                }
+                    result
+                })
+                .await
+                .unwrap_or(Err(Failure::Unavailable)),
                 Err(failure) => Err(failure),
             };
             Input::Results { id, result }
@@ -780,8 +789,16 @@ impl Run {
                     organic,
                     also,
                     targets,
+                    mut delivery,
                 } = wire::first_layer(&layer, &places);
-                self.unsent = Some(Publication::Also(targets));
+                let repeats = self
+                    .session
+                    .as_ref()
+                    .map_or(0, |session| session.result_stats().repeat)
+                    as usize;
+                delivery.found += repeats;
+                delivery.repeat += repeats;
+                self.unsent = Some(Publication::Also(targets, delivery));
                 Change::FirstLayer {
                     seq: self.next_seq(),
                     official,

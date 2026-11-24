@@ -5,7 +5,6 @@ import { page } from "vitest/browser";
 import BoardCanvas from "./BoardCanvas.svelte";
 // This geometry test starts after the real lazy renderer has loaded. A cold CI
 // Vite transform is not canvas readiness and can exceed the poll budget.
-import "../components/objects/Picks.svelte";
 import { tripScene } from "./board-fixtures";
 
 vi.mock("$shared/ipc/bindings", async () => {

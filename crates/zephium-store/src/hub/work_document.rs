@@ -144,6 +144,19 @@ impl Hub {
                 .desk(profile, call, space_available)
                 .map(WorkReply::Desk);
         }
+        if let WorkRequest::Environment { call, .. } = &request {
+            use environment::{WorkEnvironmentCall, WorkEnvironmentIntent};
+            match call {
+                WorkEnvironmentCall::Command {
+                    intent: WorkEnvironmentIntent::Edit { id, .. },
+                    ..
+                }
+                | WorkEnvironmentCall::Checkpoint { id, .. } => {
+                    self.require_writable_desk(profile, *id)?
+                }
+                _ => {}
+            }
+        }
         let opening = matches!(
             &request,
             WorkRequest::Environment {
@@ -292,6 +305,14 @@ impl Hub {
                 let conn = self
                     .profile_conn(profile)
                     .map_err(|_| WorkError::Unavailable)?;
+                if matches!(request, WorkRequest::ReadRecordMedia { .. })
+                    && super::work_record_media::shown_by_object(conn, media)?
+                {
+                    return self
+                        .record_media(profile, media, None)?
+                        .map(WorkReply::RecordMedia)
+                        .ok_or(WorkError::NotFound);
+                }
                 let projection =
                     runtime_store::projection(conn, profile, media.work, runtime_session)?;
                 let execution = projection
@@ -456,27 +477,76 @@ impl Hub {
             #[cfg(not(feature = "work-execution"))]
             return Err(WorkError::Unavailable);
         }
-        let conn = self
-            .profile_conn(profile)
-            .map_err(|_| WorkError::Unavailable)?;
-        let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
-        let (reply, write) = apply(&tx, profile, runtime_session, request)?;
-        tx.commit().map_err(|_| {
-            if write {
-                WorkError::OutcomeUnknown
-            } else {
-                WorkError::Unavailable
-            }
-        })?;
-        #[cfg(feature = "work-execution")]
-        if let WorkReply::Deleted { id } = &reply {
-            self.remove_record_media(profile, *id);
+        if let WorkRequest::Create { id, .. } = &request {
+            self.fence_reused_work(profile, *id)?;
         }
+        let creating = matches!(
+            &request,
+            WorkRequest::Environment {
+                call: environment::WorkEnvironmentCall::Command {
+                    intent: environment::WorkEnvironmentIntent::Create { .. },
+                    ..
+                },
+                ..
+            }
+        );
+        if opening {
+            self.desk_opening(profile);
+        }
+        let opening_or_reading_desk = opening
+            || matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: environment::WorkEnvironmentCall::Read { .. }
+                        | environment::WorkEnvironmentCall::List { .. },
+                    ..
+                }
+            );
+        let generation = self.desk_generation;
+        let protected = self.protected_work_media();
+        let applied = (|| {
+            let conn = if opening_or_reading_desk {
+                self.desk_conn(profile)?
+            } else {
+                self.profile_conn(profile)
+                    .map_err(|_| WorkError::Unavailable)?
+            };
+            let tx = conn.transaction().map_err(|_| WorkError::Unavailable)?;
+            let (reply, write) = apply(&tx, profile, runtime_session, request)?;
+            if let WorkReply::Deleted { id } = &reply {
+                desk_store::record_media_cleanup(&tx, *id, protected).map_err(db)?;
+            }
+
+            if creating {
+                if let WorkReply::Environment(environment::WorkEnvironmentReply::Applied {
+                    snapshot,
+                    ..
+                }) = &reply
+                {
+                    desk_store::stamp_created(&tx, snapshot.id, generation)?;
+                }
+            }
+            tx.commit().map_err(|_| {
+                if write {
+                    WorkError::OutcomeUnknown
+                } else {
+                    WorkError::Unavailable
+                }
+            })?;
+            #[cfg(test)]
+            let lost = write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false));
+            #[cfg(not(test))]
+            let lost = false;
+            Ok::<_, WorkError>((reply, lost))
+        })();
         if opening {
             self.desk_opened(profile);
         }
-        #[cfg(test)]
-        if write && tests::LOSE_COMMIT_ACK.with(|fault| fault.replace(false)) {
+        let (reply, lost) = applied?;
+        if matches!(reply, WorkReply::Deleted { .. }) {
+            self.resume_desk_works(profile);
+        }
+        if lost {
             return Err(WorkError::OutcomeUnknown);
         }
         Ok(reply)
@@ -628,11 +698,7 @@ fn apply(
             if current.revision != expected {
                 return Err(WorkError::Conflict);
             }
-            tx.execute(
-                "DELETE FROM works WHERE id = ?1 AND revision = ?2",
-                params![id.to_string(), expected.get() as i64],
-            )
-            .map_err(db)?;
+            desk_store::retire_work(tx, id, expected)?;
             (WorkReply::Deleted { id }, true)
         }
         WorkRequest::Read { id } => (WorkReply::Snapshot(Box::new(read(tx, profile, id)?)), false),
@@ -755,6 +821,7 @@ fn db(error: rusqlite::Error) -> WorkError {
                 | "Desk search capacity"
                 | "Desk page capacity"
                 | "Desk erasure capacity"
+                | "Desk confirmation capacity"
         ) {
             return WorkError::Capacity;
         }

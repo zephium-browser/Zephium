@@ -207,6 +207,19 @@ impl crate::Shell {
                 | WorkRequest::ReadRecordMedia { .. }
                 | WorkRequest::PutRecordMedia { .. }
         );
+        let asset_desk = match &request {
+            WorkRequest::Desk {
+                call: zephium_core::work::desk::DeskCall::PicturePut { key, .. },
+                ..
+            } if matches!(
+                key.node,
+                zephium_core::work::desk::DeskPictureNode::Asset { .. }
+            ) =>
+            {
+                Some(key.environment)
+            }
+            _ => None,
+        };
         let queue = self.self_queue.clone();
         let media_delivery =
             matches!(&request, WorkRequest::ReadRecordMedia { .. }).then(|| request.clone());
@@ -227,6 +240,21 @@ impl crate::Shell {
                 {
                     crate::work_runtime::project_driver_liveness(profile, projection);
                     crate::work_runtime::revoke_published(profile, projection);
+                }
+                if let (
+                    Some(environment),
+                    Some(queue),
+                    Ok(WorkReply::Desk(zephium_core::work::desk::DeskReply::PictureStored {
+                        ..
+                    })),
+                ) = (asset_desk, &queue, &result)
+                {
+                    let _ = queue.try_push(crate::Command::WorkEnvironmentChanged(
+                        zephium_ipc::work::WorkEnvironmentChangedV1 {
+                            profile: profile.to_string(),
+                            environment,
+                        },
+                    ));
                 }
                 if changes {
                     if let Ok(WorkReply::Environment(

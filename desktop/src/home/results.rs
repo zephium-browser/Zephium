@@ -1,0 +1,239 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+use tokio::time::{self, Instant};
+use zephium_app::home::{HomeCommand, Reply, ResultsDocument, ResultsRefusal};
+use zephium_core::home::MapId;
+use zephium_core::ports::engine::DocumentReadRefusal;
+use zephium_core::search::SearchEngine;
+use zephium_map::session::Failure;
+use zephium_map_driver::{inspect_results, Reading, ResultsPage, ResultsSource};
+
+use super::{Command, Dispatch};
+
+const RESULTS_LOAD_TIMEOUT: Duration = Duration::from_secs(12);
+pub(super) const RESULTS_READ_TIMEOUT: Duration = Duration::from_secs(8);
+const RESULTS_REREAD_INTERVAL: Duration = Duration::from_millis(750);
+pub(super) const MAX_RESULTS_REREADS: u32 = 8;
+
+#[derive(Clone, Copy)]
+pub(super) struct Budgets {
+    pub(super) load: Duration,
+    pub(super) read: Duration,
+    pub(super) interval: Duration,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            load: RESULTS_LOAD_TIMEOUT,
+            read: RESULTS_READ_TIMEOUT,
+            interval: RESULTS_REREAD_INTERVAL,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReadStats {
+    pub(super) results_ms: u32,
+    pub(super) load_ms: u32,
+    pub(super) first_read_ms: u32,
+    pub(super) asked: u32,
+    pub(super) answered: u32,
+    pub(super) rereads: u32,
+    pub(super) dropped: BTreeMap<&'static str, u32>,
+    pub(super) parse_limits: BTreeMap<&'static str, u32>,
+}
+
+#[derive(Clone)]
+pub(super) struct ShellResults {
+    pub(super) dispatch: Dispatch,
+    pub(super) map: MapId,
+    pub(super) engine: SearchEngine,
+    pub(super) query: String,
+    pub(super) budgets: Budgets,
+    pub(super) stats: Arc<Mutex<ReadStats>>,
+}
+
+struct Abandon(Dispatch, MapId);
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        let _ = (self.0)(Command::Home(Box::new(HomeCommand::ReadAbandoned {
+            map: self.1,
+        })));
+    }
+}
+
+type Answer = Result<ResultsDocument, ResultsRefusal>;
+
+fn reply() -> (Reply<Answer>, oneshot::Receiver<Answer>) {
+    let (send, receive) = oneshot::channel();
+    let done = Reply::new(move |answer| {
+        let _ = send.send(answer);
+    });
+    (done, receive)
+}
+
+fn spent(started: Instant) -> u32 {
+    u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)
+}
+
+fn refusal(refusal: ResultsRefusal) -> (&'static str, Failure) {
+    match refusal {
+        ResultsRefusal::Redirected => ("redirected", Failure::Consent),
+        ResultsRefusal::Unknown => ("unknown", Failure::Unavailable),
+        ResultsRefusal::Unavailable => ("unavailable", Failure::Unavailable),
+        ResultsRefusal::Dispatch => ("dispatch", Failure::Unavailable),
+        ResultsRefusal::Document(reason) => match reason {
+            DocumentReadRefusal::NoView => ("no_view", Failure::Unavailable),
+            DocumentReadRefusal::NotCommitted => ("not_committed", Failure::Unavailable),
+            DocumentReadRefusal::DocumentChanged => ("document_changed", Failure::Unavailable),
+            DocumentReadRefusal::Evaluation => ("evaluation", Failure::Unavailable),
+            DocumentReadRefusal::Empty => ("empty", Failure::Unreadable),
+            DocumentReadRefusal::Invalid => ("invalid", Failure::Unreadable),
+            DocumentReadRefusal::Limit => ("snapshot_limit", Failure::Limit),
+            DocumentReadRefusal::CallbackDropped => ("callback_dropped", Failure::Unavailable),
+        },
+    }
+}
+
+impl ShellResults {
+    fn stats(&self) -> MutexGuard<'_, ReadStats> {
+        self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dropped(&self, class: &'static str, failure: Failure) -> Failure {
+        *self.stats().dropped.entry(class).or_default() += 1;
+        failure
+    }
+
+    fn decode_answer(
+        &self,
+        answer: Result<Answer, oneshot::error::RecvError>,
+    ) -> Result<ResultsPage, Failure> {
+        match answer {
+            Ok(Ok(document)) => {
+                self.stats().answered += 1;
+                Ok(ResultsPage {
+                    url: document.url,
+                    html: document.html.0,
+                    truncated: document.truncated,
+                })
+            }
+            Ok(Err(error)) => {
+                let (class, failure) = refusal(error);
+                Err(self.dropped(class, failure))
+            }
+            Err(_) => Err(self.dropped("reply_dropped", Failure::Unavailable)),
+        }
+    }
+
+    async fn first_reply(&self, url: tauri::Url) -> Result<oneshot::Receiver<Answer>, Failure> {
+        let (done, mut answer) = reply();
+        let (ready, loaded) = oneshot::channel();
+        let ready = Reply::new(move |()| {
+            let _ = ready.send(());
+        });
+        if !(self.dispatch)(Command::Home(Box::new(HomeCommand::ReadResults {
+            map: self.map,
+            url,
+            ready,
+            done,
+        }))) {
+            return Err(self.dropped("load_dispatch", Failure::Unavailable));
+        }
+        let load = async {
+            tokio::select! {
+                biased;
+                Ok(()) = loaded => Ok(answer),
+                reply = &mut answer => Err(match reply {
+                    Ok(Err(error)) => {
+                        let (class, failure) = refusal(error);
+                        self.dropped(class, failure)
+                    }
+                    _ => self.dropped("load_reply_dropped", Failure::Unavailable),
+                }),
+            }
+        };
+        time::timeout(self.budgets.load, load)
+            .await
+            .map_err(|_| self.dropped("load_timeout", Failure::Timeout))?
+    }
+
+    async fn read(&self, url: tauri::Url, started: Instant) -> Result<ResultsPage, Failure> {
+        let first = self.first_reply(url).await;
+        self.stats().load_ms = spent(started);
+        let mut answer = first?;
+        let first_read = Instant::now();
+        let deadline = first_read + self.budgets.read;
+        let mut previous = None;
+        let mut rereads = 0;
+        loop {
+            {
+                let mut stats = self.stats();
+                stats.asked += 1;
+                stats.rereads = rereads;
+            }
+            let response = time::timeout_at(deadline, answer).await;
+            if rereads == 0 {
+                self.stats().first_read_ms = spent(first_read);
+            }
+            let page = self.decode_answer(
+                response.map_err(|_| self.dropped("read_timeout", Failure::Timeout))?,
+            )?;
+            let engine = self.engine;
+            let query = self.query.clone();
+            let (page, inspection) = time::timeout_at(
+                deadline,
+                tokio::task::spawn_blocking(move || {
+                    let inspection = inspect_results(&page, engine, &query);
+                    (page, inspection)
+                }),
+            )
+            .await
+            .map_err(|_| self.dropped("parse_timeout", Failure::Timeout))?
+            .map_err(|_| self.dropped("parse_worker", Failure::Unavailable))?;
+            {
+                let mut stats = self.stats();
+                for reason in inspection.truncations.iter() {
+                    *stats.parse_limits.entry(reason.class()).or_default() += 1;
+                }
+            }
+            if inspection.pending.is_none()
+                || previous == inspection.pending
+                || rereads == MAX_RESULTS_REREADS
+            {
+                return Ok(page);
+            }
+            previous = inspection.pending;
+            time::timeout_at(deadline, time::sleep(self.budgets.interval))
+                .await
+                .map_err(|_| self.dropped("retry_timeout", Failure::Timeout))?;
+            let (done, receive) = reply();
+            rereads += 1;
+            if !(self.dispatch)(Command::Home(Box::new(HomeCommand::ReadAgain {
+                map: self.map,
+                done,
+            }))) {
+                return Err(self.dropped("retry_dispatch", Failure::Unavailable));
+            }
+            answer = receive;
+        }
+    }
+}
+
+impl ResultsSource for ShellResults {
+    fn load(&self, url: tauri::Url) -> Reading<Result<ResultsPage, Failure>> {
+        let source = self.clone();
+        Box::pin(async move {
+            let started = Instant::now();
+            let _abandon = Abandon(source.dispatch.clone(), source.map);
+            let result = source.read(url, started).await;
+            source.stats().results_ms = spent(started);
+            result
+        })
+    }
+}
