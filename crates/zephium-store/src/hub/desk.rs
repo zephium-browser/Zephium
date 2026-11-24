@@ -1605,6 +1605,14 @@ fn delete_fetched(tx: &Transaction<'_>, target: &str) -> Result<(), WorkError> {
     Ok(())
 }
 
+fn fetched_cleanup_proof(fingerprint: [u8; 32], unlink_blob: bool) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"desk fetched cleanup");
+    hash.update(fingerprint);
+    hash.update([u8::from(unlink_blob)]);
+    encode_hex(&hash.finalize())
+}
+
 // A row with erasure authority can only be written from a matched delete set.
 fn queue_fetched(
     tx: &Transaction<'_>,
@@ -1627,7 +1635,7 @@ fn queue_fetched(
         set_text(
             tx,
             &format!("desk_fetched_confirmation-{}", target.id),
-            &encode_hex(&target.fingerprint),
+            &fetched_cleanup_proof(target.fingerprint, target.unlink_blob),
         )
         .map_err(db)?;
     }
@@ -1680,7 +1688,7 @@ pub(in crate::hub) fn resume_fetched_cleanup(
             |row| row.get(0),
         )
         .map_err(db)?;
-    let inventory = ResourceInventory::load(&tx)?;
+    let mut inventory = ResourceInventory::load(&tx)?;
     let mut retired = false;
     for (target, confirmed) in pending {
         let held: bool = tx
@@ -1700,12 +1708,16 @@ pub(in crate::hub) fn resume_fetched_cleanup(
                 )
                 .map_err(db)?;
             }
-            FetchedOwnership::Exclusive(_) if !unknown_desks => {
+            FetchedOwnership::Exclusive(digest) if !unknown_desks => {
                 if let Some(confirmed) = confirmed {
-                    if encode_hex(&delete_set::fetched_fingerprint(&tx, &target)?).as_bytes()
-                        == confirmed
+                    let fingerprint = delete_set::fetched_fingerprint(&tx, &target)?;
+                    let holders = inventory.blob_holders(&digest)?;
+                    if fetched_cleanup_proof(fingerprint, true).as_bytes() == confirmed
+                        || (*holders > 1
+                            && fetched_cleanup_proof(fingerprint, false).as_bytes() == confirmed)
                     {
                         delete_fetched(&tx, &target)?;
+                        *holders -= 1;
                         retired = true;
                     }
                 }
@@ -1757,6 +1769,7 @@ fn commit_erasure_with_media(
     let set = DeleteSet::load(&tx, &desks)?;
     let mut works = Vec::new();
     let mut media = Vec::new();
+    let mut blobs = set.blobs;
     for (work, current) in set.works {
         runtime_store::require_idle(&tx, work, current)?;
         retire_work(&tx, work, current)?;
@@ -1771,7 +1784,9 @@ fn commit_erasure_with_media(
         match &target.ownership {
             FetchedOwnership::Exclusive(digest) if !set.unknown_desks => {
                 delete_fetched(&tx, &target.id)?;
-                media.push(digest.clone());
+                if blobs.remove(digest) {
+                    media.push(digest.clone());
+                }
             }
             _ if confirmed => deferred.push(target),
             _ => {}

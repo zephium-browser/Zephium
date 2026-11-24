@@ -172,7 +172,7 @@ fn held_confirmation_tracks_every_desk_cascade_projection() {
 
 #[test]
 fn fetched_confirmation_tracks_verified_holders_under_every_ownership_state() {
-    for (damage, held_delete, initially_shared) in [
+    for (scenario, held_delete, initially_shared) in [
         ("none", false, false),
         ("none", false, true),
         ("resource", false, false),
@@ -185,6 +185,10 @@ fn fetched_confirmation_tracks_verified_holders_under_every_ownership_state() {
         ("resource", true, true),
         ("desk", true, false),
         ("desk", true, true),
+        ("blob", false, false),
+        ("blob", false, true),
+        ("blob", true, false),
+        ("blob", true, true),
     ] {
         let (_temp, mut hub) = fixture();
         let asset = imported(&mut hub);
@@ -194,12 +198,18 @@ fn fetched_confirmation_tracks_verified_holders_under_every_ownership_state() {
         let owner = new_desk(&mut hub, P1, 4);
         let owner = add(&mut hub, &owner, reference.clone()).unwrap();
         let other = new_desk(&mut hub, P1, 3);
-        let other = if initially_shared {
+        let blob_sibling = ResourceId::from(72).to_string();
+        let other = if scenario == "blob" {
+            if initially_shared {
+                media(&mut hub, 72, 3, true, &[]);
+            }
+            other
+        } else if initially_shared {
             add(&mut hub, &other, reference.clone()).unwrap()
         } else {
             other
         };
-        match damage {
+        match scenario {
             "resource" => sql(&mut hub, P1, "INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text)
                 VALUES (?1,'object',1,'pending',0,0,1,1,'{','')", &[&ResourceId::generate().to_string()]),
             "desk" => {
@@ -221,7 +231,18 @@ fn fetched_confirmation_tracks_verified_holders_under_every_ownership_state() {
                 confirmation: read_confirmation(&mut hub, &owner).unwrap(),
             }
         };
-        if initially_shared {
+        if scenario == "blob" {
+            if initially_shared {
+                sql(
+                    &mut hub,
+                    P1,
+                    "DELETE FROM user_resources WHERE id=?1",
+                    &[&blob_sibling],
+                );
+            } else {
+                media(&mut hub, 72, 3, true, &[]);
+            }
+        } else if initially_shared {
             change(
                 &mut hub,
                 &other,
@@ -247,12 +268,167 @@ fn fetched_confirmation_tracks_verified_holders_under_every_ownership_state() {
         };
         assert!(
             matches!(result, Err(WorkError::Conflict)),
-            "{damage}, held={held_delete}, shared={initially_shared}"
+            "{scenario}, held={held_delete}, shared={initially_shared}"
         );
         assert_eq!(
             count(&mut hub, P1, "SELECT count(*) FROM desk_fetched_cleanup"),
             0
         );
+    }
+}
+
+#[test]
+fn deferred_deletes_confirmed_while_a_digest_was_shared_keep_its_final_holder() {
+    for mislabeled_holder in [false, true] {
+        let (_temp, mut hub) = fixture();
+        let digest = media(&mut hub, 71, 3, true, &[]);
+        assert_eq!(media(&mut hub, 72, 3, true, &[]), digest);
+        let blob = hub
+            .media_store()
+            .unwrap()
+            .blob_path(P1.into(), &digest)
+            .unwrap();
+        let uncertain = new_desk(&mut hub, P1, 4);
+        sql(
+            &mut hub,
+            P1,
+            "UPDATE work_environments SET indexed=0 WHERE id=?1",
+            &[&uncertain.id.to_string()],
+        );
+        for id in [71, 72] {
+            let desk = new_desk(&mut hub, P1, 3);
+            let desk = add(
+                &mut hub,
+                &desk,
+                WorkEnvironmentReference::Resource {
+                    resource: ResourceId::from(id),
+                },
+            )
+            .unwrap();
+            assert_eq!(erased(delete_current(&mut hub, &desk)).desks, vec![desk.id]);
+        }
+        assert_eq!(
+            count(&mut hub, P1, "SELECT count(*) FROM desk_fetched_cleanup"),
+            2
+        );
+        if mislabeled_holder {
+            sql(
+                &mut hub,
+                P1,
+                "UPDATE user_resources SET kind='object' WHERE id=?1",
+                &[&ResourceId::from(71).to_string()],
+            );
+        }
+        let held = held_for(&mut hub, uncertain.id);
+        assert!(matches!(
+            call(
+                &mut hub,
+                P1,
+                DeskCall::HeldMove {
+                    key: held.key,
+                    expected: held.confirmation,
+                    space: 3.into(),
+                }
+            ),
+            Ok(DeskReply::Saved)
+        ));
+        assert_eq!(
+            count(&mut hub, P1, "SELECT count(*) FROM desk_fetched_cleanup"),
+            1
+        );
+        assert_eq!(
+            count(&mut hub, P1, "SELECT count(*) FROM user_resources"),
+            if mislabeled_holder { 2 } else { 1 }
+        );
+        assert!(blob.is_file());
+    }
+}
+
+#[test]
+fn only_retained_fetched_receipts_change_the_pending_cleanup_fingerprint() {
+    for (kind, retained) in [
+        ("import", true),
+        ("import-alias", true),
+        ("replace", false),
+        ("trash", false),
+        ("restore", false),
+    ] {
+        for adding in [true, false] {
+            let (_temp, mut hub) = fixture();
+            let record = imported(&mut hub);
+            let desk = new_desk(&mut hub, P1, 3);
+            let desk = add(
+                &mut hub,
+                &desk,
+                WorkEnvironmentReference::Resource {
+                    resource: ResourceId::parse(&record.id).unwrap(),
+                },
+            )
+            .unwrap();
+            let uncertain = new_desk(&mut hub, P1, 4);
+            sql(
+                &mut hub,
+                P1,
+                "UPDATE work_environments SET indexed=0 WHERE id=?1",
+                &[&uncertain.id.to_string()],
+            );
+            let request = format!("receipt-{kind}");
+            let insert_receipt = |hub: &mut Hub| {
+                sql(hub, P1,
+                    "INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES (?1,zeroblob(32),?2,?3,?4)",
+                    &[&request, &record.id, &record.revision.parse::<i64>().unwrap(), &retained],
+                );
+            };
+            if !adding {
+                insert_receipt(&mut hub);
+            }
+            assert_eq!(erased(delete_current(&mut hub, &desk)).desks, vec![desk.id]);
+            assert_eq!(
+                count(&mut hub, P1, "SELECT count(*) FROM desk_fetched_cleanup"),
+                1
+            );
+            let profile = P1.into();
+            let before =
+                delete_set::fetched_fingerprint(hub.profile_conn(profile).unwrap(), &record.id)
+                    .unwrap();
+            if adding {
+                insert_receipt(&mut hub);
+            } else {
+                sql(
+                    &mut hub,
+                    P1,
+                    "DELETE FROM user_resource_receipts WHERE request_id=?1",
+                    &[&request],
+                );
+            }
+            let after =
+                delete_set::fetched_fingerprint(hub.profile_conn(profile).unwrap(), &record.id)
+                    .unwrap();
+            assert_eq!(before != after, retained, "{kind}, adding={adding}");
+            let held = held_for(&mut hub, uncertain.id);
+            assert!(matches!(
+                call(
+                    &mut hub,
+                    P1,
+                    DeskCall::HeldMove {
+                        key: held.key,
+                        expected: held.confirmation,
+                        space: desk.space,
+                    }
+                ),
+                Ok(DeskReply::Saved)
+            ));
+            assert_eq!(
+                count(&mut hub, P1, "SELECT count(*) FROM desk_fetched_cleanup"),
+                i64::from(retained),
+                "{kind}, adding={adding}"
+            );
+            assert_eq!(
+                count(&mut hub, P1, "SELECT count(*) FROM user_resources"),
+                i64::from(retained),
+                "{kind}, adding={adding}"
+            );
+        }
     }
 }
 

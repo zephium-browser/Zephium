@@ -116,7 +116,7 @@ fn inspect(
     let Some(reason) = status.reason else {
         return Ok(None);
     };
-    let fetched = DeleteSet::held_fetched(conn, status.id.filter(|_| status.verified))?;
+    let (fetched, blobs) = DeleteSet::held_fetched(conn, status.id.filter(|_| status.verified))?;
     let mut hash = Sha256::new();
     hash.update(b"held desk deletion");
     hash.update(profile.to_string());
@@ -127,7 +127,7 @@ fn inspect(
         key,
     )?;
     hash_desk(&mut hash, conn, key, true)?;
-    hash_fetched(&mut hash, conn, &fetched)?;
+    hash_fetched(&mut hash, conn, &fetched, &blobs)?;
     Ok(Some(HeldDeleteSet {
         desk: HeldDesk {
             key,

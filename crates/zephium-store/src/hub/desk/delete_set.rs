@@ -5,7 +5,7 @@ use zephium_core::resources::{MediaOrigin, ResourceContent, ResourceDraft, MAX_R
 pub(super) struct DeleteSet {
     pub(super) works: Vec<(WorkId, WorkRevision)>,
     pub(super) fetched: Vec<FetchedTarget>,
-    blobs: BTreeSet<String>,
+    pub(super) blobs: BTreeSet<String>,
     pub(super) unknown_desks: bool,
 }
 
@@ -14,6 +14,7 @@ pub(super) struct FetchedTarget {
     pub(super) fingerprint: [u8; 32],
     pub(super) ownership: FetchedOwnership,
     pub(super) shared: bool,
+    pub(super) unlink_blob: bool,
 }
 
 impl FetchedTarget {
@@ -56,18 +57,7 @@ impl DeleteSet {
             })
             .collect::<Result<Vec<_>, WorkError>>()?
         };
-        let (fetched, inventory) = fetched_targets(conn, &keys)?;
-        let mut removed = HashMap::new();
-        for target in fetched.iter().filter(|target| target.may_erase()) {
-            if let Some(digest) = inventory.fetched.get(&target.id) {
-                *removed.entry(digest).or_insert(0_usize) += 1;
-            }
-        }
-        let blobs = removed
-            .into_iter()
-            .filter(|(digest, count)| inventory.digests.get(*digest) == Some(count))
-            .map(|(digest, _)| digest.clone())
-            .collect();
+        let (fetched, blobs) = fetched_targets(conn, &keys)?;
         Ok(Self {
             works,
             fetched,
@@ -79,10 +69,10 @@ impl DeleteSet {
     pub(super) fn held_fetched(
         conn: &Connection,
         desk: Option<WorkEnvironmentId>,
-    ) -> Result<Vec<FetchedTarget>, WorkError> {
+    ) -> Result<(Vec<FetchedTarget>, BTreeSet<String>), WorkError> {
         match desk {
-            Some(id) => fetched_targets(conn, &id_list(&[id])?).map(|(targets, _)| targets),
-            None => Ok(Vec::new()),
+            Some(id) => fetched_targets(conn, &id_list(&[id])?),
+            None => Ok((Vec::new(), BTreeSet::new())),
         }
     }
 
@@ -103,11 +93,7 @@ impl DeleteSet {
                 hash_rows(&mut hash, conn, query, &key)?;
             }
         }
-        for digest in &self.blobs {
-            hash.update(b"exclusive blob");
-            hash.update(digest);
-        }
-        hash_fetched(&mut hash, conn, &self.fetched)?;
+        hash_fetched(&mut hash, conn, &self.fetched, &self.blobs)?;
         for (work, fingerprints) in media {
             hash.update(b"record media");
             hash.update(work.to_string());
@@ -144,7 +130,7 @@ const WORK_ROWS: &[&str] = &[
 
 const FETCHED_ROWS: &[&str] = &[
     "SELECT * FROM user_resources WHERE id=?1",
-    "SELECT * FROM user_resource_receipts WHERE resource_id=?1 ORDER BY request_id",
+    "SELECT * FROM user_resource_receipts WHERE resource_id=?1 AND retained=1 ORDER BY request_id",
     "SELECT environment_id,resource_id FROM desk_fetched_cleanup WHERE resource_id=?1",
 ];
 
@@ -184,7 +170,12 @@ pub(super) fn hash_fetched(
     hash: &mut Sha256,
     conn: &Connection,
     targets: &[FetchedTarget],
+    blobs: &BTreeSet<String>,
 ) -> Result<(), WorkError> {
+    for digest in blobs {
+        hash.update(b"exclusive blob");
+        hash.update(digest);
+    }
     for target in targets {
         hash.update(b"fetched resource");
         hash.update(target.fingerprint);
@@ -197,7 +188,7 @@ pub(super) fn hash_fetched(
 fn fetched_targets(
     conn: &Connection,
     keys: &str,
-) -> Result<(Vec<FetchedTarget>, ResourceInventory), WorkError> {
+) -> Result<(Vec<FetchedTarget>, BTreeSet<String>), WorkError> {
     let mut statement = conn.prepare_cached(
         "SELECT DISTINCT r.target, EXISTS(
             SELECT 1 FROM work_environment_refs other JOIN work_environments e ON e.id=other.environment_id
@@ -215,7 +206,7 @@ fn fetched_targets(
         .map_err(db)?
         .peekable();
     if rows.peek().is_none() {
-        return Ok((Vec::new(), ResourceInventory::default()));
+        return Ok((Vec::new(), BTreeSet::new()));
     }
     let inventory = ResourceInventory::load(conn)?;
     let mut targets = Vec::new();
@@ -225,10 +216,28 @@ fn fetched_targets(
             fingerprint: fetched_fingerprint(conn, &id)?,
             ownership: inventory.ownership(&id),
             shared,
+            unlink_blob: false,
             id,
         });
     }
-    Ok((targets, inventory))
+    let mut removed = HashMap::new();
+    for target in targets.iter().filter(|target| target.may_erase()) {
+        if let Some(digest) = inventory.fetched.get(&target.id) {
+            *removed.entry(digest).or_insert(0_usize) += 1;
+        }
+    }
+    let blobs: BTreeSet<_> = removed
+        .into_iter()
+        .filter(|(digest, count)| inventory.digests.get(*digest) == Some(count))
+        .map(|(digest, _)| digest.clone())
+        .collect();
+    for target in targets.iter_mut().filter(|target| target.may_erase()) {
+        target.unlink_blob = inventory
+            .fetched
+            .get(&target.id)
+            .is_some_and(|digest| blobs.contains(digest));
+    }
+    Ok((targets, blobs))
 }
 
 pub(super) fn confirmation_revision(hash: Sha256) -> Result<WorkRevision, WorkError> {
@@ -298,6 +307,13 @@ pub(super) struct ResourceInventory {
 }
 
 impl ResourceInventory {
+    pub(super) fn blob_holders(&mut self, digest: &str) -> Result<&mut usize, WorkError> {
+        self.digests
+            .get_mut(digest)
+            .filter(|holders| **holders > 0)
+            .ok_or(WorkError::Unavailable)
+    }
+
     pub(super) fn load(conn: &Connection) -> Result<Self, WorkError> {
         let mut result = Self::default();
         let mut statement = conn
@@ -353,12 +369,13 @@ impl ResourceInventory {
                 }
             }
             if let ResourceContent::Media { asset } = draft.content {
+                if kind != Some("media") {
+                    result.uncertain = true;
+                    continue;
+                }
                 let digest = asset.digest.to_ascii_lowercase();
                 *result.digests.entry(digest.clone()).or_default() += 1;
-                if kind == Some("media")
-                    && !pinned
-                    && matches!(asset.origin, MediaOrigin::Fetched { .. })
-                {
+                if !pinned && matches!(asset.origin, MediaOrigin::Fetched { .. }) {
                     result.fetched.insert(id.to_owned(), digest);
                 }
             } else if kind == Some("media") {
