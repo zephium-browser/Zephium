@@ -872,9 +872,10 @@ pub(crate) async fn home_snapshot(
     Some(snapshot(&host, records))
 }
 
-pub(crate) struct BoundedDeskIntent(
-    Result<zephium_ipc::desk::DeskIntentV1, zephium_core::work::WorkError>,
-);
+pub(crate) struct BoundedDeskIntent {
+    decoded: Result<zephium_ipc::desk::DeskIntentV1, zephium_core::work::WorkError>,
+    canvas_write: bool,
+}
 
 impl specta::function::FunctionArg for BoundedDeskIntent {
     fn to_datatype(types: &mut specta::Types) -> Option<specta::datatype::DataType> {
@@ -890,7 +891,16 @@ impl<'de, R: tauri::Runtime> tauri::ipc::CommandArg<'de, R> for BoundedDeskInten
             tauri::ipc::InvokeBody::Json(payload) => payload.get(command.key),
             tauri::ipc::InvokeBody::Raw(_) => None,
         };
-        Ok(Self(decode_desk_intent(value)))
+        let canvas_write = matches!(
+            value
+                .and_then(|value| value.get("kind"))
+                .and_then(serde_json::Value::as_str),
+            Some("place" | "tidy" | "add" | "remove")
+        );
+        Ok(Self {
+            decoded: decode_desk_intent(value),
+            canvas_write,
+        })
     }
 }
 
@@ -924,6 +934,16 @@ fn decode_desk_intent(
             }
             "things" if kind == "tidy" => {
                 validate_desk_batch(field, false)?;
+                continue;
+            }
+            "at" if kind == "add" => {
+                if !field.is_null() {
+                    let point = field
+                        .as_object()
+                        .filter(|point| point.len() == 2)
+                        .ok_or(WorkError::Invalid)?;
+                    validate_desk_point(point)?;
+                }
                 continue;
             }
             "after" if field.is_null() => continue,
@@ -992,9 +1012,7 @@ fn validate_desk_batch(
     value: &serde_json::Value,
     place: bool,
 ) -> Result<(), zephium_core::work::WorkError> {
-    use zephium_core::work::{
-        desk::validate_desk_placement_count, environment::valid_work_coordinates, WorkError,
-    };
+    use zephium_core::work::{desk::validate_desk_placement_count, WorkError};
     const ULID_BYTES: usize = 26;
     const SEARCH_ID_BYTES: usize = 16;
     let entries = value.as_array().ok_or(WorkError::Invalid)?;
@@ -1005,16 +1023,7 @@ fn validate_desk_batch(
                 .as_object()
                 .filter(|fields| fields.len() == 3)
                 .ok_or(WorkError::Invalid)?;
-            let coordinate = |name| {
-                fields
-                    .get(name)
-                    .and_then(serde_json::Value::as_i64)
-                    .and_then(|value| i32::try_from(value).ok())
-                    .ok_or(WorkError::Invalid)
-            };
-            if !valid_work_coordinates(coordinate("x")?, coordinate("y")?) {
-                return Err(WorkError::Invalid);
-            }
+            validate_desk_point(fields)?;
             fields.get("thing").ok_or(WorkError::Invalid)?
         } else {
             entry
@@ -1037,6 +1046,23 @@ fn validate_desk_batch(
     Ok(())
 }
 
+fn validate_desk_point(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), zephium_core::work::WorkError> {
+    use zephium_core::work::{environment::valid_work_coordinates, WorkError};
+    let coordinate = |name| {
+        fields
+            .get(name)
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or(WorkError::Invalid)
+    };
+    if !valid_work_coordinates(coordinate("x")?, coordinate("y")?) {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn desk_call(
@@ -1045,13 +1071,30 @@ pub(crate) async fn desk_call(
     intent: BoundedDeskIntent,
 ) -> zephium_ipc::desk::DeskResponseV1 {
     use zephium_ipc::{desk::DeskResponseV1, work::WorkFailureV1};
+    if !authorize(&caller, HOME_POLICY, "desk_call") {
+        return DeskResponseV1::Error {
+            error: WorkFailureV1::Unavailable,
+        };
+    }
+    let response = dispatch_desk_call(&app, intent.decoded).await;
+    if let (true, DeskResponseV1::Error { error }) = (intent.canvas_write, &response) {
+        write_diagnostic(format_args!("desk: canvas write refused: {error:?}"));
+    }
+    response
+}
+
+async fn dispatch_desk_call(
+    app: &tauri::AppHandle,
+    intent: Result<zephium_ipc::desk::DeskIntentV1, zephium_core::work::WorkError>,
+) -> zephium_ipc::desk::DeskResponseV1 {
+    use zephium_ipc::{desk::DeskResponseV1, work::WorkFailureV1};
     let unavailable = || DeskResponseV1::Error {
         error: WorkFailureV1::Unavailable,
     };
-    if !authorize(&caller, HOME_POLICY, "desk_call") || shutdown_started(&app) {
+    if shutdown_started(app) {
         return unavailable();
     }
-    let intent = match intent.0 {
+    let intent = match intent {
         Ok(intent) => intent,
         Err(error) => {
             return DeskResponseV1::Error {

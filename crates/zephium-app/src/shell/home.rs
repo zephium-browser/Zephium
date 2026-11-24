@@ -227,6 +227,7 @@ impl Shell {
             }
             HomeCommand::Desk { intent, done } => self.desk_submit(*intent, done),
             HomeCommand::DeskNotes {
+                window,
                 profile,
                 space,
                 desk,
@@ -234,7 +235,11 @@ impl Shell {
                 titles,
                 done,
             } => {
-                done.finish(self.desk_finish_notes((profile, space, desk), pending, titles));
+                done.finish(self.desk_finish_notes(
+                    (window, profile, space, desk),
+                    pending,
+                    titles,
+                ));
             }
             HomeCommand::DeskCanvasChanged { profile, space } => self.home_changed(profile, space),
             HomeCommand::DeskAgentScope { intent, done } => {

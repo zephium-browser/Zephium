@@ -1110,6 +1110,56 @@ fn desk_result_limits_are_checked_before_shell_admission() {
 }
 
 #[test]
+fn desk_canvas_decoder_accepts_the_toolbar_note_add_and_bounds_its_point() {
+    use serde_json::json;
+    use zephium_core::ids::ResourceId;
+    use zephium_core::work::{
+        desk::{DeskPoint, DeskThingKind},
+        environment::MAX_WORK_COORDINATE,
+        WorkCommandId, WorkEnvironmentId, WorkError,
+    };
+    use zephium_ipc::desk::DeskIntentV1;
+
+    let desk = WorkEnvironmentId::from(1);
+    let command = WorkCommandId::from(2);
+    let resource = ResourceId::generate();
+    let mut intent = json!({
+        "kind": "add", "desk": desk, "command": command,
+        "resource_kind": "note", "resource": resource,
+        "at": {"x": MAX_WORK_COORDINATE, "y": -MAX_WORK_COORDINATE},
+    });
+    assert!(matches!(
+        decode_desk_intent(Some(&intent)),
+        Ok(DeskIntentV1::Add {
+            desk: id, command: receipt, resource_kind: DeskThingKind::Note, resource: note,
+            at: Some(DeskPoint { x: MAX_WORK_COORDINATE, y }),
+        }) if (id, receipt, note, y) == (desk, command, resource, -MAX_WORK_COORDINATE)
+    ));
+
+    for at in [
+        json!({"x": MAX_WORK_COORDINATE + 1, "y": 0}),
+        json!({"x": 0, "y": -MAX_WORK_COORDINATE - 1}),
+        json!({"x": 0, "y": 0, "extra": true}),
+        json!({"x": 0}),
+        json!({"x": 1.5, "y": 0}),
+        json!({"x": i64::from(i32::MAX) + 1, "y": 0}),
+        json!([0, 0]),
+    ] {
+        intent["at"] = at;
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Invalid)
+        ));
+    }
+
+    intent["at"] = json!(null);
+    assert!(matches!(
+        decode_desk_intent(Some(&intent)),
+        Ok(DeskIntentV1::Add { at: None, .. })
+    ));
+}
+
+#[test]
 fn desk_canvas_decoder_bounds_batches_coordinates_and_exclusive_references() {
     use serde_json::json;
     use zephium_core::work::{

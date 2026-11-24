@@ -260,6 +260,7 @@ pub enum HomeCommand {
         done: Reply<zephium_ipc::desk::DeskResponseV1>,
     },
     DeskNotes {
+        window: WindowId,
         profile: ProfileId,
         space: SpaceId,
         desk: zephium_core::work::WorkEnvironmentId,

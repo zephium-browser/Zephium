@@ -25,7 +25,7 @@ use crate::home::{DeskCanvasNotes, DeskProjection, HomeCommand, MapRestore, Repl
 use zephium_core::ids::ResourceId;
 use zephium_core::notes::{DeskNoteTitles, NoteCall, NoteError, NoteResponse};
 
-type CanvasScope = (ProfileId, SpaceId, WorkEnvironmentId);
+type CanvasScope = (WindowId, ProfileId, SpaceId, WorkEnvironmentId);
 
 const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERASURE_BATCHES: usize = MAX_DESKS_PER_PROFILE.div_ceil(MAX_DESKS_PER_ERASURE);
@@ -738,10 +738,16 @@ impl Shell {
         }
     }
 
+    fn desk_canvas_window(&self) -> Option<&Window> {
+        // Desk IPC is authorized only for the single main frame.
+        self.windows
+            .iter()
+            .find(|window| window.kind == WindowKind::Main)
+    }
+
     fn desk_canvas_scope(&self, desk: WorkEnvironmentId) -> Result<CanvasScope, WorkError> {
         let window = self
-            .windows
-            .focused()
+            .desk_canvas_window()
             .ok_or(WorkError::ProfileUnavailable)?;
         if !self.home_on() || !self.desk_profile(window.profile) {
             return Err(WorkError::ProfileUnavailable);
@@ -749,7 +755,7 @@ impl Shell {
         if self.selected_desk(window.profile, window.space) != Some(desk) {
             return Err(WorkError::NotFound);
         }
-        Ok((window.profile, window.space, desk))
+        Ok((window.id, window.profile, window.space, desk))
     }
 
     fn desk_read_canvas(
@@ -757,7 +763,7 @@ impl Shell {
         desk: WorkEnvironmentId,
         done: &Reply<DeskResponseV1>,
     ) -> Result<(), WorkError> {
-        let scope @ (profile, space, id) = self.desk_canvas_scope(desk)?;
+        let scope @ (_, profile, space, id) = self.desk_canvas_scope(desk)?;
         let DeskReply::Canvas(contents) =
             self.desk_call(profile, DeskCall::Canvas { id, space })?
         else {
@@ -786,7 +792,7 @@ impl Shell {
 
     fn desk_get_note_titles(
         &mut self,
-        scope @ (profile, space, desk): CanvasScope,
+        scope @ (window, profile, space, desk): CanvasScope,
         ids: Vec<ResourceId>,
         pending: DeskCanvasNotes,
         done: Reply<DeskResponseV1>,
@@ -807,6 +813,7 @@ impl Shell {
                     _ => Err(WorkError::Unavailable),
                 };
                 let next = Command::Home(Box::new(HomeCommand::DeskNotes {
+                    window,
                     profile,
                     space,
                     desk,
@@ -825,7 +832,7 @@ impl Shell {
 
     pub(super) fn desk_finish_notes(
         &mut self,
-        scope @ (_, space, desk): CanvasScope,
+        scope @ (_, profile, space, desk): CanvasScope,
         pending: DeskCanvasNotes,
         titles: Result<DeskNoteTitles, WorkError>,
     ) -> DeskResponseV1 {
@@ -858,7 +865,8 @@ impl Shell {
                 at,
             } => self
                 .desk_canvas_write(
-                    scope,
+                    profile,
+                    space,
                     DeskCall::CanvasAttachment {
                         id: desk,
                         space,
@@ -879,7 +887,8 @@ impl Shell {
 
     fn desk_canvas_write(
         &mut self,
-        (profile, space, _): CanvasScope,
+        profile: ProfileId,
+        space: SpaceId,
         call: DeskCall,
     ) -> Result<DeskResponseV1, WorkError> {
         let DeskReply::CanvasApplied {
@@ -899,30 +908,54 @@ impl Shell {
     }
 
     pub(super) fn desk_intent(&mut self, intent: DeskIntentV1) -> DeskResponseV1 {
-        let result = self.desk_apply(intent);
-        if matches!(result, Ok(_) | Err(WorkError::NotFound)) {
-            if let Some(profile) = self.windows.focused().map(|window| window.profile) {
-                if !self.home.desks.verified.contains_key(&profile) {
-                    self.desk_reconcile(profile);
-                }
+        use DeskIntentV1 as Intent;
+        let canvas = match &intent {
+            Intent::Place { desk, .. }
+            | Intent::Tidy { desk, .. }
+            | Intent::Add { desk, .. }
+            | Intent::Remove { desk, .. } => Some(*desk),
+            _ => None,
+        };
+        let window = match canvas {
+            Some(_) => self.desk_canvas_window(),
+            None => self.windows.focused(),
+        };
+        let result = if let Some(window) = window {
+            let (profile, space) = (window.profile, window.space);
+            let window_id = window.id;
+            let result = if !self.home_on() || !self.desk_profile(profile) {
+                Err(WorkError::ProfileUnavailable)
+            } else if canvas.is_some_and(|desk| self.selected_desk(profile, space) != Some(desk)) {
+                Err(WorkError::NotFound)
+            } else {
+                self.desk_apply(profile, space, intent)
+            };
+            if matches!(result, Ok(_) | Err(WorkError::NotFound))
+                && !self.home.desks.verified.contains_key(&profile)
+                && self
+                    .windows
+                    .focused()
+                    .is_some_and(|focus| focus.id == window_id)
+            {
+                self.desk_reconcile(profile);
             }
-        }
+            result
+        } else {
+            Err(WorkError::ProfileUnavailable)
+        };
         result.unwrap_or_else(|error| DeskResponseV1::Error {
             error: error.into(),
         })
     }
 
-    fn desk_apply(&mut self, intent: DeskIntentV1) -> Result<DeskResponseV1, WorkError> {
+    fn desk_apply(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        intent: DeskIntentV1,
+    ) -> Result<DeskResponseV1, WorkError> {
         use DeskIntentV1 as Intent;
         use DeskResponseV1 as Response;
-        let (profile, space) = self
-            .windows
-            .focused()
-            .map(|w| (w.profile, w.space))
-            .ok_or(WorkError::ProfileUnavailable)?;
-        if !self.home_on() || !self.desk_profile(profile) {
-            return Err(WorkError::ProfileUnavailable);
-        }
         match intent {
             Intent::List { after, limit } => match self.desk_list(profile, space, after, limit)? {
                 WorkEnvironmentReply::Page {
@@ -1069,7 +1102,8 @@ impl Shell {
                 expected,
                 changes,
             } => self.desk_canvas_write(
-                self.desk_canvas_scope(desk)?,
+                profile,
+                space,
                 DeskCall::CanvasView {
                     id: desk,
                     space,
@@ -1082,7 +1116,8 @@ impl Shell {
                 expected,
                 things,
             } => self.desk_canvas_write(
-                self.desk_canvas_scope(desk)?,
+                profile,
+                space,
                 DeskCall::CanvasView {
                     id: desk,
                     space,
@@ -1097,7 +1132,8 @@ impl Shell {
                 resource,
                 at,
             } => self.desk_canvas_write(
-                self.desk_canvas_scope(desk)?,
+                profile,
+                space,
                 DeskCall::CanvasAttachment {
                     id: desk,
                     space,
@@ -1115,7 +1151,8 @@ impl Shell {
                 command,
                 element,
             } => self.desk_canvas_write(
-                self.desk_canvas_scope(desk)?,
+                profile,
+                space,
                 DeskCall::CanvasAttachment {
                     id: desk,
                     space,

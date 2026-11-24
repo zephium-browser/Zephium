@@ -6090,3 +6090,156 @@ fn desk_canvas_publishes_only_after_a_fresh_settlement() {
         Some(DeskPoint { x: 21, y: -19 })
     );
 }
+
+#[test]
+fn desk_canvas_uses_the_main_frame_when_it_has_no_focus() {
+    use zephium_core::ids::ResourceId;
+    use zephium_core::notes::{NoteCall, NoteDone, NoteResponse};
+    use zephium_core::ports::notes::Notes;
+    use zephium_core::work::desk::{DeskPlacementChange, DeskPoint, DeskThingKind, DeskThingRef};
+    use zephium_core::work::WorkCommandId;
+    use zephium_ipc::{
+        desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response},
+        work::WorkFailureV1,
+    };
+
+    struct NoteTitles(std::sync::mpsc::SyncSender<(ProfileId, NoteCall, NoteDone)>);
+
+    impl Notes for NoteTitles {
+        fn call(&self, profile: ProfileId, call: NoteCall, done: NoteDone) {
+            self.0.send((profile, call, done)).unwrap();
+        }
+
+        fn release(&self, _profile: ProfileId, done: Box<dyn FnOnce() + Send>) -> bool {
+            done();
+            true
+        }
+    }
+
+    for other_window_focused in [false, true] {
+        let (_dir, mut shell, _, _, _) = durable_home_shell(Ok(MapKind::Place));
+        assert!(!shell.window_focused);
+        let original = shell.windows.focused().unwrap();
+        let (profile, space, size) = (original.profile, original.space, original.size);
+        let Response::Selected { id: desk } = shell.desk_intent(Intent::Create {
+            title: "Desk".into(),
+        }) else {
+            panic!("selected desk")
+        };
+        shell.windows = Windows::default();
+        let main = shell
+            .windows
+            .create_unfocused(WindowKind::Main, profile, space, size);
+        let other_space = SpaceId::generate();
+        let focused = other_window_focused.then(|| {
+            shell
+                .windows
+                .create(WindowKind::Mini, profile, other_space, size)
+        });
+        assert_eq!(shell.windows.focused().map(|window| window.id), focused);
+
+        let queue = CommandQueue::new();
+        shell.self_queue = Some(queue.clone());
+        let (requested, titles) = sync_channel(1);
+        shell.notes = Some(Arc::new(NoteTitles(requested)));
+        let resource = ResourceId::generate();
+        let submit = |shell: &mut Shell, intent| {
+            let (send, reply) = sync_channel(1);
+            shell.home_command(HomeCommand::Desk {
+                intent: Box::new(intent),
+                done: Reply::new(move |response| send.send(response).unwrap()),
+            });
+            reply
+        };
+        let settle_titles = |shell: &mut Shell| {
+            let (called_profile, call, done) = titles.try_recv().unwrap();
+            assert_eq!(called_profile, profile);
+            assert!(matches!(call, NoteCall::DeskTitles { ids } if ids == [resource]));
+            done(NoteResponse::DeskTitles {
+                titles: [(resource, "New note".into())].into(),
+            });
+            shell.handle(queue.try_recv().unwrap());
+        };
+        let applied = |reply: std::sync::mpsc::Receiver<Response>| match reply.try_recv() {
+            Ok(Response::CanvasApplied {
+                view_revision,
+                replayed: false,
+            }) => view_revision,
+            _ => panic!("expected a fresh canvas write"),
+        };
+        let at = DeskPoint { x: 21, y: -19 };
+        let add = || Intent::Add {
+            desk,
+            command: WorkCommandId::generate(),
+            resource_kind: DeskThingKind::Note,
+            resource,
+            at: Some(at),
+        };
+        let reply = submit(&mut shell, add());
+        assert!(matches!(
+            reply.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        settle_titles(&mut shell);
+        applied(reply);
+
+        let reply = submit(&mut shell, Intent::Contents { desk });
+        settle_titles(&mut shell);
+        let Ok(Response::Contents { contents }) = reply.try_recv() else {
+            panic!("desk contents")
+        };
+        let [note] = &contents.things[..] else {
+            panic!("one note on the desk")
+        };
+        assert_eq!(
+            (note.resource, note.title.as_str(), note.placement),
+            (resource, "New note", Some(at))
+        );
+
+        let thing = DeskThingRef::Element {
+            element: note.element,
+        };
+        let view_revision = applied(submit(
+            &mut shell,
+            Intent::Place {
+                desk,
+                expected: contents.view_revision,
+                changes: vec![DeskPlacementChange {
+                    thing,
+                    x: 40,
+                    y: 60,
+                }],
+            },
+        ));
+        applied(submit(
+            &mut shell,
+            Intent::Tidy {
+                desk,
+                expected: view_revision,
+                things: vec![thing],
+            },
+        ));
+        applied(submit(
+            &mut shell,
+            Intent::Remove {
+                desk,
+                command: WorkCommandId::generate(),
+                element: note.element,
+            },
+        ));
+
+        let reply = submit(&mut shell, add());
+        shell.windows.get_mut(main).unwrap().space = other_space;
+        settle_titles(&mut shell);
+        assert!(matches!(
+            reply.try_recv(),
+            Ok(Response::Error {
+                error: WorkFailureV1::NotFound
+            })
+        ));
+        shell.windows.get_mut(main).unwrap().space = space;
+        assert!(
+            matches!(submit(&mut shell, Intent::Contents { desk }).try_recv(), Ok(Response::Contents { contents }) if contents.things.is_empty())
+        );
+    }
+}
