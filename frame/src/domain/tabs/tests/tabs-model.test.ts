@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ItemsState, TabView } from "$shared/ipc/bindings";
-import { initialItemsState, TabProjectionModel, ZERO_PROJECTION_REVISION } from "../tabs-model";
+import {
+  initialItemsState,
+  isTabListed,
+  snapshotSelectedDesk,
+  TabProjectionModel,
+  ZERO_PROJECTION_REVISION,
+} from "../tabs-model";
 import { spaceFixture } from "$shared/testing/fixtures";
 
 function revision(value: number): string {
@@ -39,6 +45,39 @@ function snapshot(value: number, tabs: TabView[], active: string | null): ItemsS
 }
 
 describe("tab projection admission", () => {
+  it("keeps every tab listed unless the same snapshot identifies a different selected desk", () => {
+    for (const selected of [null, undefined, ""]) {
+      for (const desk of [null, undefined, "", "desk-a", "desk-b"]) {
+        expect(isTabListed(desk, selected)).toBe(true);
+      }
+    }
+    for (const unbound of [null, undefined, ""]) {
+      expect(isTabListed(unbound, "desk-a")).toBe(true);
+    }
+    expect(isTabListed("desk-a", "desk-a")).toBe(true);
+    expect(isTabListed("desk-b", "desk-a")).toBe(false);
+  });
+
+  it("requires a full snapshot to hide a tab after a delta changes its desk", () => {
+    const initial = {
+      ...snapshot(3, [tab("a", 1, { desk_id: "desk-a" })], "a"),
+      selected_desk_id: "desk-a",
+    };
+    const model = new TabProjectionModel(initial);
+    const isListed = () =>
+      isTabListed(model.value.tabs[0]?.desk_id, snapshotSelectedDesk(model.value));
+    const changed = tab("a", 4, { desk_id: "desk-b" });
+    expect(model.applyTab(changed)).toBe(true);
+    expect(isListed()).toBe(true);
+    const full = { ...snapshot(5, [changed], null), selected_desk_id: "desk-a" };
+    expect(model.applySnapshot(full)).toBe(true);
+    expect(isListed()).toBe(false);
+    expect(model.applyPresentation({ tab: tab("a", 6, { desk_id: null }), active: "a" })).toBe(
+      true,
+    );
+    expect(isListed()).toBe(true);
+  });
+
   it("starts from the exact zero revision", () => {
     const state = initialItemsState();
     expect(state.projection_revision).toBe(ZERO_PROJECTION_REVISION);

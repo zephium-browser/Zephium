@@ -303,6 +303,7 @@ fn divider_drag_updates_ratio_and_projects_strips() {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,

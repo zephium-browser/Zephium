@@ -17,7 +17,7 @@ export function begin(value: string) {
 /** Only a web page can be kept: a tab with nothing open yet, or one the
  *  browser itself owns, has no site to keep. */
 export function keepable(value: string) {
-  const tab = tabs.tabs().find((candidate) => candidate.id === value);
+  const tab = tabs.listedTabs().find((candidate) => candidate.id === value);
   return !!tab?.url && (tab.content ?? "web") === "web";
 }
 export function hover(x: number, y: number) {

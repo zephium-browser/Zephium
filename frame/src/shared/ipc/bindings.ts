@@ -1753,6 +1753,7 @@ export type HomeDeskPageV1 = {
 
 export type HomeDeskV1 = {
 	id: WorkEnvironmentId,
+	summary?: WorkEnvironmentSummary | null,
 	pages: HomeDeskPageV1[],
 	pictures_dropped: boolean,
 	held: number,
@@ -1993,6 +1994,7 @@ export type ItemsState_Deserialize = {
 	profile: ProfileView | null,
 	spaces: SpaceView[],
 	active_space_id: string | null,
+	selected_desk_id?: WorkEnvironmentId | null,
 	nodes: SidebarNodeView[],
 	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
 	tabs: TabView_Deserialize[],
@@ -2011,6 +2013,7 @@ export type ItemsState_Serialize = {
 	profile: ProfileView | null,
 	spaces: SpaceView[],
 	active_space_id: string | null,
+	selected_desk_id?: WorkEnvironmentId | null,
 	nodes: SidebarNodeView[],
 	/**  Every tab referenced by `nodes`, in the same pre-order traversal. */
 	tabs: TabView_Serialize[],

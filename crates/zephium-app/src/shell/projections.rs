@@ -213,6 +213,7 @@ impl Shell {
             offered.profile == snapshot.profile
                 && offered.spaces == snapshot.spaces
                 && offered.active_space_id == snapshot.active_space_id
+                && offered.selected_desk_id == snapshot.selected_desk_id
                 && offered.nodes == snapshot.nodes
                 && offered.tabs == snapshot.tabs
                 && offered.active == snapshot.active
@@ -335,6 +336,7 @@ impl Shell {
             profile: Some(profile_view),
             spaces,
             active_space_id: Some(active_space.id.to_string()),
+            selected_desk_id: self.selected_desk(profile.id, active_space.id),
             nodes: sidebar.nodes,
             tabs: sidebar.tabs,
             active: active

@@ -116,7 +116,7 @@ export class Shelf {
     if (this.renaming !== id) return;
     this.renaming = null;
     const desk = this.shown.find((one) => one.id === id);
-    if (!desk || title.trim() === (desk.titled ? (desk.name ?? "") : "")) return;
+    if (!desk || title === (desk.titled ? (desk.name ?? "") : "")) return;
     if (!this.begin(id)) return;
     this.settle(id, await desks.rename(id, title), () => this.rename(id));
     if (this.live && this.query) this.search(this.query);

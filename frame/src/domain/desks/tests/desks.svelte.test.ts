@@ -1,8 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { DeskIntentV1, DeskResponseV1, DeskSaveRefusal } from "$shared/ipc/bindings";
+import type {
+  DeskIntentV1,
+  DeskResponseV1,
+  DeskSaveRefusal,
+  WorkEnvironmentSummary,
+} from "$shared/ipc/bindings";
 import { deskScene, ONE, SIX } from "$shared/testing/desk-scenes";
 import { bounded, Desks, TITLE_BYTES } from "../desks.svelte";
-import { listed, refusal } from "../model";
+import { card, deskLabel, refusal } from "../model";
 
 let desks: Desks;
 let scene: ReturnType<typeof deskScene>;
@@ -96,11 +101,43 @@ it("bounds titles and queries to whole characters", async () => {
   expect(call).toHaveBeenCalledWith({ kind: "find", query: "é".repeat(128), limit: 32 });
 });
 
-it("keeps ordinary tabs visible and hides another desk's bound tabs", () => {
-  expect(listed(null, "desk-a")).toBe(true);
-  expect(listed("desk-b", "desk-a")).toBe(false);
-  expect(listed("desk-a", "desk-a")).toBe(true);
-  expect(listed("desk-b", null)).toBe(true);
+it("refuses oversized create and rename titles without changing them", async () => {
+  const call = vi.fn(scene.call);
+  desks.connect({ call });
+  await desks.refresh();
+  const atLimit = "é".repeat(TITLE_BYTES / 2);
+  await expect(desks.create(atLimit)).resolves.toEqual({ ok: true });
+  expect(call).toHaveBeenCalledWith({ kind: "create", title: atLimit });
+  await desks.refresh();
+  const current = desks.current!;
+  call.mockClear();
+  await expect(desks.create(atLimit + "x")).resolves.toEqual({ ok: false, refusal: "full" });
+  await expect(desks.rename(current.id, atLimit + "x")).resolves.toEqual({
+    ok: false,
+    refusal: "full",
+  });
+  expect(call).not.toHaveBeenCalled();
+  await expect(desks.rename(current.id, "")).resolves.toEqual({ ok: true });
+  expect(desks.current?.name).toBeNull();
+});
+
+it("names a desk from its title, its first request, or its contents", async () => {
+  const list = await scene.call({ kind: "list", after: null, limit: 1 });
+  if (list.kind !== "listed" || !list.desks[0]) throw new Error("expected one desk");
+  const desk = {
+    ...list.desks[0],
+    name: " First run’s name ",
+    requests: ["First search", "Second search"],
+  };
+  const label = (changes: Partial<WorkEnvironmentSummary>) =>
+    deskLabel(card({ ...desk, ...changes }, desk.id));
+  expect(label({})).toBe("Lisbon in March");
+  expect(label({ title: " \t\u0000 " })).toBe("First run’s name");
+  expect(label({ title: "", name: null })).toBe("First search");
+  expect(label({ title: "", name: null, requests: [" \t\u0000 ", "Second search"] })).toBe("Desk");
+  expect(label({ title: "", name: null, requests: [] })).toBe("Desk");
+  expect(label({ title: "", name: null, requests: [], empty: true })).toBe("Empty desk");
+  expect(deskLabel(null)).toBe("Desk");
 });
 
 it.each(["selected", "applied"] as const)(

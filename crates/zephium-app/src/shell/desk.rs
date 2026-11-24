@@ -10,7 +10,8 @@ use zephium_core::work::desk::{
     MAX_DESK_PAGE_TITLE_BYTES, MAX_DESK_TAB_PAGES,
 };
 use zephium_core::work::environment::{
-    WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent, WorkEnvironmentReply,
+    normalize_environment_title, WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent,
+    WorkEnvironmentReply,
 };
 use zephium_core::work::port::{WorkReply, WorkRequest};
 use zephium_core::work::{DeskPageId, WorkCommandId, WorkEnvironmentId, WorkError};
@@ -21,7 +22,6 @@ use crate::home::{DeskProjection, MapRestore};
 
 const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERASURE_BATCHES: usize = MAX_DESKS_PER_PROFILE.div_ceil(MAX_DESKS_PER_ERASURE);
-const DEFAULT_DESK_TITLE: &str = "Desk";
 const PLAIN_BODY: &str = r#"{"v":1}"#;
 const PENDING_MAP_BODY: &str = r#"{"v":1,"pending":true}"#;
 
@@ -307,7 +307,7 @@ impl Shell {
         self.desk_hydrate();
         match self.desk_selection(profile, space)? {
             Some(id) => Ok(id),
-            None => self.desk_create(profile, space, DEFAULT_DESK_TITLE.into()),
+            None => self.desk_create(profile, space, String::new()),
         }
     }
 
@@ -711,6 +711,7 @@ impl Shell {
                 revision,
                 title,
             } => {
+                normalize_environment_title(&title)?;
                 self.desk_check_space(profile, space, id)?;
                 match self.desk_environment(
                     profile,
@@ -1368,6 +1369,7 @@ impl Shell {
         self.home_changed(profile, space);
         if changed {
             self.desk_keep_visible_focus();
+            self.project_items();
         }
         Ok(())
     }
@@ -1649,7 +1651,15 @@ impl Shell {
             return None;
         }
         let desk = self.desk_selection(profile, space).ok()??;
-        let record = self.desk_contents(profile, space, desk).ok()?;
+        let DeskReply::Contents(record) = self
+            .desk_call(profile, DeskCall::ContentsWithSummary { id: desk })
+            .ok()?
+        else {
+            return None;
+        };
+        if record.space != space {
+            return None;
+        }
         let pages = record
             .pages
             .into_iter()
@@ -1666,6 +1676,7 @@ impl Shell {
         Some(DeskProjection {
             profile,
             id: desk,
+            summary: record.summary,
             pages,
             pictures: record.pictures,
             failed,
@@ -1745,6 +1756,15 @@ mod visibility_tests {
             let window = shell.windows.focused().unwrap();
             let has_desk = matches!(case, "selected" | "background");
             let snapshot = shell.items_snapshot().unwrap();
+            let selected = selection
+                .filter(|_| {
+                    !matches!(
+                        case,
+                        "unavailable store" | "unloaded roster" | "unknown selection"
+                    )
+                })
+                .map(|same| if same { desk } else { other });
+            assert_eq!(snapshot.selected_desk_id, selected, "{case}");
             let view = snapshot
                 .tabs
                 .iter()

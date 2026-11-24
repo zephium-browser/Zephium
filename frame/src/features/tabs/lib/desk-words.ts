@@ -1,10 +1,6 @@
 import * as m from "$shared/i18n/messages";
 import { since, type DeskCard, type HeldWhy } from "$domain/desks";
 
-/** What a desk is called: its name, else a quiet default. */
-export const deskLabel = (desk: Pick<DeskCard, "name" | "empty"> | null) =>
-  desk?.name ?? (desk?.empty ? m.desk_empty_name() : m.desk_name());
-
 const searches = (count: number) =>
   count === 1 ? m.desk_searches_one() : m.desk_searches({ count });
 const pages = (count: number) => (count === 1 ? m.desk_pages_one() : m.desk_pages({ count }));

@@ -3440,6 +3440,142 @@ fn an_existing_page_reopens_its_search_row_and_retains_its_id() {
 }
 
 #[test]
+fn unnamed_desk_intents_use_the_same_title_limit_for_create_and_rename() {
+    use zephium_core::work::environment::MAX_ENVIRONMENT_TITLE_BYTES;
+    use zephium_ipc::{
+        desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response},
+        work::WorkFailureV1,
+    };
+
+    let (_directory, mut shell, _, _, _) = durable_home_shell(Ok(MapKind::Place));
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    let mut current = None;
+    for (title, expected) in [
+        ("", ""),
+        (" \t\u{2003}\u{0}", ""),
+        (limit.as_str(), limit.as_str()),
+    ] {
+        let Response::Selected { id } = shell.desk_intent(Intent::Create {
+            title: title.into(),
+        }) else {
+            panic!("expected a desk to be selected");
+        };
+        assert_eq!(shell.items_snapshot().unwrap().selected_desk_id, Some(id));
+        let summary = shell.desk_projection().unwrap().summary.unwrap();
+        assert_eq!(summary.title, expected);
+        assert!(summary.empty);
+        current = Some(id);
+    }
+    let id = current.unwrap();
+    let revision = |shell: &mut Shell| shell.desk_projection().unwrap().summary.unwrap().revision;
+    let oversized = format!("{limit}x");
+    assert!(matches!(
+        shell.desk_intent(Intent::Create {
+            title: oversized.clone()
+        }),
+        Response::Error {
+            error: WorkFailureV1::Capacity
+        }
+    ));
+    let at_limit = revision(&mut shell);
+    assert!(matches!(
+        shell.desk_intent(Intent::Rename {
+            id,
+            revision: at_limit,
+            title: oversized
+        }),
+        Response::Error {
+            error: WorkFailureV1::Capacity
+        }
+    ));
+    assert_eq!(revision(&mut shell), at_limit);
+    for (title, expected) in [
+        ("", ""),
+        (limit.as_str(), limit.as_str()),
+        (" \t\u{2003}\u{0}", ""),
+    ] {
+        let revision = revision(&mut shell);
+        assert!(matches!(
+            shell.desk_intent(Intent::Rename { id, revision, title: title.into() }),
+            Response::Renamed { id: renamed, .. } if renamed == id
+        ));
+        assert_eq!(
+            shell.desk_projection().unwrap().summary.unwrap().title,
+            expected
+        );
+    }
+}
+
+#[test]
+fn the_first_saved_search_names_an_automatically_created_desk_in_both_projections() {
+    use zephium_ipc::desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response};
+
+    let (_directory, mut shell, _, _, seen) = durable_home_shell(Ok(MapKind::Place));
+    assert!(shell.desk_projection().is_none());
+    seen.lock().unwrap().clear();
+
+    let tab = front(&shell).to_string();
+    let query = "library opening hours";
+    let result = run_from_home(&mut shell, query, "search", true);
+    assert_eq!(
+        (result.outcome, result.reason),
+        (
+            OperationOutcome::Deferred,
+            OperationReason::NativeWorkPending
+        )
+    );
+
+    let (send, receive) = std::sync::mpsc::channel();
+    shell.handle(Command::Home(Box::new(HomeCommand::Records {
+        done: Reply::new(move |records| send.send(records).unwrap()),
+    })));
+    let records = receive.try_recv().unwrap().unwrap();
+    assert!(records.unsaved.is_empty());
+    let desk = records.desk.unwrap();
+    let summary = desk.summary.unwrap();
+    assert_eq!(summary.id, desk.id);
+    assert!(summary.title.is_empty());
+    assert_eq!(summary.requests, vec![query.to_owned()]);
+    assert!(!summary.empty);
+    assert_eq!(summary.searches, 1);
+    assert_eq!(summary.pages, 1);
+    {
+        let events = seen.lock().unwrap();
+        let binding = events
+            .iter()
+            .position(|event| {
+                matches!(event, Projection::Items(snapshot)
+                if snapshot.selected_desk_id == Some(desk.id)
+                    && snapshot.tabs.iter().any(|view| {
+                        view.id == tab && view.desk_id == Some(desk.id)
+                    }))
+            })
+            .expect("the sidebar snapshot includes the selected desk and its results tab");
+        let profile_id = records.profile.to_string();
+        let space_id = records.space.to_string();
+        assert!(
+            events[binding + 1..].iter().any(|event| {
+                matches!(event, Projection::HomeChanged { profile, space }
+                if profile == &profile_id && space == &space_id)
+            }),
+            "saving the search must notify Home after the desk contains the results tab"
+        );
+    }
+
+    let Response::Listed {
+        desks, selected, ..
+    } = shell.desk_intent(Intent::List {
+        after: None,
+        limit: 1,
+    })
+    else {
+        panic!("expected a list");
+    };
+    assert_eq!(selected, Some(desk.id));
+    assert_eq!(desks, vec![summary]);
+}
+
+#[test]
 fn desk_intents_propagate_refusal_and_invalid_create_never_publishes() {
     use zephium_core::work::{environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkRevision};
     use zephium_ipc::desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response};

@@ -7,8 +7,10 @@ import type {
   DeskResponseV1,
   HomeDeskV1,
   ItemsState,
+  SearchContext,
   SidebarNodeView,
   TabView,
+  WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
@@ -33,6 +35,8 @@ const native = vi.hoisted(() => ({
   searches: [] as unknown[],
   desk: null as HomeDeskV1 | null,
   deskCall: vi.fn<(intent: DeskIntentV1) => Promise<DeskResponseV1>>(),
+  search: vi.fn(async (_query: string, _context: SearchContext) => true),
+  run: vi.fn(async () => ({ accepted: true, operation_id: null })),
   chromeModal: vi.fn(async (_open: boolean) => {}),
 }));
 
@@ -78,6 +82,8 @@ vi.mock("$shared/ipc/bindings", async () => {
       session_id: "newtab:home:1",
       request_id: "",
     }),
+    newtabSearch: native.search,
+    newtabRun: native.run,
     newtabCancel: async () => true,
   });
 });
@@ -92,6 +98,8 @@ beforeEach(() => {
   native.deskCall.mockReset();
   native.deskCall.mockResolvedValue({ kind: "error", error: "unavailable" });
   native.chromeModal.mockClear();
+  native.search.mockClear();
+  native.run.mockReset();
   icons = [];
 });
 afterEach(async () => {
@@ -147,12 +155,14 @@ function holding(wires: fixture.Wire[]) {
   native.searches = held.wires;
   icons = held.icons;
 }
-async function open(options: { active?: string; tabs?: TabView[]; private?: boolean } = {}) {
-  await surface.init();
-  await uiCommands.init();
-  await tabs.init();
-  await favicons.init();
-  emitNativeEvent("favicons", { surface: "chrome", profile_id: "profile-a", entries: icons });
+type WindowState = {
+  active?: string;
+  tabs?: TabView[];
+  private?: boolean;
+  selected?: string | null;
+};
+
+function publishItems(options: WindowState) {
   projection += 1;
   const all = (options.tabs ?? TABS).map((tab) => ({
     ...tab,
@@ -175,7 +185,18 @@ async function open(options: { active?: string; tabs?: TabView[]; private?: bool
     split_group: null,
     home: true,
   };
-  emitNativeEvent("itemsChanged", items);
+  const snapshot =
+    options.selected === undefined ? items : { ...items, selected_desk_id: options.selected };
+  emitNativeEvent("itemsChanged", snapshot);
+}
+
+async function open(options: WindowState = {}) {
+  await surface.init();
+  await uiCommands.init();
+  await tabs.init();
+  await favicons.init();
+  emitNativeEvent("favicons", { surface: "chrome", profile_id: "profile-a", entries: icons });
+  publishItems(options);
   return render(Shell);
 }
 
@@ -305,12 +326,133 @@ const SHELF = "Desks in Personal";
 const TOGGLE = "Desks in this Space";
 const find = () => page.getByRole("searchbox", { name: "Find a desk" });
 const deskRow = (name: string) => page.getByRole("button", { name: new RegExp(`^${name} `) });
+const deskHead = (name: string) =>
+  page.getByRole("list", { name: "Desk", exact: true }).getByRole("button", { name, exact: true });
 
 function useShelf() {
   const scene = deskScene(undefined, undefined, { space: "space-a" });
   native.deskCall.mockImplementation(scene.call);
   return scene;
 }
+
+const deskHome = (summary: WorkEnvironmentSummary): HomeDeskV1 => {
+  const desk = {
+    id: summary.id,
+    summary,
+    pages: [],
+    pictures_dropped: false,
+    held: 0,
+    unreadable: 0,
+    assets: [],
+  };
+  return desk;
+};
+
+const changedHome = () =>
+  emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
+
+test("New desk with no name becomes the desk in front after native creates it", async () => {
+  const scene = useShelf();
+  const list = () => scene.call({ kind: "list", after: null, limit: 32 });
+  const initial = await list();
+  assert(initial.kind === "listed" && initial.desks[0]);
+  native.desk = deskHome(initial.desks[0]);
+  native.deskCall.mockImplementation(async (intent) => {
+    const reply = await scene.call(intent);
+    if (intent.kind === "create" && reply.kind === "selected") {
+      const updated = await list();
+      assert(updated.kind === "listed");
+      const created = updated.desks.find((desk) => desk.id === reply.id);
+      assert(created);
+      native.desk = deskHome(created);
+      publishItems({ selected: created.id });
+      changedHome();
+    }
+    return reply;
+  });
+  await open({ selected: initial.desks[0].id });
+  const toggle = page.getByRole("button", { name: TOGGLE });
+  await toggle.click();
+  await page.getByRole("button", { name: "New desk", exact: true }).click();
+  await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+  await expect.element(deskHead("Empty desk")).toBeVisible();
+  expect(native.deskCall).toHaveBeenCalledWith({ kind: "create", title: "" });
+  await toggle.click();
+  await expect.element(deskRow("Empty desk").first()).toHaveAttribute("aria-current", "true");
+});
+
+test("the first saved search names the desk and its results survive opening and closing the shelf", async () => {
+  const query = "louvre opening hours";
+  const scene = deskScene([{ ago: 0 }, { title: "Older desk", ago: 1000 }], [], {
+    space: "space-a",
+  });
+  const initial = await scene.call({ kind: "list", limit: 2, after: null });
+  assert(initial.kind === "listed" && initial.desks[0] && initial.desks[1]);
+  const [front, older] = [initial.desks[0], initial.desks[1]];
+  const ordinary = tabFixture({ id: "ordinary", title: "Ordinary tab" });
+  const results = tabFixture({ id: "results", title: "Search results", desk_id: front.id });
+  native.desk = deskHome(front);
+  let list = initial;
+  native.deskCall.mockImplementation(async () => list);
+  const afterSearch = { ...front, requests: [query], searches: 1, pages: 1, empty: false };
+  native.run.mockImplementation(async () => {
+    native.desk = deskHome(afterSearch);
+    native.searches = [
+      wireSearch({ id: "first-search", text: query, at: Date.now(), kind: "other" }),
+    ];
+    publishItems({ selected: front.id, tabs: [TABS[0]!, ordinary, results] });
+    changedHome();
+    return { accepted: true, operation_id: null };
+  });
+  await open({ selected: front.id, tabs: [TABS[0]!, ordinary] });
+  const shelf = page.getByRole("group", { name: SHELF });
+  await expect.element(deskHead("Empty desk")).toBeVisible();
+  const field = page.getByRole("combobox", { name: "Search the web or enter an address" });
+  await field.fill(query);
+  await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe(query);
+  const context = native.search.mock.calls.at(-1)![1];
+  const result = {
+    kind: "search",
+    title: query,
+    detail: "Google",
+    icon: null,
+    action: {
+      type: "OpenUrl" as const,
+      url: "https://www.google.com/search?q=louvre+opening+hours",
+    },
+  };
+  emitNativeEvent("searchChanged", {
+    context,
+    query,
+    results: [result],
+    completion: null,
+    pending: false,
+  });
+  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  await expect.poll(() => native.run.mock.calls.length).toBe(1);
+  await expect.element(deskHead(query)).toBeVisible();
+  await expect.element(shelf).not.toBeInTheDocument();
+  await expect
+    .poll(() => document.querySelector(".desk")?.getAttribute("data-docked"))
+    .toBe("true");
+  await expect.element(page.getByRole("img", { name: "Zephium" })).not.toBeInTheDocument();
+
+  // Even a lagging list selection must not determine whether the result is listed.
+  list = { ...initial, desks: [afterSearch, older], selected: older.id };
+  changedHome();
+  const resultTab = page.getByRole("button", { name: "Search results", exact: true });
+  await expect.element(resultTab).toBeVisible();
+  await page.getByRole("button", { name: TOGGLE }).click();
+  await expect.element(shelf).toBeVisible();
+  await expect.element(deskRow(query)).toBeVisible();
+  await expect.element(resultTab).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(shelf).not.toBeInTheDocument();
+  await expect.element(resultTab).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Ordinary tab", exact: true }))
+    .toBeVisible();
+});
 
 test("uses the desk shelf by keyboard to find, rename, and ask again only on request", async () => {
   useShelf();
@@ -437,18 +579,18 @@ test("draws the new desk snapshot and hides tabs from the desk left behind", asy
     const reply = await scene.call(intent);
     if (intent.kind === "open" && reply.kind === "selected") {
       setDesk(reply.id);
+      publishItems({ selected: reply.id, tabs: deskTabs });
       emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
     }
     return reply;
   });
-  await open({
-    tabs: [
-      TABS[0]!,
-      tabFixture({ id: "old", title: "Old tab", desk_id: oldDesk }),
-      tabFixture({ id: "new", title: "New tab", desk_id: newDesk }),
-      tabFixture({ id: "loose", title: "Ordinary tab" }),
-    ],
-  });
+  const deskTabs = [
+    TABS[0]!,
+    tabFixture({ id: "old", title: "Old tab", desk_id: oldDesk }),
+    tabFixture({ id: "new", title: "New tab", desk_id: newDesk }),
+    tabFixture({ id: "loose", title: "Ordinary tab" }),
+  ];
+  await open({ selected: oldDesk, tabs: deskTabs });
   const oldTab = page.getByRole("button", { name: "Old tab", exact: true });
   const newTab = page.getByRole("button", { name: "New tab", exact: true });
   const ordinaryTab = page.getByRole("button", { name: "Ordinary tab", exact: true });

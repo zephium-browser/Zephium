@@ -12,6 +12,7 @@ fn ready(fills_window: bool) -> (Shell, Arc<FakeEngine>, Screen, HostLog, ItemId
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,

@@ -351,13 +351,13 @@ pub(super) fn apply(
 
 /// A work as its list shows it: what its runs asked and were called, and when it was last worked in.
 pub(super) fn summary(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     snapshot: WorkEnvironmentSnapshot,
 ) -> Result<WorkEnvironmentSummary, WorkError> {
     let (mut asked, mut unreadable) = super::desk_store::asked(tx, snapshot.id)?;
     unreadable = unreadable.saturating_add(super::desk_store::desk_pages(tx, snapshot.id)?.1);
-    let mut titled: Option<String> = None;
-    let mut replied: Option<String> = None;
+    let mut first = asked.iter().map(|(at, _)| *at).min();
+    let mut name = None;
     let mut touched = 0_i64;
     let mut runs = tx
         .prepare_cached(
@@ -425,6 +425,10 @@ pub(super) fn summary(
             .collect::<Vec<_>>();
         if rows.is_empty() {
             asked.push((updated, text.clone()));
+            if first.is_none_or(|at| updated < at) {
+                first = Some(updated);
+                name = None;
+            }
         }
         for (index, (request, title, reply, approved)) in rows.into_iter().enumerate() {
             touched = touched.max(approved);
@@ -439,19 +443,12 @@ pub(super) fn summary(
                     }
                 }),
             ));
-            // The work's first request names it: the first of its runs to give a
-            // title, else what its first run's reply was called.
-            if seen.len() == 1 {
-                let given = |name: Option<String>| {
-                    name.map(|name| name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                };
-                if titled.is_none() {
-                    titled = given(title);
-                }
-                if index == 0 {
-                    replied = given(reply);
-                }
+            if first.is_none_or(|at| approved < at) {
+                first = Some(approved);
+                name = title
+                    .as_deref()
+                    .and_then(request_line)
+                    .or_else(|| reply.as_deref().and_then(request_line));
             }
         }
     }
@@ -475,9 +472,7 @@ pub(super) fn summary(
         title: snapshot.title,
         lifecycle: snapshot.lifecycle,
         revision: snapshot.revision,
-        name: titled
-            .or(replied)
-            .map(|name| cut(&name, MAX_SUMMARY_REQUEST_CHARS)),
+        name,
         requests,
         touched_ms: touched.max(0).to_string(),
         unreadable,
@@ -485,17 +480,37 @@ pub(super) fn summary(
 }
 
 fn push_request(requests: &mut Vec<String>, text: &str) {
-    let line = cut(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-        MAX_SUMMARY_REQUEST_CHARS,
-    );
-    if !line.is_empty() && requests.len() < MAX_SUMMARY_REQUESTS && !requests.contains(&line) {
+    if requests.len() >= MAX_SUMMARY_REQUESTS {
+        return;
+    }
+    if let Some(line) = request_line(text).filter(|line| !requests.contains(line)) {
         requests.push(line);
     }
 }
 
-fn cut(text: &str, chars: usize) -> String {
-    text.chars().take(chars).collect()
+fn request_line(text: &str) -> Option<String> {
+    let mut line = String::new();
+    let mut remaining = MAX_SUMMARY_REQUEST_CHARS;
+    for word in text.split(|c: char| c.is_whitespace() || c.is_control()) {
+        if word.is_empty() {
+            continue;
+        }
+        if !line.is_empty() {
+            if remaining <= 1 {
+                break;
+            }
+            line.push(' ');
+            remaining -= 1;
+        }
+        for character in word.chars().take(remaining) {
+            line.push(character);
+            remaining -= 1;
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    (!line.is_empty()).then_some(line)
 }
 
 fn command_apply(

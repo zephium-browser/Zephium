@@ -2,7 +2,6 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
   import HomeEntry from "./HomeEntry.svelte";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
@@ -92,7 +91,7 @@
   $effect(() => {
     const id = tabs.activeSpaceId();
     const nodes = tabs.sidebarNodes();
-    const all = tabs.tabs().filter((tab) => desks.shows(tab));
+    const all = tabs.listedTabs();
     const active = tabs.activeId();
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
@@ -122,14 +121,8 @@
     });
   });
   let homed = $derived(tabs.homeOn());
-  let shown = $derived(
-    homed
-      ? homeRailTabs(
-          entries.filter((tab) => desks.shows(tab)),
-          tabs.activeId(),
-        )
-      : entries,
-  );
+  const listed = $derived(entries.filter(tabs.isListed));
+  let shown = $derived(homed ? homeRailTabs(listed, tabs.activeId()) : listed);
   const detachedDesk = $derived(homed && !shown.some((tab) => tab.home));
   let shape = $derived(shown.map((tab) => tab.id).join(" "));
   $effect.pre(() => {
@@ -137,7 +130,7 @@
     untrack(() => {
       motion.capture(list);
       const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
-      if (dragged && !desks.shows(dragged)) drag.abandon();
+      if (dragged && !tabs.isListed(dragged)) drag.abandon();
       drag.landed();
     });
   });
@@ -269,7 +262,9 @@
         {#each shown as tab (tab.id)}{@render row(tab)}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>
-          {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button
+          {#if switcher}{@const label = m.tab_switcher_all({
+              count: tabs.listedTabs().length,
+            })}<button
               type="button"
               class="rail-item rail-new"
               title={label}

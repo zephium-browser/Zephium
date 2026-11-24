@@ -198,7 +198,7 @@ pub(super) fn asked(
 
 /// (opened, searches, pages, pictures) of one desk.
 pub(super) fn counts(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     id: WorkEnvironmentId,
 ) -> Result<(i64, u16, u16, u16), WorkError> {
     let (opened, searches, pages, pictures): (i64, i64, i64, i64) = tx
@@ -3049,6 +3049,7 @@ impl Hub {
             DeskCall::HeldList { .. }
             | DeskCall::Read { .. }
             | DeskCall::Contents { .. }
+            | DeskCall::ContentsWithSummary { .. }
             | DeskCall::TabPages { .. }
             | DeskCall::PictureList { .. }
             | DeskCall::PictureRead { .. }
@@ -3130,7 +3131,7 @@ impl Hub {
                 let conn = self.profiles.get(&profile).ok_or(WorkError::Unavailable)?;
                 read_record(conn, id, &media).map(|record| DeskReply::Desk(Box::new(record)))
             }
-            DeskCall::Contents { id } => {
+            DeskCall::Contents { id } | DeskCall::ContentsWithSummary { id } => {
                 let conn = self.desk_read_conn(profile)?;
                 let (space, pictures_dropped): (String, bool) = conn.query_row(
                     "SELECT space_id,pictures_dropped FROM work_environments WHERE id=?1 AND indexed=1",
@@ -3145,9 +3146,17 @@ impl Hub {
                     desk_search_rows(conn, id, |row| read_search_body(row, Some(&failed_body)))?;
                 let (pages, bad_pages) = desk_pages(conn, id)?;
                 let (pictures, held_pictures) = list_pictures(conn, id)?;
+                let summary = if matches!(call, DeskCall::ContentsWithSummary { .. }) {
+                    read_desk(conn, profile, id)
+                        .ok()
+                        .and_then(|snapshot| summary(conn, snapshot).ok())
+                } else {
+                    None
+                };
                 Ok(DeskReply::Contents(Box::new(DeskContents {
                     id,
                     space,
+                    summary,
                     searches,
                     pages,
                     pictures,

@@ -339,6 +339,9 @@ pub enum DeskCall {
     Contents {
         id: WorkEnvironmentId,
     },
+    ContentsWithSummary {
+        id: WorkEnvironmentId,
+    },
     SearchSave {
         environment: WorkEnvironmentId,
         search: DeskSearch,
@@ -532,6 +535,7 @@ pub struct DeskRecord {
 pub struct DeskContents {
     pub id: WorkEnvironmentId,
     pub space: SpaceId,
+    pub summary: Option<WorkEnvironmentSummary>,
     pub searches: Vec<DeskSearch>,
     pub pages: Vec<DeskPage>,
     pub pictures: Vec<DeskPictureEntry>,

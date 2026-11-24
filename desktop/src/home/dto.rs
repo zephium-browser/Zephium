@@ -17,6 +17,9 @@ pub(crate) struct HomeSnapshotV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub(crate) struct HomeDeskV1 {
     pub(crate) id: zephium_core::work::WorkEnvironmentId,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) summary: Option<zephium_core::work::environment::WorkEnvironmentSummary>,
     pub(crate) pages: Vec<HomeDeskPageV1>,
     pub(crate) pictures_dropped: bool,
     pub(crate) held: u16,

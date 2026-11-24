@@ -1,5 +1,6 @@
-export { desks, type DeskNotice, type Done, type SearchMark } from "./desks.svelte";
+export { desks, TITLE_BYTES, type DeskNotice, type Done, type SearchMark } from "./desks.svelte";
 export {
+  deskLabel,
   heldWhy,
   matching,
   merged,

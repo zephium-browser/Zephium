@@ -73,6 +73,9 @@ const homeFeed = new HomeFeed(
       for (const key of [...refused.keys()]) if (!held.has(key.split("/")[0]!)) refused.delete(key);
     }
     settleWaits(touched);
+    if (state.desk !== feed.desk || state.scope !== feed.scope) {
+      desks.projectSummary(state.scope?.profile, state.desk?.summary ?? null);
+    }
     now = Date.now();
     feed = state;
   },

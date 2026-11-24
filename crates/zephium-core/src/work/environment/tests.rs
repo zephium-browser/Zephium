@@ -360,7 +360,11 @@ fn semantic_counts_titles_and_revision_overflow_are_bounded() {
         "x".repeat(MAX_ENVIRONMENT_TITLE_BYTES + 1)
     )
     .is_err());
-    assert!(WorkEnvironmentSnapshot::create(1.into(), 2.into(), 3.into(), "\n".into()).is_err());
+    assert!(edit(
+        &empty(),
+        WorkEnvironmentEdit::CreateArea { title: "\n".into() }
+    )
+    .is_err());
     let mut snapshot = empty();
     snapshot.areas = (0..MAX_ENVIRONMENT_AREAS)
         .map(|id| WorkArea {
@@ -408,6 +412,28 @@ fn semantic_counts_titles_and_revision_overflow_are_bounded() {
         ),
         Err(WorkError::Capacity)
     ));
+}
+
+#[test]
+fn environment_titles_can_be_absent_and_are_limited_in_bytes() {
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    for (raw, expected) in [
+        ("", Ok("")),
+        (" \t\u{2003}\u{0}\u{7f}", Ok("")),
+        (limit.as_str(), Ok(limit.as_str())),
+        (&format!("{limit}x"), Err(WorkError::Capacity)),
+        ("name\u{0}", Err(WorkError::Invalid)),
+    ] {
+        assert_eq!(normalize_environment_title(raw), expected);
+        let result = WorkEnvironmentSnapshot::create(1.into(), 2.into(), 3.into(), raw.into());
+        assert_eq!(result.map(|desk| desk.title), expected.map(str::to_owned));
+        let result = edit(&empty(), WorkEnvironmentEdit::Rename { title: raw.into() });
+        assert_eq!(result.map(|desk| desk.title), expected.map(str::to_owned));
+    }
+    assert_eq!(
+        normalize_environment_title(&" ".repeat(MAX_ENVIRONMENT_TITLE_BYTES + 1)),
+        Err(WorkError::Capacity)
+    );
 }
 
 #[test]

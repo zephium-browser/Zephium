@@ -1025,6 +1025,32 @@ fn desk_arguments_are_bounded_before_owned_intent_decoding() {
 }
 
 #[test]
+fn desk_title_decode_allows_an_unnamed_desk_for_create_and_rename() {
+    use serde_json::json;
+    use zephium_core::work::{environment::MAX_ENVIRONMENT_TITLE_BYTES, WorkError};
+    use zephium_ipc::desk::DeskIntentV1 as Intent;
+
+    let id = zephium_core::work::WorkEnvironmentId::from(0xdef).to_string();
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    for (raw, expected) in [
+        ("", Ok("")),
+        (" \t\u{2003}\u{0}", Ok("")),
+        (limit.as_str(), Ok(limit.as_str())),
+        (&format!("{limit}x"), Err(WorkError::Capacity)),
+    ] {
+        let create = json!({"kind": "create", "title": raw});
+        let rename = json!({"kind": "rename", "id": id, "revision": "1", "title": raw});
+        for value in [create, rename] {
+            let title = super::decode_desk_intent(Some(&value)).map(|intent| match intent {
+                Intent::Create { title } | Intent::Rename { title, .. } => title,
+                _ => panic!("expected a title intent"),
+            });
+            assert_eq!(title, expected.map(str::to_owned));
+        }
+    }
+}
+
+#[test]
 fn the_snapshot_marks_an_unsaved_search_even_without_desk_contents() {
     let mut records = records("Page", "example.com", "Example");
     let host = idle_host();

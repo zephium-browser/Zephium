@@ -191,6 +191,7 @@ pub struct HomeRecords {
 pub struct DeskProjection {
     pub profile: ProfileId,
     pub id: zephium_core::work::WorkEnvironmentId,
+    pub summary: Option<zephium_core::work::environment::WorkEnvironmentSummary>,
     pub pages: Vec<zephium_core::work::desk::DeskPage>,
     pub pictures: Vec<zephium_core::work::desk::DeskPictureEntry>,
     pub failed: Vec<SearchId>,

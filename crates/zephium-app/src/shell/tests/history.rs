@@ -780,6 +780,7 @@ fn empty_items() -> ItemsState {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,

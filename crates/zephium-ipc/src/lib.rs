@@ -675,6 +675,9 @@ pub struct ItemsState {
     pub profile: Option<ProfileView>,
     pub spaces: Vec<SpaceView>,
     pub active_space_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub selected_desk_id: Option<zephium_core::work::WorkEnvironmentId>,
     pub nodes: Vec<SidebarNodeView>,
     /// Every tab referenced by `nodes`, in the same pre-order traversal.
     pub tabs: Vec<TabView>,

@@ -672,6 +672,7 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
         searches,
         desk: records.desk.as_ref().map(|desk| HomeDeskV1 {
             id: desk.id,
+            summary: desk.summary.clone(),
             pages: desk
                 .pages
                 .iter()
@@ -951,17 +952,19 @@ fn decode_desk_intent(
     }
     use zephium_core::work::{
         desk::{validate_desk_find, validate_held_desk_limit},
-        environment::{validate_environment_list_limit, validate_environment_title},
+        environment::{normalize_environment_title, validate_environment_list_limit},
     };
     use zephium_ipc::desk::DeskIntentV1 as Intent;
 
-    let intent = Intent::deserialize(value).map_err(|_| WorkError::Invalid)?;
-    match &intent {
+    let mut intent = Intent::deserialize(value).map_err(|_| WorkError::Invalid)?;
+    match &mut intent {
         Intent::List { limit, .. } => validate_environment_list_limit(*limit)?,
         Intent::HeldList { limit, .. } => validate_held_desk_limit(*limit)?,
         Intent::Find { query, limit } => validate_desk_find(query, *limit)?,
-        Intent::Create { title } | Intent::Rename { title, .. } => {
-            validate_environment_title(title)?
+        Intent::Create { title } | Intent::Rename { title, .. }
+            if normalize_environment_title(title)?.is_empty() =>
+        {
+            title.clear();
         }
         _ => {}
     }

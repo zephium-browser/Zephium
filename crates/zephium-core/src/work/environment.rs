@@ -15,8 +15,15 @@ pub const MAX_COMPOSER_DRAFT_BYTES: usize = 256 * 1024;
 pub const MAX_COMPOSER_DRAFTS_PER_PROFILE: usize = 64;
 pub const MAX_COMPOSER_DRAFT_PROFILE_BYTES: usize = 4 * 1024 * 1024;
 
-pub fn validate_environment_title(title: &str) -> Result<(), WorkError> {
-    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
+pub fn normalize_environment_title(title: &str) -> Result<&str, WorkError> {
+    if title.len() > MAX_ENVIRONMENT_TITLE_BYTES {
+        return Err(WorkError::Capacity);
+    }
+    if title.chars().all(|c| c.is_whitespace() || c.is_control()) {
+        return Ok("");
+    }
+    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+    Ok(title)
 }
 
 pub fn validate_environment_list_limit(limit: u16) -> Result<(), WorkError> {
@@ -336,7 +343,11 @@ impl WorkEnvironmentSnapshot {
         space: SpaceId,
         title: String,
     ) -> Result<Self, WorkError> {
-        validate_text(&title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+        let title = if normalize_environment_title(&title)?.is_empty() {
+            String::new()
+        } else {
+            title
+        };
         Ok(Self {
             version: 1,
             id,
@@ -353,7 +364,7 @@ impl WorkEnvironmentSnapshot {
         })
     }
     pub fn validate(&self) -> Result<(), WorkError> {
-        validate_text(&self.title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+        normalize_environment_title(&self.title)?;
         if self.version != 1
             || self.elements.len() > MAX_ENVIRONMENT_ELEMENTS
             || self.areas.len() > MAX_ENVIRONMENT_AREAS
@@ -426,7 +437,13 @@ impl WorkEnvironmentSnapshot {
             return Err(WorkError::Conflict);
         }
         match edit {
-            WorkEnvironmentEdit::Rename { title } => next.title = title,
+            WorkEnvironmentEdit::Rename { title } => {
+                next.title = if normalize_environment_title(&title)?.is_empty() {
+                    String::new()
+                } else {
+                    title
+                };
+            }
             WorkEnvironmentEdit::SetLifecycle { lifecycle } => next.lifecycle = lifecycle,
             WorkEnvironmentEdit::Add { reference, area } => {
                 if next.elements.iter().any(|e| e.reference == reference) {
@@ -613,9 +630,10 @@ pub enum WorkEnvironmentEdit {
 impl WorkEnvironmentEdit {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
-            Self::Rename { title }
-            | Self::CreateArea { title }
-            | Self::RenameArea { title, .. } => validate_environment_title(title),
+            Self::Rename { title } => normalize_environment_title(title).map(|_| ()),
+            Self::CreateArea { title } | Self::RenameArea { title, .. } => {
+                validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
+            }
             Self::Decide { choice, .. } => validate_text(choice, MAX_DECISION_BYTES),
             Self::NameLink { title, .. } => validate_text(title, 512),
             Self::Relate { from, to, .. } if from == to => Err(WorkError::Invalid),
@@ -702,7 +720,9 @@ impl WorkEnvironmentCall {
             }
             Self::List { limit, .. } => validate_environment_list_limit(*limit),
             Self::Command { intent, .. } => match intent {
-                WorkEnvironmentIntent::Create { title, .. } => validate_environment_title(title),
+                WorkEnvironmentIntent::Create { title, .. } => {
+                    normalize_environment_title(title).map(|_| ())
+                }
                 WorkEnvironmentIntent::Edit { edit, .. } => edit.validate(),
             },
             _ => Ok(()),
@@ -790,6 +810,7 @@ macro_rules! redacted_debug {
     })+ };
 }
 redacted_debug!(
+    WorkEnvironmentSummary,
     WorkComposerDraft,
     WorkEnvironmentCall,
     WorkEnvironmentReply,

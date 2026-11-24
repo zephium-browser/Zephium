@@ -252,7 +252,8 @@
   // The agent works on the desk in front, and never in a private window.
   $effect(() => {
     const scope = deskScope;
-    const desk = desks.selected;
+    const selected = tabs.selectedDeskId();
+    const desk = selected === undefined ? desks.selected : selected;
     untrack(() => deskAgents.follow(scope, desk));
   });
   onMount(() => {
@@ -425,20 +426,27 @@
       shownSpace = space;
     });
   });
-  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.tabs()));
-  const favorites = $derived(
-    tree.favorites.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab)),
-  );
+  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.listedTabs()));
+  const favorites = $derived(tree.favorites);
   const keptBeside = $derived(favorites.slice(0, beside));
   const keptAbove = $derived(favorites.slice(beside));
   const hiddenActive = $derived.by(() => {
     const active = tabs.activeTab();
-    return homeOn && active && !desks.shows(active) ? active : null;
+    return active && !tabs.isListed(active) ? active : null;
+  });
+  const capacityTab = $derived.by(() => {
+    const active = tabs.activeTab();
+    const availability = active?.availability?.state;
+    return active &&
+      tabs.isListed(active) &&
+      (availability === "waiting_for_capacity" || availability === "blocked_by_capacity")
+      ? active
+      : null;
   });
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
   let railTabs = $derived(
-    tabs.tabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
+    tabs.listedTabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
   );
   let railEssentials = $derived(
     favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
@@ -836,16 +844,15 @@
           >
         </div>
       </main>
-    {:else if (tabs.activeTab()?.availability?.state === "waiting_for_capacity" || tabs.activeTab()?.availability?.state === "blocked_by_capacity") && browserPage.currentPage() === null}
-      {@const capacityTab = tabs.activeTab()}
+    {:else if capacityTab && browserPage.currentPage() === null}
       <main class="internal-stage">
-        {#if capacityTab}<LazyView
-            loader={loadTabCapacityState}
-            loadingLabel={m.surface_loading()}
-            failureLabel={m.surface_render_failed()}
-            retryLabel={m.surface_retry()}
-            >{#snippet children(View)}<View tab={capacityTab} />{/snippet}</LazyView
-          >{/if}
+        <LazyView
+          loader={loadTabCapacityState}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(View)}<View tab={capacityTab} />{/snippet}</LazyView
+        >
       </main>
     {:else if tabs.activeTab() && failedPane(tabs.activeTab()!) && browserPage.currentPage() === null}
       {@const failedTab = tabs.activeTab()}

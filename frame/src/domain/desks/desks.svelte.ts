@@ -9,7 +9,7 @@ import {
   type OperationDisposition,
   type WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
-import { cards, listed, refusal, card, type DeskCard, type DeskRefusal } from "./model";
+import { cards, refusal, card, type DeskCard, type DeskRefusal } from "./model";
 
 type DeskPort = { call(intent: DeskIntentV1): Promise<DeskResponseV1> };
 type Rejected = { ok: false; refusal: DeskRefusal } | { ok: false; ignored: true };
@@ -27,6 +27,8 @@ const QUERY_BYTES = 256;
 export const TITLE_BYTES = 512;
 
 const encoder = new TextEncoder();
+const fitsTitle = (text: string) =>
+  text.length <= TITLE_BYTES && encoder.encode(text).length <= TITLE_BYTES;
 export function bounded(text: string, bytes: number): string {
   let out = "";
   for (const char of text.replace(/\s+/gu, " ").trim()) {
@@ -45,6 +47,7 @@ const done = { ok: true } as const;
 export class Desks {
   private port = $state.raw<DeskPort | null>(native);
   private list = $state.raw<WorkEnvironmentSummary[]>([]);
+  private snapshot = $state.raw<{ profile: string; summary: WorkEnvironmentSummary } | null>(null);
   private scope = $state<string | null>(null);
   private space: string | null = null;
   private generation = 0;
@@ -67,6 +70,24 @@ export class Desks {
   }
   all: DeskCard[] = $derived(cards(this.list, this.selected));
   current: DeskCard | null = $derived(this.all.find((one) => one.front) ?? null);
+
+  projectSummary(profile: string | undefined, summary: WorkEnvironmentSummary | null) {
+    this.snapshot = profile && summary ? { profile, summary } : null;
+  }
+
+  frontCard(profile: string | undefined, space: string | null, id: string | null | undefined) {
+    const snapshot = this.snapshot;
+    if (id === undefined) return this.current;
+    if (
+      snapshot &&
+      snapshot.profile === profile &&
+      snapshot.summary.space === space &&
+      snapshot.summary.id === id
+    ) {
+      return card(snapshot.summary, id);
+    }
+    return this.all.find((desk) => desk.id === id) ?? null;
+  }
 
   connect(port: DeskPort | null) {
     this.port = port;
@@ -189,7 +210,9 @@ export class Desks {
   }
 
   create(title = ""): Promise<Done> {
-    return this.switchTo({ kind: "create", title: bounded(title, TITLE_BYTES) });
+    return fitsTitle(title)
+      ? this.switchTo({ kind: "create", title })
+      : Promise.resolve(rejected("full"));
   }
 
   open(id: string): Promise<Done> {
@@ -218,12 +241,12 @@ export class Desks {
   }
 
   async rename(id: string, title: string): Promise<Done> {
+    if (!fitsTitle(title)) return rejected("full");
     const desk = this.all.find((one) => one.id === id);
     if (!desk) return rejected("gone");
-    const reply = await this.call(
-      { kind: "rename", id, revision: desk.revision, title: bounded(title, TITLE_BYTES) },
-      ["renamed"],
-    );
+    const reply = await this.call({ kind: "rename", id, revision: desk.revision, title }, [
+      "renamed",
+    ]);
     if (reply.ok && reply.value.id !== id) return rejected("busy");
     return this.afterWrite(reply);
   }
@@ -322,10 +345,6 @@ export class Desks {
   pageNotKept(kind: DeskNotice = "capacity") {
     if (this.notice?.desk === this.selected && this.notice.kind === kind) return;
     this.notice = { serial: ++this.notices, desk: this.selected, kind };
-  }
-
-  shows(tab: { id: string; desk_id?: string | null }) {
-    return listed(tab.desk_id ?? this.pages.get(tab.id), this.selected);
   }
 }
 

@@ -12,9 +12,9 @@
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import { holdChromeModal } from "$domain/surface";
-  import { deskRefusalText, desks, heldWhy, movable } from "$domain/desks";
+  import { deskLabel, deskRefusalText, desks, heldWhy, movable, TITLE_BYTES } from "$domain/desks";
   import { Shelf } from "../lib/desk-shelf.svelte";
-  import { deskCounts, deskGoes, deskLabel, deskWhen, HELD_WHY } from "../lib/desk-words";
+  import { deskCounts, deskGoes, deskWhen, HELD_WHY } from "../lib/desk-words";
 
   let {
     space,
@@ -230,7 +230,7 @@
                   aria-label={m.desk_rename_field()}
                   value={desk.titled ? desk.name : ""}
                   placeholder={name}
-                  maxlength={512}
+                  maxlength={TITLE_BYTES + 1}
                   spellcheck="false"
                   {@attach ready}
                   onkeydown={(event) => renameKeys(event, desk.id)}

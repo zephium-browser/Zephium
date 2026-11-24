@@ -4,10 +4,9 @@
   import { ArrowDown01Icon, DeskIcon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import { tabs } from "$domain/tabs";
-  import { desks, type DeskNotice } from "$domain/desks";
+  import { deskLabel, desks, type DeskNotice } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
   import TabRow from "./TabRow.svelte";
-  import { deskLabel } from "../lib/desk-words";
 
   let {
     onSelect,
@@ -23,7 +22,11 @@
   const home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
   const none = () => {};
   const kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
-  const name = $derived(kept ? deskLabel(desks.current) : m.desk_name());
+  const name = $derived(
+    kept
+      ? deskLabel(desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()))
+      : m.desk_name(),
+  );
   const space = $derived(tabs.activeSpace()?.name ?? "");
   const many = $derived(desks.all.length > 1 || desks.held > 0);
   const scope = $derived(JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]));

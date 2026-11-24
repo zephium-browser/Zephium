@@ -145,6 +145,7 @@ fn the_store_button_answers_only_for_the_listing_in_front() {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,

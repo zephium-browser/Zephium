@@ -48,6 +48,87 @@ fn take_snapshot(reply: WorkEnvironmentReply) -> WorkEnvironmentSnapshot {
         _ => panic!("expected snapshot"),
     }
 }
+
+#[test]
+fn create_and_rename_store_unnamed_titles_and_refuse_oversize_titles() {
+    let mut conn = database();
+    let profile = ProfileId::from(1_u128);
+    let space = 2.into();
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    for (index, (title, expected)) in [
+        ("", Ok("")),
+        (" \t\u{2003}\u{0}", Ok("")),
+        (limit.as_str(), Ok(limit.as_str())),
+        (&format!("{limit}x"), Err(WorkError::Capacity)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 100 + 3 * index as u128;
+        let created = call(
+            &mut conn,
+            profile,
+            command(
+                id,
+                WorkEnvironmentIntent::Create {
+                    space,
+                    title: title.into(),
+                },
+            ),
+        );
+        assert_eq!(
+            created.map(|(reply, _)| take_snapshot(reply).title),
+            expected.map(str::to_owned)
+        );
+        let (named, _) = call(
+            &mut conn,
+            profile,
+            command(
+                id + 1,
+                WorkEnvironmentIntent::Create {
+                    space,
+                    title: "Named".into(),
+                },
+            ),
+        )
+        .unwrap();
+        let named = take_snapshot(named);
+        let renamed = call(
+            &mut conn,
+            profile,
+            command(
+                id + 2,
+                WorkEnvironmentIntent::Edit {
+                    id: named.id,
+                    expected: named.revision,
+                    edit: WorkEnvironmentEdit::Rename {
+                        title: title.into(),
+                    },
+                },
+            ),
+        );
+        assert_eq!(
+            renamed.map(|(reply, _)| take_snapshot(reply).title),
+            expected.map(str::to_owned)
+        );
+        assert_eq!(
+            read(&conn, profile, named.id).unwrap().title,
+            expected.unwrap_or("Named")
+        );
+    }
+}
+
+#[test]
+fn request_lines_remove_controls_and_bound_multibyte_text() {
+    assert_eq!(request_line(" \t\u{0}"), None);
+    assert_eq!(
+        request_line("  first\u{0}\t request "),
+        Some("first request".into())
+    );
+    let limit = "é".repeat(MAX_SUMMARY_REQUEST_CHARS);
+    assert_eq!(request_line(&limit), Some(limit.clone()));
+    assert_eq!(request_line(&format!("{limit}x")), Some(limit));
+}
 fn create(
     conn: &mut Connection,
     command_id: u128,

@@ -3,7 +3,6 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
   import Icon from "$shared/ui/Icon";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
@@ -44,7 +43,7 @@
   let todayOrder = $state.raw<string[]>([]);
   const rangeOrder = $derived([...pinnedOrder, ...todayOrder]);
   const visiblePinned = $derived(
-    pinned.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab)),
+    pinned.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab)),
   );
   let spacePanelOpen = $state(false);
 
@@ -62,7 +61,7 @@
   $effect(() => {
     const id = tabs.activeSpaceId();
     const nodes = tabs.sidebarNodes();
-    const all = tabs.tabs().filter((tab) => desks.shows(tab));
+    const all = tabs.listedTabs();
     const active = tabs.activeId();
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));

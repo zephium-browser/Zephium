@@ -3,7 +3,6 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { SidebarSectionView, TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
   import { preferences } from "$domain/preferences";
   import type { Snippet } from "svelte";
   import type { TabTileProps } from "../lib/tab-tile";
@@ -64,9 +63,7 @@
   // While Home is on, today's pages gather under the searches they came from.
   let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
   let displayUnits = $derived.by(() => {
-    const visible = tabs.homeOn()
-      ? entries.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab))
-      : entries;
+    const visible = entries.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab));
     const units = sidebarDisplayUnits(section, visible, tabs.splitGroup());
     return homed ? homeDisplayUnits(units, tabs.activeId()) : units;
   });
@@ -87,7 +84,7 @@
   $effect(() => {
     const current = selection;
     if (!current) return;
-    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId(), desks.selected]);
+    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()]);
     const order = rangeOrder ?? visibleOrder;
     const ids = order;
     const split = splitting;
@@ -172,7 +169,7 @@
     untrack(() => {
       motion.capture(list);
       const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
-      if (dragged && !desks.shows(dragged)) drag.abandon();
+      if (dragged && !tabs.isListed(dragged)) drag.abandon();
       // A drop's rows are held where they were drawn until the reordered
       // list arrives; the capture above has just recorded exactly that, so
       // the list's own motion lands them from there.

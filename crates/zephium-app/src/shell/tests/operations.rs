@@ -1498,6 +1498,7 @@ fn find_follows_the_page_in_front_and_answers_only_for_it() {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,

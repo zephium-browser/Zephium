@@ -7,8 +7,8 @@
     VolumeOffIcon,
     FolderTransferIcon,
   } from "@hugeicons/core-free-icons";
-  import { tabs } from "$domain/tabs";
   import { desks } from "$domain/desks";
+  import { tabs } from "$domain/tabs";
   import { settle, type Settlement } from "$domain/operations";
   import { commands } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
@@ -19,7 +19,7 @@
   let { selection }: { selection: TabSelection } = $props();
   let busy = $state(false);
   const selected = $derived(
-    tabs.tabs().filter((tab) => selection.value.ids.includes(tab.id) && desks.shows(tab)),
+    tabs.listedTabs().filter((tab) => selection.value.ids.includes(tab.id)),
   );
   const pinnedIds = $derived(
     new Set(

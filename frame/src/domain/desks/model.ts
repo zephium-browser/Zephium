@@ -4,6 +4,7 @@ import type {
   WorkEnvironmentSummary,
   WorkFailureV1,
 } from "$shared/ipc/bindings";
+import * as m from "$shared/i18n/messages";
 
 /** A desk as the left side lists it. */
 export type DeskCard = {
@@ -31,7 +32,7 @@ const millis = (text: string) => {
 };
 
 const line = (text: string | null | undefined) => {
-  const trimmed = text?.replace(/\s+/gu, " ").trim();
+  const trimmed = text?.replace(/[\s\p{Cc}]+/gu, " ").trim();
   return trimmed ? trimmed : null;
 };
 
@@ -138,6 +139,5 @@ export function since(
   return { value: Math.floor(days / 365), unit: "year" };
 }
 
-export function listed(desk: string | null | undefined, selected: string | null): boolean {
-  return desk == null || selected === null || desk === selected;
-}
+export const deskLabel = (desk: Pick<DeskCard, "name" | "empty"> | null) =>
+  desk?.name ?? (desk?.empty ? m.desk_empty_name() : m.desk_name());
