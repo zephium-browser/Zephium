@@ -21,6 +21,7 @@
     rest,
     rested,
     saved,
+    placements,
   }: {
     home: HomeModel;
     onintent?: (intent: HomeIntent) => void;
@@ -33,7 +34,10 @@
     onselect?: (selected: readonly string[]) => void;
     inset?: { top: number; bottom: number };
     onviewport?: (view: Readonly<{ x: number; y: number; zoom: number }>) => void;
-  } & Pick<ComponentProps<typeof HomeCanvas>, "onwork" | "rest" | "rested" | "saved"> = $props();
+  } & Pick<
+    ComponentProps<typeof HomeCanvas>,
+    "onwork" | "rest" | "rested" | "saved" | "placements"
+  > = $props();
 
   // The canvas as the stage holds it: which searches are open is the stage's to say.
   const front = new Front();
@@ -68,6 +72,7 @@
     {rest}
     {rested}
     {saved}
+    {placements}
   />
 </div>
 

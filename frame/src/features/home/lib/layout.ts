@@ -1,7 +1,8 @@
 import * as m from "$shared/i18n/messages";
 import { activeAsk, answerChoices } from "$domain/desk-agents";
 import { wayOn } from "./agent";
-import { bounds, snap, type Direction, type FocusStop, type Point } from "$shared/canvas";
+import { bounds, overlaps, snap, type Direction, type FocusStop, type Point } from "$shared/canvas";
+import { deskThingKey, type DeskPlacement, type DeskThing } from "$domain/desks";
 import type { MapNetwork } from "$shared/ipc/bindings";
 import type { Also, Entry, Inside, Opened, Place, ResultsPage, Row, Search } from "$domain/home";
 import {
@@ -153,6 +154,9 @@ export type Laid = {
 };
 
 export type LaidLane = {
+  thing?: DeskThing;
+  placement?: DeskPlacement;
+  root?: string;
   box: Box;
   /** Where the lane starts, which nothing drawn in it changes. */
   top: number;
@@ -179,6 +183,7 @@ export type View = {
   /** Pictures along each part of a request with its result beside its words, or 0 with it under them. */
   beside?: number;
   reviewAsk?: boolean;
+  placement?: (thing: DeskThing) => DeskPlacement | undefined;
 };
 
 /** A node before it is placed: its size, where lines meet it, and what grows from it. */
@@ -1064,61 +1069,98 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   const nodes: HomeNode[] = [];
   const stops: Stop[] = [];
   const parents = new Map<string, string>();
-  const lanes: Record<string, LaidLane> = {};
+  const lanes: Record<string, LaidLane> = Object.create(null) as Record<string, LaidLane>;
   const roots: string[] = [];
   let first: string | null = null;
   let bottom: number | null = null;
   let after: "day" | "folded" | "lane" = "lane";
-  for (const day of days) {
-    if (!day.entries.length) continue;
+
+  const groups = days.map((day) =>
+    day.entries.map((entry) => {
+      const thing: DeskThing | undefined =
+        entry.kind === "agent"
+          ? { request: entry.request.id }
+          : entry.kind === "address"
+            ? entry.page
+              ? { page: entry.page }
+              : undefined
+            : { search: entry.id };
+      const lane = laidEntry(entry, 0, day.key, view);
+      const head = lane.nodes[0]!;
+      const box = bounds(lane.nodes.map((node) => node.box))!;
+      const placement = thing && view.placement?.(thing);
+      const offset = placement && { x: placement.x - head.box.x, y: placement.y - head.box.y };
+      return { entry, lane, head, box, thing, placement, offset };
+    }),
+  );
+  const placed = groups.flatMap((items) =>
+    items.flatMap(({ box, offset }) => (offset ? [moved(box, offset)] : [])),
+  );
+  const freeY = (box: Box) => {
+    let y = box.y;
+    for (const obstacle of placed) {
+      if (!overlaps({ ...box, y }, obstacle)) continue;
+      y = snap(obstacle.y + obstacle.height + LANE_GAP);
+    }
+    return y;
+  };
+  placed.sort((a, b) => a.y - b.y);
+
+  days.forEach((day, index) => {
+    const items = groups[index]!;
+    if (!items.length) return;
     if (day.key !== today) {
       const y: number = bottom === null ? 0 : snap(bottom + DAY_GAP);
       const x = AXIS - SIZE.day.width / 2;
-      nodes.push({ kind: "day", id: `d:${day.key}`, box: { x, y, ...SIZE.day }, day, today });
-      bottom = y + SIZE.day.height;
+      const box = { x, y, ...SIZE.day };
+      box.y = freeY(box);
+      nodes.push({ kind: "day", id: `d:${day.key}`, box, day, today });
+      bottom = box.y + box.height;
       after = "day";
     }
-    for (const entry of day.entries) {
+    for (const { entry, lane, head, box, thing, placement, offset } of items) {
       const folded = isFolded(entry, view);
       const gap =
         after === "day" ? AFTER_DAY : folded && after === "folded" ? FOLDED_GAP : LANE_GAP;
-      const top = bottom === null ? 0 : snap(bottom + gap);
-      const lane = laidEntry(entry, top, day.key, view);
-      const box = bounds(lane.nodes.map((node) => node.box))!;
-      const words = lane.head ?? lane.nodes[0]!.box;
+      const top: number = bottom === null ? 0 : snap(bottom + gap);
+      const delta = offset ?? { x: 0, y: freeY({ ...box, y: box.y + top }) - box.y };
+      const extent = moved(box, delta);
+      const words = moved(lane.head ?? head.box, delta);
+      const lineId = `l:${entry.id}`;
       if (lane.lines.length)
         nodes.push({
           kind: "lines",
-          id: `l:${entry.id}`,
-          box,
+          id: lineId,
+          box: extent,
           lines: lane.lines.map((line) => ({
             ...line,
             d: shift(line.d, box),
             ...(line.band ? { band: { ...line.band, d: shift(line.band.d, box) } } : {}),
           })),
         });
-      nodes.push(...lane.nodes);
-      stops.push(...lane.stops);
+      nodes.push(...lane.nodes.map((node) => ({ ...node, box: moved(node.box, delta) })));
+      stops.push(...lane.stops.map((stop) => ({ ...stop, rect: moved(stop.rect, delta) })));
       for (const [child, parent] of lane.parents) parents.set(child, parent);
       if (lane.stops[0]) roots.push(lane.stops[0].id);
       const start = lane.first ?? lane.stops[0]?.id ?? null;
       lanes[entry.id] = {
-        box,
-        top,
+        box: extent,
+        top: delta.y,
         head: words,
-        reach: bounds([box, lane.reach ?? words])!,
-        nodes: [
-          ...(lane.lines.length ? [`l:${entry.id}`] : []),
-          ...lane.nodes.map((node) => node.id),
-        ],
+        reach: bounds([extent, lane.reach ? moved(lane.reach, delta) : words])!,
+        nodes: [...(lane.lines.length ? [lineId] : []), ...lane.nodes.map((node) => node.id)],
         first: start,
-        ...(lane.focus ? { focus: lane.focus } : {}),
+        ...(lane.focus ? { focus: moved(lane.focus, delta) } : {}),
+        ...(thing ? { thing, root: head.id } : {}),
+        ...(placement ? { placement } : {}),
       };
       if (entry.id === view.lead) first = start;
-      bottom = box.y + box.height;
-      after = folded ? "folded" : "lane";
+      if (!offset) {
+        bottom = extent.y + extent.height;
+        after = folded ? "folded" : "lane";
+      }
     }
-  }
+  });
   // Up and down from a request go to the requests before and after it.
   const byId = new Map(stops.map((stop) => [stop.id, stop]));
   roots.forEach((id, index) => {
@@ -1129,7 +1171,20 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   // With no lead, the newest is in front.
   if (!view.lead || !lanes[view.lead]) first = Object.values(lanes)[0]?.first ?? null;
   first ??= stops[0]?.id ?? null;
-  return { nodes, stops, first, lanes, parents, height: bottom ?? 0 };
+  return {
+    nodes,
+    stops,
+    first,
+    lanes,
+    parents,
+    height: Math.max(bottom ?? 0, ...placed.map((box) => box.y + box.height)),
+  };
+}
+
+export const flowRoot = (lane: LaidLane) => lane.thing && deskThingKey(lane.thing);
+
+export function moved<T extends Point>(point: T, delta: Point): T {
+  return { ...point, x: point.x + delta.x, y: point.y + delta.y };
 }
 
 /** A path moved so that `origin` is its zero. */

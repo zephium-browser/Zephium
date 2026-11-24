@@ -21,14 +21,14 @@
 <div
   class="address"
   class:arrive={top.arrived(id)}
-  class:selected={top.selected(id)}
+  class:selected={top.selected(data.item.id)}
   role="button"
   tabindex="-1"
   aria-label={entry.title || entry.host}
-  aria-pressed={top.selected(id)}
+  aria-pressed={top.selected(data.item.id)}
   style:inline-size={`${data.item.box.width}px`}
   style:block-size={`${data.item.box.height}px`}
-  {@attach stop(id)}
+  {@attach stop(data.item.id)}
   onkeydown={keys}
 >
   <Mark image={top.icon(entry.icon)} name={entry.host} host={entry.host} size={22} />

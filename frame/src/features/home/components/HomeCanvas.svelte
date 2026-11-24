@@ -1,20 +1,27 @@
 <script lang="ts">
-  import type { Node } from "@xyflow/svelte";
-  import { onDestroy, setContext, tick, untrack } from "svelte";
+  import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import { arrivals, bounds, type Rect, type Viewport } from "$shared/canvas";
+  import { arrivals, bounds, overlaps, type Point, type Rect, type Viewport } from "$shared/canvas";
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
-  import { duration, reducedMotion } from "$shared/lib/motion";
+  import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
   import type { IconRef } from "$shared/ipc/bindings";
   import { favicons } from "$domain/favicons";
   import type { HomeModel, Place } from "$domain/home";
-  import type { SearchMark } from "$domain/desks";
+  import {
+    DESK_COORDINATE_LIMIT,
+    type DeskMove,
+    type DeskPlacements,
+    type SearchMark,
+  } from "$domain/desks";
   import type { AgentRequest } from "$domain/desk-agents";
   import { homeTop, type HomeTop, type MadeView } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { AXIS, agentFit, layout, type HomeNode, type Laid, type LaidLane } from "../lib/layout";
+  import { AXIS, agentFit, flowRoot, layout, moved, type Laid, type LaidLane } from "../lib/layout";
   import { canvasGeometry } from "../lib/canvas-geometry";
+  import { homeDesk } from "../lib/editing.svelte";
+  import { freeze, owners, reconcile, type DeskNode } from "../lib/flow";
+  import { deskGesture } from "../lib/gesture";
   import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
@@ -57,8 +64,10 @@
     rest = null,
     rested = 0,
     onready,
+    placements = null,
   }: {
     home: HomeModel;
+    placements?: DeskPlacements | null;
     /** The requests to the agent on this desk, set among the searches by when they were asked. */
     agents?: readonly AgentRequest[];
     reviewAsk?: boolean;
@@ -139,6 +148,7 @@
       marked,
       beside,
       reviewAsk,
+      placement: (thing) => placements?.position(thing),
     }),
   );
   const geometry = canvasGeometry((kind) =>
@@ -155,35 +165,100 @@
 
   // Only what was not on the desk a moment ago arrives; the rest is simply there.
   const arrived = arrivals();
-  const flowOf = (node: HomeNode): Node<{ item: HomeNode }> => ({
-    id: node.id,
-    type: node.kind,
-    position: { x: node.box.x, y: node.box.y },
-    width: node.box.width,
-    height: node.box.height,
-    data: { item: node },
-    draggable: false,
-    selectable: false,
-    focusable: false,
-    zIndex: node.kind === "lines" ? 0 : 1,
-  });
-  let nodes = $state.raw<Node[]>([]);
+  let nodes = $state.raw<DeskNode[]>([]);
+  let picked = $state.raw<readonly string[]>([]);
+  let marquee = $state.raw<Rect | null>(null);
+  let dragging = $state.raw<ReadonlyMap<string, Point>>(new Map());
+  const stationary = { x: 0, y: 0 };
+  let moving: { changes: DeskMove[]; limits: Rect; writer: DeskPlacements } | null = null;
+  let placementChanged = false;
+  let lastAnimation: Animation[] = [];
+  const unbounded: [[number, number], [number, number]] = [
+    [-Infinity, -Infinity],
+    [Infinity, Infinity],
+  ];
+
+  function renderLayout(next: Laid) {
+    const valid = geometry.layout(next, laid);
+    if (valid !== next) return;
+    const accepted = dragging.size ? freeze(next, laid, dragging) : next;
+    const before = laid;
+    const lanes = Object.entries(accepted.lanes);
+    placementChanged = lanes.some(([id, lane]) => {
+      const old = before.lanes[id]?.placement;
+      return old?.x !== lane.placement?.x || old?.y !== lane.placement?.y;
+    });
+    const tidying = lanes.some(
+      ([id, lane]) =>
+        before.lanes[id]?.placement &&
+        lane.thing &&
+        !lane.placement &&
+        placements?.tidying(lane.thing),
+    );
+    laid = accepted;
+    const drawn = new Set(lanes.flatMap(([, lane]) => flowRoot(lane) ?? []));
+    picked = held(picked, drawn);
+    nodes = reconcile(accepted, nodes, dragging, picked);
+    arrived.see(nodes);
+    if (tidying && !reducedMotion()) animateTidy(before, accepted);
+  }
+
+  function animateTidy(before: Laid, after: Laid) {
+    const boxes = new Map(before.nodes.map(({ id, box }) => [id, box]));
+    void tick().then(() => {
+      if (dragging.size || laid !== after || reducedMotion()) return;
+      const elements = root?.querySelectorAll<HTMLElement>(".svelte-flow__node[data-id]");
+      if (!elements) return;
+      const projected = new Map(nodes.map((node) => [node.id, node.data.item.id]));
+      const next = new Map(after.nodes.map(({ id, box }) => [id, box]));
+      for (const element of elements) {
+        const id = projected.get(element.dataset.id ?? "");
+        const a = id && boxes.get(id);
+        const b = id && next.get(id);
+        if (!a || !b || (a.x === b.x && a.y === b.y)) continue;
+        const motion = element.animate(
+          [{ translate: `${a.x - b.x}px ${a.y - b.y}px` }, { translate: "0px 0px" }],
+          { duration: duration("base"), easing: easing("smooth") },
+        );
+        lastAnimation.push(motion);
+        motion.onfinish = () => (lastAnimation = lastAnimation.filter((one) => one !== motion));
+      }
+    });
+  }
+
   $effect.pre(() => {
     const next = proposed;
-    untrack(() => {
-      const accepted = geometry.layout(next, laid);
-      if (accepted === laid) return;
-      laid = accepted;
-      arrived.see(accepted.nodes);
-      nodes = accepted.nodes.map(flowOf);
-    });
+    untrack(() => renderLayout(next));
   });
-  let byStop = $derived(new Map(laid.stops.map((stop) => [stop.id, stop])));
+  let laneOf = $derived(owners(laid.lanes));
+  let heads = $derived(
+    new Map(
+      Object.values(laid.lanes).flatMap((lane) => {
+        const id = flowRoot(lane);
+        return id && lane.thing && lane.root
+          ? [[id, { lane, thing: lane.thing, root: lane.root }] as const]
+          : [];
+      }),
+    ),
+  );
+  let originalStops = $derived(new Map(laid.stops.map((stop) => [stop.id, stop])));
   let byNode = $derived(new Map(laid.nodes.map((node) => [node.id, node])));
+  function offsetOf(node: string) {
+    const lane = laneOf.get(node);
+    const id = lane && flowRoot(lane);
+    return (id && dragging.get(id)) || stationary;
+  }
+  function stopAt(id: string) {
+    const stop = originalStops.get(id);
+    return stop && { ...stop, rect: moved(stop.rect, offsetOf(stop.node)) };
+  }
   // The keyboard starts on the marked or asked section of the search in front.
   let stops = $derived.by(() => {
-    const first = laid.first ? byStop.get(laid.first) : undefined;
-    return first ? [first, ...laid.stops.filter((stop) => stop !== first)] : laid.stops;
+    const ordered = dragging.size
+      ? laid.stops.map((stop) => ({ ...stop, rect: moved(stop.rect, offsetOf(stop.node)) }))
+      : laid.stops;
+    const first = ordered.find((stop) => stop.id === laid.first);
+    return first ? [first, ...ordered.filter((stop) => stop !== first)] : ordered;
   });
 
   let selected = $state.raw<readonly string[]>([]);
@@ -196,13 +271,13 @@
   });
   $effect(() => onselect?.(selected));
   $effect(() => onviewport?.({ x: view.x, y: view.y, zoom: view.zoom }));
-  $effect(() => onwork?.(bounds(laid.nodes.map((node) => node.box))));
+  $effect(() => onwork?.(bounds(laid.nodes.map((node) => moved(node.box, offsetOf(node.id))))));
   onDestroy(() => onwork?.(null));
   // The lines leading to what is selected, back to its request.
   let lit = $derived.by(() => {
     const path: string[] = [];
     for (const id of selected) {
-      let at: string | undefined = byStop.get(id)?.node;
+      let at: string | undefined = originalStops.get(id)?.node;
       while (at && !path.includes(at)) {
         path.push(at);
         at = laid.parents.get(at);
@@ -294,13 +369,14 @@
     const lanes = laid.lanes;
     untrack(() => {
       if (!placed) return;
-      if (anchor) {
+      if (anchor && !dragging.size && !placementChanged) {
         const now = lanes[anchor.lane]?.top;
         if (now !== undefined && now !== anchor.top) {
           applyView({ ...view, y: view.y - (now - anchor.top) * view.zoom });
           aim = null;
         }
       }
+      placementChanged = false;
       const front = lead ? lanes[lead] : undefined;
       if (lead && front && inSight(front.box)) {
         anchor = { lane: lead, top: front.top };
@@ -326,6 +402,7 @@
     const lane = key ? laid.lanes[key] : undefined;
     if (!lane || !placed) return;
     untrack(() => {
+      if (dragging.size || lane.placement) return;
       if (key !== settledOn) settled(key);
       else if (touched || performance.now() - since > ARRIVING_MS) return;
       glide(settleOn(lane), duration("page"));
@@ -344,7 +421,7 @@
     if (first) return;
     untrack(() => {
       const lane = lead ? laid.lanes[lead] : undefined;
-      if (!lane || now.width <= 0) return;
+      if (!lane || now.width <= 0 || dragging.size || lane.placement) return;
       const next = touched ? keepInView(view, lane.head, now) : settleOn(lane);
       if (!near(next, view)) {
         aim = null;
@@ -381,6 +458,7 @@
     await tick();
     const lane = laid.lanes[search];
     if (!lane || !camera) return;
+    if (dragging.size) return;
     settled(search);
     if (keyed) camera.focus(lane.first ?? `s:${search}`);
     glide(settleOn(lane), duration("base"));
@@ -411,7 +489,7 @@
     if (!set.delete(key)) set.add(key);
   };
   function activate(id: string) {
-    const action = byStop.get(id)?.activate;
+    const action = originalStops.get(id)?.activate;
     if (!action) return;
     if (action.kind === "more") flip(expanded, action.key);
     else if (action.kind === "open") openSearch(action.search);
@@ -423,7 +501,7 @@
   }
   /** Shows what a section holds, or folds it: a menu's from what is held, a page's by reading it. */
   function fold(id: string, want?: boolean) {
-    const at = byStop.get(id)?.fold;
+    const at = originalStops.get(id)?.fold;
     if (!at || at.open === want) return false;
     if (at.menu) flip(shown, `${at.search}/${at.row}`);
     else intent({ kind: at.open ? "fold" : "inside", search: at.search, row: at.row });
@@ -438,7 +516,7 @@
       return inset;
     },
     onkey(id, direction) {
-      const stop = byStop.get(id);
+      const stop = originalStops.get(id);
       if (!stop) return false;
       if (direction === "right" && stop.fold && !stop.fold.open) return fold(id, true);
       if (direction === "left" && stop.fold?.open) return fold(id, false);
@@ -482,15 +560,18 @@
   };
   // One selected part of the agent's work shows what it holds beside it, leaving
   // the node, the cable it hangs from and what hangs from it in sight.
-  const onScreen = (box: Rect): Rect => ({
-    x: box.x * view.zoom + view.x,
-    y: box.y * view.zoom + view.y,
-    width: box.width * view.zoom,
-    height: box.height * view.zoom,
-  });
+  const onScreen = (box: Rect): Rect => {
+    const offset = detail ? offsetOf(detail.node.id) : stationary;
+    return {
+      x: (box.x + offset.x) * view.zoom + view.x,
+      y: (box.y + offset.y) * view.zoom + view.y,
+      width: box.width * view.zoom,
+      height: box.height * view.zoom,
+    };
+  };
   let detail = $derived.by(() => {
     if (selected.length !== 1) return null;
-    const stop = byStop.get(selected[0]!);
+    const stop = originalStops.get(selected[0]!);
     const node = stop ? byNode.get(stop.node) : undefined;
     const held =
       node?.kind === "agent" ||
@@ -510,12 +591,151 @@
   });
   let tip = $derived.by(() => {
     if (hovered && hovered === detail?.stop) return null;
-    const stop = hovered ? byStop.get(hovered) : undefined;
+    const stop = hovered ? stopAt(hovered) : undefined;
     const node = stop ? byNode.get(stop.node) : undefined;
     const said = stop && node ? tipOf(node, stop.id) : null;
     if (!stop || !said) return null;
     return { tip: said, ...placeBeside(stop.rect, 280) };
   });
+
+  function selectThings(ids: readonly string[]) {
+    picked = ids;
+    nodes = reconcile(laid, nodes, dragging, picked);
+  }
+
+  function stopFollowing() {
+    settledOn = lead;
+    touched = true;
+    anchor = null;
+    if (aim) camera?.glide(view, 0);
+    aim = null;
+  }
+
+  function startDrag(id: string) {
+    if (!placements) return false;
+    const ids = homeDesk.mode === "select" && picked.includes(id) ? picked : [id];
+    const changes = ids.flatMap((key) => {
+      const head = heads.get(key);
+      const box = head && byNode.get(head.root)?.box;
+      return box ? [{ thing: head.thing, x: box.x, y: box.y }] : [];
+    });
+    const limits = bounds(changes.map(({ x, y }) => ({ x, y, width: 0, height: 0 })));
+    if (!limits) return false;
+    moving = { changes, limits, writer: placements };
+    for (const motion of lastAnimation) motion.cancel();
+    lastAnimation = [];
+    dragging = new Map(ids.map((key) => [key, stationary]));
+    stopFollowing();
+    showTip(null);
+    return true;
+  }
+
+  function moveDrag(delta: Point) {
+    if (!moving) return;
+    const { x, y, width, height } = moving.limits;
+    const clamp = (value: number, min: number, max: number) =>
+      Math.max(-DESK_COORDINATE_LIMIT - min, Math.min(DESK_COORDINATE_LIMIT - max, value));
+    const offset = { x: clamp(delta.x, x, x + width), y: clamp(delta.y, y, y + height) };
+    const previous = dragging;
+    const old = previous.values().next().value;
+    if (old && old.x === offset.x && old.y === offset.y) return;
+    dragging = new Map([...previous.keys()].map((id) => [id, offset]));
+    nodes = nodes.map((node) => {
+      const at = previous.get(node.id);
+      return at
+        ? { ...node, position: moved(node.position, { x: offset.x - at.x, y: offset.y - at.y }) }
+        : node;
+    });
+  }
+
+  function finishDrag(drop: boolean) {
+    const offset = dragging.values().next().value ?? stationary;
+    const drag = moving;
+    moving = null;
+    dragging = new Map();
+    stopFollowing();
+    if (
+      drop &&
+      drag &&
+      drag.writer === placements &&
+      (Math.round(offset.x) || Math.round(offset.y))
+    )
+      drag.writer.place(drag.changes.map((change) => moved(change, offset)));
+    renderLayout(proposed);
+  }
+
+  function tidy(who: "all" | "selection") {
+    const things = [...heads].flatMap(([id, { thing, lane }]) =>
+      lane.placement && (who === "all" || picked.includes(id)) ? [thing] : [],
+    );
+    if (!things.length || dragging.size) return;
+    stopFollowing();
+    placements?.tidy(things);
+  }
+
+  onMount(() => homeDesk.attach(tidy));
+  $effect(() => {
+    if (!root) return;
+    return deskGesture(root, {
+      enabled: () => !!placements,
+      selecting: () => homeDesk.mode === "select",
+      view: () => view,
+      pan(x, y) {
+        const next = { ...view, x: view.x + x, y: view.y + y };
+        applyView(next);
+        camera?.glide(next, 0);
+      },
+      start: startDrag,
+      move: moveDrag,
+      finish: finishDrag,
+      marquee: (box) => (marquee = box),
+      pick: (box) =>
+        selectThings(
+          [...heads].flatMap(([id, { root }]) => {
+            const head = byNode.get(root);
+            return head && overlaps(head.box, box) ? [id] : [];
+          }),
+        ),
+      click(id, add) {
+        selectThings(
+          !add ? [id] : picked.includes(id) ? picked.filter((one) => one !== id) : [...picked, id],
+        );
+      },
+    });
+  });
+
+  const NUDGE = 24;
+  const LARGE_NUDGE = 96;
+  const arrows: Record<string, Point> = {
+    ArrowLeft: { x: -1, y: 0 },
+    ArrowRight: { x: 1, y: 0 },
+    ArrowUp: { x: 0, y: -1 },
+    ArrowDown: { x: 0, y: 1 },
+  };
+  function editKeys(event: KeyboardEvent) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !placements || event.defaultPrevented) return;
+    if (target !== document.body && !root?.contains(target)) return;
+    if (target.closest("input, textarea, select, [contenteditable]")) return;
+    if (event.key === "Escape" && picked.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      selectThings([]);
+      return;
+    }
+    const arrow = arrows[event.key];
+    if (!arrow || !event.altKey || event.ctrlKey || event.metaKey || dragging.size) return;
+    const wrapper = target.closest<HTMLElement>(".desk-head");
+    const head = heads.get(wrapper?.dataset.id ?? "");
+    const stop = originalStops.get(target.dataset.canvasStop ?? "");
+    const node = head && byNode.get(head.root);
+    if (!head || !node || stop?.node !== head.root) return;
+    event.preventDefault();
+    stopFollowing();
+    const step = event.shiftKey ? LARGE_NUDGE : NUDGE;
+    const { x, y } = placements.position(head.thing) ?? node.box;
+    placements.place([{ thing: head.thing, x: x + arrow.x * step, y: y + arrow.y * step }]);
+  }
 
   const top: HomeTop = {
     intent,
@@ -527,7 +747,10 @@
     selected: (id) => selected.includes(id),
     hover: (id) => showTip(id),
     lit: (node) => lit.has(node),
-    arrived: (id) => arrived.motion(id) !== null,
+    arrived: (id) => {
+      const lane = laneOf.get(id) ?? heads.get(id)?.lane;
+      return !lane?.placement && arrived.motion(id) !== null;
+    },
     icon: (ref) => (ref ? icon(ref) : null),
     mark: (place) => mark(place),
     saved: (search) => saved(search),
@@ -539,7 +762,16 @@
   setContext(homeTop, top);
 </script>
 
-<div class="home-canvas" bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
+<svelte:window onkeydowncapture={editKeys} />
+
+<div
+  class="home-canvas"
+  class:moving={dragging.size > 0}
+  class:editable={!!placements}
+  bind:this={root}
+  bind:clientWidth={width}
+  bind:clientHeight={height}
+>
   {#if placed}
     <CanvasHost
       bind:nodes
@@ -548,6 +780,9 @@
       bind:viewport={() => view, applyView}
       zoom={{ min: 0.3, max: 1.5 }}
       virtualize
+      nodeExtent={unbounded}
+      zIndexMode="manual"
+      panOnDrag={!placements || homeDesk.mode === "move"}
       {keyboard}
       onmovestart={(event) => {
         showTip(null);
@@ -555,7 +790,10 @@
         touched = true;
         aim = null;
       }}
-      onpaneclick={() => (selected = [])}
+      onpaneclick={() => {
+        selected = [];
+        if (homeDesk.mode === "select" && picked.length) selectThings([]);
+      }}
       oncamera={(ready) => {
         camera = ready;
         if (drawn) handOver();
@@ -565,6 +803,16 @@
         if (camera) handOver();
       }}
     />
+  {/if}
+  {#if marquee}
+    <div
+      class="marquee"
+      aria-hidden="true"
+      style:left={`${marquee.x}px`}
+      style:top={`${marquee.y}px`}
+      style:inline-size={`${marquee.width}px`}
+      style:block-size={`${marquee.height}px`}
+    ></div>
   {/if}
   {#if detail}{#await loadDetail() then { default: DetailCard }}<DetailCard
         node={detail.node}
@@ -581,6 +829,27 @@
     position: relative;
     inline-size: 100%;
     block-size: 100%;
+  }
+
+  .home-canvas.editable :global(.desk-head [data-canvas-stop]) {
+    cursor: grab;
+  }
+
+  .home-canvas.moving :global(.desk-head [data-canvas-stop]) {
+    cursor: grabbing;
+  }
+
+  .home-canvas :global(.desk-picked [data-canvas-stop]) {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  .marquee {
+    position: absolute;
+    z-index: 3;
+    border: 1px solid var(--color-accent);
+    background: var(--color-accent-soft);
+    pointer-events: none;
   }
 
   /* Selected: a ring of the accent, solid and flush, never a glow. */

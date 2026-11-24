@@ -11,3 +11,12 @@ export {
   type HeldWhy,
 } from "./model";
 export { deskRefusalText } from "./words";
+export {
+  DESK_COORDINATE_LIMIT,
+  deskThingKey,
+  type DeskMove,
+  type DeskPlacement,
+  type DeskPlacementPort,
+  type DeskPlacements,
+  type DeskThing,
+} from "./placement.svelte";

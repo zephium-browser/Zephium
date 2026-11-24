@@ -23,6 +23,7 @@
   let kinds = $derived([...new Set(request.made.map((one) => one.kind))].slice(0, 4));
   let settling = $derived(top.settling(request.id));
   function keys(event: KeyboardEvent) {
+    if (event.key === " ") event.preventDefault();
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     event.preventDefault();
     event.stopPropagation();
@@ -36,8 +37,9 @@
 
 <!-- A request to the agent that is not the one open: its words where a
      request's words stand, then the agent's mark and how it stands, or what it made. -->
-<button
-  type="button"
+<div
+  role="button"
+  tabindex="-1"
   class="folded"
   class:arrive={top.arrived(id)}
   aria-expanded="false"
@@ -48,6 +50,9 @@
   {@attach at(`g:${request.id}`)}
   onclick={() => top.activate(`g:${request.id}`)}
   onkeydown={keys}
+  onkeyup={(event) => {
+    if (event.key === " ") top.activate(`g:${request.id}`);
+  }}
 >
   <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{request.text}</span>
   <span class="trail">
@@ -64,7 +69,7 @@
       <span class="said" data-tone="quiet" dir="auto">{request.reply?.headline ?? said.text}</span>
     {/if}
   </span>
-</button>
+</div>
 
 <style>
   .folded {

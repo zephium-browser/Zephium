@@ -106,6 +106,7 @@
   const resulted = new SvelteSet<string>();
   let previousDesk: string | null = null;
   let desk = $derived(home.deskId());
+  let placements = $derived(kept && desk ? desks.placements(desk) : null);
   $effect.pre(() => {
     if (!home.ready()) return;
     const active = desk;
@@ -394,6 +395,7 @@
     <div class="canvas">
       {#if Canvas}{#key desk}<Canvas
             home={model}
+            {placements}
             {agents}
             {made}
             reviewAsk={!!onreview}
@@ -435,6 +437,8 @@
         }}>{m.home_try_again()}</button
       >
     </p>
+  {:else if placements?.failure}
+    <p class="status" role="status"><span>{deskRefusalText[placements.failure]()}</span></p>
   {:else if stale || agentNotice}
     <p class="status" role="status">
       {#if agentNotice}<span>{agentNotice}</span>{/if}

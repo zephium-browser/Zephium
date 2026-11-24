@@ -16,7 +16,6 @@
   import { cameNear, seenFar } from "../cull";
   import { DIRECTIONS, nextStop } from "../focus";
   import { canvasFar, canvasFocus, canvasSeen, type CanvasFocusState } from "../context";
-  import { absolutePosition } from "../nodes";
   import type { CanvasCamera, CanvasCapabilities, CanvasKeyboard } from "./types";
   import FlowHandle from "./FlowHandle.svelte";
   import { layerRelease } from "./layers";
@@ -37,6 +36,11 @@
     panKey = " ",
     edgeDescription,
     capabilities = {},
+    nodeExtent = [
+      [-1_000_000, -1_000_000],
+      [1_000_000, 1_000_000],
+    ],
+    zIndexMode,
     keyboard,
     onnodeclick,
     onnodepointerenter,
@@ -66,6 +70,8 @@
     edgeDescription?: string;
     capabilities?: CanvasCapabilities<N, E>;
     keyboard?: CanvasKeyboard;
+    nodeExtent?: Flow["nodeExtent"];
+    zIndexMode?: Flow["zIndexMode"];
     onnodeclick?: Flow["onnodeclick"];
     onnodepointerenter?: Flow["onnodepointerenter"];
     onnodepointerleave?: Flow["onnodepointerleave"];
@@ -111,15 +117,20 @@
     const h = height || window.innerHeight;
     const list = nodes;
     untrack(() => {
+      const byId = new Map(list.map((node) => [node.id, node]));
       const added = cameNear(
-        list.map((node) => ({
-          id: node.id,
-          rect: {
-            ...absolutePosition(node, list),
-            width: node.width ?? node.measured?.width ?? 0,
-            height: node.height ?? node.measured?.height ?? 0,
-          },
-        })),
+        list.map((node) => {
+          const parent = node.parentId ? byId.get(node.parentId) : undefined;
+          return {
+            id: node.id,
+            rect: {
+              x: node.position.x + (parent?.position.x ?? 0),
+              y: node.position.y + (parent?.position.y ?? 0),
+              width: node.width ?? node.measured?.width ?? 0,
+              height: node.height ?? node.measured?.height ?? 0,
+            },
+          };
+        }),
         near,
         view,
         w,
@@ -244,10 +255,8 @@
     {fitViewOptions}
     minZoom={zoom.min}
     maxZoom={zoom.max}
-    nodeExtent={[
-      [-1_000_000, -1_000_000],
-      [1_000_000, 1_000_000],
-    ]}
+    {nodeExtent}
+    {zIndexMode}
     proOptions={{ hideAttribution: true }}
     nodesConnectable={false}
     edgesFocusable={false}

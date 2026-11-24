@@ -29,6 +29,7 @@
     ).slice(0, 6),
   );
   function keys(event: KeyboardEvent) {
+    if (event.key === " ") event.preventDefault();
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     event.preventDefault();
     event.stopPropagation();
@@ -36,8 +37,9 @@
   }
 </script>
 
-<button
-  type="button"
+<div
+  role="button"
+  tabindex="-1"
   class="folded"
   class:arrive={top.arrived(id)}
   aria-expanded="false"
@@ -47,6 +49,9 @@
   {@attach at(`s:${search.id}`)}
   onclick={() => top.activate(`s:${search.id}`)}
   onkeydown={keys}
+  onkeyup={(event) => {
+    if (event.key === " ") top.activate(`s:${search.id}`);
+  }}
 >
   <span class="text" dir="auto" style:inline-size={`${SIZE.request.width}px`}>{search.text}</span>
   <span class="trail">
@@ -62,7 +67,7 @@
           size={16}
         />{/each}{/if}
   </span>
-</button>
+</div>
 
 <style>
   /* A search that is not the one open: its words where a request's words

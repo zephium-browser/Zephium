@@ -1,3 +1,4 @@
+import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import {
   commands,
@@ -10,6 +11,8 @@ import {
   type WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
 import { cards, refusal, card, type DeskCard, type DeskRefusal } from "./model";
+
+import { DeskPlacements, type DeskPlacementPort } from "./placement.svelte";
 
 type DeskPort = { call(intent: DeskIntentV1): Promise<DeskResponseV1> };
 type Rejected = { ok: false; refusal: DeskRefusal } | { ok: false; ignored: true };
@@ -46,6 +49,9 @@ const done = { ok: true } as const;
 
 export class Desks {
   private port = $state.raw<DeskPort | null>(native);
+  private placementPort = $state.raw<((desk: string) => DeskPlacementPort) | null>(null);
+  private placementSessions = new SvelteMap<string, DeskPlacements>();
+  private placementScope = $state(0);
   private list = $state.raw<WorkEnvironmentSummary[]>([]);
   private snapshot = $state.raw<{ profile: string; summary: WorkEnvironmentSummary } | null>(null);
   private scope = $state<string | null>(null);
@@ -95,6 +101,30 @@ export class Desks {
     if (this.available) void this.refresh();
   }
 
+  connectPlacement(port: ((desk: string) => DeskPlacementPort) | null) {
+    this.placementPort = port;
+    this.clearPlacements();
+  }
+
+  placements(desk: string): DeskPlacements {
+    const scope = this.placementScope;
+    return untrack(() => {
+      const found = this.placementSessions.get(desk);
+      if (found) return found;
+      const session = new DeskPlacements(
+        this.placementPort?.(desk) ?? null,
+        () => this.placementScope === scope,
+      );
+      this.placementSessions.set(desk, session);
+      return session;
+    });
+  }
+
+  private clearPlacements() {
+    this.placementScope++;
+    this.placementSessions.clear();
+  }
+
   follow(scope: string | null, space: string | null = null) {
     if (scope === this.scope && space === this.space) return;
     this.scope = scope;
@@ -105,6 +135,7 @@ export class Desks {
 
   private clear() {
     this.generation++;
+    this.clearPlacements();
     this.list = [];
     this.select(null);
     this.held = 0;
