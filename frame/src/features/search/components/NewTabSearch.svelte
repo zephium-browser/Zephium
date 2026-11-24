@@ -102,10 +102,7 @@
     sending = false;
     if (asked.kind === "failed") refusal = to.agents.refusalText("ipc");
     if (asked.kind === "refused") refusal = to.agents.refusalText(asked.refusal);
-    if (asked.kind === "admitted") {
-      said = "";
-      if (agent?.agents === to.agents) to.back();
-    }
+    if (asked.kind === "admitted") said = "";
   }
   function agentKey(event: KeyboardEvent) {
     if (event.key === "ArrowDown" && onleave) {

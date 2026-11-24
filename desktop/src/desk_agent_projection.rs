@@ -745,6 +745,104 @@ mod tests {
     }
 
     #[test]
+    fn early_desk_agent_snapshots() {
+        use serde_json::json;
+        use zephium_core::work::{WorkExecutionId, WorkPartId, WorkSnapshot};
+
+        let profile = ProfileId::generate();
+        let desk = WorkEnvironmentId::from(1);
+        let work = WorkSnapshot::create(
+            WorkId::from(2),
+            profile,
+            "Find the museum's opening hours and the best time to visit.".into(),
+        )
+        .unwrap();
+        let pictures = AgentPictures {
+            profile,
+            desk,
+            pictures: &[],
+            live: &[],
+            tabs: &[],
+        };
+        let mut record = DeskAgentRecord {
+            work: Box::new(WorkRuntimeProjection {
+                version: 1,
+                work,
+                executions: vec![],
+                interrupted: vec![],
+                owners: vec![],
+            }),
+            root: None,
+            about: None,
+            context: vec![],
+            at: 1_795_521_600_000,
+            pending_start: true,
+            expired_waits: vec![],
+        };
+        let snapshot = |record: &DeskAgentRecord, expected| {
+            let one = request(record.clone(), &pictures);
+            assert!(one.state == expected);
+            DeskAgentResponseV1::Snapshot {
+                snapshot: DeskAgentSnapshotV1 {
+                    desk,
+                    requests: vec![one],
+                    elsewhere: vec![],
+                    running: 1,
+                    omitted: 0,
+                    unreadable: 0,
+                },
+            }
+        };
+        let mut snapshots = vec![snapshot(&record, DeskAgentStateV1::Starting)];
+
+        let WorkRuntimeIntent::BeginAgent { mut grant, limits } = routine_agent_intent() else {
+            panic!("expected agent grant");
+        };
+        grant.lead = Some(
+            serde_json::from_value(json!({
+                "provider": "open_ai", "wire": "open_ai_responses", "model": grant.model
+            }))
+            .unwrap(),
+        );
+        let execution = WorkExecutionId::from(3);
+        record.pending_start = false;
+        record.work.executions.push(
+            serde_json::from_value(json!({
+                "authorization": "user_directed_agent", "id": execution, "approved_revision": "3",
+                "spec": {"plan_revision": "2", "limits": limits, "request": record.work.work.objective,
+                    "nodes": [{"node": execution, "parent": null, "limits": limits,
+                        "capability": {"kind": "agent", "grant": grant}}]},
+                "status": "running", "attempts": [{"id": execution, "node": execution, "status": "running"}],
+                "artifacts": []
+            }))
+            .unwrap(),
+        );
+        snapshots.push(snapshot(&record, DeskAgentStateV1::Working));
+
+        let part = WorkPartId::from(4);
+        record.work.executions[0].parts.push(
+            serde_json::from_value(json!({
+                "id": part, "title": "Opening hours", "helper": "browser",
+                "goal": "Check when the museum is open", "state": "running"
+            }))
+            .unwrap(),
+        );
+        snapshots.push(snapshot(&record, DeskAgentStateV1::Working));
+        record.work.executions[0].steps.push(
+            serde_json::from_value(json!({
+                "id": WorkStepId::from(5), "turn": 1, "status": "running", "part": part,
+                "kind": {"kind": "read", "url": "https://www.louvre.fr"}
+            }))
+            .unwrap(),
+        );
+        snapshots.push(snapshot(&record, DeskAgentStateV1::Working));
+        println!(
+            "DESK_SNAPSHOTS={}",
+            serde_json::to_string(&snapshots).unwrap()
+        );
+    }
+
+    #[test]
     fn reply_keeps_the_newest_points_and_figures_and_sanitizes_each_field() {
         let points = (0..=object_limit::REPLY_POINTS)
             .map(|index| format!("Point {index} https://example.com/private"))

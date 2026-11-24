@@ -29,9 +29,10 @@ import * as sidebar from "$session/sidebar-mode.svelte";
 import * as motion from "$session/motion.svelte";
 import * as fixture from "$shared/testing/home-scenes";
 import { deskScene } from "$shared/testing/desk-scenes";
-import { wireSearch } from "$shared/testing/home-wire";
+import { first, wireSearch } from "$shared/testing/home-wire";
 import { picturedWire } from "$shared/testing/home-pictures";
 import { cart, lisbon, standingDesks } from "$shared/testing/desk-agents";
+import earlyAgentWire from "$shared/testing/fixtures/early-desk-agent-snapshots.json?raw";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
@@ -678,13 +679,14 @@ test("native menu intents open the shelf and create a desk once", async () => {
 function offerAgent(requests: AgentRequest[] = []) {
   useShelf();
   let visible = requests;
+  let running = 0;
   let selected = "";
   const call = vi
     .fn<(intent: DeskAgentIntentV1_Deserialize) => Promise<DeskAgentResponseV1_Serialize>>()
     .mockResolvedValue({ kind: "applied" });
   const read = vi.fn<(desk: string) => Promise<DeskAgentResponseV1_Serialize>>(async (desk) => ({
     kind: "snapshot",
-    snapshot: { desk, requests: visible, elsewhere: [], running: 0, omitted: 0, unreadable: 0 },
+    snapshot: { desk, requests: visible, elsewhere: [], running, omitted: 0, unreadable: 0 },
   }));
   native.agentCall.mockImplementation((intent) => {
     selected = intent.desk;
@@ -693,8 +695,9 @@ function offerAgent(requests: AgentRequest[] = []) {
   return {
     read,
     call,
-    show(requests: AgentRequest[]) {
+    show(requests: AgentRequest[], active = 0) {
       visible = requests;
+      running = active;
       emitNativeEvent("deskAgentsChanged", { desk: selected });
     },
   };
@@ -706,6 +709,84 @@ const agentToggle = () => page.getByRole("button", { name: "Ask the agent", exac
 const agentStop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
 const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
+
+const earlySnapshots: Extract<DeskAgentResponseV1_Serialize, { kind: "snapshot" }>[] =
+  JSON.parse(earlyAgentWire);
+
+for (const theme of ["light", "dark"])
+  for (const width of [1152, 1440])
+    test(`admission keeps the live request and earlier search painted, ${theme}, ${width}`, async () => {
+      const at = new Date().setHours(12, 0, 0, 0);
+      const earlier = "louvre opening hours";
+      const request = earlySnapshots[0]!.snapshot.requests[0]!;
+      holding([
+        wireSearch({
+          id: "earlier-search",
+          text: earlier,
+          at: at - 60_000,
+          changes: [first(1, null)],
+        }),
+      ]);
+      const agent = offerAgent();
+      agent.call.mockResolvedValue({ kind: "admitted", request: request.id });
+      document.documentElement.dataset.theme = theme;
+      await page.viewport(width, 770);
+      await open();
+      await expect.element(page.getByText(earlier, { exact: true })).toBeVisible();
+      await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+      await agentToggle().click();
+      const input = page.getByRole("combobox", { name: "Ask the agent" });
+      await input.fill(request.text);
+      await userEvent.keyboard("{Enter}");
+      await expect.element(input).toHaveValue("");
+      await expect.element(input).toHaveFocus();
+      await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+      await expect.element(page.getByText(request.text, { exact: true })).not.toBeInTheDocument();
+
+      const drawable = (node: HTMLElement | null) => {
+        const canvas = node?.closest(".home-canvas");
+        const viewport = node?.closest(".svelte-flow__viewport");
+        if (!node || !canvas || !viewport) return false;
+        const rect = node.getBoundingClientRect();
+        const room = canvas.getBoundingClientRect();
+        const { a, d, e, f } = new DOMMatrixReadOnly(getComputedStyle(viewport).transform);
+        if (![rect.x, rect.y, rect.width, rect.height, a, d, e, f].every(Number.isFinite))
+          return false;
+        if (rect.width <= 0 || rect.height <= 0 || a <= 0 || d <= 0) return false;
+        if (
+          rect.bottom <= room.top ||
+          rect.top >= room.bottom ||
+          rect.right <= room.left ||
+          rect.left >= room.right
+        )
+          return false;
+        for (let parent: HTMLElement | null = node; parent; parent = parent.parentElement) {
+          const style = getComputedStyle(parent);
+          if (style.visibility !== "visible" || Number(style.opacity) === 0) return false;
+          if (parent.matches(".desk")) break;
+        }
+        return true;
+      };
+      for (const [phase, { snapshot }] of earlySnapshots.entries()) {
+        const requests = snapshot.requests.map((one) => ({ ...one, at }));
+        agent.show(requests, snapshot.running);
+        await expect.element(page.getByText(request.text, { exact: true })).toBeVisible();
+        await expect
+          .poll(() => agentStop(`g:${request.id}`)?.getAttribute("aria-label"))
+          .toBe(`Asked the agent: ${request.text}. ${phase === 0 ? "Starting" : "Working"}`);
+        await expect.poll(() => drawable(agentStop(`g:${request.id}`))).toBe(true);
+        await expect.poll(() => drawable(agentStop("s:earlier-search"))).toBe(true);
+        const part = requests[0]?.parts[0];
+        if (part) {
+          await expect.poll(() => drawable(agentStop(`gp:${request.id}/${part.id}`))).toBe(true);
+          const visit = part.visits[0];
+          if (visit)
+            await expect.poll(() => drawable(agentStop(`gv:${request.id}/${visit.id}`))).toBe(true);
+        }
+        await settle();
+        await snap(`agent-admission-${phase}`, theme, width);
+      }
+    });
 
 test("Tab moves the field's one mark between the toggle and the agent input", async () => {
   offerAgent();

@@ -342,6 +342,15 @@ test("what arrives after the desk is drawn rises in and its line draws once; red
   await screen.rerender({ home: fixture.home([fixture.arriving(5)]) });
   await expect.poll(() => document.querySelectorAll(".section.arrive").length).toBe(3);
   expect(document.querySelectorAll(".lines .grow").length).toBe(3);
+  const arriving = document.querySelector<HTMLElement>(".section.arrive")!;
+  const entrance = arriving.getAnimations().find((motion) => motion instanceof CSSAnimation);
+  expect(entrance).toBeDefined();
+  if (entrance) {
+    entrance.pause();
+    entrance.currentTime = 0;
+    expect(getComputedStyle(arriving).opacity).toBe("1");
+    entrance.play();
+  }
   const moving = () =>
     document
       .getAnimations()

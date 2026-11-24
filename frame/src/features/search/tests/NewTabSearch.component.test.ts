@@ -541,11 +541,14 @@ test("agent words stay out of web suggestions and remain in the field on refusal
   expect(back).not.toHaveBeenCalled();
 
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => back.mock.calls.length).toBe(1);
+  await expect.element(input).toHaveValue("");
+  expect(back).not.toHaveBeenCalled();
   expect(call.mock.calls).toEqual([
     [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
     [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
   ]);
+  await userEvent.keyboard("{Escape}");
+  expect(back).toHaveBeenCalledOnce();
   await screen.rerender({ agent: null });
   await expect
     .element(screen.getByRole("combobox", { name: "Search the web or enter an address" }))

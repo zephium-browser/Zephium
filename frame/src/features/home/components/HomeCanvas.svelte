@@ -13,7 +13,8 @@
   import type { AgentRequest } from "$domain/desk-agents";
   import { homeTop, type HomeTop, type MadeView } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { AXIS, agentFit, layout, type HomeNode, type LaidLane } from "../lib/layout";
+  import { AXIS, agentFit, layout, type HomeNode, type Laid, type LaidLane } from "../lib/layout";
+  import { canvasGeometry } from "../lib/canvas-geometry";
   import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
@@ -129,7 +130,7 @@
   let width = $state(0);
   let height = $state(0);
   let beside = $derived(agentFit((width - EDGE * 2) / ACROSS));
-  let laid = $derived(
+  let proposed = $derived(
     layout(deskDays(home, agents), home.today.key, {
       expanded,
       open: opened,
@@ -140,6 +141,17 @@
       reviewAsk,
     }),
   );
+  const geometry = canvasGeometry((kind) =>
+    console.error("Desk canvas rejected invalid geometry", kind),
+  );
+  let laid = $state.raw<Laid>({
+    nodes: [],
+    stops: [],
+    first: null,
+    lanes: {},
+    parents: new Map(),
+    height: 0,
+  });
 
   // Only what was not on the desk a moment ago arrives; the rest is simply there.
   const arrived = arrivals();
@@ -157,10 +169,13 @@
   });
   let nodes = $state.raw<Node[]>([]);
   $effect.pre(() => {
-    const next = laid.nodes;
+    const next = proposed;
     untrack(() => {
-      arrived.see(next);
-      nodes = next.map(flowOf);
+      const accepted = geometry.layout(next, laid);
+      if (accepted === laid) return;
+      laid = accepted;
+      arrived.see(accepted.nodes);
+      nodes = accepted.nodes.map(flowOf);
     });
   });
   let byStop = $derived(new Map(laid.stops.map((stop) => [stop.id, stop])));
@@ -196,7 +211,12 @@
     return new Set(path);
   });
 
-  let view = $state({ x: 0, y: 0, zoom: 1 });
+  let view = $state.raw<Viewport>({ x: 0, y: 0, zoom: 1 });
+  function applyView(next: Viewport) {
+    const accepted = geometry.viewport(next, view);
+    if (accepted !== next) aim = null;
+    view = accepted;
+  }
   let placed = $state(false);
   let camera: CanvasCamera | undefined;
   /** The person moved the view since the desk last went somewhere by itself. */
@@ -213,8 +233,10 @@
   const settleOn = (lane: LaidLane) => settle(room(), lane, aboveOf(lane.reach));
   const near = (a: Viewport, b: Viewport) =>
     Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && a.zoom === b.zoom;
-  function glide(next: Viewport, ms: number) {
-    if (!camera || near(next, aim ?? view)) return;
+  function glide(wanted: Viewport, ms: number) {
+    const previous = aim ?? view;
+    const next = geometry.viewport(wanted, previous);
+    if (!camera || near(next, previous)) return;
     aim = next;
     camera.glide(next, reducedMotion() ? 0 : ms);
   }
@@ -240,7 +262,7 @@
   };
   $effect.pre(() => {
     if (placed || width <= 0) return;
-    view = atRest();
+    applyView(atRest());
     settled(lead);
     placed = true;
   });
@@ -275,7 +297,7 @@
       if (anchor) {
         const now = lanes[anchor.lane]?.top;
         if (now !== undefined && now !== anchor.top) {
-          view = { ...view, y: view.y - (now - anchor.top) * view.zoom };
+          applyView({ ...view, y: view.y - (now - anchor.top) * view.zoom });
           aim = null;
         }
       }
@@ -326,7 +348,7 @@
       const next = touched ? keepInView(view, lane.head, now) : settleOn(lane);
       if (!near(next, view)) {
         aim = null;
-        view = next;
+        applyView(next);
       }
     });
   });
@@ -523,7 +545,7 @@
       bind:nodes
       edges={[]}
       {nodeTypes}
-      bind:viewport={view}
+      bind:viewport={() => view, applyView}
       zoom={{ min: 0.3, max: 1.5 }}
       virtualize
       {keyboard}
@@ -571,14 +593,13 @@
     outline-offset: 3px;
   }
 
-  /* A node new to the desk rises into its place as it fades in. */
+  /* A node stays legible even if its entrance animation has not advanced. */
   .home-canvas :global(.arrive) {
     animation: node-in var(--motion-page) var(--ease-emphasized) backwards;
   }
 
   @keyframes node-in {
     from {
-      opacity: 0;
       translate: 0 8px;
     }
   }
