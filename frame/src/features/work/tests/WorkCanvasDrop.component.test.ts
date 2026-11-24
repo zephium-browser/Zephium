@@ -4,7 +4,7 @@ import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import WorkCanvas from "../components/WorkCanvas.svelte";
 import { setPointerTool } from "../lib/pointer-tool.svelte";
-import { dropSpot } from "../lib/free-space";
+import { dropSpot } from "$shared/canvas";
 import type { CanvasItem, CanvasView } from "../lib/canvas-model";
 
 const card = (id: string, title: string): CanvasItem => ({

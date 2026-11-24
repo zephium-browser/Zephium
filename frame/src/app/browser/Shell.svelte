@@ -1,6 +1,7 @@
 <script lang="ts">
   const loadWorkWorkspace = () => import("./WorkWorkspace.svelte");
   const loadDeskMade = () => import("./DeskMade.svelte");
+  import { loadDeskElement } from "$features/objects/desk";
   // Loaded on the first visit to Work, the only place it shows.
   let accountButton: ReturnType<typeof importAccountButton> | null = null;
   function importAccountButton() {
@@ -680,6 +681,8 @@
         onheld={(held) => (homeHeld = held)}
         onready={(enter) => (homeEnter = enter)}
         made={loadDeskMade}
+        element={loadDeskElement}
+        ontools={stage.tools}
         onsettings={() => void browserPage.open("settings")}
         onreview={canReview ? reviewOnWork : undefined}
       />{/snippet}</LazyView

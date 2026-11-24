@@ -32,7 +32,7 @@ export function deskReply(id: string, reply: AgentReply): ReplyView {
  * null when its kind has none here. Pictures are named by host only: the
  * desk never loads an address the agent read.
  */
-export function deskView(made: AgentMade): MadeView | null {
+export function deskView(made: Pick<AgentMade, "id" | "title" | "data">): MadeView | null {
   const base = { id: made.id, title: made.title };
   const data = made.data;
   switch (data?.kind) {

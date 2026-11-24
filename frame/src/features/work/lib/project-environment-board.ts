@@ -33,7 +33,7 @@ import { siteName } from "./run/site";
 import { computerRows, computerView } from "./parts/computer";
 import { foundByPart } from "./run/found";
 import { provenance } from "./run/provenance";
-import { freeSpot, touches } from "./free-space";
+import { freeSpot, touches } from "$shared/canvas";
 import * as m from "$shared/i18n/messages";
 
 /** A placement written in board terms: the person moved the block; `x, y` are from the result's corner. */

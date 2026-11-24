@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
-  import { arrivals, bounds, overlaps, type Point, type Rect, type Viewport } from "$shared/canvas";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import {
+    arrivals,
+    bounds,
+    freeSpot,
+    overlaps,
+    type Point,
+    type Rect,
+    type Viewport,
+  } from "$shared/canvas";
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
@@ -15,7 +23,7 @@
     type SearchMark,
   } from "$domain/desks";
   import type { AgentRequest } from "$domain/desk-agents";
-  import { homeTop, type HomeTop, type MadeView } from "../lib/context";
+  import { homeTop, type ElementSources, type HomeTop, type MadeView } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
   import { AXIS, agentFit, flowRoot, layout, moved, type Laid, type LaidLane } from "../lib/layout";
   import { canvasGeometry } from "../lib/canvas-geometry";
@@ -29,6 +37,7 @@
   import AddressNode from "./nodes/AddressNode.svelte";
   import ChildNode from "./nodes/ChildNode.svelte";
   import DayMark from "./nodes/DayMark.svelte";
+  import ElementNode from "./nodes/ElementNode.svelte";
   import FoldedNode from "./nodes/FoldedNode.svelte";
   import Lines from "./nodes/Lines.svelte";
   import MoreNode from "./nodes/MoreNode.svelte";
@@ -65,9 +74,12 @@
     rested = 0,
     onready,
     placements = null,
+    elements = null,
   }: {
     home: HomeModel;
     placements?: DeskPlacements | null;
+    /** Where what the person put on the desk is read from; absent, only its heads stand. */
+    elements?: ElementSources | null;
     /** The requests to the agent on this desk, set among the searches by when they were asked. */
     agents?: readonly AgentRequest[];
     reviewAsk?: boolean;
@@ -121,6 +133,7 @@
     folded: FoldedNode,
     day: DayMark,
     lines: Lines,
+    element: ElementNode,
     // The agent's nodes are fetched only once a request to it is drawn.
     agent: AgentLazy,
     part: AgentLazy,
@@ -134,6 +147,18 @@
   const loadDetail = () => import("./DetailCard.svelte");
 
   const expanded = new SvelteSet<string>();
+  // How tall each thing put on the desk drew itself, so the desk makes room for all of it.
+  const heights = new SvelteMap<string, number>();
+  function measure(element: string, height: number) {
+    if (height > 0 && Math.abs((heights.get(element) ?? 0) - height) >= 1)
+      heights.set(element, Math.round(height));
+  }
+  $effect(() => {
+    const here = new Set((placements?.things ?? []).map((one) => one.element));
+    untrack(() => {
+      for (const key of [...heights.keys()]) if (!here.has(key)) heights.delete(key);
+    });
+  });
   const shown = new SvelteSet<string>();
   let root = $state<HTMLDivElement>();
   let width = $state(0);
@@ -149,6 +174,8 @@
       beside,
       reviewAsk,
       placement: (thing) => placements?.position(thing),
+      elements: placements?.things ?? [],
+      drawnHeight: (element) => heights.get(element),
     }),
   );
   const geometry = canvasGeometry((kind) =>
@@ -497,7 +524,15 @@
     else if (action.kind === "menuAll") shown.add(`${action.search}/${action.row}/all`);
     else if (action.kind === "detail")
       selected = selected.length === 1 && selected[0] === action.stop ? [] : [action.stop];
+    else if (action.kind === "edit") enterElement(action.element);
     else intent(action);
+  }
+  /** The keyboard goes into a thing on the desk: the first place it can be written in. */
+  function enterElement(element: string) {
+    const body = root?.querySelector(`[data-element="${CSS.escape(element)}"] .body`);
+    body
+      ?.querySelector<HTMLElement>("textarea, input, [role='button'][tabindex='0'], button")
+      ?.focus();
   }
   /** Shows what a section holds, or folds it: a menu's from what is held, a page's by reading it. */
   function fold(id: string, want?: boolean) {
@@ -673,7 +708,58 @@
     placements?.tidy(things);
   }
 
-  onMount(() => homeDesk.attach(tidy));
+  const SPOT_GAP = 40;
+  const SPOT_EDGE = 24;
+  // The desk's tools stand over the foot of the view.
+  const SPOT_FOOT = 72;
+  /** The top left of free room of a size in what is seen; where none is, the nearest, brought into view. */
+  function spot(size: { width: number; height: number }) {
+    if (width <= 0 || height <= 0) return null;
+    const middle = {
+      x: (width / 2 - view.x) / view.zoom,
+      y: ((inset.top + height - inset.bottom) / 2 - view.y) / view.zoom,
+    };
+    const seen = {
+      left: (SPOT_EDGE - view.x) / view.zoom,
+      right: (width - SPOT_EDGE - view.x) / view.zoom,
+      top: (inset.top + SPOT_EDGE - view.y) / view.zoom,
+      bottom: (height - inset.bottom - SPOT_FOOT - view.y) / view.zoom,
+    };
+    const far = 1e6;
+    const walls = [
+      { x: seen.left - far - SPOT_GAP, y: -far, width: far, height: 2 * far },
+      { x: seen.right + SPOT_GAP, y: -far, width: far, height: 2 * far },
+      { x: -far, y: seen.top - far - SPOT_GAP, width: 2 * far, height: far },
+      { x: -far, y: seen.bottom + SPOT_GAP, width: 2 * far, height: far },
+    ];
+    const taken = Object.values(laid.lanes).map((lane) => lane.box);
+    const inside = freeSpot(middle, size, [...taken, ...walls], SPOT_GAP);
+    const fits =
+      inside.x - size.width / 2 >= seen.left - 8 &&
+      inside.x + size.width / 2 <= seen.right + 8 &&
+      inside.y - size.height / 2 >= seen.top - 8 &&
+      inside.y + size.height / 2 <= seen.bottom + 8;
+    const at = fits ? inside : freeSpot(middle, size, taken, SPOT_GAP);
+    const box = { x: at.x - size.width / 2, y: at.y - size.height / 2, ...size };
+    if (!fits) {
+      touched = true;
+      glide(
+        keepInView(view, box, { ...room(), bottom: inset.bottom + SPOT_FOOT }),
+        duration("base"),
+      );
+    }
+    return { x: Math.round(box.x), y: Math.round(box.y) };
+  }
+
+  onMount(() => homeDesk.attach({ tidy, clear: () => selectThings([]), spot }));
+  $effect(() => {
+    const chosen = picked.flatMap((id) => heads.get(id)?.thing ?? []);
+    const placedAny = [...heads.values()].some(({ lane }) => !!lane.placement);
+    untrack(() => {
+      homeDesk.chosen = chosen;
+      homeDesk.placed = placedAny;
+    });
+  });
   $effect(() => {
     if (!root) return;
     return deskGesture(root, {
@@ -758,6 +844,10 @@
       return made;
     },
     settling: (request) => settling(request),
+    get elements() {
+      return elements;
+    },
+    measure,
   };
   setContext(homeTop, top);
 </script>
@@ -839,16 +929,26 @@
     cursor: grabbing;
   }
 
-  .home-canvas :global(.desk-picked [data-canvas-stop]) {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 2px;
+  /* Chosen: the thing and all that grew from it stand on a layer of the desk tinted a step
+     towards the ink, with no edge of its own. */
+  .home-canvas :global(.desk-picked::before) {
+    position: absolute;
+    z-index: -1;
+    inset-block-start: var(--plate-y);
+    inset-inline-start: var(--plate-x);
+    inline-size: var(--plate-w);
+    block-size: var(--plate-h);
+    border-radius: var(--radius-panel);
+    background: var(--desk-chosen);
+    content: "";
+    pointer-events: none;
   }
 
   .marquee {
     position: absolute;
     z-index: 3;
-    border: 1px solid var(--color-accent);
-    background: var(--color-accent-soft);
+    border-radius: var(--radius-inset);
+    background: var(--desk-chosen);
     pointer-events: none;
   }
 

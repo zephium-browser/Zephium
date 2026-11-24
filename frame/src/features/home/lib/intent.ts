@@ -22,4 +22,5 @@ export type HomeIntent =
   | { kind: "answer"; request: string; ask: string; choice: AskSelection }
   | { kind: "review"; request: string; ask: string }
   | { kind: "way"; request: string }
-  | { kind: "forgetAgent"; request: string };
+  | { kind: "forgetAgent"; request: string }
+  | { kind: "detach"; element: string };

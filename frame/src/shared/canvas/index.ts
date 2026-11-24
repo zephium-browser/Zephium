@@ -18,3 +18,4 @@ export {
   type Route,
   type Side,
 } from "./lines";
+export { CLEARANCE, dropSpot, freeSpot, touches } from "./free-space";

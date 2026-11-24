@@ -2,7 +2,9 @@ import type { Component } from "svelte";
 import type { IconRef } from "$shared/ipc/bindings";
 import type { AgentMade, AgentRequest } from "$domain/desk-agents";
 import type { Place } from "$domain/home";
-import type { SearchMark } from "$domain/desks";
+import type { DeskElement, SearchMark } from "$domain/desks";
+import type { NoteSession } from "$domain/notes";
+import type { OwnedObjects } from "$domain/resources";
 import type { HomeIntent } from "./intent";
 
 /**
@@ -12,6 +14,25 @@ import type { HomeIntent } from "./intent";
 export type MadeView = () => Promise<{
   default: Component<{ made: AgentMade | null; request?: AgentRequest | null }>;
 }>;
+
+/** Draws what a thing the person put on the desk holds, by what owns its kind. */
+export type ElementView = () => Promise<{
+  default: Component<{
+    element: DeskElement;
+    owned: OwnedObjects | null;
+    notes: NoteSession | null;
+    fresh?: boolean;
+  }>;
+}>;
+
+/** Where the things the person puts on the desk are read from and written to. */
+export type ElementSources = {
+  view: ElementView;
+  owned: OwnedObjects | null;
+  notes: NoteSession | null;
+  /** The resource just put down, to be typed into. */
+  fresh: string | null;
+};
 
 /** What the desk's nodes share with the canvas that draws them. */
 export const homeTop = Symbol("home-top");
@@ -41,4 +62,8 @@ export type HomeTop = {
   made: MadeView | null;
   /** A stop or an answer was sent for this request and native has not yet settled it. */
   settling(request: string): boolean;
+  /** What the person put on the desk is drawn from; absent, only its head stands. */
+  elements: ElementSources | null;
+  /** How tall a thing put on the desk drew itself. */
+  measure(element: string, height: number): void;
 };

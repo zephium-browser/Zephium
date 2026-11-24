@@ -1,11 +1,12 @@
 <script module lang="ts">
   import type { Component } from "svelte";
+  import { loadNote } from "$features/objects";
   type Renderer = Component<Record<string, unknown>>;
   type Held = "page" | "note" | "file" | "folder";
   /** Each kind's renderer is its own chunk, fetched the first time the canvas shows one. */
   const LOADERS: Record<Held, () => Promise<{ default: unknown }>> = {
     page: () => import("./Page.svelte"),
-    note: () => import("./Note.svelte"),
+    note: loadNote,
     file: () => import("./File.svelte"),
     folder: () => import("./Folder.svelte"),
   };

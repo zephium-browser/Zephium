@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { WorkExecutionFact } from "$shared/ipc/bindings";
-import { freeSpot } from "../lib/free-space";
+import { freeSpot } from "$shared/canvas";
 import { provenance } from "../lib/run/provenance";
 import { pageName } from "../lib/run/sources";
 import type { PicksView } from "../lib/board/types";

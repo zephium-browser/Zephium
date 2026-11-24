@@ -106,10 +106,10 @@
     gap: 10px;
     box-sizing: border-box;
     inline-size: 100%;
-    padding: 16px 18px 14px;
+    padding: var(--object-plate-pad, 16px 18px 14px);
     border-radius: var(--radius-card);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-raised);
+    background: var(--object-plate, var(--color-surface));
+    box-shadow: var(--object-plate-shadow, var(--shadow-raised));
     color: var(--color-text);
   }
 
@@ -139,6 +139,11 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  header:empty,
+  ul:empty {
+    display: none;
   }
 
   li,

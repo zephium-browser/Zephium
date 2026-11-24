@@ -430,6 +430,9 @@
   /* The desk's sheet, its grain and its light. */
   --desk-sheet: color-mix(in oklab, #121214 74%, transparent);
 
+  /* What is chosen on the desk stands on the window's own material, showing through. */
+  --desk-chosen: color-mix(in oklab, var(--color-chrome) 86%, transparent);
+
   /* The Space's desks, folded out of the Desk row: the desk's own wash, lighter. */
   --desk-shelf: color-mix(in oklab, #121214 30%, transparent);
   --ground-dot: rgb(255 255 255 / 0.2);

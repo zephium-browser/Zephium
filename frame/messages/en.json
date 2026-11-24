@@ -4220,5 +4220,21 @@
   "agent_elsewhere": "The agent is working on {name}",
   "agent_elsewhere_waiting": "The agent needs you on {name}",
   "agent_elsewhere_some": "Agents are working on {count} other desks",
-  "agent_driving": "The agent is using this page"
+  "agent_driving": "The agent is using this page",
+  "desk_tools": "Desk tools",
+  "desk_tool_move": "Move",
+  "desk_tool_select": "Select",
+  "desk_add_note": "New note",
+  "desk_add_checklist": "New checklist",
+  "desk_add_table": "New table",
+  "desk_add_calendar": "New calendar",
+  "desk_tool_tidy": "Tidy",
+  "desk_tool_tidy_hint": "Put moved things back in order",
+  "desk_chosen": "{count} selected",
+  "desk_tool_remove": "Take off the desk",
+  "desk_tool_clear": "Clear selection",
+  "desk_element_remove": "Take {title} off the desk",
+  "desk_thing_not_made": "That couldn’t be made just now.",
+  "desk_thing_not_added": "It couldn’t be put on the desk. What you made is kept.",
+  "desk_thing_not_removed": "It couldn’t be taken off the desk."
 }

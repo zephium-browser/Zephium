@@ -82,6 +82,9 @@ it("tidy releases a thing to its original automatic lane", async () => {
     placement: place(saved),
     place: async () => ({ ok: true }),
     tidy,
+    things: () => [],
+    add: async () => ({ ok: true }),
+    remove: async () => ({ ok: true }),
   }));
   try {
     const desk = desks.placements("tidy");

@@ -35,6 +35,16 @@ describe("groundPath", () => {
     expect(groundPath(1000, 40, NOTCH)).toBe("M0 0H1000V40H0Z");
   });
 
+  it("raises a second notch into the foot, the top one turned half round", () => {
+    const foot: Notch = { width: 300, height: 48, radius: 16, flare: 12 };
+    expect(groundPath(1000, 800, NOTCH, [], foot)).toBe(
+      `M0 0H188${CONTOUR}H1000V800` +
+        "H662A12 12 0 0 1 650 788V768A16 16 0 0 0 634 752H366A16 16 0 0 0 350 768V788A12 12 0 0 1 338 800" +
+        "H0Z",
+    );
+    expect(groundPath(1000, 30, NOTCH, [], foot)).toBe("M0 0H1000V30H0Z");
+  });
+
   it("draws nothing before the page has a size", () => {
     expect(groundPath(0, 0, NOTCH)).toBe("");
   });

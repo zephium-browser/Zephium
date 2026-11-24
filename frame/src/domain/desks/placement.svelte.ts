@@ -1,29 +1,48 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { DeskPageId, WorkId } from "$shared/ipc/bindings";
 import type { DeskRefusal } from "./model";
 
-export type DeskThing = { search: string } | { request: WorkId } | { page: DeskPageId };
+export type DeskThing =
+  { search: string } | { request: WorkId } | { page: DeskPageId } | { element: string };
 export type DeskPlacement = { x: number; y: number };
 export type DeskMove = DeskPlacement & { thing: DeskThing };
+export type DeskElementKind = "note" | "checklist" | "table" | "calendar";
+/** Something the person put on the desk: the resource is a note or one of their objects. */
+export type DeskElement = {
+  element: string;
+  kind: DeskElementKind;
+  resource: string;
+  title: string;
+  placement: DeskPlacement | null;
+};
 
 type PlacementResult = { ok: true } | { ok: false; refusal: DeskRefusal };
 
 export interface DeskPlacementPort {
   placement(thing: DeskThing): DeskPlacement | undefined;
-  // Successful writes settle after this desk’s authoritative placement projection is updated.
+  things(): readonly DeskElement[];
+  // Successful writes settle after this desk’s authoritative projection is updated.
   place(changes: DeskMove[]): Promise<PlacementResult>;
   tidy(things: DeskThing[]): Promise<PlacementResult>;
+  add(kind: DeskElementKind, resource: string, at: DeskPlacement): Promise<PlacementResult>;
+  remove(element: string): Promise<PlacementResult>;
 }
 
 export const DESK_COORDINATE_LIMIT = 1_000_000;
 const PATCH_LIMIT = 64;
+export const DESK_ELEMENT_LIMIT = 256;
+const ID_CHARS = 128;
+const TITLE_CHARS = 200;
+const KINDS: readonly DeskElementKind[] = ["note", "checklist", "table", "calendar"];
 
 export const deskThingKey = (thing: DeskThing) =>
   "search" in thing
     ? `s:${thing.search}`
     : "request" in thing
       ? `g:${thing.request}`
-      : `page:${thing.page}`;
+      : "page" in thing
+        ? `page:${thing.page}`
+        : `e:${thing.element}`;
 
 function deskPoint({ x, y }: DeskPlacement): DeskPlacement {
   const clamp = (n: number) =>
@@ -31,26 +50,60 @@ function deskPoint({ x, y }: DeskPlacement): DeskPlacement {
   return { x: clamp(x), y: clamp(y) };
 }
 
+const validPoint = (point: DeskPlacement | null | undefined): point is DeskPlacement =>
+  !!point && Number.isSafeInteger(point.x) && Number.isSafeInteger(point.y);
+const validId = (id: unknown): id is string =>
+  typeof id === "string" && id.length > 0 && id.length <= ID_CHARS;
+
+/** What native says is on the desk, kept to what the frame can draw. */
+export function admitElements(list: readonly DeskElement[]): DeskElement[] {
+  const kept: DeskElement[] = [];
+  for (const one of list) {
+    if (kept.length >= DESK_ELEMENT_LIMIT) break;
+    if (!validId(one.element) || !validId(one.resource) || !KINDS.includes(one.kind)) continue;
+    if (kept.some((other) => other.element === one.element)) continue;
+    kept.push({
+      element: one.element,
+      kind: one.kind,
+      resource: one.resource,
+      title: typeof one.title === "string" ? one.title.slice(0, TITLE_CHARS) : "",
+      placement: validPoint(one.placement) ? deskPoint(one.placement) : null,
+    });
+  }
+  return kept;
+}
+
 type Change = { thing: DeskThing; point: DeskPlacement | null };
 type Patch = ReadonlyMap<string, Change>;
 const patch = (changes: Change[]): Patch =>
   new Map(changes.map((change) => [deskThingKey(change.thing), change]));
+type Adding = { kind: DeskElementKind; resource: string; at: DeskPlacement };
 
 export class DeskPlacements {
   private pending = $state.raw<Patch>(new SvelteMap());
   private next = $state.raw<Patch>(new SvelteMap());
   failure = $state<DeskRefusal | null>(null);
+  /** A resource made for the desk that native did not take: kept, and offered again. */
+  unattached = $state.raw<Adding | null>(null);
+  adding = $state(false);
+  private removing = new SvelteSet<string>();
 
   constructor(
     private readonly port: DeskPlacementPort | null,
     private readonly current = () => true,
   ) {}
 
+  get connected() {
+    return this.port !== null;
+  }
+
+  things: readonly DeskElement[] = $derived.by(() => admitElements(this.port?.things() ?? []));
+
   placement(thing: DeskThing): DeskPlacement | undefined {
+    if ("element" in thing)
+      return this.things.find((one) => one.element === thing.element)?.placement ?? undefined;
     const point = this.port?.placement(thing);
-    return point && Number.isSafeInteger(point.x) && Number.isSafeInteger(point.y)
-      ? deskPoint(point)
-      : undefined;
+    return validPoint(point) ? deskPoint(point) : undefined;
   }
 
   private preview(thing: DeskThing) {
@@ -77,6 +130,57 @@ export class DeskPlacements {
   tidy(things: DeskThing[]) {
     if (things.length > PATCH_LIMIT) return this.refuse("full");
     return this.queue(things.map((thing) => ({ thing, point: null })));
+  }
+
+  /** Puts a resource already made on the desk at `at`; a refusal keeps it to offer again. */
+  async add(kind: DeskElementKind, resource: string, at: DeskPlacement): Promise<boolean> {
+    if (!KINDS.includes(kind) || !validId(resource)) return this.refuse("invalid");
+    if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) return this.refuse("invalid");
+    const port = this.port;
+    if (!port || !this.current() || this.adding) return this.refuse("busy");
+    const asked = { kind, resource, at: deskPoint(at) };
+    if (this.things.length >= DESK_ELEMENT_LIMIT) {
+      this.unattached = asked;
+      return this.refuse("full");
+    }
+    this.adding = true;
+    this.failure = null;
+    this.unattached = null;
+    let result: PlacementResult;
+    try {
+      result = await port.add(asked.kind, asked.resource, asked.at);
+    } catch {
+      result = { ok: false, refusal: "unknown" };
+    } finally {
+      this.adding = false;
+    }
+    if (!this.current()) return false;
+    if (result.ok) return true;
+    this.unattached = asked;
+    return this.refuse(result.refusal);
+  }
+
+  retry() {
+    const again = this.unattached;
+    return again ? this.add(again.kind, again.resource, again.at) : Promise.resolve(false);
+  }
+
+  /** Takes a thing off the desk; what it shows is kept where it lives. */
+  async remove(element: string): Promise<boolean> {
+    const port = this.port;
+    if (!validId(element)) return this.refuse("invalid");
+    if (!port || !this.current() || this.removing.has(element)) return this.refuse("busy");
+    this.removing.add(element);
+    this.failure = null;
+    try {
+      const result = await port.remove(element);
+      if (!result.ok && this.current()) return this.refuse(result.refusal);
+      return result.ok;
+    } catch {
+      return this.current() ? this.refuse("unknown") : false;
+    } finally {
+      this.removing.delete(element);
+    }
   }
 
   private refuse(refusal: DeskRefusal) {

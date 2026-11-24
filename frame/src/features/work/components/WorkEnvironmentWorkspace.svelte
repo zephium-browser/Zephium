@@ -80,7 +80,7 @@
     ownPlaces,
   } from "../lib/project-environment-board";
   import type { BoardActions, DraftEdit } from "../lib/canvas-context";
-  import { OwnedObjects } from "$domain/resources";
+  import { OwnedObjects, blankObject } from "$domain/resources";
   import { ownedView } from "../lib/board/objects";
   import { objectHeight, objectWidth } from "../lib/board/object-size";
   import type { DraftView, ObjectActions, ObjectView, OwnedData } from "../lib/board/types";
@@ -121,7 +121,7 @@
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
   import { CanvasPlacing } from "../lib/workspace/placing.svelte";
-  import { dropSpot, freeSpot } from "../lib/free-space";
+  import { dropSpot, freeSpot } from "$shared/canvas";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
@@ -2085,25 +2085,7 @@
     if (kind === "note") return void createNote();
     if (busy || !session.snapshot) return;
     const environment = session.snapshot.id;
-    const [title, data]: [string, OwnedData] =
-      kind === "checklist"
-        ? [m.work_block_checklist(), { kind: "list", style: "todo", items: [] }]
-        : kind === "table"
-          ? [
-              m.work_block_table(),
-              {
-                kind: "sheet",
-                columns: [
-                  { label: m.work_block_name_column(), kind: "text" },
-                  { label: m.work_block_notes_column(), kind: "text" },
-                ],
-                rows: [],
-              },
-            ]
-          : [
-              m.work_block_calendar(),
-              { kind: "plan", steps: [], checkable: false, calendar: true },
-            ];
+    const { title, data } = blankObject(kind);
     const id = await owned.create(title, data);
     if (!id || environment !== session.snapshot?.id) return;
     const view = ownedView(id, title, data);

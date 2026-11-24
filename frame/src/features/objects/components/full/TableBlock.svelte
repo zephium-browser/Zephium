@@ -130,10 +130,10 @@
     gap: 10px;
     box-sizing: border-box;
     inline-size: 100%;
-    padding: 16px 14px 12px 18px;
+    padding: var(--object-plate-pad, 16px 14px 12px 18px);
     border-radius: var(--radius-card);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-raised);
+    background: var(--object-plate, var(--color-surface));
+    box-shadow: var(--object-plate-shadow, var(--shadow-raised));
     color: var(--color-text);
   }
 

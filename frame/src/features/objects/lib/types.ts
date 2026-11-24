@@ -302,6 +302,13 @@ export type SubjectView = ObjectBase & {
 };
 
 /** Everything an agent makes, or the person keeps, that stands on the desk as a thing. */
+/** One of the person's notes, as its Markdown. */
+export type NoteView = ObjectBase & {
+  kind: "note";
+  /** The note's Markdown, as its file holds it. */
+  markdown: string;
+};
+
 export type MadeView =
   | SubjectView
   | ProjectView

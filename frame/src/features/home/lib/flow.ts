@@ -1,5 +1,5 @@
 import type { Node } from "@xyflow/svelte";
-import type { Point } from "$shared/canvas";
+import type { Point, Rect } from "$shared/canvas";
 import { flowRoot, moved, type HomeNode, type Laid, type LaidLane } from "./layout";
 
 export type DeskNode = Node<{ item: HomeNode }>;
@@ -61,6 +61,19 @@ export function freeze(next: Laid, previous: Laid, dragging: ReadonlyMap<string,
   };
 }
 
+const PLATE = 14;
+
+/** The tinted layer a chosen thing stands on: all of it, a little room round, under its head. */
+function plate(lane: Rect, head: Rect) {
+  const px = (value: number) => `${Math.round(value)}px`;
+  return [
+    `--plate-x: ${px(lane.x - head.x - PLATE)}`,
+    `--plate-y: ${px(lane.y - head.y - PLATE)}`,
+    `--plate-w: ${px(lane.width + PLATE * 2)}`,
+    `--plate-h: ${px(lane.height + PLATE * 2)}`,
+  ].join("; ");
+}
+
 export function reconcile(
   laid: Laid,
   previous: DeskNode[],
@@ -110,16 +123,21 @@ export function reconcile(
         ? { x: item.box.x - head.box.x, y: item.box.y - head.box.y }
         : item.box;
     const old = existing.get(id);
+    const picked = isHead && selected.includes(id);
     const className = isHead
-      ? selected.includes(id)
+      ? picked
         ? "desk-head nopan desk-picked"
         : "desk-head nopan"
       : undefined;
+    const lane = picked ? groups.get(item.id) : undefined;
+    const style =
+      item.kind === "lines" ? "pointer-events: none" : lane ? plate(lane.box, item.box) : undefined;
     const { width, height } = item.box;
     if (
       old &&
       old.parentId === parentId &&
       old.class === className &&
+      old.style === style &&
       old.position.x === position.x &&
       old.position.y === position.y &&
       old.width === width &&
@@ -143,7 +161,7 @@ export function reconcile(
       selectable: false,
       focusable: false,
       zIndex: item.kind === "lines" ? 0 : isHead ? 1 : 3,
-      style: item.kind === "lines" ? "pointer-events: none" : undefined,
+      style,
     });
   }
   for (const item of laid.nodes) {

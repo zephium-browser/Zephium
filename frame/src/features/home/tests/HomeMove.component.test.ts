@@ -81,6 +81,9 @@ async function stage(home = model(), width = 1440, height = 900, refusal = false
     place,
     tidy,
     placement: (thing) => saved.get(deskThingKey(thing)),
+    things: () => [],
+    add: async () => ({ ok: true }) as const,
+    remove: async () => ({ ok: true }) as const,
   }));
   const placements = desks.placements("move-test");
   let view: Viewport = { x: 0, y: 0, zoom: 1 };

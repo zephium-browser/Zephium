@@ -64,19 +64,46 @@ export function roundedRect(x: number, y: number, w: number, h: number, r: numbe
   ].join("");
 }
 
+/** The same notch rising into the bottom edge, traced right to left: the
+ *  top one turned half round. */
+function footContour(width: number, height: number, notch: Notch): string {
+  const cut = contour(width, height, notch);
+  if (!cut) return "";
+  const turned = cut.path.replace(
+    /A([\d.]+) ([\d.]+) 0 0 ([01]) (-?[\d.]+) (-?[\d.]+)|([VH])(-?[\d.]+)/gu,
+    (
+      _all,
+      rx?: string,
+      ry?: string,
+      sweep?: string,
+      x?: string,
+      y?: string,
+      axis?: string,
+      at?: string,
+    ) =>
+      axis
+        ? `${axis}${n((axis === "V" ? height : width) - Number(at))}`
+        : `A${rx} ${ry} 0 0 ${sweep} ${n(width - Number(x))} ${n(height - Number(y))}`,
+  );
+  return `H${n(width - cut.foot)}${turned}`;
+}
+
 /** The ground's outline as an SVG path to fill even-odd: the page less the
- *  notch in its top edge, less every opening given. Nothing before the page
- *  has a size; a notch it has no room for is left out. */
+ *  notch in its top edge and the one rising into its foot, less every
+ *  opening given. Nothing before the page has a size; a notch it has no
+ *  room for is left out. */
 export function groundPath(
   width: number,
   height: number,
   notch: Notch,
   openings: readonly string[] = [],
+  foot: Notch | null = null,
 ): string {
   if (width <= 0 || height <= 0) return "";
   const cut = contour(width, height, notch);
   const top = cut ? `H${cut.foot}${cut.path}` : "";
-  return `M0 0${top}H${width}V${height}H0Z${openings.join("")}`;
+  const bottom = foot ? footContour(width, height, foot) : "";
+  return `M0 0${top}H${width}V${height}${bottom}H0Z${openings.join("")}`;
 }
 
 /** The notch alone as a closed shape, shut along the top edge, for drawing

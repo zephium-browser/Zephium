@@ -38,11 +38,26 @@
   const NOTCH: Notch = { width: 720, height: 52, radius: 20, flare: 16 };
   /** The band at the top that moves the window. */
   const TOP = NOTCH.height;
+  /** The notch the desk's tools stand in, rising from the window's foot. */
+  const FOOT = { height: 52, radius: 20, flare: 16, inset: 4 };
 
   let width = $state(0);
   let height = $state(0);
   let fieldWidth = $derived(notchWidth(width, NOTCH));
-  let sheet = $derived(groundPath(width, height, NOTCH));
+  let tools = $state.raw<Snippet | null>(null);
+  let toolsWidth = $state(0);
+  let foot = $derived<Notch | null>(
+    tools && toolsWidth > 0
+      ? {
+          width: toolsWidth + FOOT.inset * 2,
+          height: FOOT.height,
+          radius: FOOT.radius,
+          flare: FOOT.flare,
+        }
+      : null,
+  );
+  let footWidth = $derived(foot ? notchWidth(width, foot) : 0);
+  let sheet = $derived(groundPath(width, height, NOTCH, [], foot));
   // The frame the grain's pools stand in: the desk's own middle.
   const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
   // The dots are the desk's: they follow the camera the canvas reports, and
@@ -62,6 +77,9 @@
     },
     onwork(next) {
       if (!same(work, next)) work = next && { ...next };
+    },
+    tools(next) {
+      tools = next;
     },
   };
   let camera = $derived<DeskCamera | null>(docked && view && work ? { view, work } : null);
@@ -152,6 +170,14 @@
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
 
+  {#if tools}<div
+      class="tools"
+      style:height={`${FOOT.height}px`}
+      style:max-width={`${Math.max(0, footWidth - FOOT.inset * 2)}px`}
+    >
+      <div class="tools-row" bind:clientWidth={toolsWidth}>{@render tools()}</div>
+    </div>{/if}
+
   <div
     class="field"
     data-mode={mode}
@@ -233,6 +259,24 @@
     position: relative;
     flex: 1;
     min-inline-size: 0;
+    block-size: 100%;
+  }
+
+  /* The tools are the window's too: they stand in the notch rising from its foot. */
+  .tools {
+    position: absolute;
+    z-index: 3;
+    inset-block-end: 0;
+    inset-inline: 0;
+    display: flex;
+    justify-content: center;
+    margin-inline: auto;
+    inline-size: max-content;
+  }
+
+  .tools-row {
+    display: flex;
+    align-items: center;
     block-size: 100%;
   }
 

@@ -1,6 +1,6 @@
 import type { WorkPicture } from "$domain/resources";
 import type { IconRef } from "$shared/ipc/bindings";
-import type { MadeView, ObjectBase, PictureView } from "$features/objects";
+import type { MadeView, NoteView, ObjectBase, PictureView } from "$features/objects";
 import type {
   ArtifactContent,
   DocumentNodeView,
@@ -165,6 +165,7 @@ export type {
   DraftView,
   ListView,
   MediaView,
+  NoteView,
   ObjectActions,
   OwnedData,
   PickFrom,
@@ -190,12 +191,6 @@ export type PageObjectView = ObjectBase & {
   icon?: IconRef | null;
   /** The agent is on it right now. */
   live?: boolean;
-};
-
-export type NoteView = ObjectBase & {
-  kind: "note";
-  /** The note's Markdown, as its file holds it. */
-  markdown: string;
 };
 
 type FileKind = "image" | "pdf" | "text" | "code" | "other";

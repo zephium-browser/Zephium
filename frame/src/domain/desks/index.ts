@@ -14,6 +14,8 @@ export { deskRefusalText } from "./words";
 export {
   DESK_COORDINATE_LIMIT,
   deskThingKey,
+  type DeskElement,
+  type DeskElementKind,
   type DeskMove,
   type DeskPlacement,
   type DeskPlacementPort,

@@ -1,25 +1,52 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import * as m from "$shared/i18n/messages";
-  import type { NoteView, ObjectActions } from "../../lib/board/types";
-  import { Inline, noteBlocks } from "$features/objects";
+  import type { NoteView, ObjectActions } from "../../lib/types";
+  import { noteBlocks } from "../../lib/markdown";
+  import Inline from "./Inline.svelte";
   /**
    * Words written on the canvas itself: no card. Click to write, and the text
    * grows as it is written; it is Markdown in the notes store underneath.
    */
-  let { object, actions = {} }: { object: NoteView; actions?: ObjectActions } = $props();
+  let {
+    object,
+    actions = {},
+    titled = false,
+    start = false,
+  }: {
+    object: NoteView;
+    actions?: ObjectActions;
+    /** Its title stands above it, so a first heading of the same words is not said twice. */
+    titled?: boolean;
+    /** Opens to write in at once, its first line chosen to be typed over. */
+    start?: boolean;
+  } = $props();
   let editing = $state(false);
   let draft = $state("");
   let field = $state<HTMLTextAreaElement>();
-  const parts = $derived(noteBlocks(object.markdown));
-  async function begin() {
+  const parts = $derived.by(() => {
+    const all = noteBlocks(object.markdown);
+    const first = all[0];
+    return titled && first?.kind === "heading" && first.text.trim() === object.title?.trim()
+      ? all.slice(1)
+      : all;
+  });
+  async function begin(choose = false) {
     if (!actions.write) return;
     draft = object.markdown;
     editing = true;
     await tick();
-    field?.focus();
+    field?.focus({ preventScroll: true });
     grow();
+    const line = /^#+[ \t]*(.*)$/mu.exec(draft);
+    if (choose && line) {
+      const from = line.index + line[0].length - line[1]!.length;
+      field?.setSelectionRange(from, from + line[1]!.length);
+    }
   }
+  onMount(() => {
+    if (start) void begin(true);
+  });
   function end() {
     editing = false;
     if (draft !== object.markdown) actions.write?.(object.id, draft);
@@ -43,6 +70,7 @@
       onkeydown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           field?.blur();
         }
       }}></textarea>
@@ -52,7 +80,7 @@
       class="text"
       role={actions.write ? "button" : undefined}
       tabindex={actions.write ? 0 : undefined}
-      onclick={begin}
+      onclick={() => begin()}
       onkeydown={(event) => {
         if (event.key === "Enter") void begin();
       }}

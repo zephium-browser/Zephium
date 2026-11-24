@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { CLEARANCE, dropSpot, touches } from "../lib/free-space";
+import { CLEARANCE, dropSpot, touches } from "$shared/canvas";
 import { environmentStages, ownPlaces } from "../lib/project-environment-board";
 import { reconcileNodes, type CanvasItem } from "../lib/canvas-model";
 import { projection, snapshot } from "./environment-fixtures";

@@ -9,4 +9,4 @@ export type {
 } from "$shared/ipc/bindings";
 export { mediaUrl, mediaSize, pageFrameUrl, pictureUrl, recordMediaUrl } from "./media";
 export type { MediaAssetV1, WorkPicture } from "./media";
-export { OwnedObjects } from "./owned-objects";
+export { OwnedObjects, blankObject } from "./owned-objects";
