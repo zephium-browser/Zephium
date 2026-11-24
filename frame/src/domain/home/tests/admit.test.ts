@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MapEntry_Serialize, TabView } from "$shared/ipc/bindings";
+import type { HomeDeskPageV1, HomeDeskV1, MapEntry_Serialize, TabView } from "$shared/ipc/bindings";
 import {
   also,
   children,
@@ -18,7 +18,7 @@ import {
   wireSearch,
   type Wire,
 } from "$shared/testing/home-wire";
-import { fromSnapshot } from "../admit";
+import { fromSnapshot, MAX_KEPT_PAGES } from "../admit";
 import {
   clean,
   fitIcon,
@@ -557,4 +557,74 @@ describe("the pictures and icons native holds", () => {
     expect(placeOf(shown).icon).toBeNull();
     expect(shown.also[0]!.picture).toBeNull();
   });
+});
+
+const keptPage = (
+  id: string,
+  search: string,
+  fields: Partial<HomeDeskPageV1> = {},
+): HomeDeskPageV1 => ({
+  id,
+  parent: "root-page",
+  search,
+  tab: null,
+  closed: true,
+  slot: null,
+  entry: null,
+  title: id,
+  host: "example.com",
+  picture: null,
+  ...fields,
+});
+const keptDesk = (pages: HomeDeskPageV1[]): HomeDeskV1 => ({
+  id: "desk-id",
+  pages,
+  pictures_dropped: false,
+  held: 0,
+  unreadable: 0,
+  assets: [],
+});
+
+it("uses durable page ids, retains open transient pages, and keeps the results root separate", () => {
+  const search = wireSearch({
+    id: "search",
+    text: "example",
+    at: NOW,
+    kind: "other",
+    pages: [opened(null, "Transient tab", "example.com", "open")],
+  });
+  const desk = keptDesk([
+    keptPage("root-page", search.id, { parent: null }),
+    keptPage("closed-page", search.id),
+  ]);
+  const live = tab("open", "Transient tab");
+  const item = fromSnapshot(
+    { ...snapshot([search]), desk },
+    { tabs: new Map([[live.id, live]]) },
+    NOW,
+  ).today.entries[0];
+  expect(item?.kind).toBe("pages");
+  if (item?.kind !== "pages") throw new Error("search missing");
+  expect(item.pages.map(({ id, tab }) => [id, tab])).toEqual([
+    ["closed-page", null],
+    ["1", "open"],
+  ]);
+});
+
+it("keeps the stable address page and bounds saved page projection", () => {
+  const address = wireSearch({ id: "address", text: "example.com", at: NOW, kind: "address" });
+  const search = wireSearch({ id: "search", text: "example", at: NOW, kind: "other" });
+  const desk = keptDesk([
+    keptPage("address-page", address.id, { parent: null }),
+    ...many(MAX_KEPT_PAGES, (index) => keptPage(`page-${index}`, search.id)),
+  ]);
+  const [addressEntry, searchEntry] = fromSnapshot(
+    { ...snapshot([address, search]), desk },
+    {},
+    NOW,
+  ).today.entries;
+  expect(addressEntry).toMatchObject({ kind: "address", id: "address", page: "address-page" });
+  expect(searchEntry?.kind).toBe("pages");
+  if (searchEntry?.kind !== "pages") throw new Error("search missing");
+  expect(searchEntry.pages).toHaveLength(MAX_KEPT_PAGES - 1);
 });

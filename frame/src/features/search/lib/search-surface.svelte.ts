@@ -4,7 +4,12 @@ import { tick, untrack } from "svelte";
 import type { IconSvgElement } from "@hugeicons/svelte";
 import { CheckListIcon, Clock01Icon, Home01Icon } from "@hugeicons/core-free-icons";
 import * as m from "$shared/i18n/messages";
-import type { PanelState, SearchResult, ToolKind } from "$shared/ipc/bindings";
+import type {
+  OperationDisposition,
+  PanelState,
+  SearchResult,
+  ToolKind,
+} from "$shared/ipc/bindings";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
@@ -79,6 +84,7 @@ export function createSearchSurface(options: {
   captureKeys?: string[];
   /** The presentation offers only sites: no destinations and no capture. */
   sitesOnly?: () => boolean;
+  watchDesk?: () => ((disposition: OperationDisposition | null) => boolean) | undefined;
   /** Home is on: what it holds is offered, and a search may start a map there. */
   home?: {
     suggest: (query: string) => readonly HomeSuggestion[];
@@ -316,17 +322,20 @@ export function createSearchSurface(options: {
     background = background && !anchored && !options.sitesOnly?.() && !!addressOf(row);
     running = true;
     failed = false;
+    const deskResult = options.watchDesk?.();
     try {
       const admission = anchored
         ? await settle(
             commands.newtabRun(row.result.action, plain ? { ...expected, plain: true } : expected),
           )
         : await commands.launcherRun(row.result.action, expected, background);
+      const observed = "disposition" in admission && deskResult?.(admission.disposition);
       if (disposed) return;
       const rejected =
-        "accepted" in admission
+        !observed &&
+        ("accepted" in admission
           ? !admission.accepted
-          : admission.outcome === "failed" || admission.outcome === "rejected";
+          : admission.outcome === "failed" || admission.outcome === "rejected");
       running = false;
       const mapped =
         "disposition" in admission && admission.disposition?.reason === "home_map_started";

@@ -134,6 +134,7 @@ export type Search =
 export type Address = {
   kind: "address";
   id: string;
+  page?: string;
   at: number;
   host: string;
   title: string;

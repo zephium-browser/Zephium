@@ -2,9 +2,11 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
+  import HomeEntry from "./HomeEntry.svelte";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
-  import { Add01Icon, Cancel01Icon, GridViewIcon, DeskIcon } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
@@ -31,6 +33,9 @@
     switcher,
     spaces = true,
     roomy = false,
+    deskRequest,
+    onDeskClose,
+    onDeskSelect,
   }: {
     entries: TabView[];
     /** Tabs the expanded list shows a close button for. */
@@ -43,6 +48,9 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
+    deskRequest?: { serial: number; create?: () => boolean } | null;
+    onDeskClose?: (opened?: boolean) => void;
+    onDeskSelect?: (id: string) => void;
   } = $props();
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {
@@ -84,7 +92,7 @@
   $effect(() => {
     const id = tabs.activeSpaceId();
     const nodes = tabs.sidebarNodes();
-    const all = tabs.tabs();
+    const all = tabs.tabs().filter((tab) => desks.shows(tab));
     const active = tabs.activeId();
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
@@ -114,12 +122,22 @@
     });
   });
   let homed = $derived(tabs.homeOn());
-  let shown = $derived(homed ? homeRailTabs(entries, tabs.activeId()) : entries);
+  let shown = $derived(
+    homed
+      ? homeRailTabs(
+          entries.filter((tab) => desks.shows(tab)),
+          tabs.activeId(),
+        )
+      : entries,
+  );
+  const detachedDesk = $derived(homed && !shown.some((tab) => tab.home));
   let shape = $derived(shown.map((tab) => tab.id).join(" "));
   $effect.pre(() => {
     void shape;
     untrack(() => {
       motion.capture(list);
+      const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
+      if (dragged && !desks.shows(dragged)) drag.abandon();
       drag.landed();
     });
   });
@@ -151,22 +169,30 @@
     data-zephium-projection-revision={tab.projection_revision}
     data-audio-host
   >
-    <button
-      type="button"
-      class="rail-item"
-      data-plate
-      title={home ? m.desk_name() : tab.title || m.untitled_tab()}
-      aria-current={active ? "page" : undefined}
-      aria-label={home ? m.desk_name() : tab.title || m.untitled_tab()}
-      oncontextmenu={(event) => handleContextMenu(event, tab)}
-      onpointerdown={(event) => drag.down(event, tab.id)}
-      onpointermove={(event) => drag.move(event)}
-      onpointerup={(event) => drag.up(event)}
-      onpointercancel={(event) => drag.cancel(event)}
-      onclick={() => !drag.swallowClick() && onSelect(tab.id)}
-      {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
-    >
-      {#if home}<Icon icon={DeskIcon} size={16} />{:else}<FavIcon
+    {#if home}
+      <HomeEntry
+        rail
+        onSelect={onDeskSelect ?? onSelect}
+        request={deskRequest}
+        onclose={onDeskClose}
+      />
+    {:else}
+      <button
+        type="button"
+        class="rail-item"
+        data-plate
+        title={tab.title || m.untitled_tab()}
+        aria-current={active ? "page" : undefined}
+        aria-label={tab.title || m.untitled_tab()}
+        oncontextmenu={(event) => handleContextMenu(event, tab)}
+        onpointerdown={(event) => drag.down(event, tab.id)}
+        onpointermove={(event) => drag.move(event)}
+        onpointerup={(event) => drag.up(event)}
+        onpointercancel={(event) => drag.cancel(event)}
+        onclick={() => !drag.swallowClick() && onSelect(tab.id)}
+        {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
+      >
+        <FavIcon
           image={favicons.image(tab.icon)}
           tone={favicons.tone(tab.icon)}
           loading={tab.loading}
@@ -174,9 +200,10 @@
           size={16}
           fallback={tabFallbackIcon(tab.content)}
           notched={!!tab.audio}
-        />{/if}
-      <span data-zephium-tab-label class="sr-only">{tab.title}</span>
-    </button>
+        />
+      </button>
+    {/if}
+    <span data-zephium-tab-label class="sr-only" aria-hidden="true">{tab.title}</span>
     {#if tab.capture}<span class="rail-capture"
         ><CaptureControl
           badge
@@ -231,6 +258,14 @@
         role="list"
         aria-label={m.open_tabs()}
       >
+        {#if detachedDesk}<li>
+            <HomeEntry
+              rail
+              onSelect={onDeskSelect ?? onSelect}
+              request={deskRequest}
+              onclose={onDeskClose}
+            />
+          </li>{/if}
         {#each shown as tab (tab.id)}{@render row(tab)}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>

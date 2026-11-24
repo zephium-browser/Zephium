@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, type Component, type ComponentProps } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
   import type { MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
@@ -15,7 +16,7 @@
   } from "$domain/home";
   import { favicons } from "$domain/favicons";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
+  import { desks, deskRefusalText, type DeskRefusal } from "$domain/desks";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
@@ -85,12 +86,26 @@
   });
   // A search that arrived while Home was drawn: its results page may stand in for it, once.
   let fresh = $state.raw<{ search: string; acted: boolean } | null>(null);
-  const resulted: Record<string, true> = {};
+  const resulted = new SvelteSet<string>();
+  let previousDesk: string | null = null;
+  let desk = $derived(home.deskId());
   $effect.pre(() => {
     if (!home.ready()) return;
+    const active = desk;
     const newest = model.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
     const held = new Set(entries.map((entry) => entry.id));
     untrack(() => {
+      if (active !== previousDesk) {
+        previousDesk = active;
+        front.reset();
+        fresh = null;
+        marked = null;
+        notice = null;
+        pageRefusal = null;
+        reopenSerial++;
+        reopening = false;
+        resulted.clear();
+      }
       if (front.follow(newest, held) && newest) fresh = { search: newest, acted: false };
     });
   });
@@ -114,11 +129,11 @@
   // A map that found nothing to draw leaves its results page to show, once, and only untouched.
   $effect(() => {
     const waiting = fresh;
-    if (!waiting || waiting.acted || resulted[waiting.search]) return;
+    if (!waiting || waiting.acted || untrack(() => resulted.has(waiting.search))) return;
     if (front.lead !== waiting.search) return;
     const search = entries.find((entry) => entry.id === waiting.search);
     if (!search || search.kind === "address" || !nothingDrawn(search)) return;
-    resulted[waiting.search] = true;
+    resulted.add(waiting.search);
     void home.openResults(waiting.search);
   });
 
@@ -136,6 +151,9 @@
   });
 
   let notice = $state<Refused | null>(null);
+  let pageRefusal = $state<DeskRefusal | null>(null);
+  let reopening = $state(false);
+  let reopenSerial = 0;
   const said = (refused: Refused | null) => {
     notice = refused;
   };
@@ -144,6 +162,7 @@
   const find = (id: string) => entries.find((entry) => entry.id === id);
   function act(intent: HomeIntent) {
     notice = null;
+    pageRefusal = null;
     switch (intent.kind) {
       case "row":
         return opening(intent.search, { kind: "entry", id: intent.row });
@@ -161,23 +180,25 @@
         );
       case "result":
         return opening(intent.search, { kind: "also", index: Number(intent.result) }, 0);
-      case "results":
-        return void home.openResults(intent.search).then(said);
+      case "results": {
+        const page = home.savedRoot(intent.search);
+        return page ? reopen(page) : void home.openResults(intent.search).then(said);
+      }
       case "page": {
         const entry = find(intent.search);
         const page =
           entry && entry.kind !== "address"
             ? entry.pages.find((one) => one.id === intent.page)
             : undefined;
-        if (page?.tab) tabs.activate(page.tab);
-        else if (page) reopen(page.id);
+        if (page && home.isKeptPage(intent.search, page.id)) reopen(page.id);
+        else if (page?.tab) tabs.activate(page.tab);
         return;
       }
       case "address": {
         const entry = find(intent.entry);
         if (entry?.kind !== "address") return;
-        if (entry.tab) tabs.activate(entry.tab);
-        else reopen(entry.id);
+        if (entry.page) reopen(entry.page);
+        else if (entry.tab) tabs.activate(entry.tab);
         return;
       }
       case "forget":
@@ -194,9 +215,13 @@
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
-    if (!desks.available) return;
-    void desks.openPage(page).then((done) => {
-      if (!done.ok) notice = done.refusal === "gone" ? "gone" : "unavailable";
+    if (!desk || !kept || !desks.available || reopening) return;
+    reopening = true;
+    const serial = ++reopenSerial;
+    void desks.openPage(desk, page).then((done) => {
+      if (serial !== reopenSerial) return;
+      reopening = false;
+      if (!done.ok && "refusal" in done) pageRefusal = done.refusal;
     });
   };
 
@@ -264,26 +289,26 @@
 <div class="home" style:--home-top={`${top}px`} style:--home-foot={`${foot}px`}>
   {#if searched}
     <div class="canvas">
-      {#if Canvas}<Canvas
-          home={model}
-          open={front.open}
-          lead={front.lead}
-          centre={front.centre}
-          {marked}
-          onopen={(search) => {
-            marked = null;
-            front.choose(search);
-          }}
-          onintent={act}
-          {mark}
-          saved={(search) => desks.mark(search)}
-          inset={{ top, bottom: foot }}
-          {rest}
-          rested={front.rested}
-          onready={ready}
-          {onviewport}
-          {onwork}
-        />{/if}
+      {#if Canvas}{#key desk}<Canvas
+            home={model}
+            open={front.open}
+            lead={front.lead}
+            centre={front.centre}
+            {marked}
+            onopen={(search) => {
+              marked = null;
+              front.choose(search);
+            }}
+            onintent={act}
+            {mark}
+            saved={home.searchMark}
+            inset={{ top, bottom: foot }}
+            {rest}
+            rested={front.rested}
+            onready={ready}
+            {onviewport}
+            {onwork}
+          />{/key}{/if}
     </div>
   {/if}
   {#if failed}
@@ -297,6 +322,10 @@
         }}>{m.home_try_again()}</button
       >
     </p>
+  {:else if pageRefusal}
+    <p class="status" role="status"><span>{deskRefusalText[pageRefusal]()}</span></p>
+  {:else if reopening}
+    <p class="status" role="status"><span>{m.desk_waiting()}</span></p>
   {:else if notice}
     <p class="status" role="status"><span>{NOTICE[notice]()}</span></p>
   {:else if !kept}

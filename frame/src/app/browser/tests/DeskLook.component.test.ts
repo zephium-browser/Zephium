@@ -1,21 +1,36 @@
 import "$styles/global.css";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, assert, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
-import type { ItemsState, SidebarNodeView, TabView } from "$shared/ipc/bindings";
+import { page, userEvent } from "vitest/browser";
+import type {
+  DeskIntentV1,
+  DeskResponseV1,
+  HomeDeskV1,
+  ItemsState,
+  SidebarNodeView,
+  TabView,
+} from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { favicons } from "$domain/favicons";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { uiCommands } from "$domain/ui-commands";
 import { init as showing } from "$session/home-show.svelte";
 import * as sidebar from "$session/sidebar-mode.svelte";
 import * as motion from "$session/motion.svelte";
 import * as fixture from "$shared/testing/home-scenes";
+import { deskScene } from "$shared/testing/desk-scenes";
+import { wireSearch } from "$shared/testing/home-wire";
 import { picturedWire } from "$shared/testing/home-pictures";
 import Shell from "../Shell.svelte";
 
-const native = vi.hoisted(() => ({ searches: [] as unknown[] }));
+const native = vi.hoisted(() => ({
+  searches: [] as unknown[],
+  desk: null as HomeDeskV1 | null,
+  deskCall: vi.fn<(intent: DeskIntentV1) => Promise<DeskResponseV1>>(),
+  chromeModal: vi.fn(async (_open: boolean) => {}),
+}));
 
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
 // A test page cannot serve the preview scheme: its pictures arrive as data addresses.
@@ -45,7 +60,9 @@ vi.mock("$shared/ipc/bindings", async () => {
       status: "ok" as const,
       data: { today: 0, last7Days: 0, days: [0, 0, 0, 0, 0, 0, 0] },
     }),
-    homeSnapshot: async () => snapshot(native.searches as never) as never,
+    deskCall: native.deskCall,
+    chromeModal: native.chromeModal,
+    homeSnapshot: async () => ({ ...snapshot(native.searches as never), desk: native.desk }),
     homeOpenTarget: accepted,
     homeOpenResults: accepted,
     homeFocusSearch: accepted,
@@ -59,10 +76,15 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   native.searches = [];
+  native.desk = null;
+  native.deskCall.mockReset();
+  native.deskCall.mockResolvedValue({ kind: "error", error: "unavailable" });
+  native.chromeModal.mockClear();
   icons = [];
 });
 afterEach(() => {
-  sidebar.setMode("default");
+  sidebar.adoptMode("default");
+  uiCommands.dispose();
   favicons.dispose();
   surface.dispose();
   tabs.dispose();
@@ -109,8 +131,9 @@ function holding(wires: fixture.Wire[]) {
   native.searches = held.wires;
   icons = held.icons;
 }
-async function open(options: { active?: string; tabs?: TabView[] } = {}) {
+async function open(options: { active?: string; tabs?: TabView[]; private?: boolean } = {}) {
   await surface.init();
+  await uiCommands.init();
   await tabs.init();
   await favicons.init();
   emitNativeEvent("favicons", { surface: "chrome", profile_id: "profile-a", entries: icons });
@@ -127,7 +150,7 @@ async function open(options: { active?: string; tabs?: TabView[] } = {}) {
   }));
   const items: ItemsState = {
     projection_revision: revision(projection),
-    profile: { id: "profile-a", name: "Personal", kind: "default" },
+    profile: { id: "profile-a", name: "Personal", kind: options.private ? "incognito" : "default" },
     spaces: [spaceFixture("space-a", "Personal")],
     active_space_id: "space-a",
     nodes,
@@ -261,3 +284,225 @@ for (const theme of ["light", "dark"])
       await settle();
       await snap("page", theme, width);
     }, 120_000);
+
+const SHELF = "Desks in Personal";
+const TOGGLE = "Desks in this Space";
+const find = () => page.getByRole("searchbox", { name: "Find a desk" });
+const deskRow = (name: string) => page.getByRole("button", { name: new RegExp(`^${name} `) });
+
+function useShelf() {
+  const scene = deskScene(undefined, undefined, { space: "space-a" });
+  native.deskCall.mockImplementation(scene.call);
+  return scene;
+}
+
+test("uses the desk shelf by keyboard to find, rename, and ask again only on request", async () => {
+  useShelf();
+  await page.viewport(1440, 900);
+  await open();
+  await expect
+    .element(page.getByRole("button", { name: "Lisbon in March", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("combobox", { name: "Search the web or enter an address" }))
+    .toHaveFocus();
+  const toggle = page.getByRole("button", { name: TOGGLE });
+  toggle.element().focus();
+  await expect.element(toggle).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(find()).toHaveFocus();
+
+  await userEvent.keyboard("hob");
+  await expect
+    .poll(() => native.deskCall.mock.calls.some(([intent]) => intent.kind === "find"))
+    .toBe(true);
+  const kitchen = deskRow("Kitchen");
+  await expect.element(kitchen).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(kitchen).toHaveFocus();
+  await userEvent.keyboard("{F2}");
+  const rename = page.getByRole("textbox", { name: "Name of this desk" });
+  await expect.element(rename).toHaveFocus();
+  await userEvent.keyboard("Kitchen planning");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() =>
+      native.deskCall.mock.calls.some(
+        ([intent]) => intent.kind === "rename" && intent.title === "Kitchen planning",
+      ),
+    )
+    .toBe(true);
+
+  const renamed = deskRow("Kitchen planning");
+  await expect.element(renamed).toBeVisible();
+  renamed.element().focus();
+  await expect.element(renamed).toHaveFocus();
+  await userEvent.keyboard("{Delete}");
+  const question = page.getByRole("group", { name: "Delete “Kitchen planning”?" });
+  await expect.element(question).toBeVisible();
+  await expect.element(question.getByRole("button", { name: "Keep" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(question).not.toBeInTheDocument();
+  expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "delete")).toHaveLength(0);
+
+  await expect.element(renamed).toHaveFocus();
+  await userEvent.keyboard("{Delete}");
+  await expect.element(question).toBeVisible();
+  await expect.element(question.getByRole("button", { name: "Keep" })).toHaveFocus();
+  await userEvent.keyboard(navigator.platform.includes("Mac") ? "{Alt>}{Tab}{/Alt}" : "{Tab}");
+  await expect.element(question.getByRole("button", { name: "Delete desk" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(renamed).not.toBeInTheDocument();
+  const intents = native.deskCall.mock.calls.map(([intent]) => intent);
+  expect(intents.filter((intent) => intent.kind === "confirm_delete")).toHaveLength(2);
+  expect(intents.filter((intent) => intent.kind === "delete")).toEqual([
+    { kind: "delete", id: expect.any(String), confirmation: "2" },
+  ]);
+});
+
+test("shows held desks and keeps a running refusal distinct from a changed confirmation", async () => {
+  const scene = useShelf();
+  await open();
+  await page.getByRole("button", { name: TOGGLE }).click();
+  await page.getByRole("button", { name: "2 desks to sort out" }).click();
+  await expect.element(page.getByText("Reading list", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("A desk without a name", { exact: true })).toBeVisible();
+  expect(page.getByRole("button", { name: "Move here" }).elements()).toHaveLength(1);
+  await page.getByRole("button", { name: "Back to desks" }).click();
+
+  const desk = deskRow("Kitchen");
+  await expect.element(desk).toBeVisible();
+  desk.element().focus();
+  await expect.element(desk).toHaveFocus();
+  const question = page.getByRole("group", { name: "Delete “Kitchen”?" });
+  const confirm = question.getByRole("button", { name: "Delete desk", exact: true });
+  await userEvent.keyboard("{Delete}");
+  scene.refuse("delete", "running");
+  await confirm.click();
+  await expect
+    .element(page.getByText("Something on this desk is still working, so nothing was deleted."))
+    .toBeVisible();
+  expect(
+    native.deskCall.mock.calls.filter(([intent]) => intent.kind === "confirm_delete"),
+  ).toHaveLength(1);
+
+  const retry = page.getByRole("button", { name: "Ask again" });
+  await expect.element(retry).toHaveFocus();
+  await retry.click();
+  await expect.element(question).toBeVisible();
+  expect(
+    native.deskCall.mock.calls
+      .map(([intent]) => intent.kind)
+      .filter((kind) => kind === "confirm_delete" || kind === "delete"),
+  ).toEqual(["confirm_delete", "delete", "confirm_delete"]);
+  scene.refuse("delete", "conflict");
+  await confirm.click();
+  await expect
+    .element(page.getByText("This desk changed after you asked, so nothing was deleted."))
+    .toBeVisible();
+  await expect.element(desk).toBeVisible();
+});
+
+test("draws the new desk snapshot and hides tabs from the desk left behind", async () => {
+  const scene = useShelf();
+  const roster = await scene.call({ kind: "list", after: null, limit: 2 });
+  assert(roster.kind === "listed" && roster.selected && roster.desks[1]);
+  const oldDesk = roster.selected;
+  const newDesk = roster.desks[1].id;
+  const wire = (id: string, text: string) =>
+    wireSearch({ id, text, at: Date.now(), kind: "other" });
+  const setDesk = (id: string) => {
+    native.desk = { id, pages: [], pictures_dropped: false, held: 0, unreadable: 0, assets: [] };
+    native.searches = id === oldDesk ? [wire("old", "Old search")] : [wire("new", "New search")];
+  };
+  setDesk(oldDesk);
+  native.deskCall.mockImplementation(async (intent) => {
+    const reply = await scene.call(intent);
+    if (intent.kind === "open" && reply.kind === "selected") {
+      setDesk(reply.id);
+      emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
+    }
+    return reply;
+  });
+  await open({
+    tabs: [
+      TABS[0]!,
+      tabFixture({ id: "old", title: "Old tab", desk_id: oldDesk }),
+      tabFixture({ id: "new", title: "New tab", desk_id: newDesk }),
+      tabFixture({ id: "loose", title: "Ordinary tab" }),
+    ],
+  });
+  const oldTab = page.getByRole("button", { name: "Old tab", exact: true });
+  const newTab = page.getByRole("button", { name: "New tab", exact: true });
+  const ordinaryTab = page.getByRole("button", { name: "Ordinary tab", exact: true });
+  await expect.element(oldTab).toBeVisible();
+  await expect.element(ordinaryTab).toBeVisible();
+  await expect.poll(() => document.querySelector('[data-zephium-tab-id="new"]')).toBeNull();
+  const oldSearch = page.getByText("Old search", { exact: true }).first();
+  await expect.element(oldSearch).toBeVisible();
+  await page.getByRole("button", { name: TOGGLE }).click();
+  await deskRow("standing desk under 400").click();
+  await expect.element(page.getByText("New search", { exact: true }).first()).toBeVisible();
+  await expect.element(oldSearch).not.toBeInTheDocument();
+  await expect.element(newTab).toBeVisible();
+  await expect.element(ordinaryTab).toBeVisible();
+  await expect.poll(() => document.querySelector('[data-zephium-tab-id="old"]')).toBeNull();
+  expect(tabs.tabs().map((tab) => tab.id)).toEqual(["home", "old", "new", "loose"]);
+});
+
+test("private Home has no desk shelf and sends no desk commands", async () => {
+  useShelf();
+  await open({ private: true, tabs: [TABS[0]!] });
+  await expect.element(page.getByRole("button", { name: "Desk", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: TOGGLE })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+  expect(native.deskCall).not.toHaveBeenCalled();
+});
+
+for (const theme of ["light", "dark"])
+  for (const width of [1100, 1440])
+    test(`shelf and rail popover, ${theme}, ${width}`, async () => {
+      useShelf();
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.material = "none";
+      await page.viewport(width, 850);
+      await open();
+      const toggle = page.getByRole("button", { name: TOGGLE });
+      await toggle.click();
+      await expect.element(deskRow("Lisbon in March")).toBeVisible();
+      await snap("desk-shelf", theme, width);
+      await userEvent.keyboard("{Escape}");
+
+      sidebar.adoptMode("compact");
+      await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+      await toggle.click();
+      await expect.element(find()).toHaveFocus();
+      const panel = document.querySelector<HTMLElement>("[popover]:popover-open")!;
+      const anchor = (await toggle.element()).getBoundingClientRect();
+      expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(anchor.right);
+      await expect.poll(() => native.chromeModal.mock.calls).toContainEqual([true]);
+      await snap("desk-rail", theme, width);
+      await userEvent.keyboard("{Escape}");
+      await expect.element(toggle).toHaveFocus();
+      await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+      await expect.poll(() => native.chromeModal.mock.calls).toContainEqual([false]);
+    });
+
+test("native menu intents open the shelf and create a desk once", async () => {
+  useShelf();
+  await open();
+  emitNativeEvent("uiCommand", "desk.switch");
+  await expect.element(page.getByRole("group", { name: SHELF })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  sidebar.adoptMode("compact");
+  emitNativeEvent("uiCommand", "desk.new");
+  await expect
+    .poll(() => native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create"))
+    .toEqual([[{ kind: "create", title: "" }]]);
+  await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+  sidebar.adoptMode("default");
+  await expect.element(page.getByRole("button", { name: "Empty desk", exact: true })).toBeVisible();
+  expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
+});

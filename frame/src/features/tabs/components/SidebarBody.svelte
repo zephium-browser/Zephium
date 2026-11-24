@@ -3,6 +3,7 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
   import Icon from "$shared/ui/Icon";
   import type { SidebarEntry } from "../lib/sidebar-model";
   import TabList from "./TabList.svelte";
@@ -42,6 +43,9 @@
   let pinnedOrder = $state.raw<string[]>([]);
   let todayOrder = $state.raw<string[]>([]);
   const rangeOrder = $derived([...pinnedOrder, ...todayOrder]);
+  const visiblePinned = $derived(
+    pinned.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab)),
+  );
   let spacePanelOpen = $state(false);
 
   // Private browsing keeps one space, so it has no switcher.
@@ -58,7 +62,7 @@
   $effect(() => {
     const id = tabs.activeSpaceId();
     const nodes = tabs.sidebarNodes();
-    const all = tabs.tabs();
+    const all = tabs.tabs().filter((tab) => desks.shows(tab));
     const active = tabs.activeId();
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
@@ -126,7 +130,7 @@
         {rangeOrder}
         onVisibleOrder={(order) => (pinnedOrder = order)}
         selectionEscapeBlocked={spacePanelOpen}
-        entries={pinned}
+        entries={visiblePinned}
         section="pinned"
         label={m.pinned_tabs()}
         cascadeFrom={1}
@@ -134,7 +138,7 @@
         {onSelect}
       />
 
-      {#if pinned.length > 0}
+      {#if visiblePinned.length > 0}
         <div class="tab-divider" aria-hidden="true"></div>
       {/if}
 
@@ -146,7 +150,7 @@
         entries={today}
         section="today"
         label={m.open_tabs()}
-        cascadeFrom={pinned.length + 1}
+        cascadeFrom={visiblePinned.length + 1}
         {splitting}
         {onSelect}
       />

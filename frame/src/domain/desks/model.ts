@@ -1,5 +1,9 @@
-import type { WorkFailureV1 } from "$shared/ipc/bindings";
-import type { DeskSummaryV1, HeldDeskReasonV1, HeldDeskV1 } from "$shared/ipc/desk-contract";
+import type {
+  HeldDeskReasonV1,
+  HeldDeskV1,
+  WorkEnvironmentSummary,
+  WorkFailureV1,
+} from "$shared/ipc/bindings";
 
 /** A desk as the left side lists it. */
 export type DeskCard = {
@@ -31,7 +35,7 @@ const line = (text: string | null | undefined) => {
   return trimmed ? trimmed : null;
 };
 
-export function card(summary: DeskSummaryV1, selected: string | null): DeskCard {
+export function card(summary: WorkEnvironmentSummary, selected: string | null): DeskCard {
   const title = line(summary.title);
   return {
     id: summary.id,
@@ -41,7 +45,7 @@ export function card(summary: DeskSummaryV1, selected: string | null): DeskCard 
     requests: summary.requests,
     searches: summary.searches,
     pages: summary.pages,
-    unreadable: summary.unreadable,
+    unreadable: summary.unreadable ?? 0,
     empty: summary.empty,
     used: Math.max(millis(summary.opened_ms), millis(summary.touched_ms)),
     front: summary.id === selected,
@@ -49,7 +53,10 @@ export function card(summary: DeskSummaryV1, selected: string | null): DeskCard 
 }
 
 /** The desk in front first, then the rest by when they were last used. */
-export function cards(list: readonly DeskSummaryV1[], selected: string | null): DeskCard[] {
+export function cards(
+  list: readonly WorkEnvironmentSummary[],
+  selected: string | null,
+): DeskCard[] {
   const seen = new Set<string>();
   return list
     .filter((one) => !seen.has(one.id) && seen.add(one.id))
@@ -75,25 +82,29 @@ export function merged(local: readonly DeskCard[], found: readonly DeskCard[]): 
   return [...found, ...local.filter((one) => !named.has(one.id))];
 }
 
-/**
- * Why a desk request was not carried out, in the words the person is given.
- * The store reports running work and a stale confirmation both as a
- * conflict: before a confirmation exists only running work can refuse.
- */
-export type DeskRefusal = "running" | "changed" | "busy" | "gone" | "full" | "invalid";
+export type DeskRefusal =
+  "running" | "changed" | "busy" | "gone" | "full" | "invalid" | "corrupt" | "unknown";
 
-export function refusal(error: WorkFailureV1, confirmed = true): DeskRefusal {
+export function refusal(error: WorkFailureV1): DeskRefusal {
   switch (error) {
+    case "running":
+      return "running";
     case "conflict":
     case "review_required":
-      return confirmed ? "changed" : "running";
+      return "changed";
     case "not_found":
       return "gone";
     case "capacity":
       return "full";
     case "invalid":
       return "invalid";
-    default:
+    case "corrupt_run":
+      return "corrupt";
+    case "outcome_unknown":
+      return "unknown";
+    case "profile_unavailable":
+    case "unavailable":
+    case "shutdown":
       return "busy";
   }
 }
@@ -127,16 +138,6 @@ export function since(
   return { value: Math.floor(days / 365), unit: "year" };
 }
 
-/**
- * Whether an open tab is listed under the Desk row: a page of the desk in
- * front, a page on no desk, or the page in front whatever desk it is on.
- */
-export function listed(
-  tab: string,
-  desk: ReadonlyMap<string, string>,
-  selected: string | null,
-  active: string | null,
-): boolean {
-  const on = desk.get(tab);
-  return on === undefined || selected === null || on === selected || tab === active;
+export function listed(desk: string | null | undefined, selected: string | null): boolean {
+  return desk == null || selected === null || desk === selected;
 }

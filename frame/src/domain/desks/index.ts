@@ -1,4 +1,4 @@
-export { desks, type Done, type SearchMark } from "./desks.svelte";
+export { desks, type DeskNotice, type Done, type SearchMark } from "./desks.svelte";
 export {
   heldWhy,
   matching,
@@ -9,3 +9,4 @@ export {
   type DeskRefusal,
   type HeldWhy,
 } from "./model";
+export { deskRefusalText } from "./words";

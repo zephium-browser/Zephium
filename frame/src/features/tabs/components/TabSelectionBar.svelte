@@ -8,6 +8,7 @@
     FolderTransferIcon,
   } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
   import { settle, type Settlement } from "$domain/operations";
   import { commands } from "$shared/ipc/bindings";
   import * as m from "$shared/i18n/messages";
@@ -17,7 +18,9 @@
 
   let { selection }: { selection: TabSelection } = $props();
   let busy = $state(false);
-  const selected = $derived(tabs.tabs().filter((tab) => selection.value.ids.includes(tab.id)));
+  const selected = $derived(
+    tabs.tabs().filter((tab) => selection.value.ids.includes(tab.id) && desks.shows(tab)),
+  );
   const pinnedIds = $derived(
     new Set(
       tabs
@@ -46,10 +49,12 @@
   async function run(ids: readonly string[], action: (id: string) => Promise<Settlement>) {
     if (busy) return;
     busy = true;
+    const current = desks.watch();
     try {
       // Snapshot the targets before the first projection from native can prune them.
       const results = await Promise.allSettled(ids.map(async (id) => action(id)));
       if (
+        current() &&
         results.some(
           (result) =>
             result.status === "rejected" ||

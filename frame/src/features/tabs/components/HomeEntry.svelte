@@ -4,60 +4,105 @@
   import { ArrowDown01Icon, DeskIcon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
-  import { uiCommands as ui } from "$domain/ui-commands";
+  import { desks, type DeskNotice } from "$domain/desks";
   import TabRow from "./TabRow.svelte";
   import { deskLabel } from "../lib/desk-words";
 
-  let { onSelect }: { onSelect: (id: string) => void } = $props();
-  // Native keeps one Home a space; it is the untouched new tab, drawn here and not among today's pages.
-  let home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
+  let {
+    onSelect,
+    rail = false,
+    request,
+    onclose,
+  }: {
+    onSelect: (id: string) => void;
+    rail?: boolean;
+    request?: { serial: number; create?: () => boolean } | null;
+    onclose?: (opened?: boolean) => void;
+  } = $props();
+  const home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
   const none = () => {};
-
-  // A private window keeps no desks: the row is the desk, and nothing folds out of it.
-  let kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
-  $effect(() => {
-    const profile = tabs.profile()?.id;
-    const space = tabs.activeSpaceId();
-    const scope = kept && profile && space ? `${profile}/${space}` : null;
-    untrack(() => desks.follow(scope));
-  });
-  let name = $derived(kept ? deskLabel(desks.current) : m.desk_name());
-  let space = $derived(tabs.spaces().find((one) => one.id === tabs.activeSpaceId())?.name ?? "");
-  let many = $derived(desks.all.length > 1 || desks.held > 0);
+  const kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
+  const name = $derived(kept ? deskLabel(desks.current) : m.desk_name());
+  const space = $derived(tabs.activeSpace()?.name ?? "");
+  const many = $derived(desks.all.length > 1 || desks.held > 0);
+  const scope = $derived(JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]));
 
   let open = $state(false);
   let toggle = $state<HTMLButtonElement>();
-  $effect(() => {
-    if (!kept) open = false;
-  });
-  function close(restore: boolean, opened: boolean) {
+  let panel = $state<HTMLDivElement>();
+  let handled: number | undefined;
+  let previousScope: string | undefined;
+
+  function close(restore: boolean, opened?: boolean) {
     open = false;
-    if (opened && home) tabs.activate(home.id);
     if (restore) toggle?.focus();
+    onclose?.(opened);
+  }
+  function flip() {
+    if (open) close(false);
+    else open = true;
   }
 
   $effect(() => {
-    const command = ui.uiCommand();
-    if (command.id !== "desk.switch" && command.id !== "desk.new") return;
+    const key = scope;
+    const enabled = kept;
     untrack(() => {
-      if (!kept) return;
-      if (command.id === "desk.new")
-        void desks.create().then((done) => {
-          if (done.ok && home) tabs.activate(home.id);
-        });
-      else open = !open;
+      if (!enabled || (previousScope !== undefined && key !== previousScope)) close(false);
+      previousScope = key;
     });
   });
 
-  // The desk being full is said once, under the desk's row, for as long as it takes to read.
+  $effect(() => {
+    if (!kept || !request || request.serial === handled) return;
+    handled = request.serial;
+    open = true;
+  });
+
+  $effect(() => {
+    const anchor = toggle;
+    const popover = panel;
+    if (!rail || !anchor || !popover || !open) return;
+    function place() {
+      if (!anchor || !popover) return;
+      const box = anchor.getBoundingClientRect();
+      const rtl = getComputedStyle(anchor).direction === "rtl";
+      const edge = rtl ? window.innerWidth - box.left : box.right;
+      popover.style.setProperty("--desk-anchor-inline", `${edge}px`);
+      popover.style.setProperty("--desk-anchor-block", `${box.top}px`);
+    }
+    const outside = (event: PointerEvent) => {
+      if (open && !event.composedPath().includes(anchor) && !event.composedPath().includes(popover))
+        close(false);
+    };
+    const blur = () => close(false);
+    place();
+    popover.showPopover();
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("blur", blur);
+    };
+  });
+
   const NOTE_READ = 9000;
-  let said = $state<number | null>(null);
-  let note = $derived(
-    !!desks.notKept && desks.notKept.serial !== said && desks.notKept.desk === desks.selected,
+  const wording: Record<DeskNotice, () => string> = {
+    capacity: m.desk_not_kept,
+    unavailable: m.desk_not_kept_unavailable,
+    conflict: m.desk_not_kept_conflict,
+    corrupt: m.desk_not_kept_corrupt,
+    outcome_unknown: m.desk_outcome_unknown,
+  };
+  let said = $state<number>();
+  const note = $derived(
+    kept && desks.notice && desks.notice.serial !== said ? desks.notice.kind : null,
   );
   $effect(() => {
-    const serial = desks.notKept?.serial;
+    const serial = desks.notice?.serial;
     if (serial === undefined || serial === untrack(() => said)) return;
     const timer = setTimeout(() => (said = serial), NOTE_READ);
     return () => clearTimeout(timer);
@@ -75,47 +120,102 @@
       aria-expanded={open}
       aria-label={m.desk_show_desks()}
       title={m.desk_show_desks()}
-      onclick={() => (open = !open)}
-      ><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></button
+      onclick={flip}><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></button
     >{/if}{/snippet}
 
-<div class="desk-entry">
-  <ul class="home-entry" role="list" aria-label={m.desk_name()}>
-    {#if home}
-      <TabRow
-        tab={home}
-        home
-        {name}
-        trailing={switcher}
-        active={home.id === tabs.activeId()}
-        closable={false}
-        splitCandidate={false}
-        {onSelect}
-        onClose={none}
-        onContextMenu={(event, tab) => {
-          event.preventDefault();
-          tabs.openTabMenu(tab.id, event.clientX, event.clientY);
-        }}
-        onPointerDown={none}
-        onPointerMove={none}
-        onPointerUp={none}
-        onPointerCancel={none}
-      />
-    {:else}
-      <li class="open">
-        <button type="button" onclick={tabs.open}
-          ><Icon icon={DeskIcon} size={16} /><span>{name}</span></button
-        >
-      </li>
-    {/if}
-  </ul>
-  {#if open}{#await loadShelf() then { default: DeskShelf }}<div class="fold">
-        <DeskShelf {space} spaceId={tabs.activeSpaceId()} onclose={close} />
-      </div>{/await}{/if}
-  {#if note && !open}<p class="note fold" role="status">{m.desk_not_kept()}</p>{/if}
-</div>
+{#snippet contents()}{#await loadShelf() then { default: DeskShelf }}
+    <DeskShelf
+      {space}
+      spaceId={tabs.activeSpaceId()}
+      createOnOpen={request?.create}
+      modal={rail}
+      onclose={close}
+    />
+  {/await}{/snippet}
+
+{#if rail}
+  <button
+    bind:this={toggle}
+    type="button"
+    class="rail-item"
+    data-plate
+    title={note && !open ? wording[note]() : kept ? m.desk_show_desks() : m.desk_name()}
+    aria-label={kept ? m.desk_show_desks() : m.desk_name()}
+    aria-current={home?.id === tabs.activeId() ? "page" : undefined}
+    aria-expanded={kept ? open : undefined}
+    onclick={() => (kept ? flip() : home ? onSelect(home.id) : tabs.open())}
+    onkeydown={(event) => {
+      if (open && event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      }
+    }}><Icon icon={DeskIcon} size={16} /></button
+  >
+  {#if note && !open}<span class="sr-only" role="status">{wording[note]()}</span>{/if}
+  {#if open}<div class="rail-shelf" bind:this={panel} popover="manual">
+      {@render contents()}
+      {#if note}<p class="note" role="status">{wording[note]()}</p>{/if}
+    </div>{/if}
+{:else}
+  <div class="desk-entry">
+    <ul class="home-entry" role="list" aria-label={m.desk_name()}>
+      {#if home}
+        <TabRow
+          tab={home}
+          home
+          {name}
+          trailing={switcher}
+          active={home.id === tabs.activeId()}
+          closable={false}
+          splitCandidate={false}
+          {onSelect}
+          onClose={none}
+          onContextMenu={(event, tab) => {
+            event.preventDefault();
+            tabs.openTabMenu(tab.id, event.clientX, event.clientY);
+          }}
+          onPointerDown={none}
+          onPointerMove={none}
+          onPointerUp={none}
+          onPointerCancel={none}
+        />
+      {:else}
+        <li class="open">
+          <button type="button" onclick={tabs.open}
+            ><Icon icon={DeskIcon} size={16} /><span>{name}</span></button
+          >
+          {@render switcher()}
+        </li>
+      {/if}
+    </ul>
+    {#if open}<div class="fold">{@render contents()}</div>{/if}
+    {#if note}<p class="note fold" role="status">{wording[note]()}</p>{/if}
+  </div>
+{/if}
 
 <style>
+  .rail-shelf {
+    position: fixed;
+    inset: auto;
+    inset-inline-start: calc(var(--desk-anchor-inline) + 8px);
+    inset-block-start: min(var(--desk-anchor-block), 45vh);
+    box-sizing: border-box;
+    inline-size: min(280px, calc(100vw - var(--desk-anchor-inline) - 16px));
+    max-block-size: calc(100vh - min(var(--desk-anchor-block), 45vh) - 8px);
+    margin: 0;
+    overflow: auto;
+    border: 0;
+    border-radius: var(--radius-row);
+    background: var(--color-float);
+    color: var(--color-text);
+    box-shadow: var(--shadow-tile);
+  }
+
+  .open {
+    display: flex;
+    align-items: center;
+  }
+
   .desk-entry {
     display: flex;
     flex: 1;
@@ -133,7 +233,7 @@
   }
 
   /* Until native has made the space's Home, the row opens one. */
-  .open button {
+  .open button:first-child {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -151,7 +251,7 @@
     cursor: default;
   }
 
-  .open button:hover {
+  .open button:first-child:hover {
     background: var(--row-hover);
     color: var(--color-text);
   }

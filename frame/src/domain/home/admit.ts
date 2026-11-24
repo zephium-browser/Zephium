@@ -1,4 +1,6 @@
 import type {
+  HomeDeskPageV1,
+  HomeDeskV1,
   HomePageV1,
   HomeSearchV1_Serialize,
   HomeSnapshotV1_Serialize,
@@ -237,14 +239,14 @@ function origin(entry: HomePageV1): Origin | null {
  */
 function page(
   entry: HomePageV1,
-  index: number,
+  id: string,
   tabs: ReadonlyMap<string, TabView>,
   marks: ReadonlyMap<string, IconRef>,
 ): Opened {
   const tab = entry.tab ? tabs.get(entry.tab) : undefined;
   const host = label(entry.host);
   return {
-    id: `${index}`,
+    id,
     title: clean(entry.open && tab ? tab.title : entry.title) || host,
     host,
     tab: entry.open && tab ? tab.id : null,
@@ -300,20 +302,45 @@ function icon(pages: readonly HomePageV1[], tabs: ReadonlyMap<string, TabView>):
   return null;
 }
 
+export const MAX_KEPT_PAGES = 256;
+
+export const rootPage = (page: HomeDeskPageV1) => page.parent === null && page.entry === null;
+
+function keptPages(desk: HomeDeskV1 | null | undefined) {
+  const searches = new Map<string, HomeDeskPageV1[]>();
+  for (const page of desk?.pages.slice(0, MAX_KEPT_PAGES) ?? []) {
+    if (!page.search || !fitId(page.id)) continue;
+    const group = searches.get(page.search);
+    if (group) group.push(page);
+    else searches.set(page.search, [page]);
+  }
+  return searches;
+}
+
 /** One search as Home draws it, or null when there is nothing to draw for it. */
 function entry(
   search: HomeSearchV1_Serialize,
   map: MapState | null,
   local: Local,
   now: number,
+  kept: readonly HomeDeskPageV1[] | undefined,
 ): Entry | null {
   const id = fitId(search.id);
   if (!id) return null;
   const { at } = when(search.at_ms, now);
-  const pages = search.pages.slice(0, MAX_PAGES);
+  const saved = kept?.filter((one) => search.kind === "address" || !rootPage(one)) ?? [];
+  const savedTabs = new Set(saved.map((one) => one.tab));
+  const pages = [
+    ...saved.map((one) => ({ ...one, open: one.tab !== null })),
+    ...search.pages
+      .slice(0, MAX_PAGES)
+      .filter((one) => !kept || (one.open && !savedTabs.has(one.tab))),
+  ];
   const mark = icon(pages, local.tabs);
   const marks = marksOf(search, map);
-  const shown = pages.map((one, index) => page(one, index, local.tabs, marks));
+  const shown = pages.map((one, index) =>
+    page(one, saved[index]?.id ?? String(index), local.tabs, marks),
+  );
   if (search.kind === "address") {
     const first = pages[0];
     const host = label(first?.host || search.text);
@@ -323,6 +350,7 @@ function entry(
     return {
       kind: "address",
       id,
+      ...(saved[0] ? { page: saved[0].id } : {}),
       at,
       host,
       title: title === host ? "" : title,
@@ -378,11 +406,19 @@ export function model(
   maps: ReadonlyMap<string, MapState>,
   local: Local,
   now: number,
+  desk?: HomeDeskV1 | null,
 ): HomeModel {
   const today = when(now, now).day;
   const days = new Map<string, Entry[]>();
+  const kept = keptPages(desk);
   for (const search of searches.slice(0, MAX_SEARCHES)) {
-    const drawn = entry(search, search.map ? (maps.get(search.id) ?? null) : null, local, now);
+    const drawn = entry(
+      search,
+      search.map ? (maps.get(search.id) ?? null) : null,
+      local,
+      now,
+      desk ? (kept.get(search.id) ?? []) : undefined,
+    );
     if (!drawn) continue;
     const day = when(search.at_ms, now).day;
     days.set(day, [...(days.get(day) ?? []), drawn]);
@@ -416,5 +452,6 @@ export function fromSnapshot(
       tabs: local.tabs ?? new Map(),
     },
     now,
+    snapshot.desk,
   );
 }

@@ -10,7 +10,7 @@
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
-  import { commands, type TabView } from "$shared/ipc/bindings";
+  import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
@@ -35,7 +35,7 @@
   import { selectionGlide } from "$features/tabs";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { requestTab } from "$session/work-tab.svelte";
-  import { expanded as sidebarWidth, expandBriefly } from "$session/sidebar-mode.svelte";
+  import { expanded as sidebarWidth, expandBriefly, isHidden } from "$session/sidebar-mode.svelte";
   import { uiCommands as ui } from "$domain/ui-commands";
   import { untrack, type Component, type Snippet } from "svelte";
   import { clearRequest } from "$domain/site-data";
@@ -72,6 +72,7 @@
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
+  import { desks } from "$domain/desks";
   import type { HomeField } from "$domain/home";
   import { preferences } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
@@ -230,6 +231,71 @@
   // Home heads the column in place of the Browse | Work switch, and the new
   // tab that is the space's Home draws its searches.
   let homeOn = $derived(tabs.homeOn());
+  const deskSpace = $derived(
+    homeOn && tabs.profile()?.kind !== "incognito" ? tabs.activeSpaceId() : null,
+  );
+  const deskProfile = $derived(tabs.profile()?.id ?? null);
+  const deskScope = $derived(
+    deskSpace && deskProfile ? JSON.stringify([deskProfile, deskSpace]) : null,
+  );
+  $effect(() => {
+    const scope = deskScope;
+    const space = deskSpace;
+    untrack(() => {
+      desks.follow(scope, space);
+      closeDeskMenu();
+    });
+  });
+  onMount(() => {
+    const stop = events.homeChanged.listen(({ payload }) => {
+      if (payload.profile === deskProfile && payload.space === deskSpace && desks.available)
+        void desks.refresh();
+    });
+    return () => {
+      void stop.then(
+        (unlisten) => unlisten(),
+        () => {},
+      );
+      desks.follow(null);
+      closeDeskMenu();
+    };
+  });
+
+  let deskRequest = $state<{ serial: number; create?: () => boolean } | null>(null);
+  let deskMenuSerial = 0;
+  let releaseDeskColumn: (() => void) | undefined;
+  function closeDeskMenu(opened = false) {
+    deskRequest = null;
+    releaseDeskColumn?.();
+    releaseDeskColumn = undefined;
+    if (opened && browserPage.currentPage() !== null) void browserPage.open(null);
+  }
+
+  async function deskMenu(kind: "show" | "new", serial: number) {
+    const scope = deskScope;
+    if (!scope || !desks.available) return;
+    deskMenuSerial = serial;
+    if (browserPage.currentPage() === "settings") await browserPage.open(null);
+    if (scope !== deskScope || serial !== deskMenuSerial) return;
+    if (isHidden()) releaseDeskColumn ??= expandBriefly();
+    let claimed = false;
+    deskRequest = {
+      serial,
+      create:
+        kind === "new"
+          ? () => {
+              if (claimed || scope !== deskScope || deskRequest?.serial !== serial) return false;
+              claimed = true;
+              return true;
+            }
+          : undefined,
+    };
+  }
+  function watchDeskResult() {
+    const current = desks.watch();
+    return (disposition: OperationDisposition | null) =>
+      current() && desks.observe(disposition) !== null;
+  }
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
@@ -346,15 +412,22 @@
     });
   });
   let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.tabs()));
-  let keptBeside = $derived(tree.favorites.slice(0, beside));
-  let keptAbove = $derived(tree.favorites.slice(beside));
+  const favorites = $derived(
+    tree.favorites.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab)),
+  );
+  const keptBeside = $derived(favorites.slice(0, beside));
+  const keptAbove = $derived(favorites.slice(beside));
+  const hiddenActive = $derived.by(() => {
+    const active = tabs.activeTab();
+    return homeOn && active && !desks.shows(active) ? active : null;
+  });
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
   let railTabs = $derived(
     tabs.tabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
   );
   let railEssentials = $derived(
-    tree.favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
+    favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
   );
   // Beside a tool the rail keeps only the current tab; the switcher holds the rest.
   let railCurrent = $derived(railTabs.filter((tab) => tab.id === tabs.activeId()));
@@ -381,6 +454,8 @@
     if (command.seq === 0 || command.seq === handledCommand) return;
     handledCommand = command.seq;
     untrack(() => {
+      if (command.id === "desk.switch" || command.id === "desk.new")
+        void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
       if (command.id === "split.choose") chooseSplit();
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
@@ -555,6 +630,15 @@
   data-zephium-surface={browserPage.currentPage() ?? "browse"}
   data-private={incognito || undefined}
 >
+  {#if hiddenActive}
+    <span
+      hidden
+      data-zephium-tab-id={hiddenActive.id}
+      data-zephium-tab-url={hiddenActive.url ?? ""}
+      data-zephium-projection-revision={hiddenActive.projection_revision}
+      ><span data-zephium-tab-label>{hiddenActive.title}</span></span
+    >
+  {/if}
   {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   <Sidebar
     >{#snippet browserBody(compact)}
@@ -591,6 +675,9 @@
               switcher={besideRail && !inWork ? openSwitcher : undefined}
               spaces={!inWork}
               roomy={besideRail || inWork}
+              {deskRequest}
+              onDeskClose={closeDeskMenu}
+              onDeskSelect={selectHome}
             />
           {:else}
             <!--
@@ -618,7 +705,11 @@
             >
               {#snippet extras()}<PinnedExtensions />{/snippet}
               {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
-                    <HomeEntry onSelect={selectHome} />
+                    <HomeEntry
+                      onSelect={selectHome}
+                      request={deskRequest}
+                      onclose={closeDeskMenu}
+                    />
                   </div>{/if}{/snippet}
             </SidebarBody>
             <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
@@ -773,6 +864,7 @@
                 {loadMenu}
                 onsettings={openSearchSettings}
                 home={homeShown ? () => homeHeld : undefined}
+                watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
               />{/snippet}</LazyView

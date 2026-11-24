@@ -10,7 +10,8 @@ import {
 import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
 import { tabs } from "$domain/tabs";
-import { model as project, type Local } from "./admit";
+import { desks } from "$domain/desks";
+import { model as project, rootPage, type Local } from "./admit";
 import { HomeFeed, type FeedState } from "./feed";
 import type { HomeModel, Refusal } from "./model";
 
@@ -57,8 +58,16 @@ const homeFeed = new HomeFeed(
     onChanged: (listener) => events.homeChanged.listen(({ payload }) => listener(payload)),
   },
   (state, touched) => {
-    if (state.scope === null || state.searches !== feed.searches) {
-      const held = new Set(state.searches.map((search) => search.id));
+    if (
+      state.scope !== feed.scope ||
+      state.desk?.id !== feed.desk?.id ||
+      state.searches !== feed.searches
+    ) {
+      const held = new Set(
+        state.desk?.id === feed.desk?.id && state.scope === feed.scope
+          ? state.searches.map((search) => search.id)
+          : [],
+      );
       for (const set of [unfolded, waiting])
         for (const key of [...set]) if (!held.has(key.split("/")[0]!)) set.delete(key);
       for (const key of [...refused.keys()]) if (!held.has(key.split("/")[0]!)) refused.delete(key);
@@ -108,11 +117,28 @@ const local: Local = {
     return tabMap;
   },
 };
-const drawn: HomeModel = $derived(project(feed.searches, feed.maps, local, now));
+const drawn: HomeModel = $derived(project(feed.searches, feed.maps, local, now, feed.desk));
 
 export const model = () => drawn;
 /** The first answer for this scope has come back. */
 export const ready = () => feed.scope !== null;
+
+export const deskId = () => feed.desk?.id ?? null;
+export const savedRoot = (search: string) =>
+  feed.desk?.pages.find((page) => page.search === search && rootPage(page))?.id;
+export const isKeptPage = (search: string, id: string) =>
+  feed.desk?.pages.some((page) => page.search === search && page.id === id) ?? false;
+
+const searchMarks = $derived(
+  new Map(
+    feed.searches.map(
+      (search) =>
+        [search.id, search.failed ? "failed" : search.unsaved ? "unsaved" : null] as const,
+    ),
+  ),
+);
+export const searchMark = (search: string) =>
+  desks.marks.get(search) ?? searchMarks.get(search) ?? null;
 
 const reasonOf = (reason: OperationReason | undefined): Refused =>
   reason === "item_limit_reached" ? "busy" : reason === "home_search_unknown" ? "gone" : "failed";
@@ -120,7 +146,12 @@ const reasonOf = (reason: OperationReason | undefined): Refused =>
 async function run(
   admission: ReturnType<typeof commands.homeOpenResults>,
 ): Promise<Refused | null> {
+  const scope = feed.scope;
+  const desk = deskId();
+  const current = desks.watch();
   const result = await settle(admission);
+  if (scope !== feed.scope || desk !== deskId()) return null;
+  if (current() && "disposition" in result && desks.observe(result.disposition)) return null;
   if (result.outcome === "applied" || result.outcome === "no_op" || result.outcome === "deferred")
     return null;
   return result.outcome === "rejected" ? reasonOf(result.disposition?.reason) : "failed";

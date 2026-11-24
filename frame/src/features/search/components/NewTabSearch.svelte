@@ -10,6 +10,7 @@
   import EngineMenu from "./EngineMenu.svelte";
   import { createSearchSurface } from "../lib/search-surface.svelte";
   import { parkCaret } from "$shared/lib/parked-caret";
+  import type { OperationDisposition } from "$shared/ipc/bindings";
   import type { HomeField } from "$domain/home";
 
   let {
@@ -18,6 +19,7 @@
     onsettings,
     onactive,
     home,
+    watchDesk,
     onleave,
     onready,
     opens = "down",
@@ -29,6 +31,7 @@
     onactive?: (active: boolean) => void;
     /** Set while Home is on: what Home holds for the words typed, once Home is drawn. */
     home?: () => HomeField | null;
+    watchDesk?: () => (disposition: OperationDisposition | null) => boolean;
     /** ArrowDown with no list open: the keyboard goes on to the page below. */
     onleave?: () => void;
     /** Hands the page a way to put the keyboard here, or to ask words again. */
@@ -45,6 +48,7 @@
     tabId: untrack(() => tabId),
     destinations: [],
     onTool: () => {},
+    watchDesk: () => watchDesk?.(),
     home: homed
       ? {
           suggest: (query) => home?.()?.suggest(query) ?? [],

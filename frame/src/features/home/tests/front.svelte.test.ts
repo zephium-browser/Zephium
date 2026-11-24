@@ -82,3 +82,15 @@ it("rest folds the manual choice and counts each request even when nothing is op
   expect(front.open).toEqual(["today"]);
   expect(front.rested).toBe(3);
 });
+
+it("starts a new desk with its own newest search and no inherited open or rest state", () => {
+  const front = new Front();
+  front.follow("recent", new Set(["recent", "older"]));
+  front.show("older");
+  front.rest();
+  front.reset();
+  expect(front.centre).toBeNull();
+  expect(front.rested).toBe(0);
+  expect(front.follow("different", new Set(["different"]))).toBe(false);
+  expect(front.open).toEqual(["different"]);
+});

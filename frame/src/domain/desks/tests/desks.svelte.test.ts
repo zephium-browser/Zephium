@@ -1,13 +1,16 @@
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { DeskIntentV1, DeskResponseV1, DeskSaveRefusal } from "$shared/ipc/bindings";
 import { deskScene, ONE, SIX } from "$shared/testing/desk-scenes";
-import { bounded, desks, TITLE_BYTES } from "../desks.svelte";
+import { bounded, Desks, TITLE_BYTES } from "../desks.svelte";
 import { listed, refusal } from "../model";
 
-let scene = deskScene(SIX, undefined, { now: 1_800_000_000_000 });
+let desks: Desks;
+let scene: ReturnType<typeof deskScene>;
 beforeEach(async () => {
+  desks = new Desks();
   scene = deskScene(SIX, undefined, { now: 1_800_000_000_000 });
   desks.connect(scene);
-  desks.follow("profile/space");
+  desks.follow("profile/space", "space");
   await desks.refresh();
 });
 
@@ -29,6 +32,8 @@ it("deletes only with a fresh confirmation, and says why when it cannot", async 
   const asked = await desks.ask(id);
   expect(asked.ok).toBe(true);
   if (!asked.ok) return;
+  scene.refuse("delete", "running");
+  expect(await desks.remove(id, asked.confirmation)).toEqual({ ok: false, refusal: "running" });
   await desks.rename(id, "Kitchen renovation");
   expect(await desks.remove(id, asked.confirmation)).toEqual({ ok: false, refusal: "changed" });
   expect(desks.all.some((one) => one.id === id)).toBe(true);
@@ -38,30 +43,214 @@ it("deletes only with a fresh confirmation, and says why when it cannot", async 
   expect(desks.all.some((one) => one.id === id)).toBe(false);
 });
 
-it("reads a refusal before any confirmation as running work", async () => {
+it("shows the native conflict at confirmation", async () => {
   scene.refuse("confirm_delete", "conflict");
-  expect(await desks.ask(desks.all[1]!.id)).toEqual({ ok: false, refusal: "running" });
+  expect(await desks.ask(desks.all[1]!.id)).toEqual({ ok: false, refusal: "changed" });
   expect(refusal("unavailable")).toBe("busy");
   expect(refusal("not_found")).toBe("gone");
 });
 
-it("brings a new desk to the front and names an empty one by nothing", async () => {
-  desks.connect(deskScene(ONE, []));
-  desks.follow("profile/other");
+it.each([
+  ["running", "running"],
+  ["conflict", "changed"],
+  ["capacity", "full"],
+  ["corrupt_run", "corrupt"],
+  ["unavailable", "busy"],
+  ["profile_unavailable", "busy"],
+  ["shutdown", "busy"],
+  ["review_required", "changed"],
+  ["invalid", "invalid"],
+  ["not_found", "gone"],
+  ["outcome_unknown", "unknown"],
+] as const)(
+  "keeps the current desk and reports %s from a rejected create",
+  async (error, words) => {
+    const front = desks.selected;
+    scene.refuse("create", error);
+    expect(await desks.create("Another desk")).toEqual({ ok: false, refusal: words });
+    expect(desks.selected).toBe(front);
+    expect(desks.all.some((desk) => desk.name === "Another desk")).toBe(false);
+  },
+);
+
+it("brings a new desk to the front only after the reply", async () => {
+  desks.connect(deskScene(ONE, [], { space: "other" }));
+  desks.follow("profile/other", "other");
   await desks.refresh();
-  expect(await desks.create()).toEqual({ ok: true });
+  const prior = desks.current?.id;
+  const create = desks.create();
+  expect(desks.current?.id).toBe(prior);
+  expect(await create).toEqual({ ok: true });
+  await desks.refresh();
   expect(desks.current?.empty).toBe(true);
   expect(desks.current?.name).toBeNull();
 });
 
-it("bounds titles to whole characters", () => {
+it("bounds titles and queries to whole characters", async () => {
   expect(new TextEncoder().encode(bounded("é".repeat(400), TITLE_BYTES)).length).toBe(512);
   expect(bounded("  two   words ", TITLE_BYTES)).toBe("two words");
+  const call = vi.fn(scene.call);
+  desks.connect({ call });
+  await desks.refresh();
+  await desks.find("é".repeat(200));
+  expect(call).toHaveBeenCalledWith({ kind: "find", query: "é".repeat(128), limit: 32 });
 });
 
-it("lists another desk's pages only while one of them is in front", () => {
-  const on = new Map([["tab-b", "desk-b"]]);
-  expect(listed("tab-a", on, "desk-a", null)).toBe(true);
-  expect(listed("tab-b", on, "desk-a", null)).toBe(false);
-  expect(listed("tab-b", on, "desk-a", "tab-b")).toBe(true);
+it("keeps ordinary tabs visible and hides another desk's bound tabs", () => {
+  expect(listed(null, "desk-a")).toBe(true);
+  expect(listed("desk-b", "desk-a")).toBe(false);
+  expect(listed("desk-a", "desk-a")).toBe(true);
+  expect(listed("desk-b", null)).toBe(true);
+});
+
+it.each(["selected", "applied"] as const)(
+  "opens a page by its stable ID when native returns %s",
+  async (kind) => {
+    const call = vi.fn((intent: DeskIntentV1): Promise<DeskResponseV1> =>
+      intent.kind === "open_page"
+        ? Promise.resolve(kind === "selected" ? { kind, id: intent.desk } : { kind })
+        : scene.call(intent),
+    );
+    desks.connect({ call });
+    await desks.refresh();
+    const desk = desks.selected!;
+    expect(await desks.openPage(desk, "page-stable")).toEqual({ ok: true });
+    expect(call).toHaveBeenCalledWith({ kind: "open_page", desk, page: "page-stable" });
+  },
+);
+
+it("ignores a delayed reply issued from a different desk", async () => {
+  let finish: ((reply: DeskResponseV1) => void) | undefined;
+  const call = (intent: DeskIntentV1) =>
+    intent.kind === "open_page"
+      ? new Promise<DeskResponseV1>((resolve) => {
+          finish = resolve;
+        })
+      : scene.call(intent);
+  desks.connect({ call });
+  await desks.refresh();
+  const pending = desks.openPage(desks.selected!, "page-stable");
+  const next = desks.all[1]!.id;
+  expect(await desks.open(next)).toEqual({ ok: true });
+  finish?.({ kind: "error", error: "corrupt_run" });
+  expect(await pending).toEqual({ ok: false, ignored: true });
+  expect(desks.selected).toBe(next);
+});
+
+it("discards delayed and mismatched replies from another Space", async () => {
+  let finish: ((reply: DeskResponseV1) => void) | undefined;
+  const call = (intent: DeskIntentV1) =>
+    intent.kind === "list"
+      ? scene.call(intent)
+      : new Promise<DeskResponseV1>((resolve) => {
+          finish = resolve;
+        });
+  desks.connect({ call });
+  await desks.refresh();
+  const pending = desks.create();
+  desks.follow("profile/away", "away");
+  finish?.({ kind: "selected", id: "other" });
+  expect(await pending).toEqual({ ok: false, ignored: true });
+  await desks.refresh();
+  expect(desks.selected).toBeNull();
+  expect(desks.all).toEqual([]);
+});
+
+it("sends no intent when the private or unbound projection clears the scope", async () => {
+  const call = vi.fn(scene.call);
+  desks.connect({ call });
+  await desks.refresh();
+  call.mockClear();
+  desks.follow(null);
+  await desks.refresh();
+  expect(await desks.create()).toEqual({ ok: false, ignored: true });
+  expect(call).not.toHaveBeenCalled();
+});
+
+it.each<DeskSaveRefusal>(["capacity", "unavailable", "conflict", "corrupt"])(
+  "announces an opened tab that could not be kept (%s) once per desk",
+  (refusal) => {
+    const disposition = {
+      operation_id: "one",
+      outcome: { opened_not_kept: { refusal } },
+      reason: "invalid_input",
+    } as const;
+    expect(desks.observe(disposition)).toBe(refusal);
+    const note = desks.notice;
+    expect(note).toMatchObject({ desk: desks.selected, kind: refusal });
+    desks.observe(disposition);
+    expect(desks.notice).toBe(note);
+  },
+);
+
+it("reports unknown storage settlement separately from an opened-but-unsaved tab", () => {
+  expect(
+    desks.observe({
+      operation_id: "one",
+      outcome: "rejected",
+      reason: "store_outcome_unknown",
+    }),
+  ).toBe("outcome_unknown");
+  expect(desks.notice?.kind).toBe("outcome_unknown");
+  expect(
+    desks.observe({ operation_id: "two", outcome: "applied", reason: "mutation_applied" }),
+  ).toBeNull();
+});
+
+it("reports a lost mutation reply as unknown", async () => {
+  desks.connect({
+    call: (intent) => (intent.kind === "create" ? Promise.reject(new Error()) : scene.call(intent)),
+  });
+  await desks.refresh();
+  expect(await desks.create()).toEqual({ ok: false, refusal: "unknown" });
+});
+
+it("refuses a list that runs past the bounded page count", async () => {
+  const call = vi.fn(async (): Promise<DeskResponseV1> => ({
+    kind: "listed",
+    desks: [],
+    next: "repeated",
+    selected: null,
+    held: 0,
+  }));
+  const boundedDesks = new Desks();
+  boundedDesks.connect({ call });
+  boundedDesks.follow("profile/space");
+  await vi.waitFor(() => expect(boundedDesks.failure).toBe("full"));
+  expect(call).toHaveBeenCalledTimes(64);
+  expect(boundedDesks.all).toEqual([]);
+});
+
+it("refuses held records beyond the bounded page count", async () => {
+  const call = vi.fn((intent: DeskIntentV1): Promise<DeskResponseV1> =>
+    intent.kind === "held_list"
+      ? Promise.resolve({ kind: "held", desks: [], next: "repeated" })
+      : scene.call(intent),
+  );
+  desks.connect({ call });
+  await desks.refresh();
+  call.mockClear();
+  expect(await desks.heldList()).toEqual({ ok: false, refusal: "full" });
+  expect(call).toHaveBeenCalledTimes(32);
+});
+
+it("moves and erases held desks after native replies", async () => {
+  const first = await desks.heldList();
+  if (!first.ok) throw new Error("no held records");
+  const [readable, unreadable] = first.desks;
+  expect(desks.held).toBe(2);
+  expect(await desks.heldMove(readable!, "space")).toEqual({ ok: true });
+  expect(desks.held).toBe(1);
+  expect(desks.all.some((desk) => desk.id === readable!.id)).toBe(true);
+  expect(await desks.heldRemove(unreadable!)).toEqual({ ok: true });
+  expect(desks.held).toBe(0);
+  expect(await desks.heldList()).toEqual({ ok: true, desks: [] });
+});
+
+it("preserves the admitted roster when a later list read is unavailable", async () => {
+  const roster = desks.all.map((desk) => desk.id);
+  scene.refuse("list", "unavailable");
+  await desks.refresh();
+  expect(desks.failure).toBe("busy");
+  expect(desks.all.map((desk) => desk.id)).toEqual(roster);
 });

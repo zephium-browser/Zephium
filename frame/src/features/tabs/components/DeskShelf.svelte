@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { on } from "svelte/events";
   import * as m from "$shared/i18n/messages";
   import {
@@ -11,24 +11,39 @@
     Search01Icon,
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
-  import { desks, heldWhy, movable } from "$domain/desks";
+  import { holdChromeModal } from "$domain/surface";
+  import { deskRefusalText, desks, heldWhy, movable } from "$domain/desks";
   import { Shelf } from "../lib/desk-shelf.svelte";
-  import { deskCounts, deskGoes, deskLabel, deskWhen, HELD_WHY, REFUSAL } from "../lib/desk-words";
+  import { deskCounts, deskGoes, deskLabel, deskWhen, HELD_WHY } from "../lib/desk-words";
 
   let {
     space,
     spaceId,
     onclose,
+    createOnOpen,
+    modal = false,
   }: {
     /** The Space's name, for the list's own name. */
     space: string;
     /** Where a desk set apart is moved to. */
     spaceId: string | null;
-    /** `restore` gives the keyboard back to the Desk row; `opened` when a desk came to the front. */
-    onclose: (restore: boolean, opened: boolean) => void;
+    onclose: (restore: boolean, opened?: boolean) => void;
+    createOnOpen?: () => boolean;
+    modal?: boolean;
   } = $props();
 
-  const shelf = new Shelf((opened) => onclose(false, opened));
+  $effect(() => {
+    if (modal) return holdChromeModal();
+  });
+
+  const shelf = new Shelf(() => onclose(true, true));
+  $effect(() => {
+    const create = createOnOpen;
+    if (create)
+      untrack(() => {
+        if (create()) void shelf.create("");
+      });
+  });
   onDestroy(() => shelf.dispose());
   let root = $state<HTMLElement>();
   let now = $state(Date.now());
@@ -70,7 +85,7 @@
         shelf.back();
         void tick().then(enter);
       } else if (shelf.query) shelf.search("");
-      else onclose(true, false);
+      else onclose(true);
       return;
     }
     if (editing) return;
@@ -123,15 +138,16 @@
 {#snippet trouble(at: string | null)}{#if shelf.trouble && shelf.trouble.at === at}{@const said =
       shelf.trouble}
     <div class="trouble" role="status">
-      <p>{REFUSAL[said.refusal]()}</p>
+      <p>{deskRefusalText[said.refusal]()}</p>
       <div class="actions">
         {#if said.again}<button
             type="button"
             class="quiet"
             {@attach ready}
             onclick={() => {
+              const again = said.again;
               shelf.dismiss();
-              said.again?.();
+              again?.();
             }}
             >{said.refusal === "changed" || said.refusal === "running"
               ? m.desk_ask_again()
@@ -165,6 +181,7 @@
   class="shelf"
   role="group"
   aria-label={m.desk_list({ space })}
+  aria-busy={shelf.working !== null || shelf.finding || !desks.ready}
   {@attach (node) => on(node, "keydown", keys)}
 >
   {#if shelf.view === "desks"}
@@ -182,7 +199,8 @@
           onkeydown={findKeys}
         />
       </label>{/if}
-    {#if desks.failure && desks.all.length === 0}<div class="trouble" role="status">
+    {@render trouble("find")}
+    {#if desks.failure}<div class="trouble" role="status">
         <p>{m.desk_list_failed()}</p>
         <div class="actions">
           <button type="button" class="quiet" data-desk-stop onclick={() => void desks.refresh()}
@@ -234,7 +252,7 @@
                   event.preventDefault();
                   shelf.rename(desk.id);
                 }}
-                onclick={() => (desk.front ? onclose(false, true) : void shelf.open(desk.id))}
+                onclick={() => void shelf.open(desk.id)}
               >
                 <span class="name" dir="auto">{name}</span>
                 <span class="meta">{deskCounts(desk)}</span>
@@ -274,7 +292,7 @@
         </li>
       {/each}
     </ul>
-    {#if shelf.query.trim() && shelf.shown.length === 0}<p class="none">
+    {#if shelf.query.trim() && shelf.found && shelf.shown.length === 0}<p class="none">
         {m.desk_find_none({ query: shelf.query.trim() })}
       </p>{/if}
     <button

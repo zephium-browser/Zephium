@@ -1,5 +1,5 @@
 import * as m from "$shared/i18n/messages";
-import { since, type DeskCard, type DeskRefusal, type HeldWhy } from "$domain/desks";
+import { since, type DeskCard, type HeldWhy } from "$domain/desks";
 
 /** What a desk is called: its name, else a quiet default. */
 export const deskLabel = (desk: Pick<DeskCard, "name" | "empty"> | null) =>
@@ -46,15 +46,6 @@ export function deskGoes(desk: DeskCard, unreadable: number): string {
     .filter(Boolean)
     .join(" ");
 }
-
-export const REFUSAL: Record<DeskRefusal, () => string> = {
-  running: m.desk_refused_running,
-  changed: m.desk_refused_changed,
-  busy: m.desk_refused_busy,
-  gone: m.desk_refused_gone,
-  full: m.desk_refused_full,
-  invalid: m.desk_refused_invalid,
-};
 
 export const HELD_WHY: Record<HeldWhy, () => string> = {
   space: m.desk_held_space,

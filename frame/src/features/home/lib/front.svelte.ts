@@ -19,6 +19,14 @@ export class Front {
   lead = $derived(this.manual ?? this.auto);
   open = $derived(this.lead === null ? [] : [this.lead]);
 
+  reset() {
+    this.newest = undefined;
+    this.auto = null;
+    this.manual = null;
+    this.centre = null;
+    this.rested = 0;
+  }
+
   /** The newest search as native lists it now; `held` names every search still drawn. */
   follow(newest: string | null, held: ReadonlySet<string>) {
     if (this.manual !== null && !held.has(this.manual)) this.manual = null;

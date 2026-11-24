@@ -63,13 +63,12 @@
 
   // While Home is on, today's pages gather under the searches they came from.
   let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
-  // The pages listed are the desk in front's: another desk's stay with it.
   let displayUnits = $derived.by(() => {
-    const units = sidebarDisplayUnits(section, entries, tabs.splitGroup());
-    if (!homed) return units;
-    const active = tabs.activeId();
-    const mine = units.filter((unit) => unit.kind !== "tab" || desks.shows(unit.tab.id, active));
-    return homeDisplayUnits(mine, active);
+    const visible = tabs.homeOn()
+      ? entries.filter((entry) => entry.kind === "folder" || desks.shows(entry.tab))
+      : entries;
+    const units = sidebarDisplayUnits(section, visible, tabs.splitGroup());
+    return homed ? homeDisplayUnits(units, tabs.activeId()) : units;
   });
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
@@ -88,9 +87,9 @@
   $effect(() => {
     const current = selection;
     if (!current) return;
-    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
+    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId(), desks.selected]);
     const order = rangeOrder ?? visibleOrder;
-    const ids = tabs.tabs().flatMap((tab) => (order.includes(tab.id) ? [tab.id] : []));
+    const ids = order;
     const split = splitting;
     untrack(() => {
       current.reconcile(scope, ids);
@@ -172,6 +171,8 @@
     void shape;
     untrack(() => {
       motion.capture(list);
+      const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
+      if (dragged && !desks.shows(dragged)) drag.abandon();
       // A drop's rows are held where they were drawn until the reordered
       // list arrives; the capture above has just recorded exactly that, so
       // the list's own motion lands them from there.

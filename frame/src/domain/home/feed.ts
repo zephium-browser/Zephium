@@ -1,5 +1,6 @@
 import type {
   HomeChangedV1,
+  HomeDeskV1,
   HomeMapChangedV1_Serialize,
   HomeSearchV1_Serialize,
   HomeSnapshotV1_Serialize,
@@ -16,6 +17,7 @@ export type FeedPorts = {
 export type FeedState = {
   /** The scope read, once native has answered for it. */
   scope: { profile: string; space: string } | null;
+  desk?: HomeDeskV1 | null;
   searches: readonly HomeSearchV1_Serialize[];
   maps: ReadonlyMap<string, MapState>;
   /** Native could not be reached, or Home is off for this scope. */
@@ -103,8 +105,9 @@ export class HomeFeed {
     if (generation !== this.generation) return;
     const queued = this.queue ?? [];
     this.queue = null;
-    if (!snapshot || snapshot.profile !== want.profile || snapshot.space !== want.space) {
-      this.publish({ ...EMPTY, scope: want, unavailable: snapshot === null }, null);
+    if (snapshot && (snapshot.profile !== want.profile || snapshot.space !== want.space)) return;
+    if (!snapshot) {
+      this.publish({ ...this.state, scope: want, unavailable: true }, null);
       return;
     }
     const searches = snapshot.searches.filter((search) => fitId(search.id)).slice(0, MAX_SEARCHES);
@@ -114,7 +117,7 @@ export class HomeFeed {
       const map = replay(search.map.changes, search.map.live);
       maps.set(search.id, { ...map, seq: Math.max(map.seq, search.map.seq ?? -1) });
     }
-    this.publish({ scope: want, searches, maps, unavailable: false }, null);
+    this.publish({ scope: want, desk: snapshot.desk, searches, maps, unavailable: false }, null);
     for (const change of queued) this.receive(change);
   }
 

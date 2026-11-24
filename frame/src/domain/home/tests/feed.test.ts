@@ -152,3 +152,29 @@ describe("Home's feed", () => {
     expect(h.feed.state.maps.size).toBe(0);
   });
 });
+
+it("accepts a new desk and its unsaved and failed search flags only from the scoped snapshot", async () => {
+  const h = harness();
+  h.feed.follow("profile-a", "space-a");
+  await h.feed.start();
+  const snapshotFor = (id: string) => ({
+    ...snapshot([{ ...vercel(), unsaved: true, failed: false }]),
+    desk: { id, pages: [], pictures_dropped: false, held: 0, unreadable: 0, assets: [] },
+  });
+  h.reads[0]!.resolve(snapshotFor("desk-a"));
+  await flush();
+  expect(h.feed.state.desk?.id).toBe("desk-a");
+  expect(h.feed.state.searches[0]?.unsaved).toBe(true);
+  h.feed.refresh();
+  h.reads[1]!.resolve({ ...snapshotFor("desk-away"), space: "space-away" });
+  await flush();
+  expect(h.feed.state.desk?.id).toBe("desk-a");
+  h.feed.refresh();
+  h.reads[2]!.resolve({
+    ...snapshotFor("desk-b"),
+    searches: [{ ...vercel(), failed: true }],
+  });
+  await flush();
+  expect(h.feed.state.desk?.id).toBe("desk-b");
+  expect(h.feed.state.searches[0]?.failed).toBe(true);
+});

@@ -1,11 +1,11 @@
 /** Desks as native would hold them for one Space, answering the desk contract in memory. */
-import type { WorkFailureV1 } from "$shared/ipc/bindings";
 import type {
   DeskIntentV1,
   DeskResponseV1,
-  DeskSummaryV1,
+  WorkEnvironmentSummary,
+  WorkFailureV1,
   HeldDeskV1,
-} from "$shared/ipc/desk-contract";
+} from "$shared/ipc/bindings";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -80,7 +80,7 @@ export function deskScene(
   const now = options.now ?? Date.now();
   const space = options.space ?? "space";
   let made = 0;
-  const summary = (seed: Seed): DeskSummaryV1 => {
+  const summary = (seed: Seed): WorkEnvironmentSummary => {
     made++;
     const requests = seed.requests ?? [];
     return {
@@ -104,8 +104,12 @@ export function deskScene(
   let selected: string | null = desks[0]?.id ?? null;
   let aside = held.map((one) => ({ ...one, confirmation: "1" }));
   const refusals = new Map<Step, WorkFailureV1>();
-  const bump = (desk: DeskSummaryV1) => ({ ...desk, revision: String(Number(desk.revision) + 1) });
-  const words = (desk: DeskSummaryV1) => [desk.title, ...desk.requests].join(" ").toLowerCase();
+  const bump = (desk: WorkEnvironmentSummary) => ({
+    ...desk,
+    revision: String(Number(desk.revision) + 1),
+  });
+  const words = (desk: WorkEnvironmentSummary) =>
+    [desk.title, ...desk.requests].join(" ").toLowerCase();
 
   function answer(intent: DeskIntentV1): DeskResponseV1 {
     const refused = refusals.get(intent.kind);
@@ -151,7 +155,7 @@ export function deskScene(
           kind: "confirmation",
           id: desk.id,
           confirmation: desk.revision,
-          unreadable: desk.unreadable,
+          unreadable: desk.unreadable ?? 0,
         };
       }
       case "delete": {
