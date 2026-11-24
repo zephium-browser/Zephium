@@ -370,6 +370,13 @@ impl Shell {
         let kind = match &item.kind {
             ItemKind::Folder { name } => SidebarNodeKindView::Folder { name: name.clone() },
             ItemKind::Tab(tab) => {
+                let space = match placement {
+                    Placement::Favorites { space } | Placement::Space { space, .. } => space,
+                    Placement::Mini { .. } => return,
+                };
+                if !self.item_in_scope(id, profile, space) {
+                    return;
+                }
                 projection.tab_ids.insert(id);
                 projection
                     .tabs
@@ -413,9 +420,15 @@ impl Shell {
         {
             self.project_blocker_status();
         }
-        let profile = self.profile_of_item(id);
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        if !self.item_in_scope(id, window.profile, window.space) {
+            self.project_items();
+            return;
+        }
         if let Some(tab) = self.items.tab(id) {
-            let projection = self.generic_tab_view(id, tab, profile);
+            let projection = self.generic_tab_view(id, tab, Some(window.profile));
             self.record_tab_projection_revision(id, &projection.projection_revision);
             self.publish_icons();
             (self.emit)(Projection::Tab(projection));

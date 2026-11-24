@@ -76,6 +76,8 @@ pub enum PersistedKind {
         /// Absent on legacy snapshots and for tabs never in front.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_active_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desk: Option<crate::work::desk::TabDesk>,
     },
     /// Browser-owned pages have no navigable URL or native content view.
     BrowserTab {
@@ -221,6 +223,7 @@ fn collect(items: &Items, placement: Placement, out: &mut Vec<PersistedItem>) {
                         title: tab.title.clone(),
                         zoom: tab.zoom,
                         last_active_ms: tab.last_active_ms,
+                        desk: tab.desk.as_deref().copied(),
                     },
                 },
             },
@@ -314,6 +317,7 @@ pub fn restore(state: SessionState) -> Restored {
                 title,
                 zoom,
                 last_active_ms,
+                desk,
             } => {
                 let Ok(url) = Url::parse(&url) else {
                     continue;
@@ -323,6 +327,10 @@ pub fn restore(state: SessionState) -> Restored {
                 }
                 let mut tab = TabState::new();
                 tab.url = Some(url);
+                tab.desk = desk.filter(|desk| {
+                    matches!(i.placement, Placement::Favorites { space } | Placement::Space { space, .. }
+                        if space == desk.space && spaces.get(space).is_some_and(|s| s.profile == desk.profile))
+                }).map(Box::new);
                 tab.title = sanitize_page_title(&title);
                 tab.zoom = if zoom.is_finite() {
                     zoom.clamp(0.3, 3.0)
@@ -639,6 +647,7 @@ mod tests {
                 title: "Mail".into(),
                 zoom: 1.0,
                 last_active_ms: None,
+                desk: None,
             },
         });
 
@@ -931,6 +940,7 @@ mod tests {
                 title: "E".into(),
                 zoom: 1.0,
                 last_active_ms,
+                desk: None,
             },
         };
         let state = SessionState {
@@ -989,6 +999,7 @@ mod tests {
                     title: "E".into(),
                     zoom: 1.0,
                     last_active_ms: None,
+                    desk: None,
                 },
             }],
             active_space: Some(SpaceId::from(2)),
@@ -1049,6 +1060,7 @@ mod tests {
                         title: format!("\u{202e}Example\0{}", "y".repeat(600)),
                         zoom: f64::INFINITY,
                         last_active_ms: None,
+                        desk: None,
                     },
                 },
                 PersistedItem {
@@ -1060,6 +1072,7 @@ mod tests {
                         title: "Local file".into(),
                         zoom: 1.0,
                         last_active_ms: None,
+                        desk: None,
                     },
                 },
                 PersistedItem {
@@ -1071,6 +1084,7 @@ mod tests {
                         title: "Private".into(),
                         zoom: 1.0,
                         last_active_ms: None,
+                        desk: None,
                     },
                 },
             ],

@@ -949,7 +949,23 @@ fn decode_desk_intent(
             _ => {}
         }
     }
-    zephium_ipc::desk::DeskIntentV1::deserialize(value).map_err(|_| WorkError::Invalid)
+    use zephium_core::work::{
+        desk::{validate_desk_find, validate_held_desk_limit},
+        environment::{validate_environment_list_limit, validate_environment_title},
+    };
+    use zephium_ipc::desk::DeskIntentV1 as Intent;
+
+    let intent = Intent::deserialize(value).map_err(|_| WorkError::Invalid)?;
+    match &intent {
+        Intent::List { limit, .. } => validate_environment_list_limit(*limit)?,
+        Intent::HeldList { limit, .. } => validate_held_desk_limit(*limit)?,
+        Intent::Find { query, limit } => validate_desk_find(query, *limit)?,
+        Intent::Create { title } | Intent::Rename { title, .. } => {
+            validate_environment_title(title)?
+        }
+        _ => {}
+    }
+    Ok(intent)
 }
 
 #[tauri::command]

@@ -1996,7 +1996,7 @@ fn desk_search_rows(
     decode: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskSearch>>,
 ) -> Result<(Vec<DeskSearch>, u16), WorkError> {
     let mut searches = conn.prepare(
-        "SELECT CASE WHEN length(CAST(id AS BLOB))=16 THEN id END, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text END, CAST(kind AS TEXT), CAST(engine AS TEXT), asked_ms, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body END FROM desk_searches WHERE environment_id=?1 ORDER BY asked_ms,id LIMIT ?4",
+        "SELECT CASE WHEN length(CAST(id AS BLOB))=16 THEN id END, CASE WHEN length(CAST(text AS BLOB))<=?2 THEN text END, kind, engine, asked_ms, CASE WHEN length(CAST(body AS BLOB))<=?3 THEN body ELSE X'' END FROM desk_searches WHERE environment_id=?1 ORDER BY asked_ms,id LIMIT ?4",
     ).map_err(db)?;
     let rows = searches
         .query(params![
@@ -2009,24 +2009,68 @@ fn desk_search_rows(
     read_desk_rows(rows, decode)
 }
 
+const PAGE_COLUMNS: &str = "CASE WHEN length(CAST(p.id AS BLOB))=26 THEN p.id END,
+    CASE WHEN p.search_id IS NULL OR length(CAST(p.search_id AS BLOB))=16 THEN p.search_id ELSE X'' END,
+    CASE WHEN p.parent_id IS NULL OR length(CAST(p.parent_id AS BLOB))=26 THEN p.parent_id ELSE X'' END,
+    p.row_slot,
+    CASE WHEN p.row_entry IS NULL OR length(CAST(p.row_entry AS BLOB))<=?4 THEN p.row_entry ELSE X'' END,
+    CASE WHEN p.tab_id IS NULL OR length(CAST(p.tab_id AS BLOB))=26 THEN p.tab_id ELSE X'' END,
+    CASE WHEN length(CAST(p.url AS BLOB))<=?1 THEN p.url END,
+    CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
+    CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
+    p.opened_ms,p.closed_ms";
+
 pub(super) fn desk_pages(
     conn: &Connection,
     id: WorkEnvironmentId,
 ) -> Result<(Vec<DeskPage>, u16), WorkError> {
-    let mut pages = conn.prepare(
-        "SELECT id,search_id,parent_id,row_slot,row_entry,tab_id, CASE WHEN length(CAST(url AS BLOB))<=?2 THEN url END, CASE WHEN length(CAST(title AS BLOB))<=?3 THEN title END, CASE WHEN length(CAST(host AS BLOB))<=?4 THEN host END, opened_ms,closed_ms FROM desk_pages WHERE environment_id=?1 ORDER BY opened_ms,id LIMIT ?5",
-    ).map_err(db)?;
+    let mut pages = conn.prepare_cached(&format!(
+        "SELECT {PAGE_COLUMNS} FROM desk_pages p WHERE p.environment_id=?5 ORDER BY p.opened_ms,p.id LIMIT ?6"
+    )).map_err(db)?;
     let rows = pages
         .query(params![
+            MAX_DESK_PAGE_URL_BYTES,
+            MAX_DESK_PAGE_TITLE_BYTES,
+            MAX_DESK_PAGE_HOST_BYTES,
+            MAX_DESK_ROW_ENTRY_BYTES,
             id.to_string(),
-            MAX_DESK_PAGE_URL_BYTES as i64,
-            MAX_DESK_PAGE_TITLE_BYTES as i64,
-            MAX_DESK_PAGE_HOST_BYTES as i64,
-            MAX_DESK_PAGES as i64,
+            MAX_DESK_PAGES,
         ])
         .map_err(db)?;
     read_desk_rows(rows, read_page)
 }
+
+fn claimed_pages(conn: &Connection) -> Result<rusqlite::CachedStatement<'_>, WorkError> {
+    conn.prepare_cached(&format!(
+        "SELECT {PAGE_COLUMNS},
+                CASE WHEN length(CAST(e.id AS BLOB))=26 THEN e.id END,
+                CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END
+         FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
+         WHERE p.tab_id IS NOT NULL AND e.indexed=1 ORDER BY p.environment_id,p.id"
+    ))
+    .map_err(db)
+}
+
+fn read_tab_page(profile: ProfileId, row: &rusqlite::Row<'_>) -> Option<DeskTabPage> {
+    let page = read_page(row).ok().flatten()?;
+    let raw_desk = row.get_ref(11).ok()?.as_str().ok()?;
+    let desk = WorkEnvironmentId::parse(raw_desk).filter(|id| id.to_string() == raw_desk)?;
+    let raw_space = row.get_ref(12).ok()?.as_str().ok()?;
+    let space = SpaceId::parse(raw_space).filter(|id| id.to_string() == raw_space)?;
+    Some(DeskTabPage {
+        profile,
+        desk,
+        space,
+        page,
+    })
+}
+
+const PAGE_LIMITS: [usize; 4] = [
+    MAX_DESK_PAGE_URL_BYTES,
+    MAX_DESK_PAGE_TITLE_BYTES,
+    MAX_DESK_PAGE_HOST_BYTES,
+    MAX_DESK_ROW_ENTRY_BYTES,
+];
 
 fn tab_pages(
     conn: &Connection,
@@ -2035,27 +2079,9 @@ fn tab_pages(
     limit: usize,
 ) -> Result<DeskTabPages, WorkError> {
     let live: HashSet<_> = live.into_iter().collect();
-    let mut statement = conn
-        .prepare_cached(
-            "SELECT p.id,p.search_id,p.parent_id,p.row_slot,
-                    CASE WHEN length(CAST(p.row_entry AS BLOB))<=?4 THEN p.row_entry END,
-                    CASE WHEN length(CAST(p.tab_id AS BLOB))=?5 THEN p.tab_id END,
-                    CASE WHEN length(CAST(p.url AS BLOB))<=?1 THEN p.url END,
-                    CASE WHEN length(CAST(p.title AS BLOB))<=?2 THEN p.title END,
-                    CASE WHEN length(CAST(p.host AS BLOB))<=?3 THEN p.host END,
-                    p.opened_ms,p.closed_ms,p.environment_id,e.space_id
-             FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
-             WHERE p.tab_id IS NOT NULL AND e.indexed=1 ORDER BY p.environment_id,p.id",
-        )
-        .map_err(db)?;
+    let mut statement = claimed_pages(conn)?;
     let mut rows = statement
-        .query(params![
-            MAX_DESK_PAGE_URL_BYTES,
-            MAX_DESK_PAGE_TITLE_BYTES,
-            MAX_DESK_PAGE_HOST_BYTES,
-            MAX_DESK_ROW_ENTRY_BYTES,
-            ItemId::from(0).to_string().len(),
-        ])
+        .query(rusqlite::params_from_iter(PAGE_LIMITS))
         .map_err(db)?;
     let mut claims = HashMap::new();
     let mut result = DeskTabPages::default();
@@ -2065,19 +2091,7 @@ fn tab_pages(
             .ok()
             .and_then(|raw| raw.as_str().ok())
             .and_then(ItemId::parse);
-        let record = (|| {
-            let page = read_page(row).ok().flatten()?;
-            page.tab?;
-            let desk = WorkEnvironmentId::parse(row.get_ref(11).ok()?.as_str().ok()?)?;
-            let raw_space = row.get_ref(12).ok()?.as_str().ok()?;
-            let space = SpaceId::parse(raw_space).filter(|id| id.to_string() == raw_space)?;
-            Some(DeskTabPage {
-                profile,
-                desk,
-                space,
-                page,
-            })
-        })();
+        let record = read_tab_page(profile, row);
         if record.is_none() {
             result.unreadable = result.unreadable.saturating_add(1);
         }
@@ -2095,6 +2109,64 @@ fn tab_pages(
     result.truncated = result.pages.len() > limit;
     result.pages.truncate(limit);
     Ok(result)
+}
+
+fn detach_page(
+    tx: &Transaction<'_>,
+    environment: WorkEnvironmentId,
+    page: DeskPageId,
+    tab: ItemId,
+    closed_ms: i64,
+) -> Result<(), WorkError> {
+    tx.execute(
+        "UPDATE desk_pages SET closed_ms=MAX(opened_ms,?4),tab_id=NULL
+         WHERE environment_id=?1 AND id=?2 AND tab_id=?3",
+        params![
+            environment.to_string(),
+            page.to_string(),
+            tab.to_string(),
+            closed_ms
+        ],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+fn sweep_tab_claims(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    agreements: Vec<(ItemId, TabDesk)>,
+) -> Result<(), WorkError> {
+    if agreements
+        .iter()
+        .any(|(_, binding)| binding.profile != profile)
+    {
+        return Err(WorkError::Invalid);
+    }
+    let agreements: HashMap<_, _> = agreements.into_iter().collect();
+    let mut statement = claimed_pages(tx)?;
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(PAGE_LIMITS))
+        .map_err(db)?;
+    let mut stale = Vec::new();
+    while let Some(row) = rows.next().map_err(db)? {
+        let Some(record) = read_tab_page(profile, row) else {
+            continue;
+        };
+        let Some(tab) = record.page.tab else { continue };
+        if agreements.get(&tab) != Some(&record.agreement()) {
+            if stale.len() == MAX_DESKS_PER_PROFILE * MAX_DESK_PAGES {
+                return Err(WorkError::Capacity);
+            }
+            stale.push((record.desk, record.page.id, tab));
+        }
+    }
+    drop(rows);
+    let closed_ms = now_ms()?;
+    for (desk, page, tab) in stale {
+        detach_page(tx, desk, page, tab, closed_ms)?;
+    }
+    Ok(())
 }
 
 fn read_record(
@@ -2162,6 +2234,19 @@ fn content_written(tx: &Transaction<'_>, environment: WorkEnvironmentId) -> Resu
     )
     .map_err(db)?;
     Ok(())
+}
+
+fn require_tab_claim(conn: &Connection, binding: TabDesk, tab: ItemId) -> Result<(), WorkError> {
+    let roster = tab_pages(conn, binding.profile, vec![tab], 1)?;
+    if roster
+        .pages
+        .iter()
+        .any(|record| record.agreement() == binding)
+    {
+        Ok(())
+    } else {
+        Err(WorkError::Conflict)
+    }
 }
 
 fn require_desk(conn: &Connection, id: WorkEnvironmentId) -> Result<(), WorkError> {
@@ -2905,10 +2990,14 @@ impl Hub {
             DeskCall::HeldDelete { .. }
             | DeskCall::HeldMove { .. }
             | DeskCall::SearchSave { .. }
+            | DeskCall::RetrySearch { .. }
+            | DeskCall::SweepTabClaims { .. }
             | DeskCall::PageSave { .. }
+            | DeskCall::PageBind { .. }
             | DeskCall::PageClose { .. }
             | DeskCall::PageDetach { .. }
             | DeskCall::PicturePut { .. }
+            | DeskCall::TabPicturePut { .. }
             | DeskCall::Delete { .. }
             | DeskCall::DeleteSpace { .. }
             | DeskCall::ForgetMissingSpaces
@@ -3004,6 +3093,48 @@ impl Hub {
             DeskCall::TabPages { live, limit } => {
                 tab_pages(self.desk_conn(profile)?, profile, live, limit).map(DeskReply::TabPages)
             }
+            DeskCall::SweepTabClaims { agreements } => {
+                self.desk_write(profile, |tx| sweep_tab_claims(tx, profile, agreements))
+            }
+            DeskCall::RetrySearch {
+                environment,
+                space,
+                search,
+                results,
+            } => {
+                let recovery = self.require_complete_desk_inventory().is_err();
+                let kept = self.desk_spaces(profile);
+                self.desk_write(profile, |tx| {
+                    let selected: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM work_environment_selection s
+                         JOIN work_environments e ON e.id=s.environment_id AND e.space_id=s.space_id
+                         WHERE s.space_id=?1 AND e.id=?2 AND e.indexed=1)",
+                            params![space.to_string(), environment.to_string()],
+                            |row| row.get(0),
+                        )
+                        .map_err(db)?;
+                    if !selected {
+                        return Err(WorkError::NotFound);
+                    }
+                    let key = held::rowid(tx, environment)?;
+                    if held::classify(tx, profile, key, |space| !kept.contains(&space), recovery)?
+                        .held()
+                    {
+                        return Err(WorkError::Unavailable);
+                    }
+                    save_search(tx, environment, &search)?;
+                    if let Some(page) = results {
+                        // A retry can follow an unknown search write and a later page reopen.
+                        match holder(tx, "desk_pages", &page.id.to_string())? {
+                            None => save_page(tx, environment, &page)?,
+                            Some(owner) if owner == environment.to_string() => {}
+                            Some(_) => return Err(WorkError::Conflict),
+                        }
+                    }
+                    Ok(())
+                })
+            }
             DeskCall::SearchSave {
                 environment,
                 search,
@@ -3015,31 +3146,63 @@ impl Hub {
                 self.require_writable_desk(profile, environment)?;
                 self.desk_write(profile, |tx| save_page(tx, environment, &page))
             }
+            DeskCall::PageBind {
+                space,
+                environment,
+                page,
+                existing,
+            } => {
+                self.require_writable_desk(profile, environment)?;
+                self.desk_write(profile, |tx| {
+                    let tab = page.tab.ok_or(WorkError::Invalid)?;
+                    if existing {
+                        require_tab_claim(tx, TabDesk { profile, space, desk: environment, page: page.id }, tab)?;
+                    } else {
+                        let in_space: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM work_environments WHERE id=?1 AND space_id=?2 AND indexed=1)",
+                            params![environment.to_string(), space.to_string()],
+                            |row| row.get(0),
+                        ).map_err(db)?;
+                        if !in_space {
+                            return Err(WorkError::NotFound);
+                        }
+                    }
+                    save_page(tx, environment, &page)
+                })
+            }
             DeskCall::PageDetach {
                 environment,
                 page,
                 tab,
                 closed_ms,
             } => self.desk_write(profile, |tx| {
-                tx.execute(
-                    "UPDATE desk_pages SET closed_ms=MAX(opened_ms,?4),tab_id=NULL
-                         WHERE environment_id=?1 AND id=?2 AND tab_id=?3",
-                    params![
-                        environment.to_string(),
-                        page.to_string(),
-                        tab.to_string(),
-                        millis(closed_ms)?
-                    ],
-                )
-                .map_err(db)?;
-                Ok(())
+                detach_page(tx, environment, page, tab, millis(closed_ms)?)
             }),
             DeskCall::PageClose {
                 environment,
                 page,
                 closed_ms,
             } => self.desk_write(profile, |tx| close_page(tx, environment, page, closed_ms)),
-            DeskCall::PicturePut { key, mime, bytes } => {
+            DeskCall::TabPicturePut {
+                binding, ref key, ..
+            } if binding.profile != profile || binding.desk != key.environment => {
+                Err(WorkError::Invalid)
+            }
+            DeskCall::TabPicturePut { .. } | DeskCall::PicturePut { .. } => {
+                let (key, mime, bytes) = match call {
+                    DeskCall::TabPicturePut {
+                        key,
+                        mime,
+                        bytes,
+                        binding,
+                        tab,
+                    } => {
+                        require_tab_claim(self.desk_conn(profile)?, binding, tab)?;
+                        (key, mime, bytes)
+                    }
+                    DeskCall::PicturePut { key, mime, bytes } => (key, mime, bytes),
+                    _ => return Err(WorkError::Invalid),
+                };
                 self.require_writable_desk(profile, key.environment)?;
                 let (pictures, _) = self.desk_files().ok_or(WorkError::Unavailable)?;
                 dimensions(mime, &bytes)?;

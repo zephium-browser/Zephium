@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use zephium_core::home::{clipped, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind};
 use zephium_core::work::desk::{
     DeskCall, DeskContents, DeskErasure, DeskPage, DeskPictureKey, DeskPictureMime,
     DeskPictureName, DeskPictureNode, DeskReply, DeskSearch, DeskSearchBody, DeskTabPage,
-    MAX_DESKS_PER_ERASURE, MAX_DESKS_PER_PROFILE, MAX_DESK_PAGES, MAX_DESK_PAGE_HOST_BYTES,
+    MAX_DESKS_PER_ERASURE, MAX_DESKS_PER_PROFILE, MAX_DESK_PAGE_HOST_BYTES,
     MAX_DESK_PAGE_TITLE_BYTES, MAX_DESK_TAB_PAGES,
 };
 use zephium_core::work::environment::{
@@ -22,23 +22,44 @@ const DESK_STORE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_ERASURE_BATCHES: usize = MAX_DESKS_PER_PROFILE.div_ceil(MAX_DESKS_PER_ERASURE);
 const DEFAULT_DESK_TITLE: &str = "Desk";
 const PLAIN_BODY: &str = r#"{"v":1}"#;
-const MAX_PENDING_DETACHES_PER_PROFILE: usize = MAX_DESKS_PER_PROFILE * MAX_DESK_PAGES;
 const PENDING_MAP_BODY: &str = r#"{"v":1,"pending":true}"#;
 
-type PendingDetaches = BTreeMap<(WorkEnvironmentId, DeskPageId), (ItemId, u64)>;
+#[derive(Clone, Copy)]
+struct PendingPage {
+    profile: ProfileId,
+    space: SpaceId,
+    desk: WorkEnvironmentId,
+    parent: Option<DeskPageId>,
+    search: Option<SearchId>,
+}
+
+struct PendingSearch {
+    desk: WorkEnvironmentId,
+    body: DeskSearchBody,
+    results: Option<DeskPage>,
+}
 
 #[derive(Default)]
 pub(super) struct Desks {
     active: Option<(ProfileId, SpaceId, WorkEnvironmentId)>,
     tabs: HashMap<ItemId, DeskTabPage>,
-    awaiting_page: HashMap<ItemId, (ProfileId, SpaceId, WorkEnvironmentId, Option<ItemId>)>,
+    awaiting_page: HashMap<ItemId, PendingPage>,
     searches: HashMap<SearchId, WorkEnvironmentId>,
     failed: HashSet<SearchId>,
-    detaches: HashMap<ProfileId, PendingDetaches>,
-    unsaved: HashMap<SearchId, (WorkEnvironmentId, DeskSearchBody)>,
+    unsaved: HashMap<SearchId, PendingSearch>,
 }
 
 impl Shell {
+    pub(super) fn selected_desk(
+        &self,
+        profile: ProfileId,
+        space: SpaceId,
+    ) -> Option<WorkEnvironmentId> {
+        self.home.desks.active.and_then(|(owner, current, desk)| {
+            (self.home_on() && (owner, current) == (profile, space)).then_some(desk)
+        })
+    }
+
     fn desk_profile(&self, profile: ProfileId) -> bool {
         self.profiles
             .get(profile)
@@ -158,8 +179,8 @@ impl Shell {
         space: SpaceId,
         id: WorkEnvironmentId,
     ) -> Result<(), WorkError> {
+        self.desk_before_write(profile, id);
         let record = self.desk_contents(profile, space, id)?;
-        self.desk_retry_detach(profile);
         match self.desk_environment(profile, WorkEnvironmentCall::Open { id })? {
             WorkEnvironmentReply::Snapshot { snapshot } if snapshot.space == space => {}
             _ => return Err(WorkError::Unavailable),
@@ -185,7 +206,6 @@ impl Shell {
             intent: WorkEnvironmentIntent::Create { space, title },
         };
         call.validate()?;
-        self.desk_before_write(profile);
         self.publish_current_session();
         if !self
             .store
@@ -238,13 +258,32 @@ impl Shell {
                 return Ok(id);
             }
         }
-        if let WorkEnvironmentReply::Page {
-            selected: Some(_), ..
-        } = self.desk_list(profile, space, None, 1)?
-        {
-            return Err(WorkError::Unavailable);
+        match self.desk_list(profile, space, None, 1)? {
+            WorkEnvironmentReply::Page {
+                selected: None,
+                held: 0,
+                ..
+            } => self.desk_create(profile, space, DEFAULT_DESK_TITLE.into()),
+            WorkEnvironmentReply::Page {
+                selected: Some(id), ..
+            } => {
+                let record = self.desk_contents(profile, space, id)?;
+                self.desk_load(profile, *record);
+                Ok(id)
+            }
+            _ => Err(WorkError::Unavailable),
         }
-        self.desk_create(profile, space, DEFAULT_DESK_TITLE.into())
+    }
+
+    fn desk_has_no_selection(&self, profile: ProfileId, space: SpaceId) -> bool {
+        matches!(
+            self.desk_list(profile, space, None, 1),
+            Ok(WorkEnvironmentReply::Page {
+                selected: None,
+                held: 0,
+                ..
+            })
+        )
     }
 
     fn desk_load(&mut self, profile: ProfileId, record: DeskContents) {
@@ -253,6 +292,7 @@ impl Shell {
         };
         if let Some((owner, space, prior)) = self.home.desks.active {
             if prior == record.id && owner == profile && space == record.space {
+                self.desk_restore_selection(profile, &record);
                 return;
             }
             let live: Vec<_> = self
@@ -277,16 +317,7 @@ impl Shell {
             self.home.origins.extend(live);
         }
         self.home.desks.active = Some((profile, record.space, record.id));
-        self.desk_restore_tabs(
-            profile,
-            record
-                .pages
-                .iter()
-                .filter_map(|page| page.tab)
-                .filter(|tab| self.desk_tab_eligible(*tab, profile, record.space))
-                .collect(),
-            Some(record.id),
-        );
+        self.desk_restore_selection(profile, &record);
         let tabs: HashMap<_, _> = record
             .pages
             .iter()
@@ -373,6 +404,20 @@ impl Shell {
         }
     }
 
+    fn desk_restore_selection(&mut self, profile: ProfileId, record: &DeskContents) {
+        self.desk_restore_tabs(
+            profile,
+            record
+                .pages
+                .iter()
+                .filter_map(|page| page.tab)
+                .filter(|tab| self.desk_tab_eligible(*tab, profile, record.space))
+                .collect(),
+            Some(record.id),
+            false,
+        );
+    }
+
     fn desk_tab_eligible(&self, tab: ItemId, profile: ProfileId, space: SpaceId) -> bool {
         self.desk_profile(profile)
             && self.item_in_scope(tab, profile, space)
@@ -382,18 +427,46 @@ impl Shell {
                 .is_some_and(|tab| tab.content == zephium_core::item::TabContent::Web)
     }
 
+    fn desk_agrees(&self, tab: ItemId, binding: &DeskTabPage) -> bool {
+        binding.page.tab == Some(tab)
+            && self.desk_tab_eligible(tab, binding.profile, binding.space)
+            && self
+                .items
+                .tab(tab)
+                .and_then(|state| state.desk.as_deref().copied())
+                == Some(binding.agreement())
+    }
+
     pub(super) fn desk_current_binding(&self, tab: ItemId) -> Option<&DeskTabPage> {
-        let binding = self.home.desks.tabs.get(&tab)?;
-        self.desk_tab_eligible(tab, binding.profile, binding.space)
-            .then_some(binding)
+        self.home
+            .desks
+            .tabs
+            .get(&tab)
+            .filter(|binding| self.desk_agrees(tab, binding))
     }
 
     fn desk_binding(&mut self, tab: ItemId) -> Option<DeskTabPage> {
-        if let Some(binding) = self.desk_current_binding(tab) {
-            return Some(binding.clone());
+        let agreement = self
+            .items
+            .tab(tab)
+            .and_then(|state| state.desk.as_deref().copied());
+        let Some(agreement) =
+            agreement.filter(|record| self.desk_tab_eligible(tab, record.profile, record.space))
+        else {
+            self.desk_revoke_tab(tab);
+            return None;
+        };
+        let roster = self.desk_roster(agreement.profile, vec![tab]).ok()?;
+        let binding = roster
+            .pages
+            .into_iter()
+            .find(|binding| self.desk_agrees(tab, binding));
+        if let Some(binding) = &binding {
+            self.home.desks.tabs.insert(tab, binding.clone());
+        } else {
+            self.desk_revoke_tab(tab);
         }
-        self.desk_revoke_tab(tab);
-        None
+        binding
     }
 
     fn desk_page_tab(
@@ -410,21 +483,34 @@ impl Shell {
             .map(|_| tab)
     }
 
-    fn desk_restore_tabs(
-        &mut self,
+    fn desk_roster(
+        &self,
         profile: ProfileId,
         live: Vec<ItemId>,
-        only: Option<WorkEnvironmentId>,
-    ) {
-        let checked: HashSet<_> = live.iter().copied().collect();
-        let Ok(DeskReply::TabPages(roster)) = self.desk_call(
+    ) -> Result<zephium_core::work::desk::DeskTabPages, WorkError> {
+        let DeskReply::TabPages(roster) = self.desk_call(
             profile,
             DeskCall::TabPages {
                 live,
                 limit: MAX_DESK_TAB_PAGES,
             },
-        ) else {
-            return;
+        )?
+        else {
+            return Err(WorkError::Unavailable);
+        };
+        Ok(roster)
+    }
+
+    fn desk_restore_tabs(
+        &mut self,
+        profile: ProfileId,
+        live: Vec<ItemId>,
+        only: Option<WorkEnvironmentId>,
+        sweep: bool,
+    ) -> bool {
+        let checked: HashSet<_> = live.iter().copied().collect();
+        let Ok(roster) = self.desk_roster(profile, live) else {
+            return false;
         };
         if roster.truncated || roster.unreadable != 0 {
             crate::diagnostic!(
@@ -433,42 +519,31 @@ impl Shell {
                 roster.unreadable
             );
         }
-        let mut admitted = HashMap::new();
-        for record in roster.pages {
-            let Some(tab) = record.page.tab else { continue };
-            let pending = self
-                .home
-                .desks
-                .detaches
-                .get(&profile)
-                .is_some_and(|detaches| detaches.contains_key(&(record.desk, record.page.id)));
-            if !pending {
-                if self.desk_tab_eligible(tab, profile, record.space) {
-                    admitted.insert(tab, record);
-                } else {
-                    self.desk_queue_detach(tab, &record);
-                }
-            }
-        }
-        let stale: Vec<_> = self
-            .home
-            .desks
-            .tabs
-            .iter()
-            .filter_map(|(tab, binding)| {
-                (binding.profile == profile
-                    && (only.is_none_or(|desk| desk == binding.desk)
-                        || (!roster.truncated && checked.contains(tab)))
-                    && admitted.get(tab).is_none_or(|verified| {
-                        (verified.desk, verified.page.id) != (binding.desk, binding.page.id)
-                    }))
-                .then_some(*tab)
+        let admitted: HashMap<_, _> = roster
+            .pages
+            .into_iter()
+            .filter_map(|record| {
+                let tab = record.page.tab?;
+                self.desk_agrees(tab, &record).then_some((tab, record))
             })
             .collect();
-        for tab in stale {
-            if let Some(binding) = self.home.desks.tabs.remove(&tab) {
-                self.desk_unlink_search(tab, &binding);
+        let stale: Vec<_> = self
+            .desk_tab_records(profile)
+            .into_iter()
+            .filter(|(tab, binding)| {
+                (only.is_none_or(|desk| desk == binding.desk)
+                    || (!roster.truncated && checked.contains(tab)))
+                    && !admitted.contains_key(tab)
+            })
+            .map(|(tab, _)| tab)
+            .collect();
+        if !roster.truncated {
+            for tab in stale {
+                self.desk_revoke_tab(tab);
             }
+        }
+        if sweep && !self.desk_sweep_claims(profile) {
+            return false;
         }
         let parents: HashMap<_, _> = admitted
             .iter()
@@ -492,60 +567,86 @@ impl Shell {
             }
             self.home.desks.tabs.insert(tab, record);
         }
+        true
     }
 
-    pub(super) fn desk_bootstrap(&mut self, restored_fully: bool) {
-        let profiles: Vec<_> = self
-            .profiles
+    fn desk_tab_records(
+        &self,
+        profile: ProfileId,
+    ) -> Vec<(ItemId, zephium_core::work::desk::TabDesk)> {
+        self.spaces
             .iter()
-            .filter(|p| self.desk_profile(p.id))
-            .map(|p| p.id)
-            .collect();
-        for profile in profiles {
-            if restored_fully {
-                self.desk_erase_batch(profile, DeskCall::ForgetMissingSpaces);
-            }
-            let live = self
-                .spaces
-                .iter()
-                .filter(|space| space.profile == profile)
-                .flat_map(|space| {
-                    self.keyboard_tabs(space.id).into_iter().filter(|tab| {
-                        self.desk_tab_eligible(*tab, profile, space.id)
-                            && self
-                                .items
-                                .tab(*tab)
-                                .is_some_and(|state| state.url.is_some())
-                    })
-                })
-                .collect();
-            self.desk_restore_tabs(profile, live, None);
-            if restored_fully {
-                let selected = self
-                    .windows
-                    .focused()
-                    .filter(|window| window.profile == profile)
-                    .map(|window| window.space);
-                let keep = match selected {
-                    Some(space) => match self.desk_list(profile, space, None, 1) {
-                        Ok(WorkEnvironmentReply::Page {
-                            selected, held: 0, ..
-                        }) => Some(selected.into_iter().collect()),
-                        _ => None,
-                    },
-                    None => Some(Vec::new()),
-                };
-                if let Some(keep) = keep {
-                    self.desk_erase_batch(profile, DeskCall::RemoveUntouched { keep });
+            .filter(|space| space.profile == profile)
+            .flat_map(|space| self.space_tab_order(space.id))
+            .filter_map(|tab| {
+                let record = *self.items.tab(tab)?.desk.as_deref()?;
+                self.desk_tab_eligible(tab, record.profile, record.space)
+                    .then_some((tab, record))
+            })
+            .collect()
+    }
+
+    fn desk_sweep_claims(&self, profile: ProfileId) -> bool {
+        // Desk calls share the store's ordered writer. A sweep runs after
+        // any previously dispatched write, including one whose reply timed out.
+        matches!(
+            self.desk_call(
+                profile,
+                DeskCall::SweepTabClaims {
+                    agreements: self.desk_tab_records(profile),
                 }
-                self.desk_import_frames(profile);
-            }
+            ),
+            Ok(DeskReply::Saved)
+        )
+    }
+
+    pub(super) fn desk_bootstrap(&mut self) -> (bool, bool) {
+        let Some(profile) = self.windows.focused().map(|w| w.profile) else {
+            return (false, false);
+        };
+        let before = self.desk_tab_records(profile);
+        let checked = self.desk_open_profile(profile);
+        (checked, before != self.desk_tab_records(profile))
+    }
+
+    pub(super) fn desk_open_profile(&mut self, profile: ProfileId) -> bool {
+        if !self.desk_profile(profile) {
+            return false;
+        }
+        let live = self
+            .desk_tab_records(profile)
+            .into_iter()
+            .map(|(tab, _)| tab)
+            .collect();
+        if !self.desk_restore_tabs(profile, live, None, true) {
+            return false;
         }
         self.desk_hydrate();
+        true
+    }
+
+    pub(super) fn desk_startup_erasure(&mut self, restored_fully: bool) {
+        let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+            return;
+        };
+        if restored_fully && self.desk_profile(profile) {
+            self.desk_erase_batch(profile, DeskCall::ForgetMissingSpaces);
+            if let Ok(WorkEnvironmentReply::Page {
+                selected, held: 0, ..
+            }) = self.desk_list(profile, space, None, 1)
+            {
+                self.desk_erase_batch(
+                    profile,
+                    DeskCall::RemoveUntouched {
+                        keep: selected.into_iter().collect(),
+                    },
+                );
+            }
+            self.desk_import_frames(profile);
+        }
     }
 
     fn desk_import_frames(&mut self, profile: ProfileId) {
-        self.desk_before_write(profile);
         match self.desk_call(profile, DeskCall::ImportFrames) {
             Ok(DeskReply::Imported {
                 more: false,
@@ -564,7 +665,6 @@ impl Shell {
     }
 
     fn desk_erase_batch(&mut self, profile: ProfileId, call: DeskCall) {
-        self.desk_before_write(profile);
         for _ in 0..MAX_ERASURE_BATCHES {
             let Ok(DeskReply::Erased(erasure)) = self.desk_call(profile, call.clone()) else {
                 crate::diagnostic!("desk: scoped erasure refused");
@@ -597,28 +697,14 @@ impl Shell {
                 self.home_changed(profile, space);
             }
         }
-        if let Some(detaches) = self.home.desks.detaches.get_mut(&profile) {
-            detaches.retain(|(desk, _), _| !erasure.desks.contains(desk));
-        }
-        let erased_tabs: Vec<_> = self
-            .home
-            .desks
-            .tabs
-            .iter()
-            .filter_map(|(tab, binding)| {
-                (binding.profile == profile && erasure.desks.contains(&binding.desk))
-                    .then_some(*tab)
-            })
-            .collect();
-        for tab in erased_tabs {
-            if let Some(binding) = self.home.desks.tabs.remove(&tab) {
-                self.desk_unlink_search(tab, &binding);
+        for (tab, binding) in self.desk_tab_records(profile) {
+            if erasure.desks.contains(&binding.desk) {
+                self.desk_revoke_tab(tab);
             }
         }
-        self.home
-            .desks
-            .awaiting_page
-            .retain(|_, (owner, _, desk, _)| *owner != profile || !erasure.desks.contains(desk));
+        self.home.desks.awaiting_page.retain(|_, pending| {
+            pending.profile != profile || !erasure.desks.contains(&pending.desk)
+        });
         if !erasure.desks.is_empty() || !erasure.works.is_empty() || !erasure.media.is_empty() {
             (self.emit)(Projection::DeskErased { profile, erasure });
         }
@@ -672,8 +758,8 @@ impl Shell {
                 revision,
                 title,
             } => {
+                self.desk_before_write(profile, id);
                 self.desk_check_space(profile, space, id)?;
-                self.desk_before_write(profile);
                 match self.desk_environment(
                     profile,
                     WorkEnvironmentCall::Command {
@@ -756,7 +842,6 @@ impl Shell {
                 let destination = SpaceId::parse(&space)
                     .filter(|id| id.to_string() == space)
                     .ok_or(WorkError::Invalid)?;
-                self.desk_before_write(profile);
                 match self.desk_call(
                     profile,
                     DeskCall::HeldMove {
@@ -781,7 +866,6 @@ impl Shell {
         profile: ProfileId,
         call: DeskCall,
     ) -> Result<DeskResponseV1, WorkError> {
-        self.desk_before_write(profile);
         match self.desk_call(profile, call)? {
             DeskReply::Erased(erasure) => {
                 let response = DeskResponseV1::Erased {
@@ -822,7 +906,7 @@ impl Shell {
             Some(desk) => desk,
             None => self.desk_ensure(profile, space)?,
         };
-        self.desk_before_write(profile);
+        self.desk_before_write(profile, desk);
         self.desk_save_search_to(id, desk, body)
     }
 
@@ -877,16 +961,61 @@ impl Shell {
         ) {
             if let Some((owner, area, desk)) = self.home.desks.active {
                 if (owner, area) == (profile, space) {
-                    self.home.desks.unsaved.insert(id, (desk, body));
-                    return result;
+                    let results = self.home.searches.get(id).and_then(|search| {
+                        self.desk_historic_results(
+                            id,
+                            search.results?,
+                            search.results_url.as_deref()?,
+                        )
+                    });
+                    self.home.desks.unsaved.insert(
+                        id,
+                        PendingSearch {
+                            desk,
+                            body,
+                            results,
+                        },
+                    );
                 }
             }
-            // Without a selected desk, Home's transient searches have no durable owner.
-            if result == Err(WorkError::Unavailable) {
-                return Ok(());
-            }
+        }
+        if result == Err(WorkError::Unavailable)
+            && !self.desk_search_unsaved(id)
+            && self.desk_has_no_selection(profile, space)
+        {
+            return Ok(());
         }
         result
+    }
+
+    fn desk_historic_results(&self, id: SearchId, tab: ItemId, url: &str) -> Option<DeskPage> {
+        let host = url::Url::parse(url).ok()?;
+        let opened_ms = self.home.searches.get(id)?.at_ms;
+        let page = DeskPage {
+            id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
+            search: Some(id),
+            parent: None,
+            row: None,
+            tab: None,
+            url: url.to_owned(),
+            title: String::new(),
+            host: clipped(
+                host.host_str().unwrap_or_default(),
+                MAX_DESK_PAGE_HOST_BYTES,
+            ),
+            opened_ms,
+            closed_ms: Some(opened_ms),
+        };
+        page.validate().ok().map(|()| page)
+    }
+
+    fn desk_keep_pending_results(&mut self, id: SearchId, tab: ItemId, url: &url::Url) {
+        let results = self.desk_historic_results(id, tab, url.as_str());
+        if let Some(pending) = self.home.desks.unsaved.get_mut(&id) {
+            if pending.results.is_none() {
+                pending.results = results;
+            }
+        }
     }
 
     pub(super) fn desk_folded(&mut self, map: MapId, body: &DeskSearchBody) {
@@ -894,10 +1023,11 @@ impl Shell {
             return;
         };
         let (id, profile) = (search.id, search.profile);
-        if let Some((_, pending)) = self.home.desks.unsaved.get_mut(&id) {
-            *pending = body.clone();
-            self.desk_before_write(profile);
-        } else if self.desk_profile(profile) && self.desk_store_search(id, body).is_err() {
+        if let Some(pending) = self.home.desks.unsaved.get_mut(&id) {
+            pending.body = body.clone();
+            let desk = pending.desk;
+            self.desk_before_write(profile, desk);
+        } else if self.desk_search_is_durable(id) && self.desk_store_search(id, body).is_err() {
             crate::diagnostic!("desk: folded search write refused");
         }
     }
@@ -917,16 +1047,24 @@ impl Shell {
         }
         let ids: Vec<_> = self.home.desks.unsaved.keys().copied().collect();
         for id in ids {
-            self.home_forget(id);
+            self.desk_discard_search(id);
         }
     }
 
-    pub(super) fn desk_before_write(&mut self, profile: ProfileId) {
-        self.desk_retry_detach(profile);
-        let Some((owner, space, desk)) = self.home.desks.active else {
+    fn desk_discard_search(&mut self, id: SearchId) {
+        if let Some(search) = self.home.searches.forget(id) {
+            let (profile, space) = (search.profile, search.space);
+            self.desk_drop_search_cache(id);
+            self.home_let_go(search, false);
+            self.home_changed(profile, space);
+        }
+    }
+
+    fn desk_before_write(&mut self, profile: ProfileId, desk: WorkEnvironmentId) {
+        let Some((owner, space, active)) = self.home.desks.active else {
             return;
         };
-        if owner != profile
+        if (owner, active) != (profile, desk)
             || self
                 .windows
                 .focused()
@@ -939,42 +1077,57 @@ impl Shell {
             .desks
             .unsaved
             .iter()
-            .filter_map(|(id, (target, body))| (*target == desk).then_some((*id, body.clone())))
+            .filter_map(|(id, pending)| (pending.desk == desk).then_some(*id))
             .collect();
-        for (id, body) in pending {
-            if self.desk_save_search_to(id, desk, &body).is_err() {
-                break;
-            }
-            let results = self.home.searches.get(id).and_then(|search| {
-                Some((
-                    search.results?,
-                    url::Url::parse(search.results_url.as_deref()?).ok()?,
-                ))
-            });
-            if let Some((tab, url)) = results {
-                if self.desk_tab_eligible(tab, profile, space)
-                    && self
-                        .desk_record_page(tab, Some(id), None, None, &url)
-                        .is_err()
-                {
-                    self.home_detach_search_tab(tab, None);
+        for id in pending {
+            let Some((record, pending)) = self
+                .home
+                .searches
+                .get(id)
+                .zip(self.home.desks.unsaved.get(&id))
+            else {
+                continue;
+            };
+            let call = DeskCall::RetrySearch {
+                environment: desk,
+                space,
+                search: DeskSearch {
+                    id,
+                    text: record.text.clone(),
+                    kind: record.kind,
+                    engine: record.engine,
+                    asked_ms: record.at_ms,
+                    body: pending.body.clone(),
+                },
+                results: pending.results.clone(),
+            };
+            match self.desk_call(profile, call) {
+                Ok(DeskReply::Saved) => {
+                    if let Some(tab) = record.results {
+                        self.home_detach_search_tab(tab, None);
+                        self.project_tab(tab);
+                    }
+                    self.home.desks.unsaved.remove(&id);
+                    self.home.desks.searches.insert(id, desk);
+                    self.home_changed(profile, space);
                 }
+                Err(WorkError::NotFound) => self.desk_discard_search(id),
+                _ => break,
             }
-            self.home_changed(profile, space);
         }
     }
 
     pub(super) fn desk_maintenance(&mut self) {
-        let focused = self.windows.focused().map(|w| w.profile);
-        let profiles: Vec<_> = self.home.desks.detaches.keys().copied().collect();
-        for profile in profiles
-            .into_iter()
-            .filter(|profile| Some(*profile) != focused)
-        {
-            self.desk_retry_detach(profile);
-        }
-        if let Some(profile) = focused {
-            self.desk_before_write(profile);
+        let Some((profile, space)) = self.windows.focused().map(|w| (w.profile, w.space)) else {
+            return;
+        };
+        if self.desk_profile(profile) {
+            self.desk_sweep_claims(profile);
+            if let Some((owner, area, desk)) = self.home.desks.active {
+                if (owner, area) == (profile, space) {
+                    self.desk_before_write(profile, desk);
+                }
+            }
         }
     }
 
@@ -1012,11 +1165,10 @@ impl Shell {
         }
         match self.desk_ensure(profile, space) {
             Ok(_) => {
-                self.desk_before_write(profile);
-                self.desk_record_page(tab, None, None, None, address)?;
+                self.desk_record_page(tab, None, None, address)?;
                 Ok(true)
             }
-            Err(WorkError::Unavailable) if self.home.desks.active.is_none() => Ok(false),
+            Err(WorkError::Unavailable) if self.desk_has_no_selection(profile, space) => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -1028,7 +1180,6 @@ impl Shell {
     }
 
     pub(super) fn desk_forget_profile(&mut self, profile: ProfileId) {
-        self.home.desks.detaches.remove(&profile);
         if self
             .home
             .desks
@@ -1037,6 +1188,9 @@ impl Shell {
         {
             self.home.desks.active = None;
         }
+        for (tab, _) in self.desk_tab_records(profile) {
+            self.items.set_tab_desk(tab, None);
+        }
         self.home
             .desks
             .tabs
@@ -1044,7 +1198,7 @@ impl Shell {
         self.home
             .desks
             .awaiting_page
-            .retain(|_, (owner, _, _, _)| *owner != profile);
+            .retain(|_, pending| pending.profile != profile);
     }
 
     pub(super) fn desk_restore_legacy_selection(&mut self, profile: ProfileId) {
@@ -1063,6 +1217,15 @@ impl Shell {
             if self.home.desks.active != Some((profile, space, id)) {
                 if let Ok(record) = self.desk_contents(profile, space, id) {
                     self.desk_load(profile, *record);
+                    if self.windows.focused().is_some_and(|window| {
+                        window
+                            .active
+                            .is_some_and(|active| !self.tab_on_selected_desk(window, active))
+                    }) {
+                        if let Some(effects) = self.show_home() {
+                            self.commit(effects);
+                        }
+                    }
                 }
             }
             self.home_changed(profile, space);
@@ -1090,18 +1253,42 @@ impl Shell {
             return;
         }
         if let Ok(desk) = self.desk_ensure(profile, space) {
-            self.home
-                .desks
-                .awaiting_page
-                .insert(tab, (profile, space, desk, None));
+            self.desk_await_page(
+                tab,
+                PendingPage {
+                    profile,
+                    space,
+                    desk,
+                    parent: None,
+                    search: None,
+                },
+            );
+        }
+    }
+
+    fn desk_await_page(&mut self, tab: ItemId, pending: PendingPage) {
+        if self.home.desks.awaiting_page.len() < MAX_DESK_TAB_PAGES
+            && self.desk_tab_eligible(tab, pending.profile, pending.space)
+        {
+            self.home.desks.awaiting_page.insert(tab, pending);
         }
     }
 
     pub(super) fn desk_link_tab(&mut self, source: ItemId, tab: ItemId) {
-        if let Some(binding) = self.desk_binding(source) {
-            self.home.desks.awaiting_page.insert(
+        let child_profile = self.profile_of_item(tab);
+        let binding = (child_profile.is_some() && child_profile == self.profile_of_item(source))
+            .then(|| self.desk_binding(source))
+            .flatten();
+        if let Some(binding) = binding {
+            self.desk_await_page(
                 tab,
-                (binding.profile, binding.space, binding.desk, Some(source)),
+                PendingPage {
+                    profile: binding.profile,
+                    space: binding.space,
+                    desk: binding.desk,
+                    parent: Some(binding.page.id),
+                    search: binding.page.search,
+                },
             );
         } else {
             self.desk_track_new_tab(tab);
@@ -1111,17 +1298,10 @@ impl Shell {
     pub(super) fn desk_navigated(&mut self, tab: ItemId, url: &url::Url) {
         if let Some(binding) = self.desk_binding(tab) {
             self.desk_refresh_page(tab, binding, Some(url));
-        } else if let Some((profile, _, _, parent)) =
-            self.home.desks.awaiting_page.get(&tab).copied()
+        } else if self.home.desks.awaiting_page.contains_key(&tab)
+            && self.desk_record_page(tab, None, None, url).is_err()
         {
-            self.desk_before_write(profile);
-            let origin = self.home.origins.get(&tab).copied();
-            if self
-                .desk_record_page(tab, origin.map(|origin| origin.search), parent, None, url)
-                .is_err()
-            {
-                crate::diagnostic!("desk: page write refused");
-            }
+            crate::diagnostic!("desk: page write refused");
         }
     }
 
@@ -1141,11 +1321,8 @@ impl Shell {
         if let Some(state) = self.items.tab(tab) {
             binding.page.title = page_title(&state.title);
         }
-        if previous != binding.page {
-            self.desk_before_write(binding.profile);
-            if self.desk_save_page(tab, binding).is_err() {
-                crate::diagnostic!("desk: page write refused");
-            }
+        if previous != binding.page && self.desk_save_page(tab, binding, true).is_err() {
+            crate::diagnostic!("desk: page write refused");
         }
     }
 
@@ -1153,7 +1330,6 @@ impl Shell {
         &mut self,
         tab: ItemId,
         search: Option<SearchId>,
-        opener: Option<ItemId>,
         row: Option<PageRow>,
         url: &url::Url,
     ) -> Result<(), WorkError> {
@@ -1168,48 +1344,45 @@ impl Shell {
             .get(space)
             .ok_or(WorkError::ProfileUnavailable)?
             .profile;
-        let original = self.desk_binding(tab);
-        let parent = opener
-            .and_then(|opener| self.desk_binding(opener))
-            .filter(|parent| (parent.profile, parent.space) == (profile, space));
-        let active = self
+        let awaited = self.home.desks.awaiting_page.remove(&tab);
+        if awaited.is_some_and(|page| (page.profile, page.space) != (profile, space)) {
+            return Err(WorkError::Invalid);
+        }
+        if let Some(search) = search.filter(|id| self.desk_search_unsaved(*id)) {
+            if row.is_none() {
+                self.desk_keep_pending_results(search, tab, url);
+            }
+            return Err(WorkError::Unavailable);
+        }
+        let search_desk = search.and_then(|id| self.home.desks.searches.get(&id).copied());
+        let selected = self
             .home
             .desks
             .active
-            .filter(|(owner, area, _)| (*owner, *area) == (profile, space));
-        let awaited = self.home.desks.awaiting_page.get(&tab).copied();
-        if awaited.is_some_and(|(owner, area, _, _)| !self.desk_tab_eligible(tab, owner, area)) {
-            self.home.desks.awaiting_page.remove(&tab);
-            return Err(WorkError::Invalid);
-        }
-        let search_desk = search.and_then(|id| self.home.desks.searches.get(&id).copied());
-        let desk = original
-            .as_ref()
-            .map(|record| record.desk)
-            .or(search_desk)
-            .or_else(|| parent.as_ref().map(|record| record.desk))
-            .or_else(|| awaited.map(|(_, _, desk, _)| desk))
-            .or_else(|| active.map(|(_, _, desk)| desk));
-        let Some(desk) = desk else { return Ok(()) };
-        if !self.desk_tab_eligible(tab, profile, space) {
-            return Err(WorkError::Invalid);
-        }
-        if search.is_some() && search_desk != Some(desk) && parent.is_none() {
-            return Err(WorkError::Unavailable);
-        }
-        let original = original.as_ref().map(|record| &record.page);
+            .filter(|(owner, area, _)| (*owner, *area) == (profile, space))
+            .map(|(_, _, desk)| desk);
+        let target = if search.is_some() {
+            search_desk
+        } else {
+            awaited.map(|page| page.desk).or(selected)
+        };
+        let Some(desk) = target else {
+            return if self.incognito_profile(profile)
+                || search.is_some_and(|id| {
+                    self.home
+                        .searches
+                        .get(id)
+                        .is_some_and(|search| (search.profile, search.space) == (profile, space))
+                }) {
+                Ok(())
+            } else {
+                Err(WorkError::Unavailable)
+            };
+        };
         let page = DeskPage {
-            id: original.map_or_else(
-                || DeskPageId::from(u128::from_be_bytes(tab.bytes())),
-                |page| page.id,
-            ),
-            search: search
-                .filter(|search| self.home.desks.searches.get(search) == Some(&desk))
-                .or_else(|| parent.as_ref().and_then(|parent| parent.page.search)),
-            parent: parent
-                .as_ref()
-                .filter(|parent| parent.desk == desk)
-                .map(|parent| parent.page.id),
+            id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
+            search: search.or_else(|| awaited.and_then(|page| page.search)),
+            parent: awaited.and_then(|page| (page.desk == desk).then_some(page.parent).flatten()),
             row,
             tab: Some(tab),
             url: url.to_string(),
@@ -1218,53 +1391,68 @@ impl Shell {
                 .tab(tab)
                 .map_or_else(String::new, |tab| page_title(&tab.title)),
             host: clipped(url.host_str().unwrap_or_default(), MAX_DESK_PAGE_HOST_BYTES),
-            opened_ms: original
-                .map_or_else(|| tabs::unix_millis().unwrap_or(0), |page| page.opened_ms),
+            opened_ms: tabs::unix_millis().unwrap_or(0),
             closed_ms: None,
         };
-        if original != Some(&page) {
-            self.desk_save_page(
-                tab,
-                DeskTabPage {
-                    profile,
-                    desk,
-                    space,
-                    page,
-                },
-            )?;
-        }
-        Ok(())
+        self.desk_save_page(
+            tab,
+            DeskTabPage {
+                profile,
+                desk,
+                space,
+                page,
+            },
+            false,
+        )
     }
 
     pub(super) fn desk_abandon_page(&mut self, tab: ItemId) {
         self.home.desks.awaiting_page.remove(&tab);
+        self.desk_revoke_tab(tab);
         self.home_detach_search_tab(tab, None);
         self.project_tab(tab);
     }
 
-    fn desk_save_page(&mut self, tab: ItemId, binding: DeskTabPage) -> Result<(), WorkError> {
+    fn desk_save_page(
+        &mut self,
+        tab: ItemId,
+        binding: DeskTabPage,
+        existing: bool,
+    ) -> Result<(), WorkError> {
         if !self.desk_tab_eligible(tab, binding.profile, binding.space) {
             self.desk_revoke_tab(tab);
             return Err(WorkError::Invalid);
         }
         let (profile, space) = (binding.profile, binding.space);
-        if !matches!(
-            self.desk_call(
-                profile,
-                DeskCall::PageSave {
-                    environment: binding.desk,
-                    page: binding.page.clone(),
+        self.desk_before_write(profile, binding.desk);
+        let result = self.desk_call(
+            profile,
+            DeskCall::PageBind {
+                space,
+                environment: binding.desk,
+                page: binding.page.clone(),
+                existing,
+            },
+        );
+        match result {
+            Ok(DeskReply::Saved) => {}
+            Err(WorkError::OutcomeUnknown) => {
+                self.desk_revoke_tab(tab);
+                return Err(WorkError::OutcomeUnknown);
+            }
+            Err(error) => {
+                if existing && matches!(error, WorkError::Conflict | WorkError::NotFound) {
+                    self.desk_revoke_tab(tab);
                 }
-            )?,
-            DeskReply::Saved
-        ) {
-            return Err(WorkError::Unavailable);
+                return Err(error);
+            }
+            _ => return Err(WorkError::Unavailable),
         }
         self.home.desks.awaiting_page.remove(&tab);
-        let desk = binding.desk;
-        let previous = self.home.desks.tabs.insert(tab, binding);
-        if previous.is_none_or(|previous| previous.desk != desk) && self.item_in_focused_scope(tab)
-        {
+        let changed = self.items.set_tab_desk(tab, Some(binding.agreement()));
+        self.home.desks.tabs.insert(tab, binding);
+        if changed {
+            self.schedule_persist();
             self.project_tab(tab);
         }
         self.home_changed(profile, space);
@@ -1278,75 +1466,29 @@ impl Shell {
     }
 
     fn desk_revoke_tab(&mut self, tab: ItemId) {
-        let Some(binding) = self.home.desks.tabs.remove(&tab) else {
-            return;
-        };
-        self.home.desks.awaiting_page.remove(&tab);
-        self.desk_queue_detach(tab, &binding);
-        self.desk_unlink_search(tab, &binding);
-    }
-
-    fn desk_queue_detach(&mut self, tab: ItemId, binding: &DeskTabPage) {
-        let key = (binding.desk, binding.page.id);
-        let queued = self.home.desks.detaches.entry(binding.profile).or_default();
-        if queued.len() < MAX_PENDING_DETACHES_PER_PROFILE || queued.contains_key(&key) {
-            queued.insert(
-                key,
-                (
-                    tab,
-                    tabs::unix_millis().unwrap_or(0).max(binding.page.opened_ms),
-                ),
-            );
-        } else {
-            crate::diagnostic!("desk: pending detach capacity reached");
+        if self.items.set_tab_desk(tab, None) {
+            self.schedule_persist();
         }
-    }
-
-    fn desk_retry_detach(&mut self, profile: ProfileId) {
-        let Some((&(environment, page), &(tab, closed_ms))) = self
-            .home
-            .desks
-            .detaches
-            .get(&profile)
-            .and_then(BTreeMap::first_key_value)
-        else {
-            return;
-        };
-        if matches!(
-            self.desk_call(
-                profile,
-                DeskCall::PageDetach {
-                    environment,
-                    page,
-                    tab,
-                    closed_ms
-                }
-            ),
-            Ok(DeskReply::Saved)
-        ) {
-            if let Some(detaches) = self.home.desks.detaches.get_mut(&profile) {
-                detaches.remove(&(environment, page));
-                if detaches.is_empty() {
-                    self.home.desks.detaches.remove(&profile);
-                }
-            }
+        if let Some(binding) = self.home.desks.tabs.remove(&tab) {
+            self.desk_unlink_search(tab, &binding);
         }
     }
 
     pub(super) fn desk_tab_closed(&mut self, tab: ItemId) {
-        let profile = self
-            .home
-            .desks
-            .tabs
-            .get(&tab)
-            .map(|binding| binding.profile);
         self.home.desks.awaiting_page.remove(&tab);
-        if let Some(binding) = self.desk_binding(tab) {
-            self.desk_refresh_page(tab, binding, None);
-            self.desk_revoke_tab(tab);
-        }
-        if let Some(profile) = profile {
-            self.desk_before_write(profile);
+        let binding = self.desk_current_binding(tab).cloned();
+        self.desk_revoke_tab(tab);
+        if let Some(binding) = binding {
+            self.desk_before_write(binding.profile, binding.desk);
+            let _ = self.desk_call(
+                binding.profile,
+                DeskCall::PageDetach {
+                    environment: binding.desk,
+                    page: binding.page.id,
+                    tab,
+                    closed_ms: tabs::unix_millis().unwrap_or(0),
+                },
+            );
         }
     }
 
@@ -1356,21 +1498,19 @@ impl Shell {
             .desks
             .awaiting_page
             .get(&tab)
-            .is_some_and(|(profile, space, _, _)| !self.desk_tab_eligible(tab, *profile, *space))
+            .is_some_and(|page| !self.desk_tab_eligible(tab, page.profile, page.space))
         {
             self.home.desks.awaiting_page.remove(&tab);
         }
-        let old = self
-            .home
-            .desks
-            .tabs
-            .get(&tab)
-            .map(|binding| binding.profile);
-        if self.desk_binding(tab).is_some() {
-            return true;
-        }
-        if let Some(profile) = old {
-            self.desk_before_write(profile);
+        let record = self
+            .items
+            .tab(tab)
+            .and_then(|state| state.desk.as_deref().copied());
+        if let Some(record) = record {
+            if self.desk_tab_eligible(tab, record.profile, record.space) {
+                return self.desk_current_binding(tab).is_some();
+            }
+            self.desk_revoke_tab(tab);
         }
         false
     }
@@ -1392,30 +1532,16 @@ impl Shell {
             .find(|item| item.id == page)
             .ok_or(WorkError::NotFound)?;
         if let Some(tab) = stored.tab {
-            let cached = self.desk_binding(tab);
-            let DeskReply::TabPages(roster) = self.desk_call(
-                profile,
-                DeskCall::TabPages {
-                    live: vec![tab],
-                    limit: MAX_DESK_TAB_PAGES,
-                },
-            )?
-            else {
-                return Err(WorkError::Unavailable);
-            };
-            let verified = roster.pages.into_iter().next();
-            let admitted = verified.as_ref().is_some_and(|binding| {
-                binding.desk == desk
-                    && binding.page.id == page
-                    && self.desk_tab_eligible(tab, profile, space)
-                    && !self
-                        .home
-                        .desks
-                        .detaches
-                        .get(&profile)
-                        .is_some_and(|detaches| detaches.contains_key(&(desk, page)))
-            });
-            if let Some(binding) = verified.filter(|_| admitted) {
+            let roster = self.desk_roster(profile, vec![tab])?;
+            if let Some(binding) = roster.pages.into_iter().find(|binding| {
+                (
+                    binding.profile,
+                    binding.space,
+                    binding.desk,
+                    binding.page.id,
+                ) == (profile, space, desk, page)
+                    && self.desk_agrees(tab, binding)
+            }) {
                 self.home.desks.tabs.insert(tab, binding);
                 if self.windows.focused().and_then(|window| window.active) == Some(tab) {
                     return Ok(DeskResponseV1::Selected { id: desk });
@@ -1427,16 +1553,22 @@ impl Shell {
                     Ok(DeskResponseV1::Selected { id: desk })
                 };
             }
-            if let Some(binding) = cached.filter(|binding| binding.profile == profile) {
-                self.home.desks.tabs.remove(&tab);
-                self.desk_unlink_search(tab, &binding);
+            if self
+                .items
+                .tab(tab)
+                .and_then(|state| state.desk.as_deref())
+                .is_some_and(|record| {
+                    (record.profile, record.space, record.desk, record.page)
+                        == (profile, space, desk, page)
+                })
+            {
+                self.desk_revoke_tab(tab);
             }
         }
         let url = url::Url::parse(&stored.url).map_err(|_| WorkError::Invalid)?;
         if !matches!(url.scheme(), "http" | "https") || !navigation::is_allowed(&url) {
             return Err(WorkError::Invalid);
         }
-        self.desk_before_write(profile);
         let (tab, mut effects) = self.open_tab_with_id().ok_or(WorkError::Capacity)?;
         effects.extend(self.items.navigate(tab, url.as_str()));
         if self.commit(effects).rejected {
@@ -1451,8 +1583,12 @@ impl Shell {
             space,
             page: stored,
         };
-        if let Err(error) = self.desk_save_page(tab, binding.clone()) {
-            self.close_in_any_space(tab);
+        if let Err(error) = self.desk_save_page(tab, binding.clone(), false) {
+            if error == WorkError::OutcomeUnknown {
+                self.desk_abandon_page(tab);
+            } else {
+                self.close_in_any_space(tab);
+            }
             return Err(error);
         }
         self.desk_attach_search(tab, &binding);
@@ -1529,7 +1665,7 @@ impl Shell {
     ) -> Option<bool> {
         let desk = *self.home.desks.searches.get(&id)?;
         let profile = self.home.searches.get(id)?.profile;
-        self.desk_before_write(profile);
+        self.desk_before_write(profile, desk);
         Some(self.desk_put_picture(profile, desk, node, bytes))
     }
 
@@ -1543,8 +1679,26 @@ impl Shell {
                 page: binding.page.id,
             },
         };
-        self.desk_before_write(binding.profile);
-        let written = self.desk_put_picture(binding.profile, binding.desk, node, bytes.to_vec());
+        self.desk_before_write(binding.profile, binding.desk);
+        let Some(mime) = DeskPictureMime::sniff(bytes) else {
+            return false;
+        };
+        let written = matches!(
+            self.desk_call(
+                binding.profile,
+                DeskCall::TabPicturePut {
+                    binding: binding.agreement(),
+                    tab,
+                    key: DeskPictureKey {
+                        environment: binding.desk,
+                        node
+                    },
+                    mime,
+                    bytes: bytes.to_vec(),
+                }
+            ),
+            Ok(DeskReply::PictureStored { .. })
+        );
         if written {
             self.home_changed(binding.profile, binding.space);
         }

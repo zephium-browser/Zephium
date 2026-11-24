@@ -217,7 +217,8 @@ impl Shell {
     fn emit_presented_tab(&self, id: ItemId, tab: TabView) {
         match self.mini_window_of(id) {
             Some(window) => (self.emit)(Projection::Mini(self.mini_view(window, Some(tab)))),
-            None => (self.emit)(Projection::Tab(tab)),
+            None if self.item_in_focused_scope(id) => (self.emit)(Projection::Tab(tab)),
+            None => self.project_items(),
         }
     }
 
@@ -240,6 +241,14 @@ impl Shell {
         };
         if !self.presentation_matches_current_url(id, &pending) {
             self.cancel_exact_pending_presentation(id, navigation);
+            return;
+        }
+        if self.mini_window_of(id).is_none() && !self.item_in_focused_scope(id) {
+            self.fail_exact_pending_presentation(
+                id,
+                navigation,
+                "tab left the presenting window's scope",
+            );
             return;
         }
         if pending.chrome_applied {

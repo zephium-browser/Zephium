@@ -294,3 +294,49 @@ fn live_roster_and_tab_page_reply_boundaries_are_independent() {
         assert_eq!(request.validate(), expected);
     }
 }
+
+#[test]
+fn a_claim_sweep_refuses_more_than_the_session_roster() {
+    let binding = TabDesk {
+        profile: ProfileId::from(1),
+        space: SpaceId::from(2),
+        desk: WorkEnvironmentId::from(3),
+        page: DeskPageId::from(4),
+    };
+    let agreements = |count| {
+        (0..count)
+            .map(|id| (ItemId::from(id as u128), binding))
+            .collect()
+    };
+    assert_eq!(
+        DeskCall::SweepTabClaims {
+            agreements: agreements(MAX_DESK_TAB_PAGES),
+        }
+        .validate(),
+        Ok(())
+    );
+    assert_eq!(
+        DeskCall::SweepTabClaims {
+            agreements: agreements(MAX_DESK_TAB_PAGES + 1),
+        }
+        .validate(),
+        Err(WorkError::Capacity)
+    );
+}
+
+#[test]
+fn a_pending_search_can_retry_only_a_closed_results_page() {
+    let mut results = page();
+    results.row = None;
+    let call = |results| DeskCall::RetrySearch {
+        environment: WorkEnvironmentId::from(3),
+        space: SpaceId::from(2),
+        search: search("Example"),
+        results: Some(results),
+    };
+    assert_eq!(call(results.clone()).validate(), Err(WorkError::Invalid));
+    results.tab = None;
+    assert_eq!(call(results.clone()).validate(), Err(WorkError::Invalid));
+    results.closed_ms = Some(results.opened_ms);
+    assert_eq!(call(results).validate(), Ok(()));
+}

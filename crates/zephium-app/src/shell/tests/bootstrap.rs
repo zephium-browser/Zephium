@@ -413,6 +413,7 @@ fn bootstrap_never_creates_views_for_foreign_focus_or_split_references() {
             title: host.into(),
             zoom: 1.0,
             last_active_ms: None,
+            desk: None,
         },
     };
     let store = Arc::new(FakeStore {
@@ -939,6 +940,7 @@ fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasur
                 title: String::new(),
                 zoom: 1.0,
                 last_active_ms: None,
+                desk: None,
             },
         });
     let (mut restarted, _, _) = setup_with(store.clone());
@@ -950,4 +952,48 @@ fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasur
         store.desk_startup_erasure.lock().unwrap().is_empty(),
         "the app dispatched startup erasure after a partial restore"
     );
+}
+
+#[test]
+fn retiring_a_saved_settings_item_withholds_both_startup_erasures() {
+    let store = Arc::new(FakeStore {
+        desk_startup_claims_available: true,
+        desk_selection_absent: true,
+        ..Default::default()
+    });
+    let (mut first, _, _) = setup_with(store.clone());
+    first.handle(Command::Bootstrap);
+    let space = first.windows.focused().unwrap().space;
+    let completed = Arc::new(FakeStore {
+        saved: Mutex::new(store.saved.lock().unwrap().clone()),
+        desk_startup_claims_available: true,
+        desk_selection_absent: true,
+        ..Default::default()
+    });
+    let (mut control, _, _) = setup_with(completed.clone());
+    control.handle(Command::Bootstrap);
+    assert_eq!(completed.desk_startup_erasure.lock().unwrap().len(), 2);
+
+    let settings = ItemId::generate();
+    {
+        let mut saved = store.saved.lock().unwrap();
+        let state = saved.as_mut().unwrap();
+        state.items.push(PersistedItem {
+            id: settings,
+            parent: None,
+            placement: Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            },
+            kind: PersistedKind::BrowserTab {
+                page: zephium_core::item::BrowserOwnedTab::Settings,
+            },
+        });
+        assert_eq!(session::canonicalize(state.clone()), *state);
+    }
+    let (mut restarted, _, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert!(restarted.bootstrapped);
+    assert!(restarted.items.get(settings).is_none());
+    assert!(store.desk_startup_erasure.lock().unwrap().is_empty());
 }

@@ -15,6 +15,7 @@ impl Shell {
             Command::WorkPaneHide => self.operation_work_pane_hide(),
             Command::Open => self.operation_open(),
             Command::Activate(id) => self.operation_activate(id),
+            Command::ActivateVisible(id) => self.operation_activate_visible(id),
             Command::Close(id) => self.operation_close(id),
             Command::SetTabEssential {
                 id,
@@ -233,15 +234,19 @@ impl Shell {
     /// Closes the space's open tabs other than `id`, or only those after it.
     /// Kept and pinned tabs stay, as they do when a day's tabs are cleared.
     fn operation_close_around(&mut self, id: ItemId, below: bool) -> OperationDisposition {
-        let Some((space, active)) = self
-            .windows
-            .focused()
-            .map(|window| (window.space, window.active))
-        else {
+        let Some(window) = self.windows.focused() else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
-        let today = self.today_tabs(space);
-        let closing: Vec<ItemId> = if below {
+        let visible = self.visible_tab_order(window);
+        if !visible.contains(&id) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        let active = window.active;
+        let today: Vec<_> = visible
+            .into_iter()
+            .filter(|tab| self.is_today_root(*tab))
+            .collect();
+        let mut closing: Vec<ItemId> = if below {
             let Some(at) = today.iter().position(|tab| *tab == id) else {
                 return operation_result(OperationOutcome::NoOp, OperationReason::InvalidScope);
             };
@@ -249,6 +254,7 @@ impl Shell {
         } else {
             today.into_iter().filter(|tab| *tab != id).collect()
         };
+        closing.retain(|tab| !self.home_stays(*tab));
         if closing.is_empty() {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
@@ -389,7 +395,7 @@ impl Shell {
     ) -> OperationDisposition {
         if self.tab_preferences.switch_to_open {
             if let Some(open) = self.open_tab_for(&input) {
-                return self.operation_activate(open);
+                return self.operation_activate_visible(open);
             }
         }
         let Some((id, mut effects)) = self.open_tab_at(position) else {
@@ -565,6 +571,21 @@ impl Shell {
     }
 
     pub(super) fn operation_activate(&mut self, id: ItemId) -> OperationDisposition {
+        self.activate_tab(id, Command::Activate(id))
+    }
+
+    pub(super) fn operation_activate_visible(&mut self, id: ItemId) -> OperationDisposition {
+        if !self
+            .windows
+            .focused()
+            .is_some_and(|window| self.tab_on_selected_desk(window, id))
+        {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
+        self.activate_tab(id, Command::ActivateVisible(id))
+    }
+
+    fn activate_tab(&mut self, id: ItemId, after_return: Command) -> OperationDisposition {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
@@ -584,7 +605,7 @@ impl Shell {
                 !matches!(tab.content, zephium_core::item::TabContent::BrowserOwned(_))
             })
         {
-            self.browser_after_return = Some(Box::new(Command::Activate(id)));
+            self.browser_after_return = Some(Box::new(after_return));
             return self.operation_show_browser_page(None);
         }
         if self.items.tab(id).is_some_and(|tab| {
@@ -617,7 +638,7 @@ impl Shell {
         if !self.item_in_focused_scope(id) {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
-        if self.is_lone_new_tab(id) {
+        if self.is_lone_new_tab(id) || self.home_stays(id) {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
         if !self.browser_return_ready
@@ -1088,8 +1109,8 @@ impl Shell {
             }
             "tab.recent.next" => self.operation_recent_tab(false),
             "tab.recent.previous" => self.operation_recent_tab(true),
-            "tab.next" | "tab.below" => self.operation_cycle_tab(1),
-            "tab.previous" | "tab.above" => self.operation_cycle_tab(-1),
+            "tab.next" | "tab.below" => self.operation_cycle_tab(false),
+            "tab.previous" | "tab.above" => self.operation_cycle_tab(true),
             "nav.back" => active.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
                 |id| self.operation_history(id, false),
@@ -1209,22 +1230,26 @@ impl Shell {
         }
     }
 
-    fn operation_cycle_tab(&mut self, step: isize) -> OperationDisposition {
+    fn operation_cycle_tab(&mut self, reverse: bool) -> OperationDisposition {
         let Some(win) = self.windows.focused() else {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
-        let Some(active) = win.active else {
-            return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
+        let tabs = self.visible_tab_order(win);
+        let position = tabs.iter().position(|id| Some(*id) == win.active);
+        let target = if reverse {
+            position
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| tabs.get(at))
+                .or_else(|| tabs.last())
+        } else {
+            position
+                .and_then(|at| tabs.get(at + 1))
+                .or_else(|| tabs.first())
         };
-        let tabs = self.keyboard_tabs(win.space);
-        let Some(position) = tabs.iter().position(|id| *id == active) else {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
-        };
-        if tabs.len() < 2 {
-            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        match target {
+            Some(id) if win.active != Some(*id) => self.operation_activate_visible(*id),
+            _ => operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
         }
-        let next = (position as isize + step).rem_euclid(tabs.len() as isize) as usize;
-        self.operation_activate(tabs[next])
     }
 
     /// Selects by sidebar position, counting from one. `None` is the last tab,
@@ -1233,13 +1258,13 @@ impl Shell {
         let Some(win) = self.windows.focused() else {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
-        let tabs = self.keyboard_tabs(win.space);
+        let tabs = self.visible_tab_order(win);
         let target = match position {
             Some(position) => position.checked_sub(1).and_then(|index| tabs.get(index)),
             None => tabs.last(),
         };
         match target {
-            Some(id) if win.active != Some(*id) => self.operation_activate(*id),
+            Some(id) if win.active != Some(*id) => self.operation_activate_visible(*id),
             _ => operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
         }
     }

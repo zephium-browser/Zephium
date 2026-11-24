@@ -40,6 +40,40 @@ fn restored_tab_matches_snapshot(old: &TabView, tab: &TabState) -> bool {
 }
 
 impl Shell {
+    fn browse_return_tab(&self, window: &zephium_core::windows::Window) -> Option<ItemId> {
+        let visible = self.visible_tab_order(window);
+        self.residency
+            .recent
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                visible.contains(id)
+                    && self.items.tab(*id).is_some_and(|tab| {
+                        !matches!(tab.content, zephium_core::item::TabContent::BrowserOwned(_))
+                    })
+            })
+            .or_else(|| {
+                [SpaceSection::Today, SpaceSection::Pinned]
+                    .into_iter()
+                    .find_map(|section| {
+                        let placement = Placement::Space {
+                            space: window.space,
+                            section,
+                        };
+                        visible.iter().copied().find(|id| {
+                            self.items.get(*id).is_some_and(|item| {
+                                item.parent.is_none()
+                                    && item.placement == placement
+                                    && item.tab().is_some_and(|tab| {
+                                        tab.content == zephium_core::item::TabContent::Web
+                                    })
+                            })
+                        })
+                    })
+            })
+    }
+
     pub(super) fn active_browser_page(&self) -> Option<crate::BrowserPage> {
         let window = self.windows.focused()?.id;
         self.browser_page
@@ -191,6 +225,7 @@ impl Shell {
         };
         if page.is_none() && self.active_browser_page().is_some() {
             if self.browser_page.is_none()
+                && self.browser_after_return.is_none()
                 && self
                     .windows
                     .focused()
@@ -201,44 +236,12 @@ impl Shell {
                     })
             {
                 let fallback = self
-                    .residency
-                    .recent
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|id| {
-                        self.item_in_focused_scope(*id)
-                            && self.items.tab(*id).is_some_and(|tab| {
-                                !matches!(
-                                    tab.content,
-                                    zephium_core::item::TabContent::BrowserOwned(_)
-                                )
-                            })
-                    })
-                    .or_else(|| {
-                        self.windows.focused().and_then(|window| {
-                            [SpaceSection::Today, SpaceSection::Pinned]
-                                .into_iter()
-                                .flat_map(|section| {
-                                    self.items
-                                        .roots(Placement::Space {
-                                            space: window.space,
-                                            section,
-                                        })
-                                        .iter()
-                                        .copied()
-                                })
-                                .find(|id| {
-                                    self.items.tab(*id).is_some_and(|tab| {
-                                        tab.content == zephium_core::item::TabContent::Web
-                                    })
-                                })
-                        })
-                    });
-                if self.browser_after_return.is_none() {
-                    self.browser_after_return =
-                        Some(Box::new(fallback.map_or(Command::Open, Command::Activate)));
-                }
+                    .windows
+                    .focused()
+                    .and_then(|window| self.browse_return_tab(window));
+                self.browser_after_return = Some(Box::new(
+                    fallback.map_or(Command::Open, Command::ActivateVisible),
+                ));
             }
             return self.request_browser_return();
         }

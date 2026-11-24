@@ -3,7 +3,7 @@
 use super::environment::WorkEnvironmentSummary;
 use super::*;
 use crate::home::{PageRow, SearchId, SearchKind};
-use crate::ids::{ItemId, SpaceId};
+use crate::ids::{ItemId, ProfileId, SpaceId};
 use crate::search::SearchEngine;
 use sha2::{Digest, Sha256};
 
@@ -297,6 +297,15 @@ pub struct DeskPictureEntry {
     pub seen_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabDesk {
+    pub profile: ProfileId,
+    pub space: SpaceId,
+    pub desk: WorkEnvironmentId,
+    pub page: DeskPageId,
+}
+
 /// Host-only desk operations. Never decoded from IPC or model output: the
 /// application actor admits each one for the profile and Space it owns.
 #[derive(Clone)]
@@ -323,6 +332,9 @@ pub enum DeskCall {
         live: Vec<ItemId>,
         limit: usize,
     },
+    SweepTabClaims {
+        agreements: Vec<(ItemId, TabDesk)>,
+    },
     /// Reads the tree and its picture roster without computing a deletion token.
     Contents {
         id: WorkEnvironmentId,
@@ -331,10 +343,22 @@ pub enum DeskCall {
         environment: WorkEnvironmentId,
         search: DeskSearch,
     },
+    RetrySearch {
+        environment: WorkEnvironmentId,
+        space: SpaceId,
+        search: DeskSearch,
+        results: Option<DeskPage>,
+    },
     /// Adds or replaces one page; `tab: None` detaches it from its tab.
     PageSave {
         environment: WorkEnvironmentId,
         page: DeskPage,
+    },
+    PageBind {
+        space: SpaceId,
+        environment: WorkEnvironmentId,
+        page: DeskPage,
+        existing: bool,
     },
     PageDetach {
         environment: WorkEnvironmentId,
@@ -349,6 +373,13 @@ pub enum DeskCall {
         closed_ms: u64,
     },
     PicturePut {
+        key: DeskPictureKey,
+        mime: DeskPictureMime,
+        bytes: Vec<u8>,
+    },
+    TabPicturePut {
+        binding: TabDesk,
+        tab: ItemId,
         key: DeskPictureKey,
         mime: DeskPictureMime,
         bytes: Vec<u8>,
@@ -400,16 +431,58 @@ pub fn find_terms(query: &str) -> impl Iterator<Item = &str> {
         .filter(|term| !term.is_empty())
 }
 
+pub fn validate_desk_find(query: &str, limit: u16) -> Result<(), WorkError> {
+    bounded(query, MAX_DESK_FIND_QUERY_BYTES)?;
+    if find_terms(query).nth(MAX_DESK_FIND_TERMS).is_some() {
+        return Err(WorkError::Capacity);
+    }
+    validate_result_limit(limit, MAX_DESK_FIND_RESULTS)
+}
+
+pub fn validate_held_desk_limit(limit: u16) -> Result<(), WorkError> {
+    validate_result_limit(limit, MAX_HELD_DESK_RESULTS)
+}
+
+fn validate_result_limit(limit: u16, maximum: usize) -> Result<(), WorkError> {
+    if limit == 0 || usize::from(limit) > maximum {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
 impl DeskCall {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
-            Self::HeldList { limit, .. }
-                if *limit == 0 || usize::from(*limit) > MAX_HELD_DESK_RESULTS =>
-            {
-                Err(WorkError::Invalid)
-            }
+            Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
+            Self::RetrySearch {
+                search, results, ..
+            } => {
+                search.validate()?;
+                if let Some(page) = results {
+                    page.validate()?;
+                    if page.tab.is_some()
+                        || page.closed_ms.is_none()
+                        || page.search != Some(search.id)
+                        || page.parent.is_some()
+                        || page.row.is_some()
+                    {
+                        return Err(WorkError::Invalid);
+                    }
+                }
+                Ok(())
+            }
+            Self::SweepTabClaims { agreements } if agreements.len() > MAX_DESK_TAB_PAGES => {
+                Err(WorkError::Capacity)
+            }
             Self::PageSave { page, .. } => page.validate(),
+            Self::PageBind { page, .. } => {
+                page.validate()?;
+                if page.tab.is_none() || page.closed_ms.is_some() {
+                    return Err(WorkError::Invalid);
+                }
+                Ok(())
+            }
             Self::PageClose { closed_ms, .. } | Self::PageDetach { closed_ms, .. } => {
                 millis(*closed_ms)
             }
@@ -418,7 +491,10 @@ impl DeskCall {
             {
                 Err(WorkError::Capacity)
             }
-            Self::PicturePut { key, mime, bytes } => {
+            Self::PicturePut { key, mime, bytes }
+            | Self::TabPicturePut {
+                key, mime, bytes, ..
+            } => {
                 if bytes.is_empty() {
                     return Err(WorkError::Invalid);
                 }
@@ -430,16 +506,7 @@ impl DeskCall {
                 }
                 key.node.validate()
             }
-            Self::Find { query, limit, .. } => {
-                bounded(query, MAX_DESK_FIND_QUERY_BYTES)?;
-                if find_terms(query).nth(MAX_DESK_FIND_TERMS).is_some() {
-                    return Err(WorkError::Capacity);
-                }
-                if *limit == 0 || usize::from(*limit) > MAX_DESK_FIND_RESULTS {
-                    return Err(WorkError::Invalid);
-                }
-                Ok(())
-            }
+            Self::Find { query, limit, .. } => validate_desk_find(query, *limit),
             Self::RemoveUntouched { keep } if keep.len() > MAX_DESKS_KEPT => {
                 Err(WorkError::Capacity)
             }
@@ -502,6 +569,17 @@ pub struct DeskTabPage {
     pub desk: WorkEnvironmentId,
     pub space: SpaceId,
     pub page: DeskPage,
+}
+
+impl DeskTabPage {
+    pub fn agreement(&self) -> TabDesk {
+        TabDesk {
+            profile: self.profile,
+            space: self.space,
+            desk: self.desk,
+            page: self.page.id,
+        }
+    }
 }
 
 #[derive(Clone, Default)]

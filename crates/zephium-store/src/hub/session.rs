@@ -113,6 +113,8 @@ enum BoundedKind {
         zoom: f64,
         #[serde(default)]
         last_active_ms: Option<u64>,
+        #[serde(default)]
+        desk: Option<zephium_core::work::desk::TabDesk>,
     },
     BrowserTab {
         page: zephium_core::item::BrowserOwnedTab,
@@ -231,11 +233,13 @@ impl BoundedSessionState {
                         title,
                         zoom,
                         last_active_ms,
+                        desk,
                     } => PersistedKind::Tab {
                         url,
                         title,
                         zoom,
                         last_active_ms,
+                        desk,
                     },
                     BoundedKind::BrowserTab { page } => PersistedKind::BrowserTab { page },
                 },
@@ -543,6 +547,7 @@ mod qa_settings_recovery_tests {
                         title: "Example".into(),
                         zoom: 1.0,
                         last_active_ms: None,
+                        desk: None,
                     },
                 },
                 PersistedItem {
@@ -2760,6 +2765,7 @@ mod essentials_per_space_tests {
                 title: url.into(),
                 zoom: 1.0,
                 last_active_ms: None,
+                desk: None,
             },
         }
     }
@@ -3063,6 +3069,7 @@ fn session_restore_completion_is_measured_against_the_saved_rows() {
             title: String::new(),
             zoom: 1.0,
             last_active_ms: None,
+            desk: None,
         },
     });
     hub.meta

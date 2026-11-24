@@ -15,6 +15,17 @@ pub const MAX_COMPOSER_DRAFT_BYTES: usize = 256 * 1024;
 pub const MAX_COMPOSER_DRAFTS_PER_PROFILE: usize = 64;
 pub const MAX_COMPOSER_DRAFT_PROFILE_BYTES: usize = 4 * 1024 * 1024;
 
+pub fn validate_environment_title(title: &str) -> Result<(), WorkError> {
+    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
+}
+
+pub fn validate_environment_list_limit(limit: u16) -> Result<(), WorkError> {
+    if limit == 0 || usize::from(limit) > MAX_WORK_PAGE_SIZE {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -604,7 +615,7 @@ impl WorkEnvironmentEdit {
         match self {
             Self::Rename { title }
             | Self::CreateArea { title }
-            | Self::RenameArea { title, .. } => validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES),
+            | Self::RenameArea { title, .. } => validate_environment_title(title),
             Self::Decide { choice, .. } => validate_text(choice, MAX_DECISION_BYTES),
             Self::NameLink { title, .. } => validate_text(title, 512),
             Self::Relate { from, to, .. } if from == to => Err(WorkError::Invalid),
@@ -689,13 +700,9 @@ impl WorkEnvironmentCall {
                 }
                 Ok(())
             }
-            Self::List { limit, .. } if *limit == 0 || usize::from(*limit) > MAX_WORK_PAGE_SIZE => {
-                Err(WorkError::Invalid)
-            }
+            Self::List { limit, .. } => validate_environment_list_limit(*limit),
             Self::Command { intent, .. } => match intent {
-                WorkEnvironmentIntent::Create { title, .. } => {
-                    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
-                }
+                WorkEnvironmentIntent::Create { title, .. } => validate_environment_title(title),
                 WorkEnvironmentIntent::Edit { edit, .. } => edit.validate(),
             },
             _ => Ok(()),

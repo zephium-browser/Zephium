@@ -169,6 +169,7 @@ fn browsing_activity(cmd: &Command) -> bool {
     match cmd {
         Command::Open
         | Command::Activate(_)
+        | Command::ActivateVisible(_)
         | Command::Close(_)
         | Command::Navigate { .. }
         | Command::Reload(_)
@@ -925,6 +926,9 @@ impl Shell {
             }
             Command::Activate(id) => {
                 let _ = self.operation_activate(id);
+            }
+            Command::ActivateVisible(id) => {
+                let _ = self.operation_activate_visible(id);
             }
             Command::SetTabEssential {
                 id,

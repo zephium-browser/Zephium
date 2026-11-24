@@ -438,6 +438,7 @@ pub enum Command {
     Bootstrap,
     Open,
     Activate(ItemId),
+    ActivateVisible(ItemId),
     Close(ItemId),
     SetTabEssential {
         id: ItemId,

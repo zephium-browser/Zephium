@@ -2600,3 +2600,47 @@ fn a_delayed_detach_cannot_close_a_reopened_page() {
         }
     }
 }
+
+#[test]
+fn tab_roster_counts_an_oversized_unpaired_row_entry_as_unreadable() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3).id;
+    let tab = ItemId::from(13);
+    let mut saved = page(1, None, "Page");
+    saved.tab = Some(tab);
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk,
+            page: saved,
+        },
+    )
+    .unwrap();
+    let conn = hub.desk_conn(P1.into()).unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute(
+        "UPDATE desk_pages SET row_slot=NULL,row_entry=?1 WHERE environment_id=?2",
+        params!["x".repeat(MAX_DESK_ROW_ENTRY_BYTES + 1), desk.to_string()],
+    )
+    .unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", false)
+        .unwrap();
+    let (pages, unreadable) = desk_pages(conn, desk).unwrap();
+    assert!(pages.is_empty());
+    assert_eq!(unreadable, 1);
+    let DeskReply::TabPages(roster) = call(
+        &mut hub,
+        P1,
+        DeskCall::TabPages {
+            live: vec![tab],
+            limit: 1,
+        },
+    )
+    .unwrap() else {
+        panic!("expected tab roster");
+    };
+    assert_eq!(roster.unreadable, u32::from(unreadable));
+    assert!(roster.pages.is_empty());
+}

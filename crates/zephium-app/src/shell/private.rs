@@ -67,7 +67,7 @@ impl Shell {
     /// The tabs of the private window while one exists, shown or set aside.
     pub(super) fn private_tab_count(&self) -> Option<u32> {
         let session = self.private.as_ref()?;
-        let tabs = self.keyboard_tabs(session.space).len();
+        let tabs = self.space_tab_order(session.space).len();
         Some(u32::try_from(tabs).unwrap_or(u32::MAX))
     }
 
@@ -248,10 +248,15 @@ impl Shell {
         win.active = None;
         win.splits = entering.splits;
         self.desk_discard_unsaved_outside(entering.profile, entering.space);
+        self.desk_hydrate();
         if let Some(active) = leaving.active {
             self.items.set_lifecycle(active, Lifecycle::Inactive);
         }
-        match entering.active {
+        match self
+            .windows
+            .focused()
+            .and_then(|window| self.restored_tab(window, entering.active))
+        {
             Some(active) => self.focus_tab(active),
             None => Vec::new(),
         }
@@ -260,7 +265,7 @@ impl Shell {
     /// The last private tab closed: end the session once its space is empty.
     pub(super) fn end_private_session_if_empty(&mut self) -> Option<NativeWork> {
         let session = self.private.as_ref()?;
-        if !session.shown || !self.keyboard_tabs(session.space).is_empty() {
+        if !session.shown || !self.space_tab_order(session.space).is_empty() {
             return None;
         }
         Some(self.end_private_session())
@@ -281,7 +286,12 @@ impl Shell {
                 win.active = None;
                 win.splits = session.other.splits.clone();
             }
-            if let Some(active) = session.other.active {
+            self.desk_hydrate();
+            if let Some(active) = self
+                .windows
+                .focused()
+                .and_then(|window| self.restored_tab(window, session.other.active))
+            {
                 effects.extend(self.focus_tab(active));
             }
         }

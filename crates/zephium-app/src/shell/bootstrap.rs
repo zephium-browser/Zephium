@@ -57,7 +57,7 @@ impl Shell {
         let mut active_space = None;
         let mut splits = None;
         let mut session_absent = false;
-        let mut restored_fully = false;
+        let mut store_restored_fully = false;
         let mut blocker_configs = None;
         let mut load = self.store.load_session();
         if let SessionLoad::RecoveryRequired { reason } = &load {
@@ -84,7 +84,7 @@ impl Shell {
                 restore,
                 blocker_configs: loaded_blocker_configs,
             } => {
-                restored_fully = !self.session_set_aside
+                store_restored_fully = !self.session_set_aside
                     && restore == zephium_core::ports::store::SessionRestore::Complete;
                 let restored = session::restore(state);
                 self.recently_closed = restored.recently_closed;
@@ -234,6 +234,7 @@ impl Shell {
             }
         }
         self.profile_deletion.batch_deadline = None;
+        let restored_focus = (active_space, active_item, splits.clone());
         if splits
             .as_ref()
             .is_some_and(|tree| tree.tabs().len() > MAX_VISIBLE_PANES)
@@ -275,6 +276,12 @@ impl Shell {
         let window = self
             .windows
             .create(WindowKind::Main, profile, space, self.pending_size);
+        let (desks_checked, desk_repaired) = self.desk_bootstrap();
+        let restored = self.windows.get(window).and_then(|window| {
+            active_item = active_item.filter(|id| self.tab_on_selected_desk(window, *id));
+            self.restored_tab(window, active_item)
+        });
+        let focus_repaired = restored_focus != (active_space, active_item, splits.clone());
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left
         // in front can already serve as the new tab.
@@ -310,7 +317,12 @@ impl Shell {
         }
         let mut fx = Vec::new();
         if let Some(tree) = splits {
-            if !start_fresh {
+            if !start_fresh
+                && self
+                    .windows
+                    .get(window)
+                    .is_some_and(|window| self.panes_on_selected_desk(window, &tree))
+            {
                 for leaf in tree.tabs() {
                     fx.extend(self.items.ensure_view(leaf));
                     self.touch(leaf);
@@ -320,12 +332,7 @@ impl Shell {
                 win.splits = Some(tree);
             }
         }
-        let restored = if start_fresh {
-            None
-        } else {
-            active_item.or_else(|| self.today_tabs(space).first().copied())
-        };
-        match restored {
+        match restored.filter(|_| !start_fresh) {
             Some(item) => fx.extend(self.focus_tab(item)),
             None => {
                 let opened = if !pages && self.pending_external.is_empty() {
@@ -335,9 +342,7 @@ impl Shell {
                 };
                 if let Some((_, effects)) = opened {
                     fx.extend(effects);
-                } else if let Some(item) =
-                    active_item.or_else(|| self.today_tabs(space).first().copied())
-                {
+                } else if let Some(item) = restored {
                     fx.extend(self.focus_tab(item));
                 }
             }
@@ -349,8 +354,14 @@ impl Shell {
         self.hydrate_favicon_cache(profile, space);
         self.apply(fx);
         let _ = self.relayout();
-        self.desk_bootstrap(restored_fully);
-        self.home_keep_one_per_space();
+        let home_repaired = self.home_keep_one_per_space();
+        let restored_fully = store_restored_fully
+            && retired_settings.is_empty()
+            && !focus_repaired
+            && desks_checked
+            && !desk_repaired
+            && !home_repaired;
+        self.desk_startup_erasure(restored_fully);
         self.project_items();
         self.project_browser_page();
         self.bootstrapped = true;
@@ -363,7 +374,7 @@ impl Shell {
             self.open_startup_pages();
         }
         self.archive_idle_tabs();
-        if !retired_settings.is_empty() {
+        if !retired_settings.is_empty() || focus_repaired || desk_repaired || home_repaired {
             self.schedule_persist();
         }
         #[cfg(debug_assertions)]

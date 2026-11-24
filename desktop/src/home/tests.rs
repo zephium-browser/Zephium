@@ -1035,3 +1035,50 @@ fn the_snapshot_marks_an_unsaved_search_even_without_desk_contents() {
     assert!(projected.searches[0].unsaved);
     assert!(!projected.searches[0].failed);
 }
+
+#[test]
+fn desk_find_refuses_the_ninth_term_before_shell_admission() {
+    use super::decode_desk_intent;
+    use serde_json::json;
+    use zephium_core::work::{desk::MAX_DESK_FIND_TERMS, WorkError};
+    let maximum = "x ".repeat(MAX_DESK_FIND_TERMS);
+    let check = |query| decode_desk_intent(Some(&json!({"kind":"find","query":query,"limit":1})));
+    assert!(check(maximum.clone()).is_ok());
+    assert!(matches!(
+        check(format!("{maximum}x")),
+        Err(WorkError::Capacity)
+    ));
+}
+
+#[test]
+fn desk_result_limits_are_checked_before_shell_admission() {
+    use super::decode_desk_intent;
+    use serde_json::json;
+    use zephium_core::work::{
+        desk::{MAX_DESK_FIND_RESULTS, MAX_HELD_DESK_RESULTS},
+        WorkError, MAX_WORK_PAGE_SIZE,
+    };
+    let cases = [
+        (json!({"kind":"find","query":"q"}), MAX_DESK_FIND_RESULTS),
+        (json!({"kind":"list"}), MAX_WORK_PAGE_SIZE),
+        (json!({"kind":"held_list"}), MAX_HELD_DESK_RESULTS),
+    ];
+    let mut admitted = Vec::new();
+    for (mut intent, maximum) in cases {
+        intent["limit"] = json!(0);
+        assert!(matches!(
+            decode_desk_intent(Some(&intent)),
+            Err(WorkError::Invalid)
+        ));
+        intent["limit"] = json!(maximum);
+        assert!(decode_desk_intent(Some(&intent)).is_ok());
+        intent["limit"] = json!(maximum + 1);
+        if decode_desk_intent(Some(&intent)).is_ok() {
+            admitted.push(intent["kind"].clone());
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "admitted oversized result limits for {admitted:?}"
+    );
+}

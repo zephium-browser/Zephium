@@ -1,6 +1,7 @@
 //! Profile, space, and item authorization scope helpers.
 
 use super::*;
+use zephium_core::windows::Window;
 
 impl Shell {
     /// Extensions may address Browse tabs throughout their profile, but never
@@ -117,10 +118,60 @@ impl Shell {
         self.tab_metadata(profile, &ids)
     }
 
-    /// Tabs in the order the sidebar reads top to bottom: Essentials, pinned
-    /// (folders opened in place), then today. Keyboard selection and cycling
-    /// walk this one list so a pinned tab is never a dead end.
-    pub(super) fn keyboard_tabs(&self, space: SpaceId) -> Vec<ItemId> {
+    pub(super) fn visible_tab_order(&self, window: &Window) -> Vec<ItemId> {
+        if window.kind == WindowKind::Mini
+            || self.profile_deletion_quarantines(window.profile)
+            || self
+                .spaces
+                .get(window.space)
+                .is_none_or(|space| space.profile != window.profile)
+        {
+            return Vec::new();
+        }
+        let mut ordered = self.space_tab_order(window.space);
+        if self.selected_desk(window.profile, window.space).is_none() {
+            return ordered;
+        }
+        ordered.retain(|id| self.tab_on_selected_desk(window, *id));
+        self.desk_sidebar_order(window, ordered)
+    }
+
+    pub(super) fn tab_on_selected_desk(&self, window: &Window, id: ItemId) -> bool {
+        self.selected_desk(window.profile, window.space)
+            .is_none_or(|desk| {
+                self.desk_current_binding(id)
+                    .is_none_or(|binding| binding.desk == desk)
+            })
+    }
+
+    pub(super) fn panes_on_selected_desk(&self, window: &Window, tree: &Pane) -> bool {
+        tree.tabs()
+            .into_iter()
+            .all(|tab| self.tab_on_selected_desk(window, tab))
+    }
+
+    pub(super) fn restored_tab(&self, window: &Window, previous: Option<ItemId>) -> Option<ItemId> {
+        let tabs = self.visible_tab_order(window);
+        previous
+            .filter(|id| tabs.contains(id))
+            .or_else(|| tabs.into_iter().find(|id| self.is_today_root(*id)))
+    }
+
+    pub(super) fn is_today_root(&self, id: ItemId) -> bool {
+        self.items.get(id).is_some_and(|item| {
+            item.parent.is_none()
+                && matches!(
+                    item.placement,
+                    Placement::Space {
+                        section: SpaceSection::Today,
+                        ..
+                    }
+                )
+        })
+    }
+
+    /// Essentials, pinned, then Today, with folders traversed in place.
+    pub(super) fn space_tab_order(&self, space: SpaceId) -> Vec<ItemId> {
         let mut ordered = self.placement_tabs(Placement::Favorites { space });
         ordered.extend(self.placement_tabs(Placement::Space {
             space,
@@ -130,8 +181,7 @@ impl Shell {
         ordered
     }
 
-    /// The tabs of a space's Today section in sidebar order, folders opened
-    /// in place: the ones a closing tab may hand the window to.
+    /// The full Today section, with folders traversed in place.
     pub(super) fn regular_tabs(&self, space: SpaceId) -> Vec<ItemId> {
         self.placement_tabs(Placement::Space {
             space,
