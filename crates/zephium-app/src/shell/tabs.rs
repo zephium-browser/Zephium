@@ -1,6 +1,7 @@
 //! Tab creation, focus, close, split mutation, and linked navigation.
 
 use super::*;
+use zephium_core::windows::Window;
 
 pub(super) fn new_tab_destination_matches(destination: &url::Url, target: &url::Url) -> bool {
     destination == target || navigation::https_upgrade(destination).as_ref() == Some(target)
@@ -298,7 +299,7 @@ impl Shell {
             let _ = self.engine.automatic_pip(previous, true);
         }
         let _ = self.engine.automatic_pip(id, false);
-        let now = unix_millis();
+        let now = self.bootstrapped.then(unix_millis).flatten();
         if let Some(prev) = prev {
             self.items.set_lifecycle(prev, Lifecycle::Inactive);
             if let Some(now) = now {
@@ -317,9 +318,13 @@ impl Shell {
         let panes = self
             .windows
             .focused()
-            .and_then(|window| window.splits.as_ref())
-            .filter(|tree| tree.contains(id) && self.pane_in_scope(tree, profile, space))
-            .map(|tree| tree.tabs())
+            .and_then(|window| {
+                let tree = window.splits.as_ref()?;
+                (tree.contains(id)
+                    && self.pane_in_scope(tree, profile, space)
+                    && self.panes_on_selected_desk(window, tree))
+                .then(|| tree.tabs())
+            })
             .unwrap_or_default();
         let mut effects = self.items.ensure_view(id);
         for pane in panes.into_iter().filter(|pane| *pane != id) {
@@ -360,6 +365,11 @@ impl Shell {
         // A stand-in New Tab leaves nothing worth reopening.
         let stand_in = self.is_new_tab_stand_in(id);
         let origin = self.home_origin(id);
+        let successor = self
+            .windows
+            .focused()
+            .filter(|window| window.active == Some(id))
+            .and_then(|window| self.successor(window, Some(id)));
         self.forget_removed_tab_state(id);
         self.forget_content_fullscreen(id);
         self.forget_tab_media(id);
@@ -396,24 +406,18 @@ impl Shell {
         if let Some(tree) = win.splits.take() {
             win.splits = tree.remove(id);
         }
-        let space = win.space;
-        let profile = win.profile;
         let was_active = win.active == Some(id);
         if was_active {
             win.active = None;
         }
-        let pos = self
-            .successor_pool(profile, space)
-            .iter()
-            .position(|x| *x == id);
         let mut fx = self.items.remove(id);
         if let Some(closed) = closed {
             self.remember_closed(closed);
         }
         if was_active {
-            let next = match self.home_take_over(id, origin, profile, space) {
+            let next = match self.home_take_over(id, origin) {
                 Some(home) => home,
-                None => self.take_over(profile, space, pos),
+                None => self.take_over(successor),
             };
             fx.extend(next);
         }
@@ -470,24 +474,30 @@ impl Shell {
     /// The tabs a closed active one may hand the window to: the space's open
     /// tabs only, so closing never wakes an Essential or a pinned page. The
     /// private window has no such sections and keeps walking every tab.
-    pub(super) fn successor_pool(&self, profile: ProfileId, space: SpaceId) -> Vec<ItemId> {
-        if self.incognito_profile(profile) {
-            self.keyboard_tabs(space)
-        } else {
-            self.regular_tabs(space)
+    pub(super) fn successor_pool(&self, window: &Window) -> Vec<ItemId> {
+        let mut tabs = self.visible_tab_order(window);
+        if !self.incognito_profile(window.profile) {
+            tabs.retain(|id| {
+                self.items.get(*id).is_some_and(|item| {
+                    matches!(
+                        item.placement,
+                        Placement::Space {
+                            section: SpaceSection::Today,
+                            ..
+                        }
+                    )
+                })
+            });
         }
+        tabs
     }
 
-    /// Which tab takes over from a closed active one, by the person's choice.
-    /// `at` is where the closed tab stood in `successor_pool`; a tab outside
-    /// it stood above every open tab.
-    pub(super) fn successor(
-        &self,
-        profile: ProfileId,
-        space: SpaceId,
-        at: Option<usize>,
-    ) -> Option<ItemId> {
-        let tabs = self.successor_pool(profile, space);
+    pub(super) fn successor(&self, window: &Window, leaving: Option<ItemId>) -> Option<ItemId> {
+        let mut tabs = self.successor_pool(window);
+        let at = tabs.iter().position(|id| Some(*id) == leaving);
+        if let Some(at) = at {
+            tabs.remove(at);
+        }
         if tabs.is_empty() {
             return None;
         }
@@ -505,16 +515,17 @@ impl Shell {
     /// Fronts the successor of an active tab that left `space`; a space with
     /// none left gets a New Tab, so it is never shown empty. The private
     /// window instead ends with its last tab.
-    pub(super) fn take_over(
-        &mut self,
-        profile: ProfileId,
-        space: SpaceId,
-        at: Option<usize>,
-    ) -> Vec<Effect> {
-        if let Some(next) = self.successor(profile, space, at) {
+    pub(super) fn take_over(&mut self, successor: Option<ItemId>) -> Vec<Effect> {
+        let Some(window) = self.windows.focused() else {
+            return Vec::new();
+        };
+        let next = successor
+            .filter(|id| self.successor_pool(window).contains(id))
+            .or_else(|| self.successor(window, None));
+        if let Some(next) = next {
             return self.focus_tab(next);
         }
-        if self.incognito_profile(profile) {
+        if self.incognito_profile(window.profile) {
             return Vec::new();
         }
         self.open_new_tab_with_id()
@@ -577,14 +588,14 @@ impl Shell {
         self.windows.focused().is_some_and(|window| {
             window.active == Some(id)
                 && !self.incognito_profile(window.profile)
-                && self.regular_tabs(window.space) == [id]
+                && self.successor_pool(window) == [id]
         }) && self.is_new_tab_stand_in(id)
     }
 
     /// The tab in this space already showing exactly `url`, if any.
     pub(super) fn open_tab_for(&self, url: &str) -> Option<ItemId> {
         let window = self.windows.focused()?;
-        self.keyboard_tabs(window.space).into_iter().find(|id| {
+        self.visible_tab_order(window).into_iter().find(|id| {
             self.items.tab(*id).is_some_and(|tab| {
                 tab.content == zephium_core::item::TabContent::Web
                     && tab.url.as_ref().is_some_and(|open| open.as_str() == url)
@@ -629,7 +640,7 @@ impl Shell {
                 window.active == Some(id)
                     || window.splits.as_ref().is_some_and(|tree| tree.contains(id))
             })
-            .map(|window| (window.id, window.space, window.active == Some(id)))
+            .map(|window| (window.id, window.active == Some(id)))
             .collect::<Vec<_>>();
         self.native_openers.remove(&id);
         self.cancel_page_permission_for_item(id);
@@ -650,10 +661,12 @@ impl Shell {
             self.cancel_discard_probe(id);
         }
         let effects = self.items.remove(id);
-        for (window_id, space, was_active) in affected {
-            let replacement = was_active
-                .then(|| self.today_tabs(space).into_iter().next())
-                .flatten();
+        for (window_id, was_active) in affected {
+            let replacement = self
+                .windows
+                .get(window_id)
+                .filter(|_| was_active)
+                .and_then(|window| self.restored_tab(window, None));
             if let Some(window) = self.windows.get_mut(window_id) {
                 if let Some(tree) = window.splits.take() {
                     window.splits = tree.remove(id);
@@ -669,7 +682,7 @@ impl Shell {
         let _ = self.commit(effects);
     }
 
-    fn forget_removed_tab_state(&mut self, id: ItemId) {
+    pub(super) fn forget_removed_tab_state(&mut self, id: ItemId) {
         let mut pending = vec![id];
         for _ in 0..zephium_core::session::MAX_SESSION_ITEMS {
             let Some(item) = pending.pop() else {
@@ -679,11 +692,15 @@ impl Shell {
             self.tab_previews.forget(item);
             self.new_tab_destinations.remove(&item);
             self.sources.retain(|held| held != item);
-            self.home_tab_removed(item);
-            if let Some(profile) = self.profile_of_item(item) {
-                self.engine.forget_discarded_state(profile, Some(item));
-            }
+            self.desk_end_tab(item);
             pending.extend_from_slice(self.items.children(item));
+        }
+    }
+
+    pub(super) fn desk_end_tab(&mut self, tab: ItemId) {
+        self.desk_leave_tab(tab);
+        if let Some(profile) = self.profile_of_item(tab) {
+            self.engine.forget_discarded_state(profile, Some(tab));
         }
     }
 
@@ -785,14 +802,6 @@ impl Shell {
         {
             self.items.move_tab_to_root(id, today, Some(before));
         }
-        // A New Tab that was only there to keep the space from being empty
-        // gives way to the page that comes back.
-        let stand_in = self
-            .regular_tabs(space)
-            .into_iter()
-            .find(|tab| *tab != id)
-            .filter(|tab| self.is_untouched_new_tab(*tab))
-            .filter(|_| self.regular_tabs(space).len() == 2);
         let mut left_behind = None;
         let effects = if space == current {
             self.focus_tab(id)
@@ -801,6 +810,15 @@ impl Shell {
             left_behind = blank;
             effects
         };
+        // A New Tab that was only there to keep the desk from being empty
+        // gives way to the page that comes back.
+        let stand_in = self.windows.focused().and_then(|window| {
+            let pool = self.successor_pool(window);
+            (pool.len() == 2).then_some(pool).and_then(|pool| {
+                pool.into_iter()
+                    .find(|tab| *tab != id && self.is_untouched_new_tab(*tab))
+            })
+        });
         let native = self.commit(effects);
         for stale in left_behind.into_iter().chain(stand_in) {
             self.close_in_any_space(stale);
@@ -825,15 +843,19 @@ impl Shell {
         };
         self.drop_divider();
         let remaining = tree.remove(id);
-        let replacement = failed_was_active
-            .then(|| {
-                remaining.as_ref().and_then(|tree| {
-                    tree.tabs().into_iter().find(|candidate| {
-                        self.items.tab(*candidate).is_some_and(TabState::has_view)
+        let replacement = self
+            .windows
+            .focused()
+            .filter(|_| failed_was_active)
+            .and_then(|window| {
+                let remaining = remaining.as_ref()?;
+                self.visible_tab_order(window)
+                    .into_iter()
+                    .find(|candidate| {
+                        remaining.contains(*candidate)
+                            && self.items.tab(*candidate).is_some_and(TabState::has_view)
                     })
-                })
-            })
-            .flatten();
+            });
         if let Some(window) = self.windows.focused_mut() {
             window.splits = remaining;
             if replacement.is_some() {
@@ -1000,35 +1022,17 @@ impl Shell {
             return;
         };
         if self.item_in_focused_scope(child) {
-            if self
-                .windows
-                .focused()
-                .is_some_and(|window| window.active == Some(child))
-            {
+            if self.windows.focused().is_some_and(|window| {
+                window.active == Some(child)
+                    && self.visible_tab_order(window).contains(&opener.source)
+            }) {
                 let effects = self.focus_tab(opener.source);
                 self.commit(effects);
             }
             self.close(child);
             return;
         }
-        self.cancel_page_permission_for_item(child);
-        self.forget_page_permission_documents_of_item(child);
-        self.cancel_pending_presentation(child);
-        self.cancel_favicon_attempt(child);
-        self.cancel_discard_probe(child);
-        let windows: Vec<_> = self.windows.iter().map(|window| window.id).collect();
-        for id in windows {
-            if let Some(window) = self.windows.get_mut(id) {
-                if window.active == Some(child) {
-                    window.active = None;
-                }
-                if let Some(tree) = window.splits.take() {
-                    window.splits = tree.remove(child);
-                }
-            }
-        }
-        let effects = self.items.remove(child);
-        self.commit(effects);
+        self.close_in_any_space(child);
     }
 
     /// `x`/`y` are window coords (the desktop layer normalizes per platform).

@@ -294,3 +294,32 @@ fn live_roster_and_tab_page_reply_boundaries_are_independent() {
         assert_eq!(request.validate(), expected);
     }
 }
+
+#[test]
+fn a_claim_reconcile_refuses_more_than_the_session_roster() {
+    let binding = TabDesk {
+        profile: ProfileId::from(1),
+        space: SpaceId::from(2),
+        desk: WorkEnvironmentId::from(3),
+        page: DeskPageId::from(4),
+    };
+    let agreements = |count| {
+        (0..count)
+            .map(|id| (ItemId::from(id as u128), binding))
+            .collect()
+    };
+    assert_eq!(
+        DeskCall::ReconcileTabClaims {
+            agreements: agreements(MAX_DESK_TAB_PAGES),
+        }
+        .validate(),
+        Ok(())
+    );
+    assert_eq!(
+        DeskCall::ReconcileTabClaims {
+            agreements: agreements(MAX_DESK_TAB_PAGES + 1),
+        }
+        .validate(),
+        Err(WorkError::Capacity)
+    );
+}

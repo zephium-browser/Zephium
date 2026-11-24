@@ -413,6 +413,7 @@ fn bootstrap_never_creates_views_for_foreign_focus_or_split_references() {
             title: host.into(),
             zoom: 1.0,
             last_active_ms: None,
+            desk: None,
         },
     };
     let store = Arc::new(FakeStore {
@@ -939,6 +940,7 @@ fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasur
                 title: String::new(),
                 zoom: 1.0,
                 last_active_ms: None,
+                desk: None,
             },
         });
     let (mut restarted, _, _) = setup_with(store.clone());
@@ -950,4 +952,183 @@ fn restoring_all_spaces_but_losing_a_session_item_does_not_authorize_desk_erasur
         store.desk_startup_erasure.lock().unwrap().is_empty(),
         "the app dispatched startup erasure after a partial restore"
     );
+}
+
+#[test]
+fn retiring_a_saved_settings_item_withholds_both_startup_erasures() {
+    let store = Arc::new(FakeStore {
+        desk_startup_claims_available: true,
+        desk_selection_absent: true,
+        ..Default::default()
+    });
+    let (mut first, _, _) = setup_with(store.clone());
+    first.handle(Command::Bootstrap);
+    let space = first.windows.focused().unwrap().space;
+    let completed = Arc::new(FakeStore {
+        saved: Mutex::new(store.saved.lock().unwrap().clone()),
+        desk_startup_claims_available: true,
+        desk_selection_absent: true,
+        ..Default::default()
+    });
+    let (mut control, _, _) = setup_with(completed.clone());
+    control.handle(Command::Bootstrap);
+    assert_eq!(completed.desk_startup_erasure.lock().unwrap().len(), 2);
+
+    let settings = ItemId::generate();
+    {
+        let mut saved = store.saved.lock().unwrap();
+        let state = saved.as_mut().unwrap();
+        state.items.push(PersistedItem {
+            id: settings,
+            parent: None,
+            placement: Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            },
+            kind: PersistedKind::BrowserTab {
+                page: zephium_core::item::BrowserOwnedTab::Settings,
+            },
+        });
+        assert_eq!(session::canonicalize(state.clone()), *state);
+    }
+    let (mut restarted, _, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert!(restarted.bootstrapped);
+    assert!(restarted.items.get(settings).is_none());
+    assert!(store.desk_startup_erasure.lock().unwrap().is_empty());
+}
+
+#[test]
+fn synthesizing_the_default_space_on_a_complete_restore_withholds_startup_erasure() {
+    let store = Arc::new(FakeStore {
+        desk_startup_claims_available: true,
+        desk_selection_absent: true,
+        ..Default::default()
+    });
+    let (mut first, _, _) = setup_with(store.clone());
+    first.handle(Command::Bootstrap);
+    let profile = first.windows.focused().unwrap().profile;
+    {
+        let mut saved = store.saved.lock().unwrap();
+        let state = saved.as_mut().unwrap();
+        state.spaces.clear();
+        state.active_space = None;
+        assert_eq!(session::canonicalize(state.clone()), *state);
+    }
+    let (mut restarted, _, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert!(restarted.bootstrapped);
+    assert_eq!(restarted.spaces.of(profile).len(), 1);
+    assert_eq!(store.desk_startup_erasure.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn startup_erasures_require_structural_equality_after_bootstrap() {
+    use zephium_core::split::Axis;
+
+    for case in [
+        "identical",
+        "missing profile and Space",
+        "missing Space",
+        "fallback focus Space",
+        "canonicalization",
+        "retired Settings",
+        "fallback focus tab",
+        "oversized split",
+        "stale desk record",
+        "new startup tab",
+        "idle retirement",
+    ] {
+        let first_store = Arc::new(FakeStore::default());
+        let (mut first, _, _) = setup_with(first_store.clone());
+        first.handle(Command::Bootstrap);
+        let mut state = first_store.saved.lock().unwrap().clone().unwrap();
+        let space = state.active_space.unwrap();
+        let profile = state.profiles[0].id;
+        let placement = Placement::Space {
+            space,
+            section: SpaceSection::Today,
+        };
+        let topic = |id| PersistedItem {
+            id: ItemId::from(id),
+            parent: None,
+            placement,
+            kind: PersistedKind::Tab {
+                url: "https://example.com/".into(),
+                title: "Saved page".into(),
+                zoom: 1.0,
+                last_active_ms: Some(1000),
+                desk: None,
+            },
+        };
+        state.items.push(topic(1));
+        state.active_item = Some(ItemId::from(1));
+        match case {
+            "missing profile and Space" => state = Default::default(),
+            "missing Space" => {
+                state.spaces.clear();
+                state.items.clear();
+                state.active_space = None;
+                state.active_item = None;
+            }
+            "fallback focus Space" => {
+                state.active_space = None;
+                state.active_item = None;
+            }
+            "canonicalization" => state.items[0].parent = Some(ItemId::from(99)),
+            "retired Settings" => state.items.push(PersistedItem {
+                id: ItemId::from(2),
+                parent: None,
+                placement,
+                kind: PersistedKind::BrowserTab {
+                    page: zephium_core::item::BrowserOwnedTab::Settings,
+                },
+            }),
+            "fallback focus tab" => state.active_item = None,
+            "oversized split" => {
+                let mut tree = Pane::leaf(ItemId::from(1));
+                for id in 2..=super::super::MAX_VISIBLE_PANES as u128 + 1 {
+                    state.items.push(topic(id));
+                    tree = Pane::Branch {
+                        axis: Axis::Row,
+                        ratio: 0.5,
+                        a: Box::new(tree),
+                        b: Box::new(Pane::leaf(ItemId::from(id))),
+                    };
+                }
+                state.splits = Some(tree);
+            }
+            "stale desk record" => {
+                let PersistedKind::Tab { desk, .. } = &mut state.items[0].kind else {
+                    unreachable!()
+                };
+                *desk = Some(zephium_core::work::desk::TabDesk {
+                    profile,
+                    space,
+                    desk: 1.into(),
+                    page: 2.into(),
+                });
+            }
+            "idle retirement" => state.items.push(topic(2)),
+            _ => {}
+        }
+        let store = Arc::new(FakeStore {
+            saved: Mutex::new(Some(state)),
+            desk_startup_claims_available: true,
+            desk_selection_absent: true,
+            ..Default::default()
+        });
+        let (mut shell, _, _) = setup_with(store.clone());
+        shell.tab_preferences.start_with_new_tab = case == "new startup tab";
+        if case == "idle retirement" {
+            shell.tab_preferences.archive_after = crate::shell::tabs::ArchiveAfter::HalfDay;
+        }
+        shell.handle(Command::Bootstrap);
+        assert!(shell.bootstrapped, "{case}");
+        assert_eq!(
+            store.desk_startup_erasure.lock().unwrap().len(),
+            if case == "identical" { 2 } else { 0 },
+            "{case}"
+        );
+    }
 }

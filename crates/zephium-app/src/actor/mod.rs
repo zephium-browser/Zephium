@@ -1333,6 +1333,7 @@ fn tracked_operation_command(command: &Command) -> bool {
             | Command::RenameProfile { .. }
             | Command::SetProfileAvatar { .. }
             | Command::Activate(_)
+            | Command::ActivateVisible(_)
             | Command::Close(_)
             | Command::Navigate { .. }
             | Command::Reload(_)

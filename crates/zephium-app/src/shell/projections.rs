@@ -370,6 +370,13 @@ impl Shell {
         let kind = match &item.kind {
             ItemKind::Folder { name } => SidebarNodeKindView::Folder { name: name.clone() },
             ItemKind::Tab(tab) => {
+                let space = match placement {
+                    Placement::Favorites { space } | Placement::Space { space, .. } => space,
+                    Placement::Mini { .. } => return,
+                };
+                if !self.item_in_scope(id, profile, space) {
+                    return;
+                }
                 projection.tab_ids.insert(id);
                 projection
                     .tabs
@@ -413,9 +420,15 @@ impl Shell {
         {
             self.project_blocker_status();
         }
-        let profile = self.profile_of_item(id);
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        if !self.item_in_scope(id, window.profile, window.space) {
+            self.project_items();
+            return;
+        }
         if let Some(tab) = self.items.tab(id) {
-            let projection = self.generic_tab_view(id, tab, profile);
+            let projection = self.generic_tab_view(id, tab, Some(window.profile));
             self.record_tab_projection_revision(id, &projection.projection_revision);
             self.publish_icons();
             (self.emit)(Projection::Tab(projection));
@@ -512,11 +525,10 @@ impl Shell {
         view.zoom = self.zoom_view(id, tab);
         view.home = self.is_home_tab(id);
         view.search = self.home_tab_search(id);
-        view.desk_id = self.desk_current_binding(id).and_then(|binding| {
-            let window = self.windows.focused()?;
-            (binding.profile == window.profile && binding.space == window.space)
-                .then_some(binding.desk)
-        });
+        view.desk_id = self
+            .windows
+            .focused()
+            .and_then(|window| self.desk_sidebar_membership(window, id));
         view.audio = (tab.audio.muted || tab.audio.shown()).then(|| zephium_ipc::TabAudioView {
             muted: tab.audio.muted,
             can_mute: self.engine.can_mute(),

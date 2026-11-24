@@ -57,7 +57,7 @@ impl Shell {
         let mut active_space = None;
         let mut splits = None;
         let mut session_absent = false;
-        let mut restored_fully = false;
+        let mut loaded_complete = None;
         let mut blocker_configs = None;
         let mut load = self.store.load_session();
         if let SessionLoad::RecoveryRequired { reason } = &load {
@@ -84,8 +84,11 @@ impl Shell {
                 restore,
                 blocker_configs: loaded_blocker_configs,
             } => {
-                restored_fully = !self.session_set_aside
-                    && restore == zephium_core::ports::store::SessionRestore::Complete;
+                if !self.session_set_aside
+                    && restore == zephium_core::ports::store::SessionRestore::Complete
+                {
+                    loaded_complete = Some(state.clone());
+                }
                 let restored = session::restore(state);
                 self.recently_closed = restored.recently_closed;
                 self.profiles = restored.profiles;
@@ -275,6 +278,11 @@ impl Shell {
         let window = self
             .windows
             .create(WindowKind::Main, profile, space, self.pending_size);
+        self.desk_bootstrap();
+        let restored = self.windows.get(window).and_then(|window| {
+            active_item = active_item.filter(|id| self.tab_on_selected_desk(window, *id));
+            self.restored_tab(window, active_item)
+        });
         // A new tab or startup list leaves restored tabs in place. A link
         // that launched the browser is its own new tab, and a stand-in left
         // in front can already serve as the new tab.
@@ -310,7 +318,12 @@ impl Shell {
         }
         let mut fx = Vec::new();
         if let Some(tree) = splits {
-            if !start_fresh {
+            if !start_fresh
+                && self
+                    .windows
+                    .get(window)
+                    .is_some_and(|window| self.panes_on_selected_desk(window, &tree))
+            {
                 for leaf in tree.tabs() {
                     fx.extend(self.items.ensure_view(leaf));
                     self.touch(leaf);
@@ -320,12 +333,7 @@ impl Shell {
                 win.splits = Some(tree);
             }
         }
-        let restored = if start_fresh {
-            None
-        } else {
-            active_item.or_else(|| self.today_tabs(space).first().copied())
-        };
-        match restored {
+        match restored.filter(|_| !start_fresh) {
             Some(item) => fx.extend(self.focus_tab(item)),
             None => {
                 let opened = if !pages && self.pending_external.is_empty() {
@@ -335,9 +343,7 @@ impl Shell {
                 };
                 if let Some((_, effects)) = opened {
                     fx.extend(effects);
-                } else if let Some(item) =
-                    active_item.or_else(|| self.today_tabs(space).first().copied())
-                {
+                } else if let Some(item) = restored {
                     fx.extend(self.focus_tab(item));
                 }
             }
@@ -349,7 +355,6 @@ impl Shell {
         self.hydrate_favicon_cache(profile, space);
         self.apply(fx);
         let _ = self.relayout();
-        self.desk_bootstrap(restored_fully);
         self.home_keep_one_per_space();
         self.project_items();
         self.project_browser_page();
@@ -362,8 +367,10 @@ impl Shell {
         if pages {
             self.open_startup_pages();
         }
-        self.archive_idle_tabs();
-        if !retired_settings.is_empty() {
+        self.archive_idle_tabs(false);
+        let equal = loaded_complete.as_ref() == Some(&self.session_snapshot());
+        self.desk_startup_erasure(equal);
+        if !session_absent && !equal {
             self.schedule_persist();
         }
         #[cfg(debug_assertions)]

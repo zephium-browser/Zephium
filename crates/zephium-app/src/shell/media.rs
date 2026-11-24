@@ -134,7 +134,7 @@ impl Shell {
     /// space, arriving on the tab.
     pub(super) fn show_media_tab(&mut self, id: ItemId) -> OperationDisposition {
         if self.item_in_focused_scope(id) {
-            return self.operation_activate(id);
+            return self.operation_activate_visible(id);
         }
         let Some(&(Placement::Favorites { space } | Placement::Space { space, .. })) =
             self.items.get(id).map(|item| &item.placement)
@@ -157,7 +157,15 @@ impl Shell {
         if let Some(blank) = blank {
             self.close_in_any_space(blank);
         }
-        mutation_result(native)
+        if self
+            .windows
+            .focused()
+            .is_some_and(|window| window.active == Some(id))
+        {
+            mutation_result(native)
+        } else {
+            operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope)
+        }
     }
 
     pub(super) fn operation_media_player(

@@ -2600,3 +2600,225 @@ fn a_delayed_detach_cannot_close_a_reopened_page() {
         }
     }
 }
+
+#[test]
+fn tab_roster_counts_an_oversized_unpaired_row_entry_as_unreadable() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3).id;
+    let tab = ItemId::from(13);
+    let mut saved = page(1, None, "Page");
+    saved.tab = Some(tab);
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk,
+            page: saved,
+        },
+    )
+    .unwrap();
+    let conn = hub.desk_conn(P1.into()).unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute(
+        "UPDATE desk_pages SET row_slot=NULL,row_entry=?1 WHERE environment_id=?2",
+        params!["x".repeat(MAX_DESK_ROW_ENTRY_BYTES + 1), desk.to_string()],
+    )
+    .unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", false)
+        .unwrap();
+    let (pages, unreadable) = desk_pages(conn, desk).unwrap();
+    assert!(pages.is_empty());
+    assert_eq!(unreadable, 1);
+    let DeskReply::TabPages(roster) = call(
+        &mut hub,
+        P1,
+        DeskCall::TabPages {
+            live: vec![tab],
+            limit: 1,
+        },
+    )
+    .unwrap() else {
+        panic!("expected tab roster");
+    };
+    assert_eq!(roster.unreadable, u32::from(unreadable));
+    assert!(roster.pages.is_empty());
+}
+
+#[test]
+fn a_stale_claim_with_an_unreadable_title_is_detached_without_changing_the_page() {
+    let (_directory, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3).id;
+    let mut kept = page(1, None, "Page");
+    kept.tab = Some(ItemId::from(14));
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk,
+            page: kept.clone(),
+        },
+    )
+    .unwrap();
+    let damaged = "x".repeat(MAX_DESK_PAGE_TITLE_BYTES + 1);
+    let conn = hub.desk_conn(P1.into()).unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    conn.execute(
+        "UPDATE desk_pages SET title=?1 WHERE environment_id=?2",
+        params![damaged, desk.to_string()],
+    )
+    .unwrap();
+    conn.pragma_update(None, "ignore_check_constraints", false)
+        .unwrap();
+    assert!(matches!(
+        call(
+            &mut hub,
+            P1,
+            DeskCall::ReconcileTabClaims {
+                agreements: Vec::new()
+            }
+        ),
+        Ok(DeskReply::TabClaims(claims)) if claims.agreements.is_empty()
+    ));
+    let (tab, title, address): (Option<String>, String, String) = hub
+        .desk_conn(P1.into())
+        .unwrap()
+        .query_row(
+            "SELECT tab_id,title,url FROM desk_pages WHERE environment_id=?1 AND id=?2",
+            params![desk.to_string(), kept.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(title, damaged);
+    assert_eq!(address, kept.url);
+    assert!(tab.is_none());
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: desk }).unwrap()
+    else {
+        panic!("expected desk contents");
+    };
+    assert_eq!(contents.unreadable, 1);
+    assert!(contents.pages.is_empty());
+}
+
+#[test]
+fn a_refused_search_is_absent_from_a_recreated_desk() {
+    let (_directory, mut hub) = fixture();
+    let old = new_desk(&mut hub, P1, 3);
+    let incarnation = |hub: &mut Hub| -> String {
+        hub.profile_conn(P1.into())
+            .unwrap()
+            .query_row(
+                "SELECT incarnation FROM work_environments WHERE id=?1",
+                [old.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let original = incarnation(&mut hub);
+    erased(delete_current(&mut hub, &old));
+    assert!(matches!(
+        call(
+            &mut hub,
+            P1,
+            DeskCall::SearchSave {
+                environment: old.id,
+                search: search(91, "From the old desk")
+            }
+        ),
+        Err(WorkError::NotFound)
+    ));
+    let generation = hub.desk_generation;
+    let tx = hub.profile_conn(P1.into()).unwrap().transaction().unwrap();
+    super::super::environment_store::write(&tx, &old, true).unwrap();
+    stamp_created(&tx, old.id, generation).unwrap();
+    tx.commit().unwrap();
+    assert_ne!(incarnation(&mut hub), original);
+    environment(&mut hub, P1, WorkEnvironmentCall::Open { id: old.id }).unwrap();
+    let DeskReply::Contents(contents) =
+        call(&mut hub, P1, DeskCall::Contents { id: old.id }).unwrap()
+    else {
+        panic!("expected replacement desk contents");
+    };
+    assert!(contents.searches.iter().all(|s| s.id != SearchId(91)));
+}
+
+#[test]
+fn reconcile_preserves_only_agreeing_live_claims_and_keeps_the_saved_pages() {
+    for (case, local, durable) in [
+        ("agree", true, true),
+        ("store only", false, true),
+        ("session only", true, false),
+        ("neither", false, false),
+    ] {
+        let (_directory, mut hub) = fixture();
+        let desk = new_desk(&mut hub, P1, 3);
+        let mut saved = page(1, None, "Original title");
+        let tab = ItemId::from(14);
+        saved.tab = durable.then_some(tab);
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk.id,
+                page: saved.clone(),
+            },
+        )
+        .unwrap();
+        let identity = TabDesk {
+            profile: P1.into(),
+            space: desk.space,
+            desk: desk.id,
+            page: saved.id,
+        };
+        let DeskReply::TabClaims(result) = call(
+            &mut hub,
+            P1,
+            DeskCall::ReconcileTabClaims {
+                agreements: local.then_some((tab, identity)).into_iter().collect(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected reconciled claims");
+        };
+        assert_eq!(
+            result.agreements,
+            (local && durable)
+                .then_some((tab, identity))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+        let DeskReply::Contents(contents) =
+            call(&mut hub, P1, DeskCall::Contents { id: desk.id }).unwrap()
+        else {
+            panic!("expected desk contents");
+        };
+        assert_eq!(contents.pages.len(), 1, "{case}");
+        let retained = &contents.pages[0];
+        assert_eq!(retained.id, saved.id, "{case}");
+        assert_eq!(retained.title, saved.title, "{case}");
+        assert_eq!(retained.url, saved.url, "{case}");
+        assert_eq!(retained.tab, (local && durable).then_some(tab), "{case}");
+    }
+}
+
+#[test]
+fn reconcile_refuses_more_claim_rows_than_the_profile_can_hold() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE work_environments(id TEXT, space_id TEXT, indexed INTEGER);
+         INSERT INTO work_environments VALUES('desk','space',1);
+         CREATE VIEW desk_pages AS
+           WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<{})
+           SELECT 'desk' AS environment_id, 'invalid' AS id, 'invalid' AS tab_id FROM rows;",
+        MAX_DESK_CLAIMS + 1
+    ))
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert!(matches!(
+        reconcile_tab_claims(&tx, P1.into(), Vec::new()),
+        Err(WorkError::Capacity)
+    ));
+}

@@ -331,30 +331,24 @@ impl Shell {
         self.space_memory.last.insert(profile, space);
         let home_returns = self.home_returns_to(profile, space);
         let returning = self
-            .space_memory
-            .left_at
-            .get(&space)
-            .copied()
+            .windows
+            .focused()
             .filter(|_| !home_returns)
-            .filter(|id| Some(*id) != blank && self.item_in_scope(*id, profile, space))
-            .or_else(|| {
-                self.space_roots(space)
-                    .into_iter()
-                    .flat_map(|root| {
-                        let mut pending = vec![root];
-                        let mut found = None;
-                        while let Some(id) = pending.pop() {
-                            if self.items.tab(id).is_some() {
-                                found = Some(id);
-                                break;
-                            }
-                            pending.extend(self.items.children(id).iter().rev().copied());
-                        }
-                        found
+            .and_then(|window| {
+                let visible = self.visible_tab_order(window);
+                self.space_memory
+                    .left_at
+                    .get(&space)
+                    .copied()
+                    .filter(|id| Some(*id) != blank && visible.contains(id))
+                    .or_else(|| {
+                        visible.into_iter().find(|id| {
+                            self.items.get(*id).is_some_and(|item| {
+                                matches!(item.placement, Placement::Space { .. })
+                            })
+                        })
                     })
-                    .next()
             });
-        let returning = returning.filter(|_| !home_returns);
         let effects = match returning {
             Some(id) => self.focus_tab(id),
             None => self.open_tab(),
@@ -452,15 +446,46 @@ impl Shell {
         if space == target {
             return unchanged();
         }
-        let at = self
-            .successor_pool(profile, space)
-            .iter()
-            .position(|id| *id == tab);
+        if !self
+            .items
+            .tab(tab)
+            .is_some_and(|state| state.content == zephium_core::item::TabContent::Web)
+        {
+            return rejected(OperationReason::InvalidInput);
+        }
+        let Some(window) = self.windows.focused() else {
+            return rejected(OperationReason::NoFocusedWindow);
+        };
+        let was_active = window.active == Some(tab);
+        let successor = if was_active {
+            let next = self.successor(window, Some(tab)).or_else(|| {
+                self.visible_tab_order(window)
+                    .into_iter()
+                    .find(|id| *id != tab)
+            });
+            let next = next.or_else(|| {
+                let next = ItemId::generate();
+                self.items
+                    .insert_tab(
+                        next,
+                        Placement::Space {
+                            space,
+                            section: SpaceSection::Today,
+                        },
+                    )
+                    .then_some(next)
+            });
+            let Some(next) = next else {
+                return rejected(OperationReason::ItemLimitReached);
+            };
+            Some(next)
+        } else {
+            None
+        };
+        self.desk_leave_tab(tab);
         if !self.items.move_tab_to_root(tab, destination, None) {
             return rejected(OperationReason::InvalidInput);
         }
-        self.home_tab_moved(tab);
-        let was_active = self.windows.focused().and_then(|w| w.active) == Some(tab);
         if let Some(window) = self.windows.focused_mut() {
             if let Some(tree) = window.splits.take() {
                 window.splits = tree.remove(tab);
@@ -476,7 +501,9 @@ impl Shell {
         if was_active {
             self.items.set_lifecycle(tab, Lifecycle::Inactive);
             self.space_memory.left_at.insert(target, tab);
-            effects.extend(self.take_over(profile, space, at));
+            if let Some(next) = successor {
+                effects.extend(self.focus_tab(next));
+            }
         }
         mutation_result(self.commit(effects))
     }

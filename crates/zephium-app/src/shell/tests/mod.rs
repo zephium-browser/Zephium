@@ -1230,6 +1230,10 @@ pub(crate) struct FakeStore {
     pub(crate) set_aside: Mutex<Option<SessionState>>,
     degraded_profiles: Mutex<Vec<ProfileId>>,
     desk_startup_erasure: Mutex<Vec<ProfileId>>,
+    desk_selection_absent: bool,
+    desk_startup_claims_available: bool,
+    desk_delegate: Option<crate::SharedStore>,
+    desk_delegate_profiles: Mutex<Vec<ProfileId>>,
     desk_store_without_live_tab: Option<(crate::SharedStore, ItemId)>,
     desk_delete_refusal: Mutex<Option<zephium_core::work::WorkError>>,
     site_preferences: Mutex<Arc<zephium_core::blocker::BlockerSitePreferences>>,
@@ -1357,11 +1361,15 @@ impl Store for FakeStore {
         completion: zephium_core::work::port::WorkCompletion,
     ) -> Result<(), zephium_core::work::WorkError> {
         use zephium_core::work::{desk::DeskCall, port::WorkRequest, WorkError};
+        if let Some(store) = &self.desk_delegate {
+            self.desk_delegate_profiles.lock().unwrap().push(profile);
+            return store.work_document(profile, request, completion);
+        }
         if let Some((store, hidden)) = &self.desk_store_without_live_tab {
             if matches!(
                 &request,
                 WorkRequest::Desk {
-                    call: DeskCall::TabPages { .. },
+                    call: DeskCall::TabPages { .. } | DeskCall::ReconcileTabClaims { .. },
                     ..
                 }
             ) {
@@ -1376,11 +1384,50 @@ impl Store for FakeStore {
                                 .pages
                                 .retain(|record| record.page.tab != Some(hidden));
                         }
+                        if let Ok(WorkReply::Desk(DeskReply::TabClaims(roster))) = &mut reply {
+                            roster.agreements.retain(|(tab, _)| *tab != hidden);
+                        }
                         completion(reply);
                     }),
                 );
             }
             return store.work_document(profile, request, completion);
+        }
+        if self.desk_startup_claims_available {
+            use zephium_core::work::{desk::DeskReply, port::WorkReply};
+            let reply = match &request {
+                WorkRequest::Desk {
+                    call: DeskCall::TabPages { .. },
+                    ..
+                } => Some(DeskReply::TabPages(Default::default())),
+                WorkRequest::Desk {
+                    call: DeskCall::ReconcileTabClaims { .. },
+                    ..
+                } => Some(DeskReply::TabClaims(Default::default())),
+                _ => None,
+            };
+            if let Some(reply) = reply {
+                completion(Ok(WorkReply::Desk(reply)));
+                return Ok(());
+            }
+        }
+        if self.desk_selection_absent
+            && matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: zephium_core::work::environment::WorkEnvironmentCall::List { .. },
+                    ..
+                }
+            )
+        {
+            use zephium_core::work::{environment::WorkEnvironmentReply, port::WorkReply};
+            completion(Ok(WorkReply::Environment(WorkEnvironmentReply::Page {
+                works: Vec::new(),
+                next: None,
+                selected: None,
+                held: 0,
+            })));
+            return Ok(());
         }
         if matches!(
             request,
@@ -2770,7 +2817,7 @@ mod favicons;
 mod fullscreen;
 mod history;
 mod history_list;
-mod home;
+pub(super) mod home;
 mod lookup;
 mod media;
 mod mini;

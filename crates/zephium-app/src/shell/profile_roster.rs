@@ -316,17 +316,16 @@ impl Shell {
             window.active = None;
             window.splits = None;
         }
-        self.desk_discard_unsaved_outside(profile, space);
+        self.desk_leave_scope(profile, space);
+        self.desk_open_profile(profile);
         if !self.start_blocker_profile(profile) {
             crate::diagnostic!("profiles: content policy compilation was not admitted");
         }
+        let remembered = self.roster.left_at.get(&profile).copied();
         let returning = self
-            .roster
-            .left_at
-            .get(&profile)
-            .copied()
-            .filter(|id| self.item_in_scope(*id, profile, space))
-            .or_else(|| self.today_tabs(space).first().copied());
+            .windows
+            .focused()
+            .and_then(|window| self.restored_tab(window, remembered));
         match returning {
             Some(id) => effects.extend(self.focus_tab(id)),
             None => effects.extend(self.open_tab()),

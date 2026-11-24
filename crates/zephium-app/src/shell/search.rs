@@ -320,7 +320,7 @@ impl Shell {
             }
             SearchAction::ActivateTab { id } => ItemId::parse(&id).map_or_else(
                 || operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput),
-                |id| self.operation_activate(id),
+                |id| self.operation_activate_visible(id),
             ),
             SearchAction::OpenUrl { url } => {
                 if let Some(id) = context
@@ -397,13 +397,10 @@ impl Shell {
     }
 
     pub(super) fn search(&mut self, query: &str) {
-        let Some((profile, space)) = self
-            .windows
-            .focused()
-            .map(|window| (window.profile, window.space))
-        else {
+        let Some(window) = self.windows.focused() else {
             return;
         };
+        let profile = window.profile;
         let (scope, scoped) = scoped_query(query);
         let parsed = self.search.shortcuts.parse(query);
         let shortcut = if scope == SearchScope::All {
@@ -420,30 +417,11 @@ impl Shell {
             scoped
         };
         let needle = q.to_lowercase();
-        let mut stack = Vec::new();
-        for placement in [
-            Placement::Favorites { space },
-            Placement::Space {
-                space,
-                section: SpaceSection::Pinned,
-            },
-            Placement::Space {
-                space,
-                section: SpaceSection::Today,
-            },
-        ] {
-            stack.extend(self.items.roots(placement).iter().rev().copied());
-        }
-        let mut tabs = Vec::new();
-        while let Some(id) = stack.pop() {
-            if matches!(scope, SearchScope::All | SearchScope::Tabs)
-                && self.items.tab(id).is_some()
-                && self.item_in_scope(id, profile, space)
-            {
-                tabs.push(id);
-            }
-            stack.extend(self.items.children(id).iter().rev().copied());
-        }
+        let mut tabs = if matches!(scope, SearchScope::All | SearchScope::Tabs) {
+            self.visible_tab_order(window)
+        } else {
+            Vec::new()
+        };
         // A blank tab is not a site, and it must not use up a row.
         if self.search.mini {
             tabs.retain(|id| {

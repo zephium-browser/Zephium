@@ -1027,6 +1027,15 @@ mod tests {
     }
 
     #[test]
+    fn early_media_refusals_use_no_store_before_picture_dispatch() {
+        for status in [403, 404, 503] {
+            let refused = respond(status, Vec::new(), "text/plain");
+            assert_eq!(refused.status().as_u16(), status);
+            assert_eq!(refused.headers()["Cache-Control"], "private, no-store");
+        }
+    }
+
+    #[test]
     fn every_desktop_fetched_media_import_uses_a_store_issued_id() {
         let module = include_str!("media.rs");
         let fetched = module.rsplit_once("\nasync fn admit_remote(").unwrap().1;

@@ -1519,10 +1519,14 @@ impl Shell {
             // A repeatedly crashing active leaf has no native token. Focus a
             // successfully recreated sibling so layout collapses to that live
             // leaf until the protected tab is explicitly activated again.
-            if let Some(replacement) = visible_order.into_iter().find(|id| {
-                !suppressed_visible.contains(id)
-                    && self.items.tab(*id).is_some_and(TabState::has_view)
-            }) {
+            let replacement = self.windows.focused().and_then(|window| {
+                self.visible_tab_order(window).into_iter().find(|id| {
+                    visible_order.contains(id)
+                        && !suppressed_visible.contains(id)
+                        && self.items.tab(*id).is_some_and(TabState::has_view)
+                })
+            });
+            if let Some(replacement) = replacement {
                 if let Some(window) = self.windows.focused_mut() {
                     window.active = Some(replacement);
                 }

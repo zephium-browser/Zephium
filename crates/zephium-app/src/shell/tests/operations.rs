@@ -1376,6 +1376,7 @@ fn keyboard_selection_walks_the_sidebar_from_favorites_through_pinned_folders() 
         title: host.into(),
         zoom: 1.0,
         last_active_ms: None,
+        desk: None,
     };
     let pinned = Placement::Space {
         space,

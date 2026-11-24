@@ -331,6 +331,7 @@ impl Shell {
         if let Some(tree) = win.splits.clone() {
             if tree.contains(active)
                 && self.pane_in_scope(&tree, win.profile, win.space)
+                && self.panes_on_selected_desk(win, &tree)
                 && tree
                     .tabs()
                     .into_iter()
