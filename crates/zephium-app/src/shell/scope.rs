@@ -137,11 +137,8 @@ impl Shell {
     }
 
     pub(super) fn tab_on_selected_desk(&self, window: &Window, id: ItemId) -> bool {
-        self.selected_desk(window.profile, window.space)
-            .is_none_or(|desk| {
-                self.desk_current_binding(id)
-                    .is_none_or(|binding| binding.desk == desk)
-            })
+        self.desk_sidebar_membership(window, id)
+            .is_none_or(|desk| self.selected_desk(window.profile, window.space) == Some(desk))
     }
 
     pub(super) fn panes_on_selected_desk(&self, window: &Window, tree: &Pane) -> bool {

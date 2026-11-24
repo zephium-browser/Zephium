@@ -1369,7 +1369,7 @@ impl Store for FakeStore {
             if matches!(
                 &request,
                 WorkRequest::Desk {
-                    call: DeskCall::TabPages { .. },
+                    call: DeskCall::TabPages { .. } | DeskCall::ReconcileTabClaims { .. },
                     ..
                 }
             ) {
@@ -1383,6 +1383,9 @@ impl Store for FakeStore {
                             roster
                                 .pages
                                 .retain(|record| record.page.tab != Some(hidden));
+                        }
+                        if let Ok(WorkReply::Desk(DeskReply::TabClaims(roster))) = &mut reply {
+                            roster.agreements.retain(|(tab, _)| *tab != hidden);
                         }
                         completion(reply);
                     }),
@@ -1398,9 +1401,9 @@ impl Store for FakeStore {
                     ..
                 } => Some(DeskReply::TabPages(Default::default())),
                 WorkRequest::Desk {
-                    call: DeskCall::SweepTabClaims { .. },
+                    call: DeskCall::ReconcileTabClaims { .. },
                     ..
-                } => Some(DeskReply::Saved),
+                } => Some(DeskReply::TabClaims(Default::default())),
                 _ => None,
             };
             if let Some(reply) = reply {
@@ -2814,7 +2817,7 @@ mod favicons;
 mod fullscreen;
 mod history;
 mod history_list;
-mod home;
+pub(super) mod home;
 mod lookup;
 mod media;
 mod mini;

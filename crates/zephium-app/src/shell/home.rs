@@ -15,7 +15,7 @@ use zephium_core::home::{
     HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_PAGE_HOST_BYTES, MAX_PAGE_TITLE_BYTES,
     MAX_SEARCH_TEXT_BYTES,
 };
-use zephium_core::work::{desk::DeskTabPage, WorkError};
+use zephium_core::work::{desk::TabDesk, WorkError};
 use zephium_ipc::{DeskSaveRefusal, IconSurface};
 
 use super::home_pictures::HomePictures;
@@ -181,11 +181,16 @@ impl Shell {
     }
 
     fn home_owns_tab(&self, search: &Search, tab: ItemId) -> bool {
-        if self.desk_search_is_durable(search.id) {
-            return self.desk_current_binding(tab).is_some_and(|binding| {
-                (binding.profile, binding.space, binding.page.search)
-                    == (search.profile, search.space, Some(search.id))
-            });
+        if self.desk_search_unsaved(search.id) {
+            return false;
+        }
+        if let Some(desk) = self.home_desk_for_search(search.id) {
+            if !self.desk_current_binding(tab).is_some_and(|binding| {
+                (binding.profile, binding.space, binding.desk)
+                    == (search.profile, search.space, desk)
+            }) {
+                return false;
+            }
         }
         self.item_in_scope(tab, search.profile, search.space)
             && self
@@ -804,13 +809,15 @@ impl Shell {
                 id
             }
         };
-        self.home.origins.insert(
-            tab,
-            Origin {
-                search,
-                opener: None,
-            },
-        );
+        if !self.desk_search_unsaved(search) {
+            self.home.origins.insert(
+                tab,
+                Origin {
+                    search,
+                    opener: None,
+                },
+            );
+        }
         self.project_tab(tab);
         self.home_changed(profile, space);
         durability.map_err(home_store_failure)?;
@@ -975,14 +982,7 @@ impl Shell {
         }
     }
 
-    /// A tab went away: a read waiting on it ends, and the searches keep
-    /// what it last showed.
-    pub(super) fn home_tab_removed(&mut self, id: ItemId) {
-        self.desk_tab_closed(id);
-        self.home_detach_search_tab(id, None);
-    }
-
-    pub(super) fn home_detach_search_tab(&mut self, id: ItemId, binding: Option<&DeskTabPage>) {
+    pub(super) fn home_detach_search_tab(&mut self, id: ItemId, binding: Option<TabDesk>) {
         let reading: Vec<_> = self
             .home
             .reads
@@ -1000,24 +1000,20 @@ impl Shell {
                 origin.opener = None;
             }
         }
-        let (title, host) = if let Some(binding) = binding {
-            (binding.page.title.clone(), binding.page.host.clone())
-        } else {
-            origin
-                .and_then(|origin| self.home.searches.get(origin.search))
-                .filter(|search| self.item_in_scope(id, search.profile, search.space))
-                .and_then(|_| self.items.tab(id))
-                .map_or_else(Default::default, |tab| {
-                    (
-                        clipped(&tab.title, MAX_PAGE_TITLE_BYTES),
-                        tab.url
-                            .as_ref()
-                            .and_then(|url| url.host_str())
-                            .map(|host| clipped(host, MAX_PAGE_HOST_BYTES))
-                            .unwrap_or_default(),
-                    )
-                })
-        };
+        let (title, host) = origin
+            .and_then(|origin| self.home.searches.get(origin.search))
+            .filter(|search| self.item_in_scope(id, search.profile, search.space))
+            .and_then(|_| self.items.tab(id))
+            .map_or_else(Default::default, |tab| {
+                (
+                    clipped(&tab.title, MAX_PAGE_TITLE_BYTES),
+                    tab.url
+                        .as_ref()
+                        .and_then(|url| url.host_str())
+                        .map(|host| clipped(host, MAX_PAGE_HOST_BYTES))
+                        .unwrap_or_default(),
+                )
+            });
         for search in self.home.searches.iter_mut() {
             let mut changed = false;
             if search.results == Some(id) {
@@ -1027,7 +1023,7 @@ impl Shell {
             if let Some(page) = search.page_mut(id).filter(|page| page.open) {
                 page.open = false;
                 if let Some(binding) = binding {
-                    page.tab = ItemId::from(u128::from_be_bytes(binding.page.id.bytes()));
+                    page.tab = ItemId::from(u128::from_be_bytes(binding.page.bytes()));
                 }
                 if !title.is_empty() {
                     page.title.clone_from(&title);
@@ -1083,11 +1079,10 @@ impl Shell {
 
     /// Each space keeps one untouched tab while Home is on: the one in front
     /// if it is among them, else the first.
-    pub(super) fn home_keep_one_per_space(&mut self) -> bool {
+    pub(super) fn home_keep_one_per_space(&mut self) {
         if !self.home_on() {
-            return false;
+            return;
         }
-        let mut repaired = false;
         let spaces: Vec<SpaceId> = self.spaces.iter().map(|space| space.id).collect();
         for space in spaces {
             let homes: Vec<ItemId> = self
@@ -1106,10 +1101,8 @@ impl Shell {
             let keep = shown.filter(|id| homes.contains(id)).unwrap_or(homes[0]);
             for id in homes.into_iter().filter(|id| *id != keep) {
                 self.home_close_quietly(id);
-                repaired |= self.items.tab(id).is_none();
             }
         }
-        repaired
     }
 
     pub(super) fn home_left_space(&mut self, space: SpaceId, home_in_front: bool) {
@@ -1130,6 +1123,15 @@ impl Shell {
         let Some(origin) = self.home.origins.get(&source).copied() else {
             return;
         };
+        if (self.items.tab(source).is_some_and(|tab| tab.desk.is_some())
+            || self.desk_search_is_durable(origin.search))
+            && self
+                .items
+                .tab(tab)
+                .is_none_or(|tab| tab.desk_admission.is_none())
+        {
+            return;
+        }
         self.home.origins.insert(
             tab,
             Origin {
@@ -1144,7 +1146,7 @@ impl Shell {
     /// The tab rows opened from one search stay together: one dragged away
     /// from them no longer names it; one dropped among them moves past them.
     pub(super) fn home_tab_moved(&mut self, id: ItemId) {
-        if self.desk_tab_moved(id) {
+        if self.desk_current_binding(id).is_some() {
             return;
         }
         if self
@@ -1461,12 +1463,13 @@ impl Shell {
                 let Some(tab) = self.home_open_tab(id, &url, false) else {
                     return done.finish(Err(ResultsRefusal::Unavailable));
                 };
-                let saved = self.desk_record_page(tab, Some(id), None, &url).is_ok();
-                if saved || self.desk_search_unsaved(id) {
+                if self.desk_record_page(tab, Some(id), None, &url).is_ok() {
                     if let Some(record) = self.home.searches.get_mut(id) {
                         record.results = Some(tab);
                         record.results_url = Some(url.to_string());
                     }
+                } else if self.desk_search_unsaved(id) {
+                    self.desk_abandon_page(tab);
                 }
                 tab
             }

@@ -1930,7 +1930,7 @@ fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
     let opened: i64 = row.get(9)?;
     let closed: Option<i64> = row.get(10)?;
     let parsed = (|| {
-        let page = DeskPage {
+        let mut page = DeskPage {
             id: DeskPageId::parse(text(0)??)?,
             search: match text(1)? {
                 Some(search) => Some(SearchId::parse(search)?),
@@ -1963,7 +1963,11 @@ fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
                 None => None,
             },
         };
-        page.validate().ok().map(|()| page)
+        page.validate().ok()?;
+        if page.tab.is_none() && page.closed_ms.is_none() {
+            page.closed_ms = Some(page.opened_ms);
+        }
+        Some(page)
     })();
     Ok(parsed)
 }
@@ -2132,41 +2136,104 @@ fn detach_page(
     Ok(())
 }
 
-fn sweep_tab_claims(
+const MAX_DESK_CLAIMS: usize = MAX_DESKS_PER_PROFILE * MAX_DESK_PAGES;
+
+fn reconcile_tab_claims(
     tx: &Transaction<'_>,
     profile: ProfileId,
     agreements: Vec<(ItemId, TabDesk)>,
-) -> Result<(), WorkError> {
-    if agreements
-        .iter()
-        .any(|(_, binding)| binding.profile != profile)
+) -> Result<DeskTabClaims, WorkError> {
+    let count = agreements.len();
+    let agreements: HashMap<_, _> = agreements.into_iter().collect();
+    if agreements.len() != count
+        || agreements
+            .values()
+            .any(|binding| binding.profile != profile)
     {
         return Err(WorkError::Invalid);
     }
-    let agreements: HashMap<_, _> = agreements.into_iter().collect();
-    let mut statement = claimed_pages(tx)?;
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(PAGE_LIMITS))
+    let mut statement = tx
+        .prepare_cached(
+            "SELECT CASE WHEN length(CAST(p.tab_id AS BLOB))=26 THEN p.tab_id END,
+                CASE WHEN length(CAST(p.id AS BLOB))=26 THEN p.id END,
+                CASE WHEN length(CAST(e.id AS BLOB))=26 THEN e.id END,
+                CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END
+         FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
+         WHERE p.tab_id IS NOT NULL AND e.indexed=1 LIMIT ?1",
+        )
         .map_err(db)?;
+    let mut rows = statement.query([MAX_DESK_CLAIMS + 1]).map_err(db)?;
+    let mut matched = HashMap::new();
+    let mut seen = HashSet::new();
     let mut stale = Vec::new();
-    while let Some(row) = rows.next().map_err(db)? {
-        let Some(record) = read_tab_page(profile, row) else {
+    for index in 0..=MAX_DESK_CLAIMS {
+        let Some(row) = rows.next().map_err(db)? else {
+            break;
+        };
+        if index == MAX_DESK_CLAIMS {
+            return Err(WorkError::Capacity);
+        }
+        let text = |column| row.get_ref(column).ok()?.as_str().ok();
+        let Some((raw, tab)) = text(0).and_then(|raw| Some((raw, ItemId::parse(raw)?))) else {
             continue;
         };
-        let Some(tab) = record.page.tab else { continue };
-        if agreements.get(&tab) != Some(&record.agreement()) {
-            if stale.len() == MAX_DESKS_PER_PROFILE * MAX_DESK_PAGES {
-                return Err(WorkError::Capacity);
+        let duplicate = agreements.contains_key(&tab) && !seen.insert(tab);
+        if duplicate {
+            if let Some(prior) = matched.remove(&tab) {
+                stale.push((tab, prior));
             }
-            stale.push((record.desk, record.page.id, tab));
+        }
+        let identity = (|| {
+            let page = text(1).and_then(DeskPageId::parse)?;
+            let desk = text(2).and_then(WorkEnvironmentId::parse)?;
+            let space = text(3).and_then(SpaceId::parse)?;
+            (tab.to_string() == raw
+                && text(1) == Some(page.to_string().as_str())
+                && text(2) == Some(desk.to_string().as_str())
+                && text(3) == Some(space.to_string().as_str()))
+            .then_some(TabDesk {
+                profile,
+                space,
+                desk,
+                page,
+            })
+        })();
+        let Some(identity) = identity else { continue };
+        if !duplicate && agreements.get(&tab) == Some(&identity) {
+            matched.insert(tab, identity);
+        } else {
+            stale.push((tab, identity));
         }
     }
     drop(rows);
-    let closed_ms = now_ms()?;
-    for (desk, page, tab) in stale {
-        detach_page(tx, desk, page, tab, closed_ms)?;
+    let mut clear = tx
+        .prepare_cached(
+            "UPDATE desk_pages SET tab_id=NULL WHERE environment_id=?1 AND id=?2 AND tab_id=?3",
+        )
+        .map_err(db)?;
+    for (tab, binding) in stale {
+        clear
+            .execute(params![
+                binding.desk.to_string(),
+                binding.page.to_string(),
+                tab.to_string()
+            ])
+            .map_err(db)?;
     }
-    Ok(())
+    let desks: HashSet<_> = matched
+        .values()
+        .map(|binding| (binding.space, binding.desk))
+        .collect();
+    let listed = desks
+        .into_iter()
+        .filter(|(space, desk)| {
+            read_desk(tx, profile, *desk).is_ok_and(|snapshot| snapshot.space == *space)
+        })
+        .collect();
+    Ok(DeskTabClaims {
+        agreements: matched.into_iter().collect(),
+        listed,
+    })
 }
 
 fn read_record(
@@ -2990,8 +3057,7 @@ impl Hub {
             DeskCall::HeldDelete { .. }
             | DeskCall::HeldMove { .. }
             | DeskCall::SearchSave { .. }
-            | DeskCall::RetrySearch { .. }
-            | DeskCall::SweepTabClaims { .. }
+            | DeskCall::ReconcileTabClaims { .. }
             | DeskCall::PageSave { .. }
             | DeskCall::PageBind { .. }
             | DeskCall::PageClose { .. }
@@ -3093,47 +3159,12 @@ impl Hub {
             DeskCall::TabPages { live, limit } => {
                 tab_pages(self.desk_conn(profile)?, profile, live, limit).map(DeskReply::TabPages)
             }
-            DeskCall::SweepTabClaims { agreements } => {
-                self.desk_write(profile, |tx| sweep_tab_claims(tx, profile, agreements))
-            }
-            DeskCall::RetrySearch {
-                environment,
-                space,
-                search,
-                results,
-            } => {
-                let recovery = self.require_complete_desk_inventory().is_err();
-                let kept = self.desk_spaces(profile);
-                self.desk_write(profile, |tx| {
-                    let selected: bool = tx
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM work_environment_selection s
-                         JOIN work_environments e ON e.id=s.environment_id AND e.space_id=s.space_id
-                         WHERE s.space_id=?1 AND e.id=?2 AND e.indexed=1)",
-                            params![space.to_string(), environment.to_string()],
-                            |row| row.get(0),
-                        )
-                        .map_err(db)?;
-                    if !selected {
-                        return Err(WorkError::NotFound);
-                    }
-                    let key = held::rowid(tx, environment)?;
-                    if held::classify(tx, profile, key, |space| !kept.contains(&space), recovery)?
-                        .held()
-                    {
-                        return Err(WorkError::Unavailable);
-                    }
-                    save_search(tx, environment, &search)?;
-                    if let Some(page) = results {
-                        // A retry can follow an unknown search write and a later page reopen.
-                        match holder(tx, "desk_pages", &page.id.to_string())? {
-                            None => save_page(tx, environment, &page)?,
-                            Some(owner) if owner == environment.to_string() => {}
-                            Some(_) => return Err(WorkError::Conflict),
-                        }
-                    }
-                    Ok(())
-                })
+            DeskCall::ReconcileTabClaims { agreements } => {
+                let conn = self.desk_conn(profile)?;
+                let tx = conn.transaction().map_err(unavailable)?;
+                let claims = reconcile_tab_claims(&tx, profile, agreements)?;
+                tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+                Ok(DeskReply::TabClaims(claims))
             }
             DeskCall::SearchSave {
                 environment,

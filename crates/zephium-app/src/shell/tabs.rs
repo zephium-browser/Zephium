@@ -299,7 +299,7 @@ impl Shell {
             let _ = self.engine.automatic_pip(previous, true);
         }
         let _ = self.engine.automatic_pip(id, false);
-        let now = unix_millis();
+        let now = self.bootstrapped.then(unix_millis).flatten();
         if let Some(prev) = prev {
             self.items.set_lifecycle(prev, Lifecycle::Inactive);
             if let Some(now) = now {
@@ -682,7 +682,7 @@ impl Shell {
         let _ = self.commit(effects);
     }
 
-    fn forget_removed_tab_state(&mut self, id: ItemId) {
+    pub(super) fn forget_removed_tab_state(&mut self, id: ItemId) {
         let mut pending = vec![id];
         for _ in 0..zephium_core::session::MAX_SESSION_ITEMS {
             let Some(item) = pending.pop() else {
@@ -692,7 +692,7 @@ impl Shell {
             self.tab_previews.forget(item);
             self.new_tab_destinations.remove(&item);
             self.sources.retain(|held| held != item);
-            self.home_tab_removed(item);
+            self.desk_end_tab(item);
             if let Some(profile) = self.profile_of_item(item) {
                 self.engine.forget_discarded_state(profile, Some(item));
             }
@@ -1028,24 +1028,7 @@ impl Shell {
             self.close(child);
             return;
         }
-        self.cancel_page_permission_for_item(child);
-        self.forget_page_permission_documents_of_item(child);
-        self.cancel_pending_presentation(child);
-        self.cancel_favicon_attempt(child);
-        self.cancel_discard_probe(child);
-        let windows: Vec<_> = self.windows.iter().map(|window| window.id).collect();
-        for id in windows {
-            if let Some(window) = self.windows.get_mut(id) {
-                if window.active == Some(child) {
-                    window.active = None;
-                }
-                if let Some(tree) = window.splits.take() {
-                    window.splits = tree.remove(child);
-                }
-            }
-        }
-        let effects = self.items.remove(child);
-        self.commit(effects);
+        self.close_in_any_space(child);
     }
 
     /// `x`/`y` are window coords (the desktop layer normalizes per platform).

@@ -316,7 +316,7 @@ impl Shell {
             window.active = None;
             window.splits = None;
         }
-        self.desk_discard_unsaved_outside(profile, space);
+        self.desk_leave_scope(profile, space);
         self.desk_open_profile(profile);
         if !self.start_blocker_profile(profile) {
             crate::diagnostic!("profiles: content policy compilation was not admitted");

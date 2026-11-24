@@ -80,8 +80,12 @@ impl Shell {
         if !self.bootstrapped {
             return;
         }
+        self.store.save_session(self.session_snapshot());
+    }
+
+    pub(super) fn session_snapshot(&self) -> session::SessionState {
         let (space, active, splits) = self.persisted_scope();
-        let state = session::snapshot_with_recently_closed(
+        session::snapshot_with_recently_closed(
             &self.profiles,
             &self.spaces,
             &self.items,
@@ -89,7 +93,6 @@ impl Shell {
             active,
             splits,
             &self.recently_closed,
-        );
-        self.store.save_session(state);
+        )
     }
 }

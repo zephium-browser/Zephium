@@ -5,7 +5,7 @@
 use super::*;
 
 impl Shell {
-    pub(super) fn archive_idle_tabs(&mut self) {
+    pub(super) fn archive_idle_tabs(&mut self, refresh_activity: bool) {
         let Some(after) = self.tab_preferences.archive_after.millis() else {
             return;
         };
@@ -40,12 +40,17 @@ impl Shell {
                 let since = self.items.tab(id).and_then(|tab| tab.last_active_ms);
                 match since {
                     // Clocks restart from first sight, and in front is in use.
-                    None => self.items.set_last_active(id, now),
-                    Some(_) if in_front.contains(&id) => self.items.set_last_active(id, now),
-                    Some(since) if now.saturating_sub(since) >= after && self.archivable(id) => {
-                        idle.push(id)
+                    entry if refresh_activity && (entry.is_none() || in_front.contains(&id)) => {
+                        self.items.set_last_active(id, now);
                     }
-                    Some(_) => {}
+                    Some(since)
+                        if !in_front.contains(&id)
+                            && now.saturating_sub(since) >= after
+                            && self.archivable(id) =>
+                    {
+                        idle.push(id);
+                    }
+                    _ => {}
                 }
             }
         }

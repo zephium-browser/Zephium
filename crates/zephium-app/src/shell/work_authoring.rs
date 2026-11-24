@@ -1,7 +1,7 @@
 use crate::work_authoring::{WorkDocumentProjection, WorkDocumentSubmission};
 use zephium_core::work::WorkError;
 impl crate::Shell {
-    pub(crate) fn work_document(&self, submission: WorkDocumentSubmission) {
+    pub(crate) fn work_document(&mut self, submission: WorkDocumentSubmission) {
         let Some(crate::work_authoring::Payload {
             mut request,
             expected_owner,
@@ -174,8 +174,47 @@ impl crate::Shell {
                 return;
             }
         }
-        let refused = reply.clone();
+        use zephium_core::work::environment::{
+            WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent, WorkEnvironmentReply,
+        };
         use zephium_core::work::port::{WorkReply, WorkRequest};
+        if self.home_on()
+            && self.desk_is_focused(profile)
+            && matches!(
+                &request,
+                WorkRequest::Environment {
+                    call: WorkEnvironmentCall::Open { .. }
+                        | WorkEnvironmentCall::Command {
+                            intent: WorkEnvironmentIntent::Create { .. }
+                                | WorkEnvironmentIntent::Edit {
+                                    edit: WorkEnvironmentEdit::SetLifecycle { .. },
+                                    ..
+                                },
+                            ..
+                        },
+                    ..
+                }
+            )
+        {
+            let result = self.desk_store(profile, request);
+            self.desk_observe_store(profile, &result);
+            if let Ok(WorkReply::Environment(
+                WorkEnvironmentReply::Applied { snapshot, .. }
+                | WorkEnvironmentReply::Snapshot { snapshot },
+            )) = &result
+            {
+                self.desk_maintenance();
+                (self.emit)(super::Projection::WorkEnvironmentChanged(
+                    zephium_ipc::work::WorkEnvironmentChangedV1 {
+                        profile: profile.to_string(),
+                        environment: snapshot.id,
+                    },
+                ));
+            }
+            reply.try_send(result.map(|reply| WorkDocumentProjection { profile, reply }));
+            return;
+        }
+        let refused = reply.clone();
         if matches!(
             &request,
             WorkRequest::Environment {
@@ -207,6 +246,11 @@ impl crate::Shell {
                 | WorkRequest::ReadRecordMedia { .. }
                 | WorkRequest::PutRecordMedia { .. }
         );
+        let desk_write = changes
+            && matches!(
+                &request,
+                WorkRequest::Environment { .. } | WorkRequest::Desk { .. }
+            );
         let asset_desk = match &request {
             WorkRequest::Desk {
                 call: zephium_core::work::desk::DeskCall::PicturePut { key, .. },
@@ -240,6 +284,15 @@ impl crate::Shell {
                 {
                     crate::work_runtime::project_driver_liveness(profile, projection);
                     crate::work_runtime::revoke_published(profile, projection);
+                }
+                if desk_write
+                    && result
+                        .as_ref()
+                        .is_err_and(|error| *error == WorkError::OutcomeUnknown)
+                {
+                    if let Some(queue) = &queue {
+                        let _ = queue.try_push(crate::Command::DeskStoreSettled(profile));
+                    }
                 }
                 if let (
                     Some(environment),
@@ -405,7 +458,7 @@ mod tests {
         shell.handle(Command::Bootstrap);
         let profile = shell.windows.focused().unwrap().profile;
         let space = shell.windows.focused().unwrap().space;
-        let submit = |shell: &Shell, call| {
+        let submit = |shell: &mut Shell, call| {
             let (submission, receipt) = WorkDocumentSubmission::prepare_bound(
                 &crate::work_authoring::Pending::default(),
                 WorkRequest::Environment {
@@ -421,7 +474,7 @@ mod tests {
             wait(&receipt).map(|projection| projection.reply)
         };
         let WorkReply::Environment(WorkEnvironmentReply::Composer { draft }) = submit(
-            &shell,
+            &mut shell,
             WorkEnvironmentCall::ComposerSave {
                 space,
                 expected: WorkRevision::INITIAL,
@@ -436,7 +489,7 @@ mod tests {
         assert!(shell.profiles.insert(selected));
         assert!(matches!(
             submit(
-                &shell,
+                &mut shell,
                 WorkEnvironmentCall::ComposerSave {
                     space,
                     expected: draft.revision,
@@ -623,7 +676,7 @@ mod tests {
         let profile = window.profile;
         let space = window.space;
         let tab = window.active.unwrap();
-        let submit = |shell: &Shell, call| {
+        let submit = |shell: &mut Shell, call| {
             // Deliberately forged flags: the actor must replace them from its
             // actual selected profile, Space and tab ownership.
             let (submission, request) = WorkDocumentSubmission::prepare_bound(
@@ -642,7 +695,7 @@ mod tests {
         };
         assert!(matches!(
             submit(
-                &shell,
+                &mut shell,
                 WorkEnvironmentCall::Command {
                     command: WorkCommandId::generate(),
                     intent: WorkEnvironmentIntent::Create {
@@ -654,7 +707,7 @@ mod tests {
             Err(WorkError::NotFound)
         ));
         let WorkReply::Environment(WorkEnvironmentReply::Applied { snapshot, .. }) = submit(
-            &shell,
+            &mut shell,
             WorkEnvironmentCall::Command {
                 command: WorkCommandId::generate(),
                 intent: WorkEnvironmentIntent::Create {
@@ -683,12 +736,12 @@ mod tests {
             },
         };
         assert!(matches!(
-            submit(&shell, attach(foreign, WorkCommandId::generate())),
+            submit(&mut shell, attach(foreign, WorkCommandId::generate())),
             Err(WorkError::NotFound)
         ));
         let original = attach(tab, WorkCommandId::generate());
         assert!(matches!(
-            submit(&shell, original.clone()).unwrap(),
+            submit(&mut shell, original.clone()).unwrap(),
             WorkReply::Environment(WorkEnvironmentReply::Applied {
                 replayed: false,
                 ..
@@ -698,7 +751,7 @@ mod tests {
         // The original durable receipt survives retirement. It neither creates
         // a replacement tab nor requires fresh resource authority.
         assert!(matches!(
-            submit(&shell, original).unwrap(),
+            submit(&mut shell, original).unwrap(),
             WorkReply::Environment(WorkEnvironmentReply::Applied { replayed: true, .. })
         ));
         assert!(shell.items.get(tab).is_none());

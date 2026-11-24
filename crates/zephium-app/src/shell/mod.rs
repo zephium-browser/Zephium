@@ -714,13 +714,14 @@ impl Shell {
                 let _ = done.send(bytes);
             }
             Command::WorkDocument(submission) => self.work_document(submission),
+            Command::DeskStoreSettled(profile) => self.desk_reconcile(profile),
             Command::WorkEnvironmentChanged(change) => {
                 if self.windows.focused().is_some_and(|window| {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
                     if let Some(profile) = ProfileId::parse(&change.profile) {
-                        self.desk_restore_legacy_selection(profile);
+                        self.desk_refresh_selection(profile);
                     }
                     (self.emit)(Projection::WorkEnvironmentChanged(change));
                 }
@@ -1586,7 +1587,7 @@ impl Shell {
                 if extension_actions.rejected {
                     crate::diagnostic!("extensions: maintenance could not refresh toolbar actions");
                 }
-                self.archive_idle_tabs();
+                self.archive_idle_tabs(true);
                 self.release_idle_spare();
                 if self.maintain_views() {
                     self.project_items();
@@ -2072,6 +2073,7 @@ impl Shell {
         // teardown after terminal ownership transfer has begun.
         let post_store_coordination_clean =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.desk_finish_session();
                 self.discard_blocker_inbox_for_shutdown();
                 self.finish_pending_blocker_operations_for_shutdown();
                 self.fail_pending_history_calls();

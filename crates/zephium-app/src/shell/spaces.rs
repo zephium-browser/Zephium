@@ -446,16 +446,46 @@ impl Shell {
         if space == target {
             return unchanged();
         }
-        let was_active = self.windows.focused().and_then(|w| w.active) == Some(tab);
-        let successor = self
-            .windows
-            .focused()
-            .filter(|_| was_active)
-            .and_then(|window| self.successor(window, Some(tab)));
+        if !self
+            .items
+            .tab(tab)
+            .is_some_and(|state| state.content == zephium_core::item::TabContent::Web)
+        {
+            return rejected(OperationReason::InvalidInput);
+        }
+        let Some(window) = self.windows.focused() else {
+            return rejected(OperationReason::NoFocusedWindow);
+        };
+        let was_active = window.active == Some(tab);
+        let successor = if was_active {
+            let next = self.successor(window, Some(tab)).or_else(|| {
+                self.visible_tab_order(window)
+                    .into_iter()
+                    .find(|id| *id != tab)
+            });
+            let next = next.or_else(|| {
+                let next = ItemId::generate();
+                self.items
+                    .insert_tab(
+                        next,
+                        Placement::Space {
+                            space,
+                            section: SpaceSection::Today,
+                        },
+                    )
+                    .then_some(next)
+            });
+            let Some(next) = next else {
+                return rejected(OperationReason::ItemLimitReached);
+            };
+            Some(next)
+        } else {
+            None
+        };
+        self.forget_removed_tab_state(tab);
         if !self.items.move_tab_to_root(tab, destination, None) {
             return rejected(OperationReason::InvalidInput);
         }
-        self.home_tab_moved(tab);
         if let Some(window) = self.windows.focused_mut() {
             if let Some(tree) = window.splits.take() {
                 window.splits = tree.remove(tab);
@@ -471,7 +501,9 @@ impl Shell {
         if was_active {
             self.items.set_lifecycle(tab, Lifecycle::Inactive);
             self.space_memory.left_at.insert(target, tab);
-            effects.extend(self.take_over(successor));
+            if let Some(next) = successor {
+                effects.extend(self.focus_tab(next));
+            }
         }
         mutation_result(self.commit(effects))
     }

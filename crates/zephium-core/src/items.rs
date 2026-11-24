@@ -95,6 +95,26 @@ impl Items {
         true
     }
 
+    pub fn set_desk_admission(
+        &mut self,
+        id: ItemId,
+        admission: crate::work::desk::DeskPageAdmission,
+    ) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.desk_admission = Some(Box::new(admission));
+        }
+    }
+
+    pub fn take_desk_admission(
+        &mut self,
+        id: ItemId,
+    ) -> Option<crate::work::desk::DeskPageAdmission> {
+        self.tab_mut(id)?
+            .desk_admission
+            .take()
+            .map(|admission| *admission)
+    }
+
     pub fn set_media_capture(
         &mut self,
         id: ItemId,

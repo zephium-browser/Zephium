@@ -319,6 +319,7 @@ pub enum Command {
     WorkDocument(crate::WorkDocumentSubmission),
     WorkChanged(zephium_ipc::work::WorkChangedV1),
     WorkEnvironmentChanged(zephium_ipc::work::WorkEnvironmentChangedV1),
+    DeskStoreSettled(ProfileId),
     #[cfg(feature = "work-execution")]
     AttachRetainedWork(crate::work_resources::product::RetainedWorkAttachment),
     ResourceCall {

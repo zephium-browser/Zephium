@@ -332,7 +332,7 @@ pub enum DeskCall {
         live: Vec<ItemId>,
         limit: usize,
     },
-    SweepTabClaims {
+    ReconcileTabClaims {
         agreements: Vec<(ItemId, TabDesk)>,
     },
     /// Reads the tree and its picture roster without computing a deletion token.
@@ -342,12 +342,6 @@ pub enum DeskCall {
     SearchSave {
         environment: WorkEnvironmentId,
         search: DeskSearch,
-    },
-    RetrySearch {
-        environment: WorkEnvironmentId,
-        space: SpaceId,
-        search: DeskSearch,
-        results: Option<DeskPage>,
     },
     /// Adds or replaces one page; `tab: None` detaches it from its tab.
     PageSave {
@@ -455,24 +449,7 @@ impl DeskCall {
         match self {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
-            Self::RetrySearch {
-                search, results, ..
-            } => {
-                search.validate()?;
-                if let Some(page) = results {
-                    page.validate()?;
-                    if page.tab.is_some()
-                        || page.closed_ms.is_none()
-                        || page.search != Some(search.id)
-                        || page.parent.is_some()
-                        || page.row.is_some()
-                    {
-                        return Err(WorkError::Invalid);
-                    }
-                }
-                Ok(())
-            }
-            Self::SweepTabClaims { agreements } if agreements.len() > MAX_DESK_TAB_PAGES => {
+            Self::ReconcileTabClaims { agreements } if agreements.len() > MAX_DESK_TAB_PAGES => {
                 Err(WorkError::Capacity)
             }
             Self::PageSave { page, .. } => page.validate(),
@@ -582,6 +559,19 @@ impl DeskTabPage {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DeskPageAdmission {
+    pub desk: WorkEnvironmentId,
+    pub parent: Option<DeskPageId>,
+    pub search: Option<SearchId>,
+}
+
+#[derive(Clone, Default)]
+pub struct DeskTabClaims {
+    pub agreements: Vec<(ItemId, TabDesk)>,
+    pub listed: Vec<(SpaceId, WorkEnvironmentId)>,
+}
+
 #[derive(Clone, Default)]
 pub struct DeskTabPages {
     pub pages: Vec<DeskTabPage>,
@@ -612,6 +602,7 @@ pub enum DeskReply {
     },
     Desk(Box<DeskRecord>),
     TabPages(DeskTabPages),
+    TabClaims(DeskTabClaims),
     Contents(Box<DeskContents>),
     Saved,
     Picture {
