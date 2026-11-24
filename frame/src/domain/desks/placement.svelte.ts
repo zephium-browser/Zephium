@@ -1,22 +1,20 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import type { DeskPageId, WorkId } from "$shared/ipc/bindings";
+import type {
+  DeskPlacementChange_Deserialize,
+  DeskPoint,
+  DeskThing as NativeDeskThing,
+  DeskThingKind,
+  DeskThingRef_Deserialize,
+} from "$shared/ipc/bindings";
 import type { DeskRefusal } from "./model";
 
-export type DeskThing =
-  { search: string } | { request: WorkId } | { page: DeskPageId } | { element: string };
-export type DeskPlacement = { x: number; y: number };
-export type DeskMove = DeskPlacement & { thing: DeskThing };
-export type DeskElementKind = "note" | "checklist" | "table" | "calendar";
-/** Something the person put on the desk: the resource is a note or one of their objects. */
-export type DeskElement = {
-  element: string;
-  kind: DeskElementKind;
-  resource: string;
-  title: string;
-  placement: DeskPlacement | null;
-};
+export type DeskThing = DeskThingRef_Deserialize;
+export type DeskPlacement = DeskPoint;
+export type DeskMove = DeskPlacementChange_Deserialize;
+export type DeskElementKind = DeskThingKind;
+export type DeskElement = NativeDeskThing;
 
-type PlacementResult = { ok: true } | { ok: false; refusal: DeskRefusal };
+export type PlacementResult = { ok: true } | { ok: false; refusal: DeskRefusal };
 
 export interface DeskPlacementPort {
   placement(thing: DeskThing): DeskPlacement | undefined;
@@ -36,11 +34,11 @@ const TITLE_CHARS = 200;
 const KINDS: readonly DeskElementKind[] = ["note", "checklist", "table", "calendar"];
 
 export const deskThingKey = (thing: DeskThing) =>
-  "search" in thing
+  thing.search !== undefined
     ? `s:${thing.search}`
-    : "request" in thing
+    : thing.request !== undefined
       ? `g:${thing.request}`
-      : "page" in thing
+      : thing.page !== undefined
         ? `page:${thing.page}`
         : `e:${thing.element}`;
 
@@ -52,22 +50,23 @@ function deskPoint({ x, y }: DeskPlacement): DeskPlacement {
 
 const validPoint = (point: DeskPlacement | null | undefined): point is DeskPlacement =>
   !!point && Number.isSafeInteger(point.x) && Number.isSafeInteger(point.y);
-const validId = (id: unknown): id is string =>
+export const validId = (id: unknown): id is string =>
   typeof id === "string" && id.length > 0 && id.length <= ID_CHARS;
+export const admitPoint = (point: DeskPlacement | null | undefined) =>
+  validPoint(point) ? deskPoint(point) : undefined;
 
 /** What native says is on the desk, kept to what the frame can draw. */
 export function admitElements(list: readonly DeskElement[]): DeskElement[] {
   const kept: DeskElement[] = [];
-  for (const one of list) {
-    if (kept.length >= DESK_ELEMENT_LIMIT) break;
-    if (!validId(one.element) || !validId(one.resource) || !KINDS.includes(one.kind)) continue;
+  for (const one of list.slice(0, DESK_ELEMENT_LIMIT)) {
+    if (!validId(one?.element) || !validId(one.resource) || !KINDS.includes(one.kind)) continue;
     if (kept.some((other) => other.element === one.element)) continue;
     kept.push({
       element: one.element,
       kind: one.kind,
       resource: one.resource,
       title: typeof one.title === "string" ? one.title.slice(0, TITLE_CHARS) : "",
-      placement: validPoint(one.placement) ? deskPoint(one.placement) : null,
+      placement: admitPoint(one.placement) ?? null,
     });
   }
   return kept;
@@ -100,10 +99,9 @@ export class DeskPlacements {
   things: readonly DeskElement[] = $derived.by(() => admitElements(this.port?.things() ?? []));
 
   placement(thing: DeskThing): DeskPlacement | undefined {
-    if ("element" in thing)
+    if (thing.element !== undefined)
       return this.things.find((one) => one.element === thing.element)?.placement ?? undefined;
-    const point = this.port?.placement(thing);
-    return validPoint(point) ? deskPoint(point) : undefined;
+    return admitPoint(this.port?.placement(thing));
   }
 
   private preview(thing: DeskThing) {

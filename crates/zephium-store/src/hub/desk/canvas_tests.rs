@@ -112,7 +112,99 @@ fn add_edit(resource_kind: DeskThingKind, resource: ResourceId) -> DeskAttachmen
     DeskAttachmentEdit::Add {
         resource_kind,
         resource,
+        at: None,
     }
+}
+
+#[test]
+fn add_places_the_element_in_one_revision_and_replays_the_original_revision() {
+    let (_dir, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let initial = contents(&mut hub, &desk).view_revision;
+    let at = DeskPoint {
+        x: MAX_WORK_COORDINATE,
+        y: -MAX_WORK_COORDINATE,
+    };
+    let edit = DeskAttachmentEdit::Add {
+        resource_kind: DeskThingKind::Note,
+        resource: 99.into(),
+        at: Some(at),
+    };
+    let command = WorkCommandId::generate();
+    let revision = applied(
+        attach(&mut hub, &desk, command, edit.clone(), Ok(true)),
+        false,
+    );
+    let added = contents(&mut hub, &desk);
+    assert_eq!(revision, initial.next().unwrap());
+    assert_eq!(added.view_revision, revision);
+    assert_eq!(added.things.len(), 1);
+    assert_eq!(added.things[0].placement, Some(at));
+
+    let element = added.things[0].element;
+    let moved = applied(
+        view(
+            &mut hub,
+            &desk,
+            revision,
+            place(DeskThingRef::Element { element }, 12, 13),
+        ),
+        false,
+    );
+    assert_eq!(
+        applied(attach(&mut hub, &desk, command, edit, Ok(true)), true),
+        revision
+    );
+    assert!(matches!(
+        attach(
+            &mut hub,
+            &desk,
+            command,
+            add_edit(DeskThingKind::Note, 99.into()),
+            Ok(true)
+        ),
+        Err(WorkError::Conflict)
+    ));
+    let current = contents(&mut hub, &desk);
+    assert_eq!(current.view_revision, moved);
+    assert_eq!(current.things.len(), 1);
+    assert_eq!(
+        current.things[0].placement,
+        Some(DeskPoint { x: 12, y: 13 })
+    );
+}
+
+#[test]
+fn add_refuses_an_out_of_bounds_position_without_writing() {
+    let (_dir, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let revision = contents(&mut hub, &desk).view_revision;
+    let command = WorkCommandId::generate();
+    let edit = DeskAttachmentEdit::Add {
+        resource_kind: DeskThingKind::Note,
+        resource: 99.into(),
+        at: Some(DeskPoint {
+            x: MAX_WORK_COORDINATE + 1,
+            y: 0,
+        }),
+    };
+    assert!(matches!(
+        attach(&mut hub, &desk, command, edit, Ok(true)),
+        Err(WorkError::Invalid)
+    ));
+    let current = contents(&mut hub, &desk);
+    assert_eq!(current.view_revision, revision);
+    assert!(current.things.is_empty());
+    applied(
+        attach(
+            &mut hub,
+            &desk,
+            command,
+            add_edit(DeskThingKind::Note, 99.into()),
+            Ok(true),
+        ),
+        false,
+    );
 }
 
 fn create_object(hub: &mut Hub, profile: u128, data: WorkArtifactDataV1) -> ResourceId {

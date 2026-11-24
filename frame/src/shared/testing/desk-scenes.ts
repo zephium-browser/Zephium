@@ -1,7 +1,10 @@
 /** Desks as native would hold them for one Space, answering the desk contract in memory. */
 import type {
-  DeskIntentV1,
-  DeskResponseV1,
+  DeskCanvas_Serialize,
+  DeskIntentV1_Deserialize,
+  DeskPoint,
+  DeskResponseV1_Serialize,
+  DeskThingRef_Deserialize,
   WorkEnvironmentSummary,
   WorkFailureV1,
   HeldDeskV1,
@@ -62,15 +65,42 @@ const HELD: readonly Omit<HeldDeskV1, "confirmation">[] = [
   { key: "42", id: null, space: null, title: null, reason: "unreadable_body" },
 ];
 
-type Step = DeskIntentV1["kind"];
+type Step = DeskIntentV1_Deserialize["kind"];
 
 export type DeskScene = {
-  call(intent: DeskIntentV1): Promise<DeskResponseV1>;
+  call(intent: DeskIntentV1_Deserialize): Promise<DeskResponseV1_Serialize>;
   /** The next request of this kind is refused with this class. */
   refuse(step: Step, error: WorkFailureV1): void;
 };
 
 const id = (at: number) => `01JDESK${String(at).padStart(19, "0")}`;
+
+function put(
+  canvas: DeskCanvas_Serialize,
+  thing: DeskThingRef_Deserialize,
+  placement: DeskPoint | null,
+) {
+  if (thing.search !== undefined) {
+    canvas.searches = [
+      ...canvas.searches.filter((row) => row.search !== thing.search),
+      { search: thing.search, placement },
+    ];
+  } else if (thing.page !== undefined) {
+    canvas.pages = [
+      ...canvas.pages.filter((row) => row.page !== thing.page),
+      { page: thing.page, placement },
+    ];
+  } else if (thing.request !== undefined) {
+    canvas.requests = [
+      ...canvas.requests.filter((row) => row.request !== thing.request),
+      { request: thing.request, placement },
+    ];
+  } else {
+    canvas.things = canvas.things.map((row) =>
+      row.element === thing.element ? { ...row, placement } : row,
+    );
+  }
+}
 
 export function deskScene(
   seeds: readonly Seed[] = SIX,
@@ -80,6 +110,7 @@ export function deskScene(
   const now = options.now ?? Date.now();
   const space = options.space ?? "space";
   let made = 0;
+  let elements = 0;
   const summary = (seed: Seed): WorkEnvironmentSummary => {
     made++;
     const requests = seed.requests ?? [];
@@ -104,6 +135,7 @@ export function deskScene(
   let selected: string | null = desks[0]?.id ?? null;
   let aside = held.map((one) => ({ ...one, confirmation: "1" }));
   const refusals = new Map<Step, WorkFailureV1>();
+  const canvases = new Map<string, DeskCanvas_Serialize>();
   const bump = (desk: WorkEnvironmentSummary) => ({
     ...desk,
     revision: String(Number(desk.revision) + 1),
@@ -111,7 +143,66 @@ export function deskScene(
   const words = (desk: WorkEnvironmentSummary) =>
     [desk.title, ...desk.requests].join(" ").toLowerCase();
 
-  function answer(intent: DeskIntentV1): DeskResponseV1 {
+  function canvasAnswer(
+    intent: Extract<
+      DeskIntentV1_Deserialize,
+      { kind: "contents" | "place" | "tidy" | "add" | "remove" }
+    >,
+  ): DeskResponseV1_Serialize {
+    if (intent.desk !== selected) return { kind: "error", error: "not_found" };
+    const current = canvases.get(intent.desk) ?? {
+      id: intent.desk,
+      view_revision: "1",
+      searches: [],
+      requests: [],
+      pages: [],
+      things: [],
+    };
+    if (intent.kind === "contents") return { kind: "contents", contents: current };
+    const next = { ...current, view_revision: String(Number(current.view_revision) + 1) };
+    switch (intent.kind) {
+      case "place":
+      case "tidy": {
+        if (intent.expected !== current.view_revision) return { kind: "error", error: "conflict" };
+        if (intent.kind === "place") {
+          for (const { thing, x, y } of intent.changes) put(next, thing, { x, y });
+        } else {
+          for (const thing of intent.things) put(next, thing, null);
+        }
+        break;
+      }
+      case "add": {
+        if (current.things.some((thing) => thing.resource === intent.resource))
+          return { kind: "error", error: "conflict" };
+        const titles = {
+          note: "Untitled",
+          checklist: "Checklist",
+          table: "Table",
+          calendar: "Calendar",
+        };
+        next.things = [
+          ...current.things,
+          {
+            element: id(++elements),
+            kind: intent.resource_kind,
+            resource: intent.resource,
+            title: titles[intent.resource_kind],
+            placement: intent.at,
+          },
+        ];
+        break;
+      }
+      case "remove":
+        next.things = current.things.filter((thing) => thing.element !== intent.element);
+        if (next.things.length === current.things.length)
+          return { kind: "error", error: "not_found" };
+        break;
+    }
+    canvases.set(intent.desk, next);
+    return { kind: "canvas_applied", view_revision: next.view_revision, replayed: false };
+  }
+
+  function answer(intent: DeskIntentV1_Deserialize): DeskResponseV1_Serialize {
     const refused = refusals.get(intent.kind);
     if (refused) {
       refusals.delete(intent.kind);
@@ -163,6 +254,7 @@ export function deskScene(
         if (!desk) return { kind: "error", error: "not_found" };
         if (desk.revision !== intent.confirmation) return { kind: "error", error: "conflict" };
         desks = desks.filter((one) => one.id !== desk.id);
+        canvases.delete(desk.id);
         if (selected === desk.id) selected = desks[0]?.id ?? null;
         return { kind: "erased", files_pending: false, held: aside.length };
       }
@@ -192,6 +284,12 @@ export function deskScene(
         return intent.desk === selected
           ? { kind: "applied" }
           : { kind: "error", error: "conflict" };
+      case "contents":
+      case "place":
+      case "tidy":
+      case "add":
+      case "remove":
+        return canvasAnswer(intent);
     }
   }
 

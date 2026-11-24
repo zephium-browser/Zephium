@@ -841,6 +841,9 @@ pub enum DeskAttachmentEdit {
     Add {
         resource_kind: DeskThingKind,
         resource: ResourceId,
+        // Unpositioned adds must keep their existing command receipt digest.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<DeskPoint>,
     },
     Remove {
         element: WorkElementId,
@@ -1124,6 +1127,10 @@ impl DeskCall {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
             Self::SearchSave { search, .. } => search.validate(),
             Self::CanvasView { edit, .. } => edit.validate(),
+            Self::CanvasAttachment {
+                edit: DeskAttachmentEdit::Add { at: Some(at), .. },
+                ..
+            } if !valid_work_coordinates(at.x, at.y) => Err(WorkError::Invalid),
             Self::AgentContext { items, .. } => validate_desk_agent_context(items),
             Self::AgentAgain { orphaned, .. }
             | Self::AgentContinue { orphaned, .. }

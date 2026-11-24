@@ -108,6 +108,9 @@
   let days = $derived(deskDays(model, agents));
   let desk = $derived(home.deskId());
   let placements = $derived(kept && desk ? desks.placements(desk) : null);
+  $effect(() => {
+    if (kept && desk) return desks.showPlacements(desk);
+  });
   let things = $derived(placements?.things ?? []);
   let searched = $derived(entries.length > 0 || agents.length > 0 || things.length > 0);
   // Said once native has answered, so the welcome does not flash back while Home is read again.
@@ -403,7 +406,7 @@
     toolNotice = null;
     if (!(await writer.remove(element)) && writer === placements) toolNotice = "removed";
   }
-  const isElement = (thing: DeskThing): thing is { element: string } => "element" in thing;
+  const isElement = (thing: DeskThing): thing is { element: string } => thing.element !== undefined;
   const chosen = $derived(homeDesk.chosen);
   const removable = $derived(chosen.length > 0 && chosen.every(isElement));
   const tidyable = $derived(

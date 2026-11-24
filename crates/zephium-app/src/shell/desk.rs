@@ -713,11 +713,16 @@ impl Shell {
                 command,
                 resource_kind: DeskThingKind::Note,
                 resource,
+                at,
             } => self.desk_canvas_scope(desk).map(|scope| {
                 self.desk_get_note_titles(
                     scope,
                     vec![resource],
-                    DeskCanvasNotes::Add { command, resource },
+                    DeskCanvasNotes::Add {
+                        command,
+                        resource,
+                        at,
+                    },
                     done.clone(),
                 );
             }),
@@ -847,7 +852,11 @@ impl Shell {
                     contents: *contents,
                 }
             }
-            DeskCanvasNotes::Add { command, resource } => self
+            DeskCanvasNotes::Add {
+                command,
+                resource,
+                at,
+            } => self
                 .desk_canvas_write(
                     scope,
                     DeskCall::CanvasAttachment {
@@ -857,6 +866,7 @@ impl Shell {
                         edit: DeskAttachmentEdit::Add {
                             resource_kind: DeskThingKind::Note,
                             resource,
+                            at,
                         },
                         note: titles.map(|titles| titles.contains_key(&resource)),
                     },
@@ -1085,6 +1095,7 @@ impl Shell {
                 command,
                 resource_kind,
                 resource,
+                at,
             } => self.desk_canvas_write(
                 self.desk_canvas_scope(desk)?,
                 DeskCall::CanvasAttachment {
@@ -1094,6 +1105,7 @@ impl Shell {
                     edit: DeskAttachmentEdit::Add {
                         resource_kind,
                         resource,
+                        at,
                     },
                     note: Ok(false),
                 },

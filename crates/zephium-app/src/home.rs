@@ -247,6 +247,7 @@ pub enum DeskCanvasNotes {
     Add {
         command: zephium_core::work::WorkCommandId,
         resource: zephium_core::ids::ResourceId,
+        at: Option<zephium_core::work::desk::DeskPoint>,
     },
 }
 

@@ -11,10 +11,12 @@ import {
   type WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
 import { cards, refusal, card, type DeskCard, type DeskRefusal } from "./model";
-
+import { NativeDeskPlacement } from "./native-placement.svelte";
 import { DeskPlacements, type DeskPlacementPort } from "./placement.svelte";
 
-type DeskPort = { call(intent: DeskIntentV1): Promise<DeskResponseV1> };
+type DeskPort = { call: typeof commands.deskCall };
+type PlacementOverride = (desk: string) => DeskPlacementPort;
+type PlacementSession = { model: DeskPlacements; native: NativeDeskPlacement | null };
 type Rejected = { ok: false; refusal: DeskRefusal } | { ok: false; ignored: true };
 type Reply<K extends DeskResponseV1["kind"]> =
   { ok: true; value: Extract<DeskResponseV1, { kind: K }> } | Rejected;
@@ -49,8 +51,9 @@ const done = { ok: true } as const;
 
 export class Desks {
   private port = $state.raw<DeskPort | null>(native);
-  private placementPort = $state.raw<((desk: string) => DeskPlacementPort) | null>(null);
-  private placementSessions = new SvelteMap<string, DeskPlacements>();
+  private placementOverride: PlacementOverride | null | undefined;
+  private placementSessions = new SvelteMap<string, PlacementSession>();
+  private shownPlacement: NativeDeskPlacement | null = null;
   private placementScope = $state(0);
   private list = $state.raw<WorkEnvironmentSummary[]>([]);
   private snapshot = $state.raw<{ profile: string; summary: WorkEnvironmentSummary } | null>(null);
@@ -101,20 +104,43 @@ export class Desks {
     if (this.available) void this.refresh();
   }
 
-  connectPlacement(port: ((desk: string) => DeskPlacementPort) | null) {
-    this.placementPort = port;
+  connectPlacement(port: PlacementOverride | null) {
+    this.placementOverride = port;
     this.clearPlacements();
   }
 
   placements(desk: string): DeskPlacements {
+    return this.placementSession(desk).model;
+  }
+
+  showPlacements(desk: string): () => void {
+    const shown = this.placementSession(desk).native;
+    this.shownPlacement = shown;
+    void shown?.refresh();
+    return () => {
+      if (this.shownPlacement === shown) this.shownPlacement = null;
+    };
+  }
+
+  refreshPlacements(scope: string | null) {
+    if (scope === this.scope) void this.shownPlacement?.refresh();
+  }
+
+  private placementSession(desk: string): PlacementSession {
     const scope = this.placementScope;
     return untrack(() => {
       const found = this.placementSessions.get(desk);
       if (found) return found;
-      const session = new DeskPlacements(
-        this.placementPort?.(desk) ?? null,
-        () => this.placementScope === scope,
-      );
+      const port = this.port;
+      const current = () => this.placementScope === scope;
+      const native =
+        this.placementOverride === undefined && port && this.available
+          ? new NativeDeskPlacement(desk, (intent) => port.call(intent), current)
+          : null;
+      const session = {
+        model: new DeskPlacements(native ?? this.placementOverride?.(desk) ?? null, current),
+        native,
+      };
       this.placementSessions.set(desk, session);
       return session;
     });
@@ -123,6 +149,7 @@ export class Desks {
   private clearPlacements() {
     this.placementScope++;
     this.placementSessions.clear();
+    this.shownPlacement = null;
   }
 
   follow(scope: string | null, space: string | null = null) {

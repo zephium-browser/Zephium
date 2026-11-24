@@ -305,8 +305,10 @@
     window.addEventListener("focus", refreshAgent);
     const models = events.workModelsChanged.listen(refreshAgent);
     const stop = events.homeChanged.listen(({ payload }) => {
-      if (payload.profile === deskProfile && payload.space === deskSpace && desks.available)
+      if (payload.profile === deskProfile && payload.space === deskSpace && desks.available) {
+        desks.refreshPlacements(deskScope);
         void desks.refresh();
+      }
     });
     return () => {
       window.removeEventListener("focus", refreshAgent);

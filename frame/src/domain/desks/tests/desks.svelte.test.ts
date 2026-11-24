@@ -32,6 +32,56 @@ it("lists the desk in front first, then the rest by when they were used", () => 
   expect(desks.held).toBe(2);
 });
 
+it("loads the shown desk and refreshes it only for its scope while it is shown", async () => {
+  const call = vi.fn(scene.call);
+  desks.connect({ call });
+  await desks.refresh();
+  const id = desks.current!.id;
+  const thing = { search: "search" };
+  const point = { x: 20, y: -30 };
+  await scene.call({ kind: "place", desk: id, expected: "1", changes: [{ thing, ...point }] });
+  const hide = desks.showPlacements(id);
+  await vi.waitFor(() => expect(desks.placements(id).placement(thing)).toEqual(point));
+  const model = desks.placements(id);
+
+  await scene.call({ kind: "tidy", desk: id, expected: "2", things: [thing] });
+  call.mockClear();
+  desks.refreshPlacements("profile/other-space");
+  expect(call).not.toHaveBeenCalled();
+  desks.refreshPlacements("profile/space");
+  await vi.waitFor(() => expect(model.placement(thing)).toBeUndefined());
+  expect(call).toHaveBeenCalledExactlyOnceWith({ kind: "contents", desk: id });
+
+  hide();
+  call.mockClear();
+  desks.refreshPlacements("profile/space");
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("uses an explicit placement override when native placement is available", async () => {
+  const call = vi.fn(scene.call);
+  desks.connect({ call });
+  await desks.refresh();
+  const id = desks.current!.id;
+  const point = { x: 20, y: -30 };
+  const add = vi.fn(async () => ({ ok: true }) as const);
+  desks.connectPlacement(() => ({
+    placement: () => point,
+    things: () => [],
+    place: vi.fn(),
+    tidy: vi.fn(),
+    add,
+    remove: vi.fn(),
+  }));
+  call.mockClear();
+  const hide = desks.showPlacements(id);
+  expect(desks.placements(id).placement({ search: "search" })).toEqual(point);
+  expect(await desks.placements(id).add("note", "note", point)).toBe(true);
+  expect(add).toHaveBeenCalledExactlyOnceWith("note", "note", point);
+  expect(call).not.toHaveBeenCalled();
+  hide();
+});
+
 it("deletes only with a fresh confirmation, and says why when it cannot", async () => {
   const id = desks.all[2]!.id;
   const asked = await desks.ask(id);

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use zephium_core::ids::ResourceId;
-use zephium_core::work::desk::{DeskCanvas, DeskPlacementChange, DeskThingKind, DeskThingRef};
+use zephium_core::work::desk::{
+    DeskCanvas, DeskPlacementChange, DeskPoint, DeskThingKind, DeskThingRef,
+};
 use zephium_core::work::environment::WorkEnvironmentSummary;
 use zephium_core::work::{
     DeskPageId, WorkCommandId, WorkElementId, WorkEnvironmentId, WorkRevision,
@@ -67,6 +69,7 @@ pub enum DeskIntentV1 {
         command: WorkCommandId,
         resource_kind: DeskThingKind,
         resource: ResourceId,
+        at: Option<DeskPoint>,
     },
     Remove {
         desk: WorkEnvironmentId,

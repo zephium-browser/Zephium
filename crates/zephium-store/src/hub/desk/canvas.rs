@@ -166,6 +166,17 @@ fn add_element(
     Ok(id)
 }
 
+fn absolute_placement(element: WorkElementId, point: DeskPoint) -> WorkElementPlacement {
+    WorkElementPlacement {
+        element,
+        x: point.x,
+        y: point.y,
+        width: MIN_WORK_ELEMENT_WIDTH,
+        height: MIN_WORK_ELEMENT_HEIGHT,
+        revision: WORK_PLACEMENT_DESK_ABSOLUTE,
+    }
+}
+
 fn resolve(
     conn: &Connection,
     current: &WorkEnvironmentSnapshot,
@@ -271,14 +282,10 @@ pub(super) fn view(
                     || (point.is_none() && place.revision != WORK_PLACEMENT_DESK_ABSOLUTE)
             });
             if let Some(point) = point {
-                current.view.placements.push(WorkElementPlacement {
-                    element,
-                    x: point.x,
-                    y: point.y,
-                    width: MIN_WORK_ELEMENT_WIDTH,
-                    height: MIN_WORK_ELEMENT_HEIGHT,
-                    revision: WORK_PLACEMENT_DESK_ABSOLUTE,
-                });
+                current
+                    .view
+                    .placements
+                    .push(absolute_placement(element, point));
             }
         }
         if current.elements.len() != count {
@@ -350,6 +357,7 @@ pub(super) fn attachment(
         DeskAttachmentEdit::Add {
             resource_kind,
             resource,
+            at,
         } => {
             if current.elements.iter().any(|element| {
                 matches!(
@@ -361,13 +369,19 @@ pub(super) fn attachment(
                 return Err(WorkError::Conflict);
             }
             validate_resource(tx, resource, resource_kind, note)?;
-            add_element(
+            let element = add_element(
                 &mut current,
                 Reference::DeskResource {
                     resource,
                     resource_kind,
                 },
             )?;
+            if let Some(point) = at {
+                current
+                    .view
+                    .placements
+                    .push(absolute_placement(element, point));
+            }
             current.revision = current.revision.next()?;
             current.view.revision = current.view.revision.next()?;
         }
