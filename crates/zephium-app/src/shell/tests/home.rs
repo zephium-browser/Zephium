@@ -82,6 +82,27 @@ fn home_shell_with_store(
     (shell, engine, maps, seen)
 }
 
+fn durable_home_shell(
+    answer: Result<MapKind, MapRefusal>,
+) -> (
+    tempfile::TempDir,
+    Shell,
+    Arc<FakeEngine>,
+    Arc<FakeMaps>,
+    Seen,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (shell, engine, maps, seen) = home_shell_with_store(answer, store);
+    (directory, shell, engine, maps, seen)
+}
+
+fn private_home_shell() -> (Shell, Arc<FakeEngine>, Arc<FakeMaps>, Seen) {
+    let (mut shell, engine, maps, seen) = home_shell(Ok(MapKind::Place));
+    shell.handle(Command::Run("window.newPrivate".into()));
+    (shell, engine, maps, seen)
+}
+
 fn front(shell: &Shell) -> ItemId {
     shell.windows.focused().unwrap().active.unwrap()
 }
@@ -204,7 +225,15 @@ fn open_page(shell: &mut Shell, search: SearchId, entry: &str) -> ItemId {
         entry: entry.into(),
         url: Some(url::Url::parse(&format!("https://{entry}.example/")).unwrap()),
     })));
-    assert_eq!(opened.outcome, OperationOutcome::Applied);
+    let profile = shell.windows.focused().unwrap().profile;
+    let expected = if shell.incognito_profile(profile) {
+        OperationOutcome::OpenedNotKept {
+            refusal: zephium_ipc::DeskSaveRefusal::Unavailable,
+        }
+    } else {
+        OperationOutcome::Applied
+    };
+    assert_eq!(opened.outcome, expected);
     front(shell)
 }
 
@@ -328,7 +357,7 @@ fn an_address_from_home_is_kept_without_a_map() {
 
 #[test]
 fn results_are_read_from_a_background_tab_once_it_has_loaded() {
-    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell);
@@ -431,7 +460,7 @@ fn results_are_read_from_a_background_tab_once_it_has_loaded() {
 
 #[test]
 fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, _engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let map = only_search(&shell).map.unwrap();
     let url = engine_url("coffee near shibuya");
@@ -459,7 +488,7 @@ fn a_results_tab_closed_or_failed_before_it_reads_answers_unavailable() {
 
 #[test]
 fn a_page_opened_from_a_map_returns_to_home_when_closed() {
-    let (mut shell, _engine, _maps, seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, _engine, _maps, seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
@@ -565,7 +594,7 @@ fn a_profile_gone_takes_its_searches_and_memo_with_it() {
 
 #[test]
 fn a_row_dragged_away_from_its_search_no_longer_names_it() {
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
@@ -842,7 +871,7 @@ fn home_alone_in_a_regular_space_stays_on_close() {
 
 #[test]
 fn a_link_from_a_page_of_a_search_joins_its_run_and_closing_returns_to_its_opener() {
-    let (mut shell, _engine, _maps, seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, seen) = private_home_shell();
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
@@ -956,7 +985,7 @@ fn results_tab(shell: &mut Shell, map: MapId, text: &str) -> ItemId {
 
 #[test]
 fn the_thirty_third_search_lets_go_of_the_oldest_and_its_tabs() {
-    let (mut shell, _engine, maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, maps, _seen) = private_home_shell();
     let home = front(&shell);
     let oldest = kept_search(&mut shell, home, "query 0");
     let page = oldest.pages[0].tab;
@@ -983,7 +1012,7 @@ fn the_thirty_third_search_lets_go_of_the_oldest_and_its_tabs() {
 #[test]
 fn at_most_eight_results_reads_wait_at_once() {
     use super::super::home::MAX_PENDING_READS;
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);
     let mut waiting = Vec::new();
     for n in 0..MAX_PENDING_READS {
@@ -1018,7 +1047,7 @@ fn at_most_eight_results_reads_wait_at_once() {
 
 #[test]
 fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
-    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let map = only_search(&shell).map.unwrap();
     let url = engine_url("coffee near shibuya");
@@ -1109,7 +1138,7 @@ fn asking_the_same_search_again_reads_its_results_tab_and_opens_no_other() {
 
 #[test]
 fn a_results_tab_showing_another_page_is_never_read() {
-    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let map = only_search(&shell).map.unwrap();
@@ -1173,7 +1202,7 @@ fn a_results_tab_showing_another_page_is_never_read() {
 
 #[test]
 fn view_source_still_works_while_home_reads_a_results_page() {
-    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let map = only_search(&shell).map.unwrap();
@@ -1291,7 +1320,7 @@ fn asking_again_restarts_a_map_whose_driver_is_gone_and_reuses_one_still_held() 
 
 #[test]
 fn home_is_shown_at_the_row_a_closed_page_was_opened_from() {
-    let (mut shell, _engine, _maps, seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, seen) = private_home_shell();
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
@@ -1301,7 +1330,12 @@ fn home_is_shown_at_the_row_a_closed_page_was_opened_from() {
         entry: "0123456789abcdef".into(),
         url: Some(url::Url::parse("https://cafe.example/menu").unwrap()),
     })));
-    assert_eq!(opened.outcome, OperationOutcome::Applied);
+    assert_eq!(
+        opened.outcome,
+        OperationOutcome::OpenedNotKept {
+            refusal: zephium_ipc::DeskSaveRefusal::Unavailable,
+        }
+    );
     let page = front(&shell);
     seen.lock().unwrap().clear();
     let _ = shell.handle_operation(Command::Close(page));
@@ -1381,7 +1415,7 @@ fn the_items_say_whether_a_new_tab_here_is_home() {
 
 #[test]
 fn showing_a_search_keeps_its_place_and_asking_it_again_moves_it() {
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);
     let older = kept_search(&mut shell, home, "query a");
     kept_search(&mut shell, home, "query b");
@@ -1409,8 +1443,7 @@ fn showing_a_search_keeps_its_place_and_asking_it_again_moves_it() {
 
 #[test]
 fn a_new_search_lets_go_of_the_ones_nothing_came_of_in_its_space() {
-    let (mut shell, engine, maps, _seen) = home_shell(Ok(MapKind::Place));
-    let first_space = shell.windows.focused().unwrap().space;
+    let (mut shell, engine, maps, _seen) = private_home_shell();
     let home = front(&shell);
     let opened = kept_search(&mut shell, home, "opened");
 
@@ -1436,16 +1469,6 @@ fn a_new_search_lets_go_of_the_ones_nothing_came_of_in_its_space() {
     run_from_home(&mut shell, "docs.rs", "url", false);
     let _ = shell.handle_operation(Command::Run("tab.new".into()));
 
-    // Another space keeps its own idle search.
-    let _ = shell.handle_operation(Command::Space(Box::new(crate::api::SpaceCommand::Create {
-        name: "Second".into(),
-        look: zephium_core::spaces::SpaceLook::default(),
-    })));
-    run_from_home(&mut shell, "elsewhere", "search", false);
-    let elsewhere = search_of(&shell, "elsewhere");
-    let _ = shell.handle_operation(Command::Space(Box::new(crate::api::SpaceCommand::Switch(
-        first_space,
-    ))));
     let home = front(&shell);
     assert!(shell.is_home_tab(home));
 
@@ -1473,7 +1496,6 @@ fn a_new_search_lets_go_of_the_ones_nothing_came_of_in_its_space() {
     assert!(shell.items.tab(opened.pages[0].tab).is_some());
     let gone = maps.forgotten.lock().unwrap()[forgotten..].to_vec();
     assert_eq!(gone, vec![unseen.map.unwrap()]);
-    assert!(shell.home.searches.get(elsewhere.id).is_some());
     assert!(!engine.calls().iter().any(|call| call.starts_with("read ")));
 
     // A search with no results tab at all leaves too.
@@ -1493,7 +1515,7 @@ fn a_new_search_lets_go_of_the_ones_nothing_came_of_in_its_space() {
 
 #[test]
 fn forgetting_a_search_closes_its_results_tab_only_if_never_in_front() {
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);
     let unseen = kept_search(&mut shell, home, "unseen");
     let map = unseen.map.unwrap();
@@ -1543,6 +1565,24 @@ fn forgetting_a_search_closes_its_results_tab_only_if_never_in_front() {
         search: front_now.id,
     })));
     assert!(shell.items.tab(tab).is_some());
+}
+
+#[test]
+fn replacing_an_idle_search_leaves_another_spaces_search_alone() {
+    let (mut shell, _, _, _) = home_shell(Ok(MapKind::Place));
+    let first = shell.windows.focused().unwrap().space;
+    run_from_home(&mut shell, "first space", "search", false);
+    let initial = only_search(&shell).id;
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+        name: "Second".into(),
+        look: Default::default(),
+    })));
+    run_from_home(&mut shell, "second space", "search", false);
+    let other = only_search(&shell).id;
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(first))));
+    run_from_home(&mut shell, "replacement", "search", false);
+    assert!(shell.home.searches.get(initial).is_none());
+    assert!(shell.home.searches.get(other).is_some());
 }
 
 fn untouched(shell: &Shell) -> Vec<ItemId> {
@@ -1658,7 +1698,7 @@ use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_HOME_PIC
 
 #[test]
 fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
-    let (mut shell, engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, engine, _maps, _seen) = private_home_shell();
     let queue = CommandQueue::new();
     shell.self_queue = Some(queue.clone());
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
@@ -1724,7 +1764,7 @@ fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
 
 #[test]
 fn a_page_keeps_its_last_picture_after_it_closes_until_its_search_goes() {
-    let (mut shell, _engine, _maps, _seen) = home_shell(Ok(MapKind::Place));
+    let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell);
@@ -4882,4 +4922,287 @@ fn moving_the_active_tab_prepares_a_visible_successor_before_moving() {
             .contains(&front));
         assert!(shell.desk_current_binding(page).is_none());
     }
+}
+
+#[test]
+fn a_search_after_leaving_classic_uses_the_desk_selected_in_work() {
+    use crate::work_authoring::{Pending, WorkDocumentSubmission};
+    use zephium_core::work::{
+        desk::{DeskCall, DeskReply},
+        environment::{WorkEnvironmentCall, WorkEnvironmentReply},
+        port::{WorkReply, WorkRequest},
+    };
+
+    let (_directory, mut shell, selected_in_work, _) = review_desk_with_search();
+    let (previous, _) = open_page_on_second_desk(&mut shell);
+    shell.handle(Command::Open);
+    assert!(shell.is_home_tab(front(&shell)));
+    let profile = shell.windows.focused().unwrap().profile;
+    shell.handle(Command::SetAppSetting {
+        key: "home.mode".into(),
+        value: "classic".into(),
+    });
+    let (open, receipt) = WorkDocumentSubmission::prepare_bound(
+        &Pending::default(),
+        WorkRequest::Environment {
+            call: WorkEnvironmentCall::Open {
+                id: selected_in_work,
+            },
+            space_available: true,
+            browser_available: false,
+            note_available: false,
+        },
+        Some(profile),
+    )
+    .unwrap();
+    shell.handle(Command::WorkDocument(open));
+    assert!(shell.store.flush());
+    assert!(matches!(
+        receipt.try_recv().unwrap().unwrap().reply,
+        WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot })
+            if snapshot.id == selected_in_work
+    ));
+    shell.handle(Command::WorkEnvironmentChanged(
+        zephium_ipc::work::WorkEnvironmentChangedV1 {
+            profile: profile.to_string(),
+            environment: selected_in_work,
+        },
+    ));
+    shell.handle(Command::SetAppSetting {
+        key: "home.mode".into(),
+        value: "home".into(),
+    });
+    let query = "places after classic";
+    let outcome = run_from_home(&mut shell, query, "search", false).outcome;
+    let contains_search = |desk| {
+        let WorkReply::Desk(DeskReply::Contents(contents)) = desk_fixture_call(
+            shell.store.as_ref(),
+            profile,
+            WorkRequest::Desk {
+                call: DeskCall::Contents { id: desk },
+                space_available: false,
+            },
+        )
+        .unwrap() else {
+            panic!("expected desk contents")
+        };
+        contents.searches.iter().any(|entry| entry.text == query)
+    };
+    assert!(
+        !contains_search(previous),
+        "search was saved to the desk left in Work"
+    );
+    if outcome == OperationOutcome::Applied {
+        assert!(contains_search(selected_in_work));
+    }
+}
+
+#[test]
+fn a_page_from_an_unsaved_map_cannot_report_kept_on_a_new_desk() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let directory = tempfile::tempdir().unwrap();
+    let real = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), real.clone());
+    shell.store = Arc::new(FakeStore {
+        desk_delegate: Some(real.clone()),
+        flush_result: Mutex::new(Some(false)),
+        ..Default::default()
+    });
+    let initial = run_from_home(&mut shell, "places near here", "search", false);
+    assert_ne!(initial.outcome, OperationOutcome::Applied);
+    let unsaved = shell.home_records().unwrap().unsaved;
+    assert_eq!(unsaved.len(), 1);
+    let search = unsaved[0];
+
+    shell.store = real;
+    let DeskResponseV1::Selected { id } = shell.desk_intent(DeskIntentV1::Create {
+        title: "New desk".into(),
+    }) else {
+        panic!("expected a selected desk");
+    };
+    let address = "https://www.wikipedia.org/";
+    let opened = review_open_search_page(&mut shell, search, address);
+    let desk = shell.desk_projection().unwrap();
+    assert_eq!(desk.id, id);
+    assert!(desk.pages.iter().all(|page| page.url != address));
+    assert_ne!(
+        opened.outcome,
+        OperationOutcome::Applied,
+        "the selected desk has no such page after Home reported a successful keep"
+    );
+}
+
+#[test]
+fn returning_to_home_with_an_unreadable_selection_leaves_the_search_unkept() {
+    use zephium_ipc::DeskSaveRefusal;
+
+    let (_directory, mut shell, previous, _) = review_desk_with_search();
+    let (profile, space) = shell
+        .windows
+        .focused()
+        .map(|window| (window.profile, window.space))
+        .unwrap();
+    let real = shell.store.clone();
+    shell.handle(Command::Open);
+    for mode in ["classic", "home"] {
+        if mode == "home" {
+            shell.store = Arc::new(FakeStore::default());
+        }
+        shell.handle(Command::SetAppSetting {
+            key: "home.mode".into(),
+            value: mode.into(),
+        });
+    }
+    assert!(shell.selected_desk(profile, space).is_none());
+    let text = "query while selection is unavailable";
+    let address = shell.search.engine.search(text).unwrap();
+    let reply = run_from_home(&mut shell, text, "search", true);
+    assert_eq!(
+        reply.outcome,
+        OperationOutcome::OpenedNotKept {
+            refusal: DeskSaveRefusal::Unavailable,
+        }
+    );
+    let tab = front(&shell);
+    loaded(&mut shell, tab, address.as_str());
+    assert_ordinary_tab(&shell, tab, address.as_str());
+    shell.store = real;
+    shell.handle(Command::Tick);
+    assert_eq!(shell.selected_desk(profile, space), Some(previous));
+    assert!(shell
+        .home_records()
+        .unwrap()
+        .searches
+        .iter()
+        .all(|search| search.text != text));
+}
+
+#[test]
+fn a_selection_seen_by_the_desk_list_is_used_for_the_next_home_search() {
+    use zephium_core::work::{
+        desk::{DeskCall, DeskReply},
+        environment::{WorkEnvironmentCall, WorkEnvironmentReply},
+        port::{WorkReply, WorkRequest},
+    };
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let (_directory, mut shell, first, _) = review_desk_with_search();
+    let (second, _) = open_page_on_second_desk(&mut shell);
+    let profile = shell.windows.focused().unwrap().profile;
+    let WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot }) = desk_fixture_call(
+        shell.store.as_ref(),
+        profile,
+        WorkRequest::Environment {
+            call: WorkEnvironmentCall::Open { id: first },
+            space_available: true,
+            browser_available: false,
+            note_available: false,
+        },
+    )
+    .unwrap() else {
+        panic!("expected selected desk");
+    };
+    assert_eq!(snapshot.id, first);
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::List { after: None, limit: 2 }),
+        DeskResponseV1::Listed { selected: Some(id), .. } if id == first
+    ));
+    shell.handle(Command::Open);
+    let query = "query after reading the selection";
+    assert_ne!(
+        run_from_home(&mut shell, query, "search", true).outcome,
+        OperationOutcome::Rejected
+    );
+    for (desk, expected) in [(first, true), (second, false)] {
+        let WorkReply::Desk(DeskReply::Contents(contents)) = desk_fixture_call(
+            shell.store.as_ref(),
+            profile,
+            WorkRequest::Desk {
+                call: DeskCall::Contents { id: desk },
+                space_available: false,
+            },
+        )
+        .unwrap() else {
+            panic!("expected desk contents");
+        };
+        assert_eq!(
+            contents.searches.iter().any(|search| search.text == query),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_unsaved_parent_leaves_every_opened_child_ordinary() {
+    use zephium_ipc::DeskSaveRefusal;
+
+    let (_directory, mut shell, _, _) = review_desk_with_search();
+    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
+    let text = "unsaved parent";
+    assert_eq!(
+        run_from_home(&mut shell, text, "search", false).outcome,
+        OperationOutcome::Deferred
+    );
+    let parent = search_of(&shell, text);
+    shell.store = real;
+    shell.handle(Command::Tick);
+    let address = "https://www.wikipedia.org/";
+    let results = engine_url(text);
+    let before = shell.desk_projection().unwrap().pages;
+    for (command, address) in [
+        (
+            HomeCommand::OpenPage {
+                search: parent.id,
+                slot: 0,
+                entry: "site".into(),
+                url: Some(url::Url::parse(address).unwrap()),
+            },
+            address,
+        ),
+        (
+            HomeCommand::OpenResults { search: parent.id },
+            results.as_str(),
+        ),
+    ] {
+        assert_eq!(
+            shell.home_intent(command).outcome,
+            OperationOutcome::OpenedNotKept {
+                refusal: DeskSaveRefusal::Unavailable
+            }
+        );
+        let child = front(&shell);
+        loaded(&mut shell, child, address);
+        assert_ordinary_tab(&shell, child, address);
+        assert!(shell.items.tab(child).unwrap().desk_admission.is_none());
+    }
+    let map = parent.map.unwrap();
+    let _answer = read(&mut shell, |done| HomeCommand::ReadResults {
+        map,
+        ready: Reply::new(|_| {}),
+        url: results.clone(),
+        done,
+    });
+    let read_tab = shell.home_reading_tabs().next().unwrap();
+    loaded(&mut shell, read_tab, results.as_str());
+    assert_ordinary_tab(&shell, read_tab, results.as_str());
+    assert!(shell
+        .home
+        .searches
+        .get(parent.id)
+        .unwrap()
+        .results
+        .is_none());
+    assert!(shell.home.searches.get(parent.id).unwrap().pages.is_empty());
+
+    let address = "https://www.mozilla.org/";
+    shell.handle(Command::Engine(EngineEvent::NewWindowRequested {
+        id: front(&shell),
+        url: address.into(),
+    }));
+    let child = front(&shell);
+    loaded(&mut shell, child, address);
+    assert_ordinary_tab(&shell, child, address);
+    assert!(shell.items.tab(child).unwrap().desk_admission.is_none());
+    assert!(shell.desk_projection().unwrap().pages == before);
 }

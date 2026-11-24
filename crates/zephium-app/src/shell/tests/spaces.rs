@@ -595,3 +595,124 @@ fn imported_essentials_keep_the_admitted_space_after_switching() {
     assert_eq!(essentials_of(&shell, studio).len(), 2);
     assert!(essentials_of(&shell, home).is_empty());
 }
+
+#[test]
+fn moving_a_sleeping_tab_keeps_its_native_restoration_state() {
+    let (mut shell, engine, screen, _) = browsed();
+    let destination = current(&shell);
+    let source = create(&mut shell, "Studio", SpaceLook::default());
+    let tab = active_id(&screen);
+    navigate_and_commit(&mut shell, tab, "https://www.wikipedia.org/");
+    navigate_and_commit(&mut shell, tab, "https://www.wikipedia.org/about/");
+    shell.residency.warm_view_limit = 1;
+    shell.residency.live_view_pressure_limit = 1;
+    shell.handle(Command::Open);
+    let front = active_id(&screen);
+    navigate_and_commit(&mut shell, front, "https://www.mozilla.org/");
+    let (candidate, probe) = first_probing_discard(&shell);
+    assert_eq!(candidate, tab);
+    acknowledge_safe_discard(&mut shell, tab, probe);
+    assert!(!shell.items.tab(tab).unwrap().has_view());
+
+    let profile = shell.profile_of_item(tab).unwrap();
+    let before = engine.calls().len();
+    let moved = space_op(
+        &mut shell,
+        SpaceCommand::MoveTab {
+            tab,
+            space: destination,
+        },
+    );
+    assert!(matches!(
+        moved.outcome,
+        OperationOutcome::Applied | OperationOutcome::Deferred
+    ));
+    assert_eq!(current(&shell), source);
+    assert!(shell.item_in_scope(tab, profile, destination));
+    assert!(
+        !engine.calls()[before..].contains(&format!("forget-discarded {profile} {tab}")),
+        "a Space move erased the native state saved for this still-open tab"
+    );
+}
+
+#[test]
+fn moving_there_and_back_keeps_the_tabs_history_until_close() {
+    for sleep in [false, true] {
+        let (mut shell, engine, screen, _) = browsed();
+        let target = current(&shell);
+        let source = create(&mut shell, "Studio", SpaceLook::default());
+        let tab = active_id(&screen);
+        let middle = "https://www.wikipedia.org/about/";
+        for address in [
+            "https://www.wikipedia.org/",
+            middle,
+            "https://www.mozilla.org/",
+        ] {
+            navigate_and_commit(&mut shell, tab, address);
+        }
+        commit_url(&mut shell, tab, middle);
+        shell.handle(Command::Engine(EngineEvent::NavState {
+            id: tab,
+            can_go_back: true,
+            can_go_forward: true,
+        }));
+        if sleep {
+            shell.residency.warm_view_limit = 1;
+            shell.residency.live_view_pressure_limit = 1;
+        }
+        shell.handle(Command::Open);
+        navigate_and_commit(&mut shell, active_id(&screen), "https://example.com/");
+        if sleep {
+            let (candidate, probe) = first_probing_discard(&shell);
+            assert_eq!(candidate, tab);
+            acknowledge_safe_discard(&mut shell, tab, probe);
+            let resident = ItemId::generate();
+            assert!(shell.items.insert_tab(
+                resident,
+                Placement::Space {
+                    space: target,
+                    section: SpaceSection::Today
+                },
+            ));
+            assert!(shell
+                .items
+                .set_committed_url_str(resident, "https://example.com/"));
+        } else {
+            shell.handle(Command::Activate(tab));
+        }
+        assert_eq!(shell.items.tab(tab).unwrap().has_view(), !sleep);
+        let profile = shell.profile_of_item(tab).unwrap();
+        let forget = format!("forget-discarded {profile} {tab}");
+        let before = engine.calls().len();
+        for space in [target, source] {
+            let movement = if sleep {
+                SpaceCommand::MoveTab { tab, space }
+            } else {
+                SpaceCommand::MoveActive(space)
+            };
+            assert_ne!(
+                space_op(&mut shell, movement).outcome,
+                OperationOutcome::Rejected
+            );
+            let state = shell.items.tab(tab).unwrap();
+            assert_eq!(state.has_view(), !sleep);
+            assert_eq!(state.url.as_ref().map(url::Url::as_str), Some(middle));
+            assert!(state.can_go_back && state.can_go_forward);
+            assert!(state.desk.is_none() && state.desk_admission.is_none());
+            assert!(!engine.calls()[before..].contains(&forget));
+            space_op(&mut shell, SpaceCommand::Switch(space));
+        }
+        shell.handle(Command::Activate(tab));
+        assert!(shell.items.tab(tab).unwrap().has_view());
+        for (forward, call) in [(false, "back"), (true, "forward")] {
+            assert_ne!(
+                shell.operation_history(tab, forward).outcome,
+                OperationOutcome::Rejected
+            );
+            assert!(engine.calls()[before..].contains(&format!("{call} {tab}")));
+        }
+        shell.handle(Command::Close(tab));
+        assert!(shell.items.tab(tab).is_none());
+        assert!(engine.calls()[before..].contains(&forget));
+    }
+}

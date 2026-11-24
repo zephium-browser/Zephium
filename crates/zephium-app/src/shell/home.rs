@@ -281,7 +281,7 @@ impl Shell {
                 return operation_result(
                     OperationOutcome::Rejected,
                     OperationReason::UnsupportedCommand,
-                )
+                );
             }
         };
         if !self.home_search_in_focus(search) {
@@ -1123,8 +1123,9 @@ impl Shell {
         let Some(origin) = self.home.origins.get(&source).copied() else {
             return;
         };
-        if (self.items.tab(source).is_some_and(|tab| tab.desk.is_some())
-            || self.desk_search_is_durable(origin.search))
+        if !self
+            .profile_of_item(source)
+            .is_some_and(|profile| self.incognito_profile(profile))
             && self
                 .items
                 .tab(tab)
@@ -1258,8 +1259,10 @@ impl Shell {
         if !self.items.insert_tab(id, today) {
             return None;
         }
-        self.home.origins.insert(id, Origin { search, opener });
-        self.home_place_after_run(id, search);
+        if self.incognito_profile(profile) || self.desk_search_is_durable(search) {
+            self.home.origins.insert(id, Origin { search, opener });
+            self.home_place_after_run(id, search);
+        }
         let mut effects = if focus {
             self.focus_tab(id)
         } else {
@@ -1300,18 +1303,18 @@ impl Shell {
             .host_str()
             .map(|host| clipped(host, MAX_PAGE_HOST_BYTES))
             .unwrap_or_default();
-        let durability = self.desk_record_page(
+        let disposition = match self.home_record_opened_page(
             tab,
-            Some(search),
+            search,
             Some(PageRow {
                 slot,
                 entry: entry.clone(),
             }),
             &url,
-        );
-        if let Err(error) = durability {
-            return self.home_page_not_kept(tab, error);
-        }
+        ) {
+            Ok(disposition) => disposition,
+            Err(error) => return self.home_page_not_kept(tab, error),
+        };
         if let Some(record) = self.home.searches.get_mut(search) {
             record.keep_page(Page {
                 tab,
@@ -1323,7 +1326,7 @@ impl Shell {
             let (profile, space) = (record.profile, record.space);
             self.home_changed(profile, space);
         }
-        operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+        disposition
     }
 
     fn home_open_results(&mut self, search: SearchId) -> OperationDisposition {
@@ -1333,11 +1336,18 @@ impl Shell {
                 OperationReason::HomeSearchUnknown,
             );
         };
+        let private = self.incognito_profile(record.profile);
         if let Some(tab) = record
             .results
+            .filter(|_| private || self.desk_search_is_durable(search))
             .filter(|tab| self.home_owns_tab(record, *tab))
         {
-            return self.operation_activate(tab);
+            let activated = self.operation_activate(tab);
+            return if private && activated.outcome == OperationOutcome::Applied {
+                home_opened_not_kept(WorkError::Unavailable)
+            } else {
+                activated
+            };
         }
         let url = record
             .results_url
@@ -1357,9 +1367,10 @@ impl Shell {
                 OperationReason::ItemLimitReached,
             );
         };
-        if let Err(error) = self.desk_record_page(tab, Some(search), None, &url) {
-            return self.home_page_not_kept(tab, error);
-        }
+        let disposition = match self.home_record_opened_page(tab, search, None, &url) {
+            Ok(disposition) => disposition,
+            Err(error) => return self.home_page_not_kept(tab, error),
+        };
         if let Some(record) = self.home.searches.get_mut(search) {
             record.results = Some(tab);
             record.results_url = Some(url.to_string());
@@ -1367,25 +1378,32 @@ impl Shell {
             let (profile, space) = (record.profile, record.space);
             self.home_changed(profile, space);
         }
-        operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+        disposition
     }
 
     fn home_page_not_kept(&mut self, tab: ItemId, error: WorkError) -> OperationDisposition {
         self.desk_abandon_page(tab);
-        let refusal = match error {
-            WorkError::Capacity => DeskSaveRefusal::Capacity,
-            WorkError::Conflict => DeskSaveRefusal::Conflict,
-            WorkError::CorruptRun => DeskSaveRefusal::Corrupt,
-            WorkError::OutcomeUnknown => {
-                // A timed-out write may still commit.
-                return operation_result(OperationOutcome::Rejected, desk_refusal(error));
-            }
-            _ => DeskSaveRefusal::Unavailable,
-        };
-        operation_result(
-            OperationOutcome::OpenedNotKept { refusal },
-            desk_refusal(error),
-        )
+        home_opened_not_kept(error)
+    }
+
+    fn home_record_opened_page(
+        &mut self,
+        tab: ItemId,
+        search: SearchId,
+        row: Option<PageRow>,
+        url: &url::Url,
+    ) -> Result<OperationDisposition, WorkError> {
+        if self
+            .profile_of_item(tab)
+            .is_some_and(|profile| self.incognito_profile(profile))
+        {
+            return Ok(home_opened_not_kept(WorkError::Unavailable));
+        }
+        self.desk_record_page(tab, Some(search), row, url)?;
+        Ok(operation_result(
+            OperationOutcome::Applied,
+            OperationReason::MutationApplied,
+        ))
     }
 
     fn home_focus_search(&mut self, search: SearchId) -> OperationDisposition {
@@ -1463,12 +1481,12 @@ impl Shell {
                 let Some(tab) = self.home_open_tab(id, &url, false) else {
                     return done.finish(Err(ResultsRefusal::Unavailable));
                 };
-                if self.desk_record_page(tab, Some(id), None, &url).is_ok() {
+                if self.home_record_opened_page(tab, id, None, &url).is_ok() {
                     if let Some(record) = self.home.searches.get_mut(id) {
                         record.results = Some(tab);
                         record.results_url = Some(url.to_string());
                     }
-                } else if self.desk_search_unsaved(id) {
+                } else {
                     self.desk_abandon_page(tab);
                 }
                 tab
@@ -1648,6 +1666,23 @@ fn desk_refusal(error: WorkError) -> OperationReason {
         WorkError::Invalid => OperationReason::InvalidInput,
         _ => OperationReason::StoreAdmissionRejected,
     }
+}
+
+fn home_opened_not_kept(error: WorkError) -> OperationDisposition {
+    let refusal = match error {
+        WorkError::Capacity => DeskSaveRefusal::Capacity,
+        WorkError::Conflict => DeskSaveRefusal::Conflict,
+        WorkError::CorruptRun => DeskSaveRefusal::Corrupt,
+        WorkError::OutcomeUnknown => {
+            // A timed-out write may still commit.
+            return operation_result(OperationOutcome::Rejected, desk_refusal(error));
+        }
+        _ => DeskSaveRefusal::Unavailable,
+    };
+    operation_result(
+        OperationOutcome::OpenedNotKept { refusal },
+        desk_refusal(error),
+    )
 }
 
 fn home_store_failure(error: WorkError) -> OperationDisposition {

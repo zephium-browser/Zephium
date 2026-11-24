@@ -236,18 +236,15 @@ impl Shell {
         space: SpaceId,
         id: WorkEnvironmentId,
     ) -> Result<(), WorkError> {
-        let record = self.desk_contents(profile, space, id)?;
+        self.desk_contents(profile, space, id)?;
+        let previous = self.selected_desk(profile, space);
         match self.desk_environment(profile, WorkEnvironmentCall::Open { id })? {
             WorkEnvironmentReply::Snapshot { snapshot } if snapshot.space == space => {}
             _ => return Err(WorkError::Unavailable),
         }
-        let previous = self.home.desks.active;
         self.desk_reconcile(profile);
-        self.desk_load(profile, *record);
-        if let Some((owner, prior_space, prior)) = previous {
-            if owner == profile && prior_space == space && prior != id {
-                self.desk_erase_batch(owner, DeskCall::Leave { id: prior });
-            }
+        if let Some(prior) = previous.filter(|prior| *prior != id) {
+            self.desk_erase_batch(profile, DeskCall::Leave { id: prior });
         }
         Ok(())
     }
@@ -294,58 +291,45 @@ impl Shell {
         }
     }
 
+    pub(super) fn desk_home_mode_changed(&mut self) {
+        if self.home_on() {
+            self.desk_hydrate();
+        } else {
+            let _ = self.desk_set_selection(None);
+        }
+    }
+
     fn desk_ensure(
         &mut self,
         profile: ProfileId,
         space: SpaceId,
     ) -> Result<WorkEnvironmentId, WorkError> {
         self.desk_hydrate();
-        if let Some((owner, current, id)) = self.home.desks.active {
-            if (owner, current) == (profile, space) {
-                return Ok(id);
-            }
+        match self.desk_selection(profile, space)? {
+            Some(id) => Ok(id),
+            None => self.desk_create(profile, space, DEFAULT_DESK_TITLE.into()),
         }
-        match self.desk_list(profile, space, None, 1)? {
-            WorkEnvironmentReply::Page {
-                selected: None,
-                held: 0,
-                ..
-            } => self.desk_create(profile, space, DEFAULT_DESK_TITLE.into()),
-            WorkEnvironmentReply::Page {
-                selected: Some(id), ..
-            } => {
-                let record = self.desk_contents(profile, space, id)?;
-                self.desk_load(profile, *record);
-                Ok(id)
-            }
-            _ => Err(WorkError::Unavailable),
+    }
+
+    fn desk_selection(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+    ) -> Result<Option<WorkEnvironmentId>, WorkError> {
+        match self.selected_desk(profile, space) {
+            Some(id) => Ok(Some(id)),
+            None => self.desk_read_selection(profile, space),
         }
     }
 
     fn desk_has_no_selection(&mut self, profile: ProfileId, space: SpaceId) -> bool {
-        matches!(
-            self.desk_list(profile, space, None, 1),
-            Ok(WorkEnvironmentReply::Page {
-                selected: None,
-                held: 0,
-                ..
-            })
-        )
+        matches!(self.desk_read_selection(profile, space), Ok(None))
     }
 
     fn desk_load(&mut self, profile: ProfileId, record: DeskContents) {
         let Some(window) = self.windows.focused().map(|w| w.id) else {
             return;
         };
-        let selection = (profile, record.space, record.id);
-        if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
-            roster.listed.insert((record.space, record.id));
-        }
-        if self.home.desks.active == Some(selection) {
-            return;
-        }
-        self.desk_leave_selection();
-        self.home.desks.active = Some(selection);
         let tabs: HashMap<_, _> = record
             .pages
             .iter()
@@ -558,8 +542,9 @@ impl Shell {
             self.schedule_persist();
         }
         if repaired || self.home.desks.verified.get(&profile) != prior.as_ref() {
-            if let Some((owner, space, id)) = self.home.desks.active {
-                if owner == profile {
+            if let Some(window) = self.windows.focused().filter(|w| w.profile == profile) {
+                let space = window.space;
+                if let Some(id) = self.selected_desk(profile, space) {
                     if let Ok(contents) = self.desk_contents(profile, space, id) {
                         for page in contents.pages {
                             if let Some(tab) = self.desk_page_tab(profile, id, &page) {
@@ -696,12 +681,19 @@ impl Shell {
                     next,
                     selected,
                     held,
-                } => Ok(Response::Listed {
-                    desks: works,
-                    next,
-                    selected,
-                    held,
-                }),
+                } => {
+                    if selected.is_some() || held == 0 {
+                        let _ = self.desk_set_selection(selected.map(|id| (profile, space, id)));
+                    } else {
+                        self.desk_invalidate_roster(profile);
+                    }
+                    Ok(Response::Listed {
+                        desks: works,
+                        next,
+                        selected,
+                        held,
+                    })
+                }
                 _ => Err(WorkError::Unavailable),
             },
             Intent::Create { title } => {
@@ -953,10 +945,7 @@ impl Shell {
         self.home.desks.unsaved.contains(&id)
     }
 
-    fn desk_leave_selection(&mut self) {
-        let Some((profile, space, _)) = self.home.desks.active.take() else {
-            return;
-        };
+    fn desk_clear_selection(&mut self, profile: ProfileId, space: SpaceId) {
         let live: Vec<_> = self
             .home
             .origins
@@ -986,7 +975,7 @@ impl Shell {
             .active
             .is_some_and(|(owner, area, _)| (owner, area) != (profile, space))
         {
-            self.desk_leave_selection();
+            let _ = self.desk_set_selection(None);
         }
     }
 
@@ -1015,10 +1004,9 @@ impl Shell {
 
     pub(super) fn desk_search_is_selected(&self, id: SearchId) -> bool {
         self.home.desks.searches.get(&id).is_none_or(|desk| {
-            self.home
-                .desks
-                .active
-                .is_some_and(|(_, _, current)| *desk == current)
+            self.home.searches.get(id).is_some_and(|search| {
+                self.selected_desk(search.profile, search.space) == Some(*desk)
+            })
         })
     }
 
@@ -1055,7 +1043,7 @@ impl Shell {
             .active
             .is_some_and(|(owner, _, _)| owner == profile)
         {
-            self.desk_leave_selection();
+            let _ = self.desk_set_selection(None);
         }
         self.home.desks.verified.remove(&profile);
         let tabs: Vec<_> = self
@@ -1070,7 +1058,7 @@ impl Shell {
     }
 
     pub(super) fn desk_finish_session(&mut self) {
-        self.desk_leave_selection();
+        let _ = self.desk_set_selection(None);
         let tabs: Vec<_> = self
             .spaces
             .iter()
@@ -1092,40 +1080,71 @@ impl Shell {
             return;
         };
         if !self.home_on() {
+            let _ = self.desk_set_selection(None);
             return;
         }
         if !self.home.desks.verified.contains_key(&profile) {
             self.desk_reconcile(profile);
             return;
         }
-        let Ok(WorkEnvironmentReply::Page { selected, held, .. }) =
-            self.desk_list(profile, space, None, 1)
-        else {
-            return;
+        let _ = self.desk_read_selection(profile, space);
+    }
+
+    fn desk_read_selection(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+    ) -> Result<Option<WorkEnvironmentId>, WorkError> {
+        let selected = match self.desk_list(profile, space, None, 1) {
+            Ok(WorkEnvironmentReply::Page {
+                selected: Some(id), ..
+            }) => Some(id),
+            Ok(WorkEnvironmentReply::Page {
+                selected: None,
+                held: 0,
+                ..
+            }) => None,
+            result => {
+                self.desk_invalidate_roster(profile);
+                return Err(result.err().unwrap_or(WorkError::Unavailable));
+            }
         };
-        if let Some(id) = selected {
-            if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
-                roster.listed.insert((space, id));
+        self.desk_set_selection(selected.map(|id| (profile, space, id)))?;
+        Ok(selected)
+    }
+
+    fn desk_set_selection(
+        &mut self,
+        selection: Option<(ProfileId, SpaceId, WorkEnvironmentId)>,
+    ) -> Result<(), WorkError> {
+        if self.home.desks.active == selection {
+            if let Some((profile, space, id)) = selection {
+                if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
+                    roster.listed.insert((space, id));
+                }
             }
-            if self.home.desks.active == Some((profile, space, id)) {
-                return;
-            }
-            self.desk_leave_selection();
-            if let Ok(record) = self.desk_contents(profile, space, id) {
-                self.desk_load(profile, *record);
-            }
-        } else if held != 0 {
-            self.desk_invalidate_roster(profile);
-            return;
-        } else if self.home.desks.active.is_some() {
-            self.desk_leave_selection();
-        } else {
-            return;
+            return Ok(());
         }
+        if let Some((profile, space, _)) = self.home.desks.active.take() {
+            self.desk_clear_selection(profile, space);
+        }
+        let loaded = if let Some((profile, space, id)) = selection {
+            self.desk_contents(profile, space, id).map(|record| {
+                if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
+                    roster.listed.insert((space, id));
+                }
+                self.home.desks.active = selection;
+                self.desk_load(profile, *record);
+                self.home_changed(profile, space);
+            })
+        } else {
+            Ok(())
+        };
         if self.bootstrapped {
             self.desk_keep_visible_focus();
             self.project_items();
         }
+        loaded
     }
 
     fn desk_keep_visible_focus(&mut self) {
@@ -1206,6 +1225,7 @@ impl Shell {
             .is_some_and(|tab| tab.desk_admission.is_some())
             && self.desk_record_page(tab, None, None, url).is_err()
         {
+            self.desk_abandon_page(tab);
             crate::diagnostic!("desk: page write refused");
         }
     }
@@ -1250,33 +1270,19 @@ impl Shell {
             .ok_or(WorkError::ProfileUnavailable)?
             .profile;
         let awaited = self.items.take_desk_admission(tab);
-        if search.is_some_and(|id| self.desk_search_unsaved(id)) {
-            return Err(WorkError::Unavailable);
-        }
-        let search_desk = search.and_then(|id| self.home.desks.searches.get(&id).copied());
-        let selected = self
-            .home
-            .desks
-            .active
-            .filter(|(owner, area, _)| (*owner, *area) == (profile, space))
-            .map(|(_, _, desk)| desk);
-        let target = if search.is_some() {
-            search_desk
+        let target = if let Some(id) = search {
+            self.home
+                .searches
+                .get(id)
+                .filter(|parent| (parent.profile, parent.space) == (profile, space))
+                .and_then(|_| self.home_desk_for_search(id))
+        } else if let Some(admission) = awaited {
+            Some(admission.desk)
         } else {
-            awaited.map(|page| page.desk).or(selected)
+            self.desk_selection(profile, space)?
         };
         let Some(desk) = target else {
-            return if self.incognito_profile(profile)
-                || search.is_some_and(|id| {
-                    self.home
-                        .searches
-                        .get(id)
-                        .is_some_and(|search| (search.profile, search.space) == (profile, space))
-                }) {
-                Ok(())
-            } else {
-                Err(WorkError::Unavailable)
-            };
+            return Err(WorkError::Unavailable);
         };
         let page = DeskPage {
             id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
@@ -1383,7 +1389,7 @@ impl Shell {
         record
     }
 
-    pub(super) fn desk_end_tab(&mut self, tab: ItemId) {
+    pub(super) fn desk_leave_tab(&mut self, tab: ItemId) {
         let eligible = self
             .items
             .tab(tab)
@@ -1410,7 +1416,7 @@ impl Shell {
         desk: WorkEnvironmentId,
         page: DeskPageId,
     ) -> Result<DeskResponseV1, WorkError> {
-        if self.home.desks.active != Some((profile, space, desk)) {
+        if self.desk_selection(profile, space)? != Some(desk) {
             return Err(WorkError::NotFound);
         }
         let record = self.desk_contents(profile, space, desk)?;
@@ -1633,12 +1639,16 @@ impl Shell {
     }
 
     pub(super) fn desk_projection(&mut self) -> Option<DeskProjection> {
-        self.desk_hydrate();
-        let window = self.windows.focused()?;
-        let (profile, space, desk) = self.home.desks.active?;
-        if (profile, space) != (window.profile, window.space) {
+        if !self.home_on() {
             return None;
         }
+        self.desk_hydrate();
+        let window = self.windows.focused()?;
+        let (profile, space) = (window.profile, window.space);
+        if !self.desk_profile(profile) {
+            return None;
+        }
+        let desk = self.desk_selection(profile, space).ok()??;
         let record = self.desk_contents(profile, space, desk).ok()?;
         let pages = record
             .pages

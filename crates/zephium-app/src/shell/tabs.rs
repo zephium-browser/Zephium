@@ -693,10 +693,14 @@ impl Shell {
             self.new_tab_destinations.remove(&item);
             self.sources.retain(|held| held != item);
             self.desk_end_tab(item);
-            if let Some(profile) = self.profile_of_item(item) {
-                self.engine.forget_discarded_state(profile, Some(item));
-            }
             pending.extend_from_slice(self.items.children(item));
+        }
+    }
+
+    pub(super) fn desk_end_tab(&mut self, tab: ItemId) {
+        self.desk_leave_tab(tab);
+        if let Some(profile) = self.profile_of_item(tab) {
+            self.engine.forget_discarded_state(profile, Some(tab));
         }
     }
 

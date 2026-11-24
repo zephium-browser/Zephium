@@ -587,9 +587,6 @@ impl Shell {
         } else {
             self.cancel_discard_probe(id);
         }
-        if let Some(profile) = self.profile_of_item(id) {
-            self.engine.forget_discarded_state(profile, Some(id));
-        }
     }
 
     /// Moves the page into the main window as a tab in front of `target`, or

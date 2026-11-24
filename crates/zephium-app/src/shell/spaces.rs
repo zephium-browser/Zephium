@@ -482,7 +482,7 @@ impl Shell {
         } else {
             None
         };
-        self.forget_removed_tab_state(tab);
+        self.desk_leave_tab(tab);
         if !self.items.move_tab_to_root(tab, destination, None) {
             return rejected(OperationReason::InvalidInput);
         }

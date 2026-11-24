@@ -992,8 +992,12 @@ impl Shell {
         if key == "search.history" {
             self.search.include_history = value == "true";
         }
+        let home_was_on = self.home_on();
         self.tab_preferences.apply(&key, &value);
         if key == "home.mode" || key == "tabs.new-page" {
+            if home_was_on != self.home_on() {
+                self.desk_home_mode_changed();
+            }
             self.home_keep_one_per_space();
             self.project_items();
         }
