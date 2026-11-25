@@ -149,6 +149,7 @@
         if (!lane) return [];
         const head = lane.root && nodes.get(lane.root);
         const { thing, box } = lane;
+        const drawn = new Set(lane.nodes);
         const placement = stage.placements;
         return [
           {
@@ -156,6 +157,7 @@
             label: entry.kind === "address" ? entry.title || entry.host : entry.text,
             box,
             head: lane.head,
+            stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
             draw: group,
             draggable: !!(placement && thing && head),
             place: async (x, y) =>

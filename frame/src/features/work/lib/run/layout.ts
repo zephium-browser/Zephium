@@ -191,10 +191,13 @@ function placeColumn(rows: readonly RunRow[], x: number, top: number) {
   return { rects, lines, ends, labels, width: right - x, bottom: y - RUN.rowGap };
 }
 
-export function placeRun(top: number, run: RunInputs): RunPlace {
+export function placeRun(top: number, run: RunInputs, deskRequest?: Point): RunPlace {
   const rects: Record<string, Rect> = {};
   const lines: RunLine[] = [];
-  const partsX = RUN.request + RUN.fork;
+  const origin = deskRequest?.x ?? 0;
+  const requestTop = deskRequest?.y ?? top;
+  const requestSpine = requestTop + RUN.spine;
+  const partsX = origin + RUN.request + RUN.fork;
   const known = run.rows.flatMap((row) => (row.phase === undefined ? [] : [row.phase]));
   // A row whose column is not known yet stands in the newest, never back at the first.
   const newest = known.length ? Math.max(...known) : 0;
@@ -216,7 +219,7 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
   const labels = columns.flatMap((column) => column.labels);
   const partsBottom = columns.length ? Math.max(...columns.map((column) => column.bottom)) : top;
   const lastColumn = columns.at(-1);
-  const request = { x: 0, y: spine - RUN.spine, width: RUN.request, height: run.request.height };
+  const request = { x: origin, y: requestTop, width: RUN.request, height: run.request.height };
   // Lines leave from the end of the words, never from the column's edge past a short request.
   const requestEnd = Math.min(RUN.request, run.request.end ?? RUN.request);
   rects[run.request.id] = request;
@@ -224,7 +227,7 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
   let inputsBottom = top;
   const inputs = run.inputs ?? [];
   if (inputs.length) {
-    const x = -(RUN.inputs + RUN.gutter);
+    const x = origin - RUN.inputs - RUN.gutter;
     const tall = inputs.reduce((sum, input) => sum + input.height, 0) + (inputs.length - 1) * 8;
     let y = Math.max(top, spine - tall / 2);
     const ends: Point[] = [];
@@ -234,8 +237,8 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
       y += input.height + 8;
     }
     inputsBottom = y;
-    const into = { x: -RUN.air, y: spine };
-    merge(ends, -RUN.gutter / 2, into).forEach((points, index) => {
+    const into = { x: origin - RUN.air, y: requestSpine };
+    merge(ends, origin - RUN.gutter / 2, into).forEach((points, index) => {
       const input = inputs[index]!;
       const rect = rects[input.id]!;
       lines.push({
@@ -254,7 +257,7 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
   // Without parts the answer stands a fork's width past the words, joined to them by one line.
   const resultX = lastColumn
     ? snap(lastColumn.x + lastColumn.width + RUN.feed)
-    : snap(requestEnd + RUN.fork);
+    : snap(origin + (deskRequest ? RUN.request : requestEnd) + RUN.fork);
   const resultTop = (labels.length ? Math.min(spine, ...labels) : spine) - RUN.resultMid;
   let blocks = resultTop;
   if (run.head) {
@@ -273,10 +276,10 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
   let resultRight = resultX + Math.max(run.head?.width ?? 0, run.board.width);
 
   // The request's line branches to the head of every row of the first column a fork reaches.
-  const start = { x: requestEnd + RUN.air, y: spine };
+  const start = { x: origin + requestEnd + RUN.air, y: requestSpine };
   const firstRows = (columns[0]?.ends ?? []).filter((entry) => !entry.joined);
   const partEnds = firstRows.map((entry) => ({ x: partsX - RUN.air, y: entry.end.y }));
-  branch(start, RUN.request + RUN.fork / 2, partEnds).forEach((points, index) => {
+  branch(start, origin + RUN.request + RUN.fork / 2, partEnds).forEach((points, index) => {
     const { row } = firstRows[index]!;
     lines.push({
       id: `line:${row.part.id}`,
@@ -385,14 +388,20 @@ export function placeRun(top: number, run: RunInputs): RunPlace {
     const b = rects[line.target]!;
     line.laid = { source: { x: a.x, y: a.y }, target: { x: b.x, y: b.y } };
   }
-  const left = inputs.length ? -(RUN.inputs + RUN.gutter) : 0;
+  const left = inputs.length ? origin - RUN.inputs - RUN.gutter : origin;
+  const upper = Math.min(top, requestTop);
   return {
     rects,
     requestEnd,
     board: { x: resultX, y: blocks, width: run.board.width, height: run.board.height },
     corner: { x: resultX, y: resultTop },
     extent,
-    box: { x: left, y: top, width: resultRight - left, height: extent - top },
+    box: {
+      x: left,
+      y: upper,
+      width: Math.max(resultRight, origin + RUN.request) - left,
+      height: extent - upper,
+    },
     lines,
   };
 }

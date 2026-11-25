@@ -2193,6 +2193,9 @@ fn a_private_home_does_not_admit_a_durable_desk() {
     shell.handle(Command::Run("window.newPrivate".into()));
     let profile = shell.windows.focused().unwrap().profile;
     assert!(shell.incognito_profile(profile));
+    assert!(shell.is_home_tab(front(&shell)));
+    shell.desk_refresh_selection(profile);
+    assert_eq!(shell.items_snapshot().unwrap().selected_desk_id, None);
     assert!(matches!(
         shell.desk_intent(DeskIntentV1::Create {
             title: "Private".into()
@@ -3533,11 +3536,118 @@ fn unnamed_desk_intents_use_the_same_title_limit_for_create_and_rename() {
 }
 
 #[test]
-fn the_first_saved_search_names_an_automatically_created_desk_in_both_projections() {
+fn bootstrap_prepares_a_desk_when_home_is_already_attached() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let mut shell = Shell::new(
+        Arc::new(FakeEngine::default()),
+        store,
+        Arc::new(FakeChrome),
+        Box::new(|_| {}),
+    );
+    shell.handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
+    shell.handle(Command::Home(Box::new(HomeCommand::Attach(
+        HomeMapsAttachment(Arc::new(FakeMaps::default())),
+    ))));
+    shell.handle(Command::Bootstrap);
+
+    assert!(shell.is_home_tab(front(&shell)));
+    assert!(shell.items_snapshot().unwrap().selected_desk_id.is_some());
+}
+
+#[test]
+fn showing_home_creates_and_projects_one_desk_for_the_space() {
+    use zephium_core::work::{
+        environment::{WorkEnvironmentCall, WorkEnvironmentReply},
+        port::{WorkReply, WorkRequest},
+    };
+
+    let (_directory, mut shell, _, _, seen) = durable_home_shell(Ok(MapKind::Place));
+    let first_space = shell.windows.focused().unwrap().space;
+    let first_desk = shell.items_snapshot().unwrap().selected_desk_id.unwrap();
+    let set_home = |mode: HomeMode| Command::SetAppSetting {
+        key: "home.mode".into(),
+        value: mode.as_setting().into(),
+    };
+    shell.handle(set_home(HomeMode::Classic));
+    shell.handle(Command::Space(Box::new(crate::SpaceCommand::Create {
+        name: "Other".into(),
+        look: Default::default(),
+    })));
+    let window = shell.windows.focused().unwrap();
+    let (profile, space) = (window.profile, window.space);
+    assert_ne!(space, first_space);
+    let list = |shell: &Shell| {
+        let WorkReply::Environment(WorkEnvironmentReply::Page {
+            works,
+            next: None,
+            selected,
+            held: 0,
+        }) = desk_fixture_call(
+            shell.store.as_ref(),
+            profile,
+            WorkRequest::Environment {
+                call: WorkEnvironmentCall::List {
+                    space,
+                    after: None,
+                    limit: 2,
+                },
+                space_available: true,
+                browser_available: false,
+                note_available: false,
+            },
+        )
+        .unwrap()
+        else {
+            panic!("expected a complete desk list");
+        };
+        (works, selected)
+    };
+
+    assert!(shell.store.flush());
+    shell.desk_refresh_selection(profile);
+    assert_eq!(shell.items_snapshot().unwrap().selected_desk_id, None);
+    assert_eq!(list(&shell), (Vec::new(), None));
+
+    shell.handle(Command::OpenUrl {
+        input: "https://example.com".into(),
+        new_tab: true,
+    });
+    shell.handle(set_home(HomeMode::Home));
+    assert!(!shell.is_home_tab(front(&shell)));
+    shell.desk_refresh_selection(profile);
+    assert_eq!(list(&shell), (Vec::new(), None));
+
+    seen.lock().unwrap().clear();
+    shell.handle(Command::Open);
+    assert!(shell.is_home_tab(front(&shell)));
+    let desk = shell.items_snapshot().unwrap().selected_desk_id.unwrap();
+    assert_ne!(desk, first_desk);
+    assert!(seen.lock().unwrap().iter().any(|event| {
+        matches!(event, Projection::Items(snapshot) if snapshot.selected_desk_id == Some(desk))
+    }));
+    shell.desk_refresh_selection(profile);
+    for destination in [first_space, space] {
+        shell.handle(Command::Space(Box::new(crate::SpaceCommand::Switch(
+            destination,
+        ))));
+    }
+    shell.handle(Command::Open);
+    assert_eq!(shell.items_snapshot().unwrap().selected_desk_id, Some(desk));
+    let (works, selected) = list(&shell);
+    assert_eq!(selected, Some(desk));
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].id, desk);
+    assert!(works[0].empty);
+}
+
+#[test]
+fn the_first_saved_search_names_the_prepared_desk_in_both_projections() {
     use zephium_ipc::desk::{DeskIntentV1 as Intent, DeskResponseV1 as Response};
 
     let (_directory, mut shell, _, _, seen) = durable_home_shell(Ok(MapKind::Place));
-    assert!(shell.desk_projection().is_none());
+    let prepared = shell.desk_projection().unwrap();
+    assert!(prepared.summary.unwrap().empty);
     seen.lock().unwrap().clear();
 
     let tab = front(&shell).to_string();
@@ -3558,6 +3668,7 @@ fn the_first_saved_search_names_an_automatically_created_desk_in_both_projection
     let records = receive.try_recv().unwrap().unwrap();
     assert!(records.unsaved.is_empty());
     let desk = records.desk.unwrap();
+    assert_eq!(desk.id, prepared.id);
     let summary = desk.summary.unwrap();
     assert_eq!(summary.id, desk.id);
     assert!(summary.title.is_empty());
@@ -5163,14 +5274,8 @@ fn a_search_after_leaving_classic_uses_the_desk_selected_in_work() {
 fn a_page_from_an_unsaved_map_cannot_report_kept_on_a_new_desk() {
     use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
 
-    let directory = tempfile::tempdir().unwrap();
-    let real = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
-    let (mut shell, _, _, _) = home_shell_with_store(Ok(MapKind::Place), real.clone());
-    shell.store = Arc::new(FakeStore {
-        desk_delegate: Some(real.clone()),
-        flush_result: Mutex::new(Some(false)),
-        ..Default::default()
-    });
+    let (_directory, mut shell, _, _) = review_desk_with_search();
+    let real = std::mem::replace(&mut shell.store, Arc::new(FakeStore::default()));
     let initial = run_from_home(&mut shell, "places near here", "search", false);
     assert_ne!(initial.outcome, OperationOutcome::Applied);
     let unsaved = shell.home_records().unwrap().unsaved;

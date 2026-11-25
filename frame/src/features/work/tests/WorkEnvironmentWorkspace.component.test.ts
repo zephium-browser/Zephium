@@ -238,7 +238,9 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
     input,
     state: { kind: "pending", work: "objective" },
   }));
-  vi.spyOn(environment, "edit").mockImplementation(async (edit) => {
+  const editEnvironment = vi.spyOn(environment, "edit").mockImplementation(async (edit) => {
+    if (edit.kind === "add" && edit.reference.kind === "artifact")
+      throw new Error("Result placement interrupted");
     expect(edit).toMatchObject({
       kind: "add",
       reference: { kind: "objective", objective: "objective" },
@@ -293,6 +295,8 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   expect(screen.container.querySelector(".approval")).toBeNull();
   const asking = structuredClone(projection.executions[0]!);
   asking.status = "running";
+  asking.artifacts = [];
+  asking.user_artifacts = [];
   asking.authorization = "user_directed_agent";
   asking.attempts = [{ id: "attempt", node: "node", status: "running", usage: null }];
   asking.spec.nodes[0]!.capability = {
@@ -318,7 +322,7 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   await expect
     .element(screen.getByRole("button", { name: "Under 150", exact: true }))
     .toBeVisible();
-  await expect.poll(() => composer?.placeholder).toBe("Add to this…");
+  await expect.poll(() => composer?.placeholder).toBe("What do you want to do?");
   expect(screen.container.querySelector(".bar-dock .agent-line .ask")).not.toBeNull();
   expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
@@ -388,6 +392,21 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   await expect
     .poll(() => screen.container.querySelector(".run-status")!.getBoundingClientRect().height)
     .toBeLessThan(60);
+  expect(editEnvironment.mock.calls).toEqual([
+    [{ kind: "add", reference: { kind: "objective", objective: "objective" }, area: null }],
+    [
+      {
+        kind: "add",
+        reference: {
+          kind: "artifact",
+          objective: "objective",
+          execution: "execution",
+          artifact: "artifact",
+        },
+        area: null,
+      },
+    ],
+  ]);
   await screen.unmount();
   environment.dispose();
   objective.dispose();

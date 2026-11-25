@@ -997,6 +997,8 @@ impl Shell {
         if key == "home.mode" || key == "tabs.new-page" {
             if home_was_on != self.home_on() {
                 self.desk_home_mode_changed();
+            } else {
+                self.desk_prepare_home();
             }
             self.home_keep_one_per_space();
             self.project_items();

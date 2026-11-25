@@ -34,34 +34,36 @@ test("all open tabs is consent for one request, shown in the desk Agent field", 
     url: "https://app.notion.com/p/Sprint-42",
   });
   const snapshot = deskSnapshot("Sprint", tab, profile);
+  const requests = ["first-objective", "second-objective"];
+  const elements = [...snapshot.elements];
   native.call.mockImplementation(
     mockDeskEnvironment(snapshot, (edit) => {
-      expect(edit).toMatchObject({
-        kind: "add",
-        reference: { kind: "objective", objective: "objective" },
-      });
       if (edit.kind !== "add") throw new Error("Expected the objective to be attached");
-      return {
-        elements: [
-          ...snapshot.elements,
-          { id: "objective-card", area: null, reference: edit.reference },
-        ],
-      };
+      expect(edit.reference).toEqual({ kind: "objective", objective: requests.shift() });
+      elements.push({ id: `request-${elements.length}`, area: null, reference: edit.reference });
+      return { elements: [...elements] };
     }),
   );
   const objective = workSession(profile);
   vi.spyOn(objective, "start").mockResolvedValue();
   vi.spyOn(objective, "open").mockResolvedValue(true);
-  vi.spyOn(objective, "create").mockImplementation(async (text) => {
-    objective.selected = "objective";
-    objective.projection = objectiveProjection(profile, text);
+  const create = vi.spyOn(objective, "create").mockImplementation(async (text) => {
+    const id = requests[0];
+    if (!id) return false;
+    const projection = objectiveProjection(profile, text);
+    objective.selected = id;
+    objective.projection = { ...projection, work: { ...projection.work, id } };
     return true;
   });
-  const begin = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) => ({
-    id: "operation",
-    input,
-    state: { kind: "pending", work: "objective" },
-  }));
+  const begin = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) =>
+    input.kind === "run"
+      ? {
+          id: input.command.command,
+          input,
+          state: { kind: "pending", work: input.command.work },
+        }
+      : null,
+  );
   const continueWith = vi.spyOn(objective, "continueWith").mockResolvedValue(true);
   const screen = await mountDesk(snapshot, [tab]);
   const field = await switchToAgent(screen);
@@ -93,16 +95,29 @@ test("all open tabs is consent for one request, shown in the desk Agent field", 
         expect.objectContaining({
           kind: "run",
           context: { environment: snapshot.id, items: [], tabs: true },
+          command: expect.objectContaining({ work: "first-objective" }),
         }),
         snapshot.id,
       ],
     ]);
   await expect.element(consent).not.toBeInTheDocument();
   await expect.element(field).toHaveValue("");
-  await field.fill("Summarize that");
+  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
+  await field.fill("Summarize the notes");
   await userEvent.keyboard("{Enter}");
-  await expect
-    .poll(() => continueWith.mock.calls)
-    .toEqual([["Summarize that", null, { desk: snapshot.id }]]);
+  await expect.element(screen.getByText("Summarize the notes", { exact: true })).toBeVisible();
+  await expect.element(field).toHaveValue("");
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(continueWith).not.toHaveBeenCalled();
+  expect(begin).toHaveBeenCalledTimes(2);
+  expect(begin).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "run",
+      command: expect.objectContaining({ work: "second-objective" }),
+    }),
+    snapshot.id,
+  );
+  expect(begin.mock.lastCall?.[0]).not.toHaveProperty("context");
+  await expect.element(consent).not.toBeInTheDocument();
   await screen.unmount();
 });

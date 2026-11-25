@@ -384,6 +384,7 @@ impl Shell {
             // chrome-visible profile that exists only in volatile Shell state.
             self.persist();
         }
+        self.desk_prepare_home();
     }
 
     pub(super) fn create_default_space(&mut self) -> Option<SpaceId> {

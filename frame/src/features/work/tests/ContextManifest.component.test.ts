@@ -69,6 +69,11 @@ test("the manifest previews exactly what Rust admitted and flags private context
   await expect.element(screen.getByText("Keyboard comparison")).toBeVisible();
   await expect.element(screen.getByText("shortened")).toBeVisible();
   await expect.element(screen.getByText("1.5 KB leaves the device.")).toBeVisible();
+  await screen.rerender({
+    selection: { ...selection, items: selection.items.map((item) => ({ ...item })) },
+  });
+  await expect.element(screen.getByText("Keyboard notes")).toBeVisible();
+  expect(native.preview).toHaveBeenCalledTimes(1);
   await screen.unmount();
 });
 

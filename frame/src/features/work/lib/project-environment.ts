@@ -26,10 +26,13 @@ import { settleNeeds } from "./run/needs";
 import { fileName } from "./work-files";
 import { isBareTitle, linkVideo, splitLinkTitle } from "./link-media";
 import { ownedView } from "./board/objects";
+import { DESK_ABSOLUTE, searchGroupId, searchHeadOffset } from "./project-desk-view";
+import type { CanvasSearchGroup } from "$shared/canvas";
 import { heldPage, humanPage, phaseLabel } from "./work-human";
 import { mediaUrl, pageFrameUrl } from "$domain/resources";
 import {
   clipText,
+  MIN_ELEMENT_PLACEMENT_HEIGHT,
   type PartNeed,
   type PartPage,
   type CanvasItem,
@@ -409,7 +412,11 @@ export function environmentView(snapshot: WorkEnvironmentSnapshot): CanvasView {
  * The bounds Rust holds a checkpoint to; one card outside them refuses the
  * whole save.
  */
-const PLACEMENT = { coordinate: 1_000_000, width: [120, 4096], height: [80, 4096] } as const;
+const PLACEMENT = {
+  coordinate: 1_000_000,
+  width: [120, 4096],
+  height: [MIN_ELEMENT_PLACEMENT_HEIGHT, 4096],
+} as const;
 const bounded = (value: number, min: number, max: number, fallback: number) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 function contractPlacement(place: WorkElementPlacement): WorkElementPlacement {
@@ -433,26 +440,44 @@ export function viewPlacements(
   stages: readonly WorkStage[],
   /** Blocks the person dragged since the canvas opened. */
   moved: ReadonlySet<string> = new Set(),
+  deskGroups?: readonly CanvasSearchGroup[],
 ): WorkElementPlacement[] {
   const boards = new Map<string, WorkStage>();
   for (const stage of stages) {
     for (const block of stage.board.blocks) boards.set(block.id, stage);
     for (const object of stage.objects) boards.set(object.id, stage);
   }
-  return snapshot.elements.map((element) => {
-    const previous = snapshot.view.placements.find((place) => place.element === element.id);
-    const point = view.positions[element.id];
+  const previousById = new Map(snapshot.view.placements.map((place) => [place.element, place]));
+  const groups = new Map(deskGroups?.map((group) => [group.id, group]));
+  return snapshot.elements.flatMap((element) => {
+    const previous = previousById.get(element.id);
+    const id =
+      deskGroups && element.reference.kind === "search"
+        ? searchGroupId(element.reference.search)
+        : element.id;
+    const point = view.positions[id];
+    const lane = laneElement(snapshot, element);
     const size = {
-      width: view.sizes?.[element.id]?.width ?? previous?.width ?? 280,
-      height: view.sizes?.[element.id]?.height ?? previous?.height ?? 160,
+      width: view.sizes?.[id]?.width ?? previous?.width ?? 280,
+      height: view.sizes?.[id]?.height ?? previous?.height ?? 160,
     };
-    if (!laneElement(snapshot, element))
+    if (deskGroups && !point) {
+      if (lane && element.reference.kind !== "objective" && previous?.revision !== BOARD_PIN)
+        return [];
+      return previous ?? [];
+    }
+    if (!lane || (deskGroups && element.reference.kind === "objective")) {
+      const group = groups.get(id);
+      const absolute = deskGroups && previous?.revision === DESK_ABSOLUTE;
+      const offset = group && absolute ? searchHeadOffset(group) : { x: 0, y: 0 };
       return contractPlacement({
         element: element.id,
-        x: point?.x ?? previous?.x ?? 0,
-        y: point?.y ?? previous?.y ?? 0,
+        x: point ? point.x + offset.x : (previous?.x ?? 0),
+        y: point ? point.y + offset.y : (previous?.y ?? 0),
         ...size,
+        ...(absolute ? { revision: DESK_ABSOLUTE } : {}),
       });
+    }
     const stage = boards.get(element.id);
     const target = stage?.targets[element.id];
     const pinned =
@@ -463,6 +488,7 @@ export function viewPlacements(
           !!target &&
           Math.hypot(point.x - target.x, point.y - target.y) > 2));
     if (!pinned) {
+      if (deskGroups && point) return contractPlacement({ element: element.id, ...point, ...size });
       const kept = previous?.revision === BOARD_PIN ? undefined : previous;
       return contractPlacement(kept ?? { element: element.id, x: 0, y: 0, ...size });
     }

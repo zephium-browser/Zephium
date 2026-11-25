@@ -6,8 +6,8 @@ use zephium_core::resources::{
 use zephium_core::work::{
     artifact::WorkArtifactDataV1,
     environment::{
-        WorkElementPlacement, WorkRelationKind, MAX_WORK_COORDINATE, WORK_PLACEMENT_LANE,
-        WORK_PLACEMENT_LEGACY, WORK_PLACEMENT_PIN,
+        WorkElementPlacement, WorkEnvironmentView, WorkRelationKind, MAX_WORK_COORDINATE,
+        WORK_PLACEMENT_LANE, WORK_PLACEMENT_LEGACY, WORK_PLACEMENT_PIN,
     },
     objects::{WorkListStyleV1, WorkSheetColumnKindV1, WorkSheetColumnV1},
 };
@@ -304,6 +304,54 @@ fn placement_survives_restart_replays_and_reuses_materialized_elements() {
     assert_eq!(readback.searches[0].placement, None);
     assert_eq!(readback.pages[0].placement, None);
     assert_eq!(state(&mut hub, &desk).elements.len(), 2);
+}
+
+#[test]
+fn work_checkpoint_repairs_an_existing_desk_placement() {
+    let (_dir, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 1, "Search");
+    let search = DeskThingRef::Search {
+        search: SearchId(1),
+    };
+    applied(
+        view(&mut hub, &desk, desk.view.revision, place(search, 5, 6)),
+        false,
+    );
+    let before = state(&mut hub, &desk).view;
+    let mut repaired = before.clone();
+    repaired.placements[0].x = 80;
+    repaired.placements[0].width = 360;
+    let checkpoint = |hub: &mut Hub, view: WorkEnvironmentView| {
+        environment(
+            hub,
+            P1,
+            WorkEnvironmentCall::Checkpoint {
+                id: desk.id,
+                expected: view.revision,
+                view,
+            },
+        )
+    };
+    let mut duplicate = repaired.clone();
+    duplicate.placements.push(repaired.placements[0].clone());
+    assert!(matches!(
+        checkpoint(&mut hub, duplicate),
+        Err(WorkError::Invalid)
+    ));
+    assert!(state(&mut hub, &desk).view.placements == before.placements);
+
+    checkpoint(&mut hub, repaired.clone()).unwrap();
+    assert!(state(&mut hub, &desk).view.placements == repaired.placements);
+    assert_eq!(
+        contents(&mut hub, &desk).searches[0].placement,
+        Some(DeskPoint { x: 80, y: 6 })
+    );
+    let mut legacy = state(&mut hub, &desk).view;
+    legacy.placements[0].revision = WORK_PLACEMENT_LEGACY;
+    legacy.placements[0].x = 0;
+    checkpoint(&mut hub, legacy).unwrap();
+    assert!(state(&mut hub, &desk).view.placements == repaired.placements);
 }
 
 #[test]

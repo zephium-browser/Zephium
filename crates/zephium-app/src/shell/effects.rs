@@ -73,6 +73,7 @@ impl Shell {
         native.record(self.relayout());
         self.maintain_views();
         self.reconcile_recent_tabs();
+        self.desk_prepare_home();
         self.project_items();
         self.project_private_if_changed();
         self.project_recently_closed_if_changed();

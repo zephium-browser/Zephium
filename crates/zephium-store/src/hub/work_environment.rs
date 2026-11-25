@@ -752,16 +752,20 @@ fn checkpoint(
     let digest = Sha256::digest(bytes);
     let (applied, replayed) = checkpoint_receipt(tx, &current, expected, &digest)?;
     if !replayed {
-        let desk: std::collections::BTreeMap<_, _> = current
+        let mut desk: std::collections::BTreeMap<_, _> = current
             .view
             .placements
             .iter()
             .filter(|place| place.revision == WORK_PLACEMENT_DESK_ABSOLUTE)
             .map(|place| (place.element, place.clone()))
             .collect();
+        // Only an explicit desk placement can replace one that already exists.
         view.placements.retain(|place| {
-            place.revision != WORK_PLACEMENT_DESK_ABSOLUTE && !desk.contains_key(&place.element)
+            (place.revision == WORK_PLACEMENT_DESK_ABSOLUTE) == desk.contains_key(&place.element)
         });
+        for place in &view.placements {
+            desk.remove(&place.element);
+        }
         view.placements.extend(desk.into_values());
         current.view = view;
         current.view.revision = applied;

@@ -67,7 +67,7 @@
       "css": 1612
     },
     "lazy:features/home/components/HomeCanvas.svelte": {
-      "js": 275839,
+      "js": 275940,
       "css": 40344
     },
     "lazy:features/home/components/HomeFrame.svelte": {
@@ -79,7 +79,7 @@
       "css": 23297
     },
     "lazy:features/home/components/HomeSearchGroups.svelte": {
-      "js": 30172,
+      "js": 30246,
       "css": 0
     },
     "lazy:features/home/components/MadeSheet.svelte": {
@@ -479,11 +479,11 @@
       "css": 1659
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 398248,
+      "js": 398210,
       "css": 112670
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
-      "js": 631365,
+      "js": 636355,
       "css": 54054
     },
     "lazy:features/work/components/WorkFileInspector.svelte": {

@@ -341,10 +341,38 @@ impl Shell {
             return;
         }
         if !self.home.desks.verified.contains_key(&profile) {
+            // A newly shown profile may still be waiting for its first session write.
+            if self
+                .windows
+                .focused()
+                .is_some_and(|window| self.desk_home_in_front(window))
+            {
+                let _ = self
+                    .store
+                    .flush_until(std::time::Instant::now() + DESK_STORE_TIMEOUT);
+            }
             self.desk_reconcile(profile);
         } else if self.home.desks.active.is_none() {
             self.desk_refresh_selection(profile);
         }
+    }
+
+    pub(super) fn desk_prepare_home(&mut self) {
+        if self.windows.focused().is_some_and(|window| {
+            self.desk_home_in_front(window)
+                && self.selected_desk(window.profile, window.space).is_none()
+        }) {
+            self.desk_hydrate();
+        }
+    }
+
+    fn desk_home_in_front(&self, window: &Window) -> bool {
+        window.kind == WindowKind::Main
+            && self.desk_profile(window.profile)
+            && self.active_browser_page().is_none()
+            && window.active.is_some_and(|tab| {
+                self.is_home_tab(tab) && self.item_in_scope(tab, window.profile, window.space)
+            })
     }
 
     pub(super) fn desk_home_mode_changed(&mut self) {
@@ -1465,7 +1493,15 @@ impl Shell {
             self.desk_reconcile(profile);
             return;
         }
-        let _ = self.desk_read_selection(profile, space);
+        if matches!(self.desk_read_selection(profile, space), Ok(None))
+            && self.windows.focused().is_some_and(|window| {
+                (window.profile, window.space) == (profile, space)
+                    && self.desk_home_in_front(window)
+            })
+            && self.selected_desk(profile, space).is_none()
+        {
+            let _ = self.desk_create(profile, space, String::new());
+        }
     }
 
     fn desk_read_selection(

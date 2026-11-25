@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { tabFixture } from "$shared/testing/fixtures";
+import { models } from "$shared/testing/work-models";
 import type { WorkEnvironmentEdit } from "$shared/ipc/bindings";
 import {
   agentField,
@@ -11,10 +12,14 @@ import {
 } from "./desk-workspace-fixtures";
 import { mockDeskEnvironment } from "./desk-workspace-mocks";
 
-const native = vi.hoisted(() => ({ call: vi.fn(), preview: vi.fn() }));
+const native = vi.hoisted(() => ({ call: vi.fn(), preview: vi.fn(), models: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockDeskBindings } = await import("./desk-workspace-mocks");
-  return mockDeskBindings({ workCall: native.call, workContextPreview: native.preview });
+  return mockDeskBindings({
+    workCall: native.call,
+    workContextPreview: native.preview,
+    workModels: native.models,
+  });
 });
 
 afterEach(disposeDeskShell);
@@ -24,6 +29,12 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
   const tab = tabFixture({ id: "tab-1", title: "Keychron K2", url: "https://example.com/" });
   const snapshot = deskSnapshot("Keyboards", tab);
   const element = snapshot.elements[0]!.id;
+  let finishModelRead!: () => void;
+  const modelRead = new Promise<void>((resolve) => (finishModelRead = resolve));
+  native.models.mockImplementation(async (profile: string) => {
+    await modelRead;
+    return { ...models({}), profile };
+  });
   const intents: WorkEnvironmentEdit[] = [];
   native.call.mockImplementation(
     mockDeskEnvironment(snapshot, (edit) => {
@@ -80,7 +91,9 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
   const contextLabel = { name: "Using the selected object as context", exact: true };
   await expect.element(screen.getByRole("button", contextLabel)).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect.element(agentField(screen)).toHaveFocus();
+  const field = agentField(screen);
+  await expect.element(field).toHaveFocus();
+  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
   const tools = await agentTools(screen);
   const chip = tools.getByRole("button", contextLabel);
   await expect.element(chip).toBeEnabled();
@@ -88,7 +101,14 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
     environment: snapshot.id,
     items: [{ element, revision: expect.stringMatching(/^[a-f0-9]{64}$/u) }],
   });
+  const chipRight = chip.element().getBoundingClientRect().right;
+  finishModelRead();
+  await expect
+    .element(tools.getByRole("button", { name: "Add a model key", exact: true }))
+    .toBeVisible();
+  expect(chip.element().getBoundingClientRect().right).toBeCloseTo(chipRight, 0);
   await chip.click();
+  await expect.element(chip).toHaveAttribute("aria-expanded", "true");
   const details = tools.getByText("Decision", { exact: true });
   await expect.element(details).toBeVisible();
   await expect
@@ -101,6 +121,7 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
     })
     .toBe(true);
   await chip.click();
+  await expect.element(details).not.toBeInTheDocument();
   await card.click();
   await screen.getByRole("button", { name: "Unchoose", exact: true }).click();
   await expect.poll(() => intents.at(-1)).toEqual({ kind: "undecide", element });

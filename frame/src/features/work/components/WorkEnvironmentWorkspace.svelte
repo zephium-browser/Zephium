@@ -83,14 +83,16 @@
     laneElement,
     measurer,
     ownPlaces,
+    requestTextSize,
   } from "../lib/project-environment-board";
   import type { BoardActions, DraftEdit } from "../lib/canvas-context";
   import { OwnedObjects, blankObject } from "$domain/resources";
   import { ownedView } from "../lib/board/objects";
-  import { objectHeight, objectWidth } from "../lib/board/object-size";
+  import { ownedObjectSize } from "../lib/card-size";
+  import { deskView, searchGroupId } from "../lib/project-desk-view";
   import type { DraftView, ObjectActions, ObjectView, OwnedData } from "../lib/board/types";
   import { objectIcon, objectLabel } from "../lib/object-kind";
-  import { clipText, defaultSize } from "../lib/canvas-model";
+  import { clipText, defaultSize, validViewport } from "../lib/canvas-model";
   import { homePath } from "../lib/work-files";
   import { youtubeId } from "../lib/link-media";
   import { resultPlan } from "../lib/plan-steps";
@@ -126,7 +128,7 @@
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
   import { CanvasPlacing } from "../lib/workspace/placing.svelte";
-  import { bounds, dropSpot, freeSpot } from "$shared/canvas";
+  import { bounds, dropSpot, freeSpot, toCanvas } from "$shared/canvas";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
@@ -251,10 +253,11 @@
     ) => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
-    settle: (id: string, span?: number) => void;
+    settle: (id: string, span?: number, request?: string) => void;
     followAgent: () => boolean;
   }>();
   let selectedIds = $state.raw<string[]>([]);
+  let canvasSelection = $state.raw<string[]>([]);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
   const contextSel = $derived(
@@ -854,9 +857,11 @@
       return !snapshot || !aiEnabled || !agentEnabled;
     },
     get placeholder() {
-      return activeExecution
+      return composerObjective &&
+        objectiveSession?.projection?.work.id === composerObjective &&
+        activeExecution
         ? m.work_composer_steer()
-        : runningObjective
+        : composerObjective
           ? m.work_composer_continue()
           : m.work_composer_start();
     },
@@ -879,11 +884,17 @@
     return () => report?.(null);
   });
   function placingCentre() {
-    const bounds = cardBounds;
-    return bounds
-      ? (canvasRef?.flowPosition(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) ??
-          null)
-      : null;
+    const rect = cardHost?.getBoundingClientRect();
+    if (!rect) return null;
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + (rect.height + insetTop - dockHeight) / 2;
+    const flow = canvasRef?.flowPosition(x, y);
+    if (flow || !session.desk) return flow ?? null;
+    const current = snapshot;
+    const draft = session.viewDraft;
+    const view = draft && draft.id === current?.id ? draft.view : current?.view;
+    const viewport = view && validViewport({ x: view.x, y: view.y, zoom: view.zoom_milli / 1000 });
+    return toCanvas({ x, y }, { x: rect.left, y: rect.top }, viewport ?? { x: 0, y: 0, zoom: 1 });
   }
   const placing = new CanvasPlacing({
     session: () => session,
@@ -940,9 +951,15 @@
       search,
     })),
   );
+  const projections = $derived.by(() => {
+    const live = objectiveSession?.projection;
+    return session.desk && live && !context.objectives.has(live.work.id)
+      ? new Map([...context.objectives, [live.work.id, live]])
+      : context.objectives;
+  });
   const baseItems = $derived(
     snapshot
-      ? environmentItems(snapshot, tabs, context.notes, context.objectives, context.media, owned)
+      ? environmentItems(snapshot, tabs, context.notes, projections, context.media, owned)
       : [],
   );
   let planGeometry = $state.raw<CanvasView>({
@@ -1004,14 +1021,26 @@
    * The person's own arrangement as it stands now: the unsaved one while a
    * save is pending, so a save that lands late never puts a card back.
    */
-  const ownView = $derived(
-    snapshot
-      ? environmentView(
-          session.viewDraft?.id === snapshot.id
-            ? { ...snapshot, view: session.viewDraft.view }
-            : snapshot,
-        )
-      : undefined,
+  let requestPlacement = $state.raw<{ objective: string; at: Rect }>();
+  const ownView = $derived.by(() => {
+    if (!snapshot) return undefined;
+    const saved =
+      session.viewDraft?.id === snapshot.id
+        ? { ...snapshot, view: session.viewDraft.view }
+        : snapshot;
+    const view = environmentView(saved);
+    if (!session.desk) return view;
+    const at = requestPlacement;
+    const element = at && elementFor(saved, { kind: "objective", objective: at.objective });
+    return deskView(saved, view, baseItems, groups, element && at && { id: element.id, at: at.at });
+  });
+  const searchRects = $derived(
+    Object.fromEntries(
+      groups.map((group) => [
+        group.id,
+        { ...group.box, ...(session.desk ? ownView?.positions[group.id] : undefined) },
+      ]),
+    ),
   );
   /** What the person placed and the canvas draws, as the runs must leave it: their cards and areas. */
   let ownRectsKey = "";
@@ -1022,7 +1051,8 @@
           ...Object.fromEntries(
             results.items.flatMap((item) => {
               const at = ownView.positions[item.id];
-              if (!at || item.type === "objective" || item.type === "request") return [];
+              if (!at || item.type === "request") return [];
+              if (item.type === "objective" && !session.desk) return [];
               return [[item.id, { ...at, ...(ownView.sizes?.[item.id] ?? defaultSize(item)) }]];
             }),
           ),
@@ -1042,11 +1072,9 @@
   /** Every request of the canvas as a band: its words, its branches, its result. */
   const stages = $derived(
     snapshot
-      ? environmentStages(snapshot, context.objectives, {
-          around: {
-            ...ownRects,
-            ...Object.fromEntries(groups.map((group) => [group.id, group.box])),
-          },
+      ? environmentStages(snapshot, projections, {
+          around: { ...ownRects, ...searchRects },
+          ...(session.desk && ownView ? { deskPositions: ownView.positions } : {}),
           recorded: recordedPages,
           pictures: elementPictures(snapshot, context.media),
           fetched: fetchedPictures(snapshot, context.media),
@@ -1129,7 +1157,29 @@
   });
   // A run that ends while the person follows it shows them its result's top if it is out of view.
   let wasLive = new Set<string>();
+  let sentFromDesk = $state<string | null>(null);
+  let liveDeskRun: string | undefined;
   $effect(() => {
+    if (session.desk) {
+      const stage = stages.findLast((entry) => entry.objective === objectiveSession?.selected);
+      const execution = stage?.executions.at(-1);
+      const sent = sentFromDesk;
+      const canvas = canvasRef;
+      if (!stage || !execution) return;
+      if (stage.live) {
+        liveDeskRun = execution;
+        return;
+      }
+      if (liveDeskRun !== execution && sent !== stage.objective) return;
+      // The organizer can attach the answer after the execution has settled.
+      const result =
+        stage.reply?.id ?? stage.objects.find((object) => stage.targets[object.id])?.id;
+      if (!canvas || !result) return;
+      liveDeskRun = undefined;
+      if (sent === stage.objective) sentFromDesk = null;
+      if (canvas.followAgent()) canvas.settle(result, resultSpan(stage), stage.card);
+      return;
+    }
     const now = new Set(stages.filter((stage) => stage.live).map((stage) => stage.card));
     untrack(() => {
       for (const card of wasLive) {
@@ -1310,7 +1360,7 @@
   });
   $effect(() => {
     const current = snapshot;
-    const objectives = context.objectives;
+    const objectives = projections;
     if (!current || session.pending || session.loading) return;
     for (const element of current.elements) {
       if (element.reference.kind !== "objective") continue;
@@ -1327,6 +1377,7 @@
       const anchor = place ? { x: place.x, y: place.y } : { x: 80, y: 120 };
       void untrack(() =>
         organize(projection, execution, anchor)
+          .catch(() => false)
           .then((through) => {
             if (through) delete stalled[execution.id];
             else stalled[execution.id] = session.snapshot?.revision ?? current.revision;
@@ -1380,6 +1431,10 @@
     }
     const placed = session.snapshot;
     if (!placed) return false;
+    if (session.desk) {
+      void pictureQueue.run();
+      return true;
+    }
     const placements = plan.adds.flatMap((add) => {
       const element = elementFor(placed, add.reference);
       return element
@@ -1857,7 +1912,7 @@
   const canvasView = $derived.by(() => {
     if (!snapshot || !ownView) return undefined;
     const own = ownView;
-    const groupPositions = Object.fromEntries(groups.map(({ id, box }) => [id, box]));
+    const groupPositions = searchRects;
     const placed = {
       ...plannedGeometry.positions,
       ...planGeometry.positions,
@@ -1901,7 +1956,13 @@
     session.remoteView
       ? {
           sequence: session.remoteView.sequence,
-          view: environmentView({ ...snapshot!, view: session.remoteView.view }),
+          view: session.desk
+            ? {
+                ...environmentView({ ...snapshot!, view: session.remoteView.view }),
+                positions: {},
+                sizes: {},
+              }
+            : environmentView({ ...snapshot!, view: session.remoteView.view }),
         }
       : undefined,
   );
@@ -1989,6 +2050,7 @@
     );
     if (!canvas || !card || !items.some((item) => item.id === card.id)) return;
     revealObjective = null;
+    inspected = card.id;
     void canvas.focusCard(card.id);
   });
   $effect(() => {
@@ -2020,6 +2082,7 @@
               : objectives.at(-1)!;
       objectiveSession = resumed;
       void resumed.start().then(async () => {
+        if (sending) return;
         if (!inScope() || !(await resumed.open(wanted)) || !inScope()) return;
         if (linked && wanted === linked.objective) {
           revealObjective = wanted;
@@ -2100,14 +2163,13 @@
     const id = await owned.create(title, data);
     if (!id || environment !== session.snapshot?.id) return;
     const view = ownedView(id, title, data);
-    const width = view ? objectWidth(view).ideal : 400;
-    const size = { width, height: view ? Math.round(objectHeight(view, width)) + 48 : 240 };
+    const size = view ? ownedObjectSize(view) : { width: 400, height: 240 };
     await placing.place({ kind: "resource", resource: id }, "object", clearSpot(null, size), size);
   }
   /** What stands on the canvas now, one thing left out: the runs and every placed item. */
-  function taken(except: string | null) {
+  function taken(except: string | null, includeLanes = true) {
     const view = canvasView;
-    const rects = stages.map((stage) => stage.lane.box);
+    const rects = includeLanes ? stages.map((stage) => stage.lane.box) : [];
     if (!view) return rects;
     for (const item of items) {
       if (item.id === except || item.type === "agent") continue;
@@ -2133,7 +2195,7 @@
     if (!current || (id && (!element || laneElement(current, element)))) return null;
     const spot = dropSpot(rect, [
       ...stages.flatMap((stage) => Object.values(stage.lane.rects)),
-      ...groups.map((group) => group.box),
+      ...Object.values(searchRects),
     ]);
     if (!spot) return null;
     putClear = true;
@@ -2203,23 +2265,44 @@
           element.reference.objective === objectiveSession?.selected,
       ),
   );
-  /** One field, one meaning: the first message starts the work, the rest continue it. */
+  function objectiveForCard(id: string | null) {
+    if (!id) return null;
+    const stage = stages.find((stage) => stage.card === id || stage.reply?.id === id);
+    const reference = snapshot?.elements.find((element) => element.id === id)?.reference;
+    return stage?.objective ?? (reference?.kind === "objective" ? reference.objective : null);
+  }
+  const composerObjective = $derived(
+    session.desk
+      ? canvasSelection.length < 2
+        ? objectiveForCard(canvasSelection[0] ?? inspected)
+        : null
+      : runningObjective
+        ? (objectiveSession?.selected ?? null)
+        : null,
+  );
   let blockSaveFailed = $state(false);
   async function send() {
     if (!aiEnabled || !agentEnabled) return m.desk_agent_refused_ai_off();
     const text = session.composer.trim();
     if (!text || busy || sending || !inScope()) return null;
     if (!snapshot) return m.desk_agent_refused_busy();
+    const target = session.objectiveSubmission ? null : composerObjective;
+    const near = session.desk ? placingCentre() : null;
     sending = true;
     try {
       blockSaveFailed = !(await owned.flushAll());
       if (blockSaveFailed || !inScope()) return m.desk_agent_refused_busy();
-      const current = objectiveSession;
-      if (runningObjective && current) {
+      if (target) {
+        const current = workSession(session.profile);
+        objectiveSession = current;
         const context = contextSel;
         const submitted = await session.prepareComposer();
         if (!submitted || !inScope() || submitted.text.trim() !== text)
           return m.desk_agent_refused_busy();
+        await current.start();
+        if (current.projection?.work.id !== target && !(await current.open(target)))
+          return m.work_request_failed();
+        if (!inScope() || current.projection?.work.id !== target) return m.work_request_failed();
         openTabs = false;
         const accepted = activeExecution
           ? await current.steer(text)
@@ -2228,12 +2311,12 @@
         if (inScope()) await session.clearComposer(submitted);
         return null;
       }
-      return (await createObjective()) ? null : m.work_request_failed();
+      return (await createObjective(near)) ? null : m.work_request_failed();
     } finally {
       sending = false;
     }
   }
-  async function createObjective(): Promise<boolean> {
+  async function createObjective(near: CanvasPosition | null): Promise<boolean> {
     if (!session.composer.trim() || objectivePending || busy || !inScope()) return false;
     const current = workSession(session.profile);
     if (!current) return false;
@@ -2274,6 +2357,14 @@
           (element) =>
             element.reference.kind === "objective" && element.reference.objective === objectiveId,
         );
+        if (!attached && near && requestPlacement?.objective !== objectiveId) {
+          const size = requestTextSize(submission.objective, false);
+          const spot = freeSpot(near, size, taken(null, false));
+          requestPlacement = {
+            objective: objectiveId,
+            at: { ...size, x: spot.x - size.width / 2, y: spot.y - size.height / 2 },
+          };
+        }
         // A quiet save of the arrangement may be in flight: it lands first.
         if (!attached && !(await session.flushView())) return false;
         if (
@@ -2313,10 +2404,14 @@
       if (!inScope() || !(await current.open(objectiveId)) || !inScope()) return false;
       const basis = current.projection?.work;
       if (current.selected !== objectiveId || basis?.id !== objectiveId) return false;
+      if (session.desk) sentFromDesk = objectiveId;
       const accepted = await current.run(submission.context, { desk: session.desk });
       session.objectiveToAttach = null;
       session.objectiveSubmission = null;
-      if (!accepted) return false;
+      if (!accepted) {
+        if (sentFromDesk === objectiveId) sentFromDesk = null;
+        return false;
+      }
       openTabs = false;
       if (inScope()) await session.clearComposer(submission.composer);
       return true;
@@ -2369,7 +2464,7 @@
             ]
           : [];
       }),
-      placements: viewPlacements(snapshot, view, stages, moved),
+      placements: viewPlacements(snapshot, view, stages, moved, session.desk ? groups : undefined),
     };
     if (
       JSON.stringify({ ...next, revision: "" }) !==
@@ -2454,10 +2549,10 @@
       !next ||
       !canvas ||
       next.serial === revealed ||
-      !groups.some((group) => group.id === `desk-search:${next.search}`)
+      !groups.some((group) => group.id === searchGroupId(next.search))
     )
       return;
-    if (canvas.revealSearch(`desk-search:${next.search}`)) revealed = next.serial;
+    if (canvas.revealSearch(searchGroupId(next.search))) revealed = next.serial;
   });
   $effect(() => {
     const canvas = canvasRef;
@@ -2470,7 +2565,7 @@
   });
   $effect(() => {
     const box = bounds([
-      ...groups.map((group) => group.box),
+      ...Object.values(searchRects),
       ...stages.map((stage) => stage.lane.box),
       ...Object.values(ownRects),
     ]);
@@ -2497,6 +2592,9 @@
     untrack(() => {
       if (shownProject !== undefined && id !== shownProject) {
         inspected = null;
+        canvasSelection = [];
+        requestPlacement = undefined;
+        sentFromDesk = null;
         lifted = null;
         panel = null;
       }
@@ -2673,6 +2771,7 @@
         disabled={objectivePending || !!session.objectiveSubmission}
         onremove={() => (openTabs = false)}
       />{/if}
+    {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
     {#if contextSel?.items.length}
       <ContextManifest
         profile={session.profile}
@@ -2681,7 +2780,6 @@
         opens="down"
       />
     {/if}
-    {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
     <BarTool icon={Mic01Icon} label={m.voice_start()} onclick={() => composer.dictate()} />
     {#if dictating}
       {#await loadVoice() then { default: Voice }}<Voice
@@ -2723,6 +2821,7 @@
               }}
               {remoteView}
               {authoritative}
+              deskLayout={!!session.desk}
               expose={(api) => (canvasRef = api)}
               board={boardActions}
               work={(objective: string) =>
@@ -2747,6 +2846,7 @@
               onopen={openLift}
               onopenlink={openCitation}
               onselectionchange={(ids: string[]) => {
+                canvasSelection = ids;
                 selectedIds = ids.filter((id) => authoritative.has(id));
                 searchSelection = ids.filter((id) => groups.some((group) => group.id === id));
                 if (!ids.length) inspected = null;

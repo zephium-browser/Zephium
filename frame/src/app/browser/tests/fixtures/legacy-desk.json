@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "id": "legacy-desk",
+  "profile": "profile-a",
+  "space": "space-a",
+  "title": "Example desk",
+  "lifecycle": "active",
+  "revision": "20",
+  "elements": [
+    {
+      "id": "old-request",
+      "reference": {
+        "kind": "objective",
+        "objective": "01M00000000000000000000001"
+      },
+      "area": null
+    },
+    {
+      "id": "first-note",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "first-note-resource",
+        "resource_kind": "note"
+      },
+      "area": null
+    },
+    {
+      "id": "first-table",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "first-table-resource",
+        "resource_kind": "table"
+      },
+      "area": null
+    },
+    {
+      "id": "sample-checklist",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "sample-checklist-resource",
+        "resource_kind": "checklist"
+      },
+      "area": null
+    },
+    {
+      "id": "saved-search",
+      "reference": {
+        "kind": "search",
+        "search": "sample-search"
+      },
+      "area": null
+    },
+    {
+      "id": "second-table",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "second-table-resource",
+        "resource_kind": "table"
+      },
+      "area": null
+    },
+    {
+      "id": "first-calendar",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "first-calendar-resource",
+        "resource_kind": "calendar"
+      },
+      "area": null
+    },
+    {
+      "id": "second-note",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "second-note-resource",
+        "resource_kind": "note"
+      },
+      "area": null
+    },
+    {
+      "id": "schedule-request",
+      "reference": {
+        "kind": "objective",
+        "objective": "01M00000000000000000000002"
+      },
+      "area": null
+    },
+    {
+      "id": "second-calendar",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "second-calendar-resource",
+        "resource_kind": "calendar"
+      },
+      "area": null
+    },
+    {
+      "id": "third-note",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "third-note-resource",
+        "resource_kind": "note"
+      },
+      "area": null
+    },
+    {
+      "id": "fourth-note",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "fourth-note-resource",
+        "resource_kind": "note"
+      },
+      "area": null
+    },
+    {
+      "id": "second-checklist",
+      "reference": {
+        "kind": "desk_resource",
+        "resource": "second-checklist-resource",
+        "resource_kind": "checklist"
+      },
+      "area": null
+    },
+    {
+      "id": "schedule-answer",
+      "reference": {
+        "kind": "artifact",
+        "objective": "01M00000000000000000000002",
+        "execution": "schedule-run-1",
+        "artifact": "schedule-answer-artifact"
+      },
+      "area": null
+    },
+    {
+      "id": "schedule-plan",
+      "reference": {
+        "kind": "artifact",
+        "objective": "01M00000000000000000000002",
+        "execution": "schedule-run-1",
+        "artifact": "schedule-plan-artifact"
+      },
+      "area": null
+    },
+    {
+      "id": "schedule-checklist",
+      "reference": {
+        "kind": "artifact",
+        "objective": "01M00000000000000000000002",
+        "execution": "schedule-run-1",
+        "artifact": "schedule-checklist-artifact"
+      },
+      "area": null
+    },
+    {
+      "id": "old-follow-up-answer",
+      "reference": {
+        "kind": "artifact",
+        "objective": "01M00000000000000000000002",
+        "execution": "schedule-run-2",
+        "artifact": "old-follow-up-answer-artifact"
+      },
+      "area": null
+    }
+  ],
+  "areas": [],
+  "view": {
+    "revision": "30",
+    "x": 279,
+    "y": 143,
+    "zoom_milli": 200,
+    "placements": [
+      {
+        "element": "old-request",
+        "x": 0,
+        "y": 0,
+        "width": 320,
+        "height": 80
+      },
+      {
+        "element": "saved-search",
+        "x": 0,
+        "y": 0,
+        "width": 280,
+        "height": 160
+      },
+      {
+        "element": "schedule-request",
+        "x": 0,
+        "y": 0,
+        "width": 320,
+        "height": 80
+      },
+      {
+        "element": "schedule-answer",
+        "x": 0,
+        "y": 0,
+        "width": 1564,
+        "height": 461
+      },
+      {
+        "element": "schedule-plan",
+        "x": 0,
+        "y": 0,
+        "width": 584,
+        "height": 577
+      },
+      {
+        "element": "schedule-checklist",
+        "x": 0,
+        "y": 0,
+        "width": 680,
+        "height": 331
+      },
+      {
+        "element": "old-follow-up-answer",
+        "x": 0,
+        "y": 2664,
+        "width": 420,
+        "height": 300
+      },
+      {
+        "element": "first-note",
+        "x": 232,
+        "y": 120,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "first-table",
+        "x": 168,
+        "y": -248,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "sample-checklist",
+        "x": 389,
+        "y": 245,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "second-table",
+        "x": 224,
+        "y": -496,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "first-calendar",
+        "x": 184,
+        "y": -728,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "second-note",
+        "x": 504,
+        "y": 1000,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "second-calendar",
+        "x": 664,
+        "y": 928,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "third-note",
+        "x": 488,
+        "y": 992,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "fourth-note",
+        "x": 488,
+        "y": 992,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      },
+      {
+        "element": "second-checklist",
+        "x": 496,
+        "y": 992,
+        "width": 120,
+        "height": 80,
+        "revision": 4
+      }
+    ]
+  }
+}

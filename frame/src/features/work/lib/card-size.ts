@@ -233,6 +233,11 @@ export function requestSize(text: string, action = false): CanvasSize {
   return { width: 300, height: clamp(12 + lines * LINE.body + 12 + (action ? 28 : 0), 80, 240) };
 }
 
+export function ownedObjectSize(view: Parameters<typeof objectWidth>[0]): CanvasSize {
+  const width = objectWidth(view).ideal;
+  return { width, height: Math.round(objectHeight(view, width)) + 48 };
+}
+
 export function defaultSize(item: CanvasItem): CanvasSize {
   if (item.artifact) return resultSize(item.title, item.artifact, !!item.actionLabel);
   switch (item.type) {

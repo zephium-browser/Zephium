@@ -387,6 +387,7 @@ impl Shell {
             let _ = self.relayout();
             self.project_browser_page_if_changed();
         } else {
+            self.desk_prepare_home();
             self.project_browser_page();
         }
     }

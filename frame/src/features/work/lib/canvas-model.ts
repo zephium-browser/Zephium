@@ -333,6 +333,7 @@ export const isAreaNode = (node: WorkNode): node is Node<AreaData, "area"> => no
 export const isItemNode = (node: WorkNode): node is WorkItemNode => node.type === "work";
 export const isAgentNode = (node: WorkNode): node is AgentNode => node.type === "agent";
 const DEFAULT_AREA: CanvasSize = { width: 640, height: 420 };
+export const MIN_ELEMENT_PLACEMENT_HEIGHT = 80;
 /** The agent's orb; its caption hangs outside the node. */
 const MARK_SIZE = 24;
 const validPosition = (p: CanvasPosition | undefined): p is CanvasPosition =>
@@ -347,7 +348,7 @@ const validSize = (s: CanvasSize | undefined): s is CanvasSize =>
   Number.isInteger(s.height) &&
   s.width >= 120 &&
   s.width <= 4096 &&
-  s.height >= 80 &&
+  s.height >= MIN_ELEMENT_PLACEMENT_HEIGHT &&
   s.height <= 4096;
 const validAreaSize = (s: CanvasSize | undefined): s is CanvasSize =>
   !!s &&
@@ -443,6 +444,7 @@ export function reconcileNodes(
   areaPlacements: Readonly<Record<string, CanvasPosition & CanvasSize>> = {},
   /** The positions the last call was given: a card follows only a place that changed. */
   before: Readonly<Record<string, CanvasPosition>> = positions,
+  beforeSizes?: Readonly<Record<string, CanvasSize>>,
 ): WorkNode[] {
   const existing = new Map(previous.map((node) => [node.id, node]));
   const areaNodes: Node<AreaData, "area">[] = areas.map((area, index) => {
@@ -534,9 +536,10 @@ export function reconcileNodes(
         JSON.stringify(node.data.size) === JSON.stringify(item.size);
       // The agent follows its work; a card follows its lane when the lane moves it.
       const target = positions[item.id];
+      const current = parent && beforeSizes ? absolutePosition(node, previous) : node.position;
       const followed =
         !!item.agent ||
-        (!parent &&
+        ((!parent || beforeSizes) &&
           !!target &&
           (before[item.id]?.x !== target.x || before[item.id]?.y !== target.y));
       const kept = target;
@@ -544,8 +547,14 @@ export function reconcileNodes(
         followed &&
         validPosition(kept) &&
         !node.dragging &&
-        (node.position.x !== kept.x || node.position.y !== kept.y);
-      if (same && !relocated) return node;
+        (current.x !== kept.x || current.y !== kept.y);
+      const restored = beforeSizes && sizes[item.id];
+      const beforeSize = beforeSizes?.[item.id];
+      const resize =
+        restored &&
+        (beforeSize?.width !== restored.width || beforeSize?.height !== restored.height) &&
+        (node.width !== restored.width || node.height !== restored.height);
+      if (same && !relocated && !resize) return node;
       if (isAgentNode(node))
         return {
           ...node,
@@ -558,12 +567,14 @@ export function reconcileNodes(
       const was = defaultSize(node.data);
       const grown = item.size
         ? item.size
-        : !same &&
-            !Object.hasOwn(sizes, item.id) &&
-            node.width === was.width &&
-            node.height === was.height
-          ? defaultSize(item)
-          : undefined;
+        : resize
+          ? restored
+          : !same &&
+              !Object.hasOwn(sizes, item.id) &&
+              node.width === was.width &&
+              node.height === was.height
+            ? defaultSize(item)
+            : undefined;
       const size = grown ? { width: grown.width, height: grown.height } : {};
       if (!reparented)
         return {
@@ -572,7 +583,13 @@ export function reconcileNodes(
           ...(item.search ? { draggable: item.search.draggable } : {}),
           data: item,
           ariaLabel: `${item.title}. ${item.status}`,
-          ...(relocated ? { position: { ...kept! } } : {}),
+          ...(relocated
+            ? {
+                position: parent
+                  ? { x: kept.x - parent.position.x, y: kept.y - parent.position.y }
+                  : { ...kept },
+              }
+            : {}),
         };
       const absolute = absolutePosition(node, previous);
       return {
@@ -609,16 +626,7 @@ export function reconcileNodes(
       ? { x: absolute.x - parent.position.x, y: absolute.y - parent.position.y }
       : absolute;
     const size = item.size ?? sizes[item.id];
-    const restoredSize =
-      size &&
-      Number.isInteger(size.width) &&
-      Number.isInteger(size.height) &&
-      size.width >= 120 &&
-      size.width <= 4096 &&
-      size.height >= 80 &&
-      size.height <= 4096
-        ? size
-        : undefined;
+    const restoredSize = validSize(size) ? size : undefined;
     return {
       id: item.id,
       type: "work",

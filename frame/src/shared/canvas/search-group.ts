@@ -6,6 +6,7 @@ export type CanvasSearchGroup = {
   label: string;
   box: Rect;
   head: Rect;
+  stops: readonly string[];
   draggable: boolean;
   draw: Snippet<[id: string]>;
   place: (x: number, y: number) => Promise<boolean>;

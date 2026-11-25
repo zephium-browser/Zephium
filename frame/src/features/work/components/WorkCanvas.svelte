@@ -31,7 +31,7 @@
   import AreaNode from "./AreaNode.svelte";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
-  import { arrivals, centreOn, frameSpan, toCanvas, toScreen } from "$shared/canvas";
+  import { arrivals, centreOn, frameSpan, reveal, toCanvas, toScreen } from "$shared/canvas";
   import {
     followMove,
     glideMs,
@@ -90,6 +90,7 @@
     keyboard,
     onsearchmove,
     deskFrame = false,
+    deskLayout = false,
     fitTopInset = 0,
     home,
     still = false,
@@ -124,6 +125,7 @@
     keyboard?: CanvasKeyboard;
     onsearchmove?: (id: string, position: CanvasPosition) => void;
     deskFrame?: boolean;
+    deskLayout?: boolean;
     fitTopInset?: number;
     /** The run a canvas with no saved camera opens on: framed to its width, its result whole. */
     home?: { x: number; y: number; width: number };
@@ -212,6 +214,34 @@
   let canvasHeight = $state(0);
   let host = $state<HTMLDivElement>();
   const nodeFor = (id: string) => nodes.find((node) => node.id === id);
+  const searchStops = $derived(
+    new Map(
+      nodes.flatMap((node) => {
+        if (!isItemNode(node) || !node.data.search) return [];
+        const at = absolutePosition(node, nodes);
+        const { box, stops } = node.data.search;
+        const offset = { x: at.x - box.x, y: at.y - box.y };
+        return stops.map((id) => [id, offset] as const);
+      }),
+    ),
+  );
+  const canvasKeyboard = $derived(
+    deskLayout && keyboard
+      ? {
+          ...keyboard,
+          stops: () =>
+            keyboard?.stops().map((stop) => {
+              const offset = searchStops.get(stop.id);
+              return offset
+                ? {
+                    ...stop,
+                    rect: { ...stop.rect, x: stop.rect.x + offset.x, y: stop.rect.y + offset.y },
+                  }
+                : stop;
+            }) ?? [],
+        }
+      : keyboard,
+  );
   function center(id: string) {
     const node = nodeFor(id);
     if (!node) return;
@@ -254,15 +284,38 @@
    * A run that ends while the person follows it: the result's top comes into
    * view if it is not, with one pan at the zoom they have. Never a re-fit.
    */
-  function settle(id: string, span?: number, tries = 30) {
+  function settle(id: string, span?: number, request?: string, tries = 30) {
+    if (!following || still) return;
     const node = nodeFor(id);
     // The answer lands a frame or two after its run ends: wait for it rather than for nothing.
     if (!node && tries > 0) {
-      requestAnimationFrame(() => settle(id, span, tries - 1));
+      requestAnimationFrame(() => settle(id, span, request, tries - 1));
       return;
     }
     if (!node || !camera) return;
     homed = false;
+    const pair = request && nodesBounds([request, id], nodes, 0);
+    if (pair && canvasWidth && canvasHeight) {
+      const room = {
+        width: canvasWidth,
+        height: canvasHeight,
+        top: fitTopInset,
+        bottom: fitBottomInset,
+      };
+      const inset = 24;
+      const view = cameraView();
+      const zoom = Math.max(
+        zoomRange.min,
+        Math.min(
+          view.zoom,
+          (room.width - inset * 2) / pair.width,
+          (room.height - room.top - room.bottom - inset * 2) / pair.height,
+        ),
+      );
+      const next = zoom < view.zoom ? centreOn(pair, room, zoom) : reveal(pair, view, room, inset);
+      if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+      return;
+    }
     const position = absolutePosition(node, nodes);
     const move = settleMove({
       view: cameraView(),
@@ -280,6 +333,7 @@
     if (move) glide(move);
   }
   const restoredViewport = untrack(() => validViewport(initialView?.viewport));
+  const zoomRange = { min: 0.2, max: 2 };
   let viewport = $state(restoredViewport ?? { x: 0, y: 0, zoom: 1 });
   /**
    * A canvas with no saved camera stands on its home run, and keeps standing
@@ -363,6 +417,7 @@
   });
   /** The positions the last reconcile was given: a card follows only a place that moved. */
   let lastPositions: Readonly<Record<string, CanvasPosition>> = {};
+  let lastSizes: Readonly<Record<string, CanvasSize>> = {};
   /** An agent whose run ended rests where it finished, then fades. */
   let resting: WorkNode[] = [];
   const REST_MS = 1200;
@@ -436,6 +491,7 @@
     const grouping = areas;
     const ready = valid;
     const placed = initialView?.positions ?? {};
+    const sizes = initialView?.sizes ?? {};
     nodes = untrack(() => {
       if (!ready) return [];
       arrival.see(next);
@@ -443,12 +499,14 @@
         nodes,
         next,
         placed,
-        initialView?.sizes,
+        sizes,
         grouping,
         { ...initialView?.areas, ...pendingAreas },
         lastPositions,
+        deskLayout ? lastSizes : undefined,
       );
       lastPositions = placed;
+      lastSizes = sizes;
       return rest(nodes, glideCards(nodes, reconciled));
     });
   });
@@ -596,6 +654,7 @@
   const MARK_REACH = { width: 220, height: 24 };
   let camera: CanvasCamera | undefined;
   let following = $state(true);
+  let moving = false;
   /** Where the camera is bound while a glide runs, so a second move starts from it, not from mid-flight. */
   let aim: CameraView | undefined;
   const cameraView = () => aim ?? viewport;
@@ -624,6 +683,7 @@
    * the island and the composer, at the zoom the person reads at.
    */
   function centreRequest(id: string, tries = 12) {
+    if (!following || still || moving) return;
     const node = nodeFor(id);
     if (!node || !camera || !canvasWidth || !(node.width ?? node.measured?.width)) {
       // A just-sent card is placed and measured a few frames after it exists.
@@ -681,7 +741,7 @@
       for (const id of fresh) requests[id] = true;
       const sent = requestsSeen && fresh.length === 1 ? fresh[0] : undefined;
       requestsSeen = true;
-      if (sent) {
+      if (sent && !moving && !paused) {
         following = true;
         requestAnimationFrame(() => centreRequest(sent));
       }
@@ -812,15 +872,16 @@
       {edges}
       {nodeTypes}
       {edgeTypes}
-      {keyboard}
+      keyboard={canvasKeyboard}
       bind:viewport
       bind:width={canvasWidth}
       bind:height={canvasHeight}
+      zoom={zoomRange}
       fitView={scene.items.length > 0 && !restoredViewport && !home}
       fitViewOptions={{ padding: 0.2, duration: 0 }}
       panOnDrag={pointerTool === "hand"}
       edgeDescription={m.work_env_edge_readonly()}
-      virtualize={scene.items.length >= virtualizeFrom}
+      virtualize={!deskLayout && scene.items.length >= virtualizeFrom}
       capabilities={{
         drag: {
           threshold: 3,
@@ -900,12 +961,14 @@
         onselectionchange?.([]);
       }}
       onmoveend={() => {
+        moving = false;
         aim = undefined;
         publishView();
       }}
       oninit={() => requestAnimationFrame(() => requestAnimationFrame(() => (fitted = true)))}
       onmovestart={(event) => {
         if (!event) return;
+        moving = true;
         following = false;
         homed = false;
         aim = undefined;

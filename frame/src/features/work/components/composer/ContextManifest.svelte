@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     WorkContextDisclosureV1,
     WorkContextPurpose,
@@ -31,20 +32,19 @@
     | { kind: "refused"; error: WorkFailureV1 | "transport" }
   >({ kind: "pending" });
   let open = $state(false);
-  let generation = 0;
-  const key = $derived(JSON.stringify([purpose, selection]));
+  const key = $derived(JSON.stringify([profile, purpose, selection]));
   $effect(() => {
     void key;
-    const request = ++generation;
-    const current = selection;
-    const currentPurpose = purpose;
+    const [owner, currentPurpose, current] = untrack(() => [profile, purpose, selection] as const);
+    const lifetime = new AbortController();
     preview = { kind: "pending" };
     void (async () => {
       const result = await observe(
-        Promise.resolve().then(() => commands.workContextPreview(profile, currentPurpose, current)),
+        Promise.resolve().then(() => commands.workContextPreview(owner, currentPurpose, current)),
         6000,
+        lifetime.signal,
       );
-      if (request !== generation) return;
+      if (lifetime.signal.aborted) return;
       if (result.state !== "received") {
         preview = { kind: "refused", error: "transport" };
         onreview?.(false);
@@ -57,6 +57,7 @@
           value.disclosure.items.some((item) => item.visibility === "private"),
       );
     })();
+    return () => lifetime.abort();
   });
   const requiresReview = $derived(
     preview.kind === "admitted" &&

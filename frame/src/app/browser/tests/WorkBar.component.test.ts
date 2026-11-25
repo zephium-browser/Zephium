@@ -146,6 +146,8 @@ test("the desk field takes requests while the bottom bar keeps tools and run sta
   objective.projection = run("running");
   await expect.element(status.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   expect(status.element().closest(".bar-dock")).not.toBeNull();
+  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
+  await screen.getByText("Plan the trip", { exact: true }).click();
   await expect.element(field).toHaveAttribute("placeholder", "Add to this…");
   await shoot("bar-running");
 

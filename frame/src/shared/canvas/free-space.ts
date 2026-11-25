@@ -32,17 +32,18 @@ export const touches = (rect: Rect, taken: readonly Rect[], gap = CLEARANCE) =>
  */
 export function freeSpot(
   want: Point,
-  size: { width: number; height: number },
+  { width, height }: { width: number; height: number },
   taken: readonly Rect[],
   gap = 32,
 ): Point {
   const snap = (value: number) => Math.round(value / 8) * 8;
   const at = (x: number, y: number): Rect => ({
-    x: snap(x - size.width / 2),
-    y: snap(y - size.height / 2),
-    ...size,
+    x: snap(x - width / 2),
+    y: snap(y - height / 2),
+    width,
+    height,
   });
-  const centre = (rect: Rect) => ({ x: rect.x + size.width / 2, y: rect.y + size.height / 2 });
+  const centre = (rect: Rect) => ({ x: rect.x + width / 2, y: rect.y + height / 2 });
   if (clear(at(want.x, want.y), taken, gap)) return centre(at(want.x, want.y));
   for (let ring = 1; ring <= RINGS; ring += 1) {
     let best: { rect: Rect; distance: number } | null = null;
@@ -61,7 +62,7 @@ export function freeSpot(
     if (best) return centre(best.rect);
   }
   const bottom = Math.max(want.y, ...taken.map((rect) => rect.y + rect.height));
-  return centre(at(want.x, bottom + gap + size.height / 2));
+  return centre(at(want.x, bottom + gap + height / 2));
 }
 
 /**

@@ -1,9 +1,26 @@
 import { expect, test } from "vitest";
+import { createRawSnippet } from "svelte";
+import { overlaps, type CanvasSearchGroup, type Rect } from "$shared/canvas";
 import { environmentRequests } from "../lib/project-environment-thread";
 import { environmentStages } from "../lib/project-environment-board";
-import { environmentItems } from "../lib/project-environment";
+import { environmentItems, environmentView, viewPlacements } from "../lib/project-environment";
+import { deskView, searchGroupId } from "../lib/project-desk-view";
 import { projection, snapshot } from "./environment-fixtures";
 import type { WorkEnvironmentSnapshot, WorkRuntimeProjection } from "$shared/ipc/bindings";
+
+function searchGroup(box: Rect): CanvasSearchGroup {
+  return {
+    id: searchGroupId("search"),
+    box,
+    head: box,
+    label: "Search",
+    stops: [],
+    draggable: true,
+    draw: createRawSnippet<[string]>(() => ({ render: () => "<div></div>" })),
+    place: async () => true,
+    tidy: async () => true,
+  };
+}
 
 /** Three messages on one work: the first one, then two continuations. */
 function thread(): {
@@ -89,3 +106,137 @@ test("running the same sentence again continues the stage it began", () => {
   expect(stages).toHaveLength(1);
   expect(stages[0]!.executions).toEqual(["execution", "retry"]);
 });
+
+test("desk repair lays the run clear of search and saves the repaired footprints", () => {
+  const run = structuredClone(projection);
+  const execution = run.executions[0]!;
+  const answerElement = {
+    id: "answer-card",
+    area: null,
+    reference: {
+      kind: "artifact" as const,
+      objective: run.work.id,
+      execution: execution.id,
+      artifact: "answer",
+    },
+  };
+  execution.artifacts.push({
+    ...execution.artifacts[0]!,
+    id: "answer",
+    data: { kind: "reply", headline: "Done", text: "", points: [], figures: [] },
+  });
+  const search = { x: 400, y: 0, width: 400, height: 300 };
+  const group = searchGroup(search);
+  const scene: WorkEnvironmentSnapshot = {
+    ...snapshot,
+    elements: [
+      ...snapshot.elements,
+      answerElement,
+      { id: "search-card", area: null, reference: { kind: "search", search: "search" } },
+    ],
+    view: {
+      ...snapshot.view,
+      placements: [
+        { element: "objective-card", x: 0, y: 0, width: 320, height: 80 },
+        { element: "result-card", x: 0, y: 0, width: 1564, height: 461 },
+        { element: "answer-card", x: 0, y: 0, width: 420, height: 300 },
+        { element: "search-card", ...search },
+      ],
+    },
+  };
+  const objectives = new Map([[run.work.id, run]]);
+  function arrange(current: WorkEnvironmentSnapshot) {
+    const items = environmentItems(current, [], [], objectives);
+    const own = deskView(current, environmentView(current), items, [group], undefined);
+    const stages = environmentStages(current, objectives, {
+      around: { [group.id]: { ...search, ...own.positions[group.id] } },
+      deskPositions: own.positions,
+    });
+    const rects = stages[0]!.lane.rects;
+    expect(Object.values(rects).every((rect) => !overlaps(rect, search))).toBe(true);
+    return viewPlacements(
+      current,
+      { ...own, positions: { ...own.positions, ...rects }, sizes: { ...own.sizes, ...rects } },
+      stages,
+      undefined,
+      [group],
+    );
+  }
+  const placements = arrange(scene);
+  expect(placements).toHaveLength(scene.elements.length);
+  for (const [index, rect] of placements.entries())
+    expect(placements.slice(0, index).filter((other) => overlaps(rect, other))).toEqual([]);
+  expect(arrange({ ...scene, view: { ...scene.view, placements } })).toEqual(placements);
+});
+
+test.each(["before", "after"])(
+  "a request keeps its desk placement when its projection arrives %s the first checkpoint",
+  (arrival) => {
+    const request = { x: 1728, y: 1400, width: 320, height: 80 };
+    const group = searchGroup({ x: 2080, y: 1400, width: 440, height: 160 });
+    const scene: WorkEnvironmentSnapshot = {
+      ...snapshot,
+      elements: [
+        ...snapshot.elements,
+        { id: "search-card", area: null, reference: { kind: "search", search: "search" } },
+      ],
+    };
+    const settled = structuredClone(projection);
+    const execution = settled.executions[0]!;
+    execution.user_artifacts = [];
+    execution.artifacts[0]!.data = {
+      kind: "reply",
+      headline: "Done",
+      text: "",
+      points: [],
+      figures: [],
+    };
+    const ready = new Map([[settled.work.id, settled]]);
+    const pending = new Map<string, WorkRuntimeProjection>();
+
+    function arrange(
+      current: WorkEnvironmentSnapshot,
+      objectives: ReadonlyMap<string, WorkRuntimeProjection>,
+      requested?: { id: string; at: Rect },
+    ) {
+      const own = deskView(
+        current,
+        environmentView(current),
+        environmentItems(current, [], [], objectives),
+        [group],
+        requested,
+      );
+      const stages = environmentStages(current, objectives, {
+        around: { [group.id]: group.box, "objective-card": request },
+        deskPositions: own.positions,
+      });
+      const rects = stages[0]?.lane.rects ?? {};
+      expect(
+        environmentRequests(stages).positions["objective-card"] ?? own.positions["objective-card"],
+      ).toEqual({ x: request.x, y: request.y });
+      if (objectives.size) {
+        expect(rects["result-card"]?.x).toBeGreaterThan(request.x + request.width);
+        expect(overlaps(rects["result-card"]!, group.box)).toBe(false);
+      }
+      const placements = viewPlacements(
+        current,
+        { ...own, positions: { ...own.positions, ...rects }, sizes: { ...own.sizes, ...rects } },
+        stages,
+        undefined,
+        [group],
+      );
+      expect(placements.find(({ element }) => element === "objective-card")).toMatchObject({
+        x: request.x,
+        y: request.y,
+      });
+      return { ...current, view: { ...current.view, placements } };
+    }
+
+    const first = arrange(scene, arrival === "before" ? ready : pending, {
+      id: "objective-card",
+      at: request,
+    });
+    const saved = arrange(first, ready);
+    expect(arrange(saved, ready).view.placements).toEqual(saved.view.placements);
+  },
+);
