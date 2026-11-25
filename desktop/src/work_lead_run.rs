@@ -277,6 +277,7 @@ impl WorkProviders {
         let work = command.work;
         let started = std::time::Instant::now();
         let service = WorkLeadService::new(shell)
+            .without_computer()
             .with_desk_context(desk_context)
             .with_diagnostic(|event| {
                 record_diagnostic(format_args!("work: phase=lead event={event:?}"));

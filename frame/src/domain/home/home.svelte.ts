@@ -123,6 +123,12 @@ const local: Local = {
 const drawn: HomeModel = $derived(project(feed.searches, feed.maps, local, now, feed.desk));
 
 export const model = () => drawn;
+export const emptyModel = (): HomeModel => ({
+  today: { key: drawn.today.key, entries: [] },
+  earlier: [],
+});
+export const matches = (profile: string, space: string, desk: string | null) =>
+  feed.scope?.profile === profile && feed.scope.space === space && (feed.desk?.id ?? null) === desk;
 /** The first answer for this scope has come back. */
 export const ready = () => feed.scope !== null;
 

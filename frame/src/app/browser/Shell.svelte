@@ -1,23 +1,17 @@
 <script lang="ts">
-  const loadWorkWorkspace = () => import("./WorkWorkspace.svelte");
-  const loadDeskMade = () => import("./DeskMade.svelte");
   import { loadDeskElement } from "$features/objects/desk";
-  // Loaded on the first visit to Work, the only place it shows.
-  let accountButton: ReturnType<typeof importAccountButton> | null = null;
-  function importAccountButton() {
-    return import("$features/account").then((account) => account.loadAccountButton());
-  }
-  const loadAccountButton = () => (accountButton ??= importAccountButton());
+  const previewViews = import.meta.env.DEV
+    ? {
+        loadMade: () => import("./DeskMade.svelte"),
+        loadElement: loadDeskElement,
+      }
+    : null;
+  const loadDeskWorkspace = () => import("./DeskWorkspace.svelte");
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
-  import {
-    commands,
-    type DeskAgentNativeAskV1,
-    type OperationDisposition,
-    type TabView,
-  } from "$shared/ipc/bindings";
+  import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
@@ -37,11 +31,11 @@
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
   import { TabRail, HomeEntry } from "$features/tabs";
-  import { loadHome } from "$features/home";
+  import { loadHome, type HomeSearchStage } from "$features/home";
+  import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
   import * as tabDrag from "$session/tab-drag.svelte";
-  import { requestTab } from "$session/work-tab.svelte";
   import { expanded as sidebarWidth, expandBriefly, isHidden } from "$session/sidebar-mode.svelte";
   import { uiCommands as ui } from "$domain/ui-commands";
   import { untrack, type Component, type Snippet } from "svelte";
@@ -68,7 +62,6 @@
   import { loadNewTabSearch } from "$features/search";
   import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
-    ModeTabs,
     PrivateBar,
     PrivateReturn,
     Sidebar,
@@ -236,7 +229,6 @@
     splitGeneration++;
     releaseSplit?.();
   });
-  let inWork = $derived(browserPage.currentPage() === "work");
   // Home heads the column in place of the Browse | Work switch, and the new
   // tab that is the space's Home draws its searches.
   let homeOn = $derived(tabs.homeOn());
@@ -255,39 +247,38 @@
       closeDeskMenu();
     });
   });
-  const activeDesk = $derived.by(() => {
-    const selected = tabs.selectedDeskId();
-    return selected === undefined ? desks.selected : selected;
+  const deskPreview = $derived(import.meta.env.DEV && (desks.previewing || deskAgents.previewing));
+  const activeDesk = $derived(tabs.selectedDeskId() ?? null);
+  let previewWords = $state("");
+  const previewComposer = $derived.by<DeskComposer | null>(() => {
+    const owner = deskPreview ? deskAgents.current : null;
+    if (!owner) return null;
+    return {
+      get text() {
+        return previewWords;
+      },
+      busy: false,
+      disabled: false,
+      placeholder: m.desk_agent_placeholder(),
+      change: (text) => (previewWords = text),
+      dictate: () => {},
+      async submit() {
+        const result = await owner.ask(previewWords.trim());
+        if (result.kind === "refused") return owner.refusalText(result.refusal);
+        if (result.kind === "failed") return owner.refusalText("ipc");
+        if (result.kind === "admitted") previewWords = "";
+        return null;
+      },
+    };
   });
-  let deskReview = $state.raw<{ scope: string; desk: string; target: DeskAgentNativeAskV1 } | null>(
-    null,
+  const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
+  const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
+  let canvasContent = $state<string | null>(null);
+  const workOnDesk = $derived(canvasContent === deskIdentity);
+  let composer = $state.raw<{ scope: string; value: DeskComposer } | null>(null);
+  const currentComposer = $derived(
+    deskPreview ? previewComposer : composer?.scope === deskIdentity ? composer.value : null,
   );
-  let reviewScope = $derived(deskReview?.scope === deskScope ? deskReview : null);
-  const canReview = $derived(!!deskScope && preferences.commandOffered("browser.work"));
-  async function reviewOnWork(target: DeskAgentNativeAskV1) {
-    const scope = deskScope;
-    const space = deskSpace;
-    const profile = deskProfile;
-    const desk = activeDesk;
-    if (!canReview || !scope || !space || !profile || !desk) return false;
-    try {
-      const { environmentSession } = await import("$domain/work-environment");
-      if (scope !== deskScope || desk !== activeDesk || !canReview) return false;
-      const work = environmentSession(profile, space);
-      if (!work) return false;
-      deskReview = { scope, desk, target };
-      work.show(desk);
-      await browserPage.open("work");
-      if (browserPage.navigationFailed()) {
-        deskReview = null;
-        return false;
-      }
-      return true;
-    } catch {
-      deskReview = null;
-      return false;
-    }
-  }
 
   $effect(() => {
     void preferences.value("ai.enabled");
@@ -296,7 +287,7 @@
   });
   $effect(() => {
     const scope = deskScope;
-    const desk = activeDesk;
+    const desk = sidebarDesk;
     untrack(() => deskAgents.follow(scope, desk));
   });
   onMount(() => {
@@ -369,9 +360,10 @@
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
   function selectHome(id: string) {
-    if (inWork) void browserPage.open(null);
-    // Asked for while it is in front, the desk goes back to how it rests.
-    else if (tabs.activeId() === id) homeRested++;
+    if (tabs.activeId() === id) {
+      homeRested++;
+      homeField?.focus();
+    }
     tabs.activate(id);
   }
   // F6 takes the keyboard round the window's regions on the desk: the left
@@ -380,7 +372,9 @@
   type Region = { holds: (at: Element) => boolean; enter: () => void };
   function regions(): Region[] {
     const side = document.querySelector<HTMLElement>(".browser-sidebar");
-    const canvas = document.querySelector<HTMLElement>("[data-desk] .home-canvas");
+    const canvas = document.querySelector<HTMLElement>(
+      "[data-desk] .work-canvas, [data-desk] .home-canvas",
+    );
     const plate = document.querySelector<HTMLElement>("[data-desk] .field");
     const list: Region[] = [];
     if (side)
@@ -391,7 +385,7 @@
             .querySelector<HTMLElement>('[aria-current="page"], button:not(:disabled), input')
             ?.focus(),
       });
-    if (canvas && homeSearching)
+    if (canvas && (homeSearching || currentComposer))
       list.push({ holds: (at) => canvas.contains(at), enter: () => homeEnter?.() });
     if (plate) list.push({ holds: (at) => plate.contains(at), enter: () => homeField?.focus() });
     return list;
@@ -417,17 +411,34 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
-  // The agent is offered only where it can take a request: never private, never with AI off.
-  let agentRefusal = $derived(deskAgents.available ? null : m.desk_agent_not_yet());
-  // The column's body settles in only when the environment changes, never on launch.
-  let modeSwitched = $state(false);
-  let shownMode: boolean | null = null;
+  let agentRefusal = $derived(
+    incognito || (deskPreview ? !deskAgents.available : !activeDesk)
+      ? m.desk_agent_not_yet()
+      : null,
+  );
+  let agentFocus = $state(0);
+  let dictation = $state(0);
+  let enterAgent: (() => void) | undefined;
+  function focusDeskAgent(stage: DeskStage) {
+    stage.enterAgent();
+    agentFocus++;
+  }
   $effect(() => {
-    const next = inWork;
-    untrack(() => {
-      if (shownMode !== null && shownMode !== next) modeSwitched = true;
-      shownMode = next;
-    });
+    const command = ui.uiCommand();
+    if (
+      command.id === "work.dictate" &&
+      command.seq &&
+      untrack(() => deskShown && !!currentComposer && !currentComposer.disabled)
+    ) {
+      untrack(() => {
+        enterAgent?.();
+        dictation++;
+      });
+    }
+    if (command.id === "desk.focus-field")
+      untrack(() => {
+        if (deskShown) homeField?.focus();
+      });
   });
 
   // Kept sites fill the row beside the tool shelf first; the rest stack in
@@ -625,9 +636,7 @@
       finishSplit();
       return;
     }
-    // In Work a tab opens over the canvas; the work stays where it is.
-    if (inWork) requestTab(id);
-    else tabs.activate(id);
+    tabs.activate(id);
   }
 </script>
 
@@ -661,34 +670,80 @@
   </div>
 {/snippet}
 
-{#snippet homeCanvas(stage: DeskStage)}<LazyView
-    loader={loadHome}
-    loadingLabel={m.surface_loading()}
-    failureLabel={m.surface_render_failed()}
-    retryLabel={m.surface_retry()}
-    >{#snippet children(Home)}<Home
-        top={stage.top}
-        foot={stage.foot}
-        onviewport={stage.onviewport}
-        onwork={stage.onwork}
-        kept={!incognito}
-        onfield={() => homeField?.focus()}
-        onask={(text) => homeField?.ask(text)}
-        rest={stage.rest}
-        rested={homeRested}
-        onsearching={(searching, fresh) => {
-          homeSearching = searching;
-          homeFresh = fresh;
-        }}
-        onheld={(held) => (homeHeld = held)}
-        onready={(enter) => (homeEnter = enter)}
-        made={loadDeskMade}
-        element={loadDeskElement}
-        ontools={stage.tools}
-        onsettings={() => void browserPage.open("settings")}
-        onreview={canReview ? reviewOnWork : undefined}
-      />{/snippet}</LazyView
-  >{/snippet}
+{#snippet homeCanvas(stage: DeskStage)}
+  {#key deskIdentity}
+    {@const scope = deskIdentity}
+    {@const profile = deskProfile}
+    {@const space = tabs.activeSpaceId()}
+    {@const desk = activeDesk}
+    {#snippet integrated(search: HomeSearchStage)}
+      {#if profile && space && desk}
+        <LazyView
+          loader={loadDeskWorkspace}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+        >
+          {#snippet children(Workspace)}<Workspace
+              {profile}
+              {space}
+              {desk}
+              {search}
+              stage={{
+                ...stage,
+                onwork(rect) {
+                  if (scope !== deskIdentity) return;
+                  stage.onwork(rect);
+                  canvasContent = rect ? scope : null;
+                },
+              }}
+              oncomposer={(value) => {
+                if (scope === deskIdentity) {
+                  composer = value ? { scope, value } : null;
+                  enterAgent = value ? () => focusDeskAgent(stage) : undefined;
+                }
+              }}
+              onfield={(agent) => {
+                if (agent) focusDeskAgent(stage);
+                else homeField?.focus();
+              }}
+              oncanvasready={(enter) => (homeEnter = enter)}
+            />{/snippet}
+        </LazyView>
+      {/if}
+    {/snippet}
+    <LazyView
+      loader={loadHome}
+      loadingLabel={m.surface_loading()}
+      failureLabel={m.surface_render_failed()}
+      retryLabel={m.surface_retry()}
+    >
+      {#snippet children(Home)}<Home
+          top={stage.top}
+          foot={stage.foot}
+          onviewport={stage.onviewport}
+          onwork={stage.onwork}
+          kept={!incognito}
+          onfield={() => homeField?.focus()}
+          onask={(text) => homeField?.ask(text)}
+          rest={stage.rest}
+          rested={homeRested}
+          onsearching={(searching, fresh) => {
+            homeSearching = searching;
+            homeFresh = fresh;
+          }}
+          onheld={(held) => (homeHeld = held)}
+          onready={(enter) => (homeEnter = enter)}
+          scope={!deskPreview && profile && space ? { profile, space, desk } : undefined}
+          integrated={deskPreview || incognito || !activeDesk ? undefined : integrated}
+          made={deskPreview ? (previewViews?.loadMade ?? null) : null}
+          element={deskPreview ? (previewViews?.loadElement ?? null) : null}
+          ontools={deskPreview ? stage.tools : undefined}
+          onsettings={() => void browserPage.open("settings")}
+        />{/snippet}
+    </LazyView>
+  {/key}
+{/snippet}
 
 {#snippet player(
   compact: boolean,
@@ -701,7 +756,6 @@
 <div
   class="shell flex h-screen w-screen p-2"
   data-tauri-drag-region
-  class:pb-0={inWork}
   data-caption={IS_WINDOWS || undefined}
   data-zephium-active-tab={tabs.activeId() ?? ""}
   data-zephium-surface={browserPage.currentPage() ?? "browse"}
@@ -719,100 +773,76 @@
   {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   <Sidebar
     >{#snippet browserBody(compact)}
-      {#if compact && (inWork || besideRail)}
-        {#if !inWork && !(toolPage && !paneled)}<div
-            class="address-slot"
-            hidden={deskShown}
-            inert={deskShown}
-          >
+      {#if compact && besideRail}
+        {#if !(toolPage && !paneled)}<div class="address-slot" hidden={deskShown} inert={deskShown}>
             <AddressField {compact} /><StoreInstallRail />
           </div>{/if}
-        {#if paneled && IS_WINDOWS}
-          {#if browserPage.currentPage() === "settings" && !homeOn}<ModeTabs
-              compact
-              standalone
-            />{/if}
-          <div class="rail-search"><SidebarSearch /></div>
-        {:else if paneled && !homeOn}<ModeTabs compact standalone />{/if}
-      {:else if compact}<div class="address-slot" hidden={deskShown} inert={deskShown}>
+        {#if paneled && IS_WINDOWS}<div class="rail-search"><SidebarSearch /></div>{/if}
+      {:else if compact}
+        <div class="address-slot" hidden={deskShown} inert={deskShown}>
           <AddressField {compact} /><StoreInstallRail />
         </div>
-      {:else if homeOn}{@render pageAddress()}
-      {:else if !incognito && preferences.enabled("work")}<div class="sidebar-head">
-          <ModeTabs />
-        </div>{/if}
-      <!-- One column in both environments: only what it lists changes, and the
-           new list settles in where the old one was. -->
-      {#key inWork}<div class="sidebar-mode-body" data-arriving={modeSwitched}>
-          {#if compact}
-            <TabRail
-              entries={besideRail && !inWork ? railCurrent : railTabs}
-              closable={railClosable}
-              onSelect={selectTab}
-              switcher={besideRail && !inWork ? openSwitcher : undefined}
-              spaces={!inWork}
-              roomy={besideRail || inWork}
-              {deskRequest}
-              onDeskClose={closeDeskMenu}
-              onDeskSelect={selectHome}
-            />
-          {:else}
-            <!--
+      {:else}
+        {@render pageAddress()}
+      {/if}
+      <div class="sidebar-mode-body">
+        {#if compact}
+          <TabRail
+            entries={besideRail ? railCurrent : railTabs}
+            closable={railClosable}
+            onSelect={selectTab}
+            switcher={besideRail ? openSwitcher : undefined}
+            roomy={besideRail}
+            {deskRequest}
+            onDeskClose={closeDeskMenu}
+            onDeskSelect={selectHome}
+          />
+        {:else}
+          <!--
             The switch sits above the address field because it governs the
             whole column, field included; the tray rides the field itself,
             because everything in it acts on the page the field names.
           -->
-            {#if !homeOn}{@render pageAddress()}{/if}
-            <!-- Work floats its page over the whole window, sidebar included. -->
-            {#if !inWork}<SidebarPagePermission />{/if}
+          <!-- Work floats its page over the whole window, sidebar included. -->
+          <SidebarPagePermission />
 
-            <HidingBar />
-            {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
-                <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
-                <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
-                  >{m.action_cancel()}</Button
-                >
-              </div>{/if}
-            <SidebarBody
-              bind:this={sidebarBody}
-              pinned={tree.pinned}
-              today={tree.today}
-              {splitting}
-              onSelect={selectTab}
-            >
-              {#snippet extras()}<PinnedExtensions />{/snippet}
-              {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
-                    <HomeEntry
-                      onSelect={selectHome}
-                      request={deskRequest}
-                      onclose={closeDeskMenu}
-                    />
-                  </div>{/if}{/snippet}
-            </SidebarBody>
-            <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
-            <SidebarNotice />
-            {#if tabs.profile()?.id}<DownloadStatus
-                profile={tabs.profile()!.id}
-                onopen={() => toolHost.open("downloads")}
-              />{/if}
-            <UpdateNotice view="cards" />
-            <PrivateReturn />
-            {@render player(false)}
-          {/if}
-        </div>{/key}
-    {/snippet}{#snippet dock(
-      compact,
-    )}{#snippet accountFoot()}{#await loadAccountButton() then { default: AccountButton }}<AccountButton
-            name={tabs.profile()?.name ?? ""}
-          />{/await}{/snippet}{#if compact && incognito}{@render player(true)}<PrivateBar
+          <HidingBar />
+          {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
+              <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
+              <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
+                >{m.action_cancel()}</Button
+              >
+            </div>{/if}
+          <SidebarBody
+            bind:this={sidebarBody}
+            pinned={tree.pinned}
+            today={tree.today}
+            {splitting}
+            onSelect={selectTab}
+          >
+            {#snippet extras()}<PinnedExtensions />{/snippet}
+            {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
+                  <HomeEntry onSelect={selectHome} request={deskRequest} onclose={closeDeskMenu} />
+                </div>{/if}{/snippet}
+          </SidebarBody>
+          <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
+          <SidebarNotice />
+          {#if tabs.profile()?.id}<DownloadStatus
+              profile={tabs.profile()!.id}
+              onopen={() => toolHost.open("downloads")}
+            />{/if}
+          <UpdateNotice view="cards" />
+          <PrivateReturn />
+          {@render player(false)}
+        {/if}
+      </div>
+    {/snippet}{#snippet dock(compact)}{#if compact && incognito}{@render player(true)}<PrivateBar
           compact
-        />{:else if compact}{@render player(true)}{#if tabs.profile()?.id && !inWork}<DownloadPulse
+        />{:else if compact}{@render player(true)}{#if tabs.profile()?.id}<DownloadPulse
             profile={tabs.profile()?.id ?? ""}
           />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
           compact
           roomy={besideRail}
-          tools={!inWork}
-          foot={inWork ? accountFoot : undefined}
         >
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
@@ -930,7 +960,9 @@
       page and the new tab never changes the window's shape. The inline start
       inset matches the core layout gap between chrome and content.
     -->
-      {#snippet field(ask?: FieldAsk)}{#key tabs.activeId()}<LazyView
+      {#snippet field(
+        ask?: FieldAsk,
+      )}{#key homeShown ? JSON.stringify( [tabs.activeId(), deskIdentity] ) : tabs.activeId()}<LazyView
             loader={loadNewTabSearch}
             loadingLabel={m.surface_loading()}
             failureLabel={m.surface_render_failed()}
@@ -943,9 +975,9 @@
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                agent={ask?.agent && deskAgents.available && deskAgents.current
-                  ? { agents: deskAgents.current, back: ask.back }
-                  : null}
+                agent={ask?.agent ? { composer: currentComposer, back: ask.back } : null}
+                {agentFocus}
+                {dictation}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -959,8 +991,8 @@
               >{#snippet children(Desk)}<Desk
                   search={field}
                   canvas={homeCanvas}
-                  docked={homeSearching}
-                  fresh={homeSearching && homeFresh}
+                  docked={homeSearching || workOnDesk}
+                  fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
                   ontasks={() => void browserPage.open("tasks")}
@@ -1005,17 +1037,6 @@
                   retryLabel={m.surface_retry()}
                   >{#snippet children(View)}<View />{/snippet}</LazyView
                 >
-              {:else if browserPage.currentPage() === "work"}
-                {#key tabs.profile()?.id}<LazyView
-                    loader={loadWorkWorkspace}
-                    loadingLabel={m.surface_loading()}
-                    failureLabel={m.surface_render_failed()}
-                    retryLabel={m.surface_retry()}
-                    >{#snippet children(View)}<View
-                        review={reviewScope}
-                        onreviewclose={() => (deskReview = null)}
-                      />{/snippet}</LazyView
-                  >{/key}
               {:else if browserPage.currentPage() === "notes"}
                 {#key tabs.profile()?.id}<LazyView
                     loader={loadNotesPage}
@@ -1116,17 +1137,5 @@
     flex: 1;
     flex-direction: column;
     min-height: 0;
-  }
-
-  .sidebar-mode-body[data-arriving="true"] {
-    /* Release the opacity backdrop root after entry so descendant menus can blur. */
-    animation: mode-body-in var(--motion-slow) var(--ease-emphasized) backwards;
-  }
-
-  @keyframes mode-body-in {
-    from {
-      opacity: 0;
-      translate: 0 6px;
-    }
   }
 </style>

@@ -19,3 +19,4 @@ export {
   type Side,
 } from "./lines";
 export { CLEARANCE, dropSpot, freeSpot, touches } from "./free-space";
+export type { CanvasSearchGroup } from "./search-group";

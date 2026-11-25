@@ -1903,20 +1903,23 @@ fn private_notification_grants_survive_unavailable_refresh_and_protect_only_thei
 
 #[test]
 fn minimized_work_pane_keeps_the_presented_native_page_awake() {
-    let (mut shell, engine, screen) = setup();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut shell, engine, screen) =
+        setup_with(Arc::new(super::work_pane::desk_store(&directory)));
     shell.handle(Command::Bootstrap);
     let pane_tab = active_id(&screen);
     navigate_and_commit(&mut shell, pane_tab, "pane.example");
     shell.handle(Command::Open);
     let browse_tab = active_id(&screen);
     navigate_and_commit(&mut shell, browse_tab, "browse.example");
-    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Work)));
+    let desk = super::work_pane::enter_desk(&mut shell);
     shell.operation_work_pane_show(
+        desk,
         crate::api::WorkPaneTarget::Tab(pane_tab),
         Rect::new(300.0, 120.0, 720.0, 560.0),
     );
     assert_eq!(shell.work_pane_tab(), Some(pane_tab));
-    assert_eq!(shell.windows.focused().unwrap().active, Some(browse_tab));
+    assert_eq!(shell.front_desk(), Some(desk));
     assert_eq!(engine.last_layout(), [pane_tab.to_string()]);
     shell.residency.dormant_min = std::time::Duration::ZERO;
     shell.handle(Command::SetWindowVisible(false));

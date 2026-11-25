@@ -628,7 +628,7 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+Return"),
         Group::Work,
     ),
-    // Starts and stops dictation in the Work bar; elsewhere it does nothing.
+    // Starts and stops dictation in the desk field.
     command(
         "work.dictate",
         "Dictate",
@@ -691,12 +691,10 @@ pub fn runs_as(id: &str) -> &str {
 /// Mirrored by `commandOffered` in the frame's preferences domain.
 pub fn feature_of(id: &str) -> Option<&'static str> {
     match id {
-        "work.dictate" | "tool.ai" | "mode.choose" => Some("ai"),
-        "browser.work" | "mode.work" => Some("work"),
+        "work.dictate" | "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
         "tool.tasks" | "browser.tasks" => Some("tasks"),
         "tool.time" | "browser.time" | "settings.focus" => Some("time"),
-        id if id.starts_with("work.") => Some("work"),
         id if id.starts_with("focus.") => Some("time"),
         _ => None,
     }
@@ -1081,8 +1079,8 @@ mod tests {
     fn every_feature_command_names_its_switch() {
         assert_eq!(feature_of("work.dictate"), Some("ai"));
         assert_eq!(feature_of("tool.ai"), Some("ai"));
-        assert_eq!(feature_of("work.pane.close"), Some("work"));
-        assert_eq!(feature_of("browser.work"), Some("work"));
+        assert_eq!(feature_of("work.pane.close"), None);
+        assert_eq!(feature_of("browser.work"), None);
         for id in ["tool.notes", "browser.notes", "note.new"] {
             assert_eq!(feature_of(id), Some("notes"));
         }

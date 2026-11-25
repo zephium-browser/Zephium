@@ -1279,11 +1279,11 @@ impl Shell {
             Command::WorkPaneSetRect { rect, generation } => {
                 self.work_pane_set_rect(rect, generation);
             }
-            Command::WorkPaneShow { target, rect } => {
-                let _ = self.operation_work_pane_show(target, rect);
+            Command::WorkPaneShow { desk, target, rect } => {
+                let _ = self.operation_work_pane_show(desk, target, rect);
             }
-            Command::WorkPaneHide => {
-                let _ = self.operation_work_pane_hide();
+            Command::WorkPaneHide { generation } => {
+                let _ = self.operation_work_pane_hide_generation(generation);
             }
             Command::ResourceCall {
                 expected_profile,

@@ -66,7 +66,10 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
     await screen.getByRole("button", { name: "Open Research tab here", exact: true }).click();
     await expect.poll(() => native.settle.mock.calls.length).toBe(1);
-    expect(native.paneShow.mock.lastCall?.[0]).toEqual({ kind: "tab", id: "space-tab" });
+    expect(native.paneShow.mock.lastCall?.slice(0, 2)).toEqual([
+      snapshot.id,
+      { kind: "tab", id: "space-tab" },
+    ]);
     const pane = screen.getByRole("region", { name: "Browser pane", exact: true });
     if (outcome === "rejected" || outcome === "failed") {
       await expect.element(screen.getByText("This page could not be opened here.")).toBeVisible();

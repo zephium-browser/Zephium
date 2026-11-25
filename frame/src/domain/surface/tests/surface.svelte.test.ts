@@ -78,15 +78,11 @@ describe("closing a page", () => {
     harness.run.mockReset();
     harness.run.mockResolvedValue({ accepted: true, operation_id: null });
   });
-  it("returns to Work when the page was opened over it, and to Browse otherwise", async () => {
+  it("ignores the retired Work route and returns to the underlying browser", async () => {
     const page = await import("../surface.svelte");
     await page.init();
     harness.listener?.({ payload: "browser.work" });
-    harness.listener?.({ payload: "browser.settings" });
-    await page.close();
-    expect(harness.run).toHaveBeenLastCalledWith("browser.work");
-    harness.listener?.({ payload: "browser.work" });
-    harness.listener?.({ payload: "browser.return" });
+    expect(page.currentPage()).toBeNull();
     harness.listener?.({ payload: "browser.settings" });
     await page.close();
     expect(harness.run).toHaveBeenLastCalledWith("browser.return");

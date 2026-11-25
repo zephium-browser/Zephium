@@ -1693,12 +1693,11 @@ mod handoff {
         else {
             return Err(WorkError::Unavailable);
         };
-        // The objective joins the canvas beside its tabs; the run does not
-        // depend on it, so a refusal here does not stop the run.
+        // The handoff is addressable only after its objective joins its desk.
         let objective = WorkEnvironmentReference::Objective {
             objective: receipt.work,
         };
-        let _ = call(app, profile, environment(added(&snapshot, objective))).await;
+        applied(call(app, profile, environment(added(&snapshot, objective))).await?)?;
         let operation = WorkCommandId::generate();
         let input = WorkOperationV1::Run {
             command: WorkCommandV1 {

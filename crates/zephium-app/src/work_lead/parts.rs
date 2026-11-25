@@ -509,6 +509,9 @@ where
 
     /// Runs one part to its end and returns what the lead reads.
     pub(crate) async fn part(&self, mut spec: PartSpec) -> (String, bool) {
+        if spec.helper == WorkHelperV1::Computer && !self.run.computer {
+            return ("Computer parts are unavailable on this desk.".into(), true);
+        }
         if spec.helper == WorkHelperV1::Browser && self.run.browser_down() {
             return (BROWSER_DOWN.into(), true);
         }
@@ -1974,6 +1977,9 @@ pub(crate) fn step_request(
     args: &Value,
     run: &super::run::LeadRun,
 ) -> Result<WorkStepKindV1, String> {
+    if name == "run_command" && !run.computer {
+        return Err("Local commands are unavailable on this desk.".into());
+    }
     let text = |key: &str| text_arg(args, key);
     let kind = match name {
         "web_search" => {

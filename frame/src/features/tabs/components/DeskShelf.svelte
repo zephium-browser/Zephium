@@ -255,7 +255,7 @@
                 onclick={() => void shelf.open(desk.id)}
               >
                 <span class="name" dir="auto">{name}</span>
-                <span class="meta">{deskCounts(desk)}</span>
+                <span class="meta">{desk.archived ? m.work_restore() : deskCounts(desk)}</span>
               </button>
               <span class="end">
                 {#if desk.front}<span class="front" title={m.desk_in_front()}

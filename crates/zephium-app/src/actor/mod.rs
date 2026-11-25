@@ -1330,7 +1330,7 @@ fn tracked_operation_command(command: &Command) -> bool {
         Command::Open
             | Command::ShowBrowserPage(_)
             | Command::WorkPaneShow { .. }
-            | Command::WorkPaneHide
+            | Command::WorkPaneHide { .. }
             | Command::SetTabEssential { .. }
             | Command::KeepSite(_)
             | Command::ReleaseSite(_)

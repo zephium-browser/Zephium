@@ -3566,13 +3566,17 @@ fn trusted_web_url(url: &str) -> bool {
 fn work_pane_show(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
+    desk: String,
     target: zephium_ipc::WorkPaneTarget,
     rect: zephium_ipc::WorkPaneRect,
 ) -> zephium_ipc::OperationAdmission {
     if !authorize(&caller, CallerPolicy::Main, "work_pane_show") {
         return rejected_operation();
     }
-    let Some(rect) = work_pane_rect(rect) else {
+    let (Some(desk), Some(rect)) = (
+        zephium_core::work::WorkEnvironmentId::parse(&desk),
+        work_pane_rect(rect),
+    ) else {
         return rejected_operation();
     };
     let target = match target {
@@ -3595,7 +3599,7 @@ fn work_pane_show(
     dispatch_operation(
         caller.app_handle(),
         &shell,
-        Command::WorkPaneShow { target, rect },
+        Command::WorkPaneShow { desk, target, rect },
     )
 }
 
@@ -3621,12 +3625,16 @@ fn work_pane_set_rect(
 fn work_pane_hide(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
+    generation: u32,
 ) -> zephium_ipc::OperationAdmission {
     if !authorize(&caller, CallerPolicy::Main, "work_pane_hide") {
         return rejected_operation();
     }
-    work_product::release_human_presentations(caller.app_handle());
-    dispatch_operation(caller.app_handle(), &shell, Command::WorkPaneHide)
+    dispatch_operation(
+        caller.app_handle(),
+        &shell,
+        Command::WorkPaneHide { generation },
+    )
 }
 
 #[tauri::command]
@@ -4351,26 +4359,6 @@ fn execute_command_or(
             rejected_operation()
         };
     }
-    if id == "mode.work" {
-        return execute_command(app, "browser.work");
-    }
-    if id == "mode.browse" {
-        return execute_command(app, "browser.return");
-    }
-    if id == "mode.choose" {
-        use tauri::menu::{Menu, MenuItemBuilder};
-        let menu = (|| -> tauri::Result<_> {
-            let browse =
-                MenuItemBuilder::with_id("mode.browse", menu_text::label("Browse")).build(app)?;
-            let work =
-                MenuItemBuilder::with_id("mode.work", menu_text::label("Work")).build(app)?;
-            Menu::with_items(app, &[&browse, &work])
-        })();
-        return match (app.get_webview_window(MAIN_LABEL), menu) {
-            (Some(window), Ok(menu)) if window.popup_menu(&menu).is_ok() => accepted_ui_operation(),
-            _ => rejected_operation(),
-        };
-    }
     // Site protection acts on the frame's focused page state, and an
     // extension's button opens from the frame, which holds its action.
     if matches!(
@@ -4417,7 +4405,6 @@ fn execute_command_or(
     }
     if let Some(destination) = id.strip_prefix("browser.") {
         let page = match destination {
-            "work" => Some(zephium_app::BrowserPage::Work),
             "settings" => Some(zephium_app::BrowserPage::Settings),
             "extensions" => Some(zephium_app::BrowserPage::Extensions),
             "history" => Some(zephium_app::BrowserPage::History),
@@ -7879,7 +7866,10 @@ fn finish_browser_setup(
         ),
         Projection::Layout(layout) => {
             if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
-                keymap.set_work_pane_shown(&emit_handle, layout.work_pane.is_some());
+                keymap.set_work_pane_shown(
+                    &emit_handle,
+                    layout.work_pane.as_ref().is_some_and(|pane| pane.presented),
+                );
             }
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_LAYOUT, &layout)
         }

@@ -87,11 +87,18 @@ impl crate::Shell {
             note_available,
         } = &mut request
         {
+            use zephium_core::work::environment::WorkEnvironmentCall;
+            if let WorkEnvironmentCall::ReadSelected { id } = *call {
+                if self.front_desk() != Some(id) {
+                    reply.try_send(Err(WorkError::NotFound));
+                    return;
+                }
+                *call = WorkEnvironmentCall::Read { id };
+            }
             // Only this actor's own notes lookup may attest a note.
             *note_available &= notes_checked;
             use zephium_core::work::environment::{
-                WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent,
-                WorkEnvironmentReference,
+                WorkEnvironmentEdit, WorkEnvironmentIntent, WorkEnvironmentReference,
             };
             *space_available = call.space().is_none_or(|id| {
                 self.spaces
@@ -232,6 +239,7 @@ impl crate::Shell {
             WorkRequest::Read { .. }
                 | WorkRequest::Environment {
                     call: zephium_core::work::environment::WorkEnvironmentCall::Read { .. }
+                        | zephium_core::work::environment::WorkEnvironmentCall::FindObjective { .. }
                         | zephium_core::work::environment::WorkEnvironmentCall::List { .. }
                         | zephium_core::work::environment::WorkEnvironmentCall::ComposerRead { .. }
                         | zephium_core::work::environment::WorkEnvironmentCall::ComposerSave { .. },

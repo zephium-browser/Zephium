@@ -2,7 +2,6 @@ export { default as AccountSetting01Icon } from "@hugeicons/core-free-icons/Acco
 export { default as Add01Icon } from "@hugeicons/core-free-icons/Add01Icon";
 export { default as AiBrain01Icon } from "@hugeicons/core-free-icons/AiBrain01Icon";
 export { default as Alert02Icon } from "@hugeicons/core-free-icons/Alert02Icon";
-export { default as Archive01Icon } from "@hugeicons/core-free-icons/Archive01Icon";
 export { default as ArrowDown01Icon } from "@hugeicons/core-free-icons/ArrowDown01Icon";
 export { default as ArrowLeft02Icon } from "@hugeicons/core-free-icons/ArrowLeft02Icon";
 export { default as ArrowReloadHorizontalIcon } from "@hugeicons/core-free-icons/ArrowReloadHorizontalIcon";
@@ -39,7 +38,6 @@ export { default as LockIcon } from "@hugeicons/core-free-icons/LockIcon";
 export { default as Message01Icon } from "@hugeicons/core-free-icons/Message01Icon";
 export { default as Mic01Icon } from "@hugeicons/core-free-icons/Mic01Icon";
 export { default as MinusSignIcon } from "@hugeicons/core-free-icons/MinusSignIcon";
-export { default as MoreHorizontalIcon } from "@hugeicons/core-free-icons/MoreHorizontalIcon";
 export { default as Navigation03Icon } from "@hugeicons/core-free-icons/Navigation03Icon";
 export { default as Note01Icon } from "@hugeicons/core-free-icons/Note01Icon";
 export { default as NoteAddIcon } from "@hugeicons/core-free-icons/NoteAddIcon";

@@ -1,15 +1,11 @@
 import { preferences } from "$domain/preferences";
-import { deskAgents } from "$domain/desk-agents";
+import type { DeskComposer } from "$domain/work-environment";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { SearchResult } from "$shared/ipc/bindings";
-import type {
-  DeskAgentIntentV1_Deserialize,
-  DeskAgentResponseV1_Serialize,
-} from "$shared/ipc/bindings";
 import NewTabSearch from "../components/NewTabSearch.svelte";
 
 const native = vi.hoisted(() => ({
@@ -59,8 +55,6 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(async () => {
-  await deskAgents.connect(null);
-  deskAgents.follow(null, null);
   preferences.dispose();
   vi.clearAllMocks();
   delete document.documentElement.dataset.theme;
@@ -70,7 +64,7 @@ afterEach(async () => {
 async function mount(props: {
   tabId: string;
   opens?: "down" | "up";
-  agent?: { agents: NonNullable<typeof deskAgents.current>; back: () => void };
+  agent?: { composer: DeskComposer; back: () => void };
 }) {
   const screen = await render(NewTabSearch, {
     ...props,
@@ -500,89 +494,49 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
   expect(screen.container.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("youtube");
 });
 
-async function agentField(running = 0) {
-  const desk = "desk-test";
-  const call =
-    vi.fn<(intent: DeskAgentIntentV1_Deserialize) => Promise<DeskAgentResponseV1_Serialize>>();
-  deskAgents.follow("profile/space", desk);
-  await deskAgents.connect({
-    watch: () => () => {},
-    call: async (intent) =>
-      intent.kind === "read"
-        ? {
-            kind: "snapshot",
-            snapshot: { desk, requests: [], elsewhere: [], running, omitted: 0, unreadable: 0 },
-          }
-        : call(intent),
+async function agentField(refusal: string | null) {
+  let text = "";
+  const submit = vi.fn(async () => {
+    if (!refusal) text = "";
+    return refusal;
   });
-  const agents = deskAgents.current!;
-  await agents.refresh();
+  const change = vi.fn((value: string) => {
+    text = value;
+  });
+  const composer: DeskComposer = {
+    get text() {
+      return text;
+    },
+    busy: false,
+    disabled: false,
+    placeholder: "Ask for anything",
+
+    change,
+    submit,
+    dictate: () => {},
+  };
   const back = vi.fn();
-  const screen = await mount({ tabId: "tab-1", agent: { agents, back } });
-  const input = screen.getByRole("combobox", { name: "Ask the agent" });
-  return { input, screen, call, back, desk };
+  const screen = await mount({ tabId: "tab-1", agent: { composer, back } });
+  return {
+    screen,
+    submit,
+    change,
+    back,
+    input: screen.getByRole("combobox", { name: "Ask the agent" }),
+  };
 }
 
-test("agent words stay out of web suggestions and remain in the field on refusal", async () => {
-  const { input, screen, call, back, desk } = await agentField();
-  call
-    .mockResolvedValueOnce({ kind: "refused", refusal: "model" })
-    .mockResolvedValueOnce({ kind: "admitted", request: "request-1" });
-  const words = "Compare compact desks";
-  await input.fill(words);
+test("the field submits Agent words to the desk composer and keeps refused text", async () => {
+  const refusal = "Choose a model in Settings to ask the agent.";
+  const { screen, input, submit, change, back } = await agentField(refusal);
+  await input.fill("Compare these sites");
   await userEvent.keyboard("{Enter}");
-  await expect
-    .element(screen.getByText("Choose a model in Settings to ask the agent.", { exact: true }))
-    .toBeVisible();
-  await expect.element(input).toHaveValue(words);
-  await expect.element(input).toHaveAttribute("aria-expanded", "false");
+  expect(change).toHaveBeenLastCalledWith("Compare these sites");
+  expect(submit).toHaveBeenCalledTimes(1);
   expect(native.search).not.toHaveBeenCalled();
   expect(native.run).not.toHaveBeenCalled();
-  expect(back).not.toHaveBeenCalled();
-
-  await userEvent.keyboard("{Enter}");
-  await expect.element(input).toHaveValue("");
-  expect(back).not.toHaveBeenCalled();
-  expect(call.mock.calls).toEqual([
-    [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
-    [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
-  ]);
+  await expect.element(screen.getByText(refusal)).toBeVisible();
+  await expect.element(input).toHaveValue("Compare these sites");
   await userEvent.keyboard("{Escape}");
-  expect(back).toHaveBeenCalledOnce();
-  await screen.rerender({ agent: null });
-  await expect
-    .element(screen.getByRole("combobox", { name: "Search the web or enter an address" }))
-    .toHaveValue("");
-});
-
-test("the field names the running limit before Enter and sends no request at the limit", async () => {
-  const { input, screen, call, back } = await agentField(4);
-  const limit = screen.getByText("Four agents are working. Stop one or wait for one to finish.", {
-    exact: true,
-  });
-  await expect.element(limit).toBeVisible();
-  await input.fill("Plan a trip");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(input).toHaveValue("Plan a trip");
-  expect(call).not.toHaveBeenCalled();
-  expect(back).not.toHaveBeenCalled();
-  expect(native.search).not.toHaveBeenCalled();
-});
-
-test("committing composed text in agent mode does not send it to web suggestions", async () => {
-  const { input, call, desk } = await agentField();
-  call.mockResolvedValue({ kind: "admitted", request: "request-1" });
-  const field = input.element() as HTMLInputElement;
-  field.focus();
-  const words = "旅の計画";
-  field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-  field.value = words;
-  field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: words }));
-  await userEvent.keyboard("{Enter}");
-  await expect
-    .poll(() => call.mock.calls)
-    .toEqual([
-      [{ kind: "ask", desk, text: words, command: expect.any(String), context: [], about: null }],
-    ]);
-  expect(native.search).not.toHaveBeenCalled();
+  expect(back).toHaveBeenCalledTimes(1);
 });

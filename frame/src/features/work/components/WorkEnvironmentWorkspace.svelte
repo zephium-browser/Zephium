@@ -1,13 +1,19 @@
 <script lang="ts">
   import { untrack, onMount, setContext } from "svelte";
+  import type { CanvasKeyboard } from "$shared/canvas/host";
+  import type { CanvasSearchGroup, Rect, Viewport } from "$shared/canvas";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { WorkEnvironmentContext, type WorkEnvironmentSession } from "$domain/work-environment";
+  import {
+    deskObjective,
+    WorkEnvironmentContext,
+    type DeskComposer,
+    type WorkEnvironmentSession,
+  } from "$domain/work-environment";
   import { commandId, workSession, type WorkSession } from "$domain/work";
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
-  import { tabRequest } from "$session/work-tab.svelte";
   import { pointerTool, setPointerTool } from "../lib/pointer-tool.svelte";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
@@ -40,10 +46,10 @@
     ShapeCollectionIcon,
     Cursor01Icon,
     HandIcon,
+    Mic01Icon,
     CheckListIcon,
   } from "../lib/icons";
   import WorkBar from "./bar/WorkBar.svelte";
-  import { composerEdge, composerHole } from "../lib/composer-hole";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
   import {
@@ -60,7 +66,6 @@
   import TasksPanel from "./bar/TasksPanel.svelte";
   import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
-  import WorksMenu from "./top/WorksMenu.svelte";
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
@@ -121,12 +126,11 @@
   import { openOver, type PaneRect } from "../lib/pane-geometry";
   import { organizeExecution, pendingOrganize, elementFor } from "../lib/organize";
   import { CanvasPlacing } from "../lib/workspace/placing.svelte";
-  import { dropSpot, freeSpot } from "$shared/canvas";
+  import { bounds, dropSpot, freeSpot } from "$shared/canvas";
   import { PictureQueue } from "../lib/workspace/pictures.svelte";
   import { environmentResults, type ResultReference } from "../lib/project-environment-results";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
   import type { CanvasView, CanvasItem, CanvasPosition } from "../lib/canvas-model";
-  import { currentModel } from "../lib/model-name";
   import * as m from "$shared/i18n/messages";
   import type { DeskAgentNativeAskV1 } from "$shared/ipc/bindings";
   let {
@@ -135,6 +139,18 @@
     spaceName,
     currentTabId = null,
     aiEnabled = true,
+    agentEnabled = true,
+    groups = [],
+    keyboard,
+    firstSearch = null,
+    revealSearch = null,
+    insetTop = 72,
+    onenteragent,
+    oncomposer,
+    onfocusstop,
+    oncanvasready,
+    onviewport,
+    onwork,
     review = null,
     onreviewclose,
     onopen,
@@ -146,10 +162,22 @@
     /** The Space's current tab, so the picker reads like its tab strip. */
     currentTabId?: string | null;
     aiEnabled?: boolean;
+    agentEnabled?: boolean;
+    groups?: readonly CanvasSearchGroup[];
+    keyboard?: CanvasKeyboard;
+    firstSearch?: string | null;
+    revealSearch?: { search: string; serial: number } | null;
+    insetTop?: number;
+    onenteragent?: () => void;
+    oncomposer?: (composer: DeskComposer | null) => void;
+    onfocusstop?: (focus: (id: string) => void) => void;
+    oncanvasready?: (enter: () => void) => void;
+    onviewport?: (view: Viewport) => void;
+    onwork?: (rect: Rect | null) => void;
     review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
     onreviewclose?: () => void;
     /** Explicit Browse handoff for one Space tab; the pane is the default way to look at a page. */
-    onopen: (id: string) => void;
+    onopen?: (id: string) => void;
     onnewtab: () => void;
   } = $props();
   const context = untrack(() => new WorkEnvironmentContext(session.profile));
@@ -206,6 +234,8 @@
     compare?: boolean;
   } | null>(null);
   let canvasRef = $state<{
+    focusStop: (id: string) => void;
+    revealSearch: (id: string) => boolean;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
     selectionBounds: (only?: readonly string[]) => {
@@ -405,17 +435,6 @@
       current.restore?.focus({ preventScroll: true });
     }
   });
-  // A tab chosen in the rail opens here, over the canvas.
-  let tabAnswered = tabRequest()?.sequence ?? 0;
-  $effect(() => {
-    const request = tabRequest();
-    if (!request || request.sequence === tabAnswered) return;
-    tabAnswered = request.sequence;
-    untrack(() => {
-      if (tabs.some((tab) => tab.id === request.tab))
-        openPane({ kind: "tab", id: request.tab }, null);
-    });
-  });
   function openPane(target: WorkPaneTarget, originId: string | null, account?: string) {
     if (cardHost) cardBounds = cardHost.getBoundingClientRect();
     panel = null;
@@ -439,7 +458,7 @@
     if (paneRequest || paneSent === target) return;
     paneSent = target;
     const request = (async () => {
-      const okay = await workPane.show(target, rect).then(
+      const okay = await workPane.show(session.snapshot?.id ?? "", target, rect).then(
         (result) =>
           result.outcome === "applied" ||
           result.outcome === "deferred" ||
@@ -483,7 +502,7 @@
     paneSeen = false;
     paneSent = null;
     clearTimeout(paneDeadline);
-    if (paneLayout) void workPane.hide();
+    if (paneLayout) void workPane.hide(paneLayout.generation);
     current?.restore?.focus({ preventScroll: true });
   }
   function openCitation(url: string) {
@@ -816,89 +835,48 @@
   /** The blocks panel opens on the kinds of block, or on the person's notes (N). */
   let blocksView = $state<"blocks" | "notes">("blocks");
   setContext(canvasOpenTasks, () => openPanel("tasks", true));
-  /** Work keeps its rail compact: a tool asked for from the app's menus opens here instead. */
-  function toolAsked(event: Event) {
-    if ((event as CustomEvent<string>).detail === "tasks") openPanel("tasks", true);
-  }
-  $effect(() => {
-    window.addEventListener("zephium:work-tool", toolAsked);
-    return () => window.removeEventListener("zephium:work-tool", toolAsked);
-  });
   let attachKind = $state<AttachKind>("tabs");
   let objectivePending = $state(false);
-  let composerElement = $state<HTMLElement>();
-  let composerSurface = $state<HTMLElement>();
-  let composerHeight = $state(0);
-  // Over a window material the composer paints nothing, so the canvas has a hole the shape of it.
-  // The hole is read from the sheet itself on every frame it changes, so the two never part.
+  let sending = $state(false);
+  let dictating = $state(false);
+  let voice = $state<{ toggle(): void }>();
+  const loadVoice = () => import("./bar/VoiceView.svelte");
+  const focusAgent = () => onenteragent?.();
+  const inScope = () => !session.desk || session.observing;
+  const composer: DeskComposer = {
+    get text() {
+      return session.composer;
+    },
+    get busy() {
+      return busy || sending;
+    },
+    get disabled() {
+      return !snapshot || !aiEnabled || !agentEnabled;
+    },
+    get placeholder() {
+      return activeExecution
+        ? m.work_composer_steer()
+        : runningObjective
+          ? m.work_composer_continue()
+          : m.work_composer_start();
+    },
+    get tools() {
+      return agentTools;
+    },
+    change: (text) => {
+      if (inScope()) session.composer = text;
+    },
+    submit: send,
+    dictate() {
+      if (composer.disabled) return;
+      if (dictating) voice?.toggle();
+      else dictating = true;
+    },
+  };
   $effect(() => {
-    const card = cardHost;
-    const sheet = composerSurface;
-    if (!card || !sheet) return;
-    const root = document.documentElement;
-    // The hole follows the bar on every frame of its width change. On a card that paints with the
-    // canvas, each new clip repaints the whole card, which at a large window is the animation's
-    // whole cost. A layer of its own for the moment the hole moves turns the clip into a mask the
-    // compositor reapplies, and it is let go again once the hole has held still.
-    let settle = 0;
-    let shape = "";
-    const cut = () => {
-      const area = card.getBoundingClientRect();
-      const bar = sheet.getBoundingClientRect();
-      if (!bar.width || !area.width) return;
-      const style = getComputedStyle(sheet);
-      const radius = parseFloat(style.borderTopLeftRadius) || 0;
-      const flare = parseFloat(style.getPropertyValue("--flare")) || 0;
-      // The fillets land on the card's own foot, whole and tangent to it, as the new tab's
-      // notch does at its page's edge; below it the window's material simply continues.
-      const reach = { width: area.width, height: Math.min(area.height, bar.bottom - area.top) };
-      const place = { left: bar.left - area.left, top: bar.top - area.top, width: bar.width };
-      const edge = sheet.querySelector<SVGSVGElement>(".edge");
-      if (edge) {
-        edge.setAttribute("viewBox", `${place.left} ${place.top} ${bar.width} ${bar.height}`);
-        const d = composerEdge(reach, place, radius, flare);
-        for (const path of edge.querySelectorAll("path")) path.setAttribute("d", d);
-      }
-      const material = root.dataset.material;
-      const clip =
-        !material || material === "none" ? "" : composerHole(reach, place, radius, flare);
-      if (clip === shape) return;
-      shape = clip;
-      if (clip) {
-        card.style.willChange = "transform";
-        clearTimeout(settle);
-        settle = window.setTimeout(() => (card.style.willChange = ""), 180);
-      }
-      card.style.clipPath = clip;
-    };
-    const observer = new ResizeObserver(cut);
-    observer.observe(card);
-    observer.observe(sheet);
-    observer.observe(sheet.parentElement ?? sheet);
-    const materials = new MutationObserver(cut);
-    materials.observe(root, { attributes: true, attributeFilter: ["data-material"] });
-    window.addEventListener("resize", cut);
-    cut();
-    return () => {
-      observer.disconnect();
-      materials.disconnect();
-      window.removeEventListener("resize", cut);
-      clearTimeout(settle);
-      card.style.clipPath = "";
-      card.style.willChange = "";
-    };
-  });
-  $effect(() => {
-    const element = composerElement;
-    if (!element) {
-      composerHeight = 0;
-      return;
-    }
-    const observer = new ResizeObserver(() => {
-      composerHeight = element.getBoundingClientRect().height;
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
+    const report = oncomposer;
+    report?.(composer);
+    return () => report?.(null);
   });
   function placingCentre() {
     const bounds = cardBounds;
@@ -943,7 +921,7 @@
     const notesHeld = new Set(context.notes.map((note) => note.id));
     void owned.load(
       current.elements.flatMap((element) =>
-        element.reference.kind === "resource" &&
+        (element.reference.kind === "resource" || element.reference.kind === "desk_resource") &&
         !notesHeld.has(element.reference.resource) &&
         !context.media.has(element.reference.resource)
           ? [element.reference.resource]
@@ -951,6 +929,17 @@
       ),
     );
   });
+  const searchItems = $derived<CanvasItem[]>(
+    groups.map((search) => ({
+      id: search.id,
+      title: search.label,
+      kind: m.search_web(),
+      detail: "",
+      status: "",
+      size: { width: search.box.width, height: search.box.height },
+      search,
+    })),
+  );
   const baseItems = $derived(
     snapshot
       ? environmentItems(snapshot, tabs, context.notes, context.objectives, context.media, owned)
@@ -1054,7 +1043,10 @@
   const stages = $derived(
     snapshot
       ? environmentStages(snapshot, context.objectives, {
-          around: ownRects,
+          around: {
+            ...ownRects,
+            ...Object.fromEntries(groups.map((group) => [group.id, group.box])),
+          },
           recorded: recordedPages,
           pictures: elementPictures(snapshot, context.media),
           fetched: fetchedPictures(snapshot, context.media),
@@ -1132,7 +1124,7 @@
     stage.lane.box.x + stage.lane.box.width - stage.lane.corner.x;
   /** A work opened with no camera of its own opens on its newest run. */
   const home = $derived.by(() => {
-    const box = stages.at(-1)?.lane.box;
+    const box = stages.at(-1)?.lane.box ?? groups[0]?.head;
     return box ? { x: box.x, y: box.y, width: box.width } : undefined;
   });
   // A run that ends while the person follows it shows them its result's top if it is out of view.
@@ -1271,6 +1263,7 @@
   );
   const claimedFolders = $derived(runFolders(stages));
   const items = $derived([
+    ...searchItems,
     ...[
       ...results.items.filter((item) => !(item.type === "folder" && claimedFolders.has(item.id))),
       ...requests.items,
@@ -1539,11 +1532,7 @@
   function askAbout(name: string) {
     session.composer = m.work_lift_ask_prefix({ name });
     liftRef?.close();
-    requestAnimationFrame(() => {
-      const field = composerElement?.querySelector<HTMLTextAreaElement>("textarea");
-      field?.focus();
-      field?.setSelectionRange(field.value.length, field.value.length);
-    });
+    focusAgent();
   }
   /** The document the agent line's run just wrote, if it wrote one. */
   const lineDocument = $derived.by(() => {
@@ -1791,7 +1780,9 @@
     if (subject?.mediaAttempted) return [];
     const resources = new Map(
       current.elements.flatMap((entry) =>
-        entry.reference.kind === "resource" ? [[entry.id, entry.reference.resource]] : [],
+        entry.reference.kind === "resource" || entry.reference.kind === "desk_resource"
+          ? [[entry.id, entry.reference.resource]]
+          : [],
       ),
     );
     return (current.relations ?? []).flatMap((relation) => {
@@ -1822,8 +1813,6 @@
   let liftSource = $state.raw<EvidenceReference | null>(null);
   const loadResult = () => import("./WorkResultInspector.svelte");
   const loadFile = () => import("./WorkFileInspector.svelte");
-  /** A new work's first screen, fetched only when a work is empty. */
-  const loadStart = () => import("./start/WorkStart.svelte");
   const loadCentre = () => import("./objects/ObjectCentre.svelte");
   const loadModels = () => import("./bar/ModelPicker.svelte");
   const loadSubject = () => import("./WorkSubjectInspector.svelte");
@@ -1868,6 +1857,7 @@
   const canvasView = $derived.by(() => {
     if (!snapshot || !ownView) return undefined;
     const own = ownView;
+    const groupPositions = Object.fromEntries(groups.map(({ id, box }) => [id, box]));
     const placed = {
       ...plannedGeometry.positions,
       ...planGeometry.positions,
@@ -1886,10 +1876,11 @@
         ...planGeometry.positions,
         ...savedResultPositions,
         ...ownPlaces(
-          own.positions,
+          { ...groupPositions, ...own.positions },
           {
             ...Object.fromEntries(results.items.map((item) => [item.id, defaultSize(item)])),
             ...own.sizes,
+            ...groupPositions,
           },
           stages,
           loose,
@@ -1989,12 +1980,24 @@
     untrack(() => current.snapshot?.id);
     return () => objectiveSession?.stopObserving();
   });
-  // Leaving Work unmounts this workspace, so a return starts with no objective
-  // session and the canvas loses the agent's line and its page frames. Reattach
-  // the profile's session to the objective it was last on.
+  let revealObjective = $state<string | null>(null);
+  $effect(() => {
+    const target = revealObjective;
+    const canvas = canvasRef;
+    const card = snapshot?.elements.find(
+      (element) => element.reference.kind === "objective" && element.reference.objective === target,
+    );
+    if (!canvas || !card || !items.some((item) => item.id === card.id)) return;
+    revealObjective = null;
+    void canvas.focusCard(card.id);
+  });
   $effect(() => {
     const current = snapshot;
-    if (!current || objectiveSession) return;
+    if (!current) return;
+    const linked = session.desk
+      ? deskObjective.current(session.profile, session.space, session.desk)
+      : null;
+    if (objectiveSession && !linked) return;
     const target = review?.desk === current.id ? review.target : null;
     const objectives = current.elements.flatMap((element) =>
       element.reference.kind === "objective" ? [element.reference.objective] : [],
@@ -2008,13 +2011,21 @@
         return;
       }
       const wanted =
-        target && objectives.includes(target.work)
-          ? target.work
-          : objectives.includes(resumed.selected ?? "")
-            ? resumed.selected!
-            : objectives.at(-1)!;
+        linked && objectives.includes(linked.objective)
+          ? linked.objective
+          : target && objectives.includes(target.work)
+            ? target.work
+            : objectives.includes(resumed.selected ?? "")
+              ? resumed.selected!
+              : objectives.at(-1)!;
       objectiveSession = resumed;
-      void resumed.start().then(() => resumed.open(wanted));
+      void resumed.start().then(async () => {
+        if (!inScope() || !(await resumed.open(wanted)) || !inScope()) return;
+        if (linked && wanted === linked.objective) {
+          revealObjective = wanted;
+          deskObjective.taken(linked);
+        }
+      });
     });
   });
   const reviewed = $derived(review && session.selected === review.desk ? review.target : null);
@@ -2120,10 +2131,10 @@
     const current = snapshot;
     const element = id ? current?.elements.find((entry) => entry.id === id) : undefined;
     if (!current || (id && (!element || laneElement(current, element)))) return null;
-    const spot = dropSpot(
-      rect,
-      stages.flatMap((stage) => Object.values(stage.lane.rects)),
-    );
+    const spot = dropSpot(rect, [
+      ...stages.flatMap((stage) => Object.values(stage.lane.rects)),
+      ...groups.map((group) => group.box),
+    ]);
     if (!spot) return null;
     putClear = true;
     clearTimeout(putClearTimer);
@@ -2174,8 +2185,7 @@
       blocksView = "blocks";
       openPanel("blocks", true);
     } else if (key === "t" && preferences.enabled("tasks")) openPanel("tasks", true);
-    else if (key === "/" && aiEnabled)
-      composerElement?.querySelector<HTMLElement>("textarea")?.focus();
+    else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
     else return;
     event.preventDefault();
   }
@@ -2196,33 +2206,39 @@
   /** One field, one meaning: the first message starts the work, the rest continue it. */
   let blockSaveFailed = $state(false);
   async function send() {
+    if (!aiEnabled || !agentEnabled) return m.desk_agent_refused_ai_off();
     const text = session.composer.trim();
-    if (!text || busy) return;
-    blockSaveFailed = !(await owned.flushAll());
-    if (blockSaveFailed) return;
-    const current = objectiveSession;
-    if (runningObjective && current) {
-      const context = contextSel;
-      const submitted = await session.prepareComposer();
-      if (!submitted || submitted.text.trim() !== text) return;
-      openTabs = false;
-      // Only native admission permits clearing these durable words.
-      if (activeExecution) {
-        if (!(await current.steer(text))) return;
-      } else if (!(await current.continueWith(text, context))) return;
-      await session.clearComposer(submitted);
-      return;
+    if (!text || busy || sending || !inScope()) return null;
+    if (!snapshot) return m.desk_agent_refused_busy();
+    sending = true;
+    try {
+      blockSaveFailed = !(await owned.flushAll());
+      if (blockSaveFailed || !inScope()) return m.desk_agent_refused_busy();
+      const current = objectiveSession;
+      if (runningObjective && current) {
+        const context = contextSel;
+        const submitted = await session.prepareComposer();
+        if (!submitted || !inScope() || submitted.text.trim() !== text)
+          return m.desk_agent_refused_busy();
+        openTabs = false;
+        const accepted = activeExecution
+          ? await current.steer(text)
+          : await current.continueWith(text, context, { desk: session.desk });
+        if (!accepted) return m.work_request_failed();
+        if (inScope()) await session.clearComposer(submitted);
+        return null;
+      }
+      return (await createObjective()) ? null : m.work_request_failed();
+    } finally {
+      sending = false;
     }
-    await createObjective();
   }
-  /** The workflow a start tile put in the ask bar, loaded first by the run it sends. */
-  let startSkill = $state<string | null>(null);
-  async function createObjective() {
-    if (!session.composer.trim() || objectivePending || busy) return;
+  async function createObjective(): Promise<boolean> {
+    if (!session.composer.trim() || objectivePending || busy || !inScope()) return false;
     const current = workSession(session.profile);
-    if (!current) return;
+    if (!current) return false;
     const composer = session.objectiveSubmission?.composer ?? (await session.prepareComposer());
-    if (!composer || !composer.text.trim()) return;
+    if (!composer || !composer.text.trim() || !inScope()) return false;
     const submission = session.objectiveSubmission ?? {
       objective: composer.text.trim(),
       composer,
@@ -2235,6 +2251,7 @@
     objectiveSession = current;
     try {
       await current.start();
+      if (!inScope()) return false;
       if (!session.objectiveToAttach) {
         const pending = current.pending;
         const created = pending
@@ -2246,19 +2263,19 @@
           : await current.create(submission.objective, submission.command);
         if (!created) {
           if (!current.pending) session.objectiveSubmission = null;
-          return;
+          return false;
         }
         session.objectiveToAttach = current.selected;
       }
       const objectiveId = session.objectiveToAttach;
-      if (!objectiveId) return;
+      if (!objectiveId || !inScope()) return false;
       if (!submission.attached) {
         const attached = session.snapshot?.elements.some(
           (element) =>
             element.reference.kind === "objective" && element.reference.objective === objectiveId,
         );
         // A quiet save of the arrangement may be in flight: it lands first.
-        if (!attached && !(await session.flushView())) return;
+        if (!attached && !(await session.flushView())) return false;
         if (
           !attached &&
           !(await session.edit({
@@ -2267,7 +2284,7 @@
             area: null,
           }))
         )
-          return;
+          return false;
         submission.attached = true;
       }
       if (submission.context && !submission.related) {
@@ -2289,26 +2306,27 @@
               relation: "uses",
             }))
           )
-            return;
+            return false;
         }
         submission.related = true;
       }
-      if (!(await current.open(objectiveId))) return;
+      if (!inScope() || !(await current.open(objectiveId)) || !inScope()) return false;
       const basis = current.projection?.work;
-      if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
-      await session.clearComposer(submission.composer);
+      if (current.selected !== objectiveId || basis?.id !== objectiveId) return false;
+      const accepted = await current.run(submission.context, { desk: session.desk });
       session.objectiveToAttach = null;
       session.objectiveSubmission = null;
+      if (!accepted) return false;
       openTabs = false;
-      const skill = startSkill;
-      startSkill = null;
-      await current.run(submission.context, { skill });
+      if (inScope()) await session.clearComposer(submission.composer);
+      return true;
     } finally {
       objectivePending = false;
     }
   }
   function checkpoint(view: CanvasView) {
     camera = view.viewport ?? camera;
+    onviewport?.(view.viewport);
     if (!snapshot || session.loading) return;
     const ids = Object.keys(view.positions).filter(
       (id) => results.references.has(id) && !snapshot.elements.some((element) => element.id === id),
@@ -2372,9 +2390,7 @@
       else if (here) session.running = here;
     });
   });
-  const needsDecision = $derived(
-    !!objectiveSession?.projection?.work.questions.some((question) => question.state === "active"),
-  );
+
   /** One click makes an Area: around the selection when there is one. */
   const ownedElements = (ids: readonly string[]) =>
     ids.filter((id) => snapshot?.elements.some((element) => element.id === id));
@@ -2400,7 +2416,7 @@
   async function selectionAction(action: "area" | "ask" | "remove", ids: string[]) {
     const owned = ownedElements(ids);
     if (action === "ask") {
-      composerElement?.querySelector<HTMLElement>("textarea")?.focus();
+      focusAgent();
       return;
     }
     if (action === "area") {
@@ -2422,11 +2438,6 @@
     if (next === "tabs") attachKind = "tabs";
     panel = next;
   }
-  const model = $derived(currentModel(objectiveSession?.projection));
-  /** The run on this canvas is going, or waits on the person: the bar is its line. */
-  const lineRunning = $derived(
-    runningObjective && (activeExecution || needsDecision || !!agentWaiting),
-  );
   // Saving is silent; only a write that did not land says so.
   const troubled = $derived(
     !!session.failure ||
@@ -2435,13 +2446,50 @@
       session.delivery === "conflict" ||
       session.delivery === "rejected",
   );
-  const runStatus = $derived(
-    runningObjective && needsDecision
-      ? m.work_env_needs_you()
-      : runningObjective && activeExecution
-        ? m.work_env_working()
-        : null,
-  );
+  let revealed = 0;
+  $effect(() => {
+    const next = revealSearch;
+    const canvas = canvasRef;
+    if (
+      !next ||
+      !canvas ||
+      next.serial === revealed ||
+      !groups.some((group) => group.id === `desk-search:${next.search}`)
+    )
+      return;
+    if (canvas.revealSearch(`desk-search:${next.search}`)) revealed = next.serial;
+  });
+  $effect(() => {
+    const canvas = canvasRef;
+    if (!canvas) return;
+    onfocusstop?.(canvas.focusStop);
+    oncanvasready?.(() => {
+      if (firstSearch) canvas.focusStop(firstSearch);
+      else if (items[0]) canvas.focusCard(items[0].id);
+    });
+  });
+  $effect(() => {
+    const box = bounds([
+      ...groups.map((group) => group.box),
+      ...stages.map((stage) => stage.lane.box),
+      ...Object.values(ownRects),
+    ]);
+    onwork?.(box);
+  });
+  let searchSelection = $state<string[]>([]);
+  async function placeSearch(id: string, position: CanvasPosition) {
+    const group = groups.find((entry) => entry.id === id);
+    if (!group || !(await session.flushView()) || !inScope()) return;
+    await group.place(position.x, position.y);
+    if (inScope()) await session.refresh();
+  }
+  async function tidySearch() {
+    if (!(await session.flushView()) || !inScope()) return;
+    for (const group of groups) {
+      if (searchSelection.includes(group.id)) await group.tidy();
+    }
+    if (inScope()) await session.refresh();
+  }
   // A different project on the canvas starts with nothing lifted or open over it.
   let shownProject: string | undefined;
   $effect(() => {
@@ -2519,6 +2567,9 @@
     onclick={() => setPointerTool(hand ? "select" : "hand")}
   />
   <span class="tool-rule" aria-hidden="true"></span>
+  {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
+      >{m.desk_tool_tidy()}</Button
+    >{/if}
   <BarTool
     icon={ShapeCollectionIcon}
     label={m.work_tool_blocks()}
@@ -2614,14 +2665,36 @@
       />{/snippet}</LazyView
   >
 {/snippet}
-{#snippet composerContext()}
-  {#if openTabs}<OpenTabsChip
-      disabled={objectivePending || !!session.objectiveSubmission}
-      onremove={() => (openTabs = false)}
-    />{/if}
-  {#if contextSel?.items.length}
-    <ContextManifest profile={session.profile} selection={contextSel} purpose="agent" />
-  {/if}
+{#snippet agentTools()}
+  <div class="agent-tools">
+    {@render barAttach()}
+
+    {#if openTabs}<OpenTabsChip
+        disabled={objectivePending || !!session.objectiveSubmission}
+        onremove={() => (openTabs = false)}
+      />{/if}
+    {#if contextSel?.items.length}
+      <ContextManifest
+        profile={session.profile}
+        selection={contextSel}
+        purpose="agent"
+        opens="down"
+      />
+    {/if}
+    {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
+    <BarTool icon={Mic01Icon} label={m.voice_start()} onclick={() => composer.dictate()} />
+    {#if dictating}
+      {#await loadVoice() then { default: Voice }}<Voice
+          bind:this={voice}
+          onclose={() => (dictating = false)}
+          oncommit={(words) => {
+            session.composer = [session.composer.trimEnd(), words].filter(Boolean).join(" ");
+            dictating = false;
+            focusAgent();
+          }}
+        />{/await}
+    {/if}
+  </div>
 {/snippet}
 <svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
 <div class="environment">
@@ -2637,7 +2710,17 @@
               {links}
               areas={snapshot.areas}
               {pictures}
-              initialView={canvasView}
+              initialView={canvasView && {
+                ...canvasView,
+                viewport:
+                  session.desk &&
+                  snapshot.view.revision === "1" &&
+                  snapshot.view.x === 0 &&
+                  snapshot.view.y === 0 &&
+                  snapshot.view.zoom_milli === 1000
+                    ? undefined
+                    : canvasView.viewport,
+              }}
               {remoteView}
               {authoritative}
               expose={(api) => (canvasRef = api)}
@@ -2652,8 +2735,12 @@
               placeDrop={dropPlace}
               onprobe={(origin: string) =>
                 void commands.faviconProbe(session.profile, [origin]).catch(() => false)}
-              fitBottomInset={composerHeight}
-              fitTopInset={56}
+              fitBottomInset={dockHeight}
+              fitTopInset={insetTop}
+              {keyboard}
+              onsearchmove={(id: string, position: CanvasPosition) =>
+                void placeSearch(id, position)}
+              deskFrame
               {home}
               still={!!lifted || !!pane || !!takeover}
               oninspect={(id: string) => (inspected = id)}
@@ -2661,6 +2748,7 @@
               onopenlink={openCitation}
               onselectionchange={(ids: string[]) => {
                 selectedIds = ids.filter((id) => authoritative.has(id));
+                searchSelection = ids.filter((id) => groups.some((group) => group.id === id));
                 if (!ids.length) inspected = null;
               }}
               onareachange={(id: string, area: string | null) =>
@@ -2728,7 +2816,7 @@
                   return;
                 }
                 if (action === "ask") {
-                  composerElement?.querySelector<HTMLElement>("textarea")?.focus();
+                  focusAgent();
                   return;
                 }
                 if (results.references.has(id)) void saveResult(id);
@@ -2736,34 +2824,11 @@
               onviewchange={checkpoint}
             />{/snippet}</LazyView
         >
-        {#if snapshot.elements.length === 0}{#if aiEnabled}<LazyView
-              loader={loadStart}
-              loadingLabel=""
-              failureLabel={m.surface_render_failed()}
-              retryLabel={m.surface_retry()}
-              >{#snippet children(Start)}<Start
-                  bind:value={session.composer}
-                  onskill={(skill: string | null) => (startSkill = skill)}
-                  field={composerElement}
-                  works={session.works}
-                  profile={session.profile}
-                  disabled={busy || objectivePending}
-                  inset={composerHeight}
-                />{/snippet}</LazyView
-            >{:else}<div class="welcome"><p>{m.work_env_ai_off_hint()}</p></div>{/if}{/if}
       {/key}{:else}<div class="welcome">
         <p>{session.loading ? m.surface_loading() : m.work_env_preparing()}</p>
       </div>{/if}
-    <!-- The canvas never ends in a hard edge: it fades under what sits at its
-         top and bottom, and costs nothing while nothing moves. -->
-    <div class="edge-scrim top" aria-hidden="true"></div>
-    <div class="edge-scrim bottom" style:--dock="{dockHeight}px" aria-hidden="true"></div>
-    <div class="canvas-top">
-      <WorksMenu {session} untitled={m.work_env_default_title()} live={!!runStatus} />
+    <div class="canvas-top" style:inset-block-start={`${insetTop}px`}>
       <span class="canvas-top-gap"></span>
-      <div class="island" class:gone={!(runningObjective && objectiveSession)}>
-        {#if runningObjective && objectiveSession}{@render agentLine()}{/if}
-      </div>
       {#if putClear && !troubled}<div class="status" role="status">
           <span>{m.work_env_put_clear()}</span>
         </div>{/if}
@@ -2954,7 +3019,7 @@
           </LiftHeader>
           {#if image}<div class="lift-picture"><img src={image} alt={liftedItem.title} /></div>{/if}
         </div>
-      {:else if liftedElement?.reference.kind === "resource"}
+      {:else if liftedElement?.reference.kind === "resource" || liftedElement?.reference.kind === "desk_resource"}
         <LazyView
           loader={loadNoteHost}
           loadingLabel={m.surface_loading()}
@@ -2963,9 +3028,7 @@
           >{#snippet children(Host)}<Host
               profile={session.profile}
               host={`${notesHost}:lift`}
-              id={liftedElement.reference.kind === "resource"
-                ? liftedElement.reference.resource
-                : ""}
+              id={liftedElement.reference.resource ?? ""}
             />{/snippet}</LazyView
         >
       {:else if liftedElement?.reference.kind === "folder"}
@@ -3110,7 +3173,9 @@
         if (paneTab) void commands.tabsReload(paneTab.id);
       }}
       onopenbrowse={() => {
-        if (paneTab) onopen(paneTab.id);
+        if (!paneTab) return;
+        if (session.desk) void commands.runCommand("work.pane.openInBrowse");
+        else onopen?.(paneTab.id);
       }}
       onadd={() => {
         if (paneTab) void attach([paneTab.id]);
@@ -3160,30 +3225,11 @@
         {/if}
       </div>
     {/if}
-    {#if aiEnabled}<WorkBar
-        bind:ref={composerElement}
-        bind:surface={composerSurface}
-        bind:value={session.composer}
-        placeholder={lineRunning
-          ? m.work_composer_steer()
-          : runningObjective
-            ? m.work_composer_continue()
-            : m.work_composer_start()}
-        disabled={objectivePending || !!session.objectiveSubmission}
-        {busy}
-        holding={panel === "attach"}
-        {model}
-        tools={barTools}
-        attach={barAttach}
-        context={openTabs || contextSel ? composerContext : undefined}
-        onsubmit={() => void send()}
-      >
-        {#snippet trailing()}{#await loadModels() then picker}<picker.default
-              profile={session.profile}
-            />{/await}{/snippet}
-      </WorkBar>{:else}<div class="tools-only" role="toolbar" aria-label={m.work_env_toolbar()}>
-        {@render barTools()}
-      </div>{/if}
+    <WorkBar toolbarOnly tools={barTools}>
+      {#snippet above()}{#if runningObjective && objectiveSession}
+          <div class="run-status">{@render agentLine()}</div>
+        {/if}{/snippet}
+    </WorkBar>
   </div>
 </div>
 
@@ -3199,55 +3245,10 @@
     font-size: var(--text-body);
   }
 
-  /* Framed like a Browse page, 8px off every window edge; the bar below it
-     stands on the window's own bottom edge, across that gap. */
   .canvas-card {
     position: absolute;
-    inset: 0 0 8px;
-    border-radius: var(--content-radius);
-    background: var(--color-canvas);
-    box-shadow: inset 0 0 0 1px var(--color-border);
-    overflow: hidden;
-  }
-
-  /* The canvas keeps its cards' stacking to itself, so the edges can lie over them. */
-  .canvas-card :global(.work-canvas) {
+    inset: 0;
     isolation: isolate;
-  }
-
-  /* The canvas's edge fades to its own ground under the title and the bar. */
-  .edge-scrim {
-    position: absolute;
-    inset-inline: 0;
-    z-index: 4;
-    block-size: 72px;
-    pointer-events: none;
-  }
-
-  /* Solid only behind the title and the island, then a short, soft ease out. */
-  .edge-scrim.top {
-    inset-block-start: 0;
-    block-size: 72px;
-    background: linear-gradient(
-      to bottom,
-      var(--color-canvas) 0 34px,
-      color-mix(in srgb, var(--color-canvas) 62%, transparent) 46px,
-      color-mix(in srgb, var(--color-canvas) 20%, transparent) 60px,
-      transparent 72px
-    );
-  }
-
-  /* Under the bar, however tall its context makes it: solid where the bar stands, then a short ease out. */
-  .edge-scrim.bottom {
-    inset-block-end: 0;
-    block-size: calc(var(--dock, 64px) + 40px);
-    background: linear-gradient(
-      to top,
-      var(--color-canvas) 0 calc(var(--dock, 64px) * 0.5),
-      color-mix(in srgb, var(--color-canvas) 62%, transparent) calc(var(--dock, 64px) + 8px),
-      color-mix(in srgb, var(--color-canvas) 20%, transparent) calc(var(--dock, 64px) + 24px),
-      transparent calc(var(--dock, 64px) + 40px)
-    );
   }
 
   .canvas-top {
@@ -3274,34 +3275,15 @@
     background: var(--color-border);
   }
 
-  /* The run's line stands at the top centre, where the eye goes first, and
-     opens downward over the canvas. */
-  .island {
-    position: absolute;
-    inset-block-start: -2px;
-    inset-inline-start: 50%;
-    inline-size: max-content;
-    min-inline-size: 240px;
-    max-inline-size: min(520px, calc(100% - 560px));
-    translate: -50% 0;
+  .run-status {
+    inline-size: min(520px, 100%);
     pointer-events: auto;
-    transition:
-      opacity var(--motion-base) var(--ease-out),
-      visibility var(--motion-base);
   }
 
-  /* The island stays mounted across a run's waits and resumes, so it fades
-     rather than replaying an entrance each time its contents return. */
-  .island.gone {
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .island {
-      transition: none;
-    }
+  .agent-tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
   }
 
   .zoom-slot {
@@ -3316,19 +3298,11 @@
     inset-inline: 0;
     z-index: 30;
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding-block-end: 8px;
     pointer-events: none;
-  }
-
-  /* With AI off the bar is its tools alone. */
-  .tools-only {
-    display: flex;
-    gap: 2px;
-    padding: 8px;
-    border-radius: var(--radius-panel) var(--radius-panel) 0 0;
-    background: color-mix(in srgb, var(--color-float) var(--wash-raised), var(--color-canvas));
-    box-shadow: var(--shadow-popover);
-    pointer-events: auto;
   }
 
   .welcome {

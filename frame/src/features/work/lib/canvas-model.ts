@@ -1,3 +1,4 @@
+import type { CanvasSearchGroup } from "$shared/canvas";
 import type { WorkPicture } from "$domain/resources";
 import type { MediaAssetV1 } from "$domain/resources";
 import type { IconRef } from "$shared/ipc/bindings";
@@ -144,6 +145,7 @@ export type CanvasItem = {
       { kind: "ask"; question: string; answer: string | null } | { kind: "steer"; text: string }
     )[];
   };
+  search?: CanvasSearchGroup;
   unavailable?: boolean;
   /** One of the person's notes: the note it is and its first words after the title. */
   note?: { id: string; preview: string };
@@ -496,6 +498,7 @@ export function reconcileNodes(
       const reparented = (node.parentId ?? undefined) !== (parent ? parentId : undefined);
       const same =
         !reparented &&
+        node.data.search === item.search &&
         node.data.title === item.title &&
         node.data.kind === item.kind &&
         node.data.type === item.type &&
@@ -566,6 +569,7 @@ export function reconcileNodes(
         return {
           ...node,
           ...size,
+          ...(item.search ? { draggable: item.search.draggable } : {}),
           data: item,
           ariaLabel: `${item.title}. ${item.status}`,
           ...(relocated ? { position: { ...kept! } } : {}),
@@ -631,6 +635,7 @@ export function reconcileNodes(
       width: restoredSize?.width ?? defaultSize(item).width,
       height: restoredSize?.height ?? defaultSize(item).height,
       dragHandle: ".work-drag-handle",
+      ...(item.search ? { draggable: item.search.draggable, style: "pointer-events: none" } : {}),
       deletable: false,
       connectable: false,
       ariaLabel: `${item.title}. ${item.status}`,

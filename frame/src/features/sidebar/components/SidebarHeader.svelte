@@ -18,7 +18,6 @@
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
   import IconButton from "$shared/ui/IconButton";
-  import ModeTabs from "./ModeTabs.svelte";
   import SidebarSearch from "./SidebarSearch.svelte";
   import WindowControls from "$shared/ui/WindowControls";
 
@@ -28,7 +27,6 @@
     pageControls = true,
     launcher = false,
     search = true,
-    modes = true,
     onexpand,
   }: {
     compact: boolean;
@@ -39,8 +37,6 @@
     launcher?: boolean;
     /** Tab search in the rail's head; a tool in full has no tabs to search. */
     search?: boolean;
-    /** The Browse | Work switch; the one environment has none. */
-    modes?: boolean;
     /** Set when icons only is the person's own width: the way back to the full side. */
     onexpand?: () => void;
   } = $props();
@@ -133,7 +129,7 @@
         size={15}
         buttonSize={26}
         onclick={onexpand}
-      />{:else if modes}<ModeTabs compact />{/if}
+      />{/if}
     {#if pageControls || search}<div class="flex items-center gap-0.5">
         <!-- Its menu acts on the page and the column's shape; Work has neither. -->
         {#if pageControls}<IconButton
@@ -162,9 +158,7 @@
     <!-- Beside a tool panel the panel's own close button already gives the
          column back, so a second way to the same shape would only crowd the
          lights; search stands there instead. -->
-    {#if launcher && IS_WINDOWS}<span class="flex w-14 shrink-0 justify-center"
-        >{#if modes}<ModeTabs compact />{/if}</span
-      >{:else if launcher}<span class="ms-1.5 flex"><SidebarSearch /></span>{:else}<IconButton
+    {#if launcher}<span class="ms-1.5 flex"><SidebarSearch /></span>{:else}<IconButton
         icon={SidebarLeftIcon}
         label={m.ui_compact_mode()}
         onclick={ontoggle}

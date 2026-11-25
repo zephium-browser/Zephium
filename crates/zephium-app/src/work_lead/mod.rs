@@ -148,6 +148,7 @@ const THREAD: usize = 12;
 const CONTEXT_BODY_CHARS: usize = 1_500;
 
 pub struct WorkLeadService {
+    computer: bool,
     desk_selection: Option<zephium_core::work::desk::DeskAgentSelection>,
     handle: crate::Handle,
     diagnostic: Option<fn(WorkLeadDiagnostic)>,
@@ -157,12 +158,18 @@ impl WorkLeadService {
     pub fn new(handle: crate::Handle) -> Self {
         Self {
             handle,
+            computer: true,
             diagnostic: None,
             desk_selection: None,
         }
     }
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkLeadDiagnostic)) -> Self {
         self.diagnostic = Some(diagnostic);
+        self
+    }
+
+    pub fn without_computer(mut self) -> Self {
+        self.computer = false;
         self
     }
 
@@ -317,7 +324,7 @@ impl WorkLeadService {
         let original = attempt.attempt();
         let limits = attempt.specification().limits;
         let (granted, allowed) = folders::earlier(&projection, receipt.execution);
-        let run = run::LeadRun::new(
+        let mut run = run::LeadRun::new(
             attempt.probe(),
             self.handle.clone(),
             profile,
@@ -327,6 +334,7 @@ impl WorkLeadService {
             attempt.node().outputs[0].clone(),
             self.diagnostic,
         );
+        run.computer = self.computer;
         let objective = attempt.disclosure_objective()?;
         run.blocks.bind(block_selection, &objective);
         let named = if grant.private {

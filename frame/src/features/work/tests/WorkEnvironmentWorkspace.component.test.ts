@@ -2,7 +2,7 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
-import { WorkEnvironmentSession } from "$domain/work-environment";
+import { WorkEnvironmentSession, type DeskComposer } from "$domain/work-environment";
 import { AGENT_GRANT, AGENT_LIMITS } from "$domain/work";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
@@ -130,8 +130,11 @@ test("the production manual environment attaches a real tab, opens it in the pan
   await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
   await screen.getByRole("button", { name: "Open", exact: true }).click();
   await expect.poll(() => native.paneShow.mock.calls.length).toBe(1);
-  expect(native.paneShow.mock.lastCall?.[0]).toEqual({ kind: "tab", id: "retained-tab" });
-  const hole = native.paneShow.mock.lastCall?.[1];
+  expect(native.paneShow.mock.lastCall?.slice(0, 2)).toEqual([
+    id,
+    { kind: "tab", id: "retained-tab" },
+  ]);
+  const hole = native.paneShow.mock.lastCall?.[2];
   expect(hole.width).toBeGreaterThanOrEqual(480);
   expect(onopen).not.toHaveBeenCalled();
   const row = screen.container.querySelector<HTMLElement>("[data-zephium-tab-id]")!;
@@ -201,11 +204,17 @@ test("opening an objective lifts it over the canvas and returns on close", async
   objective.dispose();
 });
 
-test("prompt submission keeps work on canvas and clarification choices above the available composer", async () => {
+test("desk composer submits a scoped Work run and shows clarification in the bottom bar", async () => {
   await page.viewport(1100, 750);
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
-  const environment = new WorkEnvironmentSession("interaction-profile", "space");
+  const environment = new WorkEnvironmentSession("interaction-profile", "space", snapshot.id);
+  vi.spyOn(environment, "observing", "get").mockReturnValue(true);
+  vi.spyOn(environment, "prepareComposer").mockImplementation(async () => ({
+    text: environment.composer,
+    revision: "1",
+    generation: 1,
+  }));
   environment.snapshot = { ...snapshot, profile: "interaction-profile", elements: [] };
   const objective = workSession("interaction-profile")!;
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -242,26 +251,26 @@ test("prompt submission keeps work on canvas and clarification choices above the
     profile: "interaction-profile",
     reply: { kind: "error", error: "not_found" },
   });
+  let composer: DeskComposer | null = null;
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
     spaceName: "Personal",
     aiEnabled: true,
+    oncomposer: (owner) => (composer = owner),
     onopen: vi.fn(),
     onnewtab: vi.fn(),
   });
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "600px";
   root.style.width = "1100px";
-  const composer = screen.getByRole("textbox", {
-    name: "What do you want to do?",
-    exact: true,
-  });
+  await expect.poll(() => composer).not.toBeNull();
   await expect.element(screen.getByRole("button", { name: "Fit view", exact: true })).toBeVisible();
   const longObjective =
     "Find a keyboard with quiet switches and compare available options, delivery dates, prices, and compatibility for my workspace.";
-  await composer.fill(longObjective);
-  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  const field = () => composer!;
+  field().change(longObjective);
+  expect(await field().submit()).toBeNull();
   await expect.poll(() => create.mock.calls).toEqual([[longObjective, expect.any(String)]]);
   await expect
     .poll(() => planning.mock.calls)
@@ -277,6 +286,7 @@ test("prompt submission keeps work on canvas and clarification choices above the
             intent: { kind: "begin_agent", grant: AGENT_GRANT, limits: AGENT_LIMITS },
           },
         },
+        snapshot.id,
       ],
     ]);
   expect(screen.container.querySelector(".detail")).toBeNull();
@@ -308,14 +318,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
   await expect
     .element(screen.getByRole("button", { name: "Under 150", exact: true }))
     .toBeVisible();
-  // One field, two meanings: while the run asks, the same field adds to it.
-  await expect
-    .element(screen.getByRole("textbox", { name: "Add to this…", exact: true }))
-    .toBeVisible();
-  const question = screen.container.querySelector(".agent-line .ask input")!;
-  const prompt = screen.container.querySelector(".work-bar textarea")!;
-  expect(question.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(question.getBoundingClientRect().bottom).toBeLessThan(prompt.getBoundingClientRect().top);
+  await expect.poll(() => composer?.placeholder).toBe("Add to this…");
+  expect(screen.container.querySelector(".bar-dock .agent-line .ask")).not.toBeNull();
+  expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
   await screen.getByRole("button", { name: "Under 150", exact: true }).click();
   await expect.poll(() => answerStep.mock.calls.length).toBe(1);
@@ -379,9 +384,9 @@ test("prompt submission keeps work on canvas and clarification choices above the
   await expect
     .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
     .toBe(true);
-  // The settled line is the island at the canvas's top, one line tall.
+  // The settled status remains part of the toolbar.
   await expect
-    .poll(() => screen.container.querySelector(".island")!.getBoundingClientRect().height)
+    .poll(() => screen.container.querySelector(".run-status")!.getBoundingClientRect().height)
     .toBeLessThan(60);
   await screen.unmount();
   environment.dispose();

@@ -251,9 +251,7 @@ impl Shell {
         self.browser_page = page.map(|page| (window, page));
         self.cancel_page_permission_if_not_foreground();
         self.drop_divider();
-        if page != Some(crate::BrowserPage::Work) {
-            self.retire_work_pane();
-        }
+        self.retire_work_pane();
         if self.relayout() != NativeDispatch::Scheduled {
             self.browser_page = previous;
             let _ = self.relayout();

@@ -3,7 +3,10 @@ import type { DeskAgents } from "./desk-agents.svelte";
 
 class AgentGate {
   private controller = $state.raw<DeskAgents | null>(null);
-  private port: AgentPort | null = null;
+  private port = $state.raw<AgentPort | null>(null);
+  get previewing() {
+    return this.port !== null;
+  }
   private native = false;
   private scope: string | null = null;
   private desk: string | null = null;

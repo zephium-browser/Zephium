@@ -166,8 +166,8 @@ impl Shell {
             return None;
         }
         let place = match self.active_browser_page() {
-            Some(crate::BrowserPage::Work) => Place::Work,
             Some(_) => return None,
+            None if self.front_desk().is_some() => Place::Work,
             None => {
                 let tab = self.items.tab(window.active?)?;
                 if tab.content != zephium_core::item::TabContent::Web {

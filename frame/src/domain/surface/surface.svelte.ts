@@ -5,19 +5,8 @@ import { settle } from "$domain/operations";
 import { events } from "$shared/ipc/native-events";
 
 export type BrowserPage =
-  | "settings"
-  | "extensions"
-  | "history"
-  | "downloads"
-  | "work"
-  | "tasks"
-  | "notes"
-  | "time"
-  | "source";
+  "settings" | "extensions" | "history" | "downloads" | "tasks" | "notes" | "time" | "source";
 let page = $state<BrowserPage | null>(null);
-// The page a browser page was opened over, so closing it returns there: Settings
-// opened from Work gives the window back to Work, not to Browse.
-let underneath: BrowserPage | null = null;
 let error = $state(false);
 let generation = 0;
 let navigationEpoch = 0;
@@ -38,7 +27,6 @@ async function initialize(epoch: number) {
   const listeners = await listenAll([
     events.browserReturn.listen(() => {
       if (epoch !== generation) return;
-      underneath = null;
       flushSync(() => {
         page = null;
       });
@@ -54,8 +42,7 @@ async function initialize(epoch: number) {
       const confirmed: BrowserPage | null | undefined =
         destination === "return"
           ? null
-          : destination === "work" ||
-              destination === "settings" ||
+          : destination === "settings" ||
               destination === "extensions" ||
               destination === "history" ||
               destination === "downloads" ||
@@ -67,8 +54,6 @@ async function initialize(epoch: number) {
             : undefined;
       if (confirmed !== undefined) {
         navigationEpoch++;
-        if (confirmed === null || confirmed === "work") underneath = null;
-        else if (page === "work") underneath = "work";
         flushSync(() => {
           error = false;
           page = confirmed;
@@ -110,7 +95,6 @@ export function dispose() {
   stop?.();
   stop = null;
   page = null;
-  underneath = null;
   error = false;
 }
 export async function open(next: BrowserPage | null) {
@@ -133,5 +117,5 @@ export async function open(next: BrowserPage | null) {
 
 /** Closes the current page, returning to the one it was opened over. */
 export function close() {
-  return open(page === "work" ? null : underneath);
+  return open(null);
 }

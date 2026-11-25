@@ -25,7 +25,6 @@ function moveCaption(shown: boolean, duration = CAPTION_DURATION) {
   );
 }
 
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$domain/resources", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   mediaUrl: () => "/src/shared/sky/assets/sky-day.avif",

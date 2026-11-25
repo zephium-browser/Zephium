@@ -21,7 +21,6 @@ const native = vi.hoisted(() => ({
   hidden: vi.fn(async (_hidden: boolean) => {}),
 }));
 
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$features/tools", () => ({ loadToolSlot: () => import("./SplitToolStub.svelte") }));
 vi.mock("$features/notes", () => ({ loadNotesPage: () => import("./StageStub.svelte") }));
 vi.mock("$shared/lib/motion", async (original) => ({
@@ -90,7 +89,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-for (const destination of ["work", "settings", "notes"] as const) {
+for (const destination of ["history", "settings", "notes"] as const) {
   test(`${destination} returns to authoritative Browse before showing the chooser`, async () => {
     emitNativeEvent("uiCommand", `browser.${destination}`);
     const screen = await render(Shell);
@@ -110,7 +109,7 @@ for (const destination of ["work", "settings", "notes"] as const) {
 }
 
 test("a refused return clears the pending chooser request", async () => {
-  emitNativeEvent("uiCommand", "browser.work");
+  emitNativeEvent("uiCommand", "browser.history");
   const screen = await render(Shell);
   native.run.mockResolvedValueOnce({ accepted: false, operation_id: null });
   emitNativeEvent("uiCommand", "split.choose");
@@ -122,7 +121,7 @@ test("a refused return clears the pending chooser request", async () => {
 });
 
 test("a target change clears a chooser waiting for Browse", async () => {
-  emitNativeEvent("uiCommand", "browser.work");
+  emitNativeEvent("uiCommand", "browser.history");
   const screen = await render(Shell);
   emitNativeEvent("uiCommand", "split.choose");
   await expect.poll(() => native.run.mock.calls.length).toBe(1);
@@ -135,7 +134,7 @@ test("a target change clears a chooser waiting for Browse", async () => {
 });
 
 test("Escape cancels a pending chooser before a delayed native return", async () => {
-  emitNativeEvent("uiCommand", "browser.work");
+  emitNativeEvent("uiCommand", "browser.history");
   const items = project();
   const screen = await render(Shell);
   emitNativeEvent("uiCommand", "split.choose");
@@ -273,7 +272,7 @@ for (const context of ["tab", "space", "profile", "page", "tool", "unmount"] as 
     if (context === "space") project({ active_space_id: "other" });
     if (context === "profile")
       project({ profile: { id: "other", name: "Other", kind: "default" } });
-    if (context === "page") emitNativeEvent("uiCommand", "browser.work");
+    if (context === "page") emitNativeEvent("uiCommand", "browser.history");
     if (context === "tool") tools.open("notes");
     if (context === "unmount") await cleanup();
     await expect.poll(sidebar.fullColumnShown).toBe(false);

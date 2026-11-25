@@ -114,7 +114,9 @@ export class WorkEnvironmentContext {
       if (!this.objectives.has(id) && !this.unavailable.has(id) && !this.inFlight.has(id))
         this.pending.add(id);
     const noteIds = snapshot.elements.flatMap((element) =>
-      element.reference.kind === "resource" ? [element.reference.resource] : [],
+      element.reference.kind === "resource" || element.reference.kind === "desk_resource"
+        ? [element.reference.resource]
+        : [],
     );
     if (noteIds.join(":") !== this.noteIds.join(":")) {
       this.noteIds = noteIds;

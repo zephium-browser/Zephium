@@ -86,6 +86,7 @@
     a === b || (!!a && !!b && (Object.keys(a) as (keyof T)[]).every((key) => a[key] === b[key]));
   const stage: DeskStage = {
     top: TOP + 20,
+    enterAgent: () => ask.enter(),
     foot: 28,
     get rest() {
       return height > 0 ? Math.round(height * 0.34 + 156) : null;
@@ -141,6 +142,9 @@
       return mode === "agent";
     },
     back: () => (mode = "search"),
+    enter: () => {
+      if (agentRefusal === null) mode = "agent";
+    },
   };
   /*
    * Tab in the field changes what the request is, and only while there is
@@ -157,7 +161,7 @@
       event.ctrlKey ||
       event.metaKey ||
       event.isComposing ||
-      !(event.target instanceof HTMLInputElement)
+      !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
     )
       return;
     event.preventDefault();

@@ -15,11 +15,13 @@
     profile,
     selection,
     purpose,
+    opens = "up",
     onreview,
   }: {
     profile: string;
     selection: WorkContextSelectionV1;
     purpose: WorkContextPurpose;
+    opens?: "up" | "down";
     /** Whether the admitted selection needs the reviewed-plan route. */
     onreview?: (required: boolean) => void;
   } = $props();
@@ -109,7 +111,7 @@
       >{/if}
   </button>
   {#if open && preview.kind === "admitted"}
-    <div class="details">
+    <div class="details" data-opens={opens}>
       {#if requiresReview}<p class="note">{m.work_context_review_note()}</p>{/if}
       <ContextManifestList disclosure={preview.disclosure} compact />
     </div>
@@ -174,10 +176,8 @@
     font-size: 11.5px;
   }
 
-  /* Opened above the field, over the canvas: the bar never grows for it. */
   .details {
     position: absolute;
-    inset-block-end: calc(100% + 10px);
     inset-inline-start: 0;
     z-index: 10;
     inline-size: 320px;
@@ -187,5 +187,14 @@
     border-radius: var(--radius-row);
     background: var(--color-float);
     box-shadow: var(--shadow-menu);
+  }
+
+  .details[data-opens="up"] {
+    inset-block-end: calc(100% + 10px);
+  }
+
+  .details[data-opens="down"] {
+    inset-block-start: calc(100% + 10px);
+    inset-inline: auto 0;
   }
 </style>

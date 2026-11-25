@@ -137,7 +137,11 @@ fn part_create() -> WorkModelTool {
     )
 }
 
-pub(crate) fn lead_tools() -> Vec<WorkModelTool> {
+pub(crate) fn lead_tools(computer: bool) -> Vec<WorkModelTool> {
+    let mut helpers = vec!["browser", "research", "connection"];
+    if computer {
+        helpers.push("computer");
+    }
     vec![
         tool(
             "web_search",
@@ -161,7 +165,7 @@ pub(crate) fn lead_tools() -> Vec<WorkModelTool> {
             object(
                 json!({
                     "title": {"type": "string", "maxLength": 24, "description": "The part's short name on the canvas: Stay, Flights, Entry, Slack, GitHub, Code."},
-                    "helper": {"type": "string", "enum": ["browser","research","computer","connection"], "description": "browser: web pages and the person's own signed-in sites (listings, prices, photos, inboxes, forms up to the app's Confirm). research: searches and public pages, returns a cited digest. computer: the folders the person granted (files, commands, git, gh). connection: an installed CLI or connected service."},
+                    "helper": {"type": "string", "enum": helpers, "description": "Choose the helper suited to the part: browser for pages and signed-in sites, research for public searches, connection for connected services, and computer for granted folders when offered."},
                     "goal": {"type": "string", "maxLength": 200, "description": "What the part finds or does, shown on the canvas."},
                     "brief": {"type": "string", "maxLength": 1200, "description": "Every fact the helper needs: dates, travellers, budget, places, preferences, what to return."},
                     "service": {"type": "string", "description": "The site's bare host (airbnb.com) or the connection's name, when known."},
@@ -448,16 +452,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desk_tools_do_not_offer_computer_parts() {
+        let tools = lead_tools(false);
+        assert!(!tools.iter().any(|tool| tool.name == "run_command"));
+        let start = tools.iter().find(|tool| tool.name == "start_part").unwrap();
+        assert_eq!(
+            start.schema["properties"]["helper"]["enum"],
+            json!(["browser", "research", "connection"])
+        );
+    }
+
+    #[test]
     fn the_core_prompt_stays_within_its_budget() {
         // About four characters a token: at most 1.5k tokens.
         assert!(CORE.len() < 6_000, "{}", CORE.len());
-        let tools: usize = lead_tools()
+        let tools: usize = lead_tools(true)
             .iter()
             .map(|t| t.name.len() + t.description.len() + t.schema.to_string().len())
             .sum();
         // Hand-written picks (a flight's route) stand beside record selection.
         assert!(tools < 27_000, "{tools}");
-        let names: Vec<String> = lead_tools().into_iter().map(|t| t.name).collect();
+        let names: Vec<String> = lead_tools(true).into_iter().map(|t| t.name).collect();
         assert_eq!(
             names,
             [

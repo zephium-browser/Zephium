@@ -167,7 +167,6 @@ pub enum ContentPolicyStatusQueryOutcome {
 /// A bounded browser-owned destination rendered by the existing chrome view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserPage {
-    Work,
     Settings,
     Extensions,
     History,
@@ -183,7 +182,6 @@ pub enum BrowserPage {
 impl BrowserPage {
     pub fn command_id(self) -> &'static str {
         match self {
-            Self::Work => "browser.work",
             Self::Settings => "browser.settings",
             Self::Extensions => "browser.extensions",
             Self::History => "browser.history",
@@ -198,7 +196,6 @@ impl BrowserPage {
     /// The feature switch the page belongs to, if any.
     pub fn feature(self) -> Option<&'static str> {
         match self {
-            Self::Work => Some("work"),
             Self::Tasks => Some("tasks"),
             Self::Notes => Some("notes"),
             Self::Time => Some("time"),
@@ -576,6 +573,7 @@ pub enum Command {
     /// Shows the transient Work browser pane over an existing Space tab or a
     /// fresh tab navigated to `Url`. `rect` is window-local and clamped.
     WorkPaneShow {
+        desk: zephium_core::work::WorkEnvironmentId,
         target: WorkPaneTarget,
         rect: Rect,
     },
@@ -584,8 +582,9 @@ pub enum Command {
         rect: Rect,
         generation: u32,
     },
-    /// Hides the pane; its tab keeps every page state.
-    WorkPaneHide,
+    WorkPaneHide {
+        generation: u32,
+    },
     BrowserChromeRestored {
         revision: u64,
         applied: bool,

@@ -54,7 +54,6 @@ vi.mock("$domain/home/model", async (original) => ({
   fitPicture: (value: unknown) =>
     typeof value === "string" && value.startsWith("data:image/jpeg;base64,") ? value : null,
 }));
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   const { snapshot } = await import("$shared/testing/home-wire");
@@ -80,6 +79,45 @@ vi.mock("$shared/ipc/bindings", async () => {
     runCommand: native.runCommand,
     chromeModal: native.chromeModal,
     homeSnapshot: async () => ({ ...snapshot(native.searches as never), desk: native.desk }),
+    workCall: async (profile, call) => {
+      if (call.kind === "environment" && call.request.kind === "read_selected") {
+        return {
+          version: 1,
+          profile,
+          reply: {
+            kind: "environment",
+            reply: {
+              kind: "snapshot",
+              snapshot: {
+                version: 1,
+                id: call.request.id,
+                profile,
+                space: "space-a",
+                title: "",
+                lifecycle: "active",
+                revision: "1",
+                elements: [],
+                areas: [],
+                view: { revision: "1", x: 60, y: 120, zoom_milli: 1000, placements: [] },
+              },
+            },
+          },
+        };
+      }
+      if (call.kind === "environment" && call.request.kind === "composer_read")
+        return {
+          version: 1,
+          profile,
+          reply: {
+            kind: "environment",
+            reply: {
+              kind: "composer",
+              draft: { profile, space: call.request.space, text: "", revision: "1" },
+            },
+          },
+        };
+      return { version: 1, profile, reply: { kind: "error", error: "not_found" } };
+    },
     homeOpenTarget: accepted,
     homeOpenResults: accepted,
     homeFocusSearch: accepted,
@@ -1105,33 +1143,6 @@ test("a free question shows the whole prompt and sends the chosen native index",
   await expect
     .element(page.getByRole("button", { name: "Allow", exact: true }))
     .not.toBeInTheDocument();
-});
-
-test("Review opens Work on the exact request, execution, and step without answering on the desk", async () => {
-  const waiting = cart("decide_elsewhere");
-  const target = waiting.asks[0]!.elsewhere!;
-  const agent = offerAgent([waiting]);
-  native.runCommand.mockImplementation(async (command) => {
-    if (command === "browser.work") emitNativeEvent("uiCommand", "browser.work");
-    return { accepted: true, operation_id: null };
-  });
-  await open();
-  const sheet = page.getByRole("group", { name: `The agent asks: ${waiting.asks[0]!.headline}` });
-  await expect.element(sheet.getByText("This needs a closer look")).toBeVisible();
-  await expect.element(sheet.getByText(waiting.asks[0]!.asked_by)).toBeVisible();
-  await expect
-    .element(sheet.getByRole("button", { name: "Allow", exact: true }))
-    .not.toBeInTheDocument();
-  await expect.element(sheet.getByRole("button", { name: "Deny" })).toBeVisible();
-  await sheet.getByRole("button", { name: "Review", exact: true }).click();
-  await expect
-    .poll(() => document.querySelector<HTMLElement>("[data-work-stage-stub]")?.dataset.reviewStep)
-    .toBe(target.step);
-  const stage = document.querySelector<HTMLElement>("[data-work-stage-stub]")!;
-  expect(stage.dataset.reviewWork).toBe(target.work);
-  expect(stage.dataset.reviewExecution).toBe(target.execution);
-  expect(native.runCommand).toHaveBeenCalledWith("browser.work");
-  expect(agent.call).not.toHaveBeenCalled();
 });
 
 test("a request for Work can only be denied when Work is off", async () => {

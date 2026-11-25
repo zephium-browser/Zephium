@@ -984,6 +984,32 @@ impl Shell {
                 Ok(Response::Selected { id })
             }
             Intent::Open { id } => {
+                let WorkEnvironmentReply::Snapshot { snapshot } =
+                    self.desk_environment(profile, WorkEnvironmentCall::Read { id })?
+                else {
+                    return Err(WorkError::NotFound);
+                };
+                if snapshot.space != space {
+                    return Err(WorkError::NotFound);
+                }
+                if snapshot.lifecycle == zephium_core::work::WorkLifecycle::Archived {
+                    let WorkEnvironmentReply::Applied { .. } = self.desk_environment(
+                        profile,
+                        WorkEnvironmentCall::Command {
+                            command: WorkCommandId::generate(),
+                            intent: WorkEnvironmentIntent::Edit {
+                                id,
+                                expected: snapshot.revision,
+                                edit: WorkEnvironmentEdit::SetLifecycle {
+                                    lifecycle: zephium_core::work::WorkLifecycle::Active,
+                                },
+                            },
+                        },
+                    )?
+                    else {
+                        return Err(WorkError::Unavailable);
+                    };
+                }
                 self.desk_select(profile, space, id)?;
                 self.desk_front(profile, space);
                 Ok(Response::Selected { id })
@@ -1492,6 +1518,10 @@ impl Shell {
         } else {
             Ok(())
         };
+        if self.prune_work_pane() {
+            self.cancel_page_permission_if_not_foreground();
+            let _ = self.relayout();
+        }
         if self.bootstrapped {
             self.desk_keep_visible_focus();
             self.project_items();

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CanvasHost, type CanvasCamera } from "$shared/canvas/host";
+  import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
   import { pointerTool as currentTool, setPointerTool } from "../lib/pointer-tool.svelte";
   const pointerTool = $derived(currentTool());
   import { type Edge } from "@xyflow/svelte";
@@ -87,6 +87,9 @@
     remoteView,
     authoritative,
     fitBottomInset = 0,
+    keyboard,
+    onsearchmove,
+    deskFrame = false,
     fitTopInset = 0,
     home,
     still = false,
@@ -118,6 +121,9 @@
     remoteView?: { sequence: number; view: CanvasView };
     authoritative: ReadonlySet<string>;
     fitBottomInset?: number;
+    keyboard?: CanvasKeyboard;
+    onsearchmove?: (id: string, position: CanvasPosition) => void;
+    deskFrame?: boolean;
     fitTopInset?: number;
     /** The run a canvas with no saved camera opens on: framed to its width, its result whole. */
     home?: { x: number; y: number; width: number };
@@ -215,6 +221,25 @@
       { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
     );
     publishView();
+  }
+  function revealSearch(id: string) {
+    const node = nodeFor(id);
+    if (!node || !isItemNode(node) || !node.data.search) return false;
+    const { box, head } = node.data.search;
+    const at = absolutePosition(node, nodes);
+    const room = cameraRoom();
+    if (!canvasWidth || !canvasHeight || !camera) return false;
+    following = false;
+    homed = false;
+    glide({
+      view: centreOn(
+        { ...head, x: at.x + head.x - box.x, y: at.y + head.y - box.y },
+        { ...room, height: canvasHeight, bottom: fitBottomInset },
+        cameraView().zoom,
+      ),
+      ms: glideMs(reducedMotion(), duration("page")),
+    });
+    return true;
   }
   setContext(canvasFocusResult, center);
   const HOME_SETTLE = 1500;
@@ -513,6 +538,8 @@
     center: (id: string) => void;
     focusCard: (id: string) => void;
     settle: (id: string, span?: number) => void;
+    focusStop: (id: string) => void;
+    revealSearch: (id: string) => boolean;
     followAgent: () => boolean;
     resumeFollow: () => void;
   };
@@ -554,6 +581,8 @@
       center,
       focusCard: (id: string) => void focusCard(id),
       settle,
+      focusStop: (id: string) => camera?.focus(id),
+      revealSearch,
       followAgent: () => following,
       resumeFollow,
     });
@@ -783,6 +812,7 @@
       {edges}
       {nodeTypes}
       {edgeTypes}
+      {keyboard}
       bind:viewport
       bind:width={canvasWidth}
       bind:height={canvasHeight}
@@ -801,11 +831,18 @@
             aim = undefined;
           },
           onstop: ({ targetNode, nodes: carried }) => {
-            onmoved?.(carried.map((node) => node.id));
-            settleDrop(carried.map((node) => node.id));
+            const work = [];
+            for (const node of carried) {
+              if (isItemNode(node) && node.data.search)
+                onsearchmove?.(node.id, absolutePosition(node, nodes));
+              else work.push(node.id);
+            }
+            onmoved?.(work);
+            settleDrop(work);
             if (!targetNode || !isItemNode(targetNode as WorkNode)) return;
             const node = nodes.find((candidate) => candidate.id === targetNode.id);
-            if (!node || !isItemNode(node) || !authoritative.has(node.id)) return;
+            if (!node || !isItemNode(node) || node.data.search || !authoritative.has(node.id))
+              return;
             const area = containingArea(node, nodes);
             const current = node.parentId ? node.parentId.slice("area:".length) : null;
             if (area !== current) onareachange?.(node.id, area);
@@ -875,7 +912,7 @@
       }}
       oncamera={(ready) => (camera = ready)}
     >
-      <Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />
+      {#if !deskFrame}<Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />{/if}
       <ZoomLevel
         label={m.work_canvas_controls()}
         fitLabel={m.work_fit()}

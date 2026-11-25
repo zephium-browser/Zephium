@@ -497,6 +497,7 @@ impl Hub {
                 &request,
                 WorkRequest::Environment {
                     call: environment::WorkEnvironmentCall::Read { .. }
+                        | environment::WorkEnvironmentCall::FindObjective { .. }
                         | environment::WorkEnvironmentCall::List { .. },
                     ..
                 }

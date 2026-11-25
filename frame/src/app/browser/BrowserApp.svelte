@@ -164,7 +164,7 @@
     void webext.refresh();
     const stopAccess = webext.listenForAccess();
     const stopStoreClicks = webext.listenForStoreClicks();
-    const stopDrops = webext.listenForDrops(() => browserPage.currentPage() !== "work");
+    const stopDrops = webext.listenForDrops();
     const pagePermissionsReady = pagePermissions.init();
     // Native may ask Home to show a search before Home's code has loaded.
     const stopHomeShow = homeShow.init();

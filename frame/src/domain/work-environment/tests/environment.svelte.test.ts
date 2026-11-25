@@ -706,3 +706,38 @@ test("unresolved live composer failures remain protected while only deleted scop
   forgetDrafts(profile);
   expect(native.closeTasks.size).toBe(0);
 });
+
+test("a confirmed desk mounts read-only and rejects the reply from a desk left behind", async () => {
+  const other = "00000000000000000000000021";
+  const { environmentSession } = await import("../environment.svelte");
+  const first = environmentSession(profile, space, id)!;
+  const next = environmentSession(profile, space, other)!;
+  const admitted = (owner: string) =>
+    response({
+      kind: "environment",
+      reply: { kind: "snapshot", snapshot: { ...snapshot(), id: owner } },
+    });
+  let answer: ((value: WorkResponseV1) => void) | undefined;
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    expect(call.kind).toBe("environment");
+    if (call.kind !== "environment" || call.request.kind !== "read_selected")
+      throw new Error("Mount must only read the confirmed selection");
+    return call.request.id === id ? new Promise((resolve) => (answer = resolve)) : admitted(other);
+  });
+  const opening = first.start("Unused");
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  first.stopObserving();
+  expect(first.snapshot).toBeNull();
+  await next.start("Unused");
+  expect(next.snapshot?.id).toBe(other);
+  answer?.(admitted(id));
+  await opening;
+  expect(first.snapshot).toBeNull();
+  expect(next.snapshot?.id).toBe(other);
+  expect(native.call.mock.calls.map(([, call]) => call.request)).toEqual([
+    { kind: "read_selected", id },
+    { kind: "read_selected", id: other },
+  ]);
+  next.dispose();
+  first.dispose();
+});

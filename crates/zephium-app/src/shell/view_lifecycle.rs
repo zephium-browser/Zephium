@@ -1004,13 +1004,9 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return protected;
         };
-        if self.active_browser_page().is_some() {
-            if let Some(id) = self.work_pane_tab() {
-                if self.item_in_scope(id, window.profile, window.space) {
-                    protected.insert(id);
-                }
-            }
-        } else if let Some(active) = window.active {
+        if let Some(id) = self.work_pane_tab() {
+            protected.insert(id);
+        } else if let Some(active) = self.foreground_tab() {
             if self.item_in_scope(active, window.profile, window.space) {
                 protected.insert(active);
                 if let Some(tree) = &window.splits {
@@ -1338,14 +1334,7 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return false;
         };
-        let active = if self.active_browser_page().is_some() {
-            self.work_pane
-                .as_ref()
-                .filter(|pane| pane.window == window.id)
-                .and_then(|_| self.work_pane_tab())
-        } else {
-            window.active
-        };
+        let active = self.foreground_tab();
         active == Some(id) && self.item_in_scope(id, window.profile, window.space)
     }
 

@@ -40,6 +40,8 @@
   // Fetched once the desk holds something of the person's, or they put something on it.
   const loadResources = () => import("../lib/desk-resources.svelte");
 
+  import type { HomeSearchStage } from "../lib/search-stage";
+
   type Canvas = Component<ComponentProps<typeof HomeCanvas>>;
   let {
     top = 0,
@@ -60,9 +62,13 @@
     onreview,
     element = null,
     ontools,
+    integrated,
+    scope,
   }: {
     /** How much of the top the field's band covers. */
     top?: number;
+    integrated?: Snippet<[HomeSearchStage]>;
+    scope?: { profile: string; space: string; desk: string | null };
     /** How much of the foot the page's figures cover. */
     foot?: number;
     /** Where the trail starts on a day with no searches yet, under the day's words. */
@@ -99,14 +105,16 @@
 
   onMount(() => home.retain());
 
-  let model: HomeModel = $derived(home.model());
+  const scoped = $derived(!scope || home.matches(scope.profile, scope.space, scope.desk));
+  let model: HomeModel = $derived(scoped ? home.model() : home.emptyModel());
+
   let entries = $derived<readonly Entry[]>(
     [model.today, ...model.earlier].flatMap((day) => day.entries),
   );
   // The agent keeps nothing in a private window, so nothing of it is drawn there.
-  let agents = $derived((kept && deskAgents.current?.requests) || []);
+  let agents = $derived((kept && !integrated && deskAgents.current?.requests) || []);
   let days = $derived(deskDays(model, agents));
-  let desk = $derived(home.deskId());
+  let desk = $derived(scope ? scope.desk : home.deskId());
   let placements = $derived(kept && desk ? desks.placements(desk) : null);
   $effect(() => {
     if (kept && desk) return desks.showPlacements(desk);
@@ -148,7 +156,10 @@
         resulted.clear();
         showing = null;
       }
-      if (front.follow(newest, held) && newest) fresh = { search: newest, acted: false };
+      if (front.follow(newest, held) && newest) {
+        fresh = { search: newest, acted: false };
+        if (integrated) front.show(newest);
+      }
     });
   });
   // Anything the person does after a search arrives is theirs to have done.
@@ -195,7 +206,7 @@
   let notice = $state<Refused | null>(null);
   let agentNotice = $state<string | null>(null);
   let agentAction = 0;
-  const agentController = $derived(kept ? deskAgents.current : null);
+  const agentController = $derived(kept && !integrated ? deskAgents.current : null);
   const stale = $derived(!!agentController?.stale);
   $effect(() => {
     void desk;
@@ -479,7 +490,7 @@
   // The canvas is asked for once the field has been painted, and only once there is something to draw.
   $effect(() => {
     void attempt;
-    if (!searched || Canvas || failed) return;
+    if (integrated || !searched || Canvas || failed) return;
     let live = true;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -515,7 +526,7 @@
   onMount(() => onready?.(enter));
   onMount(() => {
     onheld?.({
-      suggest: (query) => suggest(model, front.lead, query),
+      suggest: (query) => (scoped ? suggest(model, front.lead, query) : []),
       run: (suggestion) => {
         notice = null;
         if (suggestion.kind === "row")
@@ -549,7 +560,27 @@
   />{/snippet}
 
 <div class="home" style:--home-top={`${top}px`} style:--home-foot={`${foot}px`}>
-  {#if searched}
+  {#if integrated}
+    <div class="integrated">
+      {@render integrated({
+        home: model,
+        placements,
+        open: front.open,
+        lead: front.lead,
+        centre: front.centre,
+        marked,
+        onopen: (search) => {
+          marked = null;
+          front.show(search);
+        },
+        onintent: (intent) => {
+          if (scoped) act(intent);
+        },
+        mark,
+        saved: home.searchMark,
+      })}
+    </div>
+  {:else if searched}
     <div class="canvas">
       {#if Canvas}{#key desk}<Canvas
             home={model}
@@ -643,8 +674,14 @@
   }
 
   .canvas,
+  .integrated,
   .status {
     pointer-events: auto;
+  }
+
+  .integrated {
+    position: absolute;
+    inset: 0;
   }
 
   /* Cards go out under the figures rather than meeting them. */

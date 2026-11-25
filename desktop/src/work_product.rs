@@ -299,6 +299,7 @@ pub(crate) async fn work_operation(
     expected_profile: String,
     operation: WorkCommandId,
     input: WorkOperationV1,
+    desk: Option<zephium_core::work::WorkEnvironmentId>,
 ) -> WorkOperationResponseV1 {
     let result = async {
         if !super::authorize(&caller, super::CallerPolicy::Main, "work_operation") {
@@ -310,6 +311,30 @@ pub(crate) async fn work_operation(
             return Err(WorkError::Capacity);
         }
         let profile = selected_work(&app, &expected_profile, input.work()).await?;
+        if let Some(id) = desk {
+            use zephium_core::work::environment::{
+                WorkEnvironmentCall, WorkEnvironmentReference, WorkEnvironmentReply,
+            };
+            let request = app.state::<zephium_app::Handle>().work_call(
+                profile,
+                WorkCallV1::Environment { version: 1, request: WorkEnvironmentCall::ReadSelected { id } },
+            )?;
+            let response = tokio::time::timeout(std::time::Duration::from_secs(8), request.response(profile))
+                .await.map_err(|_| WorkError::Unavailable)?;
+            if !matches!(
+                response.reply,
+                zephium_ipc::work::WorkReplyV1::Environment { reply: WorkEnvironmentReply::Snapshot { snapshot } }
+                    if snapshot.id == id && snapshot.profile == profile
+                        && snapshot.lifecycle == zephium_core::work::WorkLifecycle::Active
+                        && snapshot.elements.iter().any(|element| matches!(
+                            element.reference,
+                            WorkEnvironmentReference::Objective { objective } if objective == input.work()
+                        ))
+                        && !matches!(&input, WorkOperationV1::Run { context: Some(context), .. } if context.environment != id)
+            ) {
+                return Err(WorkError::NotFound);
+            }
+        }
         #[cfg(feature = "work-product")]
         {
             let owner = app.state::<WorkProductState>();
@@ -678,7 +703,10 @@ fn call_name(call: &WorkCallV1) -> &'static str {
             WorkEnvironmentCall::Checkpoint { .. } => "environment:checkpoint",
             WorkEnvironmentCall::Command { .. } => "environment:command",
             WorkEnvironmentCall::Open { .. } => "environment:open",
-            WorkEnvironmentCall::Read { .. } => "environment:read",
+            WorkEnvironmentCall::Read { .. } | WorkEnvironmentCall::ReadSelected { .. } => {
+                "environment:read"
+            }
+            WorkEnvironmentCall::FindObjective { .. } => "environment:find_objective",
             WorkEnvironmentCall::List { .. } => "environment:list",
         },
         WorkCallV1::Query { .. } => "query",
@@ -695,21 +723,6 @@ fn call_name(call: &WorkCallV1) -> &'static str {
 mod alerts;
 #[path = "work_human.rs"]
 pub(crate) mod human;
-
-pub(crate) fn release_human_presentations(app: &tauri::AppHandle) {
-    #[cfg(all(
-        feature = "work-product",
-        any(target_os = "macos", target_os = "windows")
-    ))]
-    if let Some(owner) = app.try_state::<WorkProductState>() {
-        owner.providers.browser.release_presented_human_pages();
-    }
-    #[cfg(not(all(
-        feature = "work-product",
-        any(target_os = "macos", target_os = "windows")
-    )))]
-    let _ = app;
-}
 
 #[cfg(test)]
 mod admission_tests {

@@ -963,7 +963,7 @@ fn picture_in_picture_return_from_a_closed_tab_changes_nothing() {
 }
 
 #[test]
-fn picture_in_picture_return_from_work_steps_back_to_browse_and_its_tab() {
+fn picture_in_picture_return_from_settings_steps_back_to_its_tab() {
     let (mut shell, _, chrome, screen) = setup_with_async_chrome();
     shell.handle(Command::Bootstrap);
     let home = shell.windows.focused().unwrap().space;
@@ -974,11 +974,14 @@ fn picture_in_picture_return_from_work_steps_back_to_browse_and_its_tab() {
         look: Default::default(),
     })));
     assert_ne!(created.outcome, OperationOutcome::Rejected);
-    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Work)));
-    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Work));
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    assert_eq!(
+        shell.active_browser_page(),
+        Some(crate::BrowserPage::Settings)
+    );
 
     media_returns(&mut shell, video);
-    // Work would otherwise keep the tab off screen, and WebKit would keep
+    // Settings would otherwise keep the tab off screen, and WebKit would keep
     // the video in picture in picture.
     assert!(shell.browser_return.is_some());
     let (revision, _) = chrome.complete_browser_return(true);

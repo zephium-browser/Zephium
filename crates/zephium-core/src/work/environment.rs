@@ -715,6 +715,13 @@ pub enum WorkEnvironmentCall {
     Read {
         id: WorkEnvironmentId,
     },
+    ReadSelected {
+        id: WorkEnvironmentId,
+    },
+    FindObjective {
+        space: SpaceId,
+        objective: WorkId,
+    },
     List {
         space: SpaceId,
         after: Option<WorkEnvironmentId>,
@@ -750,6 +757,7 @@ impl WorkEnvironmentCall {
         match self {
             Self::ComposerRead { space }
             | Self::ComposerSave { space, .. }
+            | Self::FindObjective { space, .. }
             | Self::List { space, .. }
             | Self::Command {
                 intent: WorkEnvironmentIntent::Create { space, .. },

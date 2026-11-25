@@ -266,11 +266,9 @@ impl Shell {
         self.switch_space(space)
     }
 
-    /// Shows `space` in the focused window. Work stays on its canvas, which
-    /// follows the space, and any other browser page steps back to browsing first.
+    /// Shows `space` in the focused window after returning from a browser page.
     fn switch_space(&mut self, space: SpaceId) -> OperationDisposition {
         match self.active_browser_page() {
-            Some(crate::BrowserPage::Work) => {}
             Some(_) if !self.browser_return_ready => {
                 self.browser_after_return = Some(Box::new(Command::Space(Box::new(
                     SpaceCommand::Switch(space),
@@ -385,9 +383,6 @@ impl Shell {
         }
         let mut native = NativeWork::default();
         if id == current {
-            if matches!(self.active_browser_page(), Some(crate::BrowserPage::Work)) {
-                return rejected(OperationReason::InvalidScope);
-            }
             let at = order.iter().position(|space| *space == id).unwrap_or(0);
             let neighbour = order
                 .get(at + 1)

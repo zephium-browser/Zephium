@@ -51,7 +51,10 @@ const done = { ok: true } as const;
 
 export class Desks {
   private port = $state.raw<DeskPort | null>(native);
-  private placementOverride: PlacementOverride | null | undefined;
+  private placementOverride = $state.raw<PlacementOverride | null | undefined>();
+  get previewing() {
+    return typeof this.placementOverride === "function";
+  }
   private placementSessions = new SvelteMap<string, PlacementSession>();
   private shownPlacement: NativeDeskPlacement | null = null;
   private placementScope = $state(0);

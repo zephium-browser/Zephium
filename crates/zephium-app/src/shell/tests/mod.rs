@@ -1232,6 +1232,7 @@ pub(crate) struct FakeStore {
     desk_startup_erasure: Mutex<Vec<ProfileId>>,
     desk_selection_absent: bool,
     desk_startup_claims_available: bool,
+    desk_delegate_session: bool,
     desk_delegate: Option<crate::SharedStore>,
     desk_delegate_profiles: Mutex<Vec<ProfileId>>,
     desk_store_without_live_tab: Option<(crate::SharedStore, ItemId)>,
@@ -1664,6 +1665,11 @@ impl Store for FakeStore {
                 .load(std::sync::atomic::Ordering::Acquire),
             "injected store save panic"
         );
+        if self.desk_delegate_session {
+            if let Some(store) = &self.desk_delegate {
+                store.save_session(session.clone());
+            }
+        }
         *self.saved.lock().unwrap() = Some(session);
         self.events.lock().unwrap().push("save");
     }
@@ -1679,6 +1685,11 @@ impl Store for FakeStore {
         );
         self.events.lock().unwrap().push("flush");
         self.flush_result.lock().unwrap().unwrap_or(true)
+            && (!self.desk_delegate_session
+                || self
+                    .desk_delegate
+                    .as_ref()
+                    .is_none_or(|store| store.flush()))
     }
     fn shutdown_until(&self, deadline: std::time::Instant) -> StoreShutdownOutcome {
         self.shutdown_entered

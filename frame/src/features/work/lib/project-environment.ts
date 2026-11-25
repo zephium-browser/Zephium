@@ -197,7 +197,7 @@ function elementItems(
         icon: tab.icon ?? null,
       };
     }
-    if (element.reference.kind === "resource") {
+    if (element.reference.kind === "resource" || element.reference.kind === "desk_resource") {
       const resourceId = element.reference.resource;
       const asset = media.get(resourceId);
       if (asset) {
@@ -304,12 +304,7 @@ function elementItems(
         status: area,
       };
     }
-    if (
-      element.reference.kind === "search" ||
-      element.reference.kind === "desk_page" ||
-      element.reference.kind === "desk_resource"
-    )
-      return [];
+    if (element.reference.kind === "search" || element.reference.kind === "desk_page") return [];
     const projection = objectives.get(element.reference.objective);
     // A search stage cites many pages; they appear together on one Sources card.
     if (element.reference.kind === "source") return [];

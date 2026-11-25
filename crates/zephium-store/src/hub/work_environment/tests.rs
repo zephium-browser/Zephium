@@ -1149,3 +1149,42 @@ fn the_list_says_what_each_work_asked_and_whether_it_holds_anything() {
     assert_eq!(used.requests, vec!["Existing objective".to_owned()]);
     assert_ne!(used.touched_ms, "0");
 }
+
+#[test]
+fn finds_the_current_space_desk_for_an_attached_objective_without_selecting_it() {
+    let mut conn = database();
+    let first = create(&mut conn, 70, 1, 3);
+    let objective = WorkId::from(72_u128);
+    insert_objective(&mut conn, first.profile, objective);
+    let first = edit(
+        &mut conn,
+        73,
+        &first,
+        WorkEnvironmentEdit::Add {
+            reference: WorkEnvironmentReference::Objective { objective },
+            area: None,
+        },
+    );
+    let selected = create(&mut conn, 74, 1, 3);
+    let lookup = |space| WorkEnvironmentCall::FindObjective { space, objective };
+    let (reply, changed) = call(&mut conn, first.profile, lookup(first.space)).unwrap();
+    assert!(!changed);
+    assert_eq!(take_snapshot(reply).id, first.id);
+    assert!(matches!(
+        call(&mut conn, first.profile, lookup(99.into())),
+        Err(WorkError::NotFound)
+    ));
+    let (reply, _) = call(
+        &mut conn,
+        first.profile,
+        WorkEnvironmentCall::List {
+            space: first.space,
+            after: None,
+            limit: 16,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(reply, WorkEnvironmentReply::Page { selected: Some(id), .. } if id == selected.id)
+    );
+}

@@ -24,6 +24,7 @@ export type DeskCard = {
   used: number;
   /** The desk in front. */
   front: boolean;
+  archived?: boolean;
 };
 
 const millis = (text: string) => {
@@ -50,6 +51,7 @@ export function card(summary: WorkEnvironmentSummary, selected: string | null): 
     empty: summary.empty,
     used: Math.max(millis(summary.opened_ms), millis(summary.touched_ms)),
     front: summary.id === selected,
+    ...(summary.lifecycle === "archived" ? { archived: true } : {}),
   };
 }
 

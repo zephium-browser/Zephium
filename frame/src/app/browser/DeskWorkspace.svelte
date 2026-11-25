@@ -1,0 +1,87 @@
+<script lang="ts">
+  import { onMount, untrack } from "svelte";
+  import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
+  import { environmentSession, type DeskComposer } from "$domain/work-environment";
+  import { loadWorkEnvironmentWorkspace } from "$features/work";
+  import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
+  import type { DeskStage } from "$features/newtab";
+  import LazyView from "$shared/ui/LazyView";
+  import * as m from "$shared/i18n/messages";
+
+  let {
+    profile,
+    space,
+    desk,
+    search,
+    stage,
+    oncomposer,
+    onfield,
+    oncanvasready,
+  }: {
+    profile: string;
+    space: string;
+    desk: string;
+    search: HomeSearchStage;
+    stage: DeskStage;
+    oncomposer: (composer: DeskComposer | null) => void;
+    onfield: (agent?: boolean) => void;
+    oncanvasready: (enter: () => void) => void;
+  } = $props();
+
+  const session = untrack(() => environmentSession(profile, space, desk));
+  onMount(() => {
+    void session?.start(m.work_env_default_title());
+    return () => session?.stopObserving();
+  });
+  let focus = $state<(id: string) => void>();
+</script>
+
+<LazyView
+  loader={loadHomeSearchGroups}
+  loadingLabel={m.surface_loading()}
+  failureLabel={m.surface_render_failed()}
+  retryLabel={m.surface_retry()}
+>
+  {#snippet children(Groups)}<Groups
+      stage={search}
+      focus={(id) => focus?.(id)}
+      onfield={() => onfield()}
+      top={stage.top}
+      bottom={stage.foot}
+    >
+      {#snippet children(groups, keyboard, firstSearch)}
+        {#if session}
+          <LazyView
+            loader={loadWorkEnvironmentWorkspace}
+            loadingLabel={m.surface_loading()}
+            failureLabel={m.surface_render_failed()}
+            retryLabel={m.surface_retry()}
+          >
+            {#snippet children(Workspace)}<Workspace
+                {session}
+                tabs={tabs.listedTabs()}
+                spaceName={tabs.spaces().find((entry) => entry.id === space)?.name ?? ""}
+                currentTabId={tabs.activeId()}
+                aiEnabled={preferences.value("ai.enabled") !== "false"}
+                agentEnabled={preferences.enabled("work")}
+                {groups}
+                {keyboard}
+                {firstSearch}
+                revealSearch={search.centre}
+                insetTop={stage.top}
+                onviewport={stage.onviewport}
+                onwork={stage.onwork}
+                onenteragent={() => onfield(true)}
+                {oncomposer}
+                {oncanvasready}
+                onfocusstop={(next) => (focus = next)}
+                onnewtab={tabs.open}
+              />{/snippet}
+          </LazyView>
+        {:else}
+          <p role="status">{m.work_env_preparing()}</p>
+        {/if}
+      {/snippet}
+    </Groups>{/snippet}
+</LazyView>

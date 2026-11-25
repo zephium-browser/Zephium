@@ -60,7 +60,6 @@ vi.mock("$domain/home/model", async (original) => ({
   fitPicture: (value: unknown) =>
     typeof value === "string" && value.startsWith("data:image/jpeg;base64,") ? value : null,
 }));
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   const { snapshot } = await import("$shared/testing/home-wire");

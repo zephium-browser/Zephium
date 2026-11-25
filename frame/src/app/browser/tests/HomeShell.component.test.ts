@@ -20,7 +20,6 @@ const native = vi.hoisted(() => ({
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   const { snapshot } = await import("$shared/testing/home-wire");
@@ -395,14 +394,12 @@ test("in icons only the desk leads the column and each group starts on a hairlin
   expect(row("tab-docs")!.classList).not.toContain("rail-group");
 });
 
-test("classic mode draws today's new tab and the Browse and Work switch", async () => {
+test("classic mode draws today's new tab without a mode switch", async () => {
   await page.viewport(1440, 900);
   native.searches = fixture.todayWire();
   const classic = TABS.map((tab) => (tab.home ? { ...tab, home: false } : tab));
   await open({ home: false, tabs: classic });
-  await expect
-    .poll(() => document.querySelector('[aria-label="Switch between Browse and Work"]'))
-    .not.toBeNull();
+  expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
   expect(document.querySelector(".search-head")).toBeNull();
   expect(document.querySelector(".desk-head")).toBeNull();
   expect(spaceBar()?.querySelector(".space-new-tab")).toBe(newTabPlus());

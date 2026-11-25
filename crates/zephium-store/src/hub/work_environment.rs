@@ -269,6 +269,40 @@ pub(super) fn apply(
             },
             false,
         )),
+        WorkEnvironmentCall::ReadSelected { .. } => Err(WorkError::Invalid),
+        WorkEnvironmentCall::FindObjective { space, objective } => {
+            if !space_available {
+                return Err(WorkError::NotFound);
+            }
+            let mut query = tx
+                .prepare_cached(
+                    "SELECT e.id FROM work_environment_refs r JOIN work_environments e
+                 ON e.id=r.environment_id WHERE r.kind='objective' AND r.target=?1
+                 AND e.space_id=?2 AND e.indexed=1 ORDER BY e.opened_ms DESC,e.id DESC",
+                )
+                .map_err(db)?;
+            let mut rows = query
+                .query(params![objective.to_string(), space.to_string()])
+                .map_err(db)?;
+            for _ in 0..MAX_DESKS_PER_PROFILE {
+                let Some(row) = rows.next().map_err(db)? else {
+                    break;
+                };
+                let id = WorkEnvironmentId::parse(&row.get::<_, String>(0).map_err(db)?)
+                    .ok_or(WorkError::Unavailable)?;
+                let snapshot = read(tx, profile, id)?;
+                if snapshot.lifecycle == WorkLifecycle::Active
+                    && snapshot.space == space
+                    && snapshot.elements.iter().any(|element| matches!(
+                        element.reference,
+                        WorkEnvironmentReference::Objective { objective: work } if work == objective
+                    ))
+                {
+                    return Ok((WorkEnvironmentReply::Snapshot { snapshot: Box::new(snapshot) }, false));
+                }
+            }
+            Err(WorkError::NotFound)
+        }
         WorkEnvironmentCall::List {
             space,
             after,
