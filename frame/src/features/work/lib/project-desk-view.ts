@@ -15,12 +15,30 @@ export function searchHeadOffset(group: CanvasSearchGroup): CanvasPosition {
   return { x: group.head.x - group.box.x, y: group.head.y - group.box.y };
 }
 
+/**
+ * A block of the person's own keeps the size they gave it, never narrower
+ * than it reads and always tall enough for what it holds, so it never spills
+ * over what stands under it. One with no size yet opens at its own.
+ */
+export function ownedSize(
+  view: NonNullable<CanvasItem["object"]>["view"],
+  place: { width: number; height: number } | undefined,
+  measured?: number,
+): { width: number; height: number } {
+  const fresh = ownedObjectSize(view);
+  const width = place ? Math.max(place.width, fresh.min) : fresh.width;
+  const content = measured ?? ownedObjectSize(view, width).height;
+  return { width, height: Math.max(place?.height ?? 0, content) };
+}
+
 export function deskView(
   snapshot: WorkEnvironmentSnapshot,
   view: CanvasView,
   items: readonly CanvasItem[],
   groups: readonly CanvasSearchGroup[],
   request: { id: string; at: Rect } | undefined,
+  /** How tall each of the person's blocks measured itself, by element. */
+  measured?: (id: string) => number | undefined,
 ): CanvasView {
   const ids = new Map(
     snapshot.elements.map(({ id, reference }) => [
@@ -36,16 +54,17 @@ export function deskView(
     if (!element) continue;
     const place = saved.get(item.id);
     const requested = request?.id === item.id ? request.at : undefined;
-    const size =
-      requested ??
-      (element.reference.kind === "desk_resource" && item.object
-        ? ownedObjectSize(item.object.view)
-        : defaultSize(item));
-    const grow = element.reference.kind === "desk_resource";
-    sizes[item.id] = {
-      width: place && !grow ? place.width : Math.max(place?.width ?? 0, size.width),
-      height: place && !grow ? place.height : Math.max(place?.height ?? 0, size.height),
-    };
+    const kind = element.reference.kind;
+    if ((kind === "desk_resource" || kind === "resource") && item.owned && item.object) {
+      sizes[item.id] = ownedSize(item.object.view, place, measured?.(item.id));
+    } else {
+      const size = requested ?? defaultSize(item);
+      const grow = kind === "desk_resource";
+      sizes[item.id] = {
+        width: place && !grow ? place.width : Math.max(place?.width ?? 0, size.width),
+        height: place && !grow ? place.height : Math.max(place?.height ?? 0, size.height),
+      };
+    }
     wanted.set(item.id, place ?? requested);
   }
   for (const group of groups) {

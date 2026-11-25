@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { workSession } from "$domain/work";
 import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
@@ -99,7 +99,7 @@ async function shoot(name: string) {
   }
 }
 
-test("the desk field takes requests while the bottom bar keeps tools and run status", async () => {
+test("the desk field takes requests while one bottom island keeps tools, agents and run status", async () => {
   await page.viewport(1200, 800);
   const tab = tabFixture({
     id: "tab-1",
@@ -128,10 +128,33 @@ test("the desk field takes requests while the bottom bar keeps tools and run sta
     .toBeVisible();
   expect(screen.container.querySelector("[data-zephium-work-chrome]")).toBeNull();
   await expect
-    .poll(() => screen.container.querySelector("[data-work-zoom-slot] [role='group']"))
+    .poll(() => screen.container.querySelector("[data-work-zoom-slot] [role='group']"), {
+      timeout: 5000,
+    })
     .not.toBeNull();
   await expect.poll(() => open.mock.calls.at(-1)).toEqual(["objective"]);
+  const island = () => screen.container.querySelectorAll("[data-island]");
+  expect(island()).toHaveLength(1);
+  const faces = screen.getByRole("group", { name: "Agents", exact: true });
+  await expect
+    .element(faces.getByRole("button", { name: "Zephium agent", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
   await shoot("bar-rest");
+  await faces.getByRole("button", { name: "Claude Code · Not connected yet", exact: true }).click();
+  const soon = page.getByRole("dialog", { name: "Claude Code", exact: true });
+  await expect.element(soon.getByText("Not connected yet", { exact: true })).toBeVisible();
+  await shoot("bar-agent-soon");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(soon).not.toBeInTheDocument();
+  await tools.getByRole("button", { name: "Blocks", exact: true }).click();
+  const blocks = page.getByRole("list", { name: "Blocks", exact: true });
+  await expect.element(blocks.getByRole("button", { name: "Table", exact: true })).toBeVisible();
+  await expect
+    .element(blocks.getByRole("button", { name: "Chart", exact: true }))
+    .toHaveAttribute("aria-disabled", "true");
+  await shoot("bar-blocks");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(blocks).not.toBeInTheDocument();
 
   const field = await switchToAgent(screen);
   await field.fill("Plan the trip");
@@ -146,7 +169,9 @@ test("the desk field takes requests while the bottom bar keeps tools and run sta
   objective.projection = run("running");
   await expect.element(status.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   expect(status.element().closest(".bar-dock")).not.toBeNull();
-  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
+  expect(island()).toHaveLength(1);
+  expect(island()[0]!.contains(screen.container.querySelector(".agent-line .line"))).toBe(true);
+  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
   await screen.getByText("Plan the trip", { exact: true }).click();
   await expect.element(field).toHaveAttribute("placeholder", "Add to this…");
   await shoot("bar-running");
@@ -156,8 +181,9 @@ test("the desk field takes requests while the bottom bar keeps tools and run sta
     .element(status.getByRole("button", { name: "Stop", exact: true }))
     .not.toBeInTheDocument();
   await expect.element(status).toHaveClass(/\bsettled\b/u);
+  expect(island()).toHaveLength(1);
   await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
   await expect.element(tools).toBeVisible();
   await shoot("bar-settled");
   await screen.unmount();
-});
+}, 40_000);

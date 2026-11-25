@@ -78,7 +78,13 @@
   );
 </script>
 
-<section class="plan" class:priced class:calendar={!!rows} aria-label={object.title}>
+<section
+  class="plan"
+  class:priced
+  class:calendar={!!rows}
+  class:kept={keeps}
+  aria-label={object.title}
+>
   {#if object.title || onDays || keeps}<header>
       {#if object.title}<Title text={object.title} />{/if}
       {#if keeps}<div class="month nodrag nopan">
@@ -181,6 +187,12 @@
 
   .plan.calendar {
     max-inline-size: none;
+  }
+
+  .plan.kept {
+    container-type: inline-size;
+    gap: 12px;
+    min-inline-size: calc(7 * 56px);
   }
 
   header {

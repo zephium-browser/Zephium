@@ -1,7 +1,6 @@
 import "$styles/global.css";
 import { expect } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
 import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import { uiCommands } from "$domain/ui-commands";
@@ -106,13 +105,14 @@ export function agentField(screen: DeskScreen) {
 }
 
 export async function agentTools(screen: DeskScreen) {
-  const find = () => screen.container.querySelector(".agent-accessories");
-  await expect.poll(find).not.toBeNull();
-  return page.elementLocator(find()!);
+  await expect
+    .poll(() => screen.container.querySelector('.strip[data-open="true"] .agent-tools'))
+    .not.toBeNull();
+  return screen.getByRole("group", { name: "Request options", exact: true });
 }
 
 export async function switchToAgent(screen: DeskScreen) {
-  await screen.getByRole("button", { name: "Ask the agent", exact: true }).click();
+  await screen.getByRole("radio", { name: "Agent", exact: true }).click();
   const field = agentField(screen);
   await expect.element(field).not.toHaveAttribute("readonly");
   await expect.element(field).toBeVisible();

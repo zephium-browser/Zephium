@@ -151,13 +151,17 @@ export const CALENDAR = {
   between: 2,
   rule: 1,
 } as const;
-export const calendarWidth = () => CALENDAR.gutter + 7 * CALENDAR.cell;
+/** The person's own month: the header names it, so no rail; compact days that widen with the card. */
+export const MONTH = { gutter: 0, cell: 68, pad: 6, number: 20, floor: 1 } as const;
+export const calendarWidth = (month = false) =>
+  month ? MONTH.gutter + 7 * MONTH.cell : CALENDAR.gutter + 7 * CALENDAR.cell;
 
 /** A week as tall as its bars and its busiest day need, never under the floor's lines. */
-export function weekHeight(lanes: number, lines: number, floor = 0): number {
+export function weekHeight(lanes: number, lines: number, floor = 0, month = false): number {
   const items = Math.max(lanes + lines, floor);
   const list = items ? CALENDAR.gap + items * CALENDAR.item + (items - 1) * CALENDAR.between : 0;
-  return 2 * CALENDAR.pad + CALENDAR.number + list + CALENDAR.rule;
+  const pad = month ? MONTH.pad : CALENDAR.pad;
+  return 2 * pad + (month ? MONTH.number : CALENDAR.number) + list + CALENDAR.rule;
 }
 
 export const calendarHeight = (rows: readonly CalendarRow[], month = false) =>
@@ -167,7 +171,7 @@ export const calendarHeight = (rows: readonly CalendarRow[], month = false) =>
       sum +
       (row.kind === "quiet"
         ? CALENDAR.quiet + CALENDAR.rule
-        : weekHeight(row.lanes, row.lines, month ? SHOWN : 0)),
+        : weekHeight(row.lanes, row.lines, month ? MONTH.floor : 0, month)),
     0,
   );
 

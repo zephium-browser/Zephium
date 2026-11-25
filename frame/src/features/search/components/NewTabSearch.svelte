@@ -2,10 +2,13 @@
   import { onMount, untrack } from "svelte";
   import { fade } from "svelte/transition";
   import { reducedMotion } from "$shared/lib/motion";
-  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import { isComposing } from "$shared/lib/keyboard";
+  import { IS_MAC } from "$shared/platform";
+  import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import SearchField from "$shared/ui/SearchField";
+  import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
+  import AgentMark from "$shared/ui/AgentMark";
   import type { DeskComposer } from "$domain/work-environment";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
@@ -13,6 +16,14 @@
   import { parkCaret } from "$shared/lib/parked-caret";
   import type { OperationDisposition } from "$shared/ipc/bindings";
   import type { HomeField } from "$domain/home";
+
+  /** What the desk tells its field: the switch's side, and whether there is one. */
+  type DeskAsk = {
+    readonly agent: boolean;
+    readonly offered: boolean;
+    set: (mode: "search" | "agent") => void;
+    open: (on: boolean) => void;
+  };
 
   let {
     tabId,
@@ -23,7 +34,7 @@
     watchDesk,
     onleave,
     onready,
-    agent = null,
+    desk = null,
     agentFocus = 0,
     dictation = 0,
     opens = "down",
@@ -43,10 +54,11 @@
     /** Which way the suggestions open: up from a field at the window's foot. */
     opens?: "down" | "up";
     /**
-     * Set while the desk's field asks the agent: what is typed goes to it on
-     * Enter, never to a search's suggestions.
+     * Set on the desk: its switch between a search and the agent, and the
+     * agent's composer, which takes the words on Enter while the switch is on
+     * Agent and on ⌘Enter always.
      */
-    agent?: { composer: DeskComposer | null; back: () => void } | null;
+    desk?: { ask: DeskAsk; composer: DeskComposer | null } | null;
     agentFocus?: number;
     dictation?: number;
   } = $props();
@@ -68,21 +80,24 @@
       : undefined,
   });
 
-  let asking = $derived(!!agent);
-  let said = $derived(agent?.composer?.text ?? "");
+  /** The desk offers an agent: the field has its dock, and grows with its lines. */
+  let docked = $derived(!!desk?.ask.offered);
+  let asking = $derived(docked && !!desk?.ask.agent);
+  let composer = $derived(desk?.composer ?? null);
+  let said = $derived(composer?.text ?? "");
   let refusal = $state<string | null>(null);
   let sending = $state(false);
   let was = false;
   $effect.pre(() => {
     const now = asking;
-    const composer = agent?.composer;
-    if (now && !composer) return;
+    const to = composer;
+    if (now && !to) return;
     untrack(() => {
       if (now === was) return;
       was = now;
       refusal = null;
       if (now && surface.query) {
-        if (composer && !composer.text) composer.change(surface.query);
+        if (to && !to.text) to.change(surface.query);
         surface.changed("");
       }
     });
@@ -90,7 +105,7 @@
   let focusedAgent = untrack(() => agentFocus);
   let dictated = untrack(() => dictation);
   $effect(() => {
-    const owner = agent?.composer;
+    const owner = composer;
     if (!owner) return;
     if (agentFocus !== focusedAgent) {
       focusedAgent = agentFocus;
@@ -102,35 +117,34 @@
       owner.dictate();
     }
   });
-  const loadMark = () => import("$shared/ui/AgentMark");
   async function send() {
-    const to = agent?.composer;
+    const to = composer;
     if (!to || sending || to.busy || !to.text.trim()) return;
     sending = true;
     refusal = null;
     try {
       const result = await to.submit();
-      if (agent?.composer === to) refusal = result;
+      if (composer === to) refusal = result;
     } catch {
-      if (agent?.composer === to) refusal = m.work_request_failed();
+      if (composer === to) refusal = m.work_request_failed();
     } finally {
       sending = false;
     }
   }
-  function agentKey(event: KeyboardEvent) {
-    if (event.key === "ArrowDown" && onleave) {
-      event.preventDefault();
-      onleave();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      agent?.back();
-    } else if (event.key === "Enter" && !event.isComposing) {
-      event.preventDefault();
-      void send();
+  /** ⌘Enter (Ctrl+Enter): the words go to the agent whatever the switch says. */
+  function toAgent() {
+    const words = surface.query;
+    if (!asking) {
+      if (words.trim() && composer) {
+        composer.change(words);
+        surface.changed("");
+      }
+      desk?.ask.set("agent");
     }
+    void send();
   }
 
-  let input = $state<HTMLInputElement>();
+  let input = $state<HTMLTextAreaElement>();
   let root: HTMLDivElement;
   let list = $state<HTMLElement>();
   let content = $state<HTMLElement>();
@@ -145,6 +159,36 @@
   let focused = $state(false);
   // A parked caret stands in for the focus, so the field keeps its awake look.
   let parked = $state(false);
+  let value = $derived(asking ? said : surface.query);
+
+  /** In use: the dock is open into its strip until the person goes elsewhere or presses Escape. */
+  let engaged = $state(false);
+  let folded = $state(false);
+  let strip = $derived(docked && engaged && !folded);
+  $effect(() => {
+    const ask = desk?.ask;
+    const on = strip;
+    untrack(() => ask?.open(on));
+  });
+  $effect(() => () => untrack(() => desk)?.ask.open(false));
+
+  /** A line of the field, and the most it grows to before it scrolls. */
+  const LINE = 22;
+  const LINES = 6;
+  const PAD = 15;
+  function fit() {
+    const field = input;
+    if (!field) return;
+    field.style.blockSize = "auto";
+    const cap = (docked ? LINES : 1) * LINE + PAD * 2;
+    field.style.blockSize = `${Math.min(field.scrollHeight, cap)}px`;
+    field.style.overflowY = field.scrollHeight > cap ? "auto" : "hidden";
+  }
+  $effect(() => {
+    void value;
+    void docked;
+    untrack(fit);
+  });
 
   function picked(next: string | null) {
     if (next !== null) surface.changed(next);
@@ -157,7 +201,8 @@
     }
   }
   let visible = $derived(
-    surface.open &&
+    !asking &&
+      surface.open &&
       active &&
       (surface.rows.length > 0 || surface.empty || surface.failed || surface.error !== "none"),
   );
@@ -167,8 +212,8 @@
   });
   $effect(() => {
     const report = onactive;
-    const value = active;
-    untrack(() => report?.(value));
+    const now = active;
+    untrack(() => report?.(now));
   });
   $effect(() => () => untrack(() => onactive)?.(false));
   $effect(() => {
@@ -206,10 +251,57 @@
     untrack(measure);
   });
 
+  const primary = (event: KeyboardEvent) =>
+    IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  /** An arrow that moves between the field's own lines is the field's. */
+  function inLines(event: KeyboardEvent) {
+    const field = input;
+    if (!field?.value.includes("\n")) return false;
+    const at = field.selectionStart;
+    return event.key === "ArrowDown"
+      ? field.value.indexOf("\n", at) !== -1
+      : field.value.lastIndexOf("\n", at - 1) !== -1;
+  }
+
+  function escape(event: KeyboardEvent) {
+    // Only a list or words in the field are put away first; an empty field goes on.
+    if (!asking && (visible || surface.query) && surface.dismiss()) event.preventDefault();
+    else if (strip) {
+      event.preventDefault();
+      folded = true;
+    } else if (docked) {
+      event.preventDefault();
+      // Focus first releases a parked caret, so letting go leaves no caret behind.
+      input?.focus();
+      input?.blur();
+    }
+  }
+
   function keydown(event: KeyboardEvent) {
     // See LauncherPanel: WebKit's committing keydown arrives after compositionend.
-    if (surface.composing || event.isComposing || event.keyCode === 229) return;
-    if (asking) return agentKey(event);
+    if (surface.composing || isComposing(event)) return;
+    if (event.key === "Escape") return escape(event);
+    if (event.key === "Enter") {
+      if (event.shiftKey && !event.altKey && !primary(event)) {
+        // A new line where the field grows; a single-line field keeps one.
+        if (!docked) event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      if (docked && primary(event) && composer && !composer.disabled) toAgent();
+      else if (asking) void send();
+      // ⌘Enter (Ctrl+Enter) with no agent is a plain search: its results page, never a map.
+      else surface.submit(false, homed && (event.metaKey || event.ctrlKey));
+      return;
+    }
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && inLines(event)) return;
+    if (asking) {
+      if (event.key === "ArrowDown" && onleave) {
+        event.preventDefault();
+        onleave();
+      }
+      return;
+    }
     if (event.key === "Backspace" && surface.backspace()) {
       event.preventDefault();
     } else if (event.key === "ArrowDown" && !visible && onleave) {
@@ -218,16 +310,36 @@
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       void surface.move(event.key === "ArrowDown" ? 1 : -1);
-    } else if (event.key === "Escape") {
-      if (surface.dismiss()) event.preventDefault();
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      // ⌘Enter (Ctrl+Enter) is a plain search: its results page, never a map.
-      surface.submit(false, homed && (event.metaKey || event.ctrlKey));
     }
   }
 
+  function changed(next: string) {
+    folded = false;
+    if (asking) {
+      composer?.change(next);
+      refusal = null;
+    } else surface.changed(next);
+    fit();
+  }
+
+  /** The desk's switch, and floating panels the strip opens, keep it open. */
+  const FLOATING =
+    '[data-field-dock], [data-popover-content], [data-menu-content], [role="menu"], [role="dialog"], [role="listbox"]';
+  const away = (target: EventTarget | null) =>
+    target instanceof Element && !root.contains(target) && !target.closest(FLOATING);
+
   onMount(() => {
+    const engage = (event: Event) => {
+      if (root.contains(event.target as Node)) {
+        engaged = true;
+        folded = false;
+      } else if (away(event.target)) engaged = false;
+    };
+    const leave = (event: Event) => {
+      if (away(event.target)) engaged = false;
+    };
+    document.addEventListener("focusin", engage);
+    document.addEventListener("pointerdown", leave, true);
     // The lazy field can arrive after the person has already opened a menu.
     if (
       !document.activeElement?.closest(
@@ -243,15 +355,22 @@
       },
     });
     measure();
-    window.addEventListener("resize", measure);
+    const resized = () => {
+      measure();
+      fit();
+    };
+    window.addEventListener("resize", resized);
     const stop = surface.mount();
-    const unpark = input ? parkCaret(input, (value) => (parked = value)) : () => {};
+    const unpark = input ? parkCaret(input, (next) => (parked = next)) : () => {};
     return () => {
-      window.removeEventListener("resize", measure);
+      document.removeEventListener("focusin", engage);
+      document.removeEventListener("pointerdown", leave, true);
+      window.removeEventListener("resize", resized);
       unpark();
       stop();
     };
   });
+  const uid = $props.id();
 </script>
 
 <div
@@ -261,97 +380,116 @@
   data-active={active}
   data-open={visible}
   data-opens={opens}
+  data-docked={docked}
   style:--available={`${available}px`}
   onfocusout={(event) => {
     if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
     surface.blurred();
   }}
 >
-  <div class="bar" data-glass-text>
-    <div class="bar-field">
-      <SearchField
-        size="page"
-        label={asking
-          ? m.desk_agent_ask()
-          : surface.activeShortcut
-            ? m.search_shortcut_label({ name: surface.activeShortcut.name })
-            : m.search_web()}
-        placeholder={asking
-          ? (agent?.composer?.placeholder ?? m.desk_agent_placeholder())
-          : m.search_web_short()}
-        value={asking ? said : surface.query}
-        bind:ref={input}
-        oninput={asking
-          ? (next) => {
-              agent?.composer?.change(next);
-              refusal = null;
-            }
-          : surface.changed}
-        onsubmit={() => (asking ? void send() : surface.submit())}
-        inputProps={{
-          role: "combobox",
-          "aria-controls": "newtab-search-results",
-          "aria-expanded": visible,
-          "aria-autocomplete": "both",
-          "aria-activedescendant":
-            visible && surface.selectedIndex >= 0
-              ? `newtab-search-results-option-${surface.selectedIndex}`
-              : undefined,
-          maxlength: asking ? 8192 : 2048,
-          readonly: asking && !agent?.composer,
-          spellcheck: false,
-          autocapitalize: "off",
-          autocorrect: "off",
-          // Room for the clear control, which is placed over the field rather
-          // than threaded through the shared primitive for one caller's sake.
-          style: (asking ? said : surface.query) ? "padding-inline-end: 40px" : undefined,
-          onkeydown: keydown,
-          onfocus: () => {
-            focused = true;
-            measure();
-            if (!asking) surface.focused();
-          },
-          onblur: () => (focused = false),
-          oncompositionstart: () => {
-            if (!asking) surface.compositionStart();
-          },
-          oncompositionend: (event) => {
-            const text = event.currentTarget.value;
-            if (asking) {
-              agent?.composer?.change(text);
-              refusal = null;
-            } else surface.compositionEnd(text);
-          },
-        }}
-      >
-        {#snippet lead()}{#if asking}<span class="agent-lead"
-              >{#await loadMark() then { default: AgentMark }}<AgentMark size={16} />{/await}</span
-            >{:else}<EngineMenu
-              query={surface.query}
-              awake={focused || parked || active}
-              {loadMenu}
-              {onsettings}
-              onpick={picked}
-            />{/if}{/snippet}
-      </SearchField>
-      {#if asking ? said : surface.query}
-        <span class="clear">
-          <IconButton
-            icon={Cancel01Icon}
-            label={m.panel_clear_search()}
-            onclick={() => {
-              if (asking) agent?.composer?.change("");
-              else surface.changed("");
-              input?.focus();
-            }}
-          />
-        </span>
-      {/if}
-    </div>
-    {#if asking && agent?.composer && !agent.composer.disabled}<div class="agent-accessories">
-        {@render agent.composer.tools?.()}
-      </div>{/if}
+  <div class="bar" role="search" data-glass-text>
+    <label class="sr-only" for={uid}
+      >{asking
+        ? m.desk_agent_ask()
+        : surface.activeShortcut
+          ? m.search_shortcut_label({ name: surface.activeShortcut.name })
+          : m.search_web()}</label
+    >
+    <span class="lead"
+      >{#if asking}<AgentMark size={16} quiet />{:else if docked}<Icon
+          icon={Search01Icon}
+          size={16}
+        />{:else}<EngineMenu
+          query={surface.query}
+          awake={focused || parked || active}
+          {loadMenu}
+          {onsettings}
+          onpick={picked}
+        />{/if}</span
+    >
+    <textarea
+      id={uid}
+      bind:this={input}
+      rows="1"
+      wrap={docked ? "soft" : "off"}
+      {value}
+      placeholder={asking
+        ? composer?.continuing
+          ? composer.placeholder
+          : m.desk_field_agent_placeholder()
+        : m.search_web_short()}
+      role="combobox"
+      aria-controls="newtab-search-results"
+      aria-expanded={visible}
+      aria-autocomplete={asking ? "none" : "both"}
+      aria-activedescendant={visible && surface.selectedIndex >= 0
+        ? `newtab-search-results-option-${surface.selectedIndex}`
+        : undefined}
+      aria-keyshortcuts={docked
+        ? IS_MAC
+          ? "Meta+Enter Meta+/"
+          : "Control+Enter Control+/"
+        : undefined}
+      maxlength={asking ? 8192 : 2048}
+      readonly={asking && !composer}
+      autocomplete="off"
+      spellcheck={asking}
+      autocapitalize="off"
+      oninput={(event) => changed(event.currentTarget.value)}
+      onkeydown={keydown}
+      onfocus={() => {
+        focused = true;
+        measure();
+        if (!asking) surface.focused();
+      }}
+      onblur={() => (focused = false)}
+      oncompositionstart={() => {
+        if (!asking) surface.compositionStart();
+      }}
+      oncompositionend={(event) => {
+        const text = event.currentTarget.value;
+        if (asking) changed(text);
+        else surface.compositionEnd(text);
+      }}></textarea>
+    {#if value}
+      <span class="clear">
+        <IconButton
+          icon={Cancel01Icon}
+          label={m.panel_clear_search()}
+          onclick={() => {
+            changed("");
+            input?.focus();
+          }}
+        />
+      </span>
+    {/if}
   </div>
+
+  {#if docked}
+    <div
+      class="strip"
+      role="group"
+      aria-label={m.desk_field_strip()}
+      data-open={strip}
+      inert={!strip}
+    >
+      <div class="side start">
+        {#if asking}{#if composer && !composer.disabled}{@render composer.lead?.()}{/if}{:else}<EngineMenu
+            query={surface.query}
+            awake
+            chip
+            {loadMenu}
+            {onsettings}
+            onpick={picked}
+          />{/if}
+      </div>
+      <div class="side end">
+        {#if asking}{#if composer && !composer.disabled}{@render composer.trail?.()}{/if}{:else}<span
+            class="hint">{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
+          >{/if}
+      </div>
+    </div>
+  {/if}
   {#if asking && refusal}
     <p class="refusal" role="status">{refusal}</p>
   {/if}
@@ -390,12 +528,6 @@
 </div>
 
 <style>
-  .agent-accessories {
-    display: flex;
-    flex: none;
-    align-items: center;
-  }
-
   /* The field fills the notch, centred in it with a little glass all round. */
   .dock {
     position: relative;
@@ -406,49 +538,143 @@
     text-align: start;
   }
 
-  .bar {
-    display: flex;
-    align-items: center;
-    inline-size: 100%;
-  }
-
-  .bar-field {
-    position: relative;
-    flex: 1;
-    min-inline-size: 0;
+  /* On the desk the notch follows the field down as it grows. */
+  .dock[data-docked="true"] {
+    align-items: stretch;
+    block-size: auto;
+    padding-block: 0;
   }
 
   /* The notch is the field's shape and material, so the field inside it is
-     only its words. Set here rather than as a size of the shared field, which
-     every page would pay for on behalf of this one. */
-  .dock .bar :global(.ui-search[data-size]),
-  .dock .bar :global(.ui-search[data-size]:hover),
-  .dock .bar :global(.ui-search[data-size]:focus-within) {
-    min-height: 44px;
-    padding-inline: 18px;
+     only its words. */
+  .bar {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
     gap: 11px;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 44px;
+    padding-inline: 18px;
+    color: var(--color-faint);
   }
 
-  .dock .bar :global(.ui-search[data-size] > svg) {
-    inline-size: 16px;
-    block-size: 16px;
+  .bar:focus-within {
+    color: var(--color-muted);
   }
 
-  .dock .bar :global(.ui-search[data-size] input) {
-    height: 44px;
-    font-size: 15px;
-    letter-spacing: -0.008em;
+  .dock[data-docked="true"] .bar {
+    min-block-size: 52px;
   }
 
-  .agent-lead {
+  .lead {
     display: grid;
     flex: none;
     place-items: center;
-    inline-size: 24px;
-    block-size: 24px;
+    min-inline-size: 18px;
+    block-size: 44px;
+  }
+
+  .dock[data-docked="true"] .lead {
+    block-size: 52px;
+  }
+
+  textarea {
+    flex: 1;
+    box-sizing: border-box;
+    min-inline-size: 0;
+    block-size: 44px;
+    margin: 0;
+    padding: 11px 0;
+    border: 0;
+    outline: none;
+    overflow: hidden;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    font-size: 15px;
+    line-height: 22px;
+    letter-spacing: -0.008em;
+    resize: none;
+    scrollbar-width: thin;
+    /* stylelint-disable-next-line property-no-vendor-prefix */
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .dock[data-docked="true"] textarea {
+    padding-block: 15px;
+  }
+
+  .dock[data-docked="false"] textarea {
+    white-space: pre;
+  }
+
+  textarea::placeholder {
+    color: var(--color-faint);
+  }
+
+  /* The dock's strip: what goes with the request either side of the desk's
+     switch, which stands in the gap between them. */
+  .strip {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 100%;
+    inset-inline: var(--dock-inset, 30px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--dock-switch, 168px) minmax(0, 1fr);
+    align-items: center;
+    block-size: var(--dock-height, 40px);
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .strip[data-open="true"] {
+    opacity: 1;
+    transition-delay: 80ms;
+  }
+
+  .side {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+  }
+
+  .start {
+    grid-column: 1;
+    justify-content: flex-start;
+    padding-inline-start: 6px;
+  }
+
+  .end {
+    grid-column: 3;
+    justify-content: flex-end;
+    padding-inline-end: 8px;
+  }
+
+  .side :global(.agent-tools) {
+    min-inline-size: 0;
+  }
+
+  /* The model sits in the strip at its height, named alone: its effort is
+     one press away in the picker. */
+  .end :global(.model-trigger) {
+    flex-shrink: 1;
+    min-inline-size: 0;
+    block-size: 28px;
+    line-height: 28px;
+  }
+
+  .end :global(.trigger-level) {
+    display: none;
+  }
+
+  .hint {
+    overflow: hidden;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Why the agent did not take the words: one quiet line under the field,
@@ -456,7 +682,7 @@
   .refusal {
     position: absolute;
     z-index: 1;
-    inset-block-start: calc(100% + 10px);
+    inset-block-start: calc(100% + var(--dock-height, 0px) + 10px);
     inset-inline: 18px;
     margin: 0;
     padding: 7px 12px;
@@ -469,11 +695,15 @@
   }
 
   .clear {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: 10px;
     display: flex;
+    flex: none;
     align-items: center;
+    block-size: 44px;
+    margin-inline: 0 -8px;
+  }
+
+  .dock[data-docked="true"] .clear {
+    block-size: 52px;
   }
 
   /* The results drop out of the notch into the page below it, read as the
@@ -484,7 +714,7 @@
     --gap: 6px;
 
     position: absolute;
-    inset-block-start: calc(100% + var(--gap));
+    inset-block-start: calc(100% + var(--dock-height, 0px) + var(--gap));
     inset-inline: 0;
     z-index: 1;
     max-block-size: var(--available);
@@ -592,6 +822,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .strip {
+      transition: none;
+    }
+
     .sheet,
     .dock[data-opens="up"] .sheet {
       animation: none;
@@ -606,7 +840,7 @@
     animation: none;
   }
 
-  :global(:root[data-reduce-motion="true"]) .sheet[data-measured="true"] {
+  :global(:root[data-reduce-motion="true"]) :is(.strip, .sheet[data-measured="true"]) {
     transition: none;
   }
 

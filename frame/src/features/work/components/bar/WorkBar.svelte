@@ -13,7 +13,6 @@
   let {
     value = $bindable(""),
     placeholder = "",
-    toolbarOnly = false,
     disabled = false,
     busy = false,
     holding = false,
@@ -29,7 +28,6 @@
   }: {
     value?: string;
     placeholder?: string;
-    toolbarOnly?: boolean;
     disabled?: boolean;
     busy?: boolean;
     /** Something the field opened is still in use, so it stays open. */
@@ -141,7 +139,7 @@
     const command = uiCommands.uiCommand();
     if (command.seq === handledCommand) return;
     handledCommand = command.seq;
-    if (!toolbarOnly && command.id === "work.dictate") untrack(dictate);
+    if (command.id === "work.dictate") untrack(dictate);
   });
 
   const dictateHint = $derived.by(() => {
@@ -171,130 +169,110 @@
   onpointercancel={() => (pressing = false)}
 />
 
-{#if toolbarOnly}
-  {#if above}{@render above()}{/if}
-  <div class="toolbar-only" role="toolbar" aria-label={m.work_env_toolbar()}>
-    {@render tools?.()}
-  </div>
-{:else}
-  <div class="work-bar" data-mode={mode} data-engaged={engaged} bind:this={ref}>
-    {#if above}<div class="above">{@render above()}</div>{/if}
-    <div
-      class="surface"
-      role="presentation"
-      bind:this={surface}
-      onpointerdown={(event) => {
-        if (event.target instanceof Element && event.target.closest(".field")) pressing = true;
-      }}
-      onfocusin={(event) => {
-        // A tool's own panel is the tools at work, not the field: the bar stays as it is.
-        if (event.target instanceof Element && event.target.closest(".tools")) return;
-        focused = true;
-      }}
-      onfocusout={(event) => {
-        const next = event.relatedTarget;
-        if (next instanceof Node && event.currentTarget.contains(next)) return;
-        if (pressing && !next) return;
-        // A menu the field's own control opened holds the bar open while it is open, portals included.
-        if (menu || opened(event.currentTarget)) return;
-        focused = false;
+<div class="work-bar" data-mode={mode} data-engaged={engaged} bind:this={ref}>
+  {#if above}<div class="above">{@render above()}</div>{/if}
+  <div
+    class="surface"
+    role="presentation"
+    bind:this={surface}
+    onpointerdown={(event) => {
+      if (event.target instanceof Element && event.target.closest(".field")) pressing = true;
+    }}
+    onfocusin={(event) => {
+      // A tool's own panel is the tools at work, not the field: the bar stays as it is.
+      if (event.target instanceof Element && event.target.closest(".tools")) return;
+      focused = true;
+    }}
+    onfocusout={(event) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && event.currentTarget.contains(next)) return;
+      if (pressing && !next) return;
+      // A menu the field's own control opened holds the bar open while it is open, portals included.
+      if (menu || opened(event.currentTarget)) return;
+      focused = false;
+    }}
+  >
+    {#if tools}
+      <div class="tools" inert={mode !== "rest"} aria-hidden={mode !== "rest"}>
+        <div class="tools-inner" role="toolbar" aria-label={m.work_env_toolbar()}>
+          {@render tools()}
+          <span class="rule" aria-hidden="true"></span>
+        </div>
+      </div>
+    {/if}
+    <form
+      class="field"
+      onsubmit={(event) => {
+        event.preventDefault();
+        submit();
       }}
     >
-      {#if tools}
-        <div class="tools" inert={mode !== "rest"} aria-hidden={mode !== "rest"}>
-          <div class="tools-inner" role="toolbar" aria-label={m.work_env_toolbar()}>
-            {@render tools()}
-            <span class="rule" aria-hidden="true"></span>
-          </div>
-        </div>
-      {/if}
-      <form
-        class="field"
-        onsubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-      >
-        {#if dictating}<div class="row">
-            {#await loadVoice() then view}<view.default
-                bind:this={voice}
-                oncommit={commit}
-                onclose={() => (dictating = false)}
-              />{/await}
+      {#if dictating}<div class="row">
+          {#await loadVoice() then view}<view.default
+              bind:this={voice}
+              oncommit={commit}
+              onclose={() => (dictating = false)}
+            />{/await}
+        </div>{/if}
+      <div class="row" hidden={dictating}>
+        {#if attach}<div class="side lead" inert={!engaged}>
+            <div class="side-inner">{@render attach()}</div>
           </div>{/if}
-        <div class="row" hidden={dictating}>
-          {#if attach}<div class="side lead" inert={!engaged}>
-              <div class="side-inner">{@render attach()}</div>
-            </div>{/if}
-          {#if context && engaged}<div class="context">{@render context()}</div>{/if}
-          <label class="sr-only" for={id}>{placeholder}</label>
-          <textarea
-            {id}
-            bind:this={textarea}
-            bind:value
-            rows="1"
-            {placeholder}
-            maxlength="8192"
-            {disabled}
-            onkeydown={keydown}></textarea>
-          <div class="trail">
-            {#if trailing && engaged}{@render trailing()}
-            {:else if model && engaged}<span class="model" title={m.work_bar_model()}>{model}</span
-              >{/if}
-            <div class="action" data-send={writing}>
-              <button
-                type="button"
-                class="mic"
-                aria-label={m.voice_start()}
-                title={dictateHint}
-                {disabled}
-                inert={writing}
-                onclick={dictate}
-              >
-                <Icon icon={Mic01Icon} size={17} strokeWidth={1.6} />
-              </button>
-              <button
-                type="submit"
-                class="send"
-                aria-label={m.work_env_send()}
-                disabled={disabled || busy}
-                inert={!writing}
-              >
-                <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2.2} />
-              </button>
-            </div>
+        {#if context && engaged}<div class="context">{@render context()}</div>{/if}
+        <label class="sr-only" for={id}>{placeholder}</label>
+        <textarea
+          {id}
+          bind:this={textarea}
+          bind:value
+          rows="1"
+          {placeholder}
+          maxlength="8192"
+          {disabled}
+          onkeydown={keydown}></textarea>
+        <div class="trail">
+          {#if trailing && engaged}{@render trailing()}
+          {:else if model && engaged}<span class="model" title={m.work_bar_model()}>{model}</span
+            >{/if}
+          <div class="action" data-send={writing}>
+            <button
+              type="button"
+              class="mic"
+              aria-label={m.voice_start()}
+              title={dictateHint}
+              {disabled}
+              inert={writing}
+              onclick={dictate}
+            >
+              <Icon icon={Mic01Icon} size={17} strokeWidth={1.6} />
+            </button>
+            <button
+              type="submit"
+              class="send"
+              aria-label={m.work_env_send()}
+              disabled={disabled || busy}
+              inert={!writing}
+            >
+              <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2.2} />
+            </button>
           </div>
         </div>
-      </form>
-      <svg class="edge" aria-hidden="true">
-        <defs>
-          <linearGradient id="{id}-edge" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" class="line-stop" />
-            <stop offset="0.35" class="line-stop" stop-opacity="0.85" />
-            <stop offset="1" class="line-stop" stop-opacity="0.12" />
-          </linearGradient>
-        </defs>
-        <path class="body" />
-        <path class="line" stroke="url(#{id}-edge)" />
-      </svg>
-    </div>
+      </div>
+    </form>
+    <svg class="edge" aria-hidden="true">
+      <defs>
+        <linearGradient id="{id}-edge" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" class="line-stop" />
+          <stop offset="0.35" class="line-stop" stop-opacity="0.85" />
+          <stop offset="1" class="line-stop" stop-opacity="0.12" />
+        </linearGradient>
+      </defs>
+      <path class="body" />
+      <path class="line" stroke="url(#{id}-edge)" />
+    </svg>
   </div>
-{/if}
+</div>
 
 <style>
-  .toolbar-only {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 2px;
-    padding: 6px 8px;
-    border-radius: var(--radius-panel);
-    background: var(--color-float);
-    box-shadow: var(--shadow-popover);
-    pointer-events: auto;
-  }
-
   /* One thin sheet on the canvas's bottom edge. At rest it holds the canvas's
      own tools and the ask; in use it is the ask alone. The words sit on the
      sheet itself: there is no field inside the bar, the bar is the field. The

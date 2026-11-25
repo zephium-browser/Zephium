@@ -6,7 +6,7 @@ import {
 } from "$shared/ui/data/Artifact/artifact";
 import { TABLE_CARD, tableGrid } from "$shared/ui/data/Artifact/table";
 import { CODE_CARD_LINES, codeLines } from "$shared/ui/data/Code";
-import { objectHeight, objectWidth } from "./board/object-size";
+import { PLATE, objectHeight, objectWidth } from "./board/object-size";
 import type { CanvasItem, CanvasSize } from "./canvas-model";
 
 /**
@@ -233,9 +233,38 @@ export function requestSize(text: string, action = false): CanvasSize {
   return { width: 300, height: clamp(12 + lines * LINE.body + 12 + (action ? 28 : 0), 80, 240) };
 }
 
-export function ownedObjectSize(view: Parameters<typeof objectWidth>[0]): CanvasSize {
-  const width = objectWidth(view).ideal;
-  return { width, height: Math.round(objectHeight(view, width)) + 48 };
+/** A checklist of one's own: its title, a row per item and the row that adds one. */
+const CHECKLIST = { width: 360, min: 320, title: 24, gap: 10, row: 32 } as const;
+
+/**
+ * A block of the person's own at the size it opens at, and the least width it
+ * still reads at: a checklist wide enough for real items, a compact month.
+ */
+export function ownedObjectSize(
+  view: Parameters<typeof objectWidth>[0],
+  width?: number,
+): CanvasSize & { min: number } {
+  if (view.kind === "list" && view.style === "todo") {
+    const rows = view.items.length;
+    return {
+      width: width ?? CHECKLIST.width,
+      min: CHECKLIST.min,
+      height:
+        PLATE.down +
+        CHECKLIST.title +
+        CHECKLIST.gap +
+        rows * CHECKLIST.row +
+        (rows ? CHECKLIST.gap : 0) +
+        CHECKLIST.row,
+    };
+  }
+  const range = objectWidth(view);
+  const across = width ?? range.ideal;
+  return {
+    width: across,
+    min: Math.min(range.min, range.ideal),
+    height: Math.round(objectHeight(view, Math.max(0, across - PLATE.across))) + 48,
+  };
 }
 
 export function defaultSize(item: CanvasItem): CanvasSize {

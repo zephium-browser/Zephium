@@ -293,8 +293,8 @@ test("the field stays in the top notch when the desk fills and its figures disap
 test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {
   await page.viewport(1440, 900);
   await open({ tabs: [TABS[0]!] });
-  await expect.poll(() => document.querySelector(".desk input")).not.toBeNull();
-  const input = document.querySelector<HTMLInputElement>(".desk input")!;
+  await expect.poll(() => document.querySelector(".desk textarea")).not.toBeNull();
+  const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   expect(input.closest(".field")?.getAttribute("data-mode")).toBe("search");
   expect(document.querySelector('.desk [role="radiogroup"]')).toBeNull();
   input.focus();
@@ -329,7 +329,7 @@ test("Open Location puts the keyboard in the field on the desk, and F6 goes roun
   native.searches = fixture.todayWire();
   await open();
   await canvasDrawn();
-  const input = document.querySelector<HTMLInputElement>(".desk input")!;
+  const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   input.blur();
   emitNativeEvent("uiCommand", "url.focus");
   await expect.poll(() => document.activeElement).toBe(input);
@@ -426,7 +426,7 @@ test("the keyboard goes from the field down into the searches and back", async (
   native.searches = fixture.todayWire();
   await open();
   await canvasDrawn();
-  const field = document.querySelector<HTMLInputElement>("[data-zephium-new-tab] input")!;
+  const field = document.querySelector<HTMLTextAreaElement>("[data-zephium-new-tab] textarea")!;
   const stop = () => document.activeElement?.getAttribute("data-canvas-stop");
   field.focus();
   await userEvent.keyboard("{ArrowDown}");

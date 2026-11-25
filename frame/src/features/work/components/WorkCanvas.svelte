@@ -1020,6 +1020,13 @@
     min-height: 240px;
 
     --work-canvas-dot: color-mix(in srgb, var(--color-text) 16%, transparent);
+
+    /* Every card on the desk: one solid rung above the ground, one radius, one soft shadow. */
+    --radius-card: var(--radius-control);
+    --desk-card: var(--home-object);
+    --desk-card-lift: var(--shadow-home-object);
+    --desk-card-shadow: 0 0 0 1px var(--color-border), var(--shadow-home-object);
+    --shadow-raised: var(--desk-card-shadow);
   }
 
   /* stylelint-disable-next-line selector-class-pattern */

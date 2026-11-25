@@ -40,7 +40,7 @@
   } = $props();
   let button = $state<HTMLElement | null>(null);
   /** The panel stands above the sheet the tool is on, whatever height the field has grown to. */
-  const sheet = $derived(button?.closest<HTMLElement>(".surface") ?? undefined);
+  const sheet = $derived(button?.closest<HTMLElement>(".surface, [data-island]") ?? undefined);
   /** The icon turns in only when it changes, never as the bar first draws. */
   let turned = $state(false);
   let seen: IconSvgElement | undefined;

@@ -2,7 +2,18 @@
   import type { IconSvgElement } from "@hugeicons/svelte";
   import Icon from "$shared/ui/Icon";
   import Morph from "./Morph.svelte";
-  import { Calendar03Icon, CheckListIcon, StickyNote03Icon, Table01Icon } from "../../lib/icons";
+  import {
+    Calendar03Icon,
+    ChartColumnIcon,
+    ChartGanttIcon,
+    CheckListIcon,
+    CodeSquareIcon,
+    Image01Icon,
+    KanbanIcon,
+    MapIcon,
+    StickyNote03Icon,
+    Table01Icon,
+  } from "../../lib/icons";
   import * as m from "$shared/i18n/messages";
   import type { Snippet } from "svelte";
 
@@ -20,27 +31,20 @@
     notes?: Snippet<[() => void]>;
     onpick: (kind: BlockKind) => void;
   } = $props();
-  const BLOCKS: {
-    kind: BlockKind;
-    icon: IconSvgElement;
-    name: () => string;
-    hint: () => string;
-  }[] = [
-    { kind: "note", icon: StickyNote03Icon, name: m.work_block_note, hint: m.work_block_note_hint },
-    {
-      kind: "checklist",
-      icon: CheckListIcon,
-      name: m.work_block_checklist,
-      hint: m.work_block_checklist_hint,
-    },
-    { kind: "table", icon: Table01Icon, name: m.work_block_table, hint: m.work_block_table_hint },
-    {
-      kind: "calendar",
-      icon: Calendar03Icon,
-      name: m.work_block_calendar,
-      hint: m.work_block_calendar_hint,
-    },
+  /** Every block, live or planned, from one list: a new block is one more row. */
+  const BLOCKS: { kind: BlockKind | null; icon: IconSvgElement; name: () => string }[] = [
+    { kind: "table", icon: Table01Icon, name: m.work_block_table },
+    { kind: "checklist", icon: CheckListIcon, name: m.work_block_checklist },
+    { kind: "calendar", icon: Calendar03Icon, name: m.work_block_calendar },
+    { kind: "note", icon: StickyNote03Icon, name: m.work_block_note },
+    { kind: null, icon: ChartColumnIcon, name: m.work_block_chart },
+    { kind: null, icon: KanbanIcon, name: m.work_block_board },
+    { kind: null, icon: ChartGanttIcon, name: m.work_block_timeline },
+    { kind: null, icon: MapIcon, name: m.work_block_map },
+    { kind: null, icon: Image01Icon, name: m.work_block_gallery },
+    { kind: null, icon: CodeSquareIcon, name: m.work_block_embed },
   ];
+  const id = $props.id();
 </script>
 
 <!-- Things the person can put on the canvas themselves; the agent fills them when asked. -->
@@ -48,81 +52,119 @@
   {#if view === "notes" && notes}
     {@render notes(() => (view = "blocks"))}
   {:else}<ul class="blocks" aria-label={m.work_tool_blocks()}>
-      {#each BLOCKS as block (block.kind)}<li>
-          <button
-            type="button"
-            class="ui-menu-item block"
-            disabled={busy}
-            onclick={() => (block.kind === "note" && notes ? (view = "notes") : onpick(block.kind))}
-          >
-            <span class="tile" aria-hidden="true"><Icon icon={block.icon} size={16} /></span>
-            <span class="text">
+      {#each BLOCKS as block (block.name)}{@const kind = block.kind}
+        <li>
+          {#if kind}<button
+              type="button"
+              class="tile"
+              disabled={busy}
+              onclick={() => (kind === "note" && notes ? (view = "notes") : onpick(kind))}
+            >
+              <Icon icon={block.icon} size={20} strokeWidth={1.6} />
               <span class="name">{block.name()}</span>
-              <span class="hint">{block.hint()}</span>
-            </span>
-          </button>
+            </button>
+          {:else}<button
+              type="button"
+              class="tile planned"
+              aria-disabled="true"
+              aria-describedby={`${id}-soon`}
+            >
+              <Icon icon={block.icon} size={20} strokeWidth={1.6} />
+              <span class="name">{block.name()}</span>
+              <span class="soon" aria-hidden="true">{m.work_block_soon()}</span>
+            </button>{/if}
         </li>{/each}
-    </ul>{/if}
+    </ul>
+    <span class="sr-only" id={`${id}-soon`}>{m.work_block_soon()}</span>{/if}
 </Morph>
 
 <style>
   .blocks {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  button.ui-menu-item {
-    inline-size: 100%;
-    min-block-size: 48px;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    text-align: start;
-  }
-
-  button.ui-menu-item:disabled {
-    opacity: 0.45;
-  }
-
-  button.ui-menu-item:focus-visible,
-  button.ui-menu-item:hover:not(:disabled) {
-    background: var(--row-active);
-  }
-
-  .block {
-    gap: 10px;
-  }
-
   .tile {
-    display: grid;
-    flex: none;
-    place-items: center;
-    inline-size: 30px;
-    block-size: 30px;
-    border-radius: var(--radius-inset);
-    background: var(--color-fill);
-    color: var(--color-label-secondary);
-  }
-
-  .text {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    min-inline-size: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    inline-size: 100%;
+    block-size: 68px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--color-label-secondary);
+    font: inherit;
+    cursor: default;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      scale var(--motion-base) var(--ease-spring);
   }
 
   .name {
     color: var(--color-text);
-    font-size: var(--text-body);
-    font-weight: 550;
+    font-size: var(--text-label);
+    font-weight: 500;
   }
 
-  .hint {
+  .tile:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
+  }
+
+  .tile:disabled {
+    opacity: 0.45;
+  }
+
+  .tile:not(.planned):hover:not(:disabled) {
+    background: var(--row-active);
+    color: var(--color-text);
+  }
+
+  .tile:not(.planned):active:not(:disabled) {
+    scale: 0.96;
+    transition-duration: var(--motion-instant);
+  }
+
+  /* Planned: on the panel so the person sees what is coming, plainly not yet there. */
+  .planned > :global(svg),
+  .planned .name {
+    opacity: 0.4;
+  }
+
+  .soon {
+    position: absolute;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    padding: 1px 5px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-fill);
     color: var(--color-muted);
-    font-size: var(--text-label);
+    font-size: 10px;
+    font-weight: 550;
+    line-height: 14px;
+  }
+
+  .sr-only {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tile:not(.planned):active:not(:disabled) {
+      scale: 1;
+    }
   }
 </style>

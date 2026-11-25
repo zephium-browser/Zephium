@@ -482,7 +482,7 @@ export function createSearchSurface(options: {
   /** Appends the offered host and selects the appended part, so the next
    *  keystroke replaces it. Never fights the typist: not while composing, not
    *  after a deletion, and not when the caret sits inside the text. */
-  function applyCompletion(input: HTMLInputElement | undefined) {
+  function applyCompletion(input: HTMLInputElement | HTMLTextAreaElement | undefined) {
     if (!input || deleting || composing || !completion) return;
     const suffix = completionSuffix(query, completion);
     if (!suffix) return;

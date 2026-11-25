@@ -14,7 +14,7 @@
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
-  import { pointerTool, setPointerTool } from "../lib/pointer-tool.svelte";
+  import { setPointerTool } from "../lib/pointer-tool.svelte";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
@@ -45,11 +45,11 @@
     PlusSignIcon,
     ShapeCollectionIcon,
     Cursor01Icon,
-    HandIcon,
     Mic01Icon,
     CheckListIcon,
   } from "../lib/icons";
-  import WorkBar from "./bar/WorkBar.svelte";
+  import Island from "./bar/Island.svelte";
+  import AgentFaces from "./bar/AgentFaces.svelte";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
   import {
@@ -81,6 +81,7 @@
     environmentStages,
     fetchedPictures,
     laneElement,
+    measureKey,
     measurer,
     ownPlaces,
     requestTextSize,
@@ -865,8 +866,14 @@
           ? m.work_composer_continue()
           : m.work_composer_start();
     },
-    get tools() {
-      return agentTools;
+    get continuing() {
+      return !!composerObjective;
+    },
+    get lead() {
+      return agentLead;
+    },
+    get trail() {
+      return agentTrail;
     },
     change: (text) => {
       if (inScope()) session.composer = text;
@@ -901,11 +908,11 @@
     busy: () => busy,
     spot: (at, size, id) => {
       if (!at) return clearSpot(id, size);
-      const corner = dropPlace(null, {
-        x: at.x - size.width / 2,
-        y: at.y - size.height / 2,
-        ...size,
-      });
+      // Something new dropped on anything already there slides to the nearest free room.
+      const corner = dropSpot({ x: at.x - size.width / 2, y: at.y - size.height / 2, ...size }, [
+        ...taken(id, false),
+        ...stages.flatMap((stage) => Object.values(stage.lane.rects)),
+      ]);
       return corner ? { x: corner.x + size.width / 2, y: corner.y + size.height / 2 } : at;
     },
     at: (x, y) => canvasRef?.flowPosition(x, y) ?? null,
@@ -1032,7 +1039,14 @@
     if (!session.desk) return view;
     const at = requestPlacement;
     const element = at && elementFor(saved, { kind: "objective", objective: at.objective });
-    return deskView(saved, view, baseItems, groups, element && at && { id: element.id, at: at.at });
+    return deskView(
+      saved,
+      view,
+      baseItems,
+      groups,
+      element && at && { id: element.id, at: at.at },
+      (id) => measured.get(measureKey(id, 0, false)),
+    );
   });
   const searchRects = $derived(
     Object.fromEntries(
@@ -2041,6 +2055,15 @@
     untrack(() => current.snapshot?.id);
     return () => objectiveSession?.stopObserving();
   });
+  let releasedSeen = 0;
+  $effect(() => {
+    const released = session.desk
+      ? deskObjective.released(session.profile, session.space, session.desk)
+      : 0;
+    if (released === releasedSeen) return;
+    releasedSeen = released;
+    untrack(() => (inspected = null));
+  });
   let revealObjective = $state<string | null>(null);
   $effect(() => {
     const target = revealObjective;
@@ -2163,7 +2186,8 @@
     const id = await owned.create(title, data);
     if (!id || environment !== session.snapshot?.id) return;
     const view = ownedView(id, title, data);
-    const size = view ? ownedObjectSize(view) : { width: 400, height: 240 };
+    const { width, height } = view ? ownedObjectSize(view) : { width: 400, height: 240 };
+    const size = { width, height };
     await placing.place({ kind: "resource", resource: id }, "object", clearSpot(null, size), size);
   }
   /** What stands on the canvas now, one thing left out: the runs and every placed item. */
@@ -2265,6 +2289,16 @@
           element.reference.objective === objectiveSession?.selected,
       ),
   );
+  /** The island has folded the finished run's line away; Zephium's face brings it back. */
+  let lineResting = $state(false);
+  function showAnswer() {
+    const stage = stages.findLast((entry) => entry.objective === objectiveSession?.selected);
+    if (!stage) return;
+    panel = null;
+    void canvasRef?.focusCard(
+      stage.reply?.id ?? stage.objects.find((object) => stage.targets[object.id])?.id ?? stage.card,
+    );
+  }
   function objectiveForCard(id: string | null) {
     if (!id) return null;
     const stage = stages.find((stage) => stage.card === id || stage.reply?.id === id);
@@ -2656,13 +2690,14 @@
       onback={back}
     />{/if}{/snippet}
 {#snippet barTools()}
-  {@const hand = pointerTool() === "hand"}
   <BarTool
-    icon={hand ? HandIcon : Cursor01Icon}
-    label={hand ? m.work_tool_hand() : m.work_tool_select()}
-    keys={[hand ? "H" : "V"]}
-    also={{ label: hand ? m.work_tool_select() : m.work_tool_hand(), keys: [hand ? "V" : "H"] }}
-    onclick={() => setPointerTool(hand ? "select" : "hand")}
+    icon={Cursor01Icon}
+    label={m.work_tool_pointer()}
+    pressed
+    onclick={() => {
+      panel = null;
+      setPointerTool("hand");
+    }}
   />
   <span class="tool-rule" aria-hidden="true"></span>
   {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
@@ -2747,6 +2782,9 @@
           workNotes.dismiss();
         }}
         {writeup}
+        docked
+        bind:resting={lineResting}
+        onshowanswer={showAnswer}
         onwaitingpage={(card: string) => {
           panel = null;
           canvasRef?.focusCard(pageEntries.get(card)?.part ?? card);
@@ -2763,15 +2801,9 @@
       />{/snippet}</LazyView
   >
 {/snippet}
-{#snippet agentTools()}
+{#snippet agentLead()}
   <div class="agent-tools">
     {@render barAttach()}
-
-    {#if openTabs}<OpenTabsChip
-        disabled={objectivePending || !!session.objectiveSubmission}
-        onremove={() => (openTabs = false)}
-      />{/if}
-    {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
     {#if contextSel?.items.length}
       <ContextManifest
         profile={session.profile}
@@ -2780,6 +2812,15 @@
         opens="down"
       />
     {/if}
+    {#if openTabs}<OpenTabsChip
+        disabled={objectivePending || !!session.objectiveSubmission}
+        onremove={() => (openTabs = false)}
+      />{/if}
+  </div>
+{/snippet}
+{#snippet agentTrail()}
+  <div class="agent-tools">
+    {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
     <BarTool icon={Mic01Icon} label={m.voice_start()} onclick={() => composer.dictate()} />
     {#if dictating}
       {#await loadVoice() then { default: Voice }}<Voice
@@ -3325,11 +3366,15 @@
         {/if}
       </div>
     {/if}
-    <WorkBar toolbarOnly tools={barTools}>
-      {#snippet above()}{#if runningObjective && objectiveSession}
-          <div class="run-status">{@render agentLine()}</div>
-        {/if}{/snippet}
-    </WorkBar>
+    <Island tools={barTools}>
+      {#snippet status()}{#if runningObjective && objectiveSession}{@render agentLine()}{/if}{/snippet}
+      {#snippet faces()}<AgentFaces
+          onzephium={() => {
+            if (runningObjective && lineResting) lineResting = false;
+            else focusAgent();
+          }}
+        />{/snippet}
+    </Island>
   </div>
 </div>
 
@@ -3375,11 +3420,6 @@
     background: var(--color-border);
   }
 
-  .run-status {
-    inline-size: min(520px, 100%);
-    pointer-events: auto;
-  }
-
   .agent-tools {
     display: flex;
     align-items: center;
@@ -3401,7 +3441,7 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    padding-block-end: 8px;
+    padding-block-end: 16px;
     pointer-events: none;
   }
 

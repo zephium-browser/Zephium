@@ -8,6 +8,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { also, ended, failedAt, first, wireSearch } from "$shared/testing/home-wire";
 import type {
   commands,
+  WorkArtifactDataV1_Deserialize as ObjectData,
   WorkArtifactV1_Serialize,
   WorkEnvironmentSnapshot,
   WorkExecutionFact_Serialize,
@@ -157,6 +158,18 @@ async function setup(initial = desk) {
           style: "todo",
           items: [{ title: "Review the schedule" }],
         }),
+        artifact("schedule-table-artifact", scheduleFirst, "Room hours", {
+          kind: "sheet",
+          columns: [
+            { label: "Room", kind: "text" },
+            { label: "Opens", kind: "text" },
+            { label: "Closes", kind: "text" },
+          ],
+          rows: [
+            { cells: ["North room", "9:00", "17:00"] },
+            { cells: ["South room", "10:00", "19:00"] },
+          ],
+        }),
       ]),
       {
         ...execution(scheduleSecond, "completed", [
@@ -247,7 +260,35 @@ async function setup(initial = desk) {
       },
     };
   });
+  const created = new Map<string, { title: string; data: ObjectData }>();
   native.resource.mockImplementation(async (owner, call) => {
+    if (call.kind === "acknowledge") return { profile: owner, response: { kind: "acknowledged" } };
+    if (call.kind === "mutate" && call.command.intent.kind === "create") {
+      const id = `made-${created.size + 1}`;
+      const { draft } = call.command.intent;
+      if (draft.content.kind !== "object")
+        return { profile: owner, response: { kind: "error", error: "not_found" } };
+      created.set(id, { title: draft.title, data: draft.content.object.data });
+      return {
+        profile: owner,
+        response: {
+          kind: "applied",
+          request_id: call.command.request_id,
+          applied_revision: "1",
+          record: {
+            id,
+            revision: "1",
+            created_at: "1",
+            updated_at: "1",
+            trashed: false,
+            draft: {
+              ...draft,
+              content: { kind: "object", object: { version: 1, data: draft.content.object.data } },
+            },
+          },
+        },
+      };
+    }
     const reference =
       call.kind === "get" &&
       desk.elements.find(
@@ -285,7 +326,12 @@ async function setup(initial = desk) {
   const environment = mockDeskEnvironment(initial, (edit) => {
     if (edit.kind !== "add") return {};
     additions(edit.reference);
-    const id = edit.reference.kind === "objective" ? "new-request" : "new-answer";
+    const id =
+      edit.reference.kind === "objective"
+        ? "new-request"
+        : edit.reference.kind === "resource"
+          ? `placed-${edit.reference.resource}`
+          : "new-answer";
     elements = [...elements, { id, reference: edit.reference, area: edit.area }];
     return { elements };
   });
@@ -353,7 +399,7 @@ test("the desk field starts a fresh objective and follows the request and settle
     return true;
   });
   const field = await switchToAgent(screen);
-  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
   await field.fill(words);
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByText(words, { exact: true })).toBeVisible();
@@ -481,7 +527,7 @@ test("legacy desk cards are readable at 20 percent and fit without overlapping",
           saved.some(
             (place) => place.element === "saved-search" && (place.x !== 0 || place.y !== 0),
           ) &&
-          saved.some((place) => place.element === "sample-checklist" && place.width >= 400) &&
+          saved.some((place) => place.element === "sample-checklist" && place.width >= 320) &&
           saved.every((place, index) =>
             saved.slice(0, index).every((other) => !overlaps(place, other, -1)),
           )
@@ -514,5 +560,79 @@ test("legacy desk cards are readable at 20 percent and fit without overlapping",
       });
     }
   }
+  await screen.unmount();
+});
+
+test("blocks from the island land in free room beside an answer, never on it", async () => {
+  await page.viewport(1440, 900);
+  const kept = new Set([
+    "schedule-request",
+    "schedule-answer",
+    "schedule-plan",
+    "schedule-checklist",
+  ]);
+  const answerDesk: WorkEnvironmentSnapshot = {
+    ...desk,
+    elements: [
+      ...desk.elements.filter(({ id }) => kept.has(id)),
+      {
+        id: "schedule-table",
+        reference: {
+          kind: "artifact",
+          objective: schedule,
+          execution: "schedule-run-1",
+          artifact: "schedule-table-artifact",
+        },
+        area: null,
+      },
+    ],
+    view: {
+      ...desk.view,
+      x: -120,
+      y: 140,
+      zoom_milli: 700,
+      placements: desk.view.placements.filter(({ element }) => element === "schedule-request"),
+    },
+  };
+  const { screen } = await setup(answerDesk);
+  await expect
+    .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
+    .toBeVisible();
+  const blocks = ["Calendar", "Checklist", "Table"];
+  for (const [index, name] of blocks.entries()) {
+    await screen.getByRole("button", { name: "Blocks", exact: true }).click();
+    await screen
+      .getByRole("button", { name: new RegExp(`^${name}`, "u") })
+      .first()
+      .click();
+    await expect
+      .poll(() => card(screen.container, `placed-made-${index + 1}`), { timeout: 5000 })
+      .not.toBeNull();
+  }
+  const ids = () =>
+    [...screen.container.querySelectorAll<HTMLElement>(".work-canvas .svelte-flow__node")]
+      .filter((node) => node.offsetWidth > 40 && node.offsetHeight > 40)
+      .map((node) => node.dataset.id!);
+  await expect.poll(() => ids().filter((id) => id.startsWith("placed-")).length).toBe(3);
+  const overlapping = () => {
+    const nodes = ids().map((id) => ({
+      id,
+      box: card(screen.container, id)!.getBoundingClientRect(),
+    }));
+    return nodes.flatMap((a, index) =>
+      nodes
+        .slice(index + 1)
+        .filter((b) => overlaps(a.box, b.box, -1))
+        .map((b) => `${a.id} ${b.id}`),
+    );
+  };
+  await expect.poll(overlapping, { timeout: 5000 }).toEqual([]);
+  for (const theme of ["light", "dark"]) {
+    document.documentElement.dataset.theme = theme;
+    await page.screenshot({ path: `../../../../../target/desk-look/answer-blocks-${theme}.png` });
+  }
+  const calendar = card(screen.container, "placed-made-1");
+  expect(calendar?.offsetWidth).toBeLessThanOrEqual(560);
+  expect(card(screen.container, "placed-made-2")?.offsetWidth).toBeGreaterThanOrEqual(320);
   await screen.unmount();
 });

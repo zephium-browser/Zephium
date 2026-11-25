@@ -477,7 +477,8 @@ test("the first saved search names the desk and its results survive opening and 
     completion: null,
     pending: false,
   });
-  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  // ⌘Enter hands the words to the agent; ⌘ on the row is the plain results page.
+  await page.getByRole("option", { name: new RegExp(query, "u") }).click({ modifiers: ["Meta"] });
   await expect.poll(() => native.run.mock.calls.length).toBe(1);
   await expect.element(deskHead(query)).toBeVisible();
   await expect.element(shelf).not.toBeInTheDocument();
@@ -743,7 +744,9 @@ function offerAgent(requests: AgentRequest[] = []) {
 
 const searchField = () =>
   page.getByRole("combobox", { name: "Search the web or enter an address" });
-const agentToggle = () => page.getByRole("button", { name: "Ask the agent", exact: true });
+const agentSide = () => page.getByRole("radio", { name: "Agent", exact: true });
+// The platform is mocked as macOS above.
+const flip = "{Meta>}/{/Meta}";
 const agentStop = (id: string) =>
   document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
 const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
@@ -771,14 +774,14 @@ for (const theme of ["light", "dark"])
       await page.viewport(width, 770);
       await open();
       await expect.element(page.getByText(earlier, { exact: true })).toBeVisible();
-      await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
-      await agentToggle().click();
+      await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+      await agentSide().click();
       const input = page.getByRole("combobox", { name: "Ask the agent" });
       await input.fill(request.text);
       await userEvent.keyboard("{Enter}");
       await expect.element(input).toHaveValue("");
       await expect.element(input).toHaveFocus();
-      await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+      await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
       await expect.element(page.getByText(request.text, { exact: true })).not.toBeInTheDocument();
 
       const drawable = (node: HTMLElement | null) => {
@@ -826,38 +829,37 @@ for (const theme of ["light", "dark"])
       }
     });
 
-test("Tab moves the field's one mark between the toggle and the agent input", async () => {
+test("⌘/ turns the dock's switch, and only Agent puts a quiet mark in the field", async () => {
   offerAgent();
   await open();
   const field = searchField();
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(() => agentToggle().element().querySelector("svg.agent-mark")).not.toBeNull();
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  expect(markCount()).toBe(0);
   await field.click();
-  await userEvent.keyboard("{Tab}");
+  await userEvent.keyboard(flip);
   const ask = page.getByRole("combobox", { name: "Ask the agent" });
   await expect.element(ask).toHaveFocus();
-  await expect.element(ask).toHaveAttribute("placeholder", "Ask the agent to do it for you");
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+  await expect.element(ask).toHaveAttribute("placeholder", "Ask an agent");
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
   await expect.poll(markCount).toBe(1);
-  await expect
-    .poll(() => document.querySelector(".desk .agent-lead svg.agent-mark"))
-    .not.toBeNull();
-  expect(agentToggle().element().querySelector("svg.agent-mark")).toBeNull();
+  expect(document.querySelector(".desk .field svg.agent-mark.quiet")).not.toBeNull();
 
-  await userEvent.keyboard("{Tab}");
+  await userEvent.keyboard(flip);
   await expect.element(field).toHaveFocus();
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(markCount).toBe(1);
-  await userEvent.keyboard("{Tab}{Escape}");
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
+  await expect.poll(markCount).toBe(0);
+  await userEvent.keyboard("{Escape}");
   await expect.element(field).toHaveFocus();
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(field).not.toHaveFocus();
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
 });
 
 test("a connected port offers no agent choice or read in a private window", async () => {
   const agent = offerAgent([cart()]);
   await open({ private: true, tabs: [TABS[0]!] });
   await expect.element(searchField()).toBeVisible();
-  await expect.element(agentToggle()).not.toBeInTheDocument();
+  await expect.element(agentSide()).not.toBeInTheDocument();
   await expect.poll(markCount).toBe(0);
   expect(agent.read).not.toHaveBeenCalled();
 });
@@ -866,14 +868,14 @@ test("switching AI off removes the agent choice and returns the field to search"
   await preferences.init();
   const agent = offerAgent();
   await open();
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "false");
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
   await searchField().click();
-  await userEvent.keyboard("{Tab}");
-  await expect.element(agentToggle()).toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard(flip);
+  await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
   agent.read.mockResolvedValue({ kind: "refused", refusal: "ai_off" });
   emitNativeEvent("uiCommand", "preference.ai.enabled=false");
   await expect.poll(preferences.aiEnabled).toBe(false);
-  await expect.element(agentToggle()).not.toBeInTheDocument();
+  await expect.element(agentSide()).not.toBeInTheDocument();
   await expect.element(searchField()).toHaveFocus();
   await expect.poll(markCount).toBe(0);
 });

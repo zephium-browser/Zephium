@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { slide } from "svelte/transition";
+  import { reducedMotion } from "$shared/lib/motion";
   import type { WorkSession } from "$domain/work";
   import { commands } from "$shared/ipc/bindings";
   import type { WorkHumanReasonV1, WorkModelFaultV1 } from "$shared/ipc/bindings";
@@ -41,7 +43,16 @@
     onopenstep,
     working = [],
     ended = null,
+    docked = false,
+    resting = $bindable(false),
+    onshowanswer,
   }: {
+    /** Part of the desk's island: the line is one of its cells and folds away once read. */
+    docked?: boolean;
+    /** Docked, a finished run's line has been seen and the island is back to its tools. */
+    resting?: boolean;
+    /** Brings the run's answer into view on the canvas. */
+    onshowanswer?: () => void;
     /** The parts at work now, each with what it is doing, for the island's list. */
     working?: readonly {
       id: string;
@@ -527,6 +538,41 @@
     if (!execution || blocked) return;
     await session.execute({ kind: "cancel", execution: execution.id });
   }
+
+  const answered = $derived(mark === "done" && !!onshowanswer);
+  /** Nothing waits on the person: the island may fold the line away once it has been read. */
+  const calm = $derived(
+    docked && settled && mark !== "waiting" && !remedy && !problem && !refused && !intervention,
+  );
+  const restKey = $derived(calm ? `${execution?.id ?? ""}:${execution?.status ?? ""}` : null);
+  const REST_MS = 8000;
+  let hovering = $state(false);
+  $effect(() => {
+    void restKey;
+    untrack(() => (resting = false));
+  });
+  $effect(() => {
+    if (!restKey || resting || expanded || hovering) return;
+    const timer = setTimeout(() => (resting = true), REST_MS);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (resting) untrack(() => (want = null));
+  });
+  function showAnswer() {
+    onshowanswer?.();
+    if (!docked) return;
+    setTimeout(() => {
+      if (calm) resting = true;
+    }, 1200);
+  }
+  /** Spring-like: it overshoots a hair and settles, the way the island moves. */
+  const spring = (t: number) => (t >= 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(5 * t));
+  const morph = $derived({
+    axis: "x" as const,
+    duration: docked && !reducedMotion() ? 420 : 0,
+    easing: spring,
+  });
 </script>
 
 <svelte:window
@@ -542,7 +588,13 @@
 />
 
 {#if work}
-  <section class="agent-line" class:settled bind:this={host} aria-label={m.work_agent_line()}>
+  <section
+    class="agent-line"
+    class:settled
+    class:docked
+    bind:this={host}
+    aria-label={m.work_agent_line()}
+  >
     <!-- One capsule at the canvas's top: it grows down into its list and folds back into the line. -->
     <div class="capsule" class:open={expanded}>
       <div class="expand" class:shown={expanded} aria-hidden={!expanded} inert={!expanded}>
@@ -577,7 +629,7 @@
               {:else}<li class="none">{m.work_line_no_agents()}</li>{/each}
             </ul>
           {:else if held === "next"}
-            <ul class="rows" aria-label={m.work_line_next()}>
+            <ul class="rows" aria-label={m.work_line_follow_ups()}>
               {#each followups as followup, index (index)}
                 <li>
                   <button
@@ -654,120 +706,136 @@
             onopenpage={(step) => onopenstep?.(step)}
           />
         </div>{/if}
-      <div class="line">
-        <button
-          type="button"
-          class="avatar"
-          class:working={thinking}
-          aria-expanded={panel === "agents"}
-          aria-label={m.work_line_agents()}
-          onclick={() => (want = want === "agents" ? null : "agents")}
+      {#if !(docked && resting)}<div
+          class="line"
+          data-shape={thinking ? "working" : "told"}
+          role="presentation"
+          onpointerenter={() => (hovering = true)}
+          onpointerleave={() => (hovering = false)}
+          transition:slide|global={morph}
         >
-          {#if thinking}<Orb size={20} label={m.work_agent_line()} />{:else}<Character
-              kind="lead"
-              mood={face}
-              size={22}
-              label={m.work_agent_line()}
-            />{/if}
-        </button>
-        <div class="state">
-          {#if waiting}
-            <button
-              type="button"
-              class="words waiting"
-              onclick={() => onwaitingpage?.(waiting.card)}
-            >
-              <span class="said-title">{headline}</span>{#if cardCountdown(waiting.remaining)}<span
-                  class="left">{cardCountdown(waiting.remaining)}</span
-                >{/if}
-            </button>
-          {:else if problem}
-            <span class="problem" role="alert"
-              ><button
+          <button
+            type="button"
+            class="avatar"
+            class:working={thinking}
+            aria-expanded={panel === "agents"}
+            aria-label={m.work_line_agents()}
+            onclick={() => (want = want === "agents" ? null : "agents")}
+          >
+            {#if thinking}<Orb size={20} label={m.work_agent_line()} />{:else}<Character
+                kind="lead"
+                mood={face}
+                size={22}
+                label={m.work_agent_line()}
+              />{/if}
+          </button>
+          <div class="state">
+            {#if waiting}
+              <button
                 type="button"
-                title={m.work_line_dismiss()}
-                onclick={() => ondismissproblem?.()}>{problem}</button
-              ></span
-            >
-          {:else}
-            {#key headline}
-              {#if clipped || whole}
+                class="words waiting"
+                onclick={() => onwaitingpage?.(waiting.card)}
+              >
+                <span class="said-title">{headline}</span
+                >{#if cardCountdown(waiting.remaining)}<span class="left"
+                    >{cardCountdown(waiting.remaining)}</span
+                  >{/if}
+              </button>
+            {:else if problem}
+              <span class="problem" role="alert"
+                ><button
+                  type="button"
+                  title={m.work_line_dismiss()}
+                  onclick={() => ondismissproblem?.()}>{problem}</button
+                ></span
+              >
+            {:else}
+              {#key headline}
+                {#if clipped || whole}
+                  <button
+                    type="button"
+                    class="words more"
+                    class:whole
+                    aria-expanded={whole}
+                    onclick={() => (whole = !whole)}
+                    ><span class="text" bind:this={words}>{headline}</span><span
+                      class="turn"
+                      aria-hidden="true"><Icon icon={ArrowDown01Icon} size={12} /></span
+                    ></button
+                  >
+                {:else if thinking}
+                  <span class="words"
+                    ><span class="text" bind:this={words}><Shimmer text={liveWords} /></span></span
+                  >
+                {:else}
+                  <span class="words"><span class="text" bind:this={words}>{headline}</span></span>
+                {/if}
+              {/key}
+            {/if}
+            {#if live && preview}<span class="draft">{preview}</span>{/if}
+          </div>
+          <div class="controls">
+            {#if live && preview}
+              <button
+                type="button"
+                class="action"
+                title={m.work_line_steer_hint()}
+                onclick={() => void steer()}>{m.work_line_steer()}</button
+              >
+            {:else if waiting || askedOnCanvas}
+              <button
+                type="button"
+                class="action"
+                onclick={() => onwaitingpage?.(waiting?.card ?? askedOnCanvas?.card ?? "")}
+                >{m.work_line_show()}</button
+              >
+            {:else if proposal}
+              <button
+                type="button"
+                class="action"
+                disabled={blocked}
+                onclick={() => onreview?.(proposal.id)}>{m.work_line_review()}</button
+              >
+            {:else if question && !expanded}
+              <button type="button" class="action" onclick={() => (want = "answer")}
+                >{m.work_line_answer()}</button
+              >
+            {:else if remedy}
+              <button type="button" class="action" disabled={blocked} onclick={() => remedy?.run()}
+                >{remedy.label}</button
+              >
+            {:else}
+              {#if answered}<button
+                  type="button"
+                  class="action"
+                  title={m.work_line_show_answer()}
+                  onclick={showAnswer}>{m.work_line_show()}</button
+                >{/if}
+              {#if nextRows}
+                <!-- The disclosure of the capsule's growth, not a second surface. -->
                 <button
                   type="button"
-                  class="words more"
-                  class:whole
-                  aria-expanded={whole}
-                  onclick={() => (whole = !whole)}
-                  ><span class="text" bind:this={words}>{headline}</span><span
-                    class="turn"
-                    aria-hidden="true"><Icon icon={ArrowDown01Icon} size={12} /></span
-                  ></button
+                  class="action disclosure"
+                  aria-expanded={panel === "next"}
+                  onclick={() => (want = want === "next" ? null : "next")}
+                  >{m.work_line_follow_up()}<Icon icon={ArrowDown01Icon} size={12} /></button
                 >
-              {:else if thinking}
-                <span class="words"
-                  ><span class="text" bind:this={words}><Shimmer text={liveWords} /></span></span
-                >
-              {:else}
-                <span class="words"><span class="text" bind:this={words}>{headline}</span></span>
               {/if}
-            {/key}
-          {/if}
-          {#if live && preview}<span class="draft">{preview}</span>{/if}
-        </div>
-        <div class="controls">
-          {#if live && preview}
-            <button
-              type="button"
-              class="action"
-              title={m.work_line_steer_hint()}
-              onclick={() => void steer()}>{m.work_line_steer()}</button
-            >
-          {:else if waiting || askedOnCanvas}
-            <button
-              type="button"
-              class="action"
-              onclick={() => onwaitingpage?.(waiting?.card ?? askedOnCanvas?.card ?? "")}
-              >{m.work_line_show()}</button
-            >
-          {:else if proposal}
-            <button
-              type="button"
-              class="action"
-              disabled={blocked}
-              onclick={() => onreview?.(proposal.id)}>{m.work_line_review()}</button
-            >
-          {:else if question && !expanded}
-            <button type="button" class="action" onclick={() => (want = "answer")}
-              >{m.work_line_answer()}</button
-            >
-          {:else if remedy}
-            <button type="button" class="action" disabled={blocked} onclick={() => remedy?.run()}
-              >{remedy.label}</button
-            >
-          {:else if nextRows}
-            <!-- The disclosure of the capsule's growth, not a second surface. -->
-            <button
-              type="button"
-              class="action disclosure"
-              aria-expanded={panel === "next"}
-              onclick={() => (want = want === "next" ? null : "next")}
-              >{m.work_line_next()}<Icon icon={ArrowDown01Icon} size={12} /></button
-            >
-          {/if}
-          {#if live}
-            <button
-              type="button"
-              class="quiet"
-              aria-label={m.work_line_stop()}
-              title={m.work_line_stop()}
-              disabled={blocked}
-              onclick={() => void stop()}
-            >
-              <Icon icon={StopIcon} size={14} />
-            </button>
-          {/if}
-        </div>
-      </div>
+            {/if}
+            {#if live}
+              <button
+                type="button"
+                class="quiet"
+                aria-label={m.work_line_stop()}
+                title={m.work_line_stop()}
+                disabled={blocked}
+                onclick={() => void stop()}
+              >
+                <Icon icon={StopIcon} size={14} />
+              </button>
+            {/if}
+          </div>
+        </div>{/if}
     </div>
   </section>
 {/if}
@@ -829,7 +897,55 @@
     padding: 0 6px 0 7px;
   }
 
-  .capsule.open .line {
+  /* Docked, the island is the capsule: the line, what it opens and the asks are its cells, so the
+     rows span the whole island and the line sits beside its tools. */
+  .docked,
+  .docked .capsule {
+    display: contents;
+  }
+
+  .docked .expand {
+    grid-area: expand;
+  }
+
+  .docked .ask {
+    grid-area: ask;
+    padding: 6px 6px 4px;
+  }
+
+  .docked .line {
+    position: relative;
+    grid-area: line;
+    inline-size: 300px;
+    max-inline-size: 100%;
+    padding: 0 12px 0 4px;
+    transition: inline-size var(--motion-slow) var(--ease-spring);
+  }
+
+  .docked .line[data-shape="told"] {
+    inline-size: 440px;
+  }
+
+  .docked .line::after {
+    position: absolute;
+    inset-block: 10px;
+    inset-inline-end: 0;
+    inline-size: 1px;
+    background: var(--color-border);
+    content: "";
+  }
+
+  .docked .shown .expand-inner {
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .docked .line {
+      transition: none;
+    }
+  }
+
+  .agent-line:not(.docked) .capsule.open .line {
     border-block-end: 1px solid var(--color-border);
   }
 

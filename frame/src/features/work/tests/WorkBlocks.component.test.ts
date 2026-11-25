@@ -98,7 +98,7 @@ test("a calendar of one's own takes an event on the day it is clicked", async ()
   await screen
     .getByRole("gridcell", { name: label })
     .first()
-    .click({ position: { x: 60, y: 70 } });
+    .click({ position: { x: 40, y: 40 } });
   await userEvent.keyboard("Dentist{Enter}");
   expect(made.data()).toMatchObject({ steps: [{ title: "Dentist", date: iso, kind: "event" }] });
 });

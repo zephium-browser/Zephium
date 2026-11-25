@@ -388,9 +388,10 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   await expect
     .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
     .toBe(true);
-  // The settled status remains part of the toolbar.
+  // The settled line is one cell of the single island, beside its tools.
+  expect(screen.container.querySelectorAll("[data-island]")).toHaveLength(1);
   await expect
-    .poll(() => screen.container.querySelector(".run-status")!.getBoundingClientRect().height)
+    .poll(() => screen.container.querySelector("[data-island]")!.getBoundingClientRect().height)
     .toBeLessThan(60);
   expect(editEnvironment.mock.calls).toEqual([
     [{ kind: "add", reference: { kind: "objective", objective: "objective" }, area: null }],

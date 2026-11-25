@@ -98,7 +98,7 @@ test("a document result is saved as a note only when asked, and then opens it", 
   const cover = () => screen.container.querySelector<HTMLElement>('[data-card-id="result-card"]');
   await expect.poll(cover, { timeout: 5000 }).not.toBeNull();
   // The line offers the same action beside the agent's follow-ups, for a document.
-  const next = screen.getByRole("button", { name: "Next", exact: true });
+  const next = screen.getByRole("button", { name: "Follow up", exact: true });
   await expect.element(next).toBeVisible();
   expect(notes.calls.some((call) => call.kind === "create")).toBe(false);
   // A reviewed plan's result opens in the lift, where it is read and kept.
@@ -128,7 +128,7 @@ test("a document result is saved as a note only when asked, and then opens it", 
 
 test("the line writes a document up from its row, and offers nothing for any other result", async () => {
   const first = await workspace();
-  await first.screen.getByRole("button", { name: "Next", exact: true }).click();
+  await first.screen.getByRole("button", { name: "Follow up", exact: true }).click();
   const row = first.screen.getByRole("button", { name: "Write this up as a note", exact: true });
   await expect.element(row).toBeVisible();
   await row.click();
@@ -136,7 +136,7 @@ test("the line writes a document up from its row, and offers nothing for any oth
     .poll(() => first.notes.calls.filter((call) => call.kind === "create").length)
     .toBe(1);
   await expect
-    .element(first.screen.getByRole("button", { name: "Next", exact: true }))
+    .element(first.screen.getByRole("button", { name: "Follow up", exact: true }))
     .not.toBeInTheDocument();
   await first.close();
 
@@ -146,7 +146,7 @@ test("the line writes a document up from its row, and offers nothing for any oth
     run.artifacts[0]!.data = { kind: "table", columns: ["Name"], rows: [["One"]] };
   });
   await expect.poll(() => table.screen.container.querySelector(".agent-line")).not.toBeNull();
-  expect(table.screen.container.textContent).not.toContain("Next");
+  expect(table.screen.container.textContent).not.toContain("Follow up");
   expect(table.screen.container.textContent).not.toContain("Write this up as a note");
   await table.close();
 });

@@ -3,7 +3,7 @@
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
   import type { ListView, ObjectActions, OwnedData } from "../../lib/types";
-  import { Tick02Icon } from "../../lib/icons";
+  import { Add01Icon, Tick02Icon } from "../../lib/icons";
   /** The person's own checklist: ticked, renamed and grown in place, written as they go. */
   let { object, actions }: { object: ListView; actions: ObjectActions } = $props();
   type Item = Extract<OwnedData, { kind: "list" }>["items"][number];
@@ -89,7 +89,7 @@
       </li>{/each}
   </ul>
   <label class="add">
-    <span class="box ghost" aria-hidden="true"></span>
+    <span class="box ghost" aria-hidden="true"><Icon icon={Add01Icon} size={12} /></span>
     <input
       class="text nodrag nopan"
       placeholder={m.work_block_add_item()}
@@ -187,7 +187,23 @@
   }
 
   .box.ghost {
-    box-shadow: inset 0 0 0 1.5px var(--color-border);
+    box-shadow: none;
+    color: var(--color-muted);
+  }
+
+  .add {
+    border-radius: var(--radius-inset);
+    color: var(--color-muted);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+
+  .add:hover,
+  .add:focus-within {
+    color: var(--color-text);
+  }
+
+  .add:focus-within .box.ghost {
+    color: var(--color-text);
   }
 
   .text {
@@ -204,7 +220,7 @@
   }
 
   .text::placeholder {
-    color: var(--color-faint);
+    color: var(--color-muted);
   }
 
   .done .text {

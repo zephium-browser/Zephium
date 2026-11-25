@@ -93,7 +93,7 @@ test("a decision is recorded, shown on its card, and disclosed in the desk Agent
   await screen.getByRole("button", { name: "Ask", exact: true }).click();
   const field = agentField(screen);
   await expect.element(field).toHaveFocus();
-  await expect.element(field).toHaveAttribute("placeholder", "What do you want to do?");
+  await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
   const tools = await agentTools(screen);
   const chip = tools.getByRole("button", contextLabel);
   await expect.element(chip).toBeEnabled();

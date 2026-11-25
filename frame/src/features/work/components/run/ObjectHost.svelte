@@ -45,6 +45,15 @@
     return base;
   });
   const width = $derived(item.size?.width ?? 0);
+  /** What has no surface of its own stands on a card; sets, pages and pictures are their own. */
+  const plated = $derived(
+    !!item.owned ||
+      view.kind === "reply" ||
+      view.kind === "plan" ||
+      view.kind === "diagram" ||
+      view.kind === "note" ||
+      (view.kind === "list" && view.style !== "questions"),
+  );
   const shared: ObjectActions = {
     open: (target) => open?.(target),
     choose: (element, chosen) => board?.choose(element, chosen),
@@ -94,8 +103,14 @@
   });
 </script>
 
-<div class="object work-drag-handle {view.kind}" class:selected data-card-id={id}>
-  <div bind:this={body}><ObjectView object={view} {actions} /></div>
+<div
+  class="object work-drag-handle {view.kind}"
+  class:plated
+  class:answer={view.kind === "reply"}
+  class:selected
+  data-card-id={id}
+>
+  <div class="body" bind:this={body}><ObjectView object={view} {actions} /></div>
 </div>
 
 <style>
@@ -113,7 +128,34 @@
     pointer-events: none;
   }
 
+  /* One solid card a step above the desk: the object's own padding is the card's. */
+  .object.plated {
+    --object-plate: transparent;
+    --object-plate-shadow: none;
+    --object-plate-pad: 0;
+
+    background: var(--desk-card, var(--color-surface));
+    box-shadow: var(--desk-card-shadow, var(--shadow-raised));
+  }
+
+  .plated > .body {
+    box-sizing: border-box;
+    padding: 18px 20px;
+  }
+
+  .answer > .body {
+    padding: 22px 24px 20px;
+  }
+
   .object.selected {
-    box-shadow: 0 0 0 1.5px var(--color-ring);
+    box-shadow:
+      0 0 0 5px var(--color-lit-soft),
+      var(--desk-card-shadow, var(--shadow-raised));
+  }
+
+  .object.picks.selected,
+  .object.page.selected,
+  .object.media.selected {
+    box-shadow: 0 0 0 5px var(--color-lit-soft);
   }
 </style>

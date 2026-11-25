@@ -28,7 +28,6 @@ export { default as Folder01Icon } from "@hugeicons/core-free-icons/Folder01Icon
 export { default as FolderAddIcon } from "@hugeicons/core-free-icons/FolderAddIcon";
 export { default as GitCompareIcon } from "@hugeicons/core-free-icons/GitCompareIcon";
 export { default as GlobalIcon } from "@hugeicons/core-free-icons/GlobalIcon";
-export { default as HandIcon } from "@hugeicons/core-free-icons/HandIcon";
 export { default as HelpCircleIcon } from "@hugeicons/core-free-icons/HelpCircleIcon";
 export { default as Image01Icon } from "@hugeicons/core-free-icons/Image01Icon";
 export { default as Key01Icon } from "@hugeicons/core-free-icons/Key01Icon";
@@ -60,3 +59,7 @@ export { default as WorkHistoryIcon } from "@hugeicons/core-free-icons/WorkHisto
 export { default as StarIcon } from "@hugeicons/core-free-icons/StarIcon";
 export { default as Settings02Icon } from "@hugeicons/core-free-icons/Settings02Icon";
 export { default as ArrowLeft01Icon } from "@hugeicons/core-free-icons/ArrowLeft01Icon";
+export { default as KanbanIcon } from "@hugeicons/core-free-icons/KanbanIcon";
+export { default as ChartGanttIcon } from "@hugeicons/core-free-icons/ChartGanttIcon";
+export { default as MapIcon } from "@hugeicons/core-free-icons/MapIcon";
+export { default as CodeSquareIcon } from "@hugeicons/core-free-icons/CodeSquareIcon";

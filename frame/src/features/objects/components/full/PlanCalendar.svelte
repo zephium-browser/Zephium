@@ -5,6 +5,7 @@
   import type { ObjectActions, OwnedData, PlanView } from "../../lib/types";
   import {
     CALENDAR,
+    MONTH,
     SHOWN,
     firstWeekday,
     weekHeight,
@@ -113,7 +114,9 @@
   }
   const barTitle = (slot: CalendarSlot) => `${slot.title} · ${range(slot.from, slot.to)}`;
   // A month's weeks all stand as tall as a full day: room to click into and type in.
-  const height = (week: CalendarWeek) => weekHeight(week.lanes, week.lines, month ? SHOWN : 0);
+  const height = (week: CalendarWeek) =>
+    weekHeight(week.lanes, week.lines, month ? MONTH.floor : 0, month);
+  const metrics = $derived(month ? { ...CALENDAR, ...MONTH } : CALENDAR);
 </script>
 
 {#snippet event(index: number)}
@@ -152,15 +155,16 @@
 
 <div
   class="calendar"
+  class:month
   role="grid"
   aria-label={object.title}
-  style:--gutter={`${CALENDAR.gutter}px`}
-  style:--cell={`${CALENDAR.cell}px`}
-  style:--head={`${CALENDAR.head}px`}
-  style:--quiet={`${CALENDAR.quiet}px`}
-  style:--pad={`${CALENDAR.pad}px`}
-  style:--item={`${CALENDAR.item}px`}
-  style:--number={`${CALENDAR.number}px`}
+  style:--gutter={`${metrics.gutter}px`}
+  style:--cell={month ? undefined : `${metrics.cell}px`}
+  style:--head={`${metrics.head}px`}
+  style:--quiet={`${metrics.quiet}px`}
+  style:--pad={`${metrics.pad}px`}
+  style:--item={`${metrics.item}px`}
+  style:--number={`${metrics.number}px`}
 >
   <div class="weekdays" role="row">
     <span class="rail" aria-hidden="true"></span>
@@ -291,10 +295,8 @@
     inline-size: calc(var(--gutter) + 7 * var(--cell));
     overflow: hidden;
     border-radius: var(--radius-card);
-    background: var(--color-surface);
-    box-shadow:
-      0 0 0 1px var(--color-border),
-      var(--shadow-raised);
+    background: var(--object-plate, var(--color-surface));
+    box-shadow: var(--object-plate-shadow, 0 0 0 1px var(--color-border), var(--shadow-raised));
   }
 
   .weekdays,
@@ -644,5 +646,26 @@
     .rest :global(.more) {
       transition: none;
     }
+  }
+
+  /* The person's month fills the card it stands in: its days widen with it. */
+  .calendar.month {
+    --cell: max(56px, calc(100cqi / 7));
+
+    inline-size: 100%;
+    border-radius: var(--radius-inset);
+  }
+
+  .month .weekdays,
+  .month .week {
+    grid-template-columns: repeat(7, var(--cell));
+  }
+
+  .month .weekdays span:not(.rail) {
+    padding-inline: 6px;
+  }
+
+  .month .rail {
+    display: none;
   }
 </style>

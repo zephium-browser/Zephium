@@ -30,7 +30,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, HomeEntry } from "$features/tabs";
+  import { TabRail, HomeEntry, loadDeskAgents } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
   import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -423,6 +423,36 @@
     stage.enterAgent();
     agentFocus++;
   }
+  // The desk's agents in the left side, while an agent may work on it.
+  const runsShown = $derived(
+    !!deskSpace &&
+      !!deskProfile &&
+      !!activeDesk &&
+      !deskPreview &&
+      preferences.value("ai.enabled") !== "false" &&
+      preferences.enabled("work"),
+  );
+  function bringDesk() {
+    const home = tabs.tabs().find((tab) => tab.home);
+    if (browserPage.currentPage() !== null) void browserPage.open(null);
+    if (home && tabs.activeId() !== home.id) tabs.activate(home.id);
+  }
+  let agentWanted = $state<string | null>(null);
+  function newAgent() {
+    if (deskShown && enterAgent) {
+      enterAgent();
+      return;
+    }
+    agentWanted = deskIdentity;
+    bringDesk();
+  }
+  $effect(() => {
+    if (!agentWanted || !deskShown || !currentComposer) return;
+    untrack(() => {
+      if (agentWanted === deskIdentity) enterAgent?.();
+      agentWanted = null;
+    });
+  });
   $effect(() => {
     const command = ui.uiCommand();
     if (
@@ -823,7 +853,14 @@
             {#snippet extras()}<PinnedExtensions />{/snippet}
             {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
                   <HomeEntry onSelect={selectHome} request={deskRequest} onclose={closeDeskMenu} />
-                </div>{/if}{/snippet}
+                </div>
+                {#if runsShown && deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
+                      profile={deskProfile}
+                      space={deskSpace}
+                      desk={activeDesk}
+                      onbring={bringDesk}
+                      onnew={newAgent}
+                    />{/await}{/if}{/if}{/snippet}
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
@@ -975,7 +1012,7 @@
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                agent={ask?.agent ? { composer: currentComposer, back: ask.back } : null}
+                desk={ask ? { ask, composer: currentComposer } : null}
                 {agentFocus}
                 {dictation}
               />{/snippet}</LazyView
