@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { on } from "svelte/events";
   import { extensions } from "$domain/extensions";
   import { tabs } from "$domain/tabs";
   import { webext } from "$domain/webext";
@@ -15,6 +16,37 @@
       .activeActions(profileId, tabId)
       .filter((action) => webext.byInstall(action.runtime.install_id)?.pinned),
   );
+  let scrollable = $derived(pinned.length > 3);
+
+  function scrollWithWheel(row: HTMLDivElement) {
+    return on(
+      row,
+      "wheel",
+      (event) => {
+        const mode = event.deltaMode;
+        if (
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.deltaX !== 0 ||
+          event.deltaY === 0 ||
+          row.scrollWidth <= row.clientWidth
+        )
+          return;
+
+        const unit =
+          mode === WheelEvent.DOM_DELTA_LINE
+            ? 16
+            : mode === WheelEvent.DOM_DELTA_PAGE
+              ? row.clientWidth
+              : 1;
+        const direction = getComputedStyle(row).direction === "rtl" ? -1 : 1;
+        const start = row.scrollLeft;
+        row.scrollBy({ left: event.deltaY * unit * direction, behavior: "instant" });
+        if (row.scrollLeft !== start) event.preventDefault();
+      },
+      { passive: false },
+    );
+  }
 
   function invoke(event: MouseEvent, action: (typeof pinned)[number]) {
     const target = event.currentTarget;
@@ -36,10 +68,16 @@
 
 <!--
   Pinned extensions keep their buttons at the head of the tab list, beside
-  the plus; the tray on the address holds the rest.
+  the plus. The address tray lists every action.
 -->
 {#if pinned.length > 0}
-  <div class="pins" role="group" aria-label={m.webext_page_title()}>
+  <div
+    class="pins"
+    data-pins-overflow={scrollable ? "" : undefined}
+    role="group"
+    aria-label={m.webext_page_title()}
+    {@attach scrollable ? scrollWithWheel : undefined}
+  >
     {#each pinned as action (action.runtime.install_id)}
       {@const name = action.label || webext.byInstall(action.runtime.install_id)?.name || ""}
       <button
@@ -72,15 +110,19 @@
      beat, at once over the row or with one of them in hand. */
   .pins {
     display: flex;
-    flex: 0 1 auto;
+    flex: none;
     align-items: center;
     gap: 2px;
+    opacity: 0;
+    transition: opacity var(--motion-slow) var(--ease-smooth);
+  }
+
+  .pins[data-pins-overflow] {
+    flex: 0 1 auto;
     min-inline-size: 0;
     max-inline-size: 100%;
     overflow-x: auto;
     scrollbar-width: none;
-    opacity: 0;
-    transition: opacity var(--motion-slow) var(--ease-smooth);
   }
 
   .pins::-webkit-scrollbar {

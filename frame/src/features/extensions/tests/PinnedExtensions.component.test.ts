@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
+import { MIN_EXPANDED_WIDTH } from "$session/sidebar-mode.svelte";
 import "$styles/global.css";
 import PinnedExtensions from "../components/PinnedExtensions.svelte";
 
@@ -41,7 +42,30 @@ const action = (id: string) => ({
 
 afterEach(() => vi.clearAllMocks());
 
-test("every pinned extension gets a button, badges included, and the row scrolls", async () => {
+test("three pins fit beside New tab at the minimum expanded sidebar width", async () => {
+  native.actions = ["a", "b", "c"].map(action);
+  native.pinned = ["a", "b", "c"];
+  const screen = await render(PinnedExtensions);
+  const sidebar = screen.container;
+  sidebar.style.cssText = `display: flex; gap: 2px; inline-size: ${MIN_EXPANDED_WIDTH}px;`;
+  const newTab = document.createElement("button");
+  newTab.textContent = "New tab";
+  newTab.style.cssText = "inline-size: 100%; min-inline-size: 0;";
+  sidebar.prepend(newTab);
+
+  const row = sidebar.querySelector<HTMLElement>(".pins")!;
+  const rowBounds = row.getBoundingClientRect();
+  const buttons = row.querySelectorAll("button");
+  expect(buttons).toHaveLength(3);
+  expect(rowBounds.right).toBeLessThanOrEqual(sidebar.getBoundingClientRect().right);
+  for (const button of buttons) {
+    const bounds = button.getBoundingClientRect();
+    expect(bounds.left).toBeGreaterThanOrEqual(rowBounds.left);
+    expect(bounds.right).toBeLessThanOrEqual(rowBounds.right);
+  }
+});
+
+test("a vertical wheel reveals a hidden pin and the pin can be invoked", async () => {
   native.actions = ["a", "b", "c", "d", "e", "f", "g"].map(action);
   native.pinned = ["a", "c", "d", "e", "f", "g"];
   const screen = await render(PinnedExtensions);
@@ -58,8 +82,21 @@ test("every pinned extension gets a button, badges included, and the row scrolls
     "g",
   ]);
   await expect.element(screen.getByRole("button", { name: "Extension a" })).toHaveTextContent("3");
-  row.scrollLeft = row.scrollWidth;
-  await screen.getByRole("button", { name: "Extension g" }).click();
+  const last = screen.getByRole("button", { name: "Extension g" });
+  const rowBounds = row.getBoundingClientRect();
+  expect(last.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(rowBounds.right);
+  const wheel = new WheelEvent("wheel", {
+    bubbles: true,
+    cancelable: true,
+    deltaMode: WheelEvent.DOM_DELTA_LINE,
+    deltaY: 8,
+  });
+  buttons[0].dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(true);
+  const revealed = last.element().getBoundingClientRect();
+  expect(revealed.left).toBeGreaterThanOrEqual(rowBounds.left);
+  expect(revealed.right).toBeLessThanOrEqual(rowBounds.right);
+  await last.click();
   expect(native.invoke).toHaveBeenCalledExactlyOnceWith(
     "profile",
     "tab",
