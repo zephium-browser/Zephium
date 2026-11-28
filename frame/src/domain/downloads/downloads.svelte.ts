@@ -79,7 +79,7 @@ export class DownloadSession {
 
   async retry() {
     if (!this.active) await this.start();
-    else if (!this.requestError && this.updateError) await this.refresh();
+    else if (!this.requestError && this.updateError) await this.reconcileHistory();
     else await this.reload();
   }
 
@@ -141,6 +141,63 @@ export class DownloadSession {
         if (this.updateAgain && this.active) {
           this.updateAgain = false;
           void this.refresh();
+        }
+      }
+    }
+  }
+
+  private async reconcileHistory() {
+    if (this.loading) return;
+    const generation = this.generation;
+    const oldest = this.entries.at(-1)?.id;
+    const loaded = new Set(this.entries.map((entry) => entry.id));
+    const records = new Map<string, DownloadView>();
+    let before: string | null = null;
+    this.loading = true;
+    try {
+      // Live removals are bounded. Re-read through the oldest loaded row to find missed deletions.
+      do {
+        const response = await commands.downloadCall(this.profile, {
+          kind: "list",
+          before,
+          limit: 50,
+        });
+        if (generation !== this.generation) return;
+        if (response.kind !== "page") {
+          this.updateError = response.kind === "error" ? response.error : "unavailable";
+          return;
+        }
+        this.supported = response.supported;
+        if (!this.cleanupUpdatedDuringLoad) this.cleanup = response.cleanup;
+        for (const entry of response.entries) records.set(entry.id, entry);
+        before = response.next;
+      } while (before && oldest && before > oldest && records.size < MAX_HISTORY_ENTRIES);
+
+      for (const entry of this.entries) {
+        const read = records.get(entry.id);
+        const added = !loaded.has(entry.id) && this.updatedDuringLoad.has(entry.id);
+        if (read ? entry.revision > read.revision : added) records.set(entry.id, entry);
+      }
+      for (const id of this.removedDuringLoad) records.delete(id);
+      const merged = [...records.values()].sort((a, b) => b.id.localeCompare(a.id));
+      this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
+      const oldestRetained = this.entries.at(-1)?.id;
+      this.next =
+        merged.length > MAX_HISTORY_ENTRIES && oldestRetained && (!before || oldestRetained > before)
+          ? oldestRetained
+          : before;
+      await this.refresh();
+    } catch {
+      if (generation === this.generation) this.updateError = "unavailable";
+    } finally {
+      if (generation === this.generation) {
+        this.loading = false;
+        this.removedDuringLoad.clear();
+        this.updatedDuringLoad.clear();
+        this.cleanupUpdatedDuringLoad = false;
+        if (this.refreshAgain && this.active) {
+          this.refreshAgain = false;
+          void this.reload();
         }
       }
     }
