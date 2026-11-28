@@ -6,6 +6,7 @@
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
   import { holdWhilePopupOpen } from "../lib/popup-hold";
   import { openButtonMenu } from "../lib/button-menu";
+  import { pinnedButtonAnchor } from "../lib/button-anchor";
 
   let profileId = $derived(tabs.profile()?.id ?? null);
   let tabId = $derived(tabs.activeId());
@@ -18,15 +19,18 @@
   function invoke(event: MouseEvent, action: (typeof pinned)[number]) {
     const target = event.currentTarget;
     if (profileId === null || tabId === null || !(target instanceof HTMLElement)) return;
+    const anchor = pinnedButtonAnchor(target);
+    if (anchor === null) return;
     if (action.presents_popup) holdWhilePopupOpen();
-    void extensions.invoke(profileId, tabId, action, target.getBoundingClientRect());
+    void extensions.invoke(profileId, tabId, action, anchor);
   }
 
   function openMenu(event: MouseEvent, action: (typeof pinned)[number]) {
     event.preventDefault();
     const target = event.currentTarget;
     if (profileId === null || !(target instanceof HTMLElement)) return;
-    openButtonMenu(profileId, action, target.getBoundingClientRect());
+    const anchor = pinnedButtonAnchor(target);
+    if (anchor !== null) openButtonMenu(profileId, action, anchor);
   }
 </script>
 

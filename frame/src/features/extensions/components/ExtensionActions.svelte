@@ -8,6 +8,7 @@
   import ExtensionActionIcon from "./ExtensionActionIcon.svelte";
   import { holdWhilePopupOpen } from "../lib/popup-hold";
   import { openButtonMenu } from "../lib/button-menu";
+  import { pinnedButtonAnchor } from "../lib/button-anchor";
 
   let profileId = $derived(tabs.profile()?.id ?? null);
   let tabId = $derived(tabs.activeId());
@@ -16,16 +17,15 @@
   let actionRoot = $state<HTMLDivElement>();
 
   // The menu holding the rows closes when one is chosen, so a popup hangs
-  // from the extension's pinned button when it has one, else from the
+  // from the extension's pinned button when it is visible, else from the
   // menu's own button, which stays, rather than from a vanished row.
-  const anchor = (row: HTMLElement) =>
-    (
-      document.querySelector<HTMLElement>(
-        `[data-pinned-extension="${row.dataset.extensionInstall}"]`,
-      ) ??
-      row.closest(".ui-disclosure")?.querySelector<HTMLElement>(":scope > button") ??
-      row
-    ).getBoundingClientRect();
+  function anchor(row: HTMLElement): DOMRect {
+    const pin = document.querySelector<HTMLElement>(
+      `[data-pinned-extension="${row.dataset.extensionInstall}"]`,
+    );
+    const fallback = row.closest(".ui-disclosure")?.querySelector<HTMLElement>(":scope > button");
+    return (pin && pinnedButtonAnchor(pin)) ?? (fallback ?? row).getBoundingClientRect();
+  }
 
   function invoke(event: MouseEvent, action: (typeof actions)[number]) {
     const target = event.currentTarget;

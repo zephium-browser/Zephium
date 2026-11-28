@@ -45,8 +45,9 @@ test("every pinned extension gets a button, badges included, and the row scrolls
   native.actions = ["a", "b", "c", "d", "e", "f", "g"].map(action);
   native.pinned = ["a", "c", "d", "e", "f", "g"];
   const screen = await render(PinnedExtensions);
+  screen.container.style.inlineSize = "96px";
   const row = screen.container.querySelector<HTMLElement>(".pins")!;
-  expect(getComputedStyle(row).overflowX).toBe("auto");
+  expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
   const buttons = screen.container.querySelectorAll("button[data-pinned-extension]");
   expect([...buttons].map((button) => button.getAttribute("data-pinned-extension"))).toEqual([
     "a",
@@ -57,11 +58,12 @@ test("every pinned extension gets a button, badges included, and the row scrolls
     "g",
   ]);
   await expect.element(screen.getByRole("button", { name: "Extension a" })).toHaveTextContent("3");
-  await screen.getByRole("button", { name: "Extension c" }).click();
+  row.scrollLeft = row.scrollWidth;
+  await screen.getByRole("button", { name: "Extension g" }).click();
   expect(native.invoke).toHaveBeenCalledExactlyOnceWith(
     "profile",
     "tab",
-    native.actions[2],
+    native.actions[6],
     expect.any(DOMRect),
   );
 });
