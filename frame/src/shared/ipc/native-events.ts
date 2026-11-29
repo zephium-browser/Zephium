@@ -39,6 +39,7 @@ import type {
   VoiceChanged,
   VoiceLevels,
   SwipeScroll,
+  SystemChanged,
   WebExtensionAccessRequested,
   WebExtensionStoreClicked,
 } from "./bindings";
@@ -111,6 +112,7 @@ export const nativeEventNames = {
   homeChanged: "zephium:home-changed",
   homeShow: "zephium:home-show",
   deskAgentsChanged: "zephium:desk-agents-changed",
+  systemChanged: "zephium:system-changed",
 } as const;
 
 export const events = {
@@ -180,4 +182,6 @@ export const events = {
   voiceLevels: scopedEvent<VoiceLevels>(nativeEventNames.voiceLevels),
   swipeScroll: scopedEvent<SwipeScroll>(nativeEventNames.swipeScroll),
   profilesChanged: scopedEvent<ProfilesView>(nativeEventNames.profilesChanged),
+  /** Tasks, projects, areas, the Inbox or GitHub changed; at most one per 100 ms per profile. */
+  systemChanged: scopedEvent<SystemChanged>(nativeEventNames.systemChanged),
 };

@@ -21,6 +21,10 @@
 @source not "../features/notes";
 @source not "../features/tasks";
 @source not "../domain/resources";
+@source not "../domain/tasks";
+@source not "../domain/inbox";
+@source not "../domain/areas";
+@source not "../domain/github";
 
 /* "blur" is an event name in the chrome's code, never a class: the blur
    utility is forbidden here, and must not be generated from the word. */
