@@ -22,7 +22,10 @@ pub struct Model {
     publication: u64,
     focus_change: FocusChange,
     pub presented: bool,
-    mode: PanelMode,
+    pub(super) mode: PanelMode,
+    pub(super) capture_owner: Option<Owner>,
+    pub(super) capture_prefill: Option<zephium_ipc::CapturePrefill>,
+    capture_refusal: Option<zephium_ipc::CaptureRefusal>,
     pub ready: bool,
     pub owner: Option<Owner>,
     pub error: bool,
@@ -46,16 +49,23 @@ impl Model {
         self.mini
     }
     pub fn snapshot(&self) -> PanelState {
+        let owner = if self.mode == PanelMode::Task {
+            self.capture_owner.as_ref()
+        } else {
+            self.owner.as_ref()
+        };
         PanelState {
+            capture_prefill: self.capture_prefill.clone(),
+            capture_refusal: self.capture_refusal,
             mode: self.mode,
             switcher: self.switcher.clone(),
-            window_id: self.owner.as_ref().map(|owner| owner.window.clone()),
+            window_id: owner.map(|owner| owner.window.clone()),
             revision: format!("{:016x}", self.publication),
             session_id: self.session(),
             visible: self.presented,
-            profile_id: self.owner.as_ref().map(|o| o.profile.clone()),
-            profile_name: self.owner.as_ref().map(|o| o.name.clone()),
-            space_id: self.owner.as_ref().map(|o| o.space.clone()),
+            profile_id: owner.map(|o| o.profile.clone()),
+            profile_name: owner.map(|o| o.name.clone()),
+            space_id: owner.map(|o| o.space.clone()),
             error: self.error,
             corner_radius: RADIUS,
             seed: self.editing.as_ref().map(|(_, url)| url.clone()),
@@ -104,15 +114,37 @@ impl Model {
         }
         self.presented = true;
         self.mode = PanelMode::Search;
+        self.capture_prefill = None;
+        self.capture_refusal = None;
         self.error = false;
         self.editing = None;
         self.switcher = None;
         self.mini = false;
     }
     pub fn capture(&mut self) {
-        if self.presented {
-            self.mode = PanelMode::Task;
+        self.set_mode(PanelMode::Task);
+    }
+    pub fn set_mode(&mut self, mode: PanelMode) {
+        if !self.presented || self.mini || self.switcher.is_some() || self.mode == mode {
+            return;
         }
+        if mode == PanelMode::Task && self.capture_owner.is_none() {
+            self.capture_refusal = Some(zephium_ipc::CaptureRefusal::NoPersistentProfile);
+            self.reject();
+            return;
+        }
+        if self.owner != self.capture_owner {
+            // A draft from a private search must never seed persistent capture.
+            if !self.advance() {
+                return;
+            }
+        } else {
+            self.publication = self.publication.saturating_add(1);
+        }
+        self.mode = mode;
+        self.error = false;
+        self.capture_refusal = None;
+        self.editing = None;
     }
     /// Opens to choose the address of a new mini window.
     pub fn search_mini(&mut self) {
@@ -144,6 +176,8 @@ impl Model {
         }
         self.presented = false;
         self.mode = PanelMode::Search;
+        self.capture_prefill = None;
+        self.capture_refusal = None;
         self.error = false;
         self.editing = None;
         self.switcher = None;
@@ -186,13 +220,20 @@ impl Model {
             return;
         }
         self.presented = false;
+        self.mode = PanelMode::Search;
+        self.capture_prefill = None;
+        self.capture_refusal = None;
+        if let Some(regular) = owner.as_ref().filter(|o| !o.private) {
+            self.capture_owner = Some(regular.clone());
+        }
         self.owner = owner;
         self.switcher = None;
         self.editing = None;
         self.mini = false;
     }
     pub fn context(&self, request_id: &str) -> Option<SearchContext> {
-        if self.switcher.is_some()
+        if self.mode == PanelMode::Task
+            || self.switcher.is_some()
             || !self.presented
             || request_id.is_empty()
             || request_id.len() > 64
@@ -422,6 +463,13 @@ mod capture_tests {
         let mut model = Model::default();
         model.capture();
         assert_eq!(model.snapshot().mode, PanelMode::Search);
+        model.set_owner(Some(Owner {
+            private: false,
+            window: "1".into(),
+            profile: "p".into(),
+            name: "Personal".into(),
+            space: "s".into(),
+        }));
         model.search();
         model.capture();
         assert_eq!(model.snapshot().mode, PanelMode::Task);
@@ -430,5 +478,58 @@ mod capture_tests {
         assert_eq!(model.snapshot().mode, PanelMode::Search);
         model.search_mini();
         assert_eq!(model.snapshot().mode, PanelMode::Search);
+    }
+}
+
+#[cfg(test)]
+mod capture_scope_tests {
+    use super::*;
+    fn owner(private: bool) -> Owner {
+        Owner {
+            private,
+            profile: if private { "private" } else { "regular" }.into(),
+            window: "1".into(),
+            name: "Name".into(),
+            space: "area".into(),
+        }
+    }
+    #[test]
+    fn mode_switch_keeps_a_regular_draft_and_separates_private_drafts() {
+        let mut model = Model::default();
+        model.set_owner(Some(owner(false)));
+        model.search();
+        let search = model.snapshot();
+        model.capture();
+        let task = model.snapshot();
+        assert_eq!(task.session_id, search.session_id);
+        assert!(task.revision > search.revision);
+        assert!(model.context("query").is_none());
+        model.set_mode(PanelMode::Search);
+        assert_eq!(model.snapshot().session_id, search.session_id);
+        assert!(model.context("query").is_some());
+
+        model.set_owner(Some(owner(true)));
+        model.edit("tab".into(), "https://private.test".into());
+        let private = model.snapshot();
+        model.capture();
+        let regular = model.snapshot();
+        assert_ne!(regular.session_id, private.session_id);
+        assert_eq!(regular.profile_id.as_deref(), Some("regular"));
+        assert!(regular.seed.is_none() && regular.capture_prefill.is_none());
+        model.set_mode(PanelMode::Search);
+        assert_eq!(model.snapshot().profile_id.as_deref(), Some("private"));
+        assert_ne!(model.snapshot().session_id, regular.session_id);
+    }
+    #[test]
+    fn a_private_only_session_reports_why_capture_is_unavailable() {
+        let mut model = Model::default();
+        model.set_owner(Some(owner(true)));
+        model.search();
+        model.capture();
+        let state = model.snapshot();
+        assert_eq!(state.mode, PanelMode::Search);
+        assert!(state.error && state.capture_refusal.is_some());
+        model.hide();
+        assert!(model.snapshot().capture_refusal.is_none());
     }
 }

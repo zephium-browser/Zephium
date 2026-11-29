@@ -127,6 +127,7 @@ mod profiles;
 mod raster;
 mod recently_closed;
 mod relaunch;
+mod reminders;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod renderer_recovery;
 mod resource_close;
@@ -141,7 +142,6 @@ mod system;
 mod system_time;
 mod tab_previews;
 mod tab_switcher;
-#[cfg(all(target_os = "windows", feature = "work-product"))]
 mod taskbar_badge;
 mod updates;
 mod voice;
@@ -2248,6 +2248,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             launcher_edit,
             launcher_trigger,
             launcher_set_shortcut,
+            capture_set_shortcut,
             launcher_record_shortcut,
             launcher_set_double_tap,
             launcher_open_accessibility,
@@ -2357,6 +2358,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         ])
         .events(collect_events![
             system::SystemChanged,
+            reminders::ReminderActivated,
             agent_sessions::SessionListChanged,
             agent_sessions::SessionTilesChanged,
             agent_sessions::SessionNeedsChanged,
@@ -5188,7 +5190,7 @@ async fn resource_call(
         return failed(ResourceError::Capacity);
     };
     if capture {
-        if let Err(error) = system::capture_scope(&caller, &expected_profile.to_string()) {
+        if let Err(error) = system::capture_scope(&caller, &expected_profile.to_string(), &call) {
             return failed(error);
         }
     }
@@ -5200,6 +5202,7 @@ async fn resource_call(
     };
     let event_app = app.clone();
     if !shell.dispatch(Command::ResourceCall {
+        panel_capture: capture && caller.label() == overlay::PANEL_LABEL,
         expected_profile,
         call: Arc::new(call),
         done: zephium_app::ResourceCompletion::new(move |mut reply| {
@@ -6388,6 +6391,16 @@ fn launcher_set_shortcut(
 ) -> Option<launcher_trigger::TriggerChange> {
     authorize(&caller, CallerPolicy::Main, "launcher_set_shortcut")
         .then(|| launcher_trigger::set_shortcut(caller.app_handle(), &accelerator))
+}
+
+#[tauri::command]
+#[specta::specta]
+fn capture_set_shortcut(
+    caller: WebviewWindow,
+    accelerator: String,
+) -> Option<launcher_trigger::TriggerChange> {
+    authorize(&caller, CallerPolicy::Main, "capture_set_shortcut")
+        .then(|| launcher_trigger::set_capture_shortcut(caller.app_handle(), &accelerator))
 }
 
 /// Silences the current shortcut while a new one is being recorded.
@@ -7871,6 +7884,20 @@ fn finish_browser_setup(
                 return;
             }
             use zephium_core::ports::engine::EngineEvent;
+            if let EngineEvent::CaptureSelection {
+                profile,
+                page,
+                selection,
+                ..
+            } = event
+            {
+                if let Some(prefill) = overlay::selection_prefill(page, selection) {
+                    overlay::request(&sink_app, move |panel| {
+                        panel.show_capture(Some((profile, prefill)))
+                    });
+                }
+                return;
+            }
             if let EngineEvent::ShortcutPressed { item, command } = &event {
                 if mini::route_page_key(&sink_app, &item.to_string(), command).is_none() {
                     let _ = execute_command(&sink_app, command);
@@ -7937,6 +7964,7 @@ fn finish_browser_setup(
             let _ = execute_command(app, id);
         }
     });
+    overlay::configure_capture_menu(app);
     let keys_engine = engine.clone();
     app.state::<keymap::Keymap>()
         .attach_engine(Box::new(move |table| keys_engine.set_shortcuts(table)));
@@ -8047,6 +8075,9 @@ fn finish_browser_setup(
         Projection::TabSwitcher { session, state } => {
             tab_switcher::project(&emit_handle, session, state)
         }
+        Projection::ReminderActivated(target) => {
+            emit_to_privileged(&emit_handle, MAIN_LABEL, reminders::EVENT, &target);
+        }
         Projection::PanelOwner(owner) => overlay::update_context(&emit_handle, &owner),
         Projection::Items(state) => {
             #[cfg(feature = "adblock-qa")]
@@ -8140,6 +8171,12 @@ fn finish_browser_setup(
                 if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
                     let language = key == "ui.language" && menu_text::set_language(Some(value));
                     if keymap.follow_preference(key, value) || language {
+                        if key == "tasks.enabled" {
+                            system::refresh_badges(&emit_handle);
+                        }
+                        if key == "tasks.enabled" || language {
+                            overlay::configure_capture_menu(&emit_handle);
+                        }
                         keymap.rebuild_menu_bar(&emit_handle);
                     }
                 }
@@ -9048,6 +9085,7 @@ pub fn run() {
         // until the app-managed shell publishes authoritative ownership.
         .manage(StartupBlocker::default())
         .setup(move |app| {
+            reminders::install(app.handle());
             let setup_result: SetupResult = (|| {
                 let shutdown = app.try_state::<ShutdownCoordinator>().ok_or_else(|| {
                     std::io::Error::other("shutdown coordinator state is unavailable")

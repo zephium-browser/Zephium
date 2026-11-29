@@ -691,7 +691,8 @@ impl Shell {
                     }));
                 }
             }
-            EngineEvent::ShortcutPressed { .. }
+            EngineEvent::CaptureSelection { .. }
+            | EngineEvent::ShortcutPressed { .. }
             | EngineEvent::ExtensionActionMenuSelected { .. } => {}
             EngineEvent::TitleChanged { id, title } => {
                 self.crash.presentations.remove(&id);
@@ -923,7 +924,8 @@ impl Shell {
             | EngineEvent::FullscreenChanged { id, .. } => self.profile_of_item(*id),
             EngineEvent::PermissionRequested { profile, .. }
             | EngineEvent::WorkPageFavicon { profile, .. } => Some(*profile),
-            EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
+            EngineEvent::CaptureSelection { id: item, .. }
+            | EngineEvent::ShortcutPressed { item, .. } => self.profile_of_item(*item),
         };
         profile.is_some_and(|profile| self.profile_deletion_quarantines(profile))
     }

@@ -1677,6 +1677,12 @@ pub enum MediaAction {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    CaptureSelection {
+        id: ItemId,
+        profile: ProfileId,
+        page: crate::tasks::TaskContext,
+        selection: String,
+    },
     /// A native browser environment reported that a newer runtime is
     /// available. This is a process-global, sticky notification: recycling a
     /// content profile alone cannot update privileged chrome and must not be

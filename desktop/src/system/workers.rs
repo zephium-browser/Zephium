@@ -150,13 +150,7 @@ pub(super) fn start(app: &AppHandle, state: &SystemState) {
             needs,
             roster,
             home,
-            |p, t, title| {
-                crate::focus_alerts::notify(
-                    &format!("task.{p}.{t}"),
-                    &crate::menu_text::message("tool_tasks", "Tasks"),
-                    title,
-                )
-            },
+            |p, t, title| crate::reminders::notify(&app, p, t, title),
             |profile, op| receipts::settle(&app, profile, op),
         )
         .await;
@@ -170,6 +164,19 @@ pub(crate) fn profiles(
 ) {
     let state = app.state::<SystemState>();
     let profiles = persistent_profiles(roster, &areas);
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if inner
+            .last_regular
+            .as_ref()
+            .is_some_and(|scope| !profiles.iter().any(|p| p.profile == scope.profile))
+        {
+            inner.last_regular = None;
+        }
+        if inner.badge.roster(&profiles) && inner.ready {
+            state.changed.notify_one();
+        }
+    }
     state.workers.lock().unwrap().replace(profiles);
     if state.inner.lock().unwrap().ready {
         start(app, &state);

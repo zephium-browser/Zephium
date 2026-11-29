@@ -2,7 +2,7 @@
 //! system's notifications; in front, chrome's own notice is enough.
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(super) mod macos {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use block2::RcBlock;
@@ -17,7 +17,7 @@ mod macos {
 
     /// The notification center exists only for a bundled app; an unbundled
     /// development binary raises on first touch instead of returning nothing.
-    fn bundled() -> bool {
+    pub(crate) fn bundled() -> bool {
         let bundle = NSBundle::mainBundle();
         bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
     }
@@ -38,11 +38,19 @@ mod macos {
 
     /// One identifier per subject, so a newer alert replaces the last
     /// instead of stacking a column of stale ones.
-    pub fn post(identifier: &str, title: &str, body: &str) {
+    pub fn post(
+        identifier: &str,
+        title: &str,
+        body: &str,
+        profile: Option<zephium_core::ids::ProfileId>,
+    ) {
         if !bundled() {
             return;
         }
         let content = UNMutableNotificationContent::new();
+        if let Some(profile) = profile {
+            content.setThreadIdentifier(&NSString::from_str(&profile.to_string()));
+        }
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
@@ -70,9 +78,9 @@ pub(crate) fn ask_to_notify() {
 /// Posts a system notification; a later one with the same identifier replaces it.
 pub(crate) fn notify(identifier: &str, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
-    macos::post(identifier, title, body);
+    macos::post(identifier, title, body, None);
     #[cfg(target_os = "windows")]
-    windows::post(identifier, title, body);
+    windows::post(identifier, title, body, None);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (identifier, title, body);
 }
@@ -86,7 +94,7 @@ pub(crate) fn claim_identity(identifier: &str) {
 }
 
 #[cfg(target_os = "windows")]
-mod windows {
+pub(super) mod windows {
     use std::sync::OnceLock;
 
     use windows::core::HSTRING;
@@ -122,7 +130,12 @@ mod windows {
         .is_ok()
     }
 
-    pub fn post(identifier: &str, title: &str, body: &str) {
+    pub fn post(
+        identifier: &str,
+        title: &str,
+        body: &str,
+        activated: Option<Box<dyn Fn() + Send + Sync>>,
+    ) {
         let Some(app) = APP_ID.get() else {
             return;
         };
@@ -134,6 +147,12 @@ mod windows {
             let document = XmlDocument::new()?;
             document.LoadXml(&HSTRING::from(xml))?;
             let toast = ToastNotification::CreateToastNotification(&document)?;
+            if let Some(activated) = activated {
+                toast.Activated(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+                    activated();
+                    Ok(())
+                }))?;
+            }
             toast.SetTag(&HSTRING::from(tag))?;
             ToastNotificationManager::CreateToastNotifierWithId(app)?.Show(&toast)
         };

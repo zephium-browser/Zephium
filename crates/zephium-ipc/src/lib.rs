@@ -770,6 +770,10 @@ pub enum PanelIntent {
         revision: String,
     },
     Search,
+    SetMode {
+        session_id: String,
+        mode: PanelMode,
+    },
     Dismiss,
     /// Hands a destination to the browser, which already hosts its views, and
     /// puts the launcher away.
@@ -872,7 +876,12 @@ pub struct TabSwitcherState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PanelState {
     #[serde(default)]
+    #[specta(optional)]
     pub mode: PanelMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_prefill: Option<CapturePrefill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_refusal: Option<CaptureRefusal>,
     pub switcher: Option<TabSwitcherState>,
     pub window_id: Option<String>,
     pub revision: String,
@@ -889,6 +898,18 @@ pub struct PanelState {
     pub seed_tab: Option<String>,
     /// An address chosen in this presentation opens in a new mini window.
     pub mini: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CapturePrefill {
+    pub title: String,
+    pub context: zephium_core::capture::CaptureContext,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureRefusal {
+    NoPersistentProfile,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1928,9 +1949,17 @@ pub struct PanelOwner {
     pub space_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReminderTarget {
+    pub profile: zephium_core::ids::ProfileId,
+    pub task: zephium_core::ids::ResourceId,
+    pub window_id: String,
+}
+
 /// Snapshots for structural changes, single-row deltas for per-tab churn.
 #[derive(Clone, Debug)]
 pub enum Projection {
+    ReminderActivated(ReminderTarget),
     WorkEnvironmentChanged(work::WorkEnvironmentChangedV1),
     DeskErased {
         profile: zephium_core::ids::ProfileId,

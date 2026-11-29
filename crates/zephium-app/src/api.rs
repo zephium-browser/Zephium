@@ -330,6 +330,7 @@ pub enum Command {
     #[cfg(feature = "work-execution")]
     AttachRetainedWork(crate::work_resources::product::RetainedWorkAttachment),
     ResourceCall {
+        panel_capture: bool,
         expected_profile: ProfileId,
         call: Arc<zephium_core::resources::ResourceCall>,
         done: ResourceCompletion,
@@ -467,6 +468,10 @@ pub enum Command {
     },
     /// Shows a persistent profile in the window.
     SwitchProfile(ProfileId),
+    OpenReminder {
+        profile: ProfileId,
+        task: zephium_core::ids::ResourceId,
+    },
     RenameProfile {
         profile: ProfileId,
         name: String,

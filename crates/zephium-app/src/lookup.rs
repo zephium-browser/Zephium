@@ -257,6 +257,7 @@ impl Handle {
     fn ask_resources(&self, profile: ProfileId, call: ResourceCall) -> reply::Reply<ResourceReply> {
         let (replier, answer) = reply::channel();
         let _ = self.queue.try_push(Command::ResourceCall {
+            panel_capture: false,
             expected_profile: profile,
             call: Arc::new(call),
             done: ResourceCompletion::new(move |reply| replier.send(reply)),

@@ -1165,6 +1165,7 @@ impl Handle {
             let _ = sender.send(reply);
         });
         let command = Command::ResourceCall {
+            panel_capture: false,
             expected_profile: profile,
             call: Arc::new(call),
             done,

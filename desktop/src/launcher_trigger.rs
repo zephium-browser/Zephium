@@ -47,6 +47,12 @@ pub enum Rejection {
 pub struct LauncherTrigger {
     pub shortcut: String,
     pub default_shortcut: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub capture_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub capture_registered: bool,
     /// The shortcut is registered and will open the launcher.
     pub registered: bool,
     pub editable: bool,
@@ -74,10 +80,45 @@ pub struct Trigger(Mutex<State>);
 
 #[derive(Default)]
 struct State {
-    shortcut: String,
-    registered: Option<Shortcut>,
+    launcher: Binding,
+    capture: Binding,
     recording: bool,
     double_tap: DoubleTap,
+}
+
+#[derive(Default)]
+struct Binding {
+    accelerator: String,
+    registered: Option<Shortcut>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Launcher,
+    Capture,
+}
+
+impl Kind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Launcher => SHORTCUT_KEY,
+            Self::Capture => zephium_core::preferences::CAPTURE_SHORTCUT,
+        }
+    }
+
+    fn binding(self, state: &mut State) -> &mut Binding {
+        match self {
+            Self::Launcher => &mut state.launcher,
+            Self::Capture => &mut state.capture,
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Launcher => Self::Capture,
+            Self::Capture => Self::Launcher,
+        }
+    }
 }
 
 /// Checks a recorded accelerator before anything is unregistered, so a bad
@@ -182,12 +223,18 @@ fn system(mods: Modifiers, key: Code) -> bool {
     }
 }
 
-fn register(app: &AppHandle, shortcut: &Shortcut) -> bool {
+fn register(app: &AppHandle, shortcut: &Shortcut, kind: Kind) -> bool {
     let registered = app
         .global_shortcut()
-        .on_shortcut(*shortcut, |app, _shortcut, event| {
+        .on_shortcut(*shortcut, move |app, _shortcut, event| {
             if event.state() == ShortcutState::Pressed {
-                let _ = crate::execute_command(app, "launcher.toggle");
+                let _ = crate::execute_command(
+                    app,
+                    match kind {
+                        Kind::Launcher => "launcher.toggle",
+                        Kind::Capture => "capture.task",
+                    },
+                );
             }
         });
     if let Err(error) = &registered {
@@ -207,10 +254,10 @@ fn setting(key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn persist(key: &str, value: &str) {
-    if let Some(store) = crate::APP_STORE.get() {
-        store.set_app_setting(key.into(), value.into());
-    }
+fn persist(key: &str, value: &str) -> bool {
+    crate::APP_STORE
+        .get()
+        .is_some_and(|store| store.set_app_setting(key.into(), value.into()))
 }
 
 /// Registers what was chosen last time, or the default. The keymap override
@@ -222,7 +269,12 @@ pub fn install(app: &AppHandle, keymap_override: Option<String>) {
     let parsed = Shortcut::from_str(&shortcut)
         .ok()
         .or_else(|| Shortcut::from_str(DEFAULT).ok());
-    let registered = parsed.filter(|parsed| register(app, parsed));
+    let registered = parsed.filter(|parsed| register(app, parsed, Kind::Launcher));
+    let capture = setting(Kind::Capture.key()).unwrap_or_default();
+    let capture_registered = validate(&capture)
+        .ok()
+        .filter(|_| crate::overlay::capture_enabled(app))
+        .filter(|key| Some(*key) != parsed && register(app, key, Kind::Capture));
     let double_tap = match setting(DOUBLE_TAP_KEY).as_deref() {
         Some("command") => DoubleTap::Command,
         Some("option") => DoubleTap::Option,
@@ -230,8 +282,14 @@ pub fn install(app: &AppHandle, keymap_override: Option<String>) {
     };
     if let Some(trigger) = app.try_state::<Trigger>() {
         let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.shortcut = shortcut;
-        state.registered = registered;
+        state.launcher = Binding {
+            accelerator: shortcut,
+            registered,
+        };
+        state.capture = Binding {
+            accelerator: capture,
+            registered: capture_registered,
+        };
         state.double_tap = double_tap;
     }
     #[cfg(target_os = "macos")]
@@ -239,17 +297,21 @@ pub fn install(app: &AppHandle, keymap_override: Option<String>) {
 }
 
 pub fn snapshot(app: &AppHandle) -> LauncherTrigger {
-    let (shortcut, registered, double_tap) = app.try_state::<Trigger>().map_or_else(
-        || (DEFAULT.to_owned(), false, DoubleTap::Off),
-        |trigger| {
-            let state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                state.shortcut.clone(),
-                state.registered.is_some() || state.recording,
-                state.double_tap,
-            )
-        },
-    );
+    let (shortcut, registered, capture_shortcut, capture_registered, double_tap) =
+        app.try_state::<Trigger>().map_or_else(
+            || (DEFAULT.to_owned(), false, None, false, DoubleTap::Off),
+            |trigger| {
+                let state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    state.launcher.accelerator.clone(),
+                    state.launcher.registered.is_some(),
+                    (!state.capture.accelerator.is_empty())
+                        .then(|| state.capture.accelerator.clone()),
+                    state.capture.registered.is_some(),
+                    state.double_tap,
+                )
+            },
+        );
     #[cfg(target_os = "macos")]
     let accessibility = {
         // Permission can be granted in System Settings at any time; the
@@ -263,6 +325,8 @@ pub fn snapshot(app: &AppHandle) -> LauncherTrigger {
     LauncherTrigger {
         shortcut,
         default_shortcut: DEFAULT.into(),
+        capture_shortcut,
+        capture_registered,
         registered,
         editable: cfg!(not(target_os = "linux")),
         double_tap,
@@ -272,6 +336,39 @@ pub fn snapshot(app: &AppHandle) -> LauncherTrigger {
 }
 
 pub fn set_shortcut(app: &AppHandle, accelerator: &str) -> TriggerChange {
+    change(app, accelerator, Kind::Launcher)
+}
+
+pub fn refresh_capture_registration(app: &AppHandle, enabled: bool) {
+    let Some(trigger) = app.try_state::<Trigger>() else {
+        return;
+    };
+    let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled {
+        if let Some(key) = state.capture.registered.take() {
+            if !state.recording {
+                unregister(app, &key);
+            }
+        }
+    } else if state.capture.registered.is_none() {
+        state.capture.registered = validate(&state.capture.accelerator)
+            .ok()
+            .filter(|key| Some(*key) != Shortcut::from_str(&state.launcher.accelerator).ok())
+            .filter(|key| state.recording || register(app, key, Kind::Capture));
+    }
+}
+
+pub fn set_capture_shortcut(app: &AppHandle, accelerator: &str) -> TriggerChange {
+    if !crate::overlay::capture_enabled(app) {
+        return TriggerChange::Rejected {
+            reason: Rejection::Unavailable,
+            trigger: snapshot(app),
+        };
+    }
+    change(app, accelerator, Kind::Capture)
+}
+
+fn change(app: &AppHandle, accelerator: &str, kind: Kind) -> TriggerChange {
     let rejected = |reason| TriggerChange::Rejected {
         reason,
         trigger: snapshot(app),
@@ -279,39 +376,67 @@ pub fn set_shortcut(app: &AppHandle, accelerator: &str) -> TriggerChange {
     if cfg!(target_os = "linux") {
         return rejected(Rejection::Unsupported);
     }
-    let shortcut = match validate(accelerator) {
-        Ok(shortcut) => shortcut,
-        Err(reason) => return rejected(reason),
-    };
     let Some(trigger) = app.try_state::<Trigger>() else {
         return rejected(Rejection::Unavailable);
     };
-    let previous = {
-        let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.recording = false;
-        state.registered.take()
-    };
-    if let Some(previous) = &previous {
-        unregister(app, previous);
+    let result = trigger.0.lock().unwrap_or_else(|e| e.into_inner()).change(
+        kind,
+        accelerator,
+        |key, kind| register(app, key, kind),
+        |key| unregister(app, key),
+        persist,
+    );
+    match result {
+        Ok(()) => TriggerChange::Applied {
+            trigger: snapshot(app),
+        },
+        Err(reason) => rejected(reason),
     }
-    if !register(app, &shortcut) {
-        // Put back what worked rather than leave the launcher unreachable.
-        let restored = previous.filter(|previous| register(app, previous));
-        trigger
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .registered = restored;
-        return rejected(Rejection::Unavailable);
-    }
-    {
-        let mut state = trigger.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.shortcut = accelerator.to_owned();
-        state.registered = Some(shortcut);
-    }
-    persist(SHORTCUT_KEY, accelerator);
-    TriggerChange::Applied {
-        trigger: snapshot(app),
+}
+
+impl State {
+    fn change(
+        &mut self,
+        kind: Kind,
+        accelerator: &str,
+        mut register: impl FnMut(&Shortcut, Kind) -> bool,
+        mut unregister: impl FnMut(&Shortcut),
+        persist: impl FnOnce(&str, &str) -> bool,
+    ) -> Result<(), Rejection> {
+        let desired = if kind == Kind::Capture && accelerator.is_empty() {
+            None
+        } else {
+            Some(validate(accelerator)?)
+        };
+        let other = kind.other();
+        if desired.is_some() && desired == Shortcut::from_str(&other.binding(self).accelerator).ok()
+        {
+            return Err(Rejection::Unavailable);
+        }
+        let recording = self.recording;
+        let binding = kind.binding(self);
+        let old = binding.registered.filter(|_| !recording);
+        let new = desired.filter(|key| Some(*key) != old);
+        if new.is_some_and(|key| !register(&key, kind)) {
+            return Err(Rejection::Unavailable);
+        }
+        if !persist(kind.key(), accelerator) {
+            if let Some(key) = new {
+                unregister(&key);
+            }
+            return Err(Rejection::Unavailable);
+        }
+        if let Some(key) = old.filter(|key| Some(*key) != desired) {
+            unregister(&key);
+        }
+        binding.registered = desired;
+        binding.accelerator = accelerator.to_owned();
+        if recording {
+            let binding = other.binding(self);
+            binding.registered = binding.registered.filter(|key| register(key, other));
+            self.recording = false;
+        }
+        Ok(())
     }
 }
 
@@ -326,28 +451,16 @@ pub fn recording(app: &AppHandle, active: bool) {
         return;
     }
     state.recording = active;
-    let current = state.registered.take();
-    let shortcut = state.shortcut.clone();
-    drop(state);
-    if active {
-        if let Some(current) = &current {
-            unregister(app, current);
+    for kind in [Kind::Launcher, Kind::Capture] {
+        let binding = kind.binding(&mut state);
+        if active {
+            if let Some(key) = binding.registered {
+                unregister(app, &key);
+            }
+        } else {
+            binding.registered = binding.registered.filter(|key| register(app, key, kind));
         }
-        trigger
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .registered = current;
-        return;
     }
-    let restored = Shortcut::from_str(&shortcut)
-        .ok()
-        .filter(|shortcut| register(app, shortcut));
-    trigger
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .registered = restored;
 }
 
 pub fn set_double_tap(app: &AppHandle, mode: DoubleTap) -> LauncherTrigger {
@@ -421,5 +534,87 @@ mod tests {
         ] {
             assert_eq!(validate(taken), Err(Rejection::System), "{taken}");
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    #[test]
+    fn collision_and_failed_write_leave_the_previous_shortcut_registered() {
+        let launcher = validate(DEFAULT).unwrap();
+        let old = validate("Ctrl+Alt+KeyK").unwrap();
+        let mut state = State {
+            launcher: Binding {
+                accelerator: DEFAULT.into(),
+                registered: Some(launcher),
+            },
+            capture: Binding {
+                accelerator: "Ctrl+Alt+KeyK".into(),
+                registered: Some(old),
+            },
+            ..State::default()
+        };
+        let change = |_: &Shortcut, _: Kind| panic!("should not register");
+        assert_eq!(
+            state.change(
+                Kind::Capture,
+                DEFAULT,
+                change,
+                |_| panic!(),
+                |_, _| panic!()
+            ),
+            Err(Rejection::Unavailable)
+        );
+        assert_eq!(
+            state.change(
+                Kind::Capture,
+                "Ctrl+Alt+KeyJ",
+                |_, _| false,
+                |_| panic!(),
+                |_, _| panic!()
+            ),
+            Err(Rejection::Unavailable)
+        );
+        let mut removed = vec![];
+        assert_eq!(
+            state.change(
+                Kind::Capture,
+                "Ctrl+Alt+KeyJ",
+                |_, _| true,
+                |key| removed.push(*key),
+                |_, _| false
+            ),
+            Err(Rejection::Unavailable)
+        );
+        assert_eq!(removed, [validate("Ctrl+Alt+KeyJ").unwrap()]);
+        assert_eq!(state.capture.registered, Some(old));
+        assert_eq!(state.launcher.registered, Some(launcher));
+        state
+            .change(
+                Kind::Capture,
+                "",
+                change,
+                |key| assert_eq!(*key, old),
+                |key, value| key == "capture.shortcut" && value.is_empty(),
+            )
+            .unwrap();
+        assert!(state.capture.registered.is_none());
+        state.recording = true;
+        let mut registered = vec![];
+        state
+            .change(
+                Kind::Capture,
+                "Ctrl+Alt+KeyK",
+                |key, _| {
+                    registered.push(*key);
+                    true
+                },
+                |_| panic!(),
+                |_, _| true,
+            )
+            .unwrap();
+        assert_eq!(registered, [old, launcher]);
+        assert!(!state.recording);
     }
 }

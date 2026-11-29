@@ -1,6 +1,4 @@
-//! A Work page waiting on the person says so outside the window: a count on
-//! the Dock or taskbar while it waits and, while Zephium is not in front, one
-//! system notification per wait. Nothing leaves the computer.
+//! A Work page sends one system notification per wait while Zephium is in the background.
 use super::WorkProductState;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,8 +53,6 @@ impl WorkAlerts {
         }
     }
 
-    /// Called on every held-page change: the Dock count follows, and a new
-    /// wait is announced if nobody is looking at Zephium.
     pub(crate) fn refresh(&self, app: &tauri::AppHandle) {
         let Some(owner) = app.try_state::<WorkProductState>() else {
             return;
@@ -74,15 +70,6 @@ impl WorkAlerts {
             })
             .unwrap_or_default();
         let count = waiting.len() + asks.len();
-        if let Some(window) = app.get_webview_window(crate::MAIN_LABEL) {
-            #[cfg(target_os = "windows")]
-            crate::taskbar_badge::show(&window, count);
-            #[cfg(not(target_os = "windows"))]
-            {
-                let count = i64::try_from(count).unwrap_or(i64::MAX);
-                let _ = window.set_badge_count((count > 0).then_some(count));
-            }
-        }
         let Ok(mut told) = self.told.lock() else {
             return;
         };

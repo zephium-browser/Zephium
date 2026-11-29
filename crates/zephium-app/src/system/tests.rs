@@ -688,7 +688,8 @@ fn reminder_wake_settles_before_delivery_and_advances_missed_repeats() {
         assert_eq!(id.to_string(), record.id);
         fired.fetch_add(1, Ordering::Relaxed);
     };
-    for t in [at - 1, at + 1, at + 1] {
+    let wake = at + 43_200_000;
+    for t in [at - 1, wake, wake] {
         sys.deliver_reminder_at(t, &notify).unwrap();
     }
     assert_eq!(fired.load(Ordering::Relaxed), 1);
@@ -1006,4 +1007,48 @@ fn actor_rechecks_area_allowance_after_admission() {
     assert!(Confirmation::Standard
         .recheck(&sys, &caller, &action, &target)
         .is_ok());
+}
+
+#[test]
+fn page_capture_commits_the_github_link_once_with_the_task() {
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let url = "https://github.com/owner/repo/pull/12";
+    let command = ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent: ResourceIntent::CaptureTask {
+            text: "Review change".into(),
+            today: today(),
+            now: now(),
+            context: zephium_core::capture::CaptureContext {
+                page: Some(TaskContext {
+                    url: url.into(),
+                    title: "Review".into(),
+                }),
+                selection: Some("Selected text".into()),
+                ..Default::default()
+            },
+        },
+    };
+    let run = || {
+        sys.admit(command.clone(), tasks::Authority::person(), &[])
+            .unwrap()
+    };
+    let reply = run();
+    let ResourceResponse::Applied { record: replay, .. } = run() else {
+        panic!("capture replay")
+    };
+    let ResourceResponse::Applied { record, .. } = reply else {
+        panic!("capture")
+    };
+    assert_eq!(record.id, replay.id);
+    let detail = sys.detail(&record.id).unwrap();
+    assert_eq!(detail.github.len(), 1);
+    assert_eq!(detail.links.len(), 1);
+    assert_eq!(detail.links[0].kind, LinkKind::Github);
+    assert_eq!(detail.links[0].target, url);
 }

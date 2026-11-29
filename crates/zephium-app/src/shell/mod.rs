@@ -990,6 +990,54 @@ impl Shell {
             } => {
                 let _ = self.operation_create_profile(&name, avatar, photo, switch);
             }
+            Command::OpenReminder { profile, task } => {
+                if self.profile_deletion_quarantines(profile)
+                    || self
+                        .profiles
+                        .get(profile)
+                        .is_none_or(|p| p.kind == zephium_core::profiles::ProfileKind::Incognito)
+                    || !(crate::system::ProfileSystem {
+                        store: &self.store,
+                        profile,
+                    })
+                    .tasks_enabled()
+                {
+                    return;
+                }
+                if self.windows.focused().is_none_or(|w| w.profile != profile) {
+                    if self.active_browser_page().is_some() && !self.browser_return_ready {
+                        self.browser_after_return =
+                            Some(Box::new(Command::OpenReminder { profile, task }));
+                        let _ = self.operation_show_browser_page(None);
+                        return;
+                    }
+                    let result = self.operation_switch_profile(profile);
+                    if !matches!(
+                        result.outcome,
+                        zephium_ipc::OperationOutcome::Applied
+                            | zephium_ipc::OperationOutcome::NoOp
+                            | zephium_ipc::OperationOutcome::Deferred
+                    ) {
+                        return;
+                    }
+                }
+                if self.active_browser_page() != Some(crate::BrowserPage::Tasks) {
+                    let result = self.operation_show_browser_page(Some(crate::BrowserPage::Tasks));
+                    if result.outcome != zephium_ipc::OperationOutcome::Deferred {
+                        return;
+                    }
+                }
+                if let Some(owner) = self.windows.focused().filter(|w| w.profile == profile) {
+                    (self.emit)(zephium_ipc::Projection::RaiseWindow);
+                    (self.emit)(zephium_ipc::Projection::ReminderActivated(
+                        zephium_ipc::ReminderTarget {
+                            profile,
+                            task,
+                            window_id: owner.id.to_string(),
+                        },
+                    ));
+                }
+            }
             Command::SwitchProfile(profile) => {
                 let _ = self.operation_switch_profile(profile);
             }
@@ -1308,12 +1356,21 @@ impl Shell {
                 let _ = self.operation_work_pane_hide_generation(generation);
             }
             Command::ResourceCall {
+                panel_capture,
                 expected_profile,
                 call,
                 done,
             } => {
                 use zephium_core::resources::{ResourceError, ResourceReply, ResourceResponse};
                 let focused = self.windows.focused().map(|w| w.profile);
+                let private_capture = panel_capture
+                    && self
+                        .private
+                        .as_ref()
+                        .and_then(|session| session.regular_scope())
+                        .is_some_and(|(regular, _)| regular == expected_profile)
+                    && matches!(call.as_ref(), zephium_core::resources::ResourceCall::Mutate { command }
+                        if matches!(&command.intent, zephium_core::resources::ResourceIntent::CaptureTask { context, .. } if context.page.is_none() && context.selection.is_none()));
                 if focused == Some(expected_profile) && self.incognito_profile(expected_profile) {
                     done.finish(ResourceReply {
                         profile: None,
@@ -1321,7 +1378,7 @@ impl Shell {
                             error: ResourceError::Private,
                         },
                     });
-                } else if focused == Some(expected_profile)
+                } else if (focused == Some(expected_profile) || private_capture)
                     && !self.profile_deletion_quarantines(expected_profile)
                 {
                     let names = if matches!(call.as_ref(),zephium_core::resources::ResourceCall::Mutate{command} if matches!(command.intent,zephium_core::resources::ResourceIntent::CaptureTask{..}))

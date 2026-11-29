@@ -1774,3 +1774,185 @@ mod tests {
         .is_err());
     }
 }
+
+mod capture_menu {
+    use super::*;
+    use objc2::{
+        ffi,
+        rc::Weak,
+        runtime::{AnyClass, AnyObject, Imp, Sel},
+        ClassType,
+    };
+    use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem, NSUserInterfaceItemIdentification};
+    use objc2_foundation::{ns_string, NSError};
+    use objc2_web_kit::WKWebView;
+    use std::{rc::Rc, sync::OnceLock};
+
+    fn bounded_text(text: &NSString, limit: usize) -> String {
+        let len = text.length().min(limit);
+        let mut units = vec![0; len];
+        let buffer = std::ptr::NonNull::from(units.as_mut_slice()).cast();
+        unsafe { text.getCharacters_range(buffer, objc2_foundation::NSRange::new(0, len)) };
+        String::from_utf16_lossy(&units)
+    }
+
+    type ReadSelection = Rc<dyn Fn(String, String)>;
+    type MenuAction = Box<dyn Fn() -> Option<ReadSelection>>;
+    static OWNER: u8 = 0;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = MenuAction]
+        #[name = "ZephiumCaptureMenuOwner"]
+        struct MenuOwner;
+    );
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Box<dyn Fn()>]
+        #[name = "ZephiumCaptureSelectionAction"]
+        struct Action;
+
+        impl Action {
+            #[unsafe(method(makeTask:))]
+            fn choose(&self, _: &NSMenuItem) { (self.ivars())(); }
+        }
+    );
+
+    extern "C-unwind" fn will_open(view: &WKWebView, _: Sel, menu: &NSMenu, event: &NSEvent) {
+        unsafe {
+            let _: () =
+                msg_send![super(view, WKWebView::class()), willOpenMenu: menu, withEvent: event];
+        }
+        let owner = unsafe {
+            ffi::objc_getAssociatedObject(
+                view as *const _ as *const AnyObject,
+                (&raw const OWNER).cast(),
+            )
+        };
+        let Some(owner) = (unsafe { owner.cast::<MenuOwner>().as_ref() }) else {
+            return;
+        };
+        if !view.window().is_some_and(|w| w.isKeyWindow())
+            || !menu.itemArray().iter().any(|item| {
+                item.identifier().is_some_and(|id| {
+                    id.isEqualToString(ns_string!("WKMenuItemIdentifierSearchWeb"))
+                        || id.isEqualToString(ns_string!("WKMenuItemIdentifierLookUp"))
+                        || (item.isEnabled()
+                            && id.isEqualToString(ns_string!("WKMenuItemIdentifierCopy")))
+                })
+            })
+        {
+            return;
+        }
+        let Some(label) = crate::CAPTURE_MENU_LABEL.read().unwrap().clone() else {
+            return;
+        };
+        let Some(deliver) = (owner.ivars())() else {
+            return;
+        };
+        let weak = Weak::new(view);
+        let mtm = view.mtm();
+        let action = Action::alloc(mtm).set_ivars(Box::new(move || {
+            let Some(view) = weak
+                .load()
+                .filter(|v| v.window().is_some_and(|w| w.isKeyWindow()))
+            else {
+                return;
+            };
+            let title = unsafe { view.title() }
+                .map(|s| bounded_text(&s, 1024))
+                .unwrap_or_default();
+            let deliver = deliver.clone();
+            let weak = weak.clone();
+            let done = block2::RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+                if error.is_null()
+                    && weak
+                        .load()
+                        .is_some_and(|v| v.window().is_some_and(|w| w.isKeyWindow()))
+                {
+                    if let Some(text) =
+                        unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>())
+                    {
+                        deliver(title.clone(), bounded_text(text, 4000));
+                    }
+                }
+            });
+            unsafe {
+                view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    ns_string!("String(getSelection()).slice(0, 4000)"),
+                    None,
+                    &WKContentWorld::defaultClientWorld(mtm),
+                    Some(&done),
+                );
+            }
+        }));
+        unsafe {
+            let action: Retained<Action> = msg_send![super(action), init];
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(&label),
+                Some(objc2::sel!(makeTask:)),
+                ns_string!(""),
+            );
+            item.setRepresentedObject(Some(&action));
+            item.setTarget(Some(&action));
+            menu.addItem(&item);
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn selection_at_a_utf16_boundary_is_bounded_and_lossy() {
+        let value = NSString::from_str("a🌙b");
+        assert_eq!(bounded_text(&value, 2), "a�");
+        assert_eq!(bounded_text(&value, 3), "a🌙");
+        assert_eq!(bounded_text(&value, 0), "");
+    }
+
+    pub(crate) fn install_capture_menu<F: Fn(String, String) + 'static>(
+        view: &wry::WebView,
+        action: impl Fn() -> Option<F> + 'static,
+    ) {
+        use wry::WebViewExtMacOS;
+        fn declared_class<T: ClassType>(_: &T) -> &'static AnyClass {
+            T::class()
+        }
+        static INSTALLED: OnceLock<bool> = OnceLock::new();
+        let view = view.webview();
+        let class = declared_class(&*view);
+        if !*INSTALLED.get_or_init(|| {
+            let method = will_open as extern "C-unwind" fn(&WKWebView, Sel, &NSMenu, &NSEvent);
+            // Add only to Wry's WKWebView subclass; leave WebKit's own method intact.
+            class.superclass() == Some(WKWebView::class())
+                && unsafe {
+                    ffi::class_addMethod(
+                        std::ptr::from_ref(class).cast_mut(),
+                        objc2::sel!(willOpenMenu:withEvent:),
+                        std::mem::transmute::<
+                            extern "C-unwind" fn(&WKWebView, Sel, &NSMenu, &NSEvent),
+                            Imp,
+                        >(method),
+                        c"v@:@@".as_ptr(),
+                    )
+                    .as_bool()
+                }
+        }) {
+            return;
+        }
+        let owner = MenuOwner::alloc(view.mtm()).set_ivars(Box::new(move || {
+            action().map(|f| Rc::new(f) as ReadSelection)
+        }));
+        unsafe {
+            let owner: Retained<MenuOwner> = msg_send![super(owner), init];
+            ffi::objc_setAssociatedObject(
+                Retained::as_ptr(&view).cast_mut().cast(),
+                (&raw const OWNER).cast(),
+                Retained::as_ptr(&owner).cast_mut().cast(),
+                ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            );
+        }
+    }
+}
+pub(crate) use capture_menu::install_capture_menu;
