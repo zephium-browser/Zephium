@@ -310,6 +310,26 @@ fn concept_comparison(terms: &[String]) -> bool {
         .is_some_and(|i| concept(&terms[..i]) && concept(&terms[i + 1..]))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapIntent {
+    Destinations,
+    Place,
+    Compare,
+}
+
+pub fn map_intent(text: &str) -> Result<Option<MapIntent>, QueryError> {
+    let query = read_query(text)?;
+    if !zephium_core::navigation::is_query(text) {
+        return Ok(None);
+    }
+    Ok(match query.kind() {
+        QueryKind::Instant => None,
+        QueryKind::Compare { .. } => Some(MapIntent::Compare),
+        QueryKind::Place { .. } if query.confidence() == Confidence::High => Some(MapIntent::Place),
+        _ => Some(MapIntent::Destinations),
+    })
+}
+
 pub fn read_query(text: &str) -> Result<QueryRead, QueryError> {
     if text.len() > MAX_QUERY_BYTES {
         return Err(QueryError::Bytes);
