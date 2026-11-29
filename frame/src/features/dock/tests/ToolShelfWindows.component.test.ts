@@ -14,6 +14,10 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     runCommand: native.run,
     profilesGet: async () => ({ status: "ok" as const, data: null }),
+    accountGet: async () => {
+      const { accountFixture } = await import("$shared/testing/account");
+      return { account: accountFixture(), fault: null, retry_after: null };
+    },
     settingGet: async () => null,
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},
@@ -27,7 +31,7 @@ test("with no menu bar, the stack still ends at Settings; Help lives in Settings
   screen.container.style.paddingBlockStart = "480px";
   await screen.getByRole("button", { name: /^Tools/ }).click();
   const steps = [...screen.container.querySelectorAll<HTMLElement>(".shelf-item")].map((item) => [
-    item.textContent?.trim(),
+    item.dataset.label,
     Number(item.style.getPropertyValue("--step")),
   ]);
   expect(steps.at(-1)).toEqual(["Settings", 0]);

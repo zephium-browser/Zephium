@@ -1,42 +1,39 @@
 import * as m from "$shared/i18n/messages";
 import {
-  HourglassIcon,
+  BubbleChatIcon,
+  Bookmark02Icon,
   CheckListIcon,
   Download01Icon,
   HistoryIcon,
-  Bookmark02Icon,
+  HourglassIcon,
   Note01Icon,
-  BubbleChatIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/svelte";
 import type { ToolKind } from "$session/tools.svelte";
 
-/**
- * How a tool is drawn. The art matches the tool panel's own header, so a
- * shelf glyph and the panel it opens can never disagree about what a tool is.
- */
-const PRESENTATION: Record<ToolKind, { icon: IconSvgElement; label: () => string }> = {
-  notes: { icon: Note01Icon, label: m.panel_notes },
-  tasks: { icon: CheckListIcon, label: m.panel_tasks },
-  time: { icon: HourglassIcon, label: m.panel_time },
-  ai: { icon: BubbleChatIcon, label: m.panel_ask_zephium },
-  history: { icon: HistoryIcon, label: m.menu_history },
-  downloads: { icon: Download01Icon, label: m.menu_downloads },
-  bookmarks: { icon: Bookmark02Icon, label: m.tool_bookmarks },
-};
-
-export const toolPresentation = (kind: ToolKind) => PRESENTATION[kind];
-
-/**
- * The shelf's two groups, in the native menu's own order so the stack and the
- * menu never disagree: first the things you make, then what you keep and what
- * happened. Settings closes the second group as a destination of its own.
- */
-export const SHELF_TOOLS = ["notes", "tasks", "time"] as const satisfies readonly ToolKind[];
-/** Zephium reads the page in front of you, so it leads the things you make, where AI is on and the window is not private. */
-export const ASK_TOOL = "ai" as const satisfies ToolKind;
+/** The menu's first group: the things you make and your time. */
+export const MAKE_TOOLS = ["tasks", "notes", "ai", "time"] as const satisfies readonly ToolKind[];
+/** The second: what happened and what you keep. Settings closes the menu after it. */
 export const RECORD_TOOLS = [
   "history",
   "downloads",
   "bookmarks",
 ] as const satisfies readonly ToolKind[];
+
+type MenuTool = (typeof MAKE_TOOLS)[number] | (typeof RECORD_TOOLS)[number];
+
+/**
+ * How a tool is drawn in the menu. The art matches the panel's own header, so
+ * a row and the panel it opens can never disagree about what a tool is.
+ */
+const PRESENTATION: Record<MenuTool, { icon: IconSvgElement; label: () => string }> = {
+  tasks: { icon: CheckListIcon, label: m.tool_tasks },
+  notes: { icon: Note01Icon, label: m.tool_notes },
+  ai: { icon: BubbleChatIcon, label: m.tool_ai_chat },
+  time: { icon: HourglassIcon, label: m.tool_time_focus },
+  history: { icon: HistoryIcon, label: m.menu_history },
+  downloads: { icon: Download01Icon, label: m.menu_downloads },
+  bookmarks: { icon: Bookmark02Icon, label: m.tool_bookmarks },
+};
+
+export const toolPresentation = (kind: MenuTool) => PRESENTATION[kind];
