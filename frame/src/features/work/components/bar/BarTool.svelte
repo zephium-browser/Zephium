@@ -92,6 +92,7 @@
       collisionPadding={12}
       preventScroll={false}
       aria-label={label}
+      inert={!open}
     >
       {@render content()}
     </Popover.Content>
@@ -240,6 +241,8 @@
     inline-size: min(460px, calc(100vw - 24px));
   }
 
+  /* A closing panel is inert, so out of reach and out of the tree at once, and
+     paints nothing once its exit has run, however long it stays mounted. */
   :global(.work-popover[data-state="closed"]) {
     animation: work-popover-out var(--motion-fast) var(--ease-exit) forwards;
   }
@@ -253,6 +256,7 @@
 
   @keyframes work-popover-out {
     to {
+      visibility: hidden;
       opacity: 0;
       transform: scale(0.99);
     }
