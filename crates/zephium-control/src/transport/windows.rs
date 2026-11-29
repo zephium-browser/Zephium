@@ -213,13 +213,14 @@ pub(crate) fn directory(path: &Path, create: bool) -> io::Result<()> {
 }
 pub fn address(id: Identity) -> io::Result<PathBuf> {
     let hash = Sha256::digest(own_sid()?.as_bytes());
+    let name = if id.identifier().len() > 200 {
+        format!("_{:x}", Sha256::digest(id.identifier().as_bytes()))
+    } else {
+        id.identifier().to_owned()
+    };
     Ok(format!(
         r"\\.\pipe\{}.control.{:02x}{:02x}{:02x}{:02x}",
-        id.identifier(),
-        hash[0],
-        hash[1],
-        hash[2],
-        hash[3]
+        name, hash[0], hash[1], hash[2], hash[3]
     )
     .into())
 }

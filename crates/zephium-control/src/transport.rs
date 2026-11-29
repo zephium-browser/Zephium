@@ -19,19 +19,40 @@ pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 pub type BoxStream = Box<dyn Stream>;
 
-#[derive(Clone, Copy, Debug)]
-pub enum Identity {
-    Stable,
-    Dev,
-}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Identity(std::borrow::Cow<'static, str>);
+
 impl Identity {
-    pub fn identifier(self) -> &'static str {
-        match self {
-            Self::Stable => "app.zephium",
-            Self::Dev => "app.zephium.dev",
+    pub const STABLE: Self = Self(std::borrow::Cow::Borrowed("app.zephium"));
+    pub const DEV: Self = Self(std::borrow::Cow::Borrowed("app.zephium.dev"));
+
+    pub fn parse(id: &str) -> io::Result<Self> {
+        let stem = id
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if id.len() > 255
+            || id.split('.').any(str::is_empty)
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            || matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
+            || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok(Self(id.to_owned().into()))
     }
-    pub fn control_dir(self) -> io::Result<PathBuf> {
+
+    pub fn identifier(&self) -> &str {
+        &self.0
+    }
+
+    pub fn control_dir(&self) -> io::Result<PathBuf> {
         #[cfg(target_os = "macos")]
         let base =
             std::env::var_os("HOME").map(|s| PathBuf::from(s).join("Library/Application Support"));
@@ -40,7 +61,7 @@ impl Identity {
         self.control_dir_at(&base.ok_or_else(untrusted)?)
     }
 
-    fn control_dir_at(self, base: &Path) -> io::Result<PathBuf> {
+    fn control_dir_at(&self, base: &Path) -> io::Result<PathBuf> {
         if !base.is_absolute() {
             return Err(untrusted());
         }
@@ -117,6 +138,42 @@ pub async fn connect(id: Identity, d: &Discovery) -> io::Result<BoxStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bundle_identifiers_only_name_their_own_control_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["app.zephium", "app.zephium.dev", "org.example.qa"] {
+            let root = temp.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(root.join("control")).unwrap();
+            assert_eq!(
+                Identity::parse(name)
+                    .unwrap()
+                    .control_dir_at(temp.path())
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap(),
+                root.join("control").canonicalize().unwrap()
+            );
+            assert!(Identity::parse(name)
+                .unwrap()
+                .control_dir_at(temp.path())
+                .unwrap()
+                .ends_with(std::path::Path::new(name).join("control")));
+        }
+        for name in [
+            "",
+            "../escape",
+            "foo/bar",
+            "con",
+            "NUL.txt",
+            "org..qa",
+            "org.",
+            &"x".repeat(256),
+        ] {
+            assert!(Identity::parse(name).is_err());
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn cli_reads_desktop_grant_through_a_profile_junction() {
@@ -127,7 +184,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let real = temp.path().join("relocated");
         let roaming = Path::new("AppData").join("Roaming");
-        let app = real.join(&roaming).join(Identity::Dev.identifier());
+        let app = real.join(&roaming).join(Identity::DEV.identifier());
         std::fs::create_dir_all(&app).unwrap();
         let link = temp.path().join("profile");
         assert!(std::process::Command::new("cmd")
@@ -152,7 +209,7 @@ mod tests {
             })
             .unwrap();
         let cli = ControlFiles::open(
-            Identity::Dev.control_dir_at(&link.join(roaming)).unwrap(),
+            Identity::DEV.control_dir_at(&link.join(roaming)).unwrap(),
             false,
         )
         .unwrap();

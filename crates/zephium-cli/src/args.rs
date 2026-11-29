@@ -20,8 +20,8 @@ pub struct Cli {
     #[arg(long = "space", global = true)]
     pub selected_space: Option<String>,
     /// Select the running app identity
-    #[arg(long, global = true, value_enum)]
-    pub channel: Option<Channel>,
+    #[arg(long, global = true, value_parser = crate::identity::parse_channel)]
+    pub channel: Option<zephium_control::transport::Identity>,
     /// Disable colors
     #[arg(long, global = true)]
     pub no_color: bool,

@@ -59,11 +59,7 @@ pub(super) fn mount(
     shell: &Handle,
     engine: Arc<zephium_engine::WebviewEngine>,
 ) -> std::io::Result<()> {
-    let identity = match app.config().identifier.as_str() {
-        "app.zephium.dev" => Some(Identity::Dev),
-        "app.zephium" => Some(Identity::Stable),
-        _ => None,
-    };
+    let identity = Identity::parse(&app.config().identifier)?;
     let files = ControlFiles::open(root.join("control"), true)?;
     let settings = app.clone();
     let registry = Arc::new(registry::Registry::new(store.clone(), move |profile| {
@@ -80,11 +76,7 @@ pub(super) fn mount(
         app,
         store.clone(),
         shell,
-        if identity.is_some() {
-            Arc::new(issuer)
-        } else {
-            Arc::new(zephium_control::grants::NoGrants)
-        },
+        Arc::new(issuer),
         engine.clone(),
     )?;
     let emitter = app.clone();
@@ -152,15 +144,12 @@ pub(super) fn mount(
         events,
         closing,
         stopped,
-        command: match identity {
-            Some(Identity::Dev) => "zephium-dev",
-            _ => "zephium",
+        command: if identity == Identity::DEV {
+            "zephium-dev"
+        } else {
+            "zephium"
         },
     }));
-    let Some(identity) = identity else {
-        done.send_replace(true);
-        return Ok(());
-    };
     tauri::async_runtime::spawn(async move {
         if server
             .run(identity, version, profiles, async {

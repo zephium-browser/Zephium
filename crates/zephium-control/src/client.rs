@@ -88,7 +88,9 @@ impl Client {
         let identity = opts.identity;
         let open: OpenStream = Arc::new({
             let files = files.clone();
+            let identity = identity.clone();
             move || {
+                let identity = identity.clone();
                 let d = files.discovery();
                 Box::pin(async move { Ok(transport::connect(identity, &d?).await?) })
             }

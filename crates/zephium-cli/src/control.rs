@@ -10,32 +10,33 @@ use zephium_control::{
     wire::{ClientInfo, Error, Topic},
 };
 
-use crate::{args::Channel, error::Failure, request::Call, session::Session};
+use crate::{error::Failure, request::Call, session::Session};
 
 #[derive(Clone)]
 pub struct Connection {
-    pub channel: Channel,
+    pub identity: Identity,
     pub profile: Option<String>,
     pub grant: Option<PathBuf>,
 }
 
 impl Connection {
-    fn identity(&self) -> Identity {
-        match self.channel {
-            Channel::Stable => Identity::Stable,
-            Channel::Dev => Identity::Dev,
+    fn command(&self) -> &'static str {
+        if self.identity == Identity::DEV {
+            "zephium-dev"
+        } else {
+            "zephium"
         }
     }
 
     pub async fn connect(self, on_pairing: impl FnOnce()) -> Result<Connected, Failure> {
-        let command = self.channel.command();
+        let command = self.command();
         self.join(on_pairing).await.map_err(|e| failure(e, command))
     }
 
     async fn join(self, on_pairing: impl FnOnce()) -> Result<Connected, ConnectError> {
-        let command = self.channel.command();
+        let command = self.command();
         let options = ConnectOptions {
-            identity: self.identity(),
+            identity: self.identity,
             profile: self.profile,
             client: ClientInfo {
                 kind: if self.grant.is_some() {
@@ -55,14 +56,14 @@ impl Connection {
         })
     }
 
-    fn foreground(&self, reveal: Option<&str>) -> Result<(), Failure> {
+    async fn foreground(&self, reveal: Option<&str>) -> Result<(), Failure> {
         #[cfg(target_os = "macos")]
         let mut launch = {
             let mut command = Command::new("/usr/bin/open");
             if reveal.is_some() {
                 command.arg("-n");
             }
-            command.args(["-b", self.identity().identifier()]);
+            command.args(["-b", self.identity.identifier()]);
             if let Some(argument) = reveal {
                 command.args(["--args", argument]);
             }
@@ -77,10 +78,28 @@ impl Connection {
             } else {
                 parent
             };
-            if self.channel.command() != Channel::built().command() {
-                return Err(refused(Error::Unavailable));
-            }
-            let mut command = Command::new(dir.join("zephium-desktop.exe"));
+            let program = if crate::identity::target(None, || Ok(exe.clone()))
+                .ok()
+                .as_ref()
+                == Some(&self.identity)
+            {
+                dir.join("zephium-desktop.exe")
+            } else {
+                let discovery = self
+                    .identity
+                    .control_dir()
+                    .and_then(|dir| zephium_control::files::ControlFiles::open(dir, false))
+                    .and_then(|files| files.discovery())
+                    .map_err(|_| refused(Error::Unavailable))?;
+                let _peer = zephium_control::transport::connect(self.identity.clone(), &discovery)
+                    .await
+                    .map_err(|_| refused(Error::Unavailable))?;
+                if !crate::identity::verified_install(&discovery.exe, &self.identity) {
+                    return Err(refused(Error::Unavailable));
+                }
+                discovery.exe
+            };
+            let mut command = Command::new(program);
             if let Some(argument) = reveal {
                 command.arg(argument);
             }
@@ -103,7 +122,7 @@ impl Connection {
         if self.grant.is_some() {
             return Err(refused(Error::Scope));
         }
-        self.foreground(None)?;
+        self.foreground(None).await?;
         if target.as_object().is_none_or(|v| v.is_empty()) {
             return Ok(json!({"ok":true}));
         }
@@ -114,7 +133,7 @@ impl Connection {
                 Err(ConnectError::NotRunning) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
-                Err(e) => return Err(failure(e, self.channel.command())),
+                Err(e) => return Err(failure(e, self.command())),
             }
         };
         if let Some(tab) = target.get("tab") {
@@ -155,13 +174,15 @@ impl Connection {
         };
         self.foreground(Some(&format!(
             "--zephium-reveal={profile}/{space}/{destination}"
-        )))?;
+        )))
+        .await?;
         Ok(json!({"ok":true}))
     }
 
     pub fn mcp(self) -> Result<(), Failure> {
-        zephium_control::mcp::serve_stdio(self.identity(), self.profile, self.grant)
-            .map_err(|e| failure(e, self.channel.command()))
+        let command = self.command();
+        zephium_control::mcp::serve_stdio(self.identity, self.profile, self.grant)
+            .map_err(|e| failure(e, command))
     }
 }
 

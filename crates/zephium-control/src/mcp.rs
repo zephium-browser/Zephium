@@ -39,7 +39,7 @@ impl Handler {
         }
     }
     pub fn connected(client: Client) -> Self {
-        let mut handler = Self::new(Identity::Stable, None, None);
+        let mut handler = Self::new(Identity::STABLE, None, None);
         *handler.client.get_mut() = Some(client);
         handler
     }
@@ -276,7 +276,7 @@ impl ServerHandler for Handler {
                 return Err(ErrorData::invalid_params(Error::Invalid.message(), None));
             }
             let opts = ConnectOptions {
-                identity: self.identity,
+                identity: self.identity.clone(),
                 profile: self.profile.clone(),
                 grant: self.grant.clone(),
                 client: ClientInfo {

@@ -18,7 +18,17 @@ fn choose_address(temp: &Path, id: Identity, user: u32) -> PathBuf {
     if p.as_os_str().as_bytes().len() < 104 {
         p
     } else {
-        PathBuf::from(format!("/tmp/zephium-{user}")).join(format!("{}.sock", id.identifier()))
+        let dir = PathBuf::from(format!("/tmp/zephium-{user}"));
+        let short = dir.join(format!("{}.sock", id.identifier()));
+        if short.as_os_str().as_bytes().len() < 104 {
+            short
+        } else {
+            use sha2::{Digest, Sha256};
+            dir.join(format!(
+                "_{:x}.sock",
+                Sha256::digest(id.identifier().as_bytes())
+            ))
+        }
     }
 }
 pub fn address(id: Identity) -> io::Result<PathBuf> {
@@ -230,9 +240,22 @@ mod tests {
         symlink(dir, &link).unwrap();
         assert!(directory(&link, true).is_err());
         assert_eq!(
-            choose_address(Path::new(&"x".repeat(105)), Identity::Dev, 42),
+            choose_address(Path::new(&"x".repeat(105)), Identity::DEV, 42),
             Path::new("/tmp/zephium-42/app.zephium.dev.sock")
         );
+    }
+    #[test]
+    fn long_custom_identities_have_distinct_bounded_socket_paths() {
+        let long = "q".repeat(240);
+        let address = |suffix| {
+            choose_address(
+                Path::new("/tmp"),
+                Identity::parse(&format!("{long}.{suffix}")).unwrap(),
+                42,
+            )
+        };
+        assert_ne!(address("a"), address("b"));
+        assert!(address("a").as_os_str().len() < 104);
     }
     #[tokio::test]
     async fn verifies_live_peers_and_reclaims_only_owned_dead_sockets() {

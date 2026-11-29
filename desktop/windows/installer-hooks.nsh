@@ -6,6 +6,18 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   Push $0
+  ClearErrors
+  FileOpen $0 "$INSTDIR\zephium.identity" w
+  IfErrors cli_identity_error
+  FileWrite $0 "${BUNDLEID}"
+  FileClose $0
+  IfErrors cli_identity_error
+  Goto cli_identity_ready
+  cli_identity_error:
+    Pop $0
+    SetErrorLevel 1
+    Abort
+  cli_identity_ready:
   CreateDirectory "$INSTDIR\bin"
   System::Call 'kernel32::CopyFileW(w "$INSTDIR\zephium-cli.exe", w "$INSTDIR\bin\${ZEPHIUM_CLI_ALIAS}", i 0) i .r0'
   ${If} $0 = 0
@@ -17,6 +29,7 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  Delete "$INSTDIR\zephium.identity"
   Delete "$INSTDIR\bin\${ZEPHIUM_CLI_ALIAS}"
   RMDir "$INSTDIR\bin"
   ${If} $UpdateMode <> 1

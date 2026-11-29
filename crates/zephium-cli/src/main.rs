@@ -2,6 +2,7 @@ mod args;
 mod control;
 mod dates;
 mod error;
+mod identity;
 mod render;
 mod request;
 mod session;
@@ -38,7 +39,17 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<(), Failure> {
-    let channel = cli.channel.unwrap_or_else(Channel::built);
+    let identity = identity::target(cli.channel, std::env::current_exe).map_err(|_| {
+        Failure::new(
+            4,
+            "Could not identify this Zephium installation. Supply --channel explicitly.",
+        )
+    })?;
+    let channel = if identity == zephium_control::transport::Identity::DEV {
+        Channel::Dev
+    } else {
+        Channel::Stable
+    };
     if let Some(Command::Completions { shell }) = cli.command {
         io::stdout()
             .lock()
@@ -61,7 +72,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         ));
     }
     let connection = Connection {
-        channel,
+        identity,
         profile: cli.profile,
         grant,
     };
