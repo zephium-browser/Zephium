@@ -2,7 +2,7 @@ import { preferences } from "$domain/preferences";
 import { shortcutPrefix, emptyShortcutBackspace } from "$shared/lib/search-shortcuts";
 import { tick, untrack } from "svelte";
 import type { IconSvgElement } from "@hugeicons/svelte";
-import { CheckListIcon, Clock01Icon, Home01Icon } from "@hugeicons/core-free-icons";
+import { CheckListIcon, Clock01Icon, Home01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import * as m from "$shared/i18n/messages";
 import type {
   OperationDisposition,
@@ -17,12 +17,14 @@ import type { HomeSuggestion } from "$domain/home";
 import { createSearchController, type SearchSnapshot } from "./search-controller";
 import { calculate, type Calculation } from "./calculator";
 import {
+  arrange,
   completionSuffix,
   completionTarget,
   resultIdentity,
   resultSection,
   type ResultSection,
 } from "./search-model";
+import { deskSearchOf } from "./kinds";
 
 export type Destination = {
   kind: ToolKind;
@@ -52,22 +54,23 @@ export type SurfaceRow = {
   detail?: string;
   /** What the row is, said at its edge, where the row is not a native result. */
   kind?: string;
+  /** Shown but not runnable, as the search for words too long to search. */
+  disabled?: boolean;
 };
 
-/** Where Home's rows stand among native ones: after the tabs and bookmarks
- *  already open or kept, before the search for what was typed. */
+/** Earlier desk searches the frame still finds itself, until native offers them. */
+const HOME_CAP = 2;
+/** Sections that stand below earlier desk searches. */
+const BELOW_HOME = new Set<ResultSection>(["history", "notes", "commands", "destinations"]);
+
+/** Where what Home holds stands among native rows: in the earlier desk
+ *  searches' place, after open pages and desks and before history. Once
+ *  native offers earlier desk searches itself, the frame's own give way. */
 export function withHome(native: readonly SurfaceRow[], home: readonly SurfaceRow[]): SurfaceRow[] {
-  if (!home.length) return [...native];
-  const of = (kind: string) => native.filter((row) => row.result?.kind === kind);
-  const placed = ["tab", "bookmark", "search"];
-  return [
-    ...of("tab"),
-    ...of("bookmark"),
-    ...home.filter((row) => row.home?.kind === "row"),
-    ...home.filter((row) => row.home?.kind === "search"),
-    ...of("search"),
-    ...native.filter((row) => !placed.includes(row.result?.kind ?? "")),
-  ];
+  if (!home.length || native.some((row) => row.result?.kind === "desk_search")) return [...native];
+  const at = native.findIndex((row) => BELOW_HOME.has(row.section));
+  const cut = at === -1 ? native.length : at;
+  return [...native.slice(0, cut), ...home.slice(0, HOME_CAP), ...native.slice(cut)];
 }
 
 /** Shared behaviour for both search hosts. The floating launcher and the New
@@ -123,6 +126,12 @@ export function createSearchSurface(options: {
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const CAPTURE_ID = "capture:task";
   const CALCULATION_ID = "calculation";
+  /** The search for what was typed, stood in when native could not answer. */
+  const FALLBACK_ID = "typed:fallback";
+  /** Rows forgotten with ⇧Delete, kept off the list until the next answer. */
+  let forgotten = $state<readonly string[]>([]);
+  /** The profile native answers for, which a forgotten visit belongs to. */
+  let profile: string | null = null;
   /** Queued for the row that searches for what was typed, wherever it stands. */
   const TYPED = "\u0000typed";
   /** The launcher's current presentation; null while it is put away. */
@@ -173,7 +182,7 @@ export function createSearchSurface(options: {
       ? options.home.suggest(query).map((suggestion) => ({
           id: `home:${suggestion.kind}:${suggestion.search}:${suggestion.kind === "row" ? suggestion.entry : ""}`,
           title: suggestion.kind === "row" ? suggestion.label : suggestion.text,
-          section: "history" as const,
+          section: "desk_searches" as const,
           result: null,
           tool: null,
           icon: suggestion.kind === "row" ? Home01Icon : Clock01Icon,
@@ -201,10 +210,11 @@ export function createSearchSurface(options: {
         ]
       : []),
     // Editing a page's address, that page is no destination of its own.
-    ...results
+    ...arrange(results, completion)
       .filter(
         (result) =>
-          !(result.action.type === "ActivateTab" && result.action.id === context?.seed_tab),
+          !(result.action.type === "ActivateTab" && result.action.id === context?.seed_tab) &&
+          !forgotten.includes(resultIdentity(result)),
       )
       .map((result) => ({
         id: resultIdentity(result),
@@ -245,7 +255,29 @@ export function createSearchSurface(options: {
         ]
       : []),
   ]);
-  const rows = $derived(withHome(nativeRows, homeRows));
+  // Native could not answer, or the words are too long to ask about: what was
+  // typed still stands as its own search, never as an error line.
+  const fallback = $derived<SurfaceRow | null>(
+    error !== "none" && query.trim()
+      ? {
+          id: FALLBACK_ID,
+          title: error === "too_long" ? m.field_search() : query.trim(),
+          section: "search",
+          result: null,
+          tool: null,
+          icon: Search01Icon,
+          disabled: error === "too_long",
+        }
+      : null,
+  );
+  const rows = $derived(
+    fallback
+      ? [fallback]
+      : withHome(
+          nativeRows,
+          homeRows.filter((row) => !forgotten.includes(row.id)),
+        ),
+  );
   /** The row Enter runs until the person aims at another: the typed action. */
   const lead = $derived(
     homeRows.length ? (rows.find((row) => row.result?.kind === "search") ?? rows[0]) : rows[0],
@@ -298,7 +330,11 @@ export function createSearchSurface(options: {
   }
 
   async function run(row: SurfaceRow, background = false, plain = false) {
-    if (running) return;
+    if (running || row.disabled) return;
+    if (row.id === FALLBACK_ID) {
+      ask(query, plain);
+      return;
+    }
     if (row.home) {
       options.home?.run(row.home);
       changed("");
@@ -366,7 +402,11 @@ export function createSearchSurface(options: {
    *  for the answer rather than doing nothing. */
   /** A destination, a capture or an answer does not depend on native. */
   const local = (row: SurfaceRow) =>
-    !!row.tool || !!row.home || row.id === CAPTURE_ID || row.id === CALCULATION_ID;
+    !!row.tool ||
+    !!row.home ||
+    row.id === CAPTURE_ID ||
+    row.id === CALCULATION_ID ||
+    row.id === FALLBACK_ID;
 
   function activate(row: SurfaceRow, background = false, plain = false) {
     background = foregroundOnly(background);
@@ -394,10 +434,14 @@ export function createSearchSurface(options: {
   async function move(offset: number) {
     if (!rows.length) return;
     const at = rows.findIndex((row) => row.id === selectedId);
-    let next = at + offset;
-    // Up from the first row reaches the last; Down still stops at the end.
-    if (next < 0) next = rows.length - 1;
-    // A single row wraps to itself, which is not an explicit selection.
+    const next = at + offset;
+    // The list does not wrap: up from the first row is back in the words,
+    // where the row Enter runs is again the one for what was typed.
+    if (next < 0) {
+      moved = false;
+      selected = null;
+      return;
+    }
     if (next >= rows.length || next === at) return;
     moved = true;
     selected = rows[next]!.id;
@@ -417,6 +461,7 @@ export function createSearchSurface(options: {
 
   function changed(value: string) {
     captured = null;
+    if (forgotten.length) forgotten = [];
     // Replacing the selected suffix with another typed character shortens
     // the displayed value too. Only a value that did not extend the typed
     // prefix is a deletion; otherwise completion would disappear every other key.
@@ -440,7 +485,10 @@ export function createSearchSurface(options: {
     if (composing) return;
     background = foregroundOnly(background);
     const row = rows.find((candidate) => candidate.id === selectedId);
-    if (row && (settled || row.id === CALCULATION_ID || (moved && local(row)))) {
+    if (
+      row &&
+      (settled || row.id === CALCULATION_ID || row.id === FALLBACK_ID || (moved && local(row)))
+    ) {
       void run(row, background, plain);
       return;
     }
@@ -456,12 +504,48 @@ export function createSearchSurface(options: {
   }
 
   /** Puts words in the field and searches for them as typed, once the answer is in. */
-  function ask(text: string) {
+  function ask(text: string, plain = false) {
     changed(text);
     displayed = text;
     queued = TYPED;
-    queuedPlain = false;
+    queuedPlain = plain;
     resolveQueued();
+  }
+
+  /** ⇧Delete: a visit, or an earlier desk search, leaves the list and its
+   *  store. False, at once, where the selected row is neither. */
+  function forget(): boolean {
+    const row = rows.find((candidate) => candidate.id === selectedId);
+    const result = row?.result;
+    const search =
+      row?.home?.kind === "search" ? row.home.search : result ? deskSearchOf(result) : null;
+    const visit =
+      result &&
+      (result.kind === "history" || result.kind === "search_history") &&
+      result.action.type === "OpenUrl"
+        ? result.action.url
+        : null;
+    if (!row || (!search && !(visit && profile))) return false;
+    const at = rows.indexOf(row);
+    const id = row.id;
+    forgotten = [...forgotten, id];
+    // The selection stays where it was in the list, on the row that moves up.
+    const after = rows[at] ?? rows[at - 1];
+    moved = !!after && after !== rows[0];
+    selected = moved ? after!.id : null;
+    const restore = () => {
+      if (!disposed) forgotten = forgotten.filter((one) => one !== id);
+    };
+    const asked = search
+      ? commands.homeForgetSearch(search).then((admission) => admission.accepted)
+      : commands
+          .historyCall(profile!, { kind: "forget", urls: [visit!] })
+          .then((reply) => reply.kind === "removed");
+    void asked.then((done) => {
+      if (!done) restore();
+      else if (!disposed && query) controller?.change(query);
+    }, restore);
+    return true;
   }
 
   async function copy() {
@@ -624,6 +708,7 @@ export function createSearchSurface(options: {
       failed = true;
       return;
     }
+    profile = owner.profile_id;
     controller?.dispose();
     controller = createSearchController({
       owner,
@@ -697,6 +782,7 @@ export function createSearchSurface(options: {
     ask,
     capture,
     copy,
+    forget,
     activate,
     move,
     dismiss,
@@ -761,6 +847,10 @@ export function createSearchSurface(options: {
     /** The row a visible inline completion stands for. */
     get completedRow() {
       return completed;
+    },
+    /** The person has aimed at a row rather than resting on the typed one. */
+    get aimed() {
+      return moved;
     },
     get selectedRow() {
       return rows.find((row) => row.id === selectedId) ?? null;

@@ -18,11 +18,11 @@ export type SearchSnapshot = {
   error: "none" | "failed" | "too_long";
 };
 
-/** A burst of keystrokes is one search. Short enough to be imperceptible when
- *  the typist pauses, long enough that a fast burst is a single native request
+/** Keys closer than this are one burst. The first key of a burst asks native
+ *  at once; the rest fold into one request this long after the last of them,
  *  instead of one per character — each of which costs an actor pass, a history
  *  read, a note-title read and a network observation. */
-const COALESCE_MS = 60;
+const COALESCE_MS = 40;
 
 /** Failsafe only. Native carries real provider progress in `pending`; this
  *  exists so a native that never answers at all cannot wait forever. */
@@ -62,6 +62,8 @@ export function createSearchController(options: {
    *  refused or unanswered search is almost always transient, and saying so
    *  on the first miss turns a hiccup into an error the user has to handle. */
   let retried = false;
+  /** When the last key landed, so the first key of a burst is told apart. */
+  let lastKey = Number.NEGATIVE_INFINITY;
 
   const publish = (snapshot: SearchSnapshot) => {
     if (!disposed) options.update(snapshot);
@@ -155,7 +157,9 @@ export function createSearchController(options: {
   }
 
   function change(value: string) {
-    const first = query === "" || value === "";
+    const now = Date.now();
+    const leading = now - lastKey >= COALESCE_MS;
+    lastKey = now;
     query = value;
     retried = false;
     clear();
@@ -163,9 +167,10 @@ export function createSearchController(options: {
     settledContext = null;
     received = false;
     publish(retained());
-    // The first character after an idle field answers at once; inside a burst
-    // the requests coalesce.
-    if (!composing && !disposed) debounce = setTimeout(() => void send(), first ? 0 : COALESCE_MS);
+    // The key handler only schedules: the first key of a burst is asked on the
+    // next turn, and inside a burst the requests coalesce.
+    if (!composing && !disposed)
+      debounce = setTimeout(() => void send(), leading ? 0 : COALESCE_MS);
   }
 
   return {
