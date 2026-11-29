@@ -10,9 +10,9 @@ use zephium_core::resources::MAX_MEDIA_DIMENSION;
 
 pub(crate) const MAX_ICON_DECODED_SIDE: u32 = 1024;
 pub(crate) const MAX_ICON_DECODE_ALLOC: u64 = 16 * 1024 * 1024;
-/// Pixels a picture may decode to: a large display's screenful.
+/// Reject oversized dimensions before allocating any pixels.
 pub(crate) const MAX_PICTURE_PIXELS: u64 = 3840 * 2400;
-pub(crate) const MAX_PICTURE_DECODE_ALLOC: u64 = 48 * 1024 * 1024;
+pub(crate) const MAX_PICTURE_DECODE_ALLOC: u64 = 8 * 1024 * 1024;
 /// A tab preview's bounds.
 pub(crate) const PICTURE_SIDE: u32 = 480;
 pub(crate) const MAX_PICTURE_BYTES: usize = zephium_core::home::MAX_HOME_PICTURE_BYTES;
@@ -98,7 +98,7 @@ pub(crate) fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
     reader.limits(limits);
     let decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if !picture_dimensions(width, height) {
+    if !picture_dimensions(width, height) || decoder.total_bytes() > MAX_PICTURE_DECODE_ALLOC {
         return None;
     }
     let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
@@ -208,6 +208,19 @@ mod tests {
             assert_eq!(decoded.width(), PICTURE_SIDE, "{format:?}");
             assert!(decoded.height() <= PICTURE_SIDE);
         }
+    }
+
+    #[test]
+    fn an_image_over_the_decoded_byte_budget_is_refused_before_scaling() {
+        let input = png(1920, 1200);
+        assert!(input.len() < zephium_map_driver::media::MAX_PICTURE_BYTES);
+        assert!(picture_dimensions(1920, 1200));
+        assert!(picture(&input).is_none());
+        let thumbnail = picture(&png(1920, 1080)).unwrap();
+        let decoded = image::load_from_memory(&thumbnail).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (480, 270));
+        assert!(thumbnail.len() <= MAX_PICTURE_BYTES);
+        println!("1920x1080 RGBA -> 480x270 JPEG: {} bytes", thumbnail.len());
     }
 
     #[test]

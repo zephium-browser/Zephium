@@ -617,8 +617,8 @@ use zephium_core::permissions::{PagePermissionRequestId, PagePermissionRequestSe
 use zephium_core::ports::engine::{
     ContentScope, DiscardProbeId, DocumentReadId, Engine, EngineEvent, HistoryRequestId,
     NativeDispatch, NavigationPresentationId, NavigationRequestId, Partition,
-    ProfileDataErasureOutcome, Shortcut, StageMotion, UserContent, UserContentGeneration,
-    ZoomRequestId,
+    ProfileDataErasureOutcome, Shortcut, StageMotion, TabPreviewTarget, TabPreviewTiming,
+    UserContent, UserContentGeneration, ZoomRequestId,
 };
 use zephium_core::runtime_security::RuntimeSecurityAdvisories;
 use zephium_core::split::Pane;
@@ -1366,87 +1366,76 @@ fn dispatch_layout_turn(
 ) -> bool {
     let next_dispatch = dispatch.clone();
     dispatch(Box::new(move || {
-        let mut host_admission_failed = false;
-        for update in updates.take_batch() {
-            if !lock_retirement_gate(&retirement).allows_item_tokens(&update.item_tokens) {
-                continue;
-            }
-            let host_item_tokens = update.item_tokens.clone();
-            let motion = motion.clone();
-            let application_retirement = retirement.clone();
-            let application_delivery = event_delivery.clone();
-            let application_fatal = fatal.clone();
-            let admitted = host::try_with(move |host| {
-                // A coalesced layout can occupy a queue position before capture.
-                let preview = update
-                    .tab_preview
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
-                if let Some(preview) = preview {
-                    preview.capture(host);
+        let rejected = (
+            updates.clone(),
+            retirement.clone(),
+            event_delivery.clone(),
+            fatal.clone(),
+        );
+        if !host::try_with(move |host| {
+            // Leave the batch visible to preview admission until the host owns placement.
+            for update in updates.take_batch() {
+                if !lock_retirement_gate(&retirement).allows_item_tokens(&update.item_tokens) {
+                    continue;
                 }
-                if host_item_tokens
-                    .iter()
-                    .all(|(_, token)| token.load(Ordering::Acquire))
-                {
-                    // A hint belongs to the first layout of its window that
-                    // is actually applied, however many were coalesced first.
-                    let hint = motion
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(&update.window);
-                    let applied = host.set_content(update.window, update.tree, update.region, hint);
-                    #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    if let Some(id) = update.focus.filter(|_| applied) {
-                        if !host.focus_page(id) {
-                            eprintln!("engine: a page was in no window to take the keyboard");
+                let applied = update.apply(
+                    host,
+                    |host, window, tree, region, focus| {
+                        let hint = motion
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&window);
+                        let applied = host.set_content(window, tree, region, hint);
+                        #[cfg(any(target_os = "macos", target_os = "windows"))]
+                        if let Some(id) = focus.filter(|_| applied) {
+                            if !host.focus_page(id) {
+                                eprintln!("engine: a page was in no window to take the keyboard");
+                            }
                         }
-                    }
-                    let _ = require_native_layout_application(
-                        applied,
-                        &application_delivery,
-                        &application_retirement,
-                        &application_fatal,
-                    );
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                        let _ = focus;
+                        applied
+                    },
+                    TabPreviewRequest::capture,
+                );
+                if !require_native_layout_application(applied, &event_delivery, &retirement, &fatal)
+                {
+                    updates.reject_scheduled();
+                    return;
                 }
-            });
-            if !admitted
-                && lock_retirement_gate(&retirement).allows_item_tokens(&update.item_tokens)
+            }
+            if updates.finish_batch()
+                && !dispatch_layout_turn(
+                    next_dispatch,
+                    updates.clone(),
+                    motion,
+                    retirement.clone(),
+                    event_delivery.clone(),
+                    fatal.clone(),
+                )
             {
+                updates.reject_scheduled();
+                fail_native_host_admission(
+                    &event_delivery,
+                    &retirement,
+                    &fatal,
+                    "coalesced content layout was rejected by the main event loop",
+                );
+            }
+        }) {
+            let (updates, retirement, event_delivery, fatal) = rejected;
+            let rejected = updates.reject_scheduled();
+            let applicable = rejected.values().any(|update| {
+                lock_retirement_gate(&retirement).allows_item_tokens(&update.item_tokens)
+            });
+            if applicable {
                 fail_native_host_admission(
                     &event_delivery,
                     &retirement,
                     &fatal,
                     "content layout was not admitted by the engine host",
                 );
-                host_admission_failed = true;
-                break;
             }
-        }
-
-        if host_admission_failed {
-            updates.reject_scheduled();
-            return;
-        }
-
-        if updates.finish_batch()
-            && !dispatch_layout_turn(
-                next_dispatch,
-                updates.clone(),
-                motion.clone(),
-                retirement.clone(),
-                event_delivery.clone(),
-                fatal.clone(),
-            )
-        {
-            updates.reject_scheduled();
-            fail_native_host_admission(
-                &event_delivery,
-                &retirement,
-                &fatal,
-                "coalesced content layout was rejected by the main event loop",
-            );
         }
     }))
 }
@@ -1691,38 +1680,61 @@ fn valid_page_zoom(scale: f64) -> bool {
 type StageMotionHints = Arc<Mutex<HashMap<WindowId, StageMotion>>>;
 
 type TabPreviewCompletion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
-type TabPreviewCapture = (ItemId, String, TabPreviewCompletion);
+type TabPreviewCapture = (TabPreviewTarget, TabPreviewCompletion);
 type TabPreviewSlot = Arc<Mutex<Option<Arc<TabPreviewRequest>>>>;
 
 struct TabPreviewRequest(Mutex<Option<TabPreviewCapture>>);
 
 impl TabPreviewRequest {
+    fn schedule(
+        target: TabPreviewTarget,
+        done: TabPreviewCompletion,
+        departures: &TabPreviewSlot,
+    ) -> Arc<Self> {
+        let departing = target.timing == TabPreviewTiming::BeforeLayout;
+        let request = Arc::new(Self(Mutex::new(Some((target, done)))));
+        if departing {
+            let previous = departures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(request.clone());
+            drop(previous);
+        }
+        request
+    }
+
     fn take(&self) -> Option<TabPreviewCapture> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     fn capture(&self, host: &mut host::EngineHost) {
-        if let Some((id, url, done)) = self.take() {
+        if let Some((target, done)) = self.take() {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            host.capture_tab_preview(id, url, done);
+            host.capture_tab_preview(target, done);
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
-                let _ = (host, id, url);
+                let _ = (host, target);
                 done(None);
             }
         }
     }
 
     fn refuse(&self) {
-        if let Some((_, _, done)) = self.take() {
+        if let Some((_, done)) = self.take() {
             done(None);
         }
     }
 }
 
+impl Drop for TabPreviewRequest {
+    fn drop(&mut self) {
+        self.refuse();
+    }
+}
+
 /// A replacement keeps the focus of the layout it replaces while it still
 /// shows that page; one that hides or removes it drops the focus.
-fn carry_layout_focus(replaced: &PendingLayout, replacement: &mut PendingLayout) {
+fn carry_layout_work(replaced: &PendingLayout, replacement: &mut PendingLayout) {
     replacement.focus = replacement.focus.or(replaced.focus.filter(|id| {
         replacement.region.is_some()
             && replacement
@@ -1730,6 +1742,9 @@ fn carry_layout_focus(replaced: &PendingLayout, replacement: &mut PendingLayout)
                 .as_ref()
                 .is_some_and(|tree| tree.tabs().contains(id))
     }));
+    replacement
+        .preview_after
+        .clone_from(&replaced.preview_after);
 }
 
 struct PendingLayout {
@@ -1738,8 +1753,74 @@ struct PendingLayout {
     region: Option<Rect>,
     item_tokens: Vec<(ItemId, Arc<AtomicBool>)>,
     tab_preview: TabPreviewSlot,
+    preview_after: Option<(ItemId, Arc<TabPreviewRequest>)>,
     /// A page that takes the keyboard once this layout has placed it.
     focus: Option<ItemId>,
+}
+
+fn defer_preview_to_placement(
+    updates: &layout_queue::LatestLayouts<PendingLayout>,
+    window: WindowId,
+    id: ItemId,
+    request: &Arc<TabPreviewRequest>,
+) -> bool {
+    let mut previous = None;
+    let deferred = updates.amend(|layout| {
+        if layout.window != window {
+            return false;
+        }
+        previous = layout.preview_after.replace((id, request.clone()));
+        true
+    });
+    drop(previous);
+    deferred
+}
+
+impl PendingLayout {
+    fn apply<H>(
+        self,
+        host: &mut H,
+        place: impl FnOnce(&mut H, WindowId, Option<Pane>, Option<Rect>, Option<ItemId>) -> bool,
+        capture: impl Fn(&TabPreviewRequest, &mut H),
+    ) -> bool {
+        let departed = {
+            let mut slot = self.tab_preview.lock().unwrap_or_else(|e| e.into_inner());
+            let matches_window = slot.as_ref().is_some_and(|request| {
+                request
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|(target, _)| {
+                        target.timing == TabPreviewTiming::BeforeLayout
+                            && target.window == self.window
+                    })
+            });
+            matches_window.then(|| slot.take()).flatten()
+        };
+        if let Some(departed) = departed {
+            capture(&departed, host);
+        }
+        if self
+            .item_tokens
+            .iter()
+            .any(|(_, token)| !token.load(Ordering::Acquire))
+        {
+            return true;
+        }
+        let applied = place(host, self.window, self.tree, self.region, self.focus);
+        if let Some((id, request)) = self.preview_after {
+            if applied
+                && self
+                    .item_tokens
+                    .iter()
+                    .any(|(item, token)| *item == id && token.load(Ordering::Acquire))
+            {
+                capture(&request, host);
+            }
+        }
+        applied
+    }
 }
 
 /// Install on the main thread at startup. macOS and Windows attach child
@@ -2413,18 +2494,20 @@ pub fn page_mute_supported() -> bool {
 }
 
 impl Engine for WebviewEngine {
-    fn capture_tab_preview(
-        &self,
-        id: ItemId,
-        url: String,
-        done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
-    ) {
-        let request = Arc::new(TabPreviewRequest(Mutex::new(Some((id, url, done)))));
-        *self.tab_preview.lock().unwrap_or_else(|e| e.into_inner()) = Some(request.clone());
+    fn capture_tab_preview(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {
+        let (window, id, timing) = (target.window, target.id, target.timing);
+        let request = TabPreviewRequest::schedule(target, done, &self.tab_preview);
+        let updates = self.layout_updates.clone();
         self.answer_on_host(
             request,
             |request| request.refuse(),
-            |host, request| request.capture(host),
+            move |host, request| {
+                if timing != TabPreviewTiming::AfterLayout
+                    || !defer_preview_to_placement(&updates, window, id, &request)
+                {
+                    request.capture(host);
+                }
+            },
         );
     }
 
@@ -3317,11 +3400,12 @@ impl Engine for WebviewEngine {
             region,
             item_tokens,
             tab_preview: self.tab_preview.clone(),
+            preview_after: None,
             focus: None,
         };
         match self
             .layout_updates
-            .submit_with(window, update, carry_layout_focus)
+            .submit_with(window, update, carry_layout_work)
         {
             layout_queue::Submit::Coalesced => NativeDispatch::Scheduled,
             layout_queue::Submit::Full => {
@@ -4150,6 +4234,7 @@ mod tests {
             region,
             item_tokens: Vec::new(),
             tab_preview: preview.clone(),
+            preview_after: None,
             focus: None,
         };
         let shown = || Some(Rect::new(0., 0., 800., 600.));
@@ -4171,7 +4256,7 @@ mod tests {
         updates.submit_with(
             1,
             layout(Some(Pane::leaf(page)), shown()),
-            carry_layout_focus,
+            carry_layout_work,
         );
         assert_eq!(drained(&updates), vec![Some(page)]);
 
@@ -4182,54 +4267,89 @@ mod tests {
         ] {
             updates.submit(1, layout(Some(Pane::leaf(page)), shown()));
             assert!(focus_page(&updates));
-            updates.submit_with(1, layout(tree, region), carry_layout_focus);
+            updates.submit_with(1, layout(tree, region), carry_layout_work);
             assert_eq!(drained(&updates), vec![None]);
         }
     }
 
     #[test]
-    fn coalesced_layout_observes_capture_submitted_after_its_queue_position() {
+    fn queued_layout_waits_for_exact_reveal_and_places_incoming_tab_before_capture() {
         let updates = test_layout_updates();
-        let preview = TabPreviewSlot::default();
-        let layout = |id| PendingLayout {
-            window: 1,
-            tree: Some(Pane::leaf(id)),
-            region: Some(Rect::new(0., 0., 800., 600.)),
-            item_tokens: Vec::new(),
-            tab_preview: preview.clone(),
-            focus: None,
-        };
+        let slot = TabPreviewSlot::default();
         let outgoing = ItemId::from(1);
         let incoming = ItemId::from(2);
+        let navigation = NavigationPresentationId::from_raw(9);
+        let layout = |window, id| PendingLayout {
+            window,
+            tree: Some(Pane::leaf(id)),
+            region: Some(Rect::new(0., 0., 800., 600.)),
+            item_tokens: vec![(id, Arc::new(AtomicBool::new(true)))],
+            tab_preview: slot.clone(),
+            preview_after: None,
+            focus: None,
+        };
+        let completions = Arc::new(Mutex::new(Vec::new()));
+        let complete = completions.clone();
+        let request = TabPreviewRequest::schedule(
+            TabPreviewTarget {
+                window: 2,
+                id: incoming,
+                url: "https://example.test/".into(),
+                navigation: Some(navigation),
+                timing: TabPreviewTiming::AfterLayout,
+            },
+            Box::new(move |bytes| complete.lock().unwrap().push(bytes)),
+            &slot,
+        );
+
+        let place = |stage: &mut (ItemId, Option<NavigationPresentationId>),
+                     _,
+                     tree: Option<Pane>,
+                     _,
+                     _| {
+            stage.0 = tree.unwrap().tabs()[0];
+            true
+        };
+        let capture =
+            |request: &TabPreviewRequest,
+             stage: &mut (ItemId, Option<NavigationPresentationId>)| {
+                let (target, done) = request.take().unwrap();
+                assert_eq!(stage.0, target.id);
+                assert_eq!(stage.1, target.navigation);
+                done(Some(vec![1]));
+            };
+        let mut stage = (outgoing, None);
         assert_eq!(
-            updates.submit(1, layout(outgoing)),
+            updates.submit(1, layout(1, outgoing)),
             layout_queue::Submit::Schedule
         );
-        let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let completed = completions.clone();
-        let request = Arc::new(TabPreviewRequest(Mutex::new(Some((
-            outgoing,
-            "https://example.test/".into(),
-            Box::new(move |_| {
-                completed.fetch_add(1, Ordering::SeqCst);
-            }),
-        )))));
-        *preview.lock().unwrap() = Some(request.clone());
         assert_eq!(
-            updates.submit(1, layout(incoming)),
+            updates.submit(2, layout(2, incoming)),
             layout_queue::Submit::Coalesced
         );
-        let update = updates.take_batch().pop().unwrap();
-        let pending = update.tab_preview.lock().unwrap().take().unwrap();
-        let (id, _, done) = pending.take().unwrap();
-        assert_eq!(id, outgoing);
-        assert_eq!(update.tree.unwrap().tabs(), vec![incoming]);
-        request.refuse();
-        assert_eq!(completions.load(Ordering::SeqCst), 0);
-        done(None);
-        assert_eq!(completions.load(Ordering::SeqCst), 1);
-        assert!(request.take().is_none());
+        for pending in updates.take_batch() {
+            assert!(pending.apply(&mut stage, place, capture));
+        }
         assert!(!updates.finish_batch());
+        assert!(completions.lock().unwrap().is_empty());
+
+        assert_eq!(
+            updates.submit(2, layout(2, incoming)),
+            layout_queue::Submit::Schedule
+        );
+        stage.1 = Some(navigation);
+        assert!(defer_preview_to_placement(&updates, 2, incoming, &request));
+        assert_eq!(
+            updates.submit_with(2, layout(2, incoming), carry_layout_work),
+            layout_queue::Submit::Coalesced
+        );
+        assert!(completions.lock().unwrap().is_empty());
+        for pending in updates.take_batch() {
+            assert!(pending.apply(&mut stage, place, capture));
+        }
+        assert!(!updates.finish_batch());
+        request.refuse();
+        assert_eq!(*completions.lock().unwrap(), [Some(vec![1])]);
     }
 
     #[cfg(target_os = "macos")]

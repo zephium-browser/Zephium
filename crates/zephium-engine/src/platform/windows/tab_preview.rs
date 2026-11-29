@@ -57,7 +57,7 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
                     .ok();
                 }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    preview_image::thumbnail(bytes, (width, height))
+                    preview_image::thumbnail(bytes)
                 }))
                 .ok()
                 .flatten();

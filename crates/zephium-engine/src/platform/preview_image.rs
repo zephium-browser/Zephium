@@ -16,8 +16,8 @@ pub(crate) fn input_dimensions(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= INPUT_PIXELS
 }
 
-pub(crate) fn thumbnail(jpeg: Vec<u8>, expected: (u32, u32)) -> Option<Vec<u8>> {
-    if jpeg.len() > RAW_BYTES || !input_dimensions(expected.0, expected.1) {
+pub(crate) fn thumbnail(jpeg: Vec<u8>) -> Option<Vec<u8>> {
+    if jpeg.len() > RAW_BYTES {
         return None;
     }
     let mut reader = ImageReader::with_format(Cursor::new(jpeg.as_slice()), ImageFormat::Jpeg);
@@ -27,23 +27,21 @@ pub(crate) fn thumbnail(jpeg: Vec<u8>, expected: (u32, u32)) -> Option<Vec<u8>> 
     limits.max_alloc = Some(DECODE_BYTES);
     reader.limits(limits);
     let decoder = reader.into_decoder().ok()?;
-    if image::ImageDecoder::dimensions(&decoder) != expected {
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if !input_dimensions(width, height) {
         return None;
     }
     let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     drop(jpeg);
     let small = decoded.thumbnail(OUTPUT_SIDE, OUTPUT_SIDE).to_rgb8();
     drop(decoded);
-    let mut output = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 80)
-        .encode(
-            small.as_raw(),
-            small.width(),
-            small.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .ok()?;
-    (output.len() <= OUTPUT_BYTES).then_some(output)
+    [80, 60, 35].into_iter().find_map(|quality| {
+        let mut output = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
+            .encode_image(&small)
+            .ok()?;
+        (output.len() <= OUTPUT_BYTES).then_some(output)
+    })
 }
 
 #[cfg(test)]
@@ -56,13 +54,12 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
             .encode_image(&source)
             .unwrap();
-        assert!(thumbnail(jpeg.clone(), (800, 1200)).is_none());
-        let preview = thumbnail(jpeg, (1200, 800)).unwrap();
+        let preview = thumbnail(jpeg).unwrap();
         let decoded = image::load_from_memory(&preview).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (480, 320));
         assert_eq!(image::guess_format(&preview).unwrap(), ImageFormat::Jpeg);
-        assert!(thumbnail(vec![0; 10], (1200, 800)).is_none());
-        assert!(thumbnail(vec![0; RAW_BYTES + 1], (1200, 800)).is_none());
+        assert!(thumbnail(vec![0; 10]).is_none());
+        assert!(thumbnail(vec![0; RAW_BYTES + 1]).is_none());
         assert!(!input_dimensions(4096, 4096));
         assert!(!input_dimensions(0, 10));
     }

@@ -201,6 +201,21 @@ impl NavigationPresentationId {
     }
 }
 
+pub struct TabPreviewTarget {
+    pub window: WindowId,
+    pub id: ItemId,
+    pub url: String,
+    pub navigation: Option<NavigationPresentationId>,
+    pub timing: TabPreviewTiming,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabPreviewTiming {
+    BeforeLayout,
+    AfterLayout,
+    Background,
+}
+
 impl NativeDispatch {
     pub fn from_scheduled(scheduled: bool) -> Self {
         if scheduled {
@@ -935,8 +950,7 @@ pub trait Engine {
     }
     fn capture_tab_preview(
         &self,
-        _id: ItemId,
-        _url: String,
+        _target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) {
         done(None);

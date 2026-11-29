@@ -17,6 +17,7 @@ import {
   fitIcon,
   fitId,
   fitPicture,
+  fitPreview,
   MAX_ACTIONS,
   MAX_ALSO,
   MAX_CHILDREN,
@@ -253,6 +254,7 @@ function page(
     from: origin(entry),
     icon: (entry.open ? tab?.icon : null) ?? marks.get(host) ?? null,
     picture: fitPicture(entry.picture),
+    preview: fitPreview(entry.preview),
   };
 }
 
@@ -357,6 +359,7 @@ function entry(
       icon: mark,
       tab: one?.tab ?? null,
       picture: one?.picture ?? null,
+      preview: one?.preview ?? null,
     } satisfies Address;
   }
   const asked = {
@@ -374,7 +377,12 @@ function entry(
         fitIcon(search.also?.[index]?.icon) ??
         shown.find((one) => one.from?.kind === "result" && one.from.result === `${index}`)?.icon ??
         null,
-      picture: fitPicture(search.also?.[index]?.picture),
+      picture:
+        fitPicture(search.also?.[index]?.picture) ??
+        shown.find((one) => one.from?.kind === "result" && one.from.result === `${index}`)
+          ?.picture ??
+        null,
+      preview: fitPreview(search.also?.[index]?.preview),
     })),
     pages: shown,
   };

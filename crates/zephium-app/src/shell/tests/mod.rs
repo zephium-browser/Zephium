@@ -539,7 +539,12 @@ impl Engine for FakeEngine {
     ) {
         self.site_permissions(profile, done);
     }
-    fn capture_tab_preview(&self, id: ItemId, _url: String, done: HeldTabPreview) {
+    fn capture_tab_preview(
+        &self,
+        target: zephium_core::ports::engine::TabPreviewTarget,
+        done: HeldTabPreview,
+    ) {
+        let id = target.id;
         self.log(format!("capture-preview {id}"));
         self.tab_preview_completions.lock().unwrap().push(done);
     }

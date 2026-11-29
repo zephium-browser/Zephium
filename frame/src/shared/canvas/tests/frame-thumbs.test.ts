@@ -69,11 +69,51 @@ test("only ordinary media pictures request a width; native frames retain their P
   expect(thumbSrc(media, 224)).toBe(`${media}?w=224`);
   expect(thumbSrc(`${media}?v=2`, 224)).toBe(`${media}?v=2&w=224`);
   expect(thumbSrc(frame(1), 288)).toBe(frame(1));
+  const desk = "zephium-media://localhost/desk/profile/desk/name?v=1";
+  const link = "http://zephium-media.localhost/link/profile/desk/5";
+  expect(thumbSrc(desk, 288)).toBe(desk);
+  expect(thumbSrc(link, 288)).toBe(link);
   expect(thumbSrc("zephium-media://localhost/frame/a/b/1", 288)).toBe(
     "zephium-media://localhost/frame/a/b/1",
   );
   expect(thumbSrc("data:image/png;base64,AAAA", 224)).toBe("data:image/png;base64,AAAA");
   expect(thumbSrc("https://example.com/a.png", 224)).toBe("https://example.com/a.png");
+});
+
+test("a link retry is neither drawn nor cached as a missing picture", async () => {
+  const link = "zephium-media://localhost/link/profile/desk/7";
+  let busy = true;
+  vi.stubGlobal(
+    "Image",
+    class {
+      src = "";
+      naturalWidth = 0;
+      naturalHeight = 0;
+      async decode() {
+        this.naturalWidth = busy ? 481 : 16;
+        this.naturalHeight = 1;
+      }
+    },
+  );
+  const { thumbnail } = await import("../frame-thumbs");
+  const target = canvas();
+  const element = target as unknown as HTMLCanvasElement;
+  const onmissing = vi.fn();
+  const onretry = vi.fn();
+  const action = thumbnail(element, { url: link, width: 40, onmissing, onretry });
+  await settle();
+  expect(onretry).toHaveBeenCalledOnce();
+  expect(onmissing).not.toHaveBeenCalled();
+  expect(target.drawImage).not.toHaveBeenCalled();
+  expect(scratch).not.toHaveBeenCalled();
+
+  busy = false;
+  action.destroy();
+  const again = thumbnail(element, { url: link, width: 40, onmissing, onretry });
+  await settle();
+  expect(target.width).toBe(16);
+  expect(target.drawImage).toHaveBeenCalledOnce();
+  again.destroy();
 });
 
 test("a native generation decodes once across display widths, without scratch or JPEG resize", async () => {
