@@ -2285,11 +2285,25 @@
       ),
     });
   }
+  const TYPED = "input, textarea, select, [contenteditable], [role='dialog']";
+  let environment = $state<HTMLElement>();
+  /**
+   * Single keys belong to the desk only once the person last pressed or focused
+   * something on it, since the window last had focus. A press or focus anywhere
+   * else, such as the field, and the window going inactive take them back, so
+   * words meant for the field never fire a tool.
+   */
+  let keysOwned = false;
+  function claimKeys(event: Event) {
+    const target = event.target instanceof Element ? event.target : null;
+    keysOwned = !!target && !!environment?.contains(target) && !target.closest(TYPED);
+  }
   /** The bar's keys: V and H pick the pointer, N and A open their panels, / goes to the ask. */
   function toolKeys(event: KeyboardEvent) {
+    if (!keysOwned) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable], [role='dialog']")) return;
+    if (target?.closest(TYPED) || document.activeElement?.closest(TYPED)) return;
     if (!snapshot || pane || lifted || takeover || agentSheet) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
@@ -2865,8 +2879,14 @@
     {/if}
   </div>
 {/snippet}
-<svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
-<div class="environment">
+<svelte:window
+  onbeforeunload={abandonTakeover}
+  onkeydown={toolKeys}
+  onpointerdowncapture={claimKeys}
+  onfocusin={claimKeys}
+  onblur={() => (keysOwned = false)}
+/>
+<div class="environment" bind:this={environment}>
   <div class="canvas-card" bind:this={cardHost}>
     {#if snapshot}{#key snapshot.id}
         <LazyView
