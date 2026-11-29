@@ -9,7 +9,7 @@
   import { cardId } from "../../lib/map/layout";
   import { day, glanceOf } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
-  import Plate from "./Plate.svelte";
+  import Wash from "./Wash.svelte";
 
   let {
     host,
@@ -164,13 +164,7 @@
 
 {#snippet leadPicture()}
   {#if lead}<span class="image lead" style:aspect-ratio="16 / 9">
-      <Plate
-        {image}
-        name={destination.site}
-        host={destination.host}
-        colour={destination.colour}
-        mark={36}
-      />
+      <Wash colour={destination.colour} />
       <img
         src={lead}
         alt=""

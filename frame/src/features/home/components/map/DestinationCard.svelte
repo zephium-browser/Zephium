@@ -9,7 +9,7 @@
   import { LEAD_SUBS, MAP } from "../../lib/map/size";
   import { day, factRow, glanceOf } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
-  import Plate from "./Plate.svelte";
+  import Wash from "./Wash.svelte";
 
   let {
     host,
@@ -85,13 +85,7 @@
   onpointerleave={() => host.onCard(false)}
 >
   {#if picture}<span class="picture">
-      <Plate
-        {image}
-        name={destination.site}
-        host={destination.host}
-        colour={destination.colour}
-        mark={32}
-      />
+      <Wash colour={destination.colour} />
       <img
         src={picture}
         alt=""
