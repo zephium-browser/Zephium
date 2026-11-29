@@ -301,6 +301,7 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
     if unsafe { ResumeThread(handle(&thread)) } != 1 {
         return Err(Failure::Spawn);
     }
+    let log = spec.log;
     let (tx, exit) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("agent-exit".into())
@@ -309,7 +310,11 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
             let res = unsafe { WaitForSingleObject(handle(&process), INFINITE) } == WAIT_OBJECT_0
                 && unsafe { GetExitCodeProcess(handle(&process), &mut code) }.is_ok();
             let _ = tx.send(if res {
-                Ok(ExitStatus::from_raw(code))
+                let status = ExitStatus::from_raw(code);
+                if let Some(log) = log {
+                    log.exit(status);
+                }
+                Ok(status)
             } else {
                 Err(Failure::Spawn)
             });

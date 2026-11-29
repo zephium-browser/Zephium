@@ -32,6 +32,7 @@ const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) type Reader = Box<dyn AsyncRead + Send + Unpin>;
 pub(crate) type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 pub(crate) struct Command {
+    pub log: Option<crate::diagnostics::SessionLog>,
     #[cfg(target_os = "macos")]
     pub group_record: Option<PathBuf>,
     pub program: PathBuf,

@@ -78,6 +78,53 @@ pub fn responsibility_disclaimed() -> bool {
     disclaim().is_some()
 }
 
+fn watch_exit(pid: i32) -> io::Result<OwnedFd> {
+    let fd = unsafe { libc::kqueue() };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+    let change = libc::kevent {
+        ident: pid as _,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT | libc::NOTE_EXITSTATUS,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    if unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(queue)
+}
+
+fn wait_exit(queue: OwnedFd) -> io::Result<ExitStatus> {
+    loop {
+        let mut event = std::mem::MaybeUninit::uninit();
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                event.as_mut_ptr(),
+                1,
+                std::ptr::null(),
+            )
+        } == 1
+        {
+            let event = unsafe { event.assume_init() };
+            if event.flags & libc::EV_ERROR != 0 {
+                return Err(io::Error::from_raw_os_error(event.data as i32));
+            }
+            return Ok(ExitStatus::from_raw(event.data as i32));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 pub(super) struct Tree {
     pid: i32,
     record: Option<std::path::PathBuf>,
@@ -86,42 +133,26 @@ pub(super) struct Tree {
     exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
 }
 impl Tree {
-    fn new(pid: i32) -> Result<Self, Failure> {
+    fn new(pid: i32, log: Option<crate::diagnostics::SessionLog>) -> Result<Self, Failure> {
         let (tx, exited) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let (done, reaped) = tokio::sync::oneshot::channel();
-        // WNOWAIT pins the process group identity through final escalation.
-        let worker = std::thread::Builder::new()
-            .name("agent-exit".into())
-            .spawn(move || {
-                let result = loop {
-                    let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
-                    if unsafe {
-                        libc::waitid(
-                            libc::P_PID,
-                            pid as _,
-                            &mut info,
-                            libc::WEXITED | libc::WNOWAIT,
-                        )
-                    } == 0
-                    {
-                        let status = unsafe { info.si_status() };
-                        break Ok(ExitStatus::from_raw(if info.si_code == libc::CLD_EXITED {
-                            status << 8
-                        } else {
-                            status
-                        }));
+        // Register while suspended. NOTE_EXIT ignores job-control stops and leaves
+        // the leader unreaped until the group has received its final signal.
+        let worker = watch_exit(pid).and_then(|queue| {
+            std::thread::Builder::new()
+                .name("agent-exit".into())
+                .spawn(move || {
+                    let result = wait_exit(queue);
+                    if let (Some(log), Ok(status)) = (log, &result) {
+                        log.exit(*status);
                     }
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        break Err(error);
-                    }
-                };
-                let _ = tx.send(result);
-                let _ = released.recv();
-                reap(pid);
-                let _ = done.send(());
-            });
+                    let _ = tx.send(result);
+                    let _ = released.recv();
+                    reap(pid);
+                    let _ = done.send(());
+                })
+        });
         if worker.is_err() {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             reap(pid);
@@ -176,6 +207,7 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
         &spec.args,
         &spec.env,
         spec.group_record.as_deref(),
+        spec.log,
     )
 }
 pub(super) fn spawn_program(
@@ -184,6 +216,7 @@ pub(super) fn spawn_program(
     arguments: &[OsString],
     environment: &[(OsString, OsString)],
     record: Option<&Path>,
+    log: Option<crate::diagnostics::SessionLog>,
 ) -> Result<super::Pipes, Failure> {
     let helper = record
         .is_none()
@@ -229,11 +262,7 @@ pub(super) fn spawn_program(
         | libc::POSIX_SPAWN_SETPGROUP
         | libc::POSIX_SPAWN_SETSIGMASK
         | libc::POSIX_SPAWN_SETSIGDEF
-        | if record.is_some() {
-            libc::POSIX_SPAWN_START_SUSPENDED
-        } else {
-            0
-        };
+        | libc::POSIX_SPAWN_START_SUSPENDED;
     checked(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as i16) })?;
     checked(unsafe { libc::posix_spawnattr_setpgroup(&mut attributes.0, 0) })?;
     let mut empty = unsafe { std::mem::zeroed::<libc::sigset_t>() };
@@ -277,16 +306,16 @@ pub(super) fn spawn_program(
     if pid <= 0 {
         return Err(Failure::Spawn);
     }
-    let mut tree = Tree::new(pid)?;
+    let mut tree = Tree::new(pid, log)?;
     if let Some(path) = record {
         super::groups::record(path, pid).map_err(|_| Failure::Spawn)?;
         tree.record = Some(path.to_owned());
         if helper.is_some() {
             super::groups::register_helper(pid).map_err(|_| Failure::Spawn)?;
         }
-        if unsafe { libc::kill(pid, libc::SIGCONT) } != 0 {
-            return Err(Failure::Spawn);
-        }
+    }
+    if unsafe { libc::kill(pid, libc::SIGCONT) } != 0 {
+        return Err(Failure::Spawn);
     }
     Ok(super::Pipes {
         tree,

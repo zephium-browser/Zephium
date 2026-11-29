@@ -45,7 +45,7 @@ impl Helpers {
     fn shutdown(&self) {
         let mut state = self.groups.lock().expect("helper groups");
         if let Some(groups) = state.take() {
-            // Tree's WNOWAIT hold ends only after forget_helper acquires this lock.
+            // Tree's hold on the unreaped leader ends only after forget_helper acquires this lock.
             for pid in groups {
                 unsafe {
                     libc::killpg(pid, libc::SIGKILL);
