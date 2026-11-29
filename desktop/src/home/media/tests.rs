@@ -232,7 +232,7 @@ fn shell(sent: Sent) -> Dispatch {
 /// What the shell was sent, the lines written and the rasters read.
 type Searched = (Vec<(&'static str, Vec<String>)>, Vec<String>, usize);
 
-fn search_acme(private: bool) -> Searched {
+fn search_acme(query: &str, private: bool) -> Searched {
     let runtime = runtime();
     let sent: Sent = Arc::default();
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -257,7 +257,7 @@ fn search_acme(private: bool) -> Searched {
         clock: Arc::new(SystemClock::new()),
     };
     let request = MapRequest {
-        query: "acme".into(),
+        query: query.into(),
         engine: SearchEngine::DuckDuckGo,
         session_id: 11,
         profile: "p".into(),
@@ -267,7 +267,7 @@ fn search_acme(private: bool) -> Searched {
     host.maps().insert(
         MapId(11),
         LiveMap {
-            private: false,
+            private,
             search: SearchId(11),
             window: 1,
             profile: ProfileId::generate(),
@@ -288,7 +288,7 @@ fn search_acme(private: bool) -> Searched {
 
 #[test]
 fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
-    let (sent, lines, rasters) = search_acme(false);
+    let (sent, lines, rasters) = search_acme("acme", false);
     assert!(
         sent.contains(&("icon", vec!["https://acme.com".into()])),
         "{sent:?}"
@@ -298,13 +298,21 @@ fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
         "{sent:?}"
     );
     assert!(sent.contains(&("picture", vec!["place-card-0".into()])));
+    assert!(
+        sent.contains(&("picture", vec!["destination-0".into()])),
+        "{sent:?}"
+    );
+    assert!(
+        sent.contains(&("picture", vec!["destination-card-0".into()])),
+        "{sent:?}"
+    );
     assert!(rasters >= 2);
     let line = lines[0].clone();
     assert!(
         line.starts_with("home: search outcome=done failure=none slots=read,"),
         "{line}"
     );
-    assert!(line.ends_with(" pictures=1 icons=1"), "{line}");
+    assert!(line.ends_with(" pictures=2 icons=1"), "{line}");
     let keys: Vec<&str> = line
         .split(' ')
         .skip(2)
@@ -350,8 +358,18 @@ fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
 }
 
 #[test]
+fn an_ordinary_search_reads_the_destinations_declared_icon_and_both_picture_sizes() {
+    let (sent, lines, _) = search_acme("how to identify wild berries", false);
+    assert!(sent.contains(&("icon", vec!["https://acme.com".into()])));
+    for node in ["destination-0", "destination-card-0"] {
+        assert!(sent.contains(&("picture", vec![node.into()])));
+    }
+    assert!(lines[0].contains("destinations=1 glances=1 failed_glances=0"));
+}
+
+#[test]
 fn a_private_search_reads_no_icon_or_picture_and_still_binds_its_nodes() {
-    let (sent, lines, rasters) = search_acme(true);
+    let (sent, lines, rasters) = search_acme("acme", true);
     assert_eq!(rasters, 0, "no raster request leaves a private map");
     assert!(
         sent.contains(&("marks", vec!["https://acme.com".into()])),
@@ -482,12 +500,12 @@ fn a_change_asks_each_host_of_its_nodes_once_within_the_search_bound() {
     let mut asked = 0;
     for host in 0..zephium_map_driver::media::MAX_ICON_HOSTS_PER_SEARCH + 5 {
         let origin = format!("https://h{host}.example.com");
-        let ask = IconAsk {
+        let mut ask = IconAsk {
             node: HomeNode::Also(u8::try_from(host % 8).unwrap()),
             candidates: icon_candidates(&tauri::Url::parse(&origin).unwrap(), None),
             origin,
         };
-        if plan.icon(&ask).is_ok_and(|planned| planned.fetch) {
+        if plan.icon(&mut ask).is_ok_and(|planned| planned.fetch) {
             asked += 1;
         }
     }

@@ -69,7 +69,22 @@ pub(super) fn search(
         .into(),
         1,
     );
+    let Some(url) = SearchEngine::Google.search(&query.text) else {
+        driver.outcome.failure = Some(EngineFailure::InvalidInput);
+        return driver.capture(None);
+    };
+    let page = io.results_page(Some((&url, synthetic_html(query))));
+    // Synthetic pages contain the legacy corpus's lead fixtures and stay-out sentinel.
+    let destinations = matches!(
+        page,
+        ResultsPage::Available {
+            synthetic: false,
+            ..
+        }
+    );
+    driver.results = Some(page);
     let config = Config {
+        destinations,
         session_id: io.session_id(),
         engine: SearchEngine::Google,
         now: io.now(),
@@ -100,6 +115,7 @@ pub(super) fn open(
 }
 
 struct Driver {
+    results: Option<ResultsPage>,
     outcome: Outcome,
     places: [Option<Place>; MAX_PLACES],
     lookups: usize,
@@ -113,6 +129,7 @@ struct Driver {
 impl Driver {
     fn new(query: &CorpusQuery) -> Self {
         Self {
+            results: None,
             outcome: Outcome::empty(query.label.kind),
             places: [None, None],
             lookups: 0,
@@ -255,8 +272,8 @@ impl Driver {
             return;
         }
         match effect {
-            Effect::LoadResults { id, url } => {
-                let result = match io.results_page(Some((&url, synthetic_html(query)))) {
+            Effect::LoadResults { id, .. } => {
+                let result = match self.results.take().unwrap_or(ResultsPage::Unavailable) {
                     ResultsPage::Available {
                         url,
                         bytes,
@@ -277,7 +294,8 @@ impl Driver {
                 max_bytes,
                 timeout,
             } => {
-                if matches!(query.label.kind, Kind::Instant | Kind::List)
+                if query.label.kind == Kind::Instant
+                    || (query.label.kind == Kind::List && self.outcome.synthetic_results)
                     || url.as_str() == PLACEHOLDER
                 {
                     self.outcome.failure = Some(EngineFailure::StayOutFetch);
@@ -353,6 +371,21 @@ impl Driver {
 
     fn emit(&mut self, event: MapEvent, io: &dyn BenchIo) {
         match event {
+            MapEvent::Destinations { list, .. } => {
+                self.outcome
+                    .stats
+                    .insert("destinations".into(), list.len() as u64);
+            }
+            MapEvent::Glance { .. } => {
+                *self.outcome.stats.entry("glances".into()).or_default() += 1
+            }
+            MapEvent::GlanceFailed { .. } => {
+                *self
+                    .outcome
+                    .stats
+                    .entry("glances_failed".into())
+                    .or_default() += 1
+            }
             MapEvent::Kind { kind } => self.outcome.kind = Kind::from(&kind),
             MapEvent::FirstLayer { layer } if !self.outcome.synthetic_results => {
                 self.outcome

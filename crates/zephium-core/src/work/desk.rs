@@ -1268,6 +1268,7 @@ pub struct DeskPageAdmission {
 
 #[derive(Clone, Default)]
 pub struct DeskTabClaims {
+    pub names: Vec<(WorkEnvironmentId, String)>,
     pub agreements: Vec<(ItemId, TabDesk)>,
     pub listed: Vec<(SpaceId, WorkEnvironmentId)>,
 }

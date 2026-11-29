@@ -3101,6 +3101,7 @@ mod tests {
         (46, 0xeb52a68fb02d32e9),
         (47, 0x1234f3e2d962276a),
         (48, 0x5ae3a326b7547674),
+        (49, 0x1c908370f29602a2),
     ];
 
     #[test]
@@ -4836,7 +4837,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(48));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(49));
     }
 
     #[test]
@@ -5943,7 +5944,7 @@ mod desk_agent_migration_review {
             reopened
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            48
+            49
         );
     }
 }

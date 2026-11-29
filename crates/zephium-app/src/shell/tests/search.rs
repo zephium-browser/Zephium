@@ -110,7 +110,7 @@ fn desk_search_suggestions_are_ranked_capped_deduplicated_and_scoped() {
     assert!(store.flush());
     shell.tab_preferences.home_mode = HomeMode::Home;
     shell.handle(Command::Home(Box::new(crate::home::HomeCommand::Attach(
-        HomeMapsAttachment(Arc::new(super::home::FakeMaps::default())),
+        HomeMapsAttachment::new(Arc::new(super::home::FakeMaps::default())),
     ))));
     let queue = CommandQueue::new();
     let create = |shell: &mut Shell, title: &str| {

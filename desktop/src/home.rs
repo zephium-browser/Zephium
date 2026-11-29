@@ -16,8 +16,7 @@ use zephium_app::home::{
 use zephium_core::home::{MapId, SearchId, SearchKind};
 use zephium_core::ids::{ProfileId, WindowId};
 use zephium_core::work::{desk::DeskPictureNode, WorkEnvironmentId};
-use zephium_map::query::Confidence;
-use zephium_map::QueryKind;
+pub(crate) use zephium_map::query::MapIntent as MapKind;
 use zephium_map_driver::{Driver, Io, MapRequest, MemoryMemo, PublicIo, SystemClock};
 
 use super::*;
@@ -31,7 +30,7 @@ pub(crate) mod reading;
 mod results;
 #[cfg(test)]
 mod tests;
-mod wire;
+use zephium_map_driver::wire;
 
 pub(crate) use dto::*;
 use media::{Ledger, Log, MapMedia, SearchLine, SlotClass};
@@ -244,6 +243,7 @@ pub(crate) fn entry_of(target: &MapTarget) -> String {
     }
 }
 
+#[derive(Clone)]
 struct ProfileMemo {
     profile: ProfileId,
     store: Arc<zephium_store::SqliteStore>,
@@ -316,6 +316,13 @@ fn site_memo_bytes(site: &zephium_map::PlaceKey, bytes: &[u8], restore: bool) ->
     serde_json::to_vec(&value).ok()
 }
 impl zephium_map_driver::Memo for ProfileMemo {
+    fn destination_cache(
+        &self,
+        profile: &str,
+    ) -> Option<Arc<dyn zephium_map::session::DestinationCache>> {
+        (profile == self.profile.to_string()).then(|| Arc::new(self.clone()) as _)
+    }
+
     fn lookup(&self, profile: &str, site: &zephium_map::PlaceKey) -> Option<Vec<u8>> {
         if profile != self.profile.to_string() {
             return None;
@@ -488,25 +495,11 @@ impl Host {
             live.ledger.observe(&change);
             let mut job = None;
             if let Some(driver) = &live.driver {
-                live.targets.resolve(&change, |slot, target| {
-                    driver.target(slot, &wire::driver_target(target)?)
-                });
+                live.targets
+                    .resolve(&change, |slot, target| driver.target(slot, target));
                 if let Some(media) = &live.media {
                     job = media::plan(media, driver, &change, &live.ledger)
                         .map(|job| (media.clone(), live.ledger.clone(), job));
-                }
-            }
-            if !live.private {
-                if let (Some(store), MapChange::Glance { id, glance, .. }) =
-                    (self.store.get(), &change)
-                {
-                    if let (Ok(key), Ok(bytes)) =
-                        (u64::from_str_radix(id, 16), serde_json::to_vec(glance))
-                    {
-                        if durable::valid_change(&change) {
-                            store.queue_map_glance(live.profile, key.to_be_bytes(), bytes);
-                        }
-                    }
                 }
             }
             let ended = match &change {
@@ -606,50 +599,32 @@ impl Host {
         })
     }
 
-    fn pump(
-        self: &Arc<Self>,
-        map: MapId,
-        mut changes: tokio::sync::mpsc::Receiver<zephium_map_driver::wire::MapChange>,
-    ) {
+    fn pump(self: &Arc<Self>, map: MapId, mut changes: tokio::sync::mpsc::Receiver<MapChange>) {
         let host = Arc::downgrade(self);
         self.runtime.spawn(async move {
             while let Some(change) = changes.recv().await {
                 let Some(host) = host.upgrade() else {
                     return;
                 };
-                if let Ok(change) = change.try_into() {
-                    host.fold(map, change);
-                }
+                host.fold(map, change);
             }
         });
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapKind {
-    Place,
-    Compare,
-    Destinations,
-}
-
 pub(crate) fn map_kind(query: &str) -> Result<MapKind, MapRefusal> {
-    if !zephium_core::navigation::is_query(query) {
-        return Err(MapRefusal::NotAMap);
-    }
-    let read = zephium_map::read_query(query).map_err(|_| MapRefusal::NotAMap)?;
-    match read.kind() {
-        QueryKind::Place { .. } if read.confidence() == Confidence::High => Ok(MapKind::Place),
-        QueryKind::Compare { .. } => Ok(MapKind::Compare),
-        QueryKind::Instant => Err(MapRefusal::NotAMap),
-        _ => Ok(MapKind::Destinations),
-    }
+    zephium_map::query::map_intent(query)
+        .ok()
+        .flatten()
+        .ok_or(MapRefusal::NotAMap)
 }
 
 /// The shell's port onto the host.
 pub(crate) struct HostPort(pub(crate) Arc<Host>);
 
-impl HostPort {
-    fn start_map(&self, start: MapStart, kind: MapKind) -> Result<SearchKind, MapRefusal> {
+impl HomeMaps for HostPort {
+    fn start(&self, start: MapStart) -> Result<ShellMapKind, MapRefusal> {
+        let kind = map_kind(&start.query)?;
         let Some(reader) = &self.0.reader else {
             return Err(MapRefusal::Unavailable);
         };
@@ -659,27 +634,17 @@ impl HostPort {
         }
         let ledger = Arc::new(Ledger::default());
         let public = Arc::new(PublicIo::new(reader));
-        let (fetch, memo): (
-            Arc<dyn zephium_map_driver::Fetcher>,
-            Arc<dyn zephium_map_driver::Memo>,
-        ) = match self.0.store.get().filter(|_| !start.private) {
-            Some(store) => {
-                let memo = Arc::new(ProfileMemo {
+        let memory = self.0.memo(start.profile);
+        let memo: Arc<dyn zephium_map_driver::Memo> =
+            match self.0.store.get().filter(|_| !start.private) {
+                Some(store) => Arc::new(ProfileMemo {
                     profile: start.profile,
                     store: store.clone(),
-                    memory: self.0.memo(start.profile),
+                    memory,
                     host: Arc::downgrade(&self.0),
-                });
-                (
-                    Arc::new(cache::Rules {
-                        public: public.clone(),
-                        memo: memo.clone(),
-                    }),
-                    memo,
-                )
-            }
-            None => (public.clone(), self.0.memo(start.profile)),
-        };
+                }),
+                None => memory,
+            };
         let io = Io {
             results: Arc::new(ShellResults {
                 desk: None,
@@ -690,18 +655,20 @@ impl HostPort {
                 budgets: results::Budgets::default(),
                 stats: ledger.reads.clone(),
             }),
-            fetch: fetch.clone(),
+            fetch: public.clone(),
             memo,
             clock: Arc::new(SystemClock::new()),
         };
         let request = map_request(&start);
         let (driver, changes) =
-            Driver::start(request, io, &self.0.runtime).map_err(|refusal| match refusal {
-                MapStartRefusal::NotAMap => MapRefusal::NotAMap,
-                MapStartRefusal::UnsupportedEngine | MapStartRefusal::Invalid => {
-                    MapRefusal::Unavailable
-                }
-            })?;
+            Driver::start_configured(request, io, &self.0.runtime, start.custom_template).map_err(
+                |refusal| match refusal {
+                    MapStartRefusal::NotAMap => MapRefusal::NotAMap,
+                    MapStartRefusal::UnsupportedEngine | MapStartRefusal::Invalid => {
+                        MapRefusal::Unavailable
+                    }
+                },
+            )?;
         maps.insert(
             start.map,
             LiveMap {
@@ -713,27 +680,20 @@ impl HostPort {
                 folded: Folded::default(),
                 targets: Targets::default(),
                 ledger,
-                media: Some(Arc::new(MapMedia::new(fetch, public, start.private))),
+                media: Some(Arc::new(MapMedia::new(
+                    public.clone(),
+                    public,
+                    start.private,
+                ))),
             },
         );
         drop(maps);
         self.0.pump(start.map, changes);
         Ok(match kind {
-            MapKind::Place => SearchKind::Place,
-            MapKind::Compare => SearchKind::Compare,
-            MapKind::Destinations => SearchKind::Other,
-        })
-    }
-}
-impl HomeMaps for HostPort {
-    fn start(&self, start: MapStart) -> Result<ShellMapKind, MapRefusal> {
-        let kind = map_kind(&start.query)?;
-        let old = match kind {
             MapKind::Place => ShellMapKind::Place,
             MapKind::Compare => ShellMapKind::Compare,
-            MapKind::Destinations => return Err(MapRefusal::NotAMap),
-        };
-        self.start_map(start, kind).map(|_| old)
+            MapKind::Destinations => ShellMapKind::Destinations,
+        })
     }
     fn restore(&self, start: MapRestore<'_>) -> bool {
         let Some((mut folded, targets)) = durable::decode(start.body) else {
@@ -1172,7 +1132,6 @@ pub(crate) fn install(
     }
     shell.dispatch(Command::Home(Box::new(HomeCommand::Attach(match store {
         Some(store) => {
-            let start_host = Arc::downgrade(&host);
             let icon_host = Arc::downgrade(&host);
             let destination_host = Arc::downgrade(&host);
             HomeMapsAttachment::with_cache(
@@ -1186,11 +1145,6 @@ pub(crate) fn install(
                     }
                 },
                 &store,
-                move |request| {
-                    let kind = map_kind(&request.query)?;
-                    HostPort(start_host.upgrade().ok_or(MapRefusal::Unavailable)?)
-                        .start_map(request, kind)
-                },
                 move |search, id| {
                     let host = destination_host.upgrade()?;
                     let maps = host.maps();
@@ -1203,7 +1157,7 @@ pub(crate) fn install(
                 },
             )
         }
-        None => HomeMapsAttachment(Arc::new(HostPort(host))),
+        None => HomeMapsAttachment::new(Arc::new(HostPort(host))),
     }))))
 }
 
@@ -1638,26 +1592,72 @@ pub(crate) fn home_open_target(
     slot: u8,
     target: MapTarget,
 ) -> zephium_ipc::OperationAdmission {
-    if !authorize(&caller, HOME_POLICY, "home_open_target") {
+    open_target(&caller, &app, &shell, &search, slot, target, false)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn home_open_target_behind(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    shell: State<'_, Handle>,
+    search: String,
+    slot: u8,
+    target: MapTarget,
+) -> zephium_ipc::OperationAdmission {
+    open_target(&caller, &app, &shell, &search, slot, target, true)
+}
+
+fn open_target(
+    caller: &WebviewWindow,
+    app: &tauri::AppHandle,
+    shell: &Handle,
+    search: &str,
+    slot: u8,
+    target: MapTarget,
+    background: bool,
+) -> zephium_ipc::OperationAdmission {
+    if !authorize(caller, HOME_POLICY, "home_open_target") {
         return rejected_operation();
     }
     let (Some(search), Some(host)) = (
-        target_request(&search, slot, &target),
+        target_request(search, slot, &target),
         app.try_state::<HomeHost>(),
     ) else {
         return rejected_operation();
     };
     let url = host.0.target(search, slot, &target);
     dispatch_operation(
-        &app,
-        &shell,
+        app,
+        shell,
         Command::Home(Box::new(HomeCommand::OpenPage {
+            background,
             search,
             slot,
             entry: entry_of(&target),
             url,
         })),
     )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn home_keep_destination(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    search: String,
+    id: String,
+) -> zephium_ipc::desk::DeskResponseV1 {
+    use zephium_core::work::WorkError;
+    if !authorize(&caller, HOME_POLICY, "home_keep_destination") {
+        return zephium_ipc::desk::DeskResponseV1::Error {
+            error: WorkError::Unavailable.into(),
+        };
+    }
+    let intent = (search_id(&search).is_some() && entry_id(&id))
+        .then_some(zephium_ipc::desk::DeskIntentV1::KeepDestination { search, id })
+        .ok_or(WorkError::Invalid);
+    dispatch_desk_call(&app, intent).await
 }
 
 #[tauri::command]

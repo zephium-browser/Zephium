@@ -351,6 +351,7 @@ impl Shell {
             .filter_map(|id| {
                 let tab = self.items.tab(*id)?;
                 Some(TabSwitcherEntry {
+                    desk_name: self.switcher_desk_name(*id),
                     tab_id: id.to_string(),
                     title: tab.title.clone(),
                     url_host: tab

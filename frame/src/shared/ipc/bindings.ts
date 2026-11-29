@@ -607,6 +607,13 @@ export const commands = {
 	 *  cuts the chrome to the card follow it in and out.
 	 */
 	sidebarPeek: (peek: boolean, lights: boolean, slide: boolean) => __TAURI_INVOKE<void>("sidebar_peek", { peek, lights, slide }),
+	chromeRaise: (rect: {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+} | null, purpose: ChromePurpose) => __TAURI_INVOKE<boolean>("chrome_raise", { rect, purpose }),
+	tabSetDesk: (tab: ItemId, desk: string | null) => __TAURI_INVOKE<OperationAdmission>("tab_set_desk", { tab, desk }),
 	sidebarResize: (width: number | null, enabled: boolean, revision: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize", { width, enabled, revision }),
 	sidebarResizeGuide: (width: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize_guide", { width }),
 	tabDragOver: (x: number | null, y: number | null) => __TAURI_INVOKE<void>("tab_drag_over", { x, y }),
@@ -752,6 +759,11 @@ export const commands = {
 	deskCall: (intent: DeskIntentV1_Deserialize) => __TAURI_INVOKE<DeskResponseV1_Serialize>("desk_call", { intent }),
 	deskAgentCall: (intent: DeskAgentIntentV1_Deserialize) => __TAURI_INVOKE<DeskAgentResponseV1_Serialize>("desk_agent_call", { intent }),
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
+	homeOpenTargetBehind: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target_behind", { search, slot, target }),
+	homeKeepDestination: (search: string, id: string) => __TAURI_INVOKE<DeskResponseV1_Serialize>("home_keep_destination", { search, id }),
+	homeMapRead: (search: string, id: string) => __TAURI_INVOKE<HomeReadAdmissionV1>("home_map_read", { search, id }),
+	homeMapReadingImage: (search: string, id: string, index: number) => __TAURI_INVOKE<string | null>("home_map_reading_image", { search, id, index }),
+	homeMapReadingLink: (search: string, id: string, link: number, background: boolean) => __TAURI_INVOKE<OperationAdmission>("home_map_reading_link", { search, id, link, background }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
 	homeOpenResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_open_results", { search }),
 	homeFocusSearch: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_focus_search", { search }),
@@ -821,6 +833,7 @@ export const events = {
 	zephiumAgentSessionsChanged: makeEvent<SessionListChanged_Deserialize>("zephium:agent-sessions-changed"),
 	zephiumAgentTilesChanged: makeEvent<SessionTilesChanged_Deserialize>("zephium:agent-tiles-changed"),
 	zephiumDeskAgentsChanged: makeEvent<DeskAgentsChanged>("zephium:desk-agents-changed"),
+	zephiumHomeMapReading: makeEvent<HomeReadingV1>("zephium:home-map-reading"),
 	zephiumImportProgress: makeEvent<ImportJobView>("zephium:import-progress"),
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
@@ -1736,6 +1749,9 @@ export type ChangedNote = {
 	id: string,
 	revision: string | null,
 };
+
+/**  The privileged surface whose cut is being raised or released. */
+export type ChromePurpose = "tool_panel" | "sheet";
 
 export type CliPathError = "denied" | "unavailable" | "busy" | "conflict" | "failed";
 
@@ -2678,6 +2694,18 @@ export type HomePageV1 = {
 	preview?: string | null,
 };
 
+export type HomeReadAdmissionV1 = {
+	accepted: boolean,
+	refusal: MapFailure | null,
+};
+
+export type HomeReadingV1 = {
+	search: string,
+	id: string,
+	reading: MapReading | null,
+	failure: MapFailure | null,
+};
+
 export type HomeSearchKindV1 = "place" | "compare" | "other" | "address";
 
 export type HomeSearchV1 = HomeSearchV1_Serialize | HomeSearchV1_Deserialize;
@@ -2940,6 +2968,8 @@ export type MapAlso = {
 
 export type MapAlsoKind = "page" | "discussion" | "video";
 
+export type MapBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; runs: MapRun[] } | { kind: "list"; ordered: boolean; items: MapRun[][] } | { kind: "quote"; runs: MapRun[] } | { kind: "code"; text: string; language: string | null } | { kind: "image"; index: number; alt: string | null; caption: string | null; ratio_milli: number | null } | { kind: "table"; header: string[]; rows: string[][] } | { kind: "rule" };
+
 export type MapChange = MapChange_Serialize | MapChange_Deserialize;
 
 export type MapChange_Deserialize = ({ type: "destinations"; seq: number; destinations: MapDestination[]; more: boolean }) & { also?: never; complete?: never; confidence?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance"; seq: number; id: string; glance: MapGlance }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance_failed"; seq: number; id: string; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "first_layer"; seq: number; official: MapOfficial | null; social: MapNetwork[]; organic: number; also: MapAlso[] }) & { complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; stale?: never } | ({ type: "place"; seq: number; slot: number; place: MapPlace_Deserialize; stale: boolean; confidence: MapConfidence; complete: boolean }) & { also?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; result?: never; rows?: never; social?: never } | ({ type: "place_failed"; seq: number; slot: number; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; social?: never; stale?: never } | ({ type: "compare"; seq: number; rows: MapRow_Deserialize[] }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; slot?: never; social?: never; stale?: never } | ({ type: "end"; seq: number; outcome: MapOutcome; elapsed_ms: number }) & { also?: never; complete?: never; confidence?: never; destinations?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "opened"; seq: number; slot: number; id: string; result: MapOpenResult }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; rows?: never; social?: never; stale?: never };
@@ -2998,7 +3028,7 @@ export type MapEntry_Serialize = {
 
 export type MapFact = { kind: "price"; amount: string; currency: string } | { kind: "price_range"; low: string; high: string; currency: string } | { kind: "rating"; tenths: number; count: number | null } | { kind: "duration"; seconds: number } | { kind: "date"; which: MapDateFact; date: string } | { kind: "location"; value: string } | { kind: "author"; value: string } | { kind: "in_stock"; value: boolean } | { kind: "version"; value: string };
 
-export type MapFailure = "cancelled" | "blocked" | "challenge" | "consent" | "no_results" | "unreadable" | "unavailable" | "timeout" | "limit" | "missing" | "offline";
+export type MapFailure = "offline" | "cancelled" | "blocked" | "challenge" | "consent" | "no_results" | "unreadable" | "unavailable" | "timeout" | "limit" | "missing";
 
 export type MapGlance = {
 	title: string | null,
@@ -3058,6 +3088,17 @@ export type MapPlace_Serialize = {
 
 export type MapRead = "queued" | "read" | "refused" | "skipped";
 
+export type MapReading = {
+	title: string,
+	site: string,
+	byline: string | null,
+	published: string | null,
+	minutes: number,
+	lead_picture: number | null,
+	blocks: MapBlock[],
+	truncated: boolean,
+};
+
 export type MapRole = "news" | "product" | "features" | "solutions" | "enterprise" | "customers" | "community" | "security" | "legal" | "contact" | "sign_up" | "learn" | "examples" | "playground" | "integrations" | "home" | "pricing" | "documentation" | "api" | "reference" | "changelog" | "releases" | "status" | "download" | "install" | "login" | "blog" | "about" | "careers" | "support";
 
 export type MapRow = MapRow_Serialize | MapRow_Deserialize;
@@ -3074,6 +3115,14 @@ export type MapRow_Serialize = {
 	label: string,
 	left?: string | null,
 	right?: string | null,
+};
+
+export type MapRun = {
+	text: string,
+	strong: boolean,
+	emphasis: boolean,
+	code: boolean,
+	link: number | null,
 };
 
 export type MapSub = {
@@ -4434,7 +4483,7 @@ export type RuntimeStatus = {
 
 export type RuntimeStatusChanged = RuntimeStatus;
 
-export type SearchAction = { type: "OpenNote"; id: string } | { type: "ActivateTab"; id: string } | { type: "OpenUrl"; url: string } | { type: "RunCommand"; id: string };
+export type SearchAction = { type: "OpenDesk"; id: WorkEnvironmentId } | { type: "FocusDeskSearch"; desk: WorkEnvironmentId; id: string } | { type: "OpenNote"; id: string } | { type: "ActivateTab"; id: string } | { type: "OpenUrl"; url: string } | { type: "RunCommand"; id: string };
 
 export type SearchChanged = SearchResults;
 
@@ -4789,7 +4838,7 @@ export type TabSearchView = {
 	results: boolean,
 };
 
-export type TabSwitcherAction = { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |
+export type TabSwitcherAction = { type: "move"; dx: number; dy: number } | { type: "step"; reverse: boolean } | { type: "select"; index: number } | { type: "commit" } | { type: "cancel" } | { type: "close" } |
 /**  Leaves the switcher for a new tab in its window. */
 { type: "new_tab" } |
 /**  Leaves the switcher for this tab, whatever is selected by then. */
@@ -4798,6 +4847,7 @@ export type TabSwitcherAction = { type: "step"; reverse: boolean } | { type: "se
 { type: "close_tab"; tab_id: string };
 
 export type TabSwitcherEntry = {
+	desk_name?: string | null,
 	tab_id: string,
 	title: string,
 	url_host: string,
