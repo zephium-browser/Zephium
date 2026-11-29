@@ -44,9 +44,6 @@
     onfact?: (fact: DayFact) => void;
     /** Another desk's most recent page picture, where one is kept. */
     picture?: (desk: string) => string | null;
-    /** No longer drawn on the desk; accepted until the shell stops passing them. */
-    ontasks?: () => void;
-    ontime?: () => void;
   } = $props();
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */

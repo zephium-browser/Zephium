@@ -1162,8 +1162,6 @@
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
-                  ontasks={() => void browserPage.open("tasks")}
-                  ontime={() => void browserPage.open("time")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}

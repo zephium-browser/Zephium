@@ -288,13 +288,15 @@ test("the field stays in the top notch when the desk fills; the empty desk has n
   expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+30px.+78px\)/u);
 });
 
-test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {
+test("while the agent is refused, its side of the switch stays quiet and Tab moves on from the field", async () => {
   await page.viewport(1440, 900);
   await open({ tabs: [TABS[0]!] });
   await expect.poll(() => document.querySelector(".desk textarea")).not.toBeNull();
   const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   expect(input.closest(".field")?.getAttribute("data-mode")).toBe("search");
-  expect(document.querySelector('.desk [role="radiogroup"]')).toBeNull();
+  expect(document.querySelector(".desk [data-field-dock]")?.getAttribute("data-agent")).toBe(
+    "refused",
+  );
   input.focus();
   await userEvent.keyboard("{Tab}");
   await expect.poll(() => document.activeElement).not.toBe(input);

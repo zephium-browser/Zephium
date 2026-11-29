@@ -17,8 +17,6 @@
     onfact?: (fact: DayFact) => void;
     /** A desk's most recent page picture, where one is kept. */
     picture?: (desk: string) => string | null;
-    ontasks?: () => void;
-    ontime?: () => void;
   } = $props();
 
   let width = $state(0);
