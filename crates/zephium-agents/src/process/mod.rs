@@ -7,6 +7,8 @@ mod unix;
 use unix as platform;
 #[cfg(target_os = "macos")]
 pub use unix::responsibility_disclaimed;
+#[cfg(target_os = "macos")]
+pub mod groups;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -30,6 +32,8 @@ const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) type Reader = Box<dyn AsyncRead + Send + Unpin>;
 pub(crate) type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 pub(crate) struct Command {
+    #[cfg(target_os = "macos")]
+    pub group_record: Option<PathBuf>,
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
@@ -84,7 +88,23 @@ pub(crate) fn local(path: &std::path::Path) -> bool {
     }
 }
 impl Command {
-    pub fn spawn(&self) -> Result<(Process, Writer, Reader, Reader), Failure> {
+    pub async fn spawn_bounded(self) -> Result<(Process, Writer, Reader, Reader), Failure> {
+        // A blocked system spawn retains its slot even after its caller times out.
+        static SPAWNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(bounds::LIVE + 2);
+        let slot = SPAWNS.try_acquire().map_err(|_| Failure::Overloaded)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                self.spawn()
+            }),
+        )
+        .await
+        .map_err(|_| Failure::SpawnTimeout)?
+        .map_err(|_| Failure::Spawn)?
+    }
+
+    fn spawn(&self) -> Result<(Process, Writer, Reader, Reader), Failure> {
         if !local(&self.program) || !local(&self.cwd) {
             return Err(Failure::Spawn);
         }

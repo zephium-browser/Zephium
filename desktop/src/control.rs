@@ -71,9 +71,10 @@ pub(super) fn mount(
         )
     }));
     let issuer = FileGrantIssuer::bundled(registry.clone(), files.clone())
-        .map_err(|_| std::io::Error::other("Cannot locate bundled command"))?;
+        .map_err(|_| std::io::Error::other("Cannot initialize agent control grants"))?;
     let agents = super::agent_sessions::install(
         app,
+        root,
         store.clone(),
         shell,
         Arc::new(issuer),

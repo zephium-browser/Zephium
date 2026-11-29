@@ -80,6 +80,7 @@ pub fn responsibility_disclaimed() -> bool {
 
 pub(super) struct Tree {
     pid: i32,
+    record: Option<std::path::PathBuf>,
     release: Option<std::sync::mpsc::Sender<()>>,
     reaped: tokio::sync::oneshot::Receiver<()>,
     exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
@@ -128,6 +129,7 @@ impl Tree {
         }
         Ok(Self {
             pid,
+            record: None,
             exited,
             release: Some(release),
             reaped,
@@ -149,6 +151,10 @@ impl Tree {
     fn kill_group(&mut self) {
         if let Some(release) = self.release.take() {
             unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+            if let Some(path) = self.record.take() {
+                let _ = std::fs::remove_file(path);
+            }
+            super::groups::forget_helper(self.pid);
             drop(release);
         }
     }
@@ -164,14 +170,26 @@ fn reap(pid: i32) {
     {}
 }
 pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
-    spawn_program(&spec.cwd, &spec.program, &spec.args, &spec.env)
+    spawn_program(
+        &spec.cwd,
+        &spec.program,
+        &spec.args,
+        &spec.env,
+        spec.group_record.as_deref(),
+    )
 }
 pub(super) fn spawn_program(
     cwd: &Path,
     program: &Path,
     arguments: &[OsString],
     environment: &[(OsString, OsString)],
+    record: Option<&Path>,
 ) -> Result<super::Pipes, Failure> {
+    let helper = record
+        .is_none()
+        .then(super::groups::helper_record)
+        .flatten();
+    let record = record.or(helper.as_deref());
     let executable = string(program.as_os_str())?;
     let cwd = string(cwd.as_os_str())?;
     let argv: Vec<CString> = std::iter::once(Ok(executable.clone()))
@@ -210,7 +228,12 @@ pub(super) fn spawn_program(
     let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
         | libc::POSIX_SPAWN_SETPGROUP
         | libc::POSIX_SPAWN_SETSIGMASK
-        | libc::POSIX_SPAWN_SETSIGDEF;
+        | libc::POSIX_SPAWN_SETSIGDEF
+        | if record.is_some() {
+            libc::POSIX_SPAWN_START_SUSPENDED
+        } else {
+            0
+        };
     checked(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as i16) })?;
     checked(unsafe { libc::posix_spawnattr_setpgroup(&mut attributes.0, 0) })?;
     let mut empty = unsafe { std::mem::zeroed::<libc::sigset_t>() };
@@ -254,7 +277,17 @@ pub(super) fn spawn_program(
     if pid <= 0 {
         return Err(Failure::Spawn);
     }
-    let tree = Tree::new(pid)?;
+    let mut tree = Tree::new(pid)?;
+    if let Some(path) = record {
+        super::groups::record(path, pid).map_err(|_| Failure::Spawn)?;
+        tree.record = Some(path.to_owned());
+        if helper.is_some() {
+            super::groups::register_helper(pid).map_err(|_| Failure::Spawn)?;
+        }
+        if unsafe { libc::kill(pid, libc::SIGCONT) } != 0 {
+            return Err(Failure::Spawn);
+        }
+    }
     Ok(super::Pipes {
         tree,
         input: Box::new(stdin),

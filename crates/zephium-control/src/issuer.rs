@@ -21,6 +21,9 @@ impl FileGrantIssuer {
         registry: Arc<dyn ClientRegistry>,
         files: ControlFiles,
     ) -> Result<Self, GrantRefusal> {
+        files
+            .clear_session_grants()
+            .map_err(|_| GrantRefusal::Store)?;
         let mut program = std::env::current_exe().map_err(|_| GrantRefusal::CliMissing)?;
         program.set_file_name(format!("zephium-cli{}", std::env::consts::EXE_SUFFIX));
         Ok(Self::new(registry, files, program))

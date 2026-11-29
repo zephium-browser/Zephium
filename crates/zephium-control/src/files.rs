@@ -114,6 +114,26 @@ impl ControlFiles {
         atomic(&path, &wire::encode(grant, 512)?).map_err(|_| Error::Unavailable)?;
         Ok(path)
     }
+    pub(crate) fn clear_session_grants(&self) -> Result<(), Error> {
+        if let Some(dir) = self.existing_child("grants")? {
+            for entry in fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
+                let entry = entry.map_err(|_| Error::Unavailable)?;
+                if !entry.file_type().map_err(|_| Error::Unavailable)?.is_dir()
+                    && entry.file_name().to_str().is_some_and(|name| {
+                        valid_id(
+                            name.strip_prefix('.')
+                                .and_then(|s| s.strip_suffix(".tmp"))
+                                .unwrap_or(name),
+                        )
+                        .is_ok()
+                    })
+                {
+                    remove(&entry.path())?;
+                }
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn delete_grant(&self, id: &str) -> Result<(), Error> {
         valid_id(id)?;
         let Some(path) = self.existing_child("grants")? else {
@@ -225,5 +245,28 @@ fn remove(path: &Path) -> Result<(), Error> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r.map_err(|_| Error::Unavailable),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_removes_dead_grants_and_preserves_paired_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ControlFiles::open(dir.path().join("control"), true).unwrap();
+        let client = Ulid::new().to_string();
+        let grant = GrantFile {
+            client: client.clone(),
+            token: Token::generate().unwrap(),
+        };
+        let path = files.write_grant(&grant).unwrap();
+        let token = files.child("tokens", true).unwrap().join(&client);
+        atomic(&token, grant.token.bytes()).unwrap();
+        files.clear_session_grants().unwrap();
+        files.clear_session_grants().unwrap();
+        assert!(!path.exists());
+        assert!(files.token_by_id(&client).unwrap().is_some());
     }
 }
