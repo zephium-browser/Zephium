@@ -11,14 +11,13 @@
     type WorkEnvironmentSession,
   } from "$domain/work-environment";
   import { commandId, workSession, type WorkSession } from "$domain/work";
-  import { taskSession } from "$domain/tasks";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
   import { setPointerTool } from "../lib/pointer-tool.svelte";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
-  import { editTool, toolSession } from "$session/tool-drafts.svelte";
+  import { revealTask } from "$features/tasks";
   import type {
     TabView,
     WorkHumanPageIdV1,
@@ -1542,15 +1541,12 @@
     probedOrigins[origin] = true;
     void commands.faviconProbe(session.profile, [origin]).catch(() => false);
   });
-  /** A step's task opens in the sidebar's Tasks, listed whatever its day. */
+  /** A step's task opens in the sidebar's Tasks, whatever place the tool shows. */
   function openTask(id: string) {
     panel = null;
     lifted = null;
-    editTool(toolSession(session.profile, "tasks"), { filter: "all" });
-    const tasks = taskSession(session.profile, "sidebar");
-    tasks.selectedId = id;
+    revealTask(session.profile, id);
     toolHost.open("tasks");
-    void tasks.load(id);
   }
   const workNotes = new WorkNotes();
   /** A document result written as the person's note, only when they ask. */

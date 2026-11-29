@@ -5,22 +5,29 @@
   import Icon from "$shared/ui/Icon";
   import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import TaskCheck from "./TaskCheck.svelte";
+  import TaskCheck from "../TaskCheck.svelte";
 
   let {
     steps,
     disabled = false,
     onchange,
-    onrename,
-    onsettle,
+    pending = false,
   }: {
     steps: readonly TaskStep[];
     disabled?: boolean;
+    pending?: boolean;
+    /** Resolves true once native holds the list as sent. */
     onchange: (steps: TaskStep[]) => Promise<boolean>;
-    onrename: (id: string, title: string) => void;
-    /** The reader left a step's title. */
-    onsettle?: () => void;
   } = $props();
+
+  /** A title is written when the reader leaves it, never per keystroke. */
+  function rename(step: TaskStep, title: string) {
+    const value = title.trim().slice(0, 256);
+    if (!value || value === step.title) return;
+    void onchange(
+      steps.map((entry) => (entry.id === step.id ? { ...entry, title: value } : entry)),
+    );
+  }
   let value = $state("");
   let field = $state<HTMLInputElement>();
   let busy = $state(false);
@@ -59,6 +66,7 @@
         status={step.completed ? "done" : "ready"}
         label={step.title}
         tabindex={0}
+        {pending}
         {disabled}
         ontoggle={() => toggle(step)}
       />
@@ -70,8 +78,7 @@
         {disabled}
         maxlength="256"
         value={step.title}
-        oninput={(event) => onrename(step.id, event.currentTarget.value)}
-        onblur={() => onsettle?.()}
+        onchange={(event) => rename(step, event.currentTarget.value)}
         onkeydown={(event) => {
           if (isComposing(event)) return;
           if (event.key === "Enter") {

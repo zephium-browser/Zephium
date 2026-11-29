@@ -334,24 +334,32 @@
       "js": 133036,
       "css": 17621
     },
-    "lazy:features/tasks/components/TaskBoard.svelte": {
-      "js": 10684,
-      "css": 5136
-    },
-    "lazy:features/tasks/components/TaskDetail.svelte": {
-      "js": 19064,
-      "css": 7369
-    },
-    "lazy:features/tasks/components/Tasks.svelte": {
-      "js": 283431,
-      "css": 28668
-    },
     "lazy:features/tasks/components/TasksPage.svelte": {
-      "js": 336329,
-      "css": 38847
+      "js": 333346,
+      "css": 29060
+    },
+    "lazy:features/tasks/components/TasksTool.svelte": {
+      "js": 308590,
+      "css": 28942
+    },
+    "lazy:features/tasks/components/detail/TaskDetail.svelte": {
+      "js": 70365,
+      "css": 15411
+    },
+    "lazy:features/tasks/components/views/AreaTimeline.svelte": {
+      "js": 9640,
+      "css": 5048
+    },
+    "lazy:features/tasks/components/views/ProjectBoard.svelte": {
+      "js": 7107,
+      "css": 2643
     },
     "lazy:features/tasks/lib/capture.ts": {
-      "js": 35700,
+      "js": 17666,
+      "css": 0
+    },
+    "lazy:features/tasks/lib/host.ts": {
+      "js": 47078,
       "css": 0
     },
     "lazy:features/time/components/FocusCover.svelte": {
@@ -387,8 +395,8 @@
       "css": 7667
     },
     "lazy:features/tools/components/previews/TasksView.svelte": {
-      "js": 157337,
-      "css": 12854
+      "js": 134102,
+      "css": 9299
     },
     "lazy:features/tools/components/previews/TimeView.svelte": {
       "js": 14055,

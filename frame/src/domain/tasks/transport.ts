@@ -104,16 +104,6 @@ export async function readActivity(
   return { ok: true, value: response.page };
 }
 
-export async function readRecord(
-  profile: string,
-  id: string,
-  signal?: AbortSignal,
-): Promise<Read<ResourceRecord>> {
-  const response = await call(profile, { kind: "get", id }, signal);
-  if (response.kind !== "record" || response.record?.id !== id) return refused(response);
-  return { ok: true, value: response.record };
-}
-
 function written(response: ResourceResponse, request: string): Written {
   switch (response.kind) {
     case "applied":

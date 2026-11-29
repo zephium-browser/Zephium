@@ -1,13 +1,9 @@
-/** The task feature's public surface.
- *
- *  A host supplies the session and the chrome; this module supplies the body,
- *  the full destination, and a capture any surface can hand a typed line to. `TaskList` also draws at
- *  `rail` density, so a Work surface composes these rows rather than a second
- *  set that would drift; export its loader here when that host lands.
- */
-export const loadTasks = () => import("./components/Tasks.svelte");
+/** The task feature's public surface: the tool body a host frames, its model, and the capture.
+ *  Everything but the reveal is loaded on demand, so the browser's startup carries none of it. */
+export const loadTasksTool = () => import("./components/TasksTool.svelte");
 export const loadTasksPage = () => import("./components/TasksPage.svelte");
+export const loadTasksHost = () => import("./lib/host");
 export const loadCapture = () => import("./lib/capture");
-export type { TaskScope } from "./lib/task-sections";
-
-export { setPageView as setTaskPageView } from "./lib/page-view.svelte";
+export type { TasksModel } from "./lib/model.svelte";
+export type { Place } from "./lib/place";
+export { revealTask } from "./lib/reveal.svelte";

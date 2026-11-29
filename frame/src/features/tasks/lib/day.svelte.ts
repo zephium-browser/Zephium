@@ -1,12 +1,9 @@
 import { everyWhileVisible } from "$shared/lib/visible-interval";
-import { todayKey } from "./task-sections";
+import { dayKey } from "./calendar";
 
-/** The local calendar day, shared by every task surface.
- *
- *  One timer rather than one per list, so two surfaces can never disagree about
- *  when today ends, and a hidden panel is not paying for a second interval.
- */
-let current = $state(todayKey());
+/** The local calendar day, shared by every task surface: one timer, so two
+ *  surfaces never disagree about when today ends and a hidden one pays nothing. */
+let current = $state(dayKey());
 let stop: (() => void) | undefined;
 let watchers = 0;
 
@@ -14,14 +11,13 @@ export function today(): string {
   return current;
 }
 
-/** Keeps the day current while a surface is showing it. */
+/** Keeps the day current while a surface shows it. */
 export function watchToday(): () => void {
-  const now = todayKey();
+  const now = dayKey();
   if (now !== current) current = now;
   watchers += 1;
-  // Midnight while a list is open must not leave yesterday's work in Today.
   stop ??= everyWhileVisible(60_000, () => {
-    const now = todayKey();
+    const now = dayKey();
     if (now !== current) current = now;
   });
   return () => {

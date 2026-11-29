@@ -10,7 +10,7 @@ import {
   parseDay,
   shiftMonth,
   weekdayNames,
-} from "../lib/task-calendar";
+} from "../lib/calendar";
 
 test("a day that parses must be the day it claims", () => {
   expect(formatDay(parseDay("2028-02-29")!)).toBe("2028-02-29");

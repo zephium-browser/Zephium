@@ -117,3 +117,73 @@ export function inMonth(day: string, year: number, month: number): boolean {
   const at = parseDay(day);
   return at !== null && at.getUTCFullYear() === year && at.getUTCMonth() === month;
 }
+
+const CLOCK = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const SHORT_DAY = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+const SHORT_DAY_YEAR = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+/** The local calendar day: what a reader means by "today". */
+export function dayKey(at: Date = new Date()): string {
+  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+}
+
+export function daysBetween(from: string, to: string): number | null {
+  const start = parseDay(from);
+  const end = parseDay(to);
+  return start && end ? Math.round((end.getTime() - start.getTime()) / DAY_MS) : null;
+}
+
+/** `HH:MM` the way the reader's clock shows it, 12- or 24-hour. */
+export function timeLabel(time: string): string {
+  const parts = /^(\d{2}):(\d{2})$/u.exec(time);
+  if (!parts) return time;
+  return CLOCK.format(new Date(Date.UTC(2026, 0, 1, Number(parts[1]), Number(parts[2]))));
+}
+
+/** A day as short as it can be said: a word near today, a weekday within the
+ *  week, otherwise the date, with a year only when it is not this one. */
+export function shortDay(
+  day: string,
+  today: string,
+  words: { today: string; tomorrow: string; yesterday: string },
+): string {
+  const at = parseDay(day);
+  const distance = daysBetween(today, day);
+  if (at === null || distance === null) return day;
+  if (distance === 0) return words.today;
+  if (distance === 1) return words.tomorrow;
+  if (distance === -1) return words.yesterday;
+  if (distance > 1 && distance < 7) return dayName(day, "long");
+  return (
+    at.getUTCFullYear() === parseDay(today)?.getUTCFullYear() ? SHORT_DAY : SHORT_DAY_YEAR
+  ).format(at);
+}
+
+/** Reads a typed time: `9`, `9am`, `9:30`, `21:00`, `9.30 pm`, `noon`, `midnight`. */
+export function parseTime(input: string): string | null {
+  const text = input.trim().toLowerCase();
+  if (text === "noon") return "12:00";
+  if (text === "midnight") return "00:00";
+  const parts = /^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a|p)?$/u.exec(text);
+  if (!parts) return null;
+  let hour = Number(parts[1]);
+  const minute = Number(parts[2] ?? "0");
+  const half = parts[3]?.[0];
+  if (minute > 59 || hour > 23 || (half && (hour < 1 || hour > 12))) return null;
+  if (half === "p" && hour < 12) hour += 12;
+  if (half === "a" && hour === 12) hour = 0;
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
