@@ -125,6 +125,11 @@
     scrollbar-width: none;
   }
 
+  :global(.new-tab-slot > .new-tab:has(+ .pins[data-pins-overflow])) {
+    flex: 1 0 auto;
+    width: max-content;
+  }
+
   .pins::-webkit-scrollbar {
     display: none;
   }
