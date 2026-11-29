@@ -1,13 +1,11 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
-  import { Tween } from "svelte/motion";
-  import { quartOut } from "svelte/easing";
   import type { Rect, Viewport } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
-  import { reducedMotion } from "$shared/lib/motion";
+  import { duration, reducedMotion } from "$shared/lib/motion";
   import SegmentedControl from "$shared/ui/SegmentedControl";
-  import DeskDay from "./DeskDay.svelte";
+  import { fade } from "svelte/transition";
   import DeskGround from "./DeskGround.svelte";
   import type { FieldAsk, FieldMode } from "../lib/field";
   import type { DeskCamera, DeskStage } from "../lib/desk";
@@ -16,27 +14,17 @@
   let {
     search,
     canvas,
-    docked = false,
-    fresh = false,
+    today,
+    showingToday = true,
     agentRefusal = m.desk_agent_not_yet(),
-    incognito = false,
-    ontasks,
-    ontime,
   }: {
     /** The one field, told whether it asks the agent. */
     search: Snippet<[FieldAsk]>;
     /** What is on the desk, inset from the field's band. */
     canvas?: Snippet<[DeskStage]>;
-    /** The desk has something on it. */
-    docked?: boolean;
-    /** The desk holds earlier days only: the day's words stand over their trail. */
-    fresh?: boolean;
-    /** Why the agent cannot take a request on this desk; null once it can. */
+    today?: Snippet<[number, () => void]>;
+    showingToday?: boolean;
     agentRefusal?: string | null;
-    /** A private window keeps nothing, and counts nothing. */
-    incognito?: boolean;
-    ontasks?: () => void;
-    ontime?: () => void;
   } = $props();
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */
@@ -45,9 +33,6 @@
   const DOCK = { width: 168, height: 30, open: 40, fillet: 10 };
   /** The band at the top that moves the window. */
   const TOP = NOTCH.height;
-  /** The notch the desk's tools stand in, rising from the window's foot. */
-  const FOOT = { height: 52, radius: 20, flare: 16, inset: 4, actions: 184 };
-
   let width = $state(0);
   let height = $state(0);
   let fieldWidth = $derived(notchWidth(width, NOTCH));
@@ -55,65 +40,31 @@
   let barHeight = $state(NOTCH.height);
   let open = $state(false);
   const offered = $derived(agentRefusal === null);
+  const dockVisible = $derived(offered || open);
   const inset = NOTCH.radius + DOCK.fillet;
-  const dock = new Tween({ width: DOCK.width, height: DOCK.height }, { easing: quartOut });
-  let opened = false;
-  $effect(() => {
-    const on = open;
-    const next = on
-      ? { width: Math.max(DOCK.width, fieldWidth - 2 * inset), height: DOCK.open }
-      : { width: DOCK.width, height: DOCK.height };
-    untrack(() => {
-      // Only opening and folding move; a resize lands at once.
-      void dock.set(next, { duration: on === opened || reducedMotion() ? 0 : 240 });
-      opened = on;
-    });
-  });
+  const dockHeight = $derived(open ? DOCK.open : DOCK.height);
+  const dockWidth = $derived(open ? Math.max(DOCK.width, fieldWidth - 2 * inset) : DOCK.width);
+  const notchHeight = $derived(Math.max(NOTCH.height, Math.ceil(barHeight)));
   let notch = $derived<Notch>({
     ...NOTCH,
-    height: Math.max(NOTCH.height, Math.ceil(barHeight)),
-    tab: offered
+    height: notchHeight,
+    tab: dockVisible
       ? {
-          width: dock.current.width,
-          height: dock.current.height,
-          radius: Math.min(16, dock.current.height * 0.4),
+          width: dockWidth,
+          height: dockHeight,
+          radius: Math.min(16, dockHeight * 0.4),
           fillet: DOCK.fillet,
         }
       : undefined,
   });
   let tint = $derived(tabShape(width, height, notch));
-  let tools = $state.raw<Parameters<DeskStage["tools"]>[0]>(null);
-  let toolsWidth = $state(0);
-  let primaryWidth = $state(0);
-  let rtl = $state(false);
-  const footMargin = FOOT.flare + 8 + FOOT.inset;
-  const toolsStart = $derived(
-    Math.max(
-      footMargin,
-      Math.min((width - primaryWidth) / 2, width - footMargin - primaryWidth - FOOT.actions),
-    ),
-  );
-  const toolsMax = $derived(Math.max(0, width - toolsStart - footMargin));
-  let foot = $derived<(Notch & { center: number }) | null>(
-    tools && toolsWidth > 0
-      ? {
-          width: toolsWidth + FOOT.inset * 2,
-          height: FOOT.height,
-          radius: FOOT.radius,
-          flare: FOOT.flare,
-          center: primaryWidth
-            ? rtl
-              ? width - toolsStart - toolsWidth / 2
-              : toolsStart + toolsWidth / 2
-            : width / 2,
-        }
-      : null,
-  );
-  let sheet = $derived(groundPath(width, height, notch, [], foot));
-  function sizeTools(primary: number, rightToLeft: boolean) {
-    primaryWidth = primary;
-    rtl = rightToLeft;
-  }
+  let sheet = $derived(groundPath(width, height, notch));
+  let canvasHost = $state<HTMLElement>();
+  const updateInert = () => {
+    const surface = canvasHost?.querySelector<HTMLElement>(".work-canvas, .home-canvas");
+    if (surface) surface.inert = showingToday;
+  };
+  $effect(updateInert);
   // The frame the grain's pools stand in: the desk's own middle.
   const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
   // The dots are the desk's: they follow the camera the canvas reports, and
@@ -123,9 +74,11 @@
   const same = <T extends object>(a: T | null, b: T | null) =>
     a === b || (!!a && !!b && (Object.keys(a) as (keyof T)[]).every((key) => a[key] === b[key]));
   const stage: DeskStage = {
-    top: TOP + 20,
+    get top() {
+      return notchHeight + (dockVisible ? dockHeight : 0);
+    },
     enterAgent: () => ask.enter(),
-    foot: 28,
+    foot: 72,
     get rest() {
       return height > 0 ? Math.round(height * 0.34 + 156) : null;
     },
@@ -134,43 +87,17 @@
     },
     onwork(next) {
       if (!same(work, next)) work = next && { ...next };
-    },
-    tools(next) {
-      tools = next;
-      if (!next) primaryWidth = 0;
+      updateInert();
     },
   };
-  let camera = $derived<DeskCamera | null>(docked && view && work ? { view, work } : null);
-  // The day's words stand on an empty desk, and over the trail of earlier
-  // days until the person travels into it.
-  let worded = $derived(!incognito && (!docked || fresh));
-  const afar = (at: Viewport, of: Rect, start: number) =>
-    Math.abs(of.y * at.zoom + at.y - start) + Math.abs(at.zoom - 1) * 1400;
-  // Where the view stood sideways when it was last seen at rest.
-  let restX = $state<number | null>(null);
-  $effect(() => {
-    const start = stage.rest;
-    if (!fresh || !view || !work || start === null) restX = null;
-    else if (untrack(() => restX) === null && afar(view, work, start) < 0.5) restX = view.x;
-  });
-  let near = $derived.by(() => {
-    if (!docked) return 1;
-    const start = stage.rest;
-    if (!view || !work || start === null) return 0;
-    const off = afar(view, work, start) + (restX === null ? 0 : Math.abs(view.x - restX));
-    return Math.max(0, 1 - off / 140);
-  });
-  // The dots open round the field and, on an empty desk, round the day's words.
+  let camera = $derived<DeskCamera | null>(!showingToday && view && work ? { view, work } : null);
   let clear = $derived([
     {
       x: (width - fieldWidth) / 2,
       y: 0,
       width: fieldWidth,
-      height: notch.height + (offered ? dock.current.height : 0),
+      height: stage.top,
     },
-    ...(worded && near > 0.5
-      ? [{ x: width / 2 - 240, y: height * 0.34 - 12, width: 480, height: 116 }]
-      : []),
   ]);
 
   let mode = $state<FieldMode>("search");
@@ -197,6 +124,10 @@
   const pick = (next: string) => ask.set(next === "agent" ? "agent" : "search");
   /** A press on the switch leaves the keyboard in the field; the arrow keys keep it on the switch. */
   const typeHere = () => field?.querySelector<HTMLElement>("textarea, input")?.focus();
+  const agentTooltip = (node: HTMLElement) => {
+    const agent = node.querySelectorAll("button")[1];
+    agent?.setAttribute("title", m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" }));
+  };
   /** ⌘/ (Ctrl+/ off macOS) in the field turns the switch, while there is something to turn to. */
   function keydown(event: KeyboardEvent) {
     if (
@@ -221,43 +152,28 @@
 <section
   class="desk"
   aria-label={m.desk_name()}
-  data-docked={docked}
+  data-today={showingToday}
+  data-menu-material="opaque"
   bind:clientWidth={width}
   bind:clientHeight={height}
 >
   <div class="sheet" style:clip-path={sheet ? `path(evenodd, "${sheet}")` : undefined}>
     <DeskGround {focus} {clear} {camera} />
-    {#if canvas}<div class="canvas">
-        {@render canvas(stage)}
-      </div>{/if}
-    {#if worded}<div class="day-words" style:opacity={near} inert={near < 0.5}>
-        <DeskDay {ontasks} {ontime} />
-      </div>{/if}
   </div>
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
 
   {#if tint}<div class="tab" aria-hidden="true" style:clip-path={`path("${tint}")`}></div>{/if}
 
-  {#if tools}<div
-      class="tools"
-      class:measured={primaryWidth > 0}
-      style:height={`${FOOT.height}px`}
-      style:inset-inline-start={primaryWidth ? `${toolsStart}px` : undefined}
-      style:max-width={primaryWidth ? `${toolsMax}px` : undefined}
-    >
-      <div class="tools-row" bind:clientWidth={toolsWidth}>{@render tools(sizeTools)}</div>
-    </div>{/if}
-
   <div
     bind:this={field}
     class="field"
     data-mode={mode}
-    data-open={offered && open}
+    data-open={open}
     style:width={`${fieldWidth}px`}
     style:--dock-inset={`${inset}px`}
     style:--dock-switch={`${DOCK.width}px`}
-    style:--dock-height={offered ? `${dock.current.height}px` : undefined}
+    style:--dock-height={dockVisible ? `${dockHeight}px` : undefined}
     onkeydowncapture={keydown}
   >
     <div class="row" bind:clientHeight={barHeight}>{@render search(ask)}</div>
@@ -266,8 +182,9 @@
         class="switch"
         role="none"
         data-field-dock
+        {@attach agentTooltip}
         style:inset-block-start={`${notch.height}px`}
-        style:block-size={`${dock.current.height}px`}
+        style:block-size={`${dockHeight}px`}
         onpointerdown={(event) => event.preventDefault()}
         onpointerup={typeHere}
       >
@@ -284,6 +201,16 @@
         />
       </div>{/if}
   </div>
+  {#if today && showingToday}<div
+      class="today"
+      tabindex="-1"
+      transition:fade={{ duration: reducedMotion() ? 0 : duration("fast") }}
+    >
+      {@render today(stage.top, typeHere)}
+    </div>{/if}
+  {#if canvas}<div bind:this={canvasHost} class="canvas">
+      {@render canvas(stage)}
+    </div>{/if}
 </section>
 
 <style>
@@ -305,25 +232,22 @@
     inset: 0;
     overflow: hidden;
     border-radius: var(--content-radius);
-    background: var(--desk-sheet);
+    background: var(--color-canvas);
   }
 
-  /* What is on the desk dissolves before it reaches the band the field
-     stands in, so nothing is ever read cut by the window's top. */
-  .canvas {
+  .canvas,
+  .today {
     position: absolute;
     inset: 0;
-    mask-image: linear-gradient(to bottom, transparent 30px, black 78px);
   }
 
-  .day-words {
-    position: absolute;
-    inset: 0;
+  .today {
+    z-index: 1;
     pointer-events: none;
   }
 
-  .day-words > :global(*) {
-    pointer-events: auto;
+  .desk[data-today="true"] .canvas :global(:is(.work-canvas, .home-canvas)) {
+    visibility: hidden;
   }
 
   .drag {
@@ -384,27 +308,6 @@
     color: var(--color-faint);
     font-size: var(--text-label);
     letter-spacing: 0;
-  }
-
-  /* The tools are the window's too: they stand in the notch rising from its foot. */
-  .tools {
-    position: absolute;
-    z-index: 3;
-    inset-block-end: 0;
-    display: flex;
-    inline-size: max-content;
-  }
-
-  .tools:not(.measured) {
-    inset-inline: 0;
-    margin-inline: auto;
-  }
-
-  .tools-row {
-    display: flex;
-    align-items: center;
-    min-inline-size: 0;
-    block-size: 100%;
   }
 
   :global(:root[data-reduce-motion="true"]) .switch :global(.thumb) {

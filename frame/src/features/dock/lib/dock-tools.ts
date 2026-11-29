@@ -27,14 +27,6 @@ const PRESENTATION: Record<ToolKind, { icon: IconSvgElement; label: () => string
 
 export const toolPresentation = (kind: ToolKind) => PRESENTATION[kind];
 
-/**
- * The shelf's two groups, in the native menu's own order so the stack and the
- * menu never disagree: first the things you make, then what you keep and what
- * happened. Settings closes the second group as a destination of its own.
- */
-export const SHELF_TOOLS = ["notes", "tasks", "time"] as const satisfies readonly ToolKind[];
-/** Zephium reads the page in front of you, so it leads the things you make, where AI is on and the window is not private. */
-export const ASK_TOOL = "ai" as const satisfies ToolKind;
 export const RECORD_TOOLS = [
   "history",
   "downloads",

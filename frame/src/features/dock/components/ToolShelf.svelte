@@ -6,13 +6,12 @@
   import * as tools from "$session/tools.svelte";
   import type { ToolKind } from "$session/tools.svelte";
   import { accountFoot } from "$domain/account";
-  import { preferences } from "$domain/preferences";
   import { tabs } from "$domain/tabs";
   import { drawn, profiles } from "$domain/profiles";
   import Disclosure from "$shared/ui/Disclosure";
   import Icon from "$shared/ui/Icon";
   import ProfileAvatar from "$shared/ui/ProfileAvatar";
-  import { ASK_TOOL, RECORD_TOOLS, SHELF_TOOLS, toolPresentation } from "../lib/dock-tools";
+  import { RECORD_TOOLS, toolPresentation } from "../lib/dock-tools";
   import NoticePip from "./NoticePip.svelte";
   import { keymap } from "$domain/keymap";
   import { acceleratorKeys } from "$shared/lib/accelerator";
@@ -34,15 +33,7 @@
   const privateLabel = $derived(aside ? m.private_return() : m.browse_incognito_window());
   /** The avatar the profile chose; a private window shows none. */
   const foot = accountFoot({ private: () => privately });
-  // A tool whose feature is off is not offered here either.
-  const shelf = $derived<ToolKind[]>([
-    ...(preferences.aiEnabled() && !privately ? [ASK_TOOL] : []),
-    ...SHELF_TOOLS.filter((kind) => preferences.enabled(kind)),
-  ]);
-  const groups = $derived([shelf, RECORD_TOOLS].filter((group) => group.length > 0));
-  // Rows settle in nearest the case first, so each counts from the bottom:
-  // Settings, the tools, then who you are.
-  const toolRows = $derived(groups.reduce((sum, group) => sum + group.length, 0));
+  const toolRows = RECORD_TOOLS.length;
   const headStep = $derived(toolRows + 1);
   function pick(kind: ToolKind) {
     if (tools.activeTool() === kind) tools.close();
@@ -137,45 +128,40 @@
         {@render me(glyphs ? 24 : 22)}
         {#if !glyphs}<span class="shelf-me-name">{name}</span>{/if}
       </button>
-      {#if others.length > 0 || !privately}<div class="shelf-chips" role="presentation">
-          {#each others as profile (profile.id)}
-            <button
-              type="button"
-              role="menuitem"
-              class="shelf-chip"
-              title={profile.name}
-              aria-label={m.profiles_menu_label({ name: profile.name })}
-              onclick={() => void profiles.switchTo(profile.id)}
-              ><ProfileAvatar view={drawn(profile)} size={20} /></button
-            >
-          {/each}
-          {#if !privately}<button
-              type="button"
-              role="menuitem"
-              class="shelf-chip shelf-private"
-              data-after-others={others.length > 0 || undefined}
-              data-aside={aside || undefined}
-              title={named(privateLabel, keysFor("window.newPrivate"))}
-              aria-label={privateLabel}
-              onclick={() => run("window.newPrivate")}
-              ><Icon icon={IncognitoIcon} size={16} strokeWidth={1.7} /></button
-            >{/if}
-        </div>{/if}
+      {#if !privately}<button
+          type="button"
+          role="menuitem"
+          class="shelf-chip shelf-private"
+          data-aside={aside || undefined}
+          title={named(privateLabel, keysFor("window.newPrivate"))}
+          aria-label={privateLabel}
+          onclick={() => run("window.newPrivate")}
+          ><Icon icon={IncognitoIcon} size={16} strokeWidth={1.7} /></button
+        >{/if}
     </div>
-    {#each groups as group, at (at)}
-      {@const before = groups.slice(0, at).reduce((sum, earlier) => sum + earlier.length, 0)}
-      <div class="shelf-rule" role="separator"></div>
-      {#each group as kind, index (kind)}
-        {@const view = toolPresentation(kind)}
-        {@render row(
-          view.icon,
-          view.label(),
-          keysFor(`tool.${kind}`),
-          toolRows - before - index,
-          () => pick(kind),
-          tools.activeTool() === kind,
-        )}
-      {/each}
+    {#each others as profile (profile.id)}
+      <button
+        type="button"
+        role="menuitem"
+        class="ui-menu-item shelf-profile"
+        title={profile.name}
+        aria-label={m.profiles_menu_label({ name: profile.name })}
+        onclick={() => void profiles.switchTo(profile.id)}
+      >
+        <ProfileAvatar view={drawn(profile)} size={20} />
+        {#if !glyphs}<span class="shelf-me-name">{profile.name}</span>{/if}
+      </button>
+    {/each}
+    {#each RECORD_TOOLS as kind, index (kind)}
+      {@const view = toolPresentation(kind)}
+      {@render row(
+        view.icon,
+        view.label(),
+        keysFor(`tool.${kind}`),
+        toolRows - index,
+        () => pick(kind),
+        tools.activeTool() === kind,
+      )}
     {/each}
     <div class="shelf-rule" role="separator"></div>
     {@render row(Settings02Icon, m.command_browser_settings(), keysFor("browser.settings"), 0, () =>
@@ -319,12 +305,17 @@
     white-space: nowrap;
   }
 
-  .shelf-chips {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    padding-inline-end: 2px;
+  .shelf-profile {
+    inline-size: 100%;
+    min-block-size: 32px;
+    border: 0;
+    background: transparent;
+    text-align: start;
+  }
+
+  .shelf-profile:hover,
+  .shelf-profile:focus-visible {
+    background: var(--row-active);
   }
 
   .shelf-chip {
@@ -364,22 +355,6 @@
   .shelf-private[data-aside] {
     background: var(--row-active);
     color: var(--color-accent);
-  }
-
-  /* A private window is not another of your profiles: a hairline keeps it
-     apart from them. */
-  .shelf-private[data-after-others] {
-    position: relative;
-    margin-inline-start: 7px;
-  }
-
-  .shelf-private[data-after-others]::before {
-    position: absolute;
-    width: 1px;
-    height: 14px;
-    background: var(--color-border);
-    content: "";
-    inset-inline-start: -5px;
   }
 
   .shelf :global(.shelf-item) {
@@ -462,8 +437,7 @@
     width: 48px;
   }
 
-  .shelf[data-glyphs="true"] .shelf-head,
-  .shelf[data-glyphs="true"] .shelf-chips {
+  .shelf[data-glyphs="true"] .shelf-head {
     flex-direction: column;
     gap: 2px;
     padding: 0;
@@ -482,15 +456,9 @@
     border-radius: calc(var(--radius-menu) - var(--menu-pad));
   }
 
-  .shelf[data-glyphs="true"] .shelf-private[data-after-others] {
-    margin: 7px 0 0;
-  }
-
-  .shelf[data-glyphs="true"] .shelf-private[data-after-others]::before {
-    width: 14px;
-    height: 1px;
-    inset-block-start: -4px;
-    inset-inline-start: 11px;
+  .shelf[data-glyphs="true"] .shelf-profile {
+    justify-content: center;
+    padding-inline: 0;
   }
 
   .shelf[data-glyphs="true"] :global(.shelf-item) {

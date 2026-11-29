@@ -1,3 +1,4 @@
+import { createRawSnippet } from "svelte";
 import { preferences } from "$domain/preferences";
 import type { DeskComposer } from "$domain/work-environment";
 import { afterEach, expect, test, vi } from "vitest";
@@ -518,7 +519,11 @@ async function agentField(refusal: string | null, start: "search" | "agent" = "a
     },
     busy: false,
     disabled: false,
-    placeholder: "Ask for anything",
+    placeholder: "Ask in “Research”…",
+    chips: createRawSnippet(() => ({
+      render: () => "<span data-context-chip>Saved report</span>",
+    })),
+    attach: createRawSnippet(() => ({ render: () => '<button type="button">Open tabs</button>' })),
 
     change,
     submit,
@@ -582,22 +587,20 @@ test("⌘Enter hands a search's words to the agent and sends them", async () => 
   expect(native.run).not.toHaveBeenCalled();
 });
 
-test("the dock opens into its strip while the field is in use; Escape folds it, then lets go", async () => {
+test("the dock opens into its strip while the field is in use and Escape blurs an empty field", async () => {
   const { screen, open } = await agentField(null, "search");
   const field = page.getByRole("combobox");
   const strip = () => screen.container.querySelector<HTMLElement>(".strip")!;
   await field.click();
   await expect.poll(() => strip().dataset.open).toBe("true");
   expect(open).toHaveBeenLastCalledWith(true);
-  expect(strip().textContent).toContain("ask an agent");
+  await expect.element(screen.getByRole("button", { name: "Dictate" })).toBeVisible();
   expect(screen.container.querySelector(".strip .engine-chip")).not.toBeNull();
 
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => strip().dataset.open).toBe("false");
   expect(open).toHaveBeenLastCalledWith(false);
   expect(strip().inert).toBe(true);
-  await expect.element(field).toHaveFocus();
-  await userEvent.keyboard("{Escape}");
   await expect.element(field).not.toHaveFocus();
 
   await field.click();
@@ -605,6 +608,24 @@ test("the dock opens into its strip while the field is in use; Escape folds it, 
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   document.body.focus();
   await expect.poll(() => strip().dataset.open).toBe("false");
+});
+
+test("Attach keeps the same plus, changes Search to Agent, and restores focus on Escape", async () => {
+  const { screen, set } = await agentField(null, "search");
+  const attach = screen.getByRole("button", { name: "Attach" });
+  const plus = attach.element();
+  await attach.click();
+  expect(set).toHaveBeenLastCalledWith("agent");
+  expect(attach.element()).toBe(plus);
+  await expect.element(screen.getByRole("dialog", { name: "Attach" })).toBeVisible();
+  await expect.element(agentInput()).toHaveAttribute("placeholder", "Ask in “Research”…");
+  const chip = screen.container.querySelector("[data-context-chip]")!;
+  expect(chip.getBoundingClientRect().bottom).toBeLessThan(
+    agentInput().element().getBoundingClientRect().top,
+  );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(attach).toHaveAttribute("aria-expanded", "false");
+  await expect.element(attach).toHaveFocus();
 });
 
 test("without a desk the field keeps one line and its engine at the start", async () => {
