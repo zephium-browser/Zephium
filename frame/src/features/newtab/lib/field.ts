@@ -11,4 +11,9 @@ export type FieldAsk = {
   set: (mode: FieldMode) => void;
   enter: () => void;
   open: (on: boolean) => void;
+  /** ArrowDown with no suggestions: true where the desk took the keyboard itself. */
+  leave: () => boolean;
 };
+
+/** The notch's width on a desk this wide: 560, less where the desk is narrow. */
+export const fieldWidth = (desk: number) => Math.max(0, Math.min(560, desk - 160));

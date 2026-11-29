@@ -9,20 +9,25 @@
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import AgentMark from "$shared/ui/AgentMark";
-  import type { DeskComposer } from "$domain/work-environment";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
+  import AttachMenu from "./AttachMenu.svelte";
+  import FieldChip from "./FieldChip.svelte";
+  import type { AttachKind, FieldComposer } from "../lib/attach";
   import { createSearchSurface } from "../lib/search-surface.svelte";
   import { parkCaret } from "$shared/lib/parked-caret";
   import type { OperationDisposition } from "$shared/ipc/bindings";
   import type { HomeField } from "$domain/home";
 
-  /** What the desk tells its field: the switch's side, and whether there is one. */
+  /** What the desk tells its field: the switch's side, whether an agent is
+   *  offered, and where the keyboard goes down onto the desk. */
   type DeskAsk = {
     readonly agent: boolean;
     readonly offered: boolean;
     set: (mode: "search" | "agent") => void;
     open: (on: boolean) => void;
+    /** ArrowDown with no list: true where the desk took the keyboard itself. */
+    leave?: () => boolean;
   };
 
   let {
@@ -58,7 +63,7 @@
      * agent's composer, which takes the words on Enter while the switch is on
      * Agent and on ⌘Enter always.
      */
-    desk?: { ask: DeskAsk; composer: DeskComposer | null } | null;
+    desk?: { ask: DeskAsk; composer: FieldComposer | null } | null;
     agentFocus?: number;
     dictation?: number;
   } = $props();
@@ -80,10 +85,14 @@
       : undefined,
   });
 
-  /** The desk offers an agent: the field has its dock, and grows with its lines. */
-  let docked = $derived(!!desk?.ask.offered);
-  let asking = $derived(docked && !!desk?.ask.agent);
-  let composer = $derived(desk?.composer ?? null);
+  /** On a desk the field has its dock and grows with its lines, agent or not. */
+  let docked = $derived(!!desk);
+  /** An agent can take a request here. */
+  let offered = $derived(!!desk?.ask.offered);
+  let asking = $derived(offered && !!desk?.ask.agent);
+  let composer = $derived(offered ? (desk?.composer ?? null) : null);
+  let attach = $derived(composer && !composer.disabled ? (composer.attach ?? null) : null);
+  let chips = $derived(asking ? (attach?.chips ?? []) : []);
   let said = $derived(composer?.text ?? "");
   let refusal = $state<string | null>(null);
   let sending = $state(false);
@@ -131,6 +140,33 @@
       sending = false;
     }
   }
+  /** Said under the field for a moment, in place of a toast. */
+  let note = $state<string | null>(null);
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+  const NOTE_MS = 4000;
+  function say(text: string) {
+    clearTimeout(noteTimer);
+    note = text;
+    noteTimer = setTimeout(() => (note = null), NOTE_MS);
+  }
+  $effect(() => () => clearTimeout(noteTimer));
+
+  /** Attaching from Search turns the switch to Agent first, with its motion. */
+  function attachKind(kind: AttachKind) {
+    const to = attach;
+    if (!to) return;
+    if (!asking) {
+      const words = surface.query;
+      if (words.trim() && composer && !composer.text) {
+        composer.change(words);
+        surface.changed("");
+      }
+      desk?.ask.set("agent");
+    }
+    to.attach(kind);
+    input?.focus();
+  }
+
   /** ⌘Enter (Ctrl+Enter): the words go to the agent whatever the switch says. */
   function toAgent() {
     const words = surface.query;
@@ -176,19 +212,46 @@
   const LINE = 22;
   const LINES = 6;
   const PAD = 15;
+  /** The narrowest a character is drawn, so a line too short to wrap is known
+   *  without asking the layout. */
+  const NARROW_CHAR = 4;
+  let lineWidth = 0;
+  let grown = false;
   function fit() {
     const field = input;
     if (!field) return;
+    const text = field.value;
+    // Typing on one line never reads the layout: only words that could
+    // reach a second line are measured.
+    if (!docked || (!text.includes("\n") && text.length * NARROW_CHAR < lineWidth)) {
+      if (grown) {
+        field.style.blockSize = "";
+        field.style.overflowY = "";
+        grown = false;
+      }
+      return;
+    }
     field.style.blockSize = "auto";
-    const cap = (docked ? LINES : 1) * LINE + PAD * 2;
+    const cap = LINES * LINE + PAD * 2;
     const height = field.scrollHeight;
     field.style.blockSize = `${Math.min(height, cap)}px`;
     field.style.overflowY = height > cap ? "auto" : "hidden";
+    grown = true;
   }
   $effect(() => {
     void value;
     void docked;
     untrack(fit);
+  });
+  $effect(() => {
+    const field = input;
+    if (!field) return;
+    const observer = new ResizeObserver(([entry]) => {
+      lineWidth = entry!.contentBoxSize[0]!.inlineSize;
+      fit();
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
   });
 
   function picked(next: string | null) {
@@ -205,7 +268,7 @@
     !asking &&
       surface.open &&
       active &&
-      (surface.rows.length > 0 || surface.empty || surface.failed || surface.error !== "none"),
+      (surface.rows.length > 0 || surface.empty || surface.failed),
   );
 
   $effect(() => {
@@ -241,10 +304,13 @@
 
   /** The room above a field that opens up keeps clear of the window's top band. */
   const TOP_BAND = 56;
+  /** The list shows this many rows, then scrolls. */
+  const MOST_ROWS = 9;
+  const ROW = 40;
   function measure() {
     const box = root.getBoundingClientRect();
     const room = opens === "up" ? box.top - TOP_BAND : window.innerHeight - box.bottom - 32;
-    available = Math.max(160, Math.min(520, room));
+    available = Math.max(160, Math.min(MOST_ROWS * ROW + 12, room));
   }
   $effect(() => {
     void opens;
@@ -277,6 +343,30 @@
     }
   }
 
+  /** ArrowDown with no list: onto the desk's own things, else on to the page below. */
+  function leave(event: KeyboardEvent) {
+    if (desk?.ask.leave?.()) event.preventDefault();
+    else if (onleave) {
+      event.preventDefault();
+      onleave();
+    }
+  }
+
+  /** The caret stands at the very start, where Backspace takes the last chip. */
+  const atStart = () => input?.selectionStart === 0 && input.selectionEnd === 0;
+
+  /** Tab, or → at the end, keeps the completion standing in the field. */
+  function accept(event: KeyboardEvent) {
+    const field = input;
+    if (!field || field.value === surface.query) return false;
+    const end = field.value.length;
+    if (field.selectionEnd !== end || field.selectionStart === end) return false;
+    if (event.key === "Tab") event.preventDefault();
+    field.setSelectionRange(end, end);
+    surface.changed(field.value);
+    return true;
+  }
+
   function keydown(event: KeyboardEvent) {
     // See LauncherPanel: WebKit's committing keydown arrives after compositionend.
     if (surface.composing || isComposing(event)) return;
@@ -288,25 +378,40 @@
         return;
       }
       event.preventDefault();
-      if (docked && primary(event) && composer && !composer.disabled) toAgent();
-      else if (asking) void send();
-      // ⌘Enter (Ctrl+Enter) with no agent is a plain search: its results page, never a map.
-      else surface.submit(false, homed && (event.metaKey || event.ctrlKey));
+      if (primary(event) && docked) {
+        // ⌘Enter always means the agent; where there is none it says why.
+        if (composer && !composer.disabled) toAgent();
+        else say(m.field_agents_off());
+      } else if (asking) {
+        if (!event.altKey) void send();
+      }
+      // ⌥Enter (Alt+Enter) is the classic results page, never a map.
+      else surface.submit(false, event.altKey);
+      return;
+    }
+    if (event.key === "Backspace" && chips.length && atStart() && !event.shiftKey) {
+      event.preventDefault();
+      attach?.remove(chips.at(-1)!.id);
       return;
     }
     if ((event.key === "ArrowDown" || event.key === "ArrowUp") && inLines(event)) return;
     if (asking) {
-      if (event.key === "ArrowDown" && onleave) {
-        event.preventDefault();
-        onleave();
-      }
+      if (event.key === "ArrowDown") leave(event);
       return;
     }
-    if (event.key === "Backspace" && surface.backspace()) {
+    if (
+      visible &&
+      event.shiftKey &&
+      (event.key === "Delete" || (IS_MAC && event.key === "Backspace" && surface.aimed)) &&
+      surface.forget()
+    ) {
       event.preventDefault();
-    } else if (event.key === "ArrowDown" && !visible && onleave) {
+    } else if (event.key === "Backspace" && surface.backspace()) {
       event.preventDefault();
-      onleave();
+    } else if ((event.key === "Tab" && !event.shiftKey) || event.key === "ArrowRight") {
+      accept(event);
+    } else if (event.key === "ArrowDown" && !visible) {
+      leave(event);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       void surface.move(event.key === "ArrowDown" ? 1 : -1);
@@ -389,7 +494,11 @@
           : m.search_web()}</label
     >
     <span class="lead"
-      >{#if asking}<AgentMark size={16} quiet />{:else if docked}<Icon
+      >{#if attach}<AttachMenu
+          offered={attach.offered}
+          {loadMenu}
+          onattach={attachKind}
+        />{:else if asking}<AgentMark size={16} quiet />{:else if docked}<Icon
           icon={Search01Icon}
           size={16}
         />{:else}<EngineMenu
@@ -400,6 +509,11 @@
           onpick={picked}
         />{/if}</span
     >
+    {#if chips.length}<span class="chips" role="list" aria-label={m.field_attached()}
+        >{#each chips as chip (chip.id)}<span role="listitem"
+            ><FieldChip {chip} onremove={() => attach?.remove(chip.id)} /></span
+          >{/each}</span
+      >{/if}
     <textarea
       id={uid}
       bind:this={input}
@@ -420,9 +534,9 @@
         : undefined}
       aria-keyshortcuts={docked
         ? IS_MAC
-          ? "Meta+Enter Meta+/"
-          : "Control+Enter Control+/"
-        : undefined}
+          ? "Meta+Enter Alt+Enter Meta+/"
+          : "Control+Enter Alt+Enter Control+/"
+        : "Alt+Enter"}
       maxlength={asking ? 8192 : 2048}
       readonly={asking && !composer}
       autocomplete="off"
@@ -466,8 +580,12 @@
       data-open={strip}
       inert={!strip}
     >
+      <!-- The engine or the model at the start, the switch between, the voice
+           at the end. -->
       <div class="side start">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.lead?.()}{/if}{:else}<EngineMenu
+        {#if asking}{#if composer && !composer.disabled}{@render (
+              composer.model ?? composer.lead
+            )?.()}{/if}{:else}<EngineMenu
             query={surface.query}
             awake
             chip
@@ -477,14 +595,16 @@
           />{/if}
       </div>
       <div class="side end">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.trail?.()}{/if}{:else}<span
-            class="hint">{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
+        {#if asking}{#if composer && !composer.disabled}{@render (
+              composer.voice ?? composer.trail
+            )?.()}{/if}{:else if offered}<span class="hint"
+            >{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
           >{/if}
       </div>
     </div>
   {/if}
-  {#if asking && refusal}
-    <p class="refusal" role="status">{refusal}</p>
+  {#if note || (asking && refusal)}
+    <p class="refusal" role="status">{note ?? refusal}</p>
   {/if}
 
   {#if visible}
@@ -496,9 +616,9 @@
     >
       <div class="scroll">
         <div class="content" bind:this={content}>
-          {#if surface.failed || surface.error !== "none"}
+          {#if surface.failed}
             <div class="failure" role="alert">
-              {surface.error === "too_long" ? m.panel_query_too_long() : m.panel_action_failed()}
+              {m.panel_action_failed()}
               <button type="button" onclick={surface.retry}>{m.panel_retry()}</button>
             </div>
           {/if}
@@ -509,11 +629,12 @@
             query={surface.answered}
             listId="newtab-search-results"
             busy={surface.pending}
-            variant="launcher"
+            variant="field"
             bind:ref={list}
             onhover={surface.hover}
-            onrun={(row, meta) => surface.activate(row, meta, homed && meta)}
+            onrun={(row) => surface.activate(row)}
           />
+          {#if surface.error === "too_long"}<p class="note">{m.field_too_long()}</p>{/if}
         </div>
       </div>
     </div>
@@ -596,6 +717,7 @@
   }
 
   .dock[data-docked="true"] textarea {
+    block-size: 52px;
     padding-block: 15px;
   }
 
@@ -714,18 +836,10 @@
     overflow: hidden;
     border-radius: var(--radius-panel);
 
-    /* A sheet of frosted glass on the sky: the sky's own frost, laid where
-       the picture lies beneath it, under the glass's tint. Stretching a
-       small picture is the blur, so nothing is blurred as it opens. */
-    background:
-      linear-gradient(var(--sky-card), var(--sky-card)),
-      var(--sky-frost, none) var(--sky-frost-x, 0) calc(var(--sky-frost-y, 0px) - var(--gap)) /
-        var(--sky-frost-size, cover) no-repeat,
-      var(--color-raised);
-    box-shadow:
-      inset 0 0 0 0.5px var(--sky-card-edge, var(--color-border)),
-      inset 0 1px 0 var(--sky-card-rim, transparent),
-      var(--shadow-float);
+    /* One solid raised sheet, lifted by its shadow alone: nothing beneath
+       reads through it and no line is drawn round it. */
+    background: var(--color-raised);
+    box-shadow: var(--shadow-panel);
     transform-origin: 50% 0;
     animation: sheet-in 340ms var(--ease-emphasized) backwards;
 
@@ -785,6 +899,24 @@
      it. */
   .content {
     padding: 6px;
+  }
+
+  /* Attachments stand before the words, centred on the first line. */
+  .chips {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-inline-size: 55%;
+    margin-block: 14px;
+  }
+
+  .note {
+    margin: 0;
+    padding: 2px 12px 6px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+    line-height: 16px;
   }
 
   .empty {

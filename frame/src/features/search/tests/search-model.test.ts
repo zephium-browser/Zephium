@@ -9,7 +9,11 @@ import {
   resultDetail,
   matchRange,
   completionSuffix,
+  arrange,
+  rowAction,
+  placeOf,
 } from "../lib/search-model";
+import { deskSearchOf } from "../lib/kinds";
 import type { SearchContext, SearchResult } from "$shared/ipc/bindings";
 
 const context = (session_id = "one", request_id = "one"): SearchContext => ({
@@ -113,5 +117,89 @@ describe("inline completion", () => {
     expect(completionSuffix("gitl", "github.com")).toBeNull();
     expect(completionSuffix("", "github.com")).toBeNull();
     expect(completionSuffix("git", null)).toBeNull();
+  });
+});
+
+const row = (kind: string, title: string, url = `https://${title}/`): SearchResult => ({
+  kind,
+  title,
+  detail: url,
+  icon: null,
+  action: { type: "OpenUrl", url },
+});
+const typed = row("search", "git");
+const desk = (id: string): SearchResult => ({
+  kind: "desk",
+  title: id,
+  detail: "Desk",
+  icon: null,
+  action: { type: "OpenDesk", id } as unknown as SearchResult["action"],
+});
+const earlier = (search: string): SearchResult => ({
+  kind: "desk_search",
+  title: search,
+  detail: "Search on Lisbon desk",
+  icon: null,
+  action: { type: "RunDeskSearch", desk: "d", search } as unknown as SearchResult["action"],
+});
+
+describe("field sections", () => {
+  it("places desks and earlier desk searches between open pages and history", () => {
+    const shuffled = [
+      row("history", "history.example"),
+      earlier("lisbon flats"),
+      typed,
+      desk("Lisbon"),
+      tab("open"),
+      row("suggestion", "git push"),
+    ];
+    expect(arrange(shuffled, null).map((result) => result.kind)).toEqual([
+      "search",
+      "suggestion",
+      "tab",
+      "desk",
+      "desk_search",
+      "history",
+    ]);
+    expect(resultSection(desk("a"))).toBe("desks");
+    expect(resultSection(earlier("a"))).toBe("desk_searches");
+  });
+
+  it("keeps native's ranking inside a section", () => {
+    const one = row("history", "one.example");
+    const two = row("history", "two.example");
+    expect(arrange([typed, one, two], null)).toEqual([typed, one, two]);
+  });
+
+  it("promotes the page native completes the field to under what was typed", () => {
+    const hub = row("history", "github.com");
+    const rows = [typed, row("suggestion", "git push"), tab("open"), hub];
+    expect(arrange(rows, "github.com")).toEqual([typed, hub, rows[1], rows[2]]);
+    // No completion, or one that names nothing listed, promotes nothing.
+    expect(arrange(rows, null)).toEqual(rows);
+    expect(arrange(rows, "gitlab.com")).toEqual(rows);
+  });
+
+  it("names what Enter does on each kind", () => {
+    expect(rowAction(tab("a"))).toBe("switch");
+    expect(rowAction(desk("a"))).toBe("desk");
+    expect(rowAction(earlier("a"))).toBe("search");
+    expect(rowAction(row("history", "a.example"))).toBe("open");
+    expect(rowAction(row("command", "Settings"))).toBe("run");
+  });
+
+  it("identifies desk rows by what they open, and forgets an earlier search by its id", () => {
+    expect(resultIdentity(desk("lisbon"))).toBe("desk:lisbon");
+    expect(resultIdentity(earlier("s1"))).toBe("desk_search:s1");
+    expect(deskSearchOf(earlier("s1"))).toBe("s1");
+    expect(deskSearchOf(typed)).toBeNull();
+    expect(resultDetail(earlier("s1"))).toBe("Search on Lisbon desk");
+  });
+
+  it("reads a visited page as its host and path, never its query", () => {
+    expect(placeOf("https://www.github.com/crynta/zephium/?tab=readme#top")).toBe(
+      "github.com/crynta/zephium",
+    );
+    expect(placeOf("https://example.com/")).toBe("example.com");
   });
 });

@@ -23,6 +23,7 @@ const native = vi.hoisted(() => ({
   ),
   run: vi.fn(async () => ({ accepted: true, operation_id: null })),
   cancel: vi.fn(async () => true),
+  forget: vi.fn(async () => ({ kind: "removed", count: 1 })),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -54,6 +55,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     newtabSearch: native.search,
     newtabRun: native.run,
     newtabCancel: native.cancel,
+    historyCall: native.forget as never,
   });
 });
 afterEach(async () => {
@@ -234,22 +236,25 @@ test("Enter pressed before the answer runs what was typed once it lands", async 
 test.each([
   { scenario: "one row", suggestions: [] },
   { scenario: "a surviving suggestion", suggestions: [tab("Rust docs")] },
-])("ArrowUp then Enter while a new answer is pending: $scenario", async ({ suggestions }) => {
-  const screen = await mount({ tabId: "tab" });
-  const input = screen.getByRole("combobox");
-  await input.fill("rus");
-  await reply("rus", [search("rus"), ...suggestions]);
-  await expect.element(screen.getByRole("option")).toHaveLength(1 + suggestions.length);
-  const seen = issued();
-  await userEvent.type(input, "t");
-  await userEvent.keyboard("{ArrowUp}{Enter}");
-  expect(native.run).not.toHaveBeenCalled();
-  const typed = search("rust");
-  const context = await replyToNew(seen, "rust", [typed, ...suggestions]);
-  await vi.waitFor(() =>
-    expect(native.run).toHaveBeenCalledExactlyOnceWith((suggestions[0] ?? typed).action, context),
-  );
-});
+])(
+  "ArrowUp at the first row stays in the words while an answer is pending: $scenario",
+  async ({ suggestions }) => {
+    const screen = await mount({ tabId: "tab" });
+    const input = screen.getByRole("combobox");
+    await input.fill("rus");
+    await reply("rus", [search("rus"), ...suggestions]);
+    await expect.element(screen.getByRole("option")).toHaveLength(1 + suggestions.length);
+    const seen = issued();
+    await userEvent.type(input, "t");
+    await userEvent.keyboard("{ArrowUp}{Enter}");
+    expect(native.run).not.toHaveBeenCalled();
+    const typed = search("rust");
+    const context = await replyToNew(seen, "rust", [typed, ...suggestions]);
+    await vi.waitFor(() =>
+      expect(native.run).toHaveBeenCalledExactlyOnceWith(typed.action, context),
+    );
+  },
+);
 
 test("an Enter that commits a composition does not run the row", async () => {
   const screen = await mount({ tabId: "tab" });
@@ -279,30 +284,24 @@ test("an Enter that commits a composition does not run the row", async () => {
   );
 });
 
-test("upward selection wraps through the suggestions and the typed action", async () => {
+test("the list does not wrap, and up from the first row is back in the words", async () => {
   const screen = await mount({ tabId: "tab" });
   await screen.getByRole("combobox").fill("rust");
   const context = await reply("rust", [search("rust"), tab("Rust docs"), tab("Rust book", "two")]);
 
   await userEvent.keyboard("{ArrowUp}");
   await expect
-    .element(screen.getByRole("option", { name: /Rust book/u }))
-    .toHaveAttribute("aria-selected", "true");
-  await userEvent.keyboard("{ArrowUp}");
-  await expect
-    .element(screen.getByRole("option", { name: /Rust docs/u }))
-    .toHaveAttribute("aria-selected", "true");
-  await userEvent.keyboard("{ArrowUp}");
-  await expect
     .element(screen.getByRole("option", { name: /^rust/u }))
     .toHaveAttribute("aria-selected", "true");
-
   await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
   await expect
     .element(screen.getByRole("option", { name: /Rust book/u }))
     .toHaveAttribute("aria-selected", "true");
-
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+  await expect
+    .element(screen.getByRole("option", { name: /^rust/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
   await vi.waitFor(() =>
     expect(native.run).toHaveBeenCalledExactlyOnceWith(tab("Rust book", "two").action, context),
   );
@@ -661,4 +660,194 @@ test("mounting desk search during a typing burst preserves the active editor", a
   } finally {
     editor.remove();
   }
+});
+
+const visit = (title: string, url: string): SearchResult => ({
+  kind: "history",
+  title,
+  detail: url,
+  icon: null,
+  action: { type: "OpenUrl", url },
+});
+
+/** A desk whose agent cannot take a request: the field keeps its dock and strip. */
+async function refusedDesk() {
+  const set = vi.fn();
+  const leave = vi.fn(() => false);
+  const ask = { agent: false, offered: false, set, open: vi.fn(), leave };
+  const screen = await mount({ tabId: "tab-1", desk: { ask, composer: null as never } });
+  return { screen, set, leave };
+}
+
+test("⌥Enter runs a plain results page, never a map", async () => {
+  const screen = await mount({ tabId: "tab" });
+  await screen.getByRole("combobox").fill("lisbon");
+  const context = await reply("lisbon", [search("lisbon")]);
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(search("lisbon").action, {
+      ...context,
+      plain: true,
+    }),
+  );
+});
+
+test("with agents off ⌘Enter says so under the field for a moment and the switch stays", async () => {
+  const { screen, set } = await refusedDesk();
+  const field = screen.getByRole("combobox");
+  await field.fill("plan a weekend");
+  await userEvent.keyboard(send);
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveTextContent("Agents are off. Turn them on in Settings.");
+  expect(set).not.toHaveBeenCalled();
+  expect(native.run).not.toHaveBeenCalled();
+  await expect.element(field).toHaveValue("plan a weekend");
+  // The field still grows with its lines on a desk without an agent.
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}more");
+  expect((field.element() as HTMLTextAreaElement).value).toBe("plan a weekend\nmore");
+});
+
+test("ArrowDown with no list goes first to what the desk offers", async () => {
+  const { screen, leave } = await refusedDesk();
+  await screen.getByRole("combobox").click();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(leave).toHaveBeenCalledTimes(1);
+});
+
+test("attaching from Search turns the switch to Agent, and Backspace at the start takes the last chip", async () => {
+  const chips = new SvelteMap<string, { id: string; kind: "page"; label: string }>();
+  const attach = {
+    offered: ["page"] as const,
+    get chips() {
+      return [...chips.values()];
+    },
+    attach: vi.fn(() => chips.set("tab-9", { id: "tab-9", kind: "page", label: "Lisbon flats" })),
+    remove: vi.fn((id: string) => chips.delete(id)),
+  };
+  const draft = new SvelteMap([["text", ""]]);
+  const composer = {
+    get text() {
+      return draft.get("text")!;
+    },
+    busy: false,
+    disabled: false,
+    placeholder: "Ask for anything",
+    change: (value: string) => draft.set("text", value),
+    submit: vi.fn(async () => null),
+    dictate: () => {},
+    attach,
+  };
+  const mode = { agent: false };
+  const ask = () => ({ agent: mode.agent, offered: true, set, open: vi.fn() });
+  const set = vi.fn((next: "search" | "agent") => {
+    mode.agent = next === "agent";
+    void screen.rerender({ desk: { ask: ask(), composer } });
+  });
+  const screen = await mount({ tabId: "tab-1", desk: { ask: ask(), composer } });
+  await screen.getByRole("button", { name: "Attach" }).click();
+  await page.getByRole("menuitem", { name: "This page" }).click();
+  expect(set).toHaveBeenCalledWith("agent");
+  expect(attach.attach).toHaveBeenCalledWith("page");
+  await expect.element(screen.getByRole("listitem")).toHaveTextContent("Lisbon flats");
+  // The Task row is named but not offered yet.
+  await screen.getByRole("button", { name: "Attach" }).click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Task/u }))
+    .toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await agentInput().click();
+  await userEvent.keyboard("{Home}{Backspace}");
+  expect(attach.remove).toHaveBeenCalledWith("tab-9");
+  await expect.element(screen.getByRole("listitem")).not.toBeInTheDocument();
+});
+
+test("a search native could not answer still offers what was typed, and no error line", async () => {
+  const screen = await mount({ tabId: "tab" });
+  native.search.mockImplementation(async () => false);
+  await screen.getByRole("combobox").fill("offline words");
+  await expect
+    .element(screen.getByRole("option", { name: /offline words/u }))
+    .toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("option").elements()).toHaveLength(1);
+  expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+  native.search.mockImplementation(async () => true);
+});
+
+test("words too long to search keep a disabled Search row and say why", async () => {
+  const screen = await mount({ tabId: "tab" });
+  await screen.getByRole("combobox").fill("é".repeat(1100));
+  const row = screen.getByRole("option", { name: /^Search/u });
+  await expect.element(row).toHaveAttribute("aria-disabled", "true");
+  await expect.element(screen.getByText("Too long to search")).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  expect(native.run).not.toHaveBeenCalled();
+});
+
+test("the selected row alone says what Enter does, and rows keep a fixed height", async () => {
+  const screen = await mount({ tabId: "tab" });
+  await screen.getByRole("combobox").fill("rust");
+  await reply("rust", [
+    search("rust"),
+    tab("Rust docs"),
+    visit("The book", "https://doc.rust-lang.org/book/?x=1"),
+  ]);
+  const rows = screen.getByRole("option").elements();
+  expect(rows.map((row) => Math.round(row.getBoundingClientRect().height))).toEqual([40, 40, 40]);
+  expect(rows[0]!.textContent).toContain("Search↩");
+  expect(rows[1]!.textContent).not.toContain("↩");
+  expect(rows[1]!.textContent).toContain("Open page · rust-lang.org");
+  expect(rows[2]!.textContent).toContain("doc.rust-lang.org/book");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(() => rows[1]!.textContent).toContain("Switch↩");
+});
+
+test("⇧Delete forgets the visit the person aimed at", async () => {
+  const screen = await mount({ tabId: "tab" });
+  await screen.getByRole("combobox").fill("rust");
+  const old = visit("Old rust page", "https://old.example/rust");
+  await reply("rust", [search("rust"), old]);
+  await userEvent.keyboard("{ArrowDown}{Shift>}{Delete}{/Shift}");
+  await expect
+    .element(screen.getByRole("option", { name: /Old rust page/u }))
+    .not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(native.forget).toHaveBeenCalledWith("profile", {
+      kind: "forget",
+      urls: ["https://old.example/rust"],
+    }),
+  );
+});
+
+test("Tab keeps the completion standing in the field", async () => {
+  const screen = await mount({ tabId: "tab" });
+  const input = screen.getByRole("combobox");
+  const element = input.element() as HTMLTextAreaElement;
+  await input.fill("git");
+  await reply("git", [search("git"), tab("GitHub")], "github.com");
+  await vi.waitFor(() => expect(element.value).toBe("github.com"));
+  await userEvent.keyboard("{Tab}");
+  await expect.element(input).toHaveFocus();
+  expect([element.selectionStart, element.selectionEnd]).toEqual([10, 10]);
+});
+
+test("typing on one line reads no layout in the key's handling", async () => {
+  const { screen } = await refusedDesk();
+  const field = screen.getByRole("combobox").element() as HTMLTextAreaElement;
+  field.focus();
+  await new Promise((done) => setTimeout(done, 50));
+  const rect = vi.spyOn(Element.prototype, "getBoundingClientRect");
+  const offset = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get");
+  const scroll = vi.spyOn(Element.prototype, "scrollHeight", "get");
+  for (const value of ["l", "li", "lis", "lisb"]) {
+    field.value = value;
+    field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    await Promise.resolve();
+  }
+  expect(rect).not.toHaveBeenCalled();
+  expect(offset).not.toHaveBeenCalled();
+  expect(scroll).not.toHaveBeenCalled();
+  rect.mockRestore();
+  offset.mockRestore();
+  scroll.mockRestore();
 });
