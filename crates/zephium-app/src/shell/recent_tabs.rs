@@ -16,6 +16,7 @@ struct Session {
     space: SpaceId,
     tabs: Vec<ItemId>,
     selected: usize,
+    columns: Option<usize>,
     keyboard: bool,
     visible: bool,
 }
@@ -32,6 +33,21 @@ impl Session {
         if choices > 0 {
             self.selected = (self.selected + if reverse { choices - 1 } else { 1 }) % choices;
         }
+    }
+    fn move_selection(&mut self, dx: i8, dy: i8) {
+        let Some(columns) = self.columns else { return };
+        let Some(last) = self.choices().checked_sub(1) else {
+            return;
+        };
+        let row = self.selected / columns;
+        let col = self.selected % columns;
+        self.selected = match (dx, dy) {
+            (-1, 0) if col > 0 => self.selected - 1,
+            (1, 0) if col + 1 < columns && self.selected < last => self.selected + 1,
+            (0, -1) if row > 0 => self.selected - columns,
+            (0, 1) if row < last / columns => (self.selected + columns).min(last),
+            _ => self.selected,
+        };
     }
     fn retain(&mut self, mut keep: impl FnMut(ItemId) -> bool) {
         let new_tab = self.new_tab_selected();
@@ -200,6 +216,7 @@ impl Shell {
         let tabs = self.recent_tab_order();
         let first = self.first_step(&tabs, reverse);
         let mut session = Session {
+            columns: None,
             id,
             window: window.id,
             profile: window.profile,
@@ -292,6 +309,12 @@ impl Shell {
                 }
                 session.retain(|tab| self.switchable_tab(tab));
             }
+            TabSwitcherAction::GridColumns { columns } => {
+                session.columns = (columns > 0).then_some(usize::from(columns));
+                self.recent_tabs.session = Some(session);
+                return;
+            }
+            TabSwitcherAction::Move { dx, dy } => session.move_selection(dx, dy),
             TabSwitcherAction::Step { reverse } => session.step(reverse),
             TabSwitcherAction::Select { index } => {
                 if (index as usize) < session.choices() {

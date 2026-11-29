@@ -10,7 +10,7 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
-pub const MAX_RESULTS: usize = 16;
+pub const MAX_RESULTS: usize = crate::destinations::MAX_DESTINATIONS;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
 pub const MAX_VIDEO: usize = 8;
@@ -94,6 +94,7 @@ pub struct FirstLayer {
     pub organic: Vec<Organic>,
     pub social: Vec<Profile>,
     pub video: Vec<Link>,
+    pub video_after: Vec<usize>,
     pub images: Vec<Image>,
     pub dropped: DropCounts,
 }
@@ -146,7 +147,7 @@ pub(crate) const CHALLENGE: &[&str] = &[
     "press and hold",
 ];
 /// A page that asks for a cookie or privacy choice before any results.
-const CONSENT: &[&str] = &[
+pub(crate) const CONSENT: &[&str] = &[
     "before you continue",
     "accept all",
     "reject all",
@@ -684,6 +685,7 @@ pub fn read_results_with_stats(
         .collect();
     let mut layer = FirstLayer::default();
     let mut first_title = None;
+    let mut positions = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut excluded = vec![false; page.nodes.len()];
     for (pos, title) in titles.iter().enumerate() {
@@ -732,6 +734,7 @@ pub fn read_results_with_stats(
         let sitelinks = page.sitelinks(title, scope, &rules);
         let snippet = page.snippet(title, scope, end).map(|(_, text)| text);
         first_title.get_or_insert(title.at);
+        positions.push(title.at);
         layer.organic.push(Organic {
             key,
             url: url.clone(),
@@ -744,7 +747,7 @@ pub fn read_results_with_stats(
         });
     }
     page.groups(&mut layer, &rules, first_title.unwrap_or(page.nodes.len()));
-    page.enrich(&mut layer, &rules, query, &excluded);
+    page.enrich(&mut layer, &rules, query, &excluded, &positions);
     if layer.organic.is_empty() {
         if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
             return ResultsRead::Wall {

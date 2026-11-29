@@ -1,6 +1,6 @@
 <script lang="ts" module>
-  /** The one thing to do with what is lifted: Open page, Save as note, Make tasks. */
-  export type LiftAction = {
+  /** The one thing to do with what is open: Open page, Save as note, Make tasks. */
+  export type FocusAction = {
     label: string;
     onclick?: () => void;
     disabled?: boolean;
@@ -13,7 +13,7 @@
   import type { IconSvgElement } from "@hugeicons/svelte";
   import Icon from "$shared/ui/Icon";
   import Button from "$shared/ui/Button";
-  import HostGlyph from "./cards/HostGlyph.svelte";
+  import HostGlyph from "$shared/ui/data/Artifact/HostGlyph.svelte";
   let {
     kind,
     title,
@@ -32,27 +32,27 @@
     title?: string;
     /** One line: date · status, whatever the kind has. */
     meta?: string;
-    /** Where it lives: drawn with the site's mark. */
+    /** Where it lives, drawn with the site's mark when its owner provides site marks. */
     host?: string;
     url?: string;
     /** The host reads as a quiet link to the thing's own page. */
     onhost?: () => void;
     icon?: IconSvgElement;
     leading?: Snippet;
-    /** A request reads whole; every other title clamps to two lines. */
+    /** The title reads whole; otherwise it clamps to two lines. */
     whole?: boolean;
-    primary?: LiftAction;
+    primary?: FocusAction;
     actions?: Snippet;
   } = $props();
 </script>
 
-<header class="lift-header">
+<header class="focus-header">
   {#if leading || icon}<span class="glyph" aria-hidden="true">
       {#if leading}{@render leading()}{:else if icon}<Icon {icon} size={16} />{/if}
     </span>{/if}
   <div class="titles" class:eyebrow={!title}>
     <p class="kind">{kind}</p>
-    {#if title}<h2 class:whole>{title}</h2>{/if}
+    {#if title}<h2 class:whole dir="auto">{title}</h2>{/if}
     {#if host || meta}<p class="meta">
         {#if host && onhost}<button
             type="button"
@@ -60,7 +60,7 @@
             title={url || host}
             onclick={onhost}>{host}</button
           >{:else if host}<span class="host"><HostGlyph {host} {url} size={14} />{host}</span>{/if}
-        {#if meta}<span class="text">{meta}</span>{/if}
+        {#if meta}<span class="text" dir="auto">{meta}</span>{/if}
       </p>{/if}
   </div>
   {#if primary || actions}<div class="actions">
@@ -76,22 +76,23 @@
 </header>
 
 <style>
-  /* Every lift's head: mark, kind, title, where it lives, actions; it stays
-     at the top of the well while the body scrolls under it. */
-  .lift-header {
+  /* Mark, kind, title, where it lives, actions; it stays at the top of the
+     well while the body scrolls under it, clear of the view's own controls. */
+  .focus-header {
     position: sticky;
-    inset-block-start: calc(-1 * var(--lift-pad));
+    inset-block-start: calc(-1 * var(--focus-pad, 0px));
     z-index: 3;
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    margin: calc(-1 * var(--lift-pad)) calc(-1 * var(--lift-pad)) 0;
-    padding: var(--lift-pad) calc(var(--lift-pad) + 40px) 12px var(--lift-pad);
+    margin: calc(-1 * var(--focus-pad, 0px)) calc(-1 * var(--focus-pad, 0px)) 0;
+    padding-block: 24px 12px;
+    padding-inline: 24px calc(24px + var(--focus-controls, 0px));
     background: var(--color-surface);
     transition: box-shadow var(--motion-fast) var(--ease-out);
   }
 
-  :global([data-lift-scrolled]) .lift-header {
+  :global([data-focus-scrolled]) .focus-header {
     box-shadow: 0 1px 0 var(--color-border);
   }
 

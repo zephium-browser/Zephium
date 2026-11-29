@@ -2,7 +2,7 @@
   import type { WorkFileEvidenceV1 } from "$shared/ipc/bindings";
   import type { WorkSession } from "$domain/work";
   import Button from "$shared/ui/Button";
-  import LiftHeader from "./LiftHeader.svelte";
+  import { FocusHeader } from "$shared/ui/Focus";
   import { File01Icon } from "../lib/icons";
   import { fileName, homePath } from "../lib/work-files";
   import * as m from "$shared/i18n/messages";
@@ -99,7 +99,7 @@
 </script>
 
 <section class="file">
-  <LiftHeader
+  <FocusHeader
     kind={shown ? (labels[shown.kind]?.() ?? m.work_env_file()) : m.work_env_file()}
     title={fileName(path) || homePath(path)}
     meta={[homePath(path), shown?.truncated ? m.work_env_file_truncated() : ""]
@@ -112,7 +112,7 @@
           onclick={() => onreveal?.(path)}>{m.work_env_reveal()}</Button
         >{/if}{#if onback}<Button size="compact" onclick={onback}>{m.work_env_back()}</Button
         >{/if}{/snippet}
-  </LiftHeader>
+  </FocusHeader>
   {#if change?.kind === "run_command" && step && session}
     {#key loadAttempt}
       {#await import("./local/CommandInspector.svelte") then module}

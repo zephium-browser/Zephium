@@ -32,6 +32,22 @@ use {crate::platform::imp::Stage, windows::Win32::Foundation::HWND};
 
 const GAP: f64 = 8.0;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) enum ChromeRaise {
+    Sidebar {
+        raised: bool,
+        card: Rect,
+        slide: bool,
+    },
+    Surface {
+        rect: Option<Rect>,
+        purpose: zephium_core::ports::engine::ChromePurpose,
+        #[cfg(target_os = "windows")]
+        chrome: HWND,
+        outside: Box<dyn FnOnce()>,
+    },
+}
+
 fn should_seed_stage_readiness(
     inserted: bool,
     presentable: bool,
@@ -384,15 +400,45 @@ impl EngineHost {
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub(crate) fn raise_chrome(&mut self, window: WindowId, raised: bool, card: Rect, slide: bool) {
-        if let Some(stage) = self.stages.get(&window) {
-            #[cfg(target_os = "macos")]
-            {
-                let _ = (card, slide);
-                stage.raise_chrome(raised);
+    pub(crate) fn raise_chrome(&self, window: WindowId, request: ChromeRaise) -> bool {
+        if matches!(request, ChromeRaise::Surface { .. })
+            && self.window_parents.contains_key(&window)
+        {
+            return false;
+        }
+        let Some(stage) = self.stages.get(&window) else {
+            return matches!(request, ChromeRaise::Surface { rect: None, .. });
+        };
+        match request {
+            ChromeRaise::Sidebar {
+                raised,
+                card,
+                slide,
+            } => {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = (card, slide);
+                    stage.raise_chrome(raised);
+                }
+                #[cfg(target_os = "windows")]
+                stage.raise_chrome(raised, card, slide);
+                true
             }
-            #[cfg(target_os = "windows")]
-            stage.raise_chrome(raised, card, slide);
+            ChromeRaise::Surface {
+                rect,
+                purpose,
+                #[cfg(target_os = "windows")]
+                chrome,
+                outside,
+            } => {
+                #[cfg(target_os = "macos")]
+                {
+                    drop(outside);
+                    stage.raise_surface(rect, purpose)
+                }
+                #[cfg(target_os = "windows")]
+                stage.raise_surface(rect, purpose, chrome, outside)
+            }
         }
     }
 

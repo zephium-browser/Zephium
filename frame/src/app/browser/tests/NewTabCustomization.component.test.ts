@@ -23,7 +23,6 @@ const native = vi.hoisted(() => ({
   profile: "00000000000000000000000901",
   import: vi.fn(),
   media: vi.fn(),
-  decode: vi.fn(),
   blocked: vi.fn(),
   time: vi.fn(),
 }));
@@ -36,16 +35,6 @@ vi.mock("$domain/tabs", () => ({
     homeOn: () => false,
   },
 }));
-vi.mock("$shared/sky", async (original) => {
-  const real = await original<typeof import("$shared/sky")>();
-  return {
-    ...real,
-    prepareSky: (scene: import("$shared/sky").Scene) => {
-      native.decode(scene);
-      return real.prepareSky(scene);
-    },
-  };
-});
 vi.mock("$domain/resources", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   mediaUrl: native.media,
@@ -104,7 +93,6 @@ beforeEach(async () => {
   native.profile = "00000000000000000000000901";
   native.import.mockReset().mockResolvedValue({ status: "ok", data: imported() });
   native.media.mockReset().mockReturnValue("/src/shared/sky/assets/sky-day.avif");
-  native.decode.mockClear();
   native.blocked
     .mockReset()
     .mockResolvedValue({ status: "ok", data: { today: 0, last7Days: 0, days: [] } });
@@ -129,7 +117,7 @@ async function tab() {
 }
 async function chooseImage(screen: Awaited<ReturnType<typeof settingsScreen>>) {
   await screen.getByRole("button", { name: "Background", exact: true }).click();
-  await page.getByRole("option", { name: "Your own image", exact: true }).click();
+  await page.getByRole("option", { name: "Picture", exact: true }).click();
 }
 
 test("defaults do no image work, and every figure and wordmark updates live and resets", async () => {
@@ -167,7 +155,7 @@ test("defaults do no image work, and every figure and wordmark updates live and 
   expect(preferences.value("search.engine")).toBe("google");
 });
 
-test("Settings chooses between Home and the classic new tab, offers a plain ground, and resets both", async () => {
+test("Settings chooses between Home and the classic new tab, offers plain or a picture, and resets both", async () => {
   await preferences.init();
   const ntp = await tab();
   const settings = await settingsScreen();
@@ -176,33 +164,29 @@ test("Settings chooses between Home and the classic new tab, offers a plain grou
   await page.getByRole("option", { name: "Classic new tab", exact: true }).click();
   await expect.poll(() => native.settings["home.mode"]).toBe("classic");
   await settings.getByRole("button", { name: "Background", exact: true }).click();
+  await expect
+    .poll(() =>
+      [...document.querySelectorAll('[role="option"]')].map((one) => one.textContent?.trim()),
+    )
+    .toEqual(["Plain", "Picture"]);
   await page.getByRole("option", { name: "Plain", exact: true }).click();
   await expect.poll(() => ntp.container.querySelector(".newtab.plain")).not.toBeNull();
-  expect(ntp.container.querySelector(".sky")).toBeNull();
   expect(native.media).not.toHaveBeenCalled();
-  await settings.getByRole("button", { name: "Background", exact: true }).click();
-  await page.getByRole("option", { name: "Zephium sky", exact: true }).click();
-  await expect.poll(() => ntp.container.querySelector(".sky")).not.toBeNull();
+  await preferences.set("ui.newtab-background", "sky");
   await settings.getByRole("button", { name: "Reset to default", exact: true }).click();
   await expect.poll(() => preferences.value("home.mode")).toBe("home");
   expect(preferences.value("ui.newtab-background")).toBe("plain");
   await expect.poll(() => ntp.container.querySelector(".newtab.plain")).not.toBeNull();
-  expect(ntp.container.querySelector(".sky")).toBeNull();
 });
 
-test("a custom background uses one sized local image, no sky decode or frost, and dims live", async () => {
+test("a custom background uses one sized local image, and dims live", async () => {
   native.settings = { "ui.newtab-background": "image", "ui.newtab-image": digest };
   await preferences.init();
   const ntp = await tab();
   const settings = await settingsScreen();
   await expect.poll(() => ntp.container.querySelector("img")?.naturalWidth ?? 0).toBeGreaterThan(0);
-  expect(native.decode).not.toHaveBeenCalled();
   expect(native.media).toHaveBeenCalledTimes(1);
   expect(native.media.mock.calls[0]).toEqual([native.profile, digest, 2400]);
-  expect(ntp.container.querySelector(".sky")).toBeNull();
-  expect(
-    ntp.container.querySelector<HTMLElement>(".newtab")!.style.getPropertyValue("--sky-frost"),
-  ).toBe("");
   const image = ntp.container.querySelector("img")!;
   expect(getComputedStyle(image).objectFit).toBe("cover");
   expect(image.decoding).toBe("async");
@@ -269,7 +253,7 @@ test.each(["light", "dark"])(
       path: `../../../../../target/newtab/custom-figures-${theme}.png`,
     });
     await preferences.set("ui.newtab-background", "sky");
-    await expect.poll(() => ntp.container.querySelector(".sky")).not.toBeNull();
+    await expect.poll(() => ntp.container.querySelector(".newtab.plain")).not.toBeNull();
     for (const figure of figures) expect(getComputedStyle(figure).backdropFilter).toBe("none");
   },
 );
@@ -327,13 +311,13 @@ test.each(["light", "dark"])(
   },
 );
 
-test("native image import commits only the admitted digest, and cancellation keeps the sky", async () => {
+test("native image import commits only the admitted digest, and cancellation keeps the plain page", async () => {
   await preferences.init();
   const settings = await settingsScreen();
   native.import.mockResolvedValueOnce({ status: "ok", data: { kind: "cancelled" } });
   await chooseImage(settings);
   await expect.poll(() => native.import.mock.calls.length).toBe(1);
-  expect(preferences.value("ui.newtab-background")).toBe("sky");
+  expect(preferences.value("ui.newtab-background")).toBe("plain");
   expect(preferences.value("ui.newtab-image")).toBe("");
   await chooseImage(settings);
   await expect.poll(() => preferences.value("ui.newtab-background")).toBe("image");
@@ -362,7 +346,7 @@ test("a refused wallpaper save can be retried when another preference write fini
       .poll(() => settings.container.querySelector(".failure")?.textContent, { timeout: 2000 })
       .toBe("This change could not be verified. Try again.");
     expect(preferences.saving()).toBe(true);
-    expect(preferences.value("ui.newtab-background")).toBe("sky");
+    expect(preferences.value("ui.newtab-background")).toBe("plain");
     expect(preferences.value("ui.newtab-image")).toBe("");
   } finally {
     finishSave();
@@ -385,7 +369,7 @@ test("non-images and failed imports keep the choice, and switching profile durin
   native.import.mockRejectedValueOnce(new Error("unavailable"));
   await chooseImage(settings);
   await expect.element(settings.getByRole("alert")).toBeVisible();
-  expect(preferences.value("ui.newtab-background")).toBe("sky");
+  expect(preferences.value("ui.newtab-background")).toBe("plain");
   native.import.mockImplementationOnce(async () => {
     native.profile = "00000000000000000000000903";
     return { status: "ok", data: imported() };
@@ -395,16 +379,15 @@ test("non-images and failed imports keep the choice, and switching profile durin
   expect(preferences.value("ui.newtab-image")).toBe("");
 });
 
-test("a missing or broken image silently restores the sky, including its material eligibility", async () => {
+test("a missing or broken image silently restores the plain page", async () => {
   native.settings = { "ui.newtab-background": "image", "ui.newtab-image": digest };
   native.media.mockReturnValue("/missing-newtab-image.png");
   await preferences.init();
   const ntp = await tab();
-  await expect.poll(() => ntp.container.querySelector(".sky")).not.toBeNull();
+  await expect.poll(() => ntp.container.querySelector(".newtab.plain")).not.toBeNull();
   expect(newTabImage()).toBeNull();
   expect(ntp.container.querySelector("[role=alert]")).toBeNull();
   expect(ntp.container.querySelector("img")).toBeNull();
-  await expect.poll(() => ntp.container.querySelector(".sky canvas")).not.toBeNull();
 });
 
 test("settings follow the existing dark and light surfaces", async () => {
@@ -419,17 +402,4 @@ test("settings follow the existing dark and light surfaces", async () => {
       .elementLocator(settings.container)
       .screenshot({ path: `../../../../../target/newtab/customization-${theme}.png` });
   }
-});
-
-test("a later new tab shows its printed sky as it first appears", async () => {
-  await preferences.init();
-  const first = await tab();
-  await expect
-    .poll(() => first.container.querySelector<HTMLElement>(".newtab")!.dataset.ready)
-    .toBe("true");
-  first.unmount();
-
-  const next = await tab();
-  expect(next.container.querySelector<HTMLElement>(".newtab")!.dataset.ready).toBe("true");
-  await expect.poll(() => next.container.querySelector(".sky canvas")).not.toBeNull();
 });

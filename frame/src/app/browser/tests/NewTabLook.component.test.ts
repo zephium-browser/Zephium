@@ -83,8 +83,7 @@ vi.mock("$domain/tabs", () => ({
 }));
 const ontasks = vi.fn();
 
-// Resolve the public lazy modules with fixture preparation, so sky readiness
-// measures image decoding and rendering after cold dev-server transforms.
+// Resolve the public lazy modules before the clock is faked.
 await Promise.all([loadNewTab(), loadNewTabSearch()]);
 
 // Mid-afternoon on a Monday.
@@ -130,15 +129,9 @@ const settled = () =>
     document.getAnimations().map((animation) => animation.finished.catch(() => undefined)),
   );
 
-/** The sky this theme asks for is decoded and showing. */
-async function skied(screen: Screen) {
-  const scene = document.documentElement.dataset.theme === "light" ? "day" : "night";
-  await expect
-    .poll(
-      () => screen.container.querySelector(`.newtab[data-scene="${scene}"][data-ready="true"]`),
-      { timeout: 8000 },
-    )
-    .toBeTruthy();
+/** The page is drawn and has come to rest. */
+async function drawn(screen: Screen) {
+  await expect.poll(() => screen.container.querySelector(".newtab .page")).toBeTruthy();
   await settled();
 }
 
@@ -147,7 +140,7 @@ async function capture(screen: Screen, name: string) {
   for (const theme of ["dark", "light"]) {
     document.documentElement.dataset.theme = theme;
     screen.container.style.background = "var(--color-canvas)";
-    await skied(screen);
+    await drawn(screen);
     await page
       .elementLocator(screen.container)
       .screenshot({ path: `../../../../../target/newtab/${name}-${theme}.png` });
@@ -162,9 +155,9 @@ const result = (title: string, kind: SearchResult["kind"] = "tab"): SearchResult
   action: { type: "OpenUrl", url: `https://rust-lang.org/${encodeURIComponent(title)}` },
 });
 
-test("the field hangs from the top, and the name and the day stand in the sky", async () => {
+test("the field hangs from the top, and the time and the day stand on the plain page", async () => {
   const screen = await setup({ "ui.newtab-clock-format": "12h", "focus.goal": "240" });
-  await skied(screen);
+  await drawn(screen);
   await expect.element(screen.getByRole("img", { name: "Zephium" })).toBeVisible();
   expect(screen.container.querySelector(".time")!.textContent).toBe("2:32 PM");
   await expect.element(screen.getByText("Monday, September 28")).toBeVisible();
@@ -173,12 +166,10 @@ test("the field hangs from the top, and the name and the day stand in the sky", 
   const pane = screen.container.querySelector(".newtab")!.getBoundingClientRect();
   const field = screen.container.querySelector(".bar")!.getBoundingClientRect();
   expect(field.top - pane.top).toBeLessThan(12);
-  // The page is the sky less the notch the field hangs in.
+  // The page is a flat ground less the notch the field hangs in.
   const ground = screen.container.querySelector<HTMLElement>(".page")!;
-  expect(ground.style.clipPath).toMatch(/A ?18 18 0 0 0/u);
-  const print = screen.container.querySelector<HTMLCanvasElement>(".sky canvas")!;
-  expect(print.width).toBeGreaterThan(0);
-  expect(getComputedStyle(print).imageRendering).toBe("pixelated");
+  expect(ground.style.clipPath).toMatch(/A ?20 20 0 0 0/u);
+  expect(screen.container.querySelector(".sky, canvas")).toBeNull();
 
   // The figures: what the blocker stopped today, focus time against the
   // day's goal, and what is due, read from Tasks with the overdue one.
@@ -193,14 +184,14 @@ test("the field hangs from the top, and the name and the day stand in the sky", 
   await expect.element(screen.getByRole("button", { name: "Customize New Tab" })).toBeVisible();
   await capture(screen, "rest");
 
-  // Over a material the pane is still the sky; only the window around it
-  // shows the desktop.
+  // Over a material the page stays solid; only the window around it and the
+  // notch show the desktop.
   document.documentElement.dataset.material = "liquid_glass";
   for (const theme of ["dark", "light"]) {
     document.documentElement.dataset.theme = theme;
     screen.container.style.background =
       "linear-gradient(115deg, #2b1c3a, #c2553f 38%, #e9a26b 52%, #2f6b5e 70%, #10222a)";
-    await skied(screen);
+    await drawn(screen);
     await page
       .elementLocator(screen.container)
       .screenshot({ path: `../../../../../target/newtab/rest-glass-${theme}.png` });
@@ -230,7 +221,7 @@ test("the field's mark opens the engines and shortcuts", async () => {
   for (const theme of ["dark", "light"]) {
     document.documentElement.dataset.theme = theme;
     screen.container.style.background = "var(--color-canvas)";
-    await skied(screen);
+    await drawn(screen);
     await screen.getByRole("button", { name: "Search engine and shortcuts" }).click();
     await expect.element(page.getByRole("menu")).toBeVisible();
     await settled();
@@ -258,12 +249,12 @@ test.each(["zephium", "paper", "nord", "dracula", "catppuccin"])(
   "the new tab in both modes with %s",
   async (id) => {
     const screen = await setup({ "ui.newtab-clock-format": "12h" });
-    await skied(screen);
+    await drawn(screen);
     themed(id);
     for (const theme of ["dark", "light"]) {
       document.documentElement.dataset.theme = theme;
       screen.container.style.background = "var(--color-canvas)";
-      await skied(screen);
+      await drawn(screen);
       await page
         .elementLocator(screen.container)
         .screenshot({ path: `../../../../../target/look/themes/${id}-${theme}-newtab-page.png` });

@@ -1,6 +1,39 @@
 #![forbid(unsafe_code)]
 
+pub mod destinations;
 pub mod doc;
+pub mod glance;
+pub mod reading;
+
+pub fn shown(raw: &str, limit: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut space = false;
+    for ch in raw.chars().filter(|&c| visible_char(c)) {
+        if ch.is_whitespace() || ch.is_control() {
+            space = !out.is_empty();
+            continue;
+        }
+        if out.len() + usize::from(space) + ch.len_utf8() > limit {
+            break;
+        }
+        if std::mem::take(&mut space) {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    let lower = out.to_ascii_lowercase();
+    (!out.is_empty()
+        && !lower.contains("://")
+        && !lower.split_whitespace().any(|word| {
+            word.starts_with("www.")
+                || word.starts_with("https:")
+                || word.starts_with("http:")
+                || word
+                    .split_once('/')
+                    .is_some_and(|(host, _)| host.contains('.'))
+        }))
+    .then_some(out)
+}
 pub mod key;
 pub mod locator;
 pub mod query;

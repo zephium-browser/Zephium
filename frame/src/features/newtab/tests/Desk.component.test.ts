@@ -161,7 +161,7 @@ test("the day's words and their clearing fade as the fresh desk leaves rest", as
   const { screen, stage } = await mountWithStage({ fresh: true });
   const desk = screen.container.querySelector<HTMLElement>(".desk")!;
   const words = desk.querySelector<HTMLElement>(".day-words")!;
-  await expect.poll(() => words.querySelector(".day")).not.toBeNull();
+  await expect.poll(() => words.querySelector(".measure")).not.toBeNull();
   const rest = Math.round(desk.clientHeight * 0.34 + 156);
   expect(stage.rest).toBe(rest);
 

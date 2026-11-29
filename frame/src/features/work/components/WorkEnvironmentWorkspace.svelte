@@ -73,8 +73,9 @@
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
   import { mediaSize, mediaUrl } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
-  import Lift from "./Lift.svelte";
-  import LiftHeader from "./LiftHeader.svelte";
+  import { FocusHeader, FocusView, type FocusAction } from "$shared/ui/Focus";
+  import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
+  import { siteMark } from "./cards/HostGlyph.svelte";
   import { commandRecord } from "../lib/project-environment-stage";
   import {
     elementPictures,
@@ -99,7 +100,6 @@
   import { resultPlan } from "../lib/plan-steps";
   import { stepPlan, WorkTasks, workTasksKey, type StepPlan } from "../lib/work-tasks";
   import { documentMarkdown, resultKey, WorkNotes } from "../lib/work-notes";
-  import type { LiftAction } from "./LiftHeader.svelte";
   import { isAgentExecution, isLive } from "../lib/agent-steps";
   import { draftSend } from "../lib/draft-send";
   import {
@@ -1545,7 +1545,8 @@
     () => new WorkTasks(session.profile, stepTaskSession, () => stepPlans, openTask),
   );
   setContext(workTasksKey, workTasks);
-  // The lift asks for a site's icon as the canvas does: once per origin.
+  provideSiteMarks(siteMark);
+  // The focus view asks for a site's icon as the canvas does: once per origin.
   const probedOrigins: Record<string, true> = {};
   setContext(canvasProbe, (origin: string) => {
     if (probedOrigins[origin]) return;
@@ -1579,7 +1580,7 @@
     void noteSession(session.profile, "sidebar")?.requestOpen(id);
   }
   /** Save as note until the note exists, then Open note. */
-  function noteAction(id: string): LiftAction | undefined {
+  function noteAction(id: string): FocusAction | undefined {
     const reference = results.references.get(id);
     // A document or an answer: whatever has Markdown to keep.
     const view = items.find((item) => item.id === id)?.artifact;
@@ -1598,7 +1599,7 @@
   function subjectNote(
     subject: Extract<WorkEnvironmentReference, { kind: "subject" }>,
     markdown: string,
-  ): LiftAction {
+  ): FocusAction {
     const key = `subject:${subject.objective}:${subject.execution}:${subject.artifact}:${subject.index}`;
     const note = workNotes.note(key);
     if (note) return { label: m.work_open_note(), onclick: () => openNote(note) };
@@ -1625,7 +1626,7 @@
       });
     }
   });
-  let liftRef = $state<Lift>();
+  let liftRef = $state<FocusView>();
   /** Ask about this: the composer takes the subject's name, and the lift steps back. */
   function askAbout(name: string) {
     session.composer = m.work_lift_ask_prefix({ name });
@@ -1652,7 +1653,7 @@
       : undefined,
   );
   /** The lift's one action for a result: Make tasks for a plan, Save as note for a document. */
-  function resultAction(id: string): LiftAction | undefined {
+  function resultAction(id: string): FocusAction | undefined {
     const state = workTasks.state(id);
     // Once the steps are tasks, the result's action is its note, never a spent "made" label.
     if (state === "none" || state === "made") return noteAction(id);
@@ -3041,10 +3042,11 @@
     </LazyView>
   {:else if agentSheet && agentSheet !== "start" && sessions.source && cardBounds}
     {@const id = agentSheet.session}
-    <Lift
+    <FocusView
       bind:this={liftRef}
-      origin={null}
       bounds={cardBounds}
+      behind={cardHost}
+      kind="agent-session"
       preferred={{ width: 1040, height: cardBounds.height - insetTop - 24 }}
       hug={false}
       flush
@@ -3064,12 +3066,12 @@
             onclose={() => liftRef?.close()}
           />{/snippet}
       </LazyView>
-    </Lift>
+    </FocusView>
   {:else if reviewed && cardBounds && !pane && !takeover}
-    <Lift
-      origin={null}
-      source={null}
+    <FocusView
       bounds={cardBounds}
+      behind={cardHost}
+      kind="review"
       hug={false}
       title={m.work_line_review()}
       onclose={() => onreviewclose?.()}
@@ -3112,13 +3114,19 @@
             : m.agent_ask_review_unavailable()}
         </p>
       {/if}
-    </Lift>
+    </FocusView>
   {:else if lifted && cardBounds}
-    <Lift
+    <FocusView
       bind:this={liftRef}
       origin={lifted.origin}
       source={lifted.id || null}
       bounds={cardBounds}
+      behind={cardHost}
+      kind={lifted.proposal
+        ? "review"
+        : liftFile
+          ? "file"
+          : `work:${liftedObject?.kind ?? liftedItem?.type ?? "item"}`}
       preferred={liftSize(liftedItem)}
       hug={!lifted.proposal && !liftFile && liftedElement?.reference.kind !== "resource"}
       title={lifted.proposal ? m.work_line_review() : (liftedItem?.title ?? "")}
@@ -3156,7 +3164,7 @@
         >
       {:else if liftedCommand}
         <div class="lift-body">
-          <LiftHeader
+          <FocusHeader
             kind={m.work_env_command()}
             title={liftedCommand.command.command}
             icon={ComputerTerminal01Icon}
@@ -3208,7 +3216,7 @@
         {@const image =
           asset.kind === "image" ? mediaUrl(liftedItem.media.profile, asset.digest, 1600) : null}
         <div class="lift-body lift-media">
-          <LiftHeader
+          <FocusHeader
             kind={liftedItem.kind}
             title={liftedItem.title}
             meta={mediaMeta(asset)}
@@ -3228,7 +3236,7 @@
                     if (id) void commands.mediaOpen(session.profile, id);
                   }}>{m.work_media_open_file()}</Button
                 >{/if}{/snippet}
-          </LiftHeader>
+          </FocusHeader>
           {#if image}<div class="lift-picture"><img src={image} alt={liftedItem.title} /></div>{/if}
         </div>
       {:else if liftedElement?.reference.kind === "resource" || liftedElement?.reference.kind === "desk_resource"}
@@ -3246,7 +3254,7 @@
       {:else if liftedElement?.reference.kind === "folder"}
         {@const folder = liftedElement.reference.path}
         <div class="lift-body lift-plain">
-          <LiftHeader
+          <FocusHeader
             kind={liftedItem?.kind ?? m.work_env_folder()}
             title={liftedItem?.title ?? ""}
             meta={homePath(folder)}
@@ -3255,7 +3263,7 @@
             {#snippet actions()}<Button size="compact" onclick={() => placing.reveal(folder)}
                 >{m.work_env_reveal()}</Button
               >{/snippet}
-          </LiftHeader>
+          </FocusHeader>
           <p>{m.work_env_folder_grant_note()}</p>
         </div>
       {:else if liftedElement?.reference.kind === "subject"}
@@ -3302,7 +3310,7 @@
       {:else if liftedObject && !(liftedItem && results.references.has(liftedItem.id) && !agentBlock(liftedItem.id))}
         {@const named = liftedObject.kind === "reply" ? liftedObject.headline : liftedObject.title}
         <div class="lift-body">
-          <LiftHeader
+          <FocusHeader
             kind={objectLabel(liftedObject.kind)}
             meta={objectMeta(liftedObject)}
             icon={objectIcon(liftedObject.kind)}
@@ -3311,7 +3319,7 @@
             {#snippet actions()}{#if named}<Button size="compact" onclick={() => askAbout(named)}
                   >{m.work_lift_ask()}</Button
                 >{/if}{/snippet}
-          </LiftHeader>
+          </FocusHeader>
           <LazyView
             loader={loadCentre}
             loadingLabel={m.surface_loading()}
@@ -3345,11 +3353,11 @@
                     (liftFile = fileEvidence(context.objectives, record) ?? null)}
                 />{/snippet}</LazyView
             >
-          {:else}<LiftHeader kind={liftedItem.kind} title={liftedItem.title} />{/if}
+          {:else}<FocusHeader kind={liftedItem.kind} title={liftedItem.title} />{/if}
         </div>
       {:else if liftedItem}
         <div class="lift-body lift-plain">
-          <LiftHeader
+          <FocusHeader
             kind={liftedItem.kind}
             title={liftedItem.title}
             meta={[liftedItem.detail, liftedItem.status].filter(Boolean).join(" · ")}
@@ -3360,7 +3368,7 @@
           />
         </div>
       {/if}
-    </Lift>
+    </FocusView>
   {/if}
   {#if pane && cardBounds}
     <BrowserPane
@@ -3566,5 +3574,11 @@
   .lift-plain p {
     margin: 0;
     color: var(--color-muted);
+  }
+
+  /* A selected card's toolbar floats over the canvas in its own layer; it steps back with it. */
+  /* stylelint-disable-next-line selector-class-pattern */
+  :global(html.focus-open .svelte-flow__node-toolbar) {
+    visibility: hidden;
   }
 </style>

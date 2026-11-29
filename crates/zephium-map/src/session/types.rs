@@ -3,11 +3,12 @@ use crate::compare::Row;
 use crate::doc::MAX_CHARSET_LABEL_BYTES;
 use crate::query::QueryKind;
 
-pub const MAX_FETCHES: usize = 24;
+pub const MAX_FETCHES: usize = 64;
 pub const MAX_HOST_FETCHES: usize = 12;
-pub const MAX_CONCURRENT: usize = 4;
+pub const MAX_CONCURRENT: usize = 6;
 pub const MAX_HOST_CONCURRENT: usize = 2;
-pub const MAX_TOTAL_BYTES: u64 = 6 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 14 * 1024 * 1024;
+pub const MAX_GLANCE_BYTES: usize = DocLimits::GLANCE.input_bytes as usize;
 pub const MAX_HTML_BYTES: usize = DocLimits::SITE_PAGE.input_bytes as usize;
 pub const MAX_TEXT_BYTES: usize = crate::site::MAX_LLMS_BYTES;
 pub const MAX_XML_BYTES: usize = 512 * 1024;
@@ -43,6 +44,8 @@ pub struct Config {
     pub sections: Sections,
     pub section_pages: u32,
     pub result_pages: u32,
+    pub destinations: bool,
+    pub glance_bytes: u32,
     pub elapsed: Duration,
     pub last_start: Duration,
     pub timeout: Duration,
@@ -65,6 +68,8 @@ impl Default for Config {
             sections: Sections::All,
             section_pages: MAX_SECTION_PAGES as u32,
             result_pages: MAX_RESULT_PAGES as u32,
+            destinations: true,
+            glance_bytes: MAX_GLANCE_BYTES as u32,
             elapsed: MAX_ELAPSED,
             last_start: LAST_START,
             timeout: FETCH_TIMEOUT,
@@ -78,6 +83,7 @@ impl Config {
         self.concurrent = self.concurrent.min(MAX_CONCURRENT as u32);
         self.host_concurrent = self.host_concurrent.min(MAX_HOST_CONCURRENT as u32);
         self.total_bytes = self.total_bytes.min(MAX_TOTAL_BYTES);
+        self.glance_bytes = self.glance_bytes.min(MAX_GLANCE_BYTES as u32);
         self.html_bytes = self.html_bytes.min(MAX_HTML_BYTES as u32);
         self.xml_bytes = self.xml_bytes.min(MAX_XML_BYTES as u32);
         self.text_bytes = self.text_bytes.min(MAX_TEXT_BYTES as u32);
@@ -111,6 +117,8 @@ pub enum Expect {
     serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug,
 )]
 pub enum Failure {
+    Offline,
+    Backoff,
     Cancelled,
     Missing,
     Client,
@@ -138,6 +146,7 @@ impl From<Wall> for Failure {
 }
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug)]
 pub enum Phase {
+    Glance,
     Results,
     AnonymousResults,
     Robots,
@@ -182,8 +191,17 @@ pub struct Counts {
     pub refused: BTreeMap<Failure, u32>,
     pub bytes: u64,
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DestinationStats {
+    pub destinations: u8,
+    pub glance_success: u8,
+    pub declared_pictures: u8,
+    pub first_destination: Option<Duration>,
+    pub settled: Duration,
+}
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
+    pub destination: DestinationStats,
     pub results: crate::results::ResultStats,
     pub places: BTreeMap<u8, site::PlaceStats>,
     pub phases: BTreeMap<Phase, Counts>,
@@ -217,6 +235,18 @@ pub enum EndOutcome {
     Failed { failure: Failure },
 }
 pub enum MapEvent {
+    Destinations {
+        list: Vec<destinations::Destination>,
+        more: bool,
+    },
+    Glance {
+        id: destinations::DestinationId,
+        glance: glance::Glance,
+    },
+    GlanceFailed {
+        id: destinations::DestinationId,
+        failure: Failure,
+    },
     Kind {
         kind: QueryKind,
     },
@@ -300,7 +330,7 @@ pub struct FetchResult {
     pub truncated: bool,
 }
 impl FetchResult {
-    pub(super) fn media(&self, expect: Expect) -> bool {
+    pub fn media(&self, expect: Expect) -> bool {
         if self.content_type.len() > MAX_MEDIA_TYPE_BYTES
             || self
                 .charset
@@ -372,6 +402,7 @@ mod tests {
             fetches: u32::MAX,
             host_fetches: u32::MAX,
             total_bytes: u64::MAX,
+            glance_bytes: u32::MAX,
             html_bytes: u32::MAX,
             xml_bytes: u32::MAX,
             text_bytes: u32::MAX,
@@ -384,6 +415,7 @@ mod tests {
         };
         cfg.tighten();
         assert_eq!(cfg.total_bytes, MAX_TOTAL_BYTES);
+        assert_eq!(cfg.glance_bytes, MAX_GLANCE_BYTES as u32);
         assert_eq!(
             (
                 cfg.concurrent,

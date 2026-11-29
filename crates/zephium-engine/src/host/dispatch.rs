@@ -647,6 +647,53 @@ pub(super) fn try_open_native_tab(
     })
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn stage_screen_bounds(
+    window: zephium_core::ids::WindowId,
+) -> Option<zephium_core::geometry::Rect> {
+    if HOST_SEALED.with(Cell::get) {
+        return None;
+    }
+    let stage = HOST.with(|slot| {
+        slot.try_borrow()
+            .ok()?
+            .as_ref()?
+            .stages
+            .get(&window)
+            .cloned()
+    })?;
+    stage.screen_bounds()
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn raise_chrome_surface(
+    window: zephium_core::ids::WindowId,
+    rect: Option<zephium_core::geometry::Rect>,
+    purpose: zephium_core::ports::engine::ChromePurpose,
+    #[cfg(target_os = "windows")] chrome: windows::Win32::Foundation::HWND,
+    outside: Box<dyn FnOnce()>,
+) -> bool {
+    if HOST_SEALED.with(Cell::get) {
+        return false;
+    }
+    HOST.with(|slot| {
+        slot.try_borrow().is_ok_and(|slot| {
+            slot.as_ref().is_some_and(|host| {
+                host.raise_chrome(
+                    window,
+                    super::ChromeRaise::Surface {
+                        rect,
+                        purpose,
+                        #[cfg(target_os = "windows")]
+                        chrome,
+                        outside,
+                    },
+                )
+            })
+        })
+    })
+}
+
 /// Synchronous: a key monitor must answer whether it consumed the event.
 #[cfg(target_os = "macos")]
 pub(crate) fn try_perform_extension_command(event: &objc2_app_kit::NSEvent) -> bool {

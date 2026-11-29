@@ -1,6 +1,6 @@
 use super::*;
 use zephium_core::ports::engine::TabPreviewTarget;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::TabPreviewTiming;
 
 impl EngineHost {
@@ -44,13 +44,11 @@ impl EngineHost {
             return;
         }
         #[cfg(target_os = "windows")]
-        if !self
-            .stages
-            .get(&target.window)
-            .is_some_and(|stage| stage.prepare_tab_preview(target.id))
-            || !view
-                .presentation_permit
-                .load(std::sync::atomic::Ordering::Acquire)
+        if !self.stages.get(&target.window).is_some_and(|stage| {
+            stage.prepare_tab_preview(target.id, target.timing == TabPreviewTiming::BeforeLayout)
+        }) || !view
+            .presentation_permit
+            .load(std::sync::atomic::Ordering::Acquire)
             || !navigation.matches_committed_snapshot(epoch, &committed)
         {
             done(None);

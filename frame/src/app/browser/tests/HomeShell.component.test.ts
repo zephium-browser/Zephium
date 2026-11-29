@@ -256,15 +256,13 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("the field stays in the top notch when the desk fills and its figures disappear", async () => {
+test("the field stays in the top notch when the desk fills; the empty desk has no name or figures", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
   const desk = () => document.querySelector<HTMLElement>(".desk")!;
   const field = () => desk().querySelector<HTMLElement>(".field")!;
-  await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
-  expect(desk().querySelector(".day-words .figures")?.textContent).toContain(
-    "Ads & trackers blocked",
-  );
+  await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
+  expect(desk().querySelector('.day-words .figure, .day-words [aria-label="Zephium"]')).toBeNull();
   expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
   const position = () => {
     const box = field().getBoundingClientRect();
@@ -309,7 +307,8 @@ test.each([false, true])(
     if (withWork) native.searches = fixture.todayWire();
     const screen = await open({ kept: ["wiki"] });
     if (withWork) await canvasDrawn();
-    else await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
+    else
+      await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
     const kept = () => row("wiki")?.closest(".browser-sidebar footer.dock");
     await expect.poll(kept).not.toBeNull();
     await expect

@@ -29,6 +29,7 @@ enum Work {
     Section(usize, PageMatch),
     Llms(usize),
     Sitemap(usize),
+    Glance(usize),
     Passage(usize),
     Render(usize),
 }
@@ -41,6 +42,7 @@ impl Work {
             Self::Section(..) => Phase::Section,
             Self::Llms(_) => Phase::Llms,
             Self::Sitemap(_) => Phase::Sitemap,
+            Self::Glance(_) => Phase::Glance,
             Self::Passage(_) => Phase::Passage,
             Self::Render(_) => Phase::Render,
         }
@@ -53,7 +55,9 @@ impl Work {
         }
     }
     fn byte_cap(&self, cfg: &Config) -> u32 {
-        if *self == Self::Robots && cfg.text_bytes == MAX_TEXT_BYTES as u32 {
+        if matches!(self, Self::Glance(_)) {
+            cfg.glance_bytes.min(cfg.html_bytes)
+        } else if *self == Self::Robots && cfg.text_bytes == MAX_TEXT_BYTES as u32 {
             crate::robots::MAX_ROBOTS_BYTES as u32
         } else {
             cfg.bytes(self.expect())
@@ -77,6 +81,7 @@ struct Job {
 }
 enum Pending {
     Results,
+    TopUp,
     Cache(usize),
     Job(Job),
 }
@@ -187,7 +192,18 @@ impl SiteState {
         Some(place)
     }
 }
+pub trait DestinationCache: Send + Sync {
+    fn robots(&self, origin: &str) -> Option<(u64, Robots)>;
+    fn remember_robots(&self, origin: &str, at: u64, rules: &Robots);
+    fn glance(&self, key: &destinations::DestinationId) -> Option<(u64, glance::Glance)>;
+    fn remember_glance(&self, key: &destinations::DestinationId, at: u64, glance: &glance::Glance);
+}
+
 pub struct Session {
+    destination_cache: Option<std::sync::Arc<dyn DestinationCache>>,
+    stale_glances: u32,
+    successful_glances: u32,
+    declared_pictures: u32,
     cfg: Config,
     query: Option<QueryRead>,
     opening: Option<Opening>,
@@ -201,6 +217,10 @@ pub struct Session {
     robots: BTreeMap<String, Robots>,
     landings: BTreeMap<String, Vec<(Job, FetchResult)>>,
     hosts: BTreeMap<String, u32>,
+    results_url: Option<Url>,
+    destinations: Vec<destinations::Destination>,
+    stopped_hosts: BTreeSet<String>,
+    reserved: BTreeMap<Id, u32>,
     started: u32,
     sections: u32,
     sites: [Option<SiteState>; SEARCH_SLOTS],
@@ -310,6 +330,7 @@ impl Session {
         let mut out = Vec::new();
         s.emit(MapEvent::Kind { kind }, &mut out);
         let id = s.id();
+        s.results_url = Some(url.clone());
         s.pending.insert(id, Pending::Results);
         s.counts(Phase::Results).started += 1;
         out.push(Effect::LoadResults { id, url });
@@ -363,6 +384,14 @@ impl Session {
             memo,
         }
         .bounded()
+    }
+
+    pub fn set_destination_cache(&mut self, cache: Option<std::sync::Arc<dyn DestinationCache>>) {
+        self.destination_cache = cache;
+    }
+
+    pub fn rules(&self, url: &Url) -> Option<&Robots> {
+        self.robots.get(&origin(url))
     }
 
     pub fn result_stats(&self) -> &results::ResultStats {
@@ -434,6 +463,14 @@ impl Session {
             robots: BTreeMap::new(),
             landings: BTreeMap::new(),
             hosts: BTreeMap::new(),
+            destination_cache: None,
+            stale_glances: 0,
+            successful_glances: 0,
+            declared_pictures: 0,
+            results_url: None,
+            destinations: Vec::new(),
+            stopped_hosts: BTreeSet::new(),
+            reserved: BTreeMap::new(),
             started: 0,
             sections: 0,
             sites: [None, None],
@@ -580,7 +617,15 @@ impl Session {
         let mut seeds = Vec::new();
         let mut missing = Vec::new();
         match query.kind() {
-            QueryKind::Instant | QueryKind::List => {}
+            QueryKind::Instant => {}
+            QueryKind::List | QueryKind::Passage { .. } if self.cfg.destinations => {
+                if let Some(seed) =
+                    Seed::official(&layer).filter(|s| s.confidence == Confidence::High)
+                {
+                    seeds.push((0, seed));
+                }
+            }
+            QueryKind::List => {}
             QueryKind::Place { .. } => {
                 let seed = Seed::official(&layer).or_else(|| {
                     let hit = layer.organic.first()?;
@@ -632,7 +677,28 @@ impl Session {
                 }
             }
         }
+        let mapped = self.cfg.destinations
+            && !matches!(
+                self.query.as_ref().map(QueryRead::kind),
+                Some(QueryKind::Instant)
+            );
+        if mapped {
+            self.destinations = destinations::destinations(&layer, None);
+        }
         self.emit(MapEvent::FirstLayer { layer }, out);
+        if mapped {
+            let next = (self.destinations.len() < destinations::TOP_UP_BELOW
+                && self.elapsed < self.cfg.last_start)
+                .then(|| self.next_results(&doc))
+                .flatten();
+            self.publish_destinations(0, next.is_some(), out);
+            if let Some(url) = next {
+                let id = self.id();
+                self.pending.insert(id, Pending::TopUp);
+                self.counts(Phase::Results).started += 1;
+                out.push(Effect::LoadResults { id, url });
+            }
+        }
         if self.first_passage.is_some() {
             self.update_passages(out);
         }
@@ -654,6 +720,101 @@ impl Session {
             }
         }
         Ok(())
+    }
+    fn next_results(&self, doc: &Doc) -> Option<Url> {
+        let mut url = self.results_url.clone()?;
+        let (key, value) = match self.cfg.engine {
+            SearchEngine::Google => ("start", 10),
+            SearchEngine::Bing => ("first", 11),
+            SearchEngine::Brave => ("offset", 1),
+            SearchEngine::DuckDuckGo => {
+                let offset = doc.next_offset?;
+                let query = url.query()?.to_owned();
+                url = Url::parse("https://html.duckduckgo.com/html/").ok()?;
+                url.set_query(Some(&query));
+                ("s", offset)
+            }
+            SearchEngine::Custom => return None,
+        };
+        url.query_pairs_mut().append_pair(key, &value.to_string());
+        Some(url)
+    }
+
+    fn publish_destinations(&mut self, start: usize, more: bool, out: &mut Vec<Effect>) {
+        self.emit(
+            MapEvent::Destinations {
+                list: self.destinations.clone(),
+                more,
+            },
+            out,
+        );
+        self.stats.destination.destinations = self.destinations.len() as u8;
+        if !self.destinations.is_empty() {
+            self.stats
+                .destination
+                .first_destination
+                .get_or_insert(self.elapsed);
+        }
+        for index in start..self.destinations.len() {
+            let url = self.destinations[index].url.clone();
+            let host = origin(&url);
+            let id = &self.destinations[index].id;
+            let cache = self.destination_cache.as_ref();
+            if !self.robots.contains_key(&host) {
+                if let Some((_, rules)) = cache.and_then(|c| c.robots(&host)).filter(|(at, r)| {
+                    self.cfg
+                        .now
+                        .checked_sub(*at)
+                        .is_some_and(|age| age < MEMO_TTL)
+                        && r.valid()
+                }) {
+                    self.robots.insert(host.clone(), rules);
+                }
+            }
+            if let Some((age, glance)) = cache
+                .and_then(|c| c.glance(id))
+                .and_then(|(at, g)| Some((self.cfg.now.checked_sub(at)?, g)))
+                .filter(|(age, _)| {
+                    *age < 7 * MEMO_TTL
+                        && self.robots.get(&host).is_none_or(|r| {
+                            r.allows(&url[Position::BeforePath..Position::AfterQuery])
+                        })
+                })
+            {
+                self.glanced(index, glance, out);
+                if age < MEMO_TTL {
+                    continue;
+                }
+                self.stale_glances |= 1 << index;
+            }
+            if index < 8 && !self.robots.contains_key(&host) {
+                if let Ok(rules) = url.join("/robots.txt") {
+                    self.enqueue(Work::Robots, rules);
+                }
+            }
+            self.enqueue(Work::Glance(index), url);
+        }
+    }
+
+    fn glanced(&mut self, index: usize, glance: glance::Glance, out: &mut Vec<Effect>) {
+        let mask = 1 << index;
+        self.successful_glances &= !mask;
+        self.declared_pictures &= !mask;
+        if glance.title.is_some() && glance.text.is_some() {
+            self.successful_glances |= mask;
+        }
+        if glance.picture.is_some() {
+            self.declared_pictures |= mask;
+        }
+        self.stats.destination.glance_success = self.successful_glances.count_ones() as u8;
+        self.stats.destination.declared_pictures = self.declared_pictures.count_ones() as u8;
+        self.emit(
+            MapEvent::Glance {
+                id: self.destinations[index].id.clone(),
+                glance,
+            },
+            out,
+        );
     }
     fn cache(&mut self, i: usize, raw: Option<Vec<u8>>, out: &mut Vec<Effect>) {
         let Some(state) = self.sites[i].as_mut() else {
@@ -1033,6 +1194,7 @@ impl Session {
                     self.pending.get(&id),
                     Some(
                         Pending::Results
+                            | Pending::TopUp
                             | Pending::Job(Job {
                                 work: Work::Anonymous(..),
                                 ..
@@ -1042,6 +1204,17 @@ impl Session {
                     return out;
                 }
                 match self.pending.remove(&id) {
+                    Some(Pending::TopUp) => {
+                        self.counts(Phase::Results).completed += 1;
+                        let start = self.destinations.len();
+                        match result.and_then(|doc| {
+                            self.read(&doc, self.query.as_ref().ok_or(Failure::Unreadable)?)
+                        }) {
+                            Ok(layer) => destinations::append(&mut self.destinations, &layer),
+                            Err(failure) => self.refused(Phase::Results, failure),
+                        }
+                        self.publish_destinations(start, false, &mut out);
+                    }
                     Some(Pending::Results) => {
                         self.counts(Phase::Results).completed += 1;
                         if let Err(f) = result.and_then(|doc| self.results(doc, &mut out)) {
@@ -1099,6 +1272,14 @@ impl Session {
                     return out;
                 }
                 if let Some(Pending::Job(job)) = self.pending.remove(&id) {
+                    let cap = self.reserved.remove(&id).unwrap_or_default() as usize;
+                    let result = result.map(|mut reply| {
+                        if reply.bytes.len() > cap {
+                            reply.bytes.truncate(cap);
+                            reply.truncated = true;
+                        }
+                        reply
+                    });
                     self.receive(job, result, &mut out);
                 }
             }
@@ -1135,6 +1316,7 @@ impl Session {
         out
     }
     fn fail_initial_results(&mut self, failure: Failure, out: &mut Vec<Effect>) {
+        self.stats.destination.settled = self.elapsed;
         self.finished = true;
         self.pending.clear();
         self.refused(Phase::Results, failure);
@@ -1148,6 +1330,7 @@ impl Session {
     }
 
     fn done(&mut self, out: &mut Vec<Effect>) {
+        self.stats.destination.settled = self.elapsed;
         self.finished = true;
         self.pending.clear();
         self.queue.clear();
@@ -1243,6 +1426,9 @@ impl Session {
     }
     fn finish(&mut self, out: &mut Vec<Effect>) {
         if self.elapsed >= self.cfg.elapsed {
+            if self.pending.values().any(|p| matches!(p, Pending::TopUp)) {
+                self.publish_destinations(self.destinations.len(), false, out);
+            }
             let waiting = std::mem::take(&mut self.landings)
                 .into_values()
                 .flatten()
@@ -1279,7 +1465,8 @@ impl Session {
         {
             self.update_passages(out);
         }
-        if matches!(kind, Some(QueryKind::Passage { .. }))
+        if !self.cfg.destinations
+            && matches!(kind, Some(QueryKind::Passage { .. }))
             && self.passages.is_empty()
             && self
                 .stats

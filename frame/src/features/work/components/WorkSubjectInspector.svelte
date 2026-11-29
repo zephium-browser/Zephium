@@ -10,7 +10,7 @@
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import HostGlyph from "./cards/HostGlyph.svelte";
-  import LiftHeader, { type LiftAction } from "./LiftHeader.svelte";
+  import { FocusHeader, type FocusAction } from "$shared/ui/Focus";
   import { displayHost } from "$shared/ui/data/Artifact/artifact";
   import { Cancel01Icon, Tick02Icon } from "../lib/icons";
   import { cellText, type ComparePicture } from "../lib/compare";
@@ -35,7 +35,7 @@
     /** The pages the run read, with the frames it captured of them. */
     pages?: readonly WorkPageV1[];
     /** Save as note for this subject's Markdown, until the note exists. */
-    note?: (markdown: string) => LiftAction | undefined;
+    note?: (markdown: string) => FocusAction | undefined;
     onopen?: (url: string) => void;
     onfile?: (record: string) => void;
     /** Ask about this: the composer takes the subject's name. */
@@ -95,7 +95,7 @@
 
 {#if subject}
   <section class="subject">
-    <LiftHeader
+    <FocusHeader
       kind={m.work_env_subject()}
       title={subject.name}
       {host}
@@ -119,7 +119,7 @@
           >{/if}{#if onask}<Button size="compact" onclick={() => onask?.(subject!.name)}
             >{m.work_lift_ask()}</Button
           >{/if}{/snippet}
-    </LiftHeader>
+    </FocusHeader>
     <div class="body">
       <div class="main">
         <figure class="hero {hero.kind}">

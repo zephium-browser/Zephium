@@ -105,6 +105,16 @@ impl Placement {
         }
     }
 
+    pub fn page(width: f64, height: f64, inset: f64) -> Self {
+        let field = (width - 160.0).clamp(1.0, 560.0);
+        Self {
+            x: (width - field) / 2.0 - inset,
+            y: 8.0 - inset,
+            width: field + 2.0 * inset,
+            max_height: (height - 8.0).clamp(1.0, MAX_HEIGHT) + 2.0 * inset,
+        }
+    }
+
     /// The switcher's window: its plate and the room around it for a shadow,
     /// centred on the work area.
     pub fn switcher(work_width: f64, work_height: f64, inset: f64, count: usize) -> Self {
@@ -131,6 +141,19 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_field_centres_the_visible_shape_and_keeps_its_top_fixed() {
+        for (width, field) in [(1200.0, 560.0), (540.0, 380.0), (140.0, 1.0)] {
+            for inset in [0.0, SHAPE_INSET] {
+                let p = Placement::page(width, 350.0, inset);
+                assert_eq!(p.width - 2.0 * inset, field);
+                assert_eq!(p.x + p.width / 2.0, width / 2.0);
+                assert_eq!(p.y + inset, 8.0);
+                assert_eq!(p.y + p.height(900.0) - inset, 350.0);
+            }
+        }
+    }
 
     #[test]
     fn opens_centred_near_the_top_of_an_ordinary_display() {

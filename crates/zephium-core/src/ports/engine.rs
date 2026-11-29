@@ -16,6 +16,15 @@ use crate::permissions::{
 use crate::runtime_security::RuntimeSecurityAdvisories;
 use crate::split::Pane;
 
+/// The privileged surface whose cut is being raised or released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromePurpose {
+    ToolPanel,
+    Sheet,
+}
+
 /// OS memory pressure, independent of tab count or process RSS estimates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MemoryPressure {

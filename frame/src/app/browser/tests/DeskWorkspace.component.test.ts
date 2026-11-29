@@ -231,7 +231,7 @@ test("the top Agent field attaches its objective and starts Work on the selected
   task.dispose();
 });
 
-test("New Agent Session keeps the desk and opens the admitted session in its Lift", async () => {
+test("New Agent Session keeps the desk and opens the admitted session in the centre", async () => {
   await initDeskShell();
   const desk = deskSnapshot("My desk");
   native.call.mockImplementation(mockDeskEnvironment(desk));

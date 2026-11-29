@@ -22,6 +22,10 @@ mod content_rules;
 mod content_styles;
 mod discard;
 mod dispatch;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use dispatch::{raise_chrome_surface, stage_screen_bounds};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) use stages::ChromeRaise;
 #[cfg(target_os = "macos")]
 pub(crate) mod download_files;
 #[cfg(target_os = "windows")]
