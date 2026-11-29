@@ -1,10 +1,8 @@
+use super::wire::MapFailure;
 use super::*;
 use std::collections::VecDeque;
-use zephium_ipc::map::{HomeReadAdmissionV1, MapFailure, MapReading};
-use zephium_map_driver::{
-    media::{read_raster, RobotsBook},
-    FetchRequest, Fetcher,
-};
+use zephium_ipc::map::{MapBlock, MapReading, MapRun};
+use zephium_map_driver::media::{read_article, read_raster, RobotsBook};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Key {
@@ -14,19 +12,70 @@ struct Key {
     id: String,
 }
 
-struct Page {
-    reading: MapReading,
+struct ArticleTargets {
     links: Vec<tauri::Url>,
     images: Vec<tauri::Url>,
 }
 
-// A1's reading projection supplies the two native index tables at merge.
-fn project(_doc: &zephium_map::Doc) -> Option<Page> {
-    None
+fn project(mut article: zephium_map::reading::Reading) -> (MapReading, ArticleTargets) {
+    use zephium_map::reading::{Block, Run};
+    fn runs(source: Vec<Run>) -> Vec<MapRun> {
+        source
+            .into_iter()
+            .map(|r| MapRun {
+                text: r.text,
+                strong: r.strong,
+                emphasis: r.emphasis,
+                code: r.code,
+                link: r.link,
+            })
+            .collect()
+    }
+    let (links, images) = article.take_targets();
+    let blocks = article
+        .blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Heading { level, text } => MapBlock::Heading { level, text },
+            Block::Paragraph(r) => MapBlock::Paragraph { runs: runs(r) },
+            Block::List { ordered, items } => MapBlock::List {
+                ordered,
+                items: items.into_iter().map(runs).collect(),
+            },
+            Block::Quote(r) => MapBlock::Quote { runs: runs(r) },
+            Block::Code { text, language } => MapBlock::Code { text, language },
+            Block::Image {
+                index,
+                alt,
+                caption,
+                ratio_milli,
+            } => MapBlock::Image {
+                index,
+                alt,
+                caption,
+                ratio_milli,
+            },
+            Block::Table { header, rows } => MapBlock::Table { header, rows },
+            Block::Rule => MapBlock::Rule,
+        })
+        .collect();
+    (
+        MapReading {
+            title: article.title,
+            site: article.site,
+            byline: article.byline,
+            published: article.published.map(|d| d.as_str().to_owned()),
+            minutes: article.minutes,
+            lead_picture: article.lead_picture,
+            blocks,
+            truncated: article.truncated,
+        },
+        ArticleTargets { links, images },
+    )
 }
 
 pub(super) struct Shelf {
-    pages: Mutex<VecDeque<(Key, Arc<Page>)>>,
+    pages: Mutex<VecDeque<(Key, Arc<ArticleTargets>)>>,
     read: Arc<tokio::sync::Semaphore>,
     images: tokio::sync::Semaphore,
 }
@@ -41,7 +90,7 @@ impl Default for Shelf {
     }
 }
 impl Shelf {
-    fn page(&self, key: &Key) -> Option<Arc<Page>> {
+    fn page(&self, key: &Key) -> Option<Arc<ArticleTargets>> {
         self.pages
             .lock()
             .ok()?
@@ -49,7 +98,7 @@ impl Shelf {
             .find(|(k, _)| k == key)
             .map(|(_, p)| p.clone())
     }
-    fn keep(&self, key: Key, page: Arc<Page>) {
+    fn keep(&self, key: Key, page: Arc<ArticleTargets>) {
         let mut pages = self
             .pages
             .lock()
@@ -114,48 +163,16 @@ async fn scope(
     };
     zephium_public_fetch::guard::public_target(&url).then_some((host, key, url))
 }
-async fn fetch_page(host: &Host, url: tauri::Url) -> Result<Page, MapFailure> {
+async fn fetch_page(
+    host: &Host,
+    url: tauri::Url,
+) -> Result<(MapReading, ArticleTargets), MapFailure> {
     let reader = host.reader.as_ref().ok_or(MapFailure::Offline)?;
     let io = PublicIo::new(reader);
-    let robots = RobotsBook::default();
-    if !robots.allows(&io, &url).await {
-        return Err(MapFailure::Blocked);
-    }
-    let limits = zephium_map::DocLimits::ARTICLE;
-    let body = io
-        .fetch(FetchRequest {
-            url,
-            expect: zephium_map::session::Expect::Html,
-            max_bytes: limits.input_bytes,
-            timeout: Duration::from_secs(8),
-        })
+    read_article(&io, &RobotsBook::default(), &url)
         .await
-        .map_err(|e| match e {
-            zephium_map::session::Failure::Timeout => MapFailure::Timeout,
-            zephium_map::session::Failure::Missing => MapFailure::Missing,
-            zephium_map::session::Failure::Challenge => MapFailure::Challenge,
-            zephium_map::session::Failure::Consent => MapFailure::Consent,
-            _ => MapFailure::Unavailable,
-        })?;
-    if !robots.allows(&io, &body.final_url).await {
-        return Err(MapFailure::Blocked);
-    }
-    tokio::task::spawn_blocking(move || {
-        let doc = zephium_map::Doc::from_html(
-            &body.final_url,
-            &body.bytes,
-            body.charset.as_deref(),
-            limits,
-        )
-        .ok()?;
-        let mut page = project(&doc)?;
-        page.reading.truncated |= body.truncated;
-        Some(page)
-    })
-    .await
-    .ok()
-    .flatten()
-    .ok_or(MapFailure::Unreadable)
+        .map(project)
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -181,10 +198,7 @@ pub(crate) async fn home_map_read(
     };
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
-        let page = match host.reading.page(&key) {
-            Some(page) => Ok(page),
-            None => fetch_page(&host, url).await.map(Arc::new),
-        };
+        let page = fetch_page(&host, url).await;
         if !scope(&app, &search, &id)
             .await
             .is_some_and(|(_, current, _)| current == key)
@@ -192,15 +206,22 @@ pub(crate) async fn home_map_read(
             return;
         }
         let (reading, failure) = match page {
-            Ok(page) => {
+            Ok((reading, targets)) => {
                 let maps = host.maps();
                 if !maps.contains_key(&key.map) {
                     return;
                 }
-                host.reading.keep(key, page.clone());
-                (Some(page.reading.clone()), None)
+                host.reading.keep(key, Arc::new(targets));
+                (Some(reading), None)
             }
-            Err(e) => (None, Some(e)),
+            Err(e) => {
+                host.reading
+                    .pages
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .retain(|(k, _)| k != &key);
+                (None, Some(e))
+            }
         };
         emit_to_privileged(
             &app,
@@ -229,7 +250,9 @@ pub(crate) async fn home_map_reading_image(
     id: String,
     index: u16,
 ) -> Option<String> {
-    if !authorize(&caller, HOME_POLICY, "home_map_reading_image") || index >= 12 {
+    if !authorize(&caller, HOME_POLICY, "home_map_reading_image")
+        || usize::from(index) >= zephium_map::reading::MAX_IMAGES
+    {
         return None;
     }
     let (host, key, _) = scope(&app, &search, &id).await?;
@@ -254,7 +277,7 @@ pub(crate) async fn image(
         &RobotsBook::default(),
         url,
         zephium_map_driver::media::MAX_PICTURE_BYTES,
-        Duration::from_secs(8),
+        zephium_map_driver::media::PICTURE_READ_TIMEOUT,
     )
     .await
     .ok()?;
@@ -263,7 +286,12 @@ pub(crate) async fn image(
         .await
         .ok()??;
     let (_, current, _) = scope(app, search, id).await?;
-    (current == key).then_some(jpeg)
+    (current == key
+        && host
+            .reading
+            .page(&key)
+            .is_some_and(|held| Arc::ptr_eq(&held, &page)))
+    .then_some(jpeg)
 }
 
 #[tauri::command]
@@ -276,7 +304,9 @@ pub(crate) async fn home_map_reading_link(
     link: u16,
     background: bool,
 ) -> zephium_ipc::OperationAdmission {
-    if !authorize(&caller, HOME_POLICY, "home_map_reading_link") || link >= 400 {
+    if !authorize(&caller, HOME_POLICY, "home_map_reading_link")
+        || usize::from(link) >= zephium_map::reading::MAX_LINKS
+    {
         return rejected_operation();
     }
     let Some((host, key, _)) = scope(&app, &search, &id).await else {
@@ -290,11 +320,12 @@ pub(crate) async fn home_map_reading_link(
     else {
         return rejected_operation();
     };
-    let mode = if background { "bg" } else { "fg" };
+
     let command = HomeCommand::OpenPage {
         search: key.search,
         slot: 0,
-        entry: format!("reading-{mode}-{id}-{link}"),
+        entry: format!("reading-{id}-{link}"),
+        background,
         url: Some(url),
     };
     dispatch_operation(
@@ -315,22 +346,43 @@ mod tests {
             id: format!("{id:016x}"),
         }
     }
-    fn page() -> Arc<Page> {
-        Arc::new(Page {
+    fn page() -> Arc<ArticleTargets> {
+        Arc::new(ArticleTargets {
             links: vec![],
             images: vec![],
-            reading: MapReading {
-                title: "Example".into(),
-                site: "Example".into(),
-                byline: None,
-                published: None,
-                minutes: 1,
-                lead_picture: None,
-                blocks: vec![],
-                truncated: false,
-            },
         })
     }
+    #[test]
+    fn article_projection_keeps_the_link_and_image_tables_native() {
+        let url = tauri::Url::parse("https://journal.example.com/story").unwrap();
+        let body = format!("<title>Wildlife</title><meta property='og:image' content='/cover.jpg'><main><p>{}<a href='/guide'>Read the guide</a></p></main>", "Foxes thrive in the Arctic. ".repeat(30));
+        let doc = zephium_map::Doc::from_html(
+            &url,
+            body.as_bytes(),
+            None,
+            zephium_map::DocLimits::ARTICLE,
+        )
+        .unwrap();
+        let (reading, page) = project(zephium_map::reading::reading(&doc).unwrap());
+        let index = reading
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                MapBlock::Paragraph { runs } => runs.iter().find_map(|r| r.link),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(page.links[usize::from(index)].path(), "/guide");
+        assert_eq!(
+            page.images[usize::from(reading.lead_picture.unwrap())].path(),
+            "/cover.jpg"
+        );
+        let json = serde_json::to_string(&reading).unwrap();
+        for private in ["://", "/cover.jpg", "/guide"] {
+            assert!(!json.contains(private));
+        }
+    }
+
     #[test]
     fn quick_look_bounds_concurrent_reads_and_releases_retired_maps() {
         let shelf = Shelf::default();

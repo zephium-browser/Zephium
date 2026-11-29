@@ -263,6 +263,8 @@ export function deskScene(
         const found = desks.filter((one) => terms.every((term) => words(one).includes(term)));
         return { kind: "found", desks: found.slice(0, intent.limit), held: aside.length };
       }
+      case "keep_destination":
+        return { kind: "error", error: "not_found" };
       case "held_list":
         return { kind: "held", desks: aside.slice(0, intent.limit), next: null };
       case "held_delete": {
