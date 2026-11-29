@@ -38,6 +38,7 @@ zephium-agentic = { workspace = true, optional = true }
 zephium-agent-controller = { workspace = true, optional = true, features = ["provider-transport"] }
 zephium-agent-runtime = { workspace = true, optional = true }
 zephium-agent-provider-transport = { workspace = true, optional = true }
+zephium-control.workspace = true
 zephium-core.workspace = true
 zephium-ipc.workspace = true
 base64.workspace = true

@@ -1051,6 +1051,247 @@ export type AccountV1 = {
 	unsettled: AccountRequestV1[],
 };
 
+export type AgentAcpV1 = {
+	id: string,
+	name: string,
+	program: string,
+	args: string[],
+};
+
+export type AgentAnswerV1 = { kind: "option"; native: string } | { kind: "answers"; answers: string[][] } | { kind: "cancel" };
+
+export type AgentAttentionReasonV1 = "asked" | "finished" | "failed";
+
+export type AgentConfigureV1 = {
+	session: string,
+	model: string | null,
+	effort: string | null,
+	mode: string | null,
+	confirm_full_access: boolean,
+};
+
+export type AgentContinueHowV1 = "continue" | "copy";
+
+export type AgentContinueV1 = {
+	provider: ProviderSel,
+	native: string,
+	how: AgentContinueHowV1,
+	space: string,
+	task: string | null,
+	folder_override: string | null,
+};
+
+export type AgentDiscoverPageV1 = {
+	rows: AgentFoundV1[],
+	cursor: string | null,
+};
+
+export type AgentDiscoverV1 = {
+	provider: AgentProviderKindV1,
+	acp_agent: string | null,
+	folder: string | null,
+	cursor: string | null,
+};
+
+export type AgentFailureV1 = {
+	kind: Failure,
+	message: string,
+	action: AgentRecoveryV1 | null,
+};
+
+export type AgentFolderV1 = {
+	grant: string,
+	display: string,
+	trusted: boolean,
+	settings_files: string[],
+};
+
+export type AgentFoundV1 = {
+	provider: AgentProviderLabelV1,
+	native: string,
+	title: string,
+	folder_display: string,
+	branch: string | null,
+	updated_at: string,
+	running_elsewhere: boolean,
+	folder_exists: boolean,
+};
+
+export type AgentHandoffChipV1 = {
+	source: HandoffRef,
+	provider: AgentProviderLabelV1,
+	task: string,
+	folder_display: string,
+	excerpt: string,
+	diff: string | null,
+	files: string[],
+};
+
+export type AgentItemV1 = {
+	id: string,
+	turn: string,
+	seq: string,
+	rev: number,
+	status: ItemStatus,
+	body: ItemBody,
+};
+
+export type AgentItemsPageV1 = {
+	items: AgentItemV1[],
+	cursor: string | null,
+};
+
+export type AgentNeedV1 = {
+	session: string,
+	task: string,
+	request: string,
+	kind: RequestKind,
+	summary: string,
+	options: RequestOption[],
+	created_at: string,
+};
+
+export type AgentNeedsChanged = {
+	space: string,
+	items: AgentNeedV1[],
+};
+
+export type AgentOriginV1 = "new" | "continued" | "forked";
+
+export type AgentPairMemberV1 = {
+	provider: ProviderSel,
+	model: string | null,
+	effort: string | null,
+};
+
+export type AgentPairRoleV1 = "builder" | "reviewer";
+
+export type AgentPairV1 = {
+	id: string,
+	name: string,
+	builder: AgentPairMemberV1,
+	reviewer: AgentPairMemberV1,
+	prompt: string,
+	max_rounds: number,
+};
+
+export type AgentPlanProgressV1 = {
+	done: number,
+	total: number,
+};
+
+export type AgentProviderKindV1 = "codex" | "claude" | "acp";
+
+export type AgentProviderLabelV1 = {
+	kind: AgentProviderKindV1,
+	label: string,
+	acp_agent: string | null,
+};
+
+export type AgentProviderV1 = {
+	provider: AgentProviderLabelV1,
+	path: string | null,
+	version: string | null,
+	signed_in: SignedIn,
+	below_floor: boolean,
+};
+
+export type AgentRecoveryV1 = "sign_in" | "update" | "pick_folder" | "restart";
+
+export type AgentRefusalV1 = "private" | "not_found" | "folder" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
+
+export type AgentRequestV1 = Request;
+
+export type AgentSendInputV1 = {
+	session: string,
+	text: string,
+	attachments: AttachmentV1[],
+	handoff: HandoffRef | null,
+};
+
+export type AgentSendV1 = {
+	disposition: SendDisposition,
+};
+
+export type AgentSessionIdV1 = {
+	session: string,
+};
+
+export type AgentSessionV1 = {
+	folder_display: string,
+	program_version: string | null,
+	mode: string,
+	capabilities: Capabilities,
+	browser_access: boolean,
+	failure: AgentFailureV1 | null,
+} & AgentTileV1;
+
+export type AgentSessionsChanged = {
+	space: string,
+	sessions: AgentSessionV1[],
+};
+
+export type AgentStartV1 = {
+	space: string,
+	task: string | null,
+	folder: string,
+	provider: AgentProviderKindV1,
+	acp_agent: string | null,
+	model: string | null,
+	effort: string | null,
+	mode: string,
+	confirm_full_access: boolean,
+	text: string,
+	attachments: AttachmentV1[],
+	handoff: HandoffRef | null,
+};
+
+export type AgentStateV1 = State;
+
+export type AgentStreamV1 = { kind: "item"; value: AgentItemV1 } | { kind: "delta"; value: {
+	item: string,
+	append: string,
+} } | { kind: "request"; value: AgentRequestV1 } | { kind: "settled"; value: {
+	request: string,
+} } | { kind: "state"; value: AgentStateV1 } | { kind: "diff"; value: {
+	turn: string,
+	diff: string,
+} };
+
+export type AgentTileV1 = {
+	session: string,
+	task: string,
+	provider: AgentProviderLabelV1,
+	title: string,
+	folder_name: string,
+	model_label: string,
+	state: AgentStateV1,
+	line: string,
+	last_text: string,
+	requests: number,
+	plan: AgentPlanProgressV1 | null,
+	changed_files: number,
+	attention: boolean,
+	attention_reason: AgentAttentionReasonV1 | null,
+	origin: AgentOriginV1,
+	pair_role: AgentPairRoleV1 | null,
+	updated_at: string,
+};
+
+export type AgentTilesChanged = {
+	tiles: AgentTileV1[],
+};
+
+export type AttachmentKind = "image" | "file" | "page" | "selection";
+
+export type AttachmentRef = {
+	id: string,
+	kind: AttachmentKind,
+	label: string,
+};
+
+export type AttachmentV1 = AttachmentRef;
+
 /**
  *  Stable diagnostics classification. Native/parser text and filter content
  *  never cross the privileged IPC boundary.
@@ -1322,6 +1563,17 @@ export type BrowsingDataResponse = { kind: "cleared" } |
  */
 partial: boolean } | { kind: "error"; error: BrowsingDataError };
 
+export type Capabilities = {
+	steer: boolean,
+	fork: boolean,
+	images: boolean,
+	plan_mode: boolean,
+	resume_after_restart: boolean,
+	modes: Mode[],
+	models: ModelChoice[],
+	efforts: string[],
+};
+
 export type CaptureDeviceStateView = "none" | "active" | "muted";
 
 /**
@@ -1339,6 +1591,63 @@ export type ClosedTabView = {
 	url: string,
 	title: string,
 	icon: IconRef | null,
+};
+
+export type ControlAuditV1 = {
+	at: string,
+	client: string,
+	action: string,
+	class: ControlClassV1,
+	outcome: string,
+	ms: number,
+};
+
+export type ControlClassV1 = "read" | "write" | "act";
+
+export type ControlCliStatusV1 = {
+	installed: boolean,
+	version: string | null,
+	browser_access: boolean,
+};
+
+export type ControlClientKindV1 = "cli" | "mcp" | "session";
+
+export type ControlClientV1 = {
+	id: string,
+	name: string,
+	kind: ControlClientKindV1,
+	connected: boolean,
+	scopes: string[],
+	last_used: string | null,
+};
+
+export type ControlConfirmV1 = {
+	id: string,
+	client_label: string,
+	action_label: string,
+	detail: string,
+	danger: boolean,
+	created_at: string,
+};
+
+export type ControlPairAnswerV1 = { kind: "allow"; preset: ControlPresetV1; browser_access: boolean; ask_start_stop: boolean } | { kind: "deny" };
+
+export type ControlPairKindV1 = "cli" | "mcp";
+
+export type ControlPairV1 = {
+	id: string,
+	kind: ControlPairKindV1,
+	name: string,
+	parent_process: string | null,
+	presets: ControlPresetV1[],
+};
+
+export type ControlPresetV1 = "command_line" | "read" | "read_and_change";
+
+export type ControlSettingsV1 = {
+	cli: ControlCliStatusV1,
+	clients: ControlClientV1[],
+	recent_actions: ControlAuditV1[],
 };
 
 export type DefaultBrowserStatus = {
@@ -1928,6 +2237,8 @@ export type ExtensionButtonChoice = "pin" | "unpin" | "options" | "manage" | "re
  */
 export type ExtensionButtonMenuEntry = { kind: "item"; choice: ExtensionButtonChoice; label: string; enabled: boolean } | { kind: "separator" };
 
+export type Failure = { kind: "not_installed" } | { kind: "below_floor" } | { kind: "signed_out" } | { kind: "usage_limit"; resets_at: string | null } | { kind: "folder_missing" } | { kind: "exited"; code: number | null; signal: number | null } | { kind: "protocol" } | { kind: "spawn" } | { kind: "overloaded" };
+
 /**
  *  One site icon: canonical base64 of exactly 32x32 RGBA bytes. Chrome never
  *  decodes a page-controlled image format.
@@ -1945,6 +2256,16 @@ export type FaviconsView = {
 	surface: IconSurface,
 	profile_id: string,
 	entries: FaviconEntry[],
+};
+
+export type FileChangeKind = { kind: "add" } | { kind: "delete" } | { kind: "update" } | { kind: "move"; from: string };
+
+export type FileDiff = {
+	path: string,
+	kind: FileChangeKind,
+	diff: string,
+	added: number,
+	removed: number,
 };
 
 export type FindChanged = FindResultView;
@@ -2000,6 +2321,13 @@ export type FocusView = {
 	/**  Sites let through for a moment. */
 	allowed: string[],
 };
+
+export type HandoffRef = {
+	session: SessionId,
+	source: HandoffSource,
+};
+
+export type HandoffSource = { kind: "item"; item: string } | { kind: "turn"; turn: string };
 
 export type HapticKind = "align" | "level";
 
@@ -2301,7 +2629,11 @@ export type ImportSourceView = {
 
 export type ImportStateView = "queued" | "running" | "done" | "partial" | "failed" | "skipped";
 
+export type ItemBody = { kind: "user"; text: string; attachments: AttachmentRef[]; handoff: HandoffRef | null } | { kind: "agent"; markdown: string } | { kind: "reasoning"; summary: string } | { kind: "command"; command: string; cwd: string; output_tail: string; exit_code: number | null; duration_ms: number | null } | { kind: "file_change"; files: FileDiff[] } | { kind: "tool"; server: string | null; name: string; input: string; result: string; error: boolean } | { kind: "search"; query: string } | { kind: "plan"; entries: PlanEntry[] } | { kind: "subagent"; label: string; parent: string | null } | { kind: "notice"; level: Level; text: string };
+
 export type ItemId = string;
+
+export type ItemStatus = "running" | "done" | "failed" | "declined" | "interrupted";
 
 export type ItemsChanged = ItemsChanged_Serialize | ItemsChanged_Deserialize;
 
@@ -2396,6 +2728,8 @@ export type LayoutState = {
 	dividers: DividerView[],
 	work_pane: WorkPaneLayout | null,
 };
+
+export type Level = "info" | "warning" | "error";
 
 export type LoginItemStatus = {
 	/**  False where this build cannot register, such as an unbundled binary. */
@@ -2679,6 +3013,16 @@ export type MiniView_Serialize = {
 	pinned: boolean,
 };
 
+export type Mode = {
+	id: string,
+	label: string,
+};
+
+export type ModelChoice = {
+	id: string,
+	label: string,
+};
+
 export type NoteCall = { kind: "list"; query: NoteQuery } | { kind: "get"; id: string } | { kind: "create"; request_id: string; markdown: string } |
 /**
  *  Replaces the file only if it still holds `base_revision`. Replaying the
@@ -2853,6 +3197,8 @@ export type OperationReason = "mutation_applied" |
  *  acknowledged, or belongs to a previous process lifetime.
  */
 export type OperationStatus = { state: "unknown" } | { state: "pending" } | { state: "processed"; disposition: OperationDisposition };
+
+export type OptionKind = "allow_once" | "allow_session" | "allow_always" | "deny" | "deny_and_stop" | "cancel";
 
 /**  Admission only: the reply arrives as events. */
 export type PageAssistAskResponseV1 = {
@@ -3447,6 +3793,15 @@ export type PersonalHideView = {
 	enabled: boolean,
 };
 
+export type Phase = "launching" | "initializing" | "connecting_tools" | "resuming";
+
+export type PlanEntry = {
+	text: string,
+	status: PlanStatus,
+};
+
+export type PlanStatus = "pending" | "in_progress" | "completed";
+
 export type ProfileAvatarInputV1 = {
 	style: ProfileAvatarStyleView,
 	color: number,
@@ -3506,6 +3861,20 @@ export type ProfilesView = {
 	profiles: ProfileEntryView[],
 };
 
+export type ProviderSel = { kind: "codex" } | { kind: "claude" } | { kind: "acp"; preset_or_custom: string };
+
+export type Question = {
+	id: string,
+	text: string,
+	options: QuestionChoice[],
+	multiple: boolean,
+};
+
+export type QuestionChoice = {
+	label: string,
+	description: string | null,
+};
+
 /**  Why a recorded shortcut was not taken. */
 export type Rejection = "invalid" |
 /**  Shift alone does not make a key global; it would type a capital. */
@@ -3518,6 +3887,21 @@ export type Rejection = "invalid" |
 "unavailable" |
 /**  This platform's shortcut is managed elsewhere. */
 "unsupported";
+
+export type Request = {
+	id: string,
+	item: string | null,
+	kind: RequestKind,
+	options: RequestOption[],
+};
+
+export type RequestKind = { kind: "command"; command: string; cwd: string; reason: string | null } | { kind: "edit"; files: string[]; diff: string | null; reason: string | null } | { kind: "permission"; summary: string } | { kind: "tool"; name: string; title: string; input: string } | { kind: "question"; questions: Question[] } | { kind: "plan"; markdown: string } | { kind: "elicitation"; message: string };
+
+export type RequestOption = {
+	native: string,
+	label: string,
+	kind: OptionKind,
+};
 
 export type ResourceCall = ResourceCall_Serialize | ResourceCall_Deserialize;
 
@@ -3882,6 +4266,10 @@ export type SearchShortcut_Serialize = {
 	enabled: boolean,
 };
 
+export type SendDisposition = "started" | "steered" | "queued";
+
+export type SessionId = string;
+
 export type ShutSiteView = {
 	site: string,
 	icon: IconRef | null,
@@ -3932,6 +4320,8 @@ export type SignInCredentials = {
 	username: string,
 	password: string,
 };
+
+export type SignedIn = { kind: "yes"; value: string | null } | { kind: "no" } | { kind: "unknown" };
 
 /**  A site the profile holds data for. */
 export type SiteDataView = {
@@ -4020,6 +4410,16 @@ export type SpaceView = {
 export type SplitGroupView = {
 	members: string[],
 };
+
+export type State = { kind: "starting"; value: Phase } | { kind: "ready"; value: {
+	awake: boolean,
+} } | { kind: "working"; value: {
+	turn: string,
+} } | { kind: "needs_you"; value: {
+	turn: string | null,
+} } | { kind: "stopping" } | { kind: "stopped"; value: StopReason } | { kind: "failed"; value: Failure };
+
+export type StopReason = "person" | "app_closed" | "profile_deleted";
 
 export type SwipePhase =
 /**  Fingers landed: a new gesture, even in the middle of the last one's momentum. */
