@@ -43,6 +43,14 @@ fn status() -> DefaultBrowserStatus {
     }
 }
 
+/// Puts back what a link needs to reach this install when the person's
+/// choice of Zephium has outlived it; off the main thread, since it walks
+/// the registry.
+pub(crate) fn restore_registration() {
+    #[cfg(target_os = "windows")]
+    tauri::async_runtime::spawn_blocking(windows::repair);
+}
+
 /// Reading the answer can mean a registry walk or a child process, so it never
 /// runs on the thread that serves the window.
 async fn read_status() -> DefaultBrowserStatus {
