@@ -2877,3 +2877,14 @@ mod webext;
 mod recent_tabs;
 #[cfg(target_os = "windows")]
 mod webext_windows;
+
+pub(super) fn control_shell() -> Shell {
+    let (mut shell, _, _) = setup();
+    shell.store = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
+    shell.handle(Command::Bootstrap);
+    shell.publish_current_session();
+    assert!(shell
+        .store
+        .flush_until(std::time::Instant::now() + std::time::Duration::from_secs(2)));
+    shell
+}

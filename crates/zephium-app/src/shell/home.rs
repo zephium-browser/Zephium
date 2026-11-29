@@ -48,6 +48,8 @@ pub(super) struct HomeState {
 }
 
 pub(super) struct PendingRead {
+    search: SearchId,
+    from_map: bool,
     tab: ItemId,
     /// Set once the document is asked for; until then the page loads.
     read: Option<DocumentReadId>,
@@ -296,15 +298,54 @@ impl Shell {
             HomeCommand::Icon { map, origin, rgba } => self.home_icon(map, &origin, &rgba),
             HomeCommand::Picture { map, node, bytes } => self.home_place_picture(map, node, bytes),
             HomeCommand::ReadPicture { key, done } => done.finish(self.home_read_picture(key)),
+            HomeCommand::ReadDeskResults {
+                reread,
+                search,
+                owner,
+                map,
+                url,
+                ready,
+                done,
+            } => {
+                if self.home.reads.contains_key(&map)
+                    || self.home.searches.by_map(map).is_some()
+                    || self.incognito_profile(owner.profile)
+                    || self
+                        .windows
+                        .focused()
+                        .is_none_or(|w| w.profile != owner.profile)
+                    || self
+                        .home
+                        .searches
+                        .get(search)
+                        .is_none_or(|s| s.profile != owner.profile || s.space != owner.space)
+                {
+                    return done.finish(Err(ResultsRefusal::Unknown));
+                }
+                if reread {
+                    ready.finish(());
+                    self.home_read_again(search, map, done)
+                } else {
+                    self.home_read_results(search, map, url, ready, done)
+                }
+            }
             HomeCommand::ReadResults {
                 map,
                 url,
                 ready,
                 done,
             } => {
-                self.home_read_results(map, url, ready, done);
+                let Some(id) = self.home.searches.by_map(map).map(|s| s.id) else {
+                    return done.finish(Err(ResultsRefusal::Unknown));
+                };
+                self.home_read_results(id, map, url, ready, done);
             }
-            HomeCommand::ReadAgain { map, done } => self.home_read_again(map, done),
+            HomeCommand::ReadAgain { map, done } => {
+                let Some(id) = self.home.searches.by_map(map).map(|s| s.id) else {
+                    return done.finish(Err(ResultsRefusal::Unknown));
+                };
+                self.home_read_again(id, map, done)
+            }
             HomeCommand::ReadAbandoned { map } => {
                 self.home.reads.remove(&map);
             }
@@ -881,6 +922,30 @@ impl Shell {
 
     /// The search asked with `text` in this space: the one already there,
     /// made the newest, or a new one.
+    pub(super) fn control_search(
+        &mut self,
+        owner: crate::ImportDestination,
+        query: &str,
+    ) -> Result<(SearchId, MapId), zephium_control::wire::Error> {
+        use zephium_control::wire::Error;
+        if !self.home_on() {
+            return Err(Error::Unavailable);
+        }
+        let search = if let Some(id) = self.home.searches.same(owner.profile, owner.space, query) {
+            id
+        } else {
+            if self.desk_search_capacity() {
+                return Err(Error::Busy);
+            }
+            self.home_record(owner.profile, owner.space, query, SearchKind::Other)
+        };
+        if !self.desk_search_is_durable(search) {
+            self.desk_save_new_search(search, false)
+                .map_err(|_| Error::Unavailable)?;
+        }
+        self.home_changed(owner.profile, owner.space);
+        Ok((search, MapId(self.home.next())))
+    }
     fn home_record(
         &mut self,
         profile: ProfileId,
@@ -1472,21 +1537,22 @@ impl Shell {
 
     /// The page `tab` shows is the results page of the search `map` belongs
     /// to: its engine's results address, asking that search's words.
-    fn home_shows_results(&self, map: MapId, url: &url::Url) -> bool {
+    fn home_shows_results(&self, id: SearchId, url: &url::Url) -> bool {
         self.home
             .searches
-            .by_map(map)
+            .get(id)
             .is_some_and(|search| search.engine.shows_results_for(url, &search.text))
     }
 
     fn home_read_results(
         &mut self,
+        id: SearchId,
         map: MapId,
         url: url::Url,
         ready: Reply<()>,
         done: ResultsReply,
     ) {
-        let Some(search) = self.home.searches.by_map(map) else {
+        let Some(search) = self.home.searches.get(id) else {
             return done.finish(Err(ResultsRefusal::Unknown));
         };
         if search
@@ -1496,7 +1562,6 @@ impl Shell {
         {
             return done.finish(Err(ResultsRefusal::Unknown));
         }
-        let id = search.id;
         let results = self.home.searches.get(id).and_then(|search| {
             search
                 .results
@@ -1516,7 +1581,7 @@ impl Shell {
                         && state
                             .url
                             .as_ref()
-                            .is_some_and(|shown| self.home_shows_results(map, shown))
+                            .is_some_and(|shown| self.home_shows_results(id, shown))
                 });
                 if !showing {
                     let effects = self.items.navigate(tab, url.as_str());
@@ -1547,6 +1612,8 @@ impl Shell {
         self.home.reads.insert(
             map,
             PendingRead {
+                search: id,
+                from_map: self.home.searches.by_map(map).is_some(),
                 tab,
                 read: None,
                 ready: Some(ready),
@@ -1561,22 +1628,17 @@ impl Shell {
         }
     }
 
-    fn home_read_again(&mut self, map: MapId, done: ResultsReply) {
-        let Some(tab) = self
-            .home
-            .searches
-            .by_map(map)
-            .and_then(|search| {
-                search
-                    .results
-                    .filter(|tab| self.home_owns_tab(search, *tab))
-            })
-            .filter(|tab| {
-                self.items
+    fn home_read_again(&mut self, id: SearchId, map: MapId, done: ResultsReply) {
+        let Some(search) = self.home.searches.get(id) else {
+            return done.finish(Err(ResultsRefusal::Unknown));
+        };
+        let Some(tab) = search.results.filter(|tab| {
+            self.home_owns_tab(search, *tab)
+                && self
+                    .items
                     .tab(*tab)
-                    .is_some_and(|tab| tab.has_view() && !tab.loading)
-            })
-        else {
+                    .is_some_and(|t| t.has_view() && !t.loading)
+        }) else {
             return done.finish(Err(ResultsRefusal::Unavailable));
         };
         if let Some(old) = self.home.reads.remove(&map) {
@@ -1585,6 +1647,8 @@ impl Shell {
         self.home.reads.insert(
             map,
             PendingRead {
+                search: id,
+                from_map: self.home.searches.by_map(map).is_some(),
                 tab,
                 read: None,
                 ready: None,
@@ -1597,11 +1661,16 @@ impl Shell {
     /// Asks the engine for the document only while the tab shows this
     /// search's results; a consent, sign-in or other page is never read.
     fn home_read_document(&mut self, map: MapId) {
-        let Some(tab) = self.home.reads.get(&map).map(|pending| pending.tab) else {
+        let Some((tab, search)) = self
+            .home
+            .reads
+            .get(&map)
+            .map(|pending| (pending.tab, pending.search))
+        else {
             return;
         };
         let shown = self.items.tab(tab).and_then(|state| state.url.clone());
-        if !shown.is_some_and(|shown| self.home_shows_results(map, &shown)) {
+        if !shown.is_some_and(|shown| self.home_shows_results(search, &shown)) {
             if let Some(pending) = self.home.reads.remove(&map) {
                 pending.done.finish(Err(ResultsRefusal::Redirected));
             }
@@ -1670,14 +1739,19 @@ impl Shell {
         let Some(pending) = self.home.reads.remove(&map) else {
             return;
         };
-        if self.home.searches.by_map(map).is_none() {
+        if self
+            .home
+            .searches
+            .get(pending.search)
+            .is_none_or(|s| pending.from_map && s.map != Some(map))
+        {
             return pending.done.finish(Err(ResultsRefusal::Unknown));
         }
         let answer = result
             .map_err(ResultsRefusal::Document)
             .and_then(|document| {
                 let url = url::Url::parse(&document.url).map_err(|_| ResultsRefusal::Redirected)?;
-                if !self.home_shows_results(map, &url) {
+                if !self.home_shows_results(pending.search, &url) {
                     return Err(ResultsRefusal::Redirected);
                 }
                 Ok(ResultsDocument {

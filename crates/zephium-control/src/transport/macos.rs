@@ -74,6 +74,32 @@ pub(crate) fn file(path: &Path, create: bool) -> io::Result<File> {
     mode(&m, uid(), 0o600)?;
     Ok(f)
 }
+pub(super) fn parent_name(pid: u32) -> Option<String> {
+    let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdshortinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let parent: i32 = unsafe { info.assume_init() }.pbsi_ppid.try_into().ok()?;
+    let mut name = [0u8; 256];
+    let len = unsafe { libc::proc_name(parent, name.as_mut_ptr().cast(), name.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    std::str::from_utf8(name.split(|byte| *byte == 0).next()?)
+        .ok()
+        .map(str::to_owned)
+}
+
 fn peer(stream: &UnixStream, expected: Option<&Discovery>) -> io::Result<u32> {
     // T must be the kernel ABI type for opt.
     unsafe fn option<T>(s: &UnixStream, opt: i32) -> io::Result<T> {

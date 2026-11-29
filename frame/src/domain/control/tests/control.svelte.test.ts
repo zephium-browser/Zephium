@@ -2,13 +2,23 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ControlSettingsV1 } from "$shared/ipc/bindings";
 import { ControlNeedsSession, ControlSettingsSession } from "../index";
 
-const native = vi.hoisted(() => ({ settings: vi.fn(), revoke: vi.fn(), needs: vi.fn() }));
+const native = vi.hoisted(() => ({
+  settings: vi.fn(),
+  revoke: vi.fn(),
+  needs: vi.fn(),
+  confirm: vi.fn(),
+}));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     controlSettings: native.settings,
+    controlCliStatus: async () => ({
+      status: "ok",
+      data: { installed: false, on_path: false, version: null, path: null, shell_setup: null },
+    }),
     controlRevoke: native.revoke,
     controlNeeds: native.needs,
+    controlAnswerConfirm: native.confirm,
   });
 });
 
@@ -101,4 +111,22 @@ test("Needs you changes are profile scoped and the settled source has no timer",
   changed("profile");
   await vi.advanceTimersByTimeAsync(0);
   expect(native.needs).toHaveBeenCalledTimes(2);
+});
+
+test("a handoff can wait for a person's folder selection without timing out", async () => {
+  const { commands } = await import("$shared/ipc/bindings");
+  let finish!: () => void;
+  const pending = new Promise<{ status: "ok"; data: null }>((resolve) => {
+    finish = () => resolve({ status: "ok", data: null });
+  });
+  native.confirm.mockReturnValueOnce(pending);
+  native.needs.mockResolvedValue({ status: "ok", data: { confirms: [], pairs: [] } });
+  const owner = new ControlNeedsSession("profile");
+  const answer = owner.answerConfirm("proposal:folder", true);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(commands.controlAnswerConfirm).toHaveBeenCalledWith("profile", "proposal:folder", true);
+  finish();
+  expect(await answer).toBeNull();
+  owner.dispose();
 });

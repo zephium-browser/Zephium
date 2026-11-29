@@ -57,8 +57,18 @@ export class ControlNeedsSession {
     this.loading = false;
   }
 
-  answerConfirm(id: string, allow: boolean) {
-    return this.answer(() => commands.controlAnswerConfirm(this.profile, id, allow));
+  async answerConfirm(id: string, allow: boolean): Promise<ControlUiErrorV1 | null> {
+    const submit = () => commands.controlAnswerConfirm(this.profile, id, allow);
+    if (!allow || !id.startsWith("proposal:")) return this.answer(submit);
+    if (this.lifetime.signal.aborted) return "unavailable";
+    try {
+      const reply = await submit();
+      if (this.lifetime.signal.aborted) return "unavailable";
+      void this.refresh();
+      return reply.status === "ok" ? null : reply.error;
+    } catch {
+      return "unavailable";
+    }
   }
 
   answerPair(id: string, answer: ControlPairAnswerV1) {

@@ -40,6 +40,7 @@ pub struct SessionSummary {
     pub model: Option<String>,
     pub line: String,
     pub updated_at: String,
+    pub finished: bool,
 }
 
 pub struct SessionDetail {
@@ -88,6 +89,9 @@ pub enum PermissionDecision {
 pub type PermissionWait = Pin<Box<dyn Future<Output = Result<PermissionDecision, Refusal>> + Send>>;
 
 pub trait AgentActions: Send + Sync + 'static {
+    fn needs(&self, _: &Caller) -> Result<Vec<zephium_ipc::agent_session::AgentNeedV1>, Refusal> {
+        Err(Refusal::Unavailable)
+    }
     fn list(&self, caller: &Caller, task: Option<&str>) -> Result<Vec<SessionSummary>, Refusal>;
     fn read(&self, caller: &Caller, session: &str, last: usize) -> Result<SessionDetail, Refusal>;
     fn send(&self, caller: &Caller, session: &str, text: &str) -> Result<SendOutcome, Refusal>;

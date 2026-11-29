@@ -10,6 +10,7 @@ mod bookmarks;
 mod bootstrap;
 mod browsing_data;
 mod certificates;
+pub(crate) mod control_actions;
 mod desk;
 mod effects;
 mod engine_events;
@@ -1215,6 +1216,7 @@ impl Shell {
                 call,
                 done,
             } => self.bookmark_call(expected_profile, *call, done),
+            Command::Control(request) => self.control_action(&request),
             Command::ImportDestination { done } => done.finish(self.import_destination()),
             Command::Import {
                 destination,

@@ -1091,9 +1091,23 @@ impl Shell {
         url: &str,
         focus: bool,
     ) -> Option<ItemId> {
-        let url = url::Url::parse(url.trim()).ok().filter(|url| {
-            matches!(url.scheme(), "http" | "https") && navigation::is_allowed(url)
-        })?;
+        let url = url::Url::parse(url.trim())
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))?;
+        self.open_admitted_tab(profile, space, after, &url, focus)
+    }
+
+    pub(super) fn open_admitted_tab(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        after: Option<ItemId>,
+        url: &url::Url,
+        focus: bool,
+    ) -> Option<ItemId> {
+        if !navigation::is_allowed(url) {
+            return None;
+        }
         if self.incognito_profile(profile)
             || self.profile_deletion_quarantines(profile)
             || self

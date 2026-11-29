@@ -1,3 +1,4 @@
+import { commands } from "$shared/ipc/bindings";
 import { SvelteMap } from "svelte/reactivity";
 import type {
   ResourceRecord_Serialize as ResourceRecord,
@@ -68,7 +69,18 @@ class Desk {
     }
   }
 
+  private publishVisits() {
+    void commands
+      .controlDeskVisits(this.scope.profile, {
+        desk: this.scope.desk,
+        baseline: this.baseline,
+        areas: [...this.looked],
+      })
+      .catch(() => {});
+  }
+
   async start() {
+    this.publishVisits();
     const work = (id: string) => {
       if (!this.objectives.has(id)) return;
       this.dirty.add(id);
@@ -371,6 +383,7 @@ class Desk {
     if (!this.env.snapshot?.areas.some((a) => a.id === area)) return;
     this.looked.set(area, Date.now());
     this.saveSeen();
+    this.publishVisits();
     for (const tile of sessions.tiles(this.scope.profile, this.scope.desk))
       if (tile.area === area && tile.lit) sessions.source?.seen(tile.id);
   }

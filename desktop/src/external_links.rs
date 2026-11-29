@@ -25,7 +25,14 @@ pub(crate) fn hand_off(
 ) {
     let urls: Vec<String> = arguments
         .into_iter()
-        .filter_map(|argument| external_target(&argument))
+        .filter_map(|argument| {
+            if forward && argument.starts_with("--zephium-reveal=") {
+                super::agent_sessions::reveal(app, &argument);
+                None
+            } else {
+                external_target(&argument)
+            }
+        })
         .map(|url| url.to_string())
         .take(MAX_EXTERNAL_TARGETS)
         .collect();

@@ -17,7 +17,7 @@ pub use memo::{
     Memo, MemoryMemo, MAX_MEMO_BYTES, MAX_MEMO_PLACES, MAX_MEMO_PROFILES, MAX_PROFILE_KEY_BYTES,
 };
 pub use page::{
-    awaits_results, inspect_results, ResultsInspection, MAX_RESULTS_PAGE_BYTES,
-    MAX_RESULTS_SOURCE_BYTES,
+    awaits_results, inspect_results, parse as parse_results_page, ResultsInspection,
+    MAX_RESULTS_PAGE_BYTES, MAX_RESULTS_SOURCE_BYTES,
 };
 pub use public::PublicIo;

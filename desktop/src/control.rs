@@ -1,5 +1,16 @@
+mod host;
+mod registry;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{broadcast, watch};
+use zephium_control::{
+    files::ControlFiles,
+    grants::FileGrantIssuer,
+    ports::{ClientRegistry, Event, ProfileEvent},
+    server::Server,
+    transport::{Identity, RegularProfile},
+    wire::Topic,
+};
 
 use tauri::{Manager, WebviewWindow};
 use tauri_specta::Builder;
@@ -15,8 +26,15 @@ use super::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, MAIN_
 
 const CHANGED_EVENT: &str = "zephium:control-needs-changed";
 
-struct ControlState {
-    needs: ControlNeeds,
+pub(super) struct ControlState {
+    agents: Arc<zephium_app::agent_sessions::AgentSessions>,
+    needs: Arc<ControlNeeds>,
+    registry: Arc<registry::Registry>,
+    visits: Arc<zephium_app::control::DeskVisits>,
+    server: Arc<Server>,
+    pub(super) events: broadcast::Sender<ProfileEvent>,
+    closing: watch::Sender<bool>,
+    stopped: watch::Receiver<bool>,
     store: Arc<SqliteStore>,
     command: &'static str,
 }
@@ -25,30 +43,209 @@ impl ControlState {
     fn settings(&self, profile: ProfileId) -> Reply<ControlSettingsV1> {
         self.store
             .control_snapshot(profile)
-            .map(|snapshot| project(snapshot, self.command))
+            .map(|snapshot| {
+                let mut view = project(snapshot, self.command);
+                self.registry.settings_clients(profile, &mut view.clients);
+                view
+            })
             .map_err(from_store)
     }
 }
 
-pub(super) fn mount(app: &tauri::AppHandle, store: Arc<SqliteStore>) {
-    let emitter = app.clone();
-    app.manage(Arc::new(ControlState {
-        needs: ControlNeeds::new(move |profile| {
-            emit_to_privileged(&emitter, MAIN_LABEL, CHANGED_EVENT, &profile);
-        }),
-        store,
-        command: if app.config().identifier == "app.zephium.dev" {
-            "zephium-dev"
+pub(super) fn mount(
+    app: &tauri::AppHandle,
+    store: Arc<SqliteStore>,
+    root: &std::path::Path,
+    shell: &Handle,
+    engine: Arc<zephium_engine::WebviewEngine>,
+) -> std::io::Result<()> {
+    let identity = match app.config().identifier.as_str() {
+        "app.zephium.dev" => Some(Identity::Dev),
+        "app.zephium" => Some(Identity::Stable),
+        _ => None,
+    };
+    let files = ControlFiles::open(root.join("control"), true)?;
+    let settings = app.clone();
+    let registry = Arc::new(registry::Registry::new(store.clone(), move |profile| {
+        emit_to_privileged(
+            &settings,
+            MAIN_LABEL,
+            "zephium:control-settings-changed",
+            &profile,
+        )
+    }));
+    let issuer = FileGrantIssuer::bundled(registry.clone(), files.clone())
+        .map_err(|_| std::io::Error::other("Cannot locate bundled command"))?;
+    let agents = super::agent_sessions::install(
+        app,
+        store.clone(),
+        shell,
+        if identity.is_some() {
+            Arc::new(issuer)
         } else {
-            "zephium"
+            Arc::new(zephium_control::grants::NoGrants)
+        },
+        engine.clone(),
+    )?;
+    let emitter = app.clone();
+    let (events, _) = broadcast::channel(64);
+    let needs = Arc::new(ControlNeeds::new(move |profile| {
+        emit_to_privileged(&emitter, MAIN_LABEL, CHANGED_EVENT, &profile);
+        event(
+            &emitter,
+            profile.to_string(),
+            Topic::Needs,
+            "changed",
+            None,
+            None,
+            None,
+        );
+    }));
+    let version = app.package_info().version.to_string();
+    let resource_window = app.clone();
+    let visits = Arc::new(zephium_app::control::DeskVisits::default());
+    let host = Arc::new(host::Host {
+        app: app.clone(),
+        engine,
+        agents: agents.clone(),
+        shell: shell.clone(),
+        services: zephium_app::control::Services {
+            agents: agents.clone(),
+            visits: visits.clone(),
+            resource_changed: Arc::new(move |profile, record| {
+                use zephium_core::resources::ResourceKind;
+                let kind = match record.draft.kind() {
+                    ResourceKind::Task => super::ResourceChangeKind::Task,
+                    ResourceKind::Object => super::ResourceChangeKind::Object,
+                    _ => return,
+                };
+                let notice = super::ResourceChanged {
+                    profile: profile.to_string(),
+                    kind,
+                    id: record.id.clone(),
+                    revision: record.revision.clone(),
+                };
+                emit_to_privileged(
+                    &resource_window,
+                    MAIN_LABEL,
+                    "zephium:resource-changed",
+                    &notice,
+                );
+            }),
+            needs: needs.clone(),
+            version: version.clone(),
+        },
+        store: store.clone(),
+        events: events.clone(),
+    });
+    let server = Arc::new(Server::new(registry.clone(), host.clone(), host, files));
+    let (closing, mut close) = watch::channel(false);
+    let (done, stopped) = watch::channel(false);
+    let profiles = registry.profiles.subscribe();
+    app.manage(Arc::new(ControlState {
+        agents,
+        needs,
+        store,
+        registry,
+        visits,
+        server: server.clone(),
+        events,
+        closing,
+        stopped,
+        command: match identity {
+            Some(Identity::Dev) => "zephium-dev",
+            _ => "zephium",
         },
     }));
+    let Some(identity) = identity else {
+        done.send_replace(true);
+        return Ok(());
+    };
+    tauri::async_runtime::spawn(async move {
+        if server
+            .run(identity, version, profiles, async {
+                let _ = close.wait_for(|v| *v).await;
+            })
+            .await
+            .is_err()
+        {
+            super::write_diagnostic(format_args!("control: local endpoint unavailable"));
+        }
+        done.send_replace(true);
+    });
+    Ok(())
 }
-
+pub(super) fn profiles(app: &tauri::AppHandle, view: &zephium_ipc::ProfilesView) {
+    if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        let last = state
+            .registry
+            .profiles
+            .borrow()
+            .iter()
+            .find(|p| p.default)
+            .map(|p| p.id.clone());
+        let selected = view
+            .current
+            .as_ref()
+            .filter(|_| !view.private)
+            .or(last.as_ref());
+        let regular = selected.filter(|id| {
+            view.profiles.iter().any(|p| {
+                p.id.as_str() == id.as_str() && p.kind != zephium_ipc::ProfileKindView::Incognito
+            })
+        });
+        state.registry.set_profiles(
+            view.profiles
+                .iter()
+                .filter(|p| p.kind != zephium_ipc::ProfileKindView::Incognito)
+                .map(|p| RegularProfile {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    default: regular
+                        .map_or(p.kind == zephium_ipc::ProfileKindView::Default, |id| {
+                            p.id == *id
+                        }),
+                })
+                .collect(),
+        );
+    }
+}
+pub(super) fn event(
+    app: &tauri::AppHandle,
+    profile: String,
+    topic: Topic,
+    kind: &str,
+    task: Option<String>,
+    session: Option<String>,
+    session_state: Option<String>,
+) {
+    if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        let _ = state.events.send(ProfileEvent {
+            profile,
+            event: Event {
+                topic,
+                kind: kind.into(),
+                task,
+                session,
+                state: session_state,
+            },
+        });
+    }
+}
 pub(super) fn shutdown(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        state.closing.send_replace(true);
         state.needs.shutdown();
     }
+}
+pub(super) async fn drained(app: &tauri::AppHandle) -> bool {
+    if let Some(state) = app.try_state::<Arc<ControlState>>() {
+        let mut stopped = state.stopped.clone();
+        return tokio::time::timeout(Duration::from_secs(3), stopped.wait_for(|v| *v))
+            .await
+            .is_ok_and(|r| r.is_ok());
+    }
+    true
 }
 
 pub(super) fn register_types(builder: Builder<tauri::Wry>) -> Builder<tauri::Wry> {
@@ -185,6 +382,27 @@ fn project(snapshot: ControlStoreSnapshot, command: &str) -> ControlSettingsV1 {
 
 #[tauri::command]
 #[specta::specta]
+pub(super) async fn control_desk_visits(
+    caller: WebviewWindow,
+    expected_profile: String,
+    visits: ControlDeskVisitsV1,
+) -> Result<(), ControlUiErrorV1> {
+    with_profile(
+        caller,
+        expected_profile,
+        "control_desk_visits",
+        move |state, profile| {
+            state
+                .visits
+                .update(profile, visits.desk, visits.baseline, visits.areas)
+                .map_err(|_| ControlUiErrorV1::Invalid)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(super) async fn control_settings(
     caller: WebviewWindow,
     expected_profile: String,
@@ -211,9 +429,9 @@ pub(super) async fn control_set_cli_browser_access(
         "control_set_cli_browser_access",
         move |state, profile| {
             state
-                .store
-                .control_set_cli_browser_access(profile, on)
-                .map_err(from_store)?;
+                .registry
+                .browser_access(profile, on)
+                .map_err(|_| ControlUiErrorV1::Unavailable)?;
             state.settings(profile)
         },
     )
@@ -232,18 +450,17 @@ pub(super) async fn control_revoke(
         expected_profile,
         "control_revoke",
         move |state, profile| {
-            let at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-                .ok_or(ControlUiErrorV1::Unavailable)?;
-            if !state
-                .store
-                .control_revoke(profile, id, at)
-                .map_err(from_store)?
-            {
-                return Err(ControlUiErrorV1::NotFound);
-            }
+            let row = state
+                .registry
+                .list(&profile.to_string())
+                .map_err(|_| ControlUiErrorV1::Unavailable)?
+                .into_iter()
+                .find(|row| row.id == id)
+                .ok_or(ControlUiErrorV1::NotFound)?;
+            state
+                .server
+                .revoke(&row.id, row.kind)
+                .map_err(|_| ControlUiErrorV1::Unavailable)?;
             state.settings(profile)
         },
     )
@@ -261,7 +478,24 @@ pub(super) async fn control_needs(
         expected_profile,
         "control_needs",
         |state, profile| {
-            let (confirms, pairs) = state.needs.snapshot(profile);
+            let (mut confirms, pairs) = state.needs.snapshot(profile);
+            confirms.extend(
+                state
+                    .agents
+                    .proposal_cards(profile)
+                    .into_iter()
+                    .map(|mut card| {
+                        card.action_label = if card.action_label == "agents.handoff.folder" {
+                            crate::menu_text::message(
+                                "control_agent_handoff_folder",
+                                "Choose a trusted folder for this handoff",
+                            )
+                        } else {
+                            crate::menu_text::message("control_agent_handoff", "Agent handoff")
+                        };
+                        card
+                    }),
+            );
             Ok(ControlNeedsV1 { confirms, pairs })
         },
     )
@@ -276,6 +510,42 @@ pub(super) async fn control_answer_confirm(
     id: String,
     allow: bool,
 ) -> Result<(), ControlUiErrorV1> {
+    if let Some(request) = id.strip_prefix("proposal:") {
+        let (owner, agents) = super::agent_sessions::context(&caller, "control_answer_confirm")
+            .await
+            .map_err(|_| ControlUiErrorV1::Unavailable)?;
+        if owner.profile.to_string() != expected_profile {
+            return Err(ControlUiErrorV1::ProfileClosed);
+        }
+        if agents
+            .proposal_folder(owner, request)
+            .map_err(|_| ControlUiErrorV1::NotFound)?
+            && allow
+        {
+            let folder = super::agent_sessions::agents_pick_folder(caller.clone())
+                .await
+                .map_err(|_| ControlUiErrorV1::Unavailable)?;
+            agents
+                .choose_proposal_folder(owner, request, &folder.grant)
+                .map_err(|_| ControlUiErrorV1::Unavailable)?;
+        }
+        let result = agents
+            .answer(
+                owner,
+                request,
+                request,
+                zephium_agents::Answer::Option(if allow { "allow" } else { "deny" }.into()),
+            )
+            .await
+            .map_err(|_| ControlUiErrorV1::Unavailable);
+        emit_to_privileged(
+            caller.app_handle(),
+            MAIN_LABEL,
+            CHANGED_EVENT,
+            &owner.profile,
+        );
+        return result;
+    }
     with_profile(
         caller,
         expected_profile,

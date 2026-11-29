@@ -86,6 +86,21 @@ fn verify_peer(
     }
     Ok(pid)
 }
+pub fn parent_process_name(peer_pid: u32) -> Option<String> {
+    let name = native::parent_name(peer_pid)?;
+    parent_label(&name).map(str::to_owned)
+}
+
+fn parent_label(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty()
+        && name.chars().count() <= 80
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '+' | '(' | ')')))
+    .then_some(name)
+}
+
 pub async fn connect(id: Identity, d: &Discovery) -> io::Result<BoxStream> {
     if d.protocol != 1 || native::address(id)? != d.endpoint {
         return Err(untrusted());
@@ -96,6 +111,24 @@ pub async fn connect(id: Identity, d: &Discovery) -> io::Result<BoxStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_parent_is_only_a_short_display_name() {
+        assert_eq!(
+            parent_label("Windows Terminal.exe"),
+            Some("Windows Terminal.exe")
+        );
+        assert_eq!(parent_label("zsh"), Some("zsh"));
+        for invalid in [
+            "",
+            "path/to/parent",
+            "bad\nname",
+            "evil\u{202e}exe",
+            &"x".repeat(81),
+        ] {
+            assert_eq!(parent_label(invalid), None);
+        }
+    }
+
     #[test]
     fn peer_checks_refuse_foreign_users_pid_reuse_and_unexpected_images() {
         let exe = std::env::current_exe().unwrap().canonicalize().unwrap();

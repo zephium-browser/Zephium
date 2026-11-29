@@ -383,7 +383,7 @@ impl Shell {
         }
     }
 
-    fn desk_ensure(
+    pub(super) fn desk_ensure(
         &mut self,
         profile: ProfileId,
         space: SpaceId,

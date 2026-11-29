@@ -117,7 +117,7 @@ fn utc_now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn local_day(utc_ms: i64) -> i64 {
+pub(super) fn local_day(utc_ms: i64) -> i64 {
     local_ms(utc_ms).div_euclid(24 * HOUR_MS)
 }
 

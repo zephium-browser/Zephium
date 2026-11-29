@@ -89,6 +89,10 @@ pub trait Pairing: Send + Sync + 'static {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Target {
+    pub label: Option<String>,
+    pub document: Option<String>,
+    pub space: Option<String>,
+    pub desk: Option<String>,
     pub task: Option<String>,
     pub session: Option<String>,
     pub resource: Option<String>,
@@ -155,6 +159,9 @@ enum ExecutionState {
     Withdrawn,
 }
 impl Execution {
+    pub fn caller(&self) -> Result<Caller, Error> {
+        self.access.borrow().clone().ok_or(Error::Unauthorized)
+    }
     pub(crate) fn new(access: Access) -> Self {
         Self {
             access,

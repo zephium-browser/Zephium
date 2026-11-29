@@ -17,6 +17,10 @@ vi.mock("$shared/ipc/bindings", async () => {
     controlNeeds: native.needs,
     controlAnswerConfirm: native.confirm,
     controlAnswerPair: native.pair,
+    controlCliStatus: async () => ({
+      status: "ok",
+      data: { installed: false, on_path: false, version: null, path: null, shell_setup: null },
+    }),
     controlSettings: native.settings,
     controlRevoke: native.revoke,
   });
@@ -107,7 +111,7 @@ test("Settings shows scope, usage and recent actions and removes only a settled 
         id: "editor",
         kind: "mcp",
         name: "Editor",
-        scopes: ["tasks.read", "desk.read"],
+        scopes: ["tasks.read", "desk.read", "agents.lifecycle"],
         connected: true,
         last_used: null,
       },
@@ -129,7 +133,11 @@ test("Settings shows scope, usage and recent actions and removes only a settled 
     .mockResolvedValueOnce({ status: "ok", data: { ...snapshot, clients: [] } });
   const screen = await render(ControlSettings, { profile: "profile" });
   await expect
-    .element(screen.getByText("Reads tasks and the desk · Can’t see pages"))
+    .element(
+      screen.getByText(
+        "Reads tasks and the desk · Can ask to start or stop agents · Can’t see pages",
+      ),
+    )
     .toBeVisible();
   await expect.element(screen.getByText("tasks.list")).toBeVisible();
   expect(native.settings).toHaveBeenCalledTimes(1);

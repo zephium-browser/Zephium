@@ -37,6 +37,7 @@ export function scopeSentence(scopes: string[]): string {
   }
   if (granted.has("search.web")) parts.push(m.control_scope_web());
   if (granted.has("agents.write")) parts.push(m.control_scope_send());
+  if (granted.has("agents.lifecycle")) parts.push(m.control_scope_lifecycle());
   if (granted.has("agents.handoff")) parts.push(m.control_scope_handoff());
   if (granted.has("act")) parts.push(m.control_scope_approval());
   if (!granted.has("pages.read")) parts.push(m.control_scope_no_pages());

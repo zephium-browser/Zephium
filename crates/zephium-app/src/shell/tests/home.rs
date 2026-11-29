@@ -356,6 +356,62 @@ fn an_address_from_home_is_kept_without_a_map() {
 }
 
 #[test]
+fn control_plain_search_reads_its_scoped_background_results_without_a_map() {
+    let (_directory, mut shell, engine, _, _) = durable_home_shell(Ok(MapKind::Place));
+    let home = front(&shell);
+    let window = shell.windows.focused().unwrap();
+    let owner = crate::ImportDestination {
+        profile: window.profile,
+        space: window.space,
+    };
+    let query = "ordinary words";
+    let (search, map) = shell.control_search(owner, query).unwrap();
+    let url = engine_url(query);
+    let request = |owner, done| HomeCommand::ReadDeskResults {
+        reread: false,
+        search,
+        owner,
+        map,
+        url: url.clone(),
+        ready: Reply::new(|_| {}),
+        done,
+    };
+    let other = crate::ImportDestination {
+        profile: ProfileId::generate(),
+        ..owner
+    };
+    let refused = read(&mut shell, |done| request(other, done));
+    assert_eq!(refused.try_recv().unwrap(), Err(ResultsRefusal::Unknown));
+    assert!(only_search(&shell).results.is_none());
+    let result = read(&mut shell, |done| request(owner, done));
+    let tab = only_search(&shell).results.unwrap();
+    assert!(only_search(&shell).map.is_none());
+    assert_eq!(front(&shell), home);
+    commit_url(&mut shell, tab, url.as_str());
+    shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+        id: tab,
+        loading: false,
+    }));
+    let calls = reads(&engine);
+    let id = calls
+        .last()
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    answered(
+        &mut shell,
+        tab,
+        DocumentReadId(id),
+        url.as_str(),
+        "<main>result</main>",
+    );
+    assert_eq!(result.try_recv().unwrap().unwrap().url, url);
+}
+
+#[test]
 fn results_are_read_from_a_background_tab_once_it_has_loaded() {
     let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);

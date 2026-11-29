@@ -1,5 +1,16 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use zephium_core::work::{WorkAreaId, WorkEnvironmentId};
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ControlDeskVisitsV1 {
+    pub desk: WorkEnvironmentId,
+    #[specta(type = f64)]
+    pub baseline: u64,
+    #[specta(type = Vec<(WorkAreaId, f64)>)]
+    pub areas: Vec<(WorkAreaId, u64)>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]

@@ -65,7 +65,7 @@ fn parse_bounded(page: &ResultsPage) -> Result<Doc, ParseRefusal> {
     Ok(doc)
 }
 
-pub(crate) fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
+pub fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
     parse_bounded(page).map_err(|refusal| refusal.failure)
 }
 

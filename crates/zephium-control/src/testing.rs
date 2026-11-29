@@ -223,9 +223,11 @@ impl FakeHost {
                 )?;
                 let (_, task, _) = rows.find(|(_, _, session)| session == id).unwrap();
                 return Ok(Target {
+                    label: None,
+                    document: None,
                     task: Some(task.clone()),
                     session: Some(id.to_owned()),
-                    resource: None,
+                    ..Default::default()
                 });
             }
         }

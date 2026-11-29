@@ -211,7 +211,15 @@ it("auto-names only the first request, persists seen, and changes personal statu
     },
   ]);
   expect(deskTasks.rows.every((r) => r.finished && r.state === "todo")).toBe(true);
+  const visits = vi
+    .spyOn(commands, "controlDeskVisits")
+    .mockResolvedValue({ status: "ok", data: null });
   deskTasks.seen("a0");
+  expect(visits).toHaveBeenCalledWith(scope.profile, {
+    desk: scope.desk,
+    baseline: clock - 2000,
+    areas: [["a0", Date.now()]],
+  });
   expect(deskTasks.rows.find((r) => r.area === "a0")?.finished).toBe(false);
   deskTasks.stop();
   deskTasks.follow(scope);

@@ -32,7 +32,20 @@ export class ControlSettingsSession {
       this.refreshQueued = true;
       return;
     }
-    return this.run("load", () => commands.controlSettings(this.profile));
+    return this.run("load", async () => {
+      const [settings, path] = await Promise.all([
+        commands.controlSettings(this.profile),
+        commands.controlCliStatus(),
+      ]);
+      if (settings.status === "ok" && path.status === "ok") {
+        settings.data.cli = {
+          ...settings.data.cli,
+          installed: path.data.installed,
+          version: path.data.version,
+        };
+      }
+      return settings;
+    });
   }
 
   setBrowserAccess(on: boolean) {
@@ -56,8 +69,15 @@ export class ControlSettingsSession {
     this.busy = null;
     const snapshot =
       result.state === "received" && result.value.status === "ok" ? result.value.data : null;
-    if (snapshot) this.snapshot = snapshot;
-    else this.failed = true;
+    if (snapshot) {
+      if (operation !== "load" && this.snapshot)
+        snapshot.cli = {
+          ...snapshot.cli,
+          installed: this.snapshot.cli.installed,
+          version: this.snapshot.cli.version,
+        };
+      this.snapshot = snapshot;
+    } else this.failed = true;
     if (this.refreshQueued) {
       this.refreshQueued = false;
       void this.refresh();

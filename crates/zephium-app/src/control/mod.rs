@@ -6,3 +6,6 @@ pub use agents_port::*;
 
 pub use client_scopes::{client_scopes, scope_labels};
 pub use needs::{ControlNeeds, CONTROL_REQUEST_TIMEOUT};
+
+mod command;
+pub use command::{ControlCommand, DeskVisits, Gate, Operation, ResultValue, Services};

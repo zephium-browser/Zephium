@@ -24,6 +24,31 @@ use windows_sys::Win32::{
     System::{Pipes::*, Threading::*},
 };
 
+pub(super) fn parent_name(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    let find = |id| {
+        let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let handle = snapshot.as_raw_handle();
+        let mut more = unsafe { Process32FirstW(handle, &mut entry) };
+        while more != 0 {
+            if entry.th32ProcessID == id {
+                return Some(entry);
+            }
+            more = unsafe { Process32NextW(handle, &mut entry) };
+        }
+        None
+    };
+    let parent = find(find(pid)?.th32ParentProcessID)?;
+    let name = parent.szExeFile.split(|unit| *unit == 0).next()?;
+    String::from_utf16(name).ok()
+}
+
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())

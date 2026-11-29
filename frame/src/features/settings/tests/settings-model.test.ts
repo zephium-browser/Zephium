@@ -56,7 +56,7 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
     "focus",
     "performance",
   ]);
-  expect(listed("work")).toEqual(["work", "ai", "skills", "memory", "sites", "mcp"]);
+  expect(listed("work")).toEqual(["work", "ai", "skills", "memory", "sites", "mcp", "control"]);
   expect(listed("app")).toEqual(["features", "shortcuts", "about"]);
 });
 
