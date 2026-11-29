@@ -583,6 +583,16 @@
         Math.max(0, homeRect.height - top),
       ),
   );
+  // A map's card keeps clear of the field above and the foot below as well.
+  const cardRoom = $derived(
+    homeRect &&
+      new DOMRect(
+        homeRect.left,
+        homeRect.top + top,
+        homeRect.width,
+        Math.max(0, homeRect.height - top - foot),
+      ),
+  );
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
@@ -734,6 +744,7 @@
         {host}
         layer={homeElement ?? null}
         bounds={focusBounds}
+        room={cardRoom}
         behind={(integrated ? integratedElement : canvasElement) ?? null}
         icon={(ref) => favicons.image(ref)}
       />

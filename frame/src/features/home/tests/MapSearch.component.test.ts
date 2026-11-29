@@ -111,7 +111,9 @@ test("destinations draw their states and screen reader names", async () => {
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
   expect(lead.querySelector(".dot")).not.toBeNull();
   expect(lead.textContent).toContain("Tide predictions and water levels");
-  expect(stop(d("khan"))!.textContent).toContain("No preview");
+  const failed = stop(d("khan"))!;
+  expect(failed.textContent).not.toContain("No preview");
+  expect(failed.querySelector(".plate")).not.toBeNull();
   expect(stop(d("britannica"))!.getAttribute("aria-label")).toBe(
     "Tide | Definition, causes and types, Britannica, Article",
   );
@@ -174,6 +176,21 @@ test("Space opens a quick look of the reading and closes it again; Enter opens t
   await expect
     .poll(() => named("open").at(-1))
     .toEqual(["open", "q-tides", 0, { kind: "destination", id: "britannica" }]);
+});
+
+test("a quick look's lead picture that cannot be had closes its slot", async () => {
+  await mount([settled()]);
+  stop(d("britannica"))!.focus();
+  await userEvent.keyboard(" ");
+  await expect.poll(dialog).not.toBeNull();
+  window.dispatchEvent(
+    new CustomEvent(READING_EVENT, {
+      detail: readingEvent("q-tides", "britannica", reading({ lead_picture: 0 })),
+    }),
+  );
+  await expect.poll(() => dialog()?.querySelector(".reading h2")?.textContent).toBe("The pull");
+  await expect.poll(() => named("image").length).toBeGreaterThan(0);
+  expect(dialog()!.querySelector(".image.lead")).toBeNull();
 });
 
 test("a quick look that cannot be read says so and still opens the page", async () => {

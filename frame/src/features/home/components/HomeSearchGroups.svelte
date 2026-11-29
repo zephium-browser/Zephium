@@ -167,6 +167,9 @@
             label: entry.kind === "address" ? entry.title || entry.host : entry.text,
             box,
             head: lane.head,
+            ...(entry.kind === "map" && (stage.open ?? []).includes(entry.id)
+              ? { map: { born: entry.state !== "reading" } }
+              : {}),
             stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
             draw: group,
             draggable: !!(placement && thing && head),

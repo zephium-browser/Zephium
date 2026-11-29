@@ -8,7 +8,7 @@ import { FOLD_AFTER_MS, folds } from "../lib/map/fold";
 import { mapKeys } from "../lib/map/keys";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
 import { MAP } from "../lib/map/size";
-import { rowsFor, stations } from "../lib/map/stations";
+import { Births, rowsFor, stations } from "../lib/map/stations";
 
 (await loadMaps()).start();
 
@@ -106,6 +106,22 @@ describe("map layout", () => {
     const laid = mapLayout(map([], { reading: true, live: true }), { rows: 0 }, NONE);
     expect(laid.stub).not.toBeNull();
     expect(laid.width).toBe(MAP.root.width + MAP.stub);
+  });
+
+  it("stands the reading root on the trunk its rows will be born round", () => {
+    const rows = rowsFor(1600, 12, false, true);
+    const reading = mapLayout(map([], { reading: true, live: true }), { rows }, NONE);
+    const born = mapLayout(map(many(12)), { rows }, NONE);
+    expect(reading.trunk).toBe(born.trunk);
+    expect(reading.root.y).toBe(born.root.y);
+    expect(reading.stub!.y).toBe(reading.trunk);
+  });
+
+  it("predicts a reading map's rows before anything is named", () => {
+    const births = new Births();
+    const reading = map([], { reading: true, live: true });
+    expect(births.of(reading, 1600).rows).toBe(rowsFor(1600, 12, false, true));
+    expect(births.of(map([]), 1600).rows).toBe(0);
   });
 
   it("lays out twenty destinations in well under a millisecond", () => {

@@ -139,23 +139,28 @@ export function mapLayout(
   const pieces: MapPiece[] = [];
   const columns: Column[] = [];
   const paths: { id: string; d: string }[] = [];
+  const gridOf = (rows: number) => rows * MAP.node.height + (rows - 1) * MAP.rowGap;
   if (!search.destinations.length) {
-    const root = { x: 0, y: 0, width: MAP.root.width, height: rootHeight };
     const reading = search.state === "reading";
+    // While the results are read the root already stands where the trunk will
+    // run once the rows are born, so nothing moves when they arrive.
+    const band = reading && birth.rows > 0 ? Math.max(gridOf(birth.rows), rootHeight) : 0;
+    const trunk = band ? MAP.caption + band / 2 : rootHeight / 2;
+    const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
     return {
       width: MAP.root.width + (reading ? MAP.stub : 0),
-      height: rootHeight,
-      trunk: rootHeight / 2,
+      height: band ? MAP.caption + band : rootHeight,
+      trunk,
       root,
       head,
       pieces,
       columns,
       paths,
-      stub: reading ? { x: MAP.root.width, y: rootHeight / 2, width: MAP.stub, height: 0 } : null,
+      stub: reading ? { x: MAP.root.width, y: trunk, width: MAP.stub, height: 0 } : null,
     };
   }
   const rows = Math.max(1, birth.rows);
-  const grid = rows * MAP.node.height + (rows - 1) * MAP.rowGap;
+  const grid = gridOf(rows);
   const band = Math.max(grid, lead ? MAP.lead.height : 0, rootHeight);
   const trunk = MAP.caption + band / 2;
   const gridTop = trunk - grid / 2;

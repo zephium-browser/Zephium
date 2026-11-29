@@ -1,6 +1,6 @@
 import type { MapKind, MapSearch } from "$domain/home";
 import type { MapBirth } from "./layout";
-import { EDGE_ROOM, MAP, PITCH, ROWS } from "./size";
+import { EDGE_ROOM, FIRST_RING, MAP, PITCH, ROWS } from "./size";
 
 type StationKind = "general" | "video" | "discussion";
 export type Station = { kind: StationKind; caption: boolean; members: string[] };
@@ -26,7 +26,8 @@ export class Births {
   of(search: MapSearch, width: number): MapBirth {
     const held = this.held.get(search.id);
     if (held) return held;
-    if (!search.destinations.length) return { rows: 0 };
+    if (!search.destinations.length)
+      return { rows: search.state === "reading" ? rowsFor(width, FIRST_RING, false, true) : 0 };
     const birth = {
       rows: rowsFor(
         width,

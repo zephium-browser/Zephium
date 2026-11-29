@@ -3441,7 +3441,7 @@
         />{/snippet}</LazyView
     >
   {/if}
-  <div class="bar-dock" bind:clientHeight={dockHeight}>
+  <div class="bar-dock" data-desk-foot bind:clientHeight={dockHeight}>
     {#if blockSaveFailed || owned.failed}<p role="alert">{m.resource_conflict()}</p>{/if}
     {#if session.composerFailure}
       <div role="alert">

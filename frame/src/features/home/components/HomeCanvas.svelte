@@ -828,6 +828,37 @@
     });
   });
 
+  const ZOOM = { min: DESK_MIN_ZOOM, max: 1.5 };
+  // Zooming waits for its first use, so the desk's first paint does not carry it.
+  $effect(() => {
+    const element = root;
+    if (!element) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import("../lib/desk-zoom").then(({ deskZoom }) => {
+      if (gone) return;
+      stop = deskZoom(element, {
+        view: () => view,
+        aim: () => aim,
+        range: ZOOM,
+        room,
+        started: () => {
+          stopFollowing();
+          showTip(null);
+        },
+        apply(next) {
+          applyView(next);
+          camera?.glide(next, 0);
+        },
+        glide: (next) => glide(next, duration("fast")),
+      });
+    });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+
   const NUDGE = 24;
   const LARGE_NUDGE = 96;
   const arrows: Record<string, Point> = {
@@ -915,7 +946,7 @@
       edges={[]}
       {nodeTypes}
       bind:viewport={() => view, applyView}
-      zoom={{ min: DESK_MIN_ZOOM, max: 1.5 }}
+      zoom={ZOOM}
       virtualize
       nodeExtent={unbounded}
       zIndexMode="manual"

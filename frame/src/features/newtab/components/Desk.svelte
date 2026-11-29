@@ -280,6 +280,7 @@
 
   {#if tools}<div
       class="tools"
+      data-desk-foot
       class:measured={primaryWidth > 0}
       style:height={`${FOOT.height}px`}
       style:inset-inline-start={primaryWidth ? `${toolsStart}px` : undefined}

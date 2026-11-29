@@ -33,6 +33,36 @@ export function frameSpan(
   return { x: air - rect.x * zoom - over, y: room.top + 40 - rect.y * zoom, zoom };
 }
 
+/** How close an arriving map is seen from, and how far it may go to fit. */
+export const ARRIVAL = { zoom: 1, least: 0.6, start: 48, top: 48, air: 24 } as const;
+
+/**
+ * Where a map arriving on the desk is seen from: its root at the room's
+ * start, its trunk across the middle of the band between the chrome above
+ * and below, at 100% where the whole of `extent` fits beside it, else from as
+ * far as fits, never further than `least`. `trunk` is the root's left edge on
+ * the trunk; while the map still grows the same trunk lands in the same place.
+ */
+export function frameArrival(
+  extent: Rect,
+  trunk: Point,
+  room: Room,
+  zoom: number = ARRIVAL.zoom,
+  least: number = ARRIVAL.least,
+): Viewport {
+  const top = room.top + ARRIVAL.top;
+  const bottom = room.height - room.bottom - ARRIVAL.air;
+  const middle = (top + Math.max(top, bottom)) / 2;
+  const across = Math.max(1, room.width - ARRIVAL.start - ARRIVAL.air);
+  const reach = Math.max(1, extent.x + extent.width - trunk.x);
+  const above = Math.max(1, trunk.y - extent.y);
+  const below = Math.max(1, extent.y + extent.height - trunk.y);
+  const half = Math.max(1, (bottom - top) / 2);
+  const fit = Math.min(across / reach, half / Math.max(above, below));
+  const level = Math.max(Math.min(least, zoom), Math.min(zoom, fit));
+  return { x: ARRIVAL.start - trunk.x * level, y: middle - trunk.y * level, zoom: level };
+}
+
 /** The least pan that brings a rect into the room with `air` around it; null when it is in view. */
 export function reveal(rect: Rect, view: Viewport, room: Room, air = 48): Viewport | null {
   const left = rect.x * view.zoom + view.x;
