@@ -9,9 +9,15 @@
   import type { HomeNode } from "../../lib/layout";
   import { mapKey } from "../../lib/map/keyboard";
   import { mapKeys } from "../../lib/map/keys";
-  import type { Column, MapPiece } from "../../lib/map/layout";
+  import type { MapPiece } from "../../lib/map/layout";
   import { MAP } from "../../lib/map/size";
-  import { engineName, failureAction, failureText } from "../../lib/map/words";
+  import {
+    branchLabel,
+    branchName,
+    engineName,
+    failureAction,
+    failureText,
+  } from "../../lib/map/words";
   import DestinationNode from "./DestinationNode.svelte";
   import StationLines from "./StationLines.svelte";
   import SubNode from "./SubNode.svelte";
@@ -125,10 +131,13 @@
   }
   const arrival = (piece: MapPiece) => (element: HTMLElement) => {
     if (piece.kind !== "destination") return;
-    const { id, rank } = piece.destination;
+    const { id } = piece.destination;
     if (seen.has(id) || untrack(() => host.unfolding.has(search.id))) return;
     seen.add(id);
-    arrive(element, rank);
+    arrive(
+      element,
+      untrack(() => orderOf(piece.stop)),
+    );
   };
 
   const pieces = () => [...(root?.querySelectorAll<HTMLElement>(".map-piece") ?? [])];
@@ -227,16 +236,19 @@
     );
   });
 
-  function columnName({ name }: Column) {
-    if (name.kind === "subpages") return m.map_subpages_of({ title: name.of });
-    if (name.kind === "results") return m.map_results_range({ from: name.from, to: name.to });
-    return name.kind === "videos" ? m.map_videos() : m.map_discussions();
-  }
   const byStop = $derived(new Map(laid.pieces.map((piece) => [piece.stop, piece])));
-  const rankOf = (stop: string) => {
+  // Branch order is reading order: the stagger, the fold and the keys all follow it.
+  const order = $derived(
+    new Map(laid.branches.flatMap((branch) => branch.stops).map((stop, n) => [stop, n])),
+  );
+  const orderOf = (stop: string) => {
     const piece = byStop.get(stop);
-    return piece?.kind === "destination" ? piece.destination.rank : search.destinations.length + 1;
+    const own = piece && piece.kind !== "destination" ? piece.parent : stop;
+    return order.get(own) ?? laid.pieces.length;
   };
+  const piecesOf = $derived(
+    laid.branches.map((_, branch) => laid.pieces.filter((piece) => piece.branch === branch)),
+  );
 </script>
 
 <div
@@ -255,8 +267,7 @@
   <StationLines {laid} reading={search.state === "reading"} />
   <div
     class="root"
-    style:left={`${laid.root.x}px`}
-    style:top={`${laid.root.y}px`}
+    style:translate={`${laid.root.x}px ${laid.root.y}px`}
     style:inline-size={`${laid.root.width}px`}
     style:block-size={`${laid.root.height}px`}
   >
@@ -297,43 +308,38 @@
       >
     {/if}
   </div>
-  {#each laid.columns as column (column.id)}
-    <div
-      class="column"
-      role="group"
-      aria-label={columnName(column)}
-      style:left={`${column.box.x}px`}
-      style:top={`${column.box.y}px`}
-      style:inline-size={`${column.box.width}px`}
-      style:block-size={`${column.box.height}px`}
-    >
-      {#if column.caption}<p class="caption" aria-hidden="true">
-          {column.caption === "videos" ? m.map_videos() : m.map_discussions()}
-        </p>{/if}
-      {#each column.stops as stop (stop)}
-        {@const piece = byStop.get(stop)}
-        {#if piece}
-          <div
-            class="map-piece"
-            data-piece={stop}
-            data-rank={rankOf(stop)}
-            style:left={`${piece.box.x - column.box.x}px`}
-            style:top={`${piece.box.y - column.box.y}px`}
-            style:inline-size={`${piece.box.width}px`}
-            style:block-size={`${piece.box.height}px`}
-            {@attach observed}
-            {@attach arrival(piece)}
-          >
-            {#if piece.kind === "destination"}<DestinationNode
-                {search}
-                {piece}
-                moves={moves.get(stop) ?? {}}
-                near={isNear(stop)}
-                {host}
-              />
-            {:else}<SubNode {search} {piece} moves={moves.get(stop) ?? {}} {host} />{/if}
-          </div>
-        {/if}
+  {#each laid.branches as branch, n (branch.id)}
+    <div class="branch" role="group" aria-label={branchName(branch)}>
+      <p
+        class="label"
+        aria-hidden="true"
+        style:translate={`${branch.label.x}px ${branch.label.y}px`}
+        style:inline-size={`${branch.label.width}px`}
+        style:block-size={`${branch.label.height}px`}
+      >
+        <span class="name">{branchLabel(branch)}</span>
+        {#if branch.count > 1}<span class="count">{branch.count}</span>{/if}
+      </p>
+      {#each piecesOf[n] ?? [] as piece (piece.stop)}
+        <div
+          class="map-piece"
+          data-piece={piece.stop}
+          data-rank={orderOf(piece.stop)}
+          style:translate={`${piece.box.x}px ${piece.box.y}px`}
+          style:inline-size={`${piece.box.width}px`}
+          style:block-size={`${piece.box.height}px`}
+          {@attach observed}
+          {@attach arrival(piece)}
+        >
+          {#if piece.kind === "destination"}<DestinationNode
+              {search}
+              {piece}
+              moves={moves.get(piece.stop) ?? {}}
+              near={isNear(piece.stop)}
+              {host}
+            />
+          {:else}<SubNode {search} {piece} moves={moves.get(piece.stop) ?? {}} {host} />{/if}
+        </div>
       {/each}
     </div>
   {/each}
@@ -346,17 +352,23 @@
     pointer-events: none;
   }
 
-  .root,
-  .column {
+  .branch {
     position: absolute;
-  }
-
-  .column {
+    inset: 0;
     pointer-events: none;
   }
 
-  .map-piece {
+  /* Placed by translate, so a branch that grows glides rather than jumps. */
+  .root,
+  .map-piece,
+  .label {
     position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    transition: translate var(--motion-base) var(--ease-out);
+  }
+
+  .map-piece {
     pointer-events: auto;
   }
 
@@ -446,15 +458,26 @@
     outline-offset: 2px;
   }
 
-  .caption {
-    position: absolute;
-    inset-block-start: -20px;
-    inset-inline-start: 18px;
+  .label {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    box-sizing: border-box;
     margin: 0;
-    color: var(--color-faint);
+    padding-inline-start: 2px;
+    overflow: hidden;
+    color: var(--color-muted);
     font-size: var(--text-caption);
     font-weight: 600;
     line-height: 14px;
+    white-space: nowrap;
+    animation: plate-in var(--motion-base) var(--ease-out) backwards;
+  }
+
+  .count {
+    color: var(--color-faint);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   @keyframes plate-in {
@@ -464,8 +487,21 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .plate {
+    .plate,
+    .label {
       animation-duration: var(--motion-fast);
     }
+
+    .root,
+    .map-piece,
+    .label {
+      transition: none;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .root,
+  :global(:root[data-reduce-motion="true"]) .map-piece,
+  :global(:root[data-reduce-motion="true"]) .label {
+    transition: none;
   }
 </style>

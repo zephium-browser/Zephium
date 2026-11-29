@@ -44,12 +44,12 @@ fn engine_order_identity_video_and_site_diversity_survive_top_up() {
             ),
         );
         let items = destinations(&first, Some(&next));
-        assert_eq!(items.len(), 20);
+        assert_eq!(items.len(), 12);
         assert_eq!(items[0].id.as_str(), "3bff198032db4d0c");
         assert_eq!(items[1].kind, Kind::Video);
         assert!(items[0].sublinks.iter().any(|s| s.title == "Third story"));
-        assert_eq!(items[3].title, "another.com");
-        assert_eq!(items.iter().filter(|d| d.site == "example.com").count(), 2);
+        assert_eq!(items[2].title, "another.com");
+        assert_eq!(items.iter().filter(|d| d.site == "example.com").count(), 1);
         assert!(items
             .iter()
             .enumerate()
@@ -107,14 +107,51 @@ fn recorded_engines_agree_on_destination_ids_and_ranks() {
 }
 
 #[test]
-fn a_full_first_page_can_supply_twenty_destinations_without_top_up() {
-    let html = (0..24)
+fn a_full_first_page_keeps_twelve_sites_and_folds_later_hits_into_their_site() {
+    let mut html = (0..15)
         .map(|i| card(&format!("https://source{i}.org/page"), "Source"))
         .collect::<String>();
+    html.push_str(&card("https://shop.source0.org/desks", "Desks"));
     let items = destinations(
         &layer(SearchEngine::Brave, &format!("<main>{html}</main>")),
         None,
     );
-    assert_eq!(items.len(), 20);
-    assert_eq!(items.last().unwrap().host, "source19.org");
+    assert_eq!(items.len(), 12);
+    assert_eq!(items[0].sublinks[0].title, "Desks");
+    assert_eq!(items.last().unwrap().host, "source11.org");
+}
+
+#[test]
+fn ranked_pages_displace_sitelinks_across_results_pages_at_the_public_suffix_boundary() {
+    let first = layer(SearchEngine::Brave, "<main><article><h2><a href='https://shop.acme.co.uk/'>Shop</a></h2><a href='https://shop.acme.co.uk/a'>A</a><a href='https://shop.acme.co.uk/b'>B</a><a href='https://shop.acme.co.uk/c'>C</a><a href='https://shop.acme.co.uk/d'>D</a></article></main>");
+    let hits = [
+        ("https://other.co.uk", "Unrelated"),
+        ("https://shop.acme.co.uk/b?utm_source=p", "Ranked B"),
+        ("http://shop.acme.co.uk/bad", "Refused http"),
+        ("https://shop.acme.co.uk:444/bad", "Refused port"),
+        ("https://new.acme.co.uk/guide", "Guide"),
+        ("https://a.github.io/", "First tenant"),
+        ("https://b.github.io/", "Second tenant"),
+        ("https://acme.co.uk/desk", "Desk"),
+        ("https://acme.co.uk/chair", "Chair"),
+        ("https://acme.co.uk/overflow", "Overflow"),
+    ];
+    let html = hits
+        .iter()
+        .map(|(url, title)| card(url, title))
+        .collect::<String>();
+    let next = layer(SearchEngine::Brave, &format!("<main>{html}</main>"));
+    let list = destinations(&first, Some(&next));
+    assert_eq!(
+        list.iter().map(|d| d.site.as_str()).collect::<Vec<_>>(),
+        ["acme.co.uk", "other.co.uk", "a.github.io", "b.github.io"]
+    );
+    assert_eq!(
+        list[0]
+            .sublinks
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Ranked B", "Guide", "Desk", "Chair"]
+    );
 }

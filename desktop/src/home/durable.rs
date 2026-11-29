@@ -391,9 +391,6 @@ fn valid_site(site: &str) -> bool {
 }
 
 pub(super) fn valid_change(change: &MapChange) -> bool {
-    if change.seq() == 0 {
-        return false;
-    }
     match change {
         MapChange::Destinations { destinations, .. } => {
             let mut seen = HashSet::new();
@@ -562,6 +559,33 @@ mod tests {
         );
         targets.0[0].2 = tauri::Url::parse("https://other.org/wrong").unwrap();
         assert!(decode(&encode(&folded, &targets).unwrap()).is_none());
+    }
+    #[test]
+    fn a_map_whose_first_change_is_seq_zero_restores() {
+        let uri = tauri::Url::parse("https://example.com/desk").unwrap();
+        let change = MapChange::Destinations {
+            seq: 0,
+            more: false,
+            destinations: vec![wire::MapDestination {
+                id: destination_id(&uri).unwrap(),
+                rank: 0,
+                title: "Desk".into(),
+                host: "example.com".into(),
+                site: "Example".into(),
+                kind: wire::MapKind::Product,
+                official: false,
+                snippet: None,
+                subpages: vec![],
+            }],
+        };
+        let mut folded = Folded::default();
+        assert!(folded.fold(&change));
+        let mut targets = Targets::default();
+        targets.resolve(&change, |_, _| Some(uri.clone()));
+        assert_eq!(
+            decode(&encode(&folded, &targets).unwrap()).unwrap().0,
+            folded
+        );
     }
     #[test]
     fn the_body_budget_removes_lead_text_before_snippets() {

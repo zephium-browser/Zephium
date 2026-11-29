@@ -14,7 +14,7 @@ import { admitMapsWith, fromSnapshot } from "../admit";
 import { mapSearch } from "../admit-map";
 import { EMPTY_MAP, fold, replay } from "../fold";
 import { MAX_DESTINATIONS, MAX_FACTS, MAX_SUBPAGES, type MapSearch } from "../model";
-import { admitReading, READING } from "../reading";
+import { admitReading, admitReadingImage, READING } from "../reading";
 import type { HomeSearchV1_Serialize, MapBlock } from "$shared/ipc/bindings";
 
 admitMapsWith(mapSearch);
@@ -256,5 +256,32 @@ describe("quick look reading", () => {
     expect(table.rows[0]![0]!.length).toBeLessThanOrEqual(READING.cell);
     expect(code.text.length).toBeLessThanOrEqual(READING.code);
     expect(code.text).not.toContain("\r");
+  });
+});
+
+describe("quick look pictures", () => {
+  const search = "0123456789abcdef";
+  const id = "fedcba9876543210";
+  const at = (origin: string, tail = "") => `${origin}/reading/${search}/${id}/3${tail}`;
+
+  it("admits the reading address native serves, on either origin", () => {
+    for (const origin of ["zephium-preview://localhost", "http://zephium-preview.localhost"])
+      expect(admitReadingImage(at(origin), search, id, 3)).toBe(at(origin));
+  });
+
+  it("refuses a reading address that is not exactly this picture", () => {
+    const origin = "zephium-preview://localhost";
+    expect(admitReadingImage(at(origin, "?v=1"), search, id, 3)).toBeNull();
+    expect(admitReadingImage(at(origin, "/x"), search, id, 3)).toBeNull();
+    expect(admitReadingImage(at(origin), search, id, 4)).toBeNull();
+    expect(admitReadingImage(at(origin), "1111111111111111", id, 3)).toBeNull();
+    expect(admitReadingImage(at(origin), search, "1111111111111111", 3)).toBeNull();
+    const last = `${origin}/reading/${search}/${id}/${READING.images}`;
+    expect(admitReadingImage(last, search, id, READING.images)).toBeNull();
+    expect(admitReadingImage(`${origin}/reading/${search}/${id}/03`, search, id, 3)).toBeNull();
+    expect(
+      admitReadingImage(`https://example.com/reading/${search}/${id}/3`, search, id, 3),
+    ).toBeNull();
+    expect(admitReadingImage(42, search, id, 3)).toBeNull();
   });
 });

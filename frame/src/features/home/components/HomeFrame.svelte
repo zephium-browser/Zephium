@@ -123,7 +123,6 @@
       }),
     ),
   );
-  let deskWidth = $state(0);
   // Maps, their card and their quick look are fetched the first time native names destinations.
   const loadMapLayer = () => import("./map/MapLayer.svelte");
   let maps = $state.raw<MapHost | null>(null);
@@ -137,7 +136,6 @@
           intent: (intent) => {
             if (scoped) act(intent);
           },
-          width: () => deskWidth || window.innerWidth,
           canAsk: () => !!onattach,
           domain,
         });
@@ -583,6 +581,16 @@
         Math.max(0, homeRect.height - top),
       ),
   );
+  // A map's card keeps clear of the field above and the foot below as well.
+  const cardRoom = $derived(
+    homeRect &&
+      new DOMRect(
+        homeRect.left,
+        homeRect.top + top,
+        homeRect.width,
+        Math.max(0, homeRect.height - top - foot),
+      ),
+  );
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
@@ -664,7 +672,6 @@
 <div
   class="home"
   bind:this={homeElement}
-  bind:clientWidth={deskWidth}
   style:--home-top={`${top}px`}
   style:--home-foot={`${foot}px`}
 >
@@ -734,6 +741,7 @@
         {host}
         layer={homeElement ?? null}
         bounds={focusBounds}
+        room={cardRoom}
         behind={(integrated ? integratedElement : canvasElement) ?? null}
         icon={(ref) => favicons.image(ref)}
       />

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { SvelteMap } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { FocusHeader, FocusView } from "$shared/ui/Focus";
   import * as m from "$shared/i18n/messages";
   import type { IconRef } from "$shared/ipc/bindings";
@@ -9,6 +9,7 @@
   import { cardId } from "../../lib/map/layout";
   import { day, glanceOf } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
+  import Wash from "./Wash.svelte";
 
   let {
     host,
@@ -57,6 +58,21 @@
   const IN_FLIGHT = 4;
   const sources = new SvelteMap<number, string | null>();
   const near = new SvelteMap<number, boolean>();
+  const loaded = new SvelteSet<number>();
+  /** Pictures that could not be had: their slot closes rather than stand empty. */
+  const failed = new SvelteSet<number>();
+  const broken = new SvelteSet<string>();
+  let leadLoaded = $state<string | null>(null);
+  // The lead picture: the reading's own once it is in, the one the map already
+  // holds until then; with neither, there is no slot at all.
+  let lead = $derived.by(() => {
+    const own = read && read.lead !== null ? sources.get(read.lead) : undefined;
+    return (
+      [own, destination.card, destination.picture].find(
+        (one): one is string => typeof one === "string" && !broken.has(one),
+      ) ?? null
+    );
+  });
   let asking = 0;
   const queue: number[] = [];
   function ask(index: number) {
@@ -71,6 +87,7 @@
       void host.domain.readingImage(search.id, destination.id, index).then((source) => {
         asking--;
         sources.set(index, source);
+        if (!source) failed.add(index);
         pump();
       });
     }
@@ -97,8 +114,8 @@
     return () => watch?.unobserve(element);
   };
   $effect(() => {
-    const lead = read?.lead;
-    if (lead !== null && lead !== undefined) ask(lead);
+    const first = read?.lead;
+    if (first !== null && first !== undefined) ask(first);
   });
 
   // Space closes it again wherever the keyboard is in it, as it opened; Enter opens the page.
@@ -127,14 +144,36 @@
       >{:else if run.emphasis}<em>{run.text}</em>{:else}{run.text}{/if}{/each}{/snippet}
 
 {#snippet picture(index: number, ratio: number, alt: string | null)}
-  <span class="image" style:aspect-ratio={String(ratio)} data-image={index} {@attach watched}>
-    {#if near.get(index) && sources.get(index)}<img
-        src={sources.get(index)}
-        alt={alt ?? ""}
+  {#if !failed.has(index)}<span
+      class="image"
+      style:aspect-ratio={String(ratio)}
+      data-image={index}
+      {@attach watched}
+    >
+      {#if near.get(index) && sources.get(index)}<img
+          src={sources.get(index)}
+          alt={alt ?? ""}
+          decoding="async"
+          loading="lazy"
+          class:shown={loaded.has(index)}
+          onload={() => loaded.add(index)}
+          onerror={() => failed.add(index)}
+        />{/if}
+    </span>{/if}
+{/snippet}
+
+{#snippet leadPicture()}
+  {#if lead}<span class="image lead" style:aspect-ratio="16 / 9">
+      <Wash colour={destination.colour} />
+      <img
+        src={lead}
+        alt=""
         decoding="async"
-        loading="lazy"
-      />{/if}
-  </span>
+        class:shown={leadLoaded === lead}
+        onload={() => (leadLoaded = lead)}
+        onerror={() => broken.add(lead)}
+      />
+    </span>{/if}
 {/snippet}
 
 <svelte:window onkeydown={keys} />
@@ -165,7 +204,7 @@
   <article class="reading" bind:this={article}>
     {#if read}
       {#if byline}<p class="byline">{byline}</p>{/if}
-      {#if read.lead !== null}{@render picture(read.lead, 16 / 9, null)}{/if}
+      {@render leadPicture()}
       {#each read.blocks as block, n (n)}
         {#if block.kind === "heading"}
           {#if block.level === 2}<h2 dir="auto">{block.text}</h2>
@@ -215,6 +254,7 @@
     {:else if offline}
       <p class="said">{m.map_offline()}</p>
     {:else}
+      {@render leadPicture()}
       {#if glance?.text ?? destination.snippet}<p dir="auto">
           {glance?.text ?? destination.snippet}
         </p>{/if}
@@ -292,19 +332,28 @@
     font-size: 0.87em;
   }
 
+  /* A picture's room is held while it loads, so the text never jumps; it
+     fades in, and one that cannot be had takes its room away again. */
   .image {
+    position: relative;
     display: block;
     inline-size: 100%;
     overflow: hidden;
     border-radius: var(--radius-row);
-    background: var(--color-fill);
   }
 
   .image img {
+    position: relative;
     display: block;
     inline-size: 100%;
     block-size: 100%;
     object-fit: cover;
+    opacity: 0;
+    transition: opacity var(--motion-base) var(--ease-out);
+  }
+
+  .image img.shown {
+    opacity: 1;
   }
 
   figure {
@@ -408,6 +457,10 @@
   @media (prefers-reduced-motion: reduce) {
     .reading {
       animation-duration: var(--motion-fast);
+    }
+
+    .image img {
+      transition-duration: var(--motion-fast);
     }
   }
 </style>

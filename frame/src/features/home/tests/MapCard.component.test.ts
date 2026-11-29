@@ -44,7 +44,6 @@ function host(asking = false) {
   const held = new MapHost({
     entries: () => [search],
     intent: (intent) => intents.push(intent),
-    width: () => 1440,
     canAsk: () => asking,
     domain,
   });
@@ -92,6 +91,18 @@ test("without a glance the results page's words stand, said to be from there", (
   const { element } = place("britannica", false, { glance: { failed: "unreadable" } });
   expect(element.querySelector(".text")!.textContent).toContain("one astronomical body");
   expect(element.querySelector(".caption")!.textContent).toBe("From the results page");
+});
+
+test("the picture slot stands only where a picture exists, over a quiet wash until it loads, never a letter", () => {
+  const bare = place("britannica", false, { card: null, picture: null }).element;
+  expect(bare.querySelector(".picture")).toBeNull();
+  expect(bare.firstElementChild?.classList.contains("title")).toBe(true);
+  target?.remove();
+  const pictured = place("britannica", false, { picture: "zephium-image://britannica" }).element;
+  const slot = pictured.querySelector(".picture")!;
+  expect(slot.querySelector(".wash")).not.toBeNull();
+  expect(slot.querySelector(".wash")!.textContent).toBe("");
+  expect(slot.querySelector("img:not(.shown)")).not.toBeNull();
 });
 
 test("Ask shows only when the agent can be asked", () => {

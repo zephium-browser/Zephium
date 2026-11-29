@@ -2,6 +2,7 @@ import * as m from "$shared/i18n/messages";
 import { getLocale } from "$shared/i18n/runtime";
 import type { Destination, Fact, Glance, MapKind, MapSearch } from "$domain/home";
 import type { SearchEngine } from "$shared/ipc/bindings";
+import type { BranchKind } from "./branches";
 
 const KIND_WORD: Record<MapKind, () => string> = {
   page: m.map_kind_page,
@@ -15,6 +16,32 @@ const KIND_WORD: Record<MapKind, () => string> = {
   software: m.map_kind_software,
   official: m.map_kind_official,
 };
+
+const BRANCH_WORD: Record<BranchKind, () => string> = {
+  official: m.map_branch_official,
+  reviews: m.map_branch_reviews,
+  shops: m.map_branch_shops,
+  videos: m.map_branch_videos,
+  discussions: m.map_branch_discussions,
+  reference: m.map_branch_reference,
+  recipes: m.map_branch_recipes,
+  events: m.map_branch_events,
+  places: m.map_branch_places,
+  apps: m.map_branch_apps,
+  pages: m.map_branch_more,
+};
+
+/** What a branch is called over its cable; the only branch of plain pages is just "Pages". */
+export const branchLabel = (branch: { kind: BranchKind; only: boolean }) =>
+  branch.kind === "pages" && branch.only ? m.map_branch_pages() : BRANCH_WORD[branch.kind]();
+
+/** A branch as a screen reader names its group. */
+export function branchName(branch: { kind: BranchKind; only: boolean; count: number }) {
+  const label = branchLabel(branch);
+  return branch.count === 1
+    ? m.map_branch_name_one({ label })
+    : m.map_branch_name({ label, count: branch.count });
+}
 
 const ENGINE: Partial<Record<SearchEngine, string>> = {
   google: "Google",

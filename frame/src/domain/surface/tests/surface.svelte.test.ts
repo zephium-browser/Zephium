@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const harness = vi.hoisted(() => ({
   listener: null as null | ((event: { payload: string }) => void),
+  returned: null as null | (() => void),
   run: vi.fn(),
   wait: vi.fn(),
 }));
@@ -12,7 +13,12 @@ vi.mock("$shared/ipc/bindings", async () => {
 vi.mock("$domain/operations/operations", () => ({ waitForDisposition: harness.wait }));
 vi.mock("$shared/ipc/native-events", () => ({
   events: {
-    browserReturn: { listen: () => Promise.resolve(() => {}) },
+    browserReturn: {
+      listen: (listener: () => void) => {
+        harness.returned = listener;
+        return Promise.resolve(() => {});
+      },
+    },
     uiCommand: {
       listen: (listener: typeof harness.listener) => {
         harness.listener = listener;
@@ -87,5 +93,41 @@ describe("closing a page", () => {
     await page.close();
     expect(harness.run).toHaveBeenLastCalledWith("browser.return");
     page.dispose();
+  });
+});
+
+describe("returning from a page", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    harness.listener = null;
+    harness.returned = null;
+  });
+  it("holds the return pending from the chrome restore until native confirms it", async () => {
+    const page = await import("../surface.svelte");
+    await page.init();
+    harness.listener?.({ payload: "browser.history" });
+    harness.returned?.();
+    expect(page.currentPage()).toBeNull();
+    expect(page.returnPending()).toBe(true);
+    harness.listener?.({ payload: "browser.return" });
+    expect(page.returnPending()).toBe(false);
+    harness.returned?.();
+    harness.listener?.({ payload: "browser.return-failed" });
+    expect(page.returnPending()).toBe(false);
+    page.dispose();
+  });
+  it("lets a lost confirmation go after a bounded wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const page = await import("../surface.svelte");
+      await page.init();
+      harness.returned?.();
+      expect(page.returnPending()).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(page.returnPending()).toBe(false);
+      page.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

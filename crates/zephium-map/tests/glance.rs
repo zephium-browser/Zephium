@@ -35,7 +35,7 @@ fn head_precedence_and_visible_lead_are_bounded() {
     assert_eq!(g.text.as_deref(), Some("Preferred"));
     assert_eq!(g.published.unwrap().as_str(), "2024-12-31");
     let text = "本棚のそばで青い鳥が歌う。".repeat(70);
-    let g=glance_at(&doc(&format!("<p>{}</p><main><time datetime='2024-02-29'></time><p>We use cookies {text}</p><p hidden>{text}</p><p aria-label='Sponsored'>{text}</p><p>{text}</p></main>","Outside ".repeat(30))),NOW);
+    let g=glance_at(&doc(&format!("<p>{}</p><main><time itemprop='datePublished' datetime='2024-02-29'></time><p>We use cookies {text}</p><p hidden>{text}</p><p aria-label='Sponsored'>{text}</p><p>{text}</p></main>","Outside ".repeat(30))),NOW);
     assert_eq!(g.text_source, TextSource::Lead);
     assert!(text.starts_with(g.text.as_deref().unwrap()));
     assert!(g.text.unwrap().len() <= 300 && g.readable);
@@ -168,4 +168,81 @@ fn picture_uses_social_then_structured_data_and_never_the_legacy_link() {
     ] {
         assert_eq!(glance_at(&doc(&format!("{head}{json}")),NOW).picture.unwrap().path(),image);
     }
+}
+
+#[test]
+fn standing_desk_glance_uses_the_first_clean_paragraph_and_content_picture() {
+    let g = glance_at(&doc(include_str!("fixtures/standing-desk.html")), NOW);
+    assert_eq!(g.text_source, TextSource::Lead);
+    assert_eq!(
+        g.text.as_deref(),
+        Some("A standing desk (sit–stand) adjusts in height as needed, so the same surface can serve both sitting and standing work.")
+    );
+    assert_eq!(g.picture.unwrap().path(), "/desk.jpg");
+    assert!(g.published.is_none());
+}
+
+#[test]
+fn dates_require_publication_or_modification_metadata() {
+    for body in [
+        "<main><time datetime='2024-12-12'>Offer ends</time></main>",
+        "<meta name='date' content='2024-12-12'>",
+        "<main><time itemprop='dateModified' datetime='yesterday'></time></main>",
+        "<meta property='article:modified_time' content='2025-02-30'>",
+        "<script type='application/ld+json'>{\"@type\":\"VideoObject\",\"uploadDate\":\"2024-12-12\"}</script>",
+    ] {
+        assert!(glance_at(&doc(body), NOW).published.is_none());
+    }
+    for body in [
+        "<meta property='article:modified_time' content='2024-12-12'>",
+        "<main><time itemprop='dateModified' datetime='2024-12-12'></time></main>",
+        "<script type='application/ld+json'>{\"@type\":\"WebPage\",\"dateModified\":\"2024-12-12\"}</script>",
+    ] {
+        let g = glance_at(&doc(body), NOW);
+        assert_eq!(g.published.unwrap().as_str(), "2024-12-12");
+        assert!(matches!(&g.facts[..], [Fact::Date { which: DateFact::Updated, .. }]));
+    }
+}
+
+#[test]
+fn pictures_select_only_admitted_sources_in_priority_order() {
+    let sized =
+        "<main><img src='/small' width='10'><img width='800' height='450' src='/desk'></main>";
+    for (meta, path) in [
+        ("<meta property='og:image:secure_url' content='/secure'><meta name='twitter:image' content='/twitter'>", "/secure"),
+        ("<meta property='og:image' content='https://127.0.0.1/test'><meta name='twitter:image' content='/twitter'>", "/twitter"),
+        ("<script type='application/ld+json'>{\"@type\":\"WebPage\",\"image\":[null,{\"url\":\"http://example.com/bad\",\"contentUrl\":\"/ld\"}]}</script>", "/ld"),
+        ("<script type='application/ld+json'>{bad}</script>", "/desk"),
+    ] {
+        let g = glance_at(&doc(&format!("{meta}{sized}")), NOW);
+        assert_eq!(g.picture.unwrap().path(), path);
+    }
+    let head = "<link rel='icon' href='/favicon'><link rel='apple-touch-icon' sizes='76x76' href='/small'><link rel='apple-touch-icon' sizes='180x180' href='/touch'><link rel='apple-touch-icon' sizes='999x99' href='/bad'>";
+    let g = glance_at(&doc(&format!("{head}<main><img srcset='data:image/png;base64,aaaa 640w, /bad -8w, https://127.0.0.1/img 900w, /zero 0w, /huge 99999999999999w'><img width='512' height='1' src='/tracker'></main>")), NOW);
+    assert!(g.picture.is_none());
+    assert_eq!(g.icon.unwrap().path(), "/touch");
+    let g = glance_at(
+        &doc("<main><img width='320' height='180' srcset='/low 1x, /high 2x, /bad NaNx'></main>"),
+        NOW,
+    );
+    assert_eq!(g.picture.unwrap().path(), "/high");
+}
+
+#[test]
+fn source_set_work_is_bounded_and_clipped_descriptors_never_supply_a_target() {
+    let thirty_two = "/tiny.jpg 8w, ".repeat(32);
+    let oversized = format!("/hero.jpg 640w, {}", "x".repeat(8192));
+    for set in [format!("{thirty_two}/past-limit.jpg 640w"), oversized] {
+        let g = glance_at(
+            &doc(&format!(
+                "<main><img width='400' height='220' src='/fallback.jpg' srcset='{set}'></main>"
+            )),
+            NOW,
+        );
+        assert_eq!(g.picture.unwrap().path(), "/fallback.jpg");
+    }
+    let head = "<meta property='og:image:secure_url' content='/alt'><meta property='og:image' content='/main'><meta name='description' content='Desk ( guide ) .'>";
+    let g = glance_at(&doc(head), NOW);
+    assert_eq!(g.text.as_deref(), Some("Desk (guide)."));
+    assert_eq!(g.picture.unwrap().path(), "/main");
 }

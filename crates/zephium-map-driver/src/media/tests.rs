@@ -183,7 +183,7 @@ fn a_search_asks_each_host_once_and_no_more_than_its_bound() {
     };
     let nodes: Vec<HomeNode> = (0..HOME_PLACE_SLOTS)
         .map(HomeNode::Place)
-        .chain((0..zephium_map::destinations::MAX_DESTINATIONS as u8).map(HomeNode::Also))
+        .chain((0..MAX_HOME_DESTINATIONS).map(HomeNode::Also))
         .collect();
     assert_eq!(nodes.len(), MAX_ICON_HOSTS_PER_SEARCH);
     for (host, node) in nodes.iter().enumerate() {
@@ -467,7 +467,7 @@ async fn quick_look_checks_the_page_and_each_requested_image() {
                 Ok(FetchResult {
                     final_url: request.url,
                     bytes: format!(
-                        "<main><p>{}</p><img src='/private.png'><img src='/fox.png'></main>",
+                        "<main><p>{}</p><img src='/private.png'><img srcset='/tiny.png 32w, /fox.png 640w'></main>",
                         "Foxes live here. ".repeat(45)
                     )
                     .into_bytes(),
@@ -515,19 +515,26 @@ async fn quick_look_checks_the_page_and_each_requested_image() {
     );
     let fetch = Pages(web.clone());
     let images = Images(web.clone());
+    assert_eq!(reading.lead_picture, Some(0));
     assert_eq!(
         read_article_image(&fetch, &images, &book, &reading, 7).await,
         Err(MediaRefusal::Bound)
     );
     assert_eq!(
-        read_article_image(&fetch, &images, &book, &reading, 0).await,
+        read_article_image(&fetch, &images, &book, &reading, 1).await,
         Err(MediaRefusal::Robots)
     );
     assert_eq!(
-        read_article_image(&fetch, &images, &book, &reading, 1)
-            .await
-            .unwrap()
-            .len(),
+        read_article_image(
+            &fetch,
+            &images,
+            &book,
+            &reading,
+            reading.lead_picture.unwrap()
+        )
+        .await
+        .unwrap()
+        .len(),
         10
     );
     assert_eq!(web.asked(), ["https://guide.com/fox.png"]);

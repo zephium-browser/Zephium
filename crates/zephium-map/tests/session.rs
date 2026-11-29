@@ -2614,7 +2614,7 @@ fn backoff_stops_dispatch_to_that_host_and_a_truncated_glance_still_settles() {
                         stats.destination.glance_success,
                         stats.destination.declared_pictures
                     ),
-                    (3, 1, 0)
+                    (2, 1, 0)
                 );
                 continue;
             }
@@ -2624,8 +2624,7 @@ fn backoff_stops_dispatch_to_that_host_and_a_truncated_glance_still_settles() {
         queue.extend(s.handle(input));
     }
     assert_eq!(success, 1);
-    assert_eq!(failed.len(), 2);
-    assert_ne!(failed[0], failed[1]);
+    assert_eq!(failed.len(), 1);
     assert_eq!(
         calls.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
         ["/robots.txt", "/robots.txt", "/a", "/c"]

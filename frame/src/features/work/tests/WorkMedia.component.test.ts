@@ -114,7 +114,7 @@ test("the media tool lists the profile's media, imports through the native dialo
   });
   await expect.element(screen.getByText("existing.png")).toBeVisible();
   await screen.getByRole("checkbox").click();
-  await screen.getByRole("button", { name: "Add to Work (1)" }).click();
+  await screen.getByRole("button", { name: "Add to desk (1)" }).click();
   expect(onattach).toHaveBeenLastCalledWith(["01ARZ3NDEKTSV4RRFFQ69G5FA1"]);
   await screen.getByRole("button", { name: "Import file…" }).click();
   await expect.poll(() => onattach.mock.calls.length).toBe(2);

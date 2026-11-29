@@ -10,7 +10,7 @@ use std::{
 };
 
 use url::{Position, Url};
-use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS};
+use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS, MAX_HOME_DESTINATIONS};
 use zephium_map::{
     robots::{Robots, MAX_ROBOTS_BYTES},
     session::{Expect, Failure},
@@ -22,7 +22,7 @@ use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest};
 /// and its listed results. A node bound anew to another host past it is
 /// refused.
 pub const MAX_ICON_HOSTS_PER_SEARCH: usize =
-    HOME_PLACE_SLOTS as usize + zephium_map::destinations::MAX_DESTINATIONS;
+    HOME_PLACE_SLOTS as usize + MAX_HOME_DESTINATIONS as usize;
 pub const MAX_MEDIA_READS: usize = 6;
 static MEDIA_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_MEDIA_READS);
 /// Picture reads shared by the places and destinations in one search.

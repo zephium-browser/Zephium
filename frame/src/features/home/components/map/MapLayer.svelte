@@ -3,6 +3,7 @@
   import type { IconRef } from "$shared/ipc/bindings";
   import type { MapHost } from "../../lib/map/host.svelte";
   import { cardId } from "../../lib/map/layout";
+  import { placeCard } from "../../lib/map/place";
   import { MAP } from "../../lib/map/size";
   import DestinationCard from "./DestinationCard.svelte";
   const loadLook = () => import("./QuickLook.svelte");
@@ -11,6 +12,7 @@
     host,
     layer,
     bounds,
+    room = null,
     behind,
     icon,
   }: {
@@ -19,6 +21,8 @@
     layer: HTMLElement | null;
     /** The desk's visible rect on screen, clear of the field's band. */
     bounds: DOMRect | null;
+    /** Where a card may stand: the desk clear of the field and the foot; else `bounds`. */
+    room?: DOMRect | null;
     behind: HTMLElement | null;
     icon: (ref: IconRef | null) => ImageData | null;
   } = $props();
@@ -30,6 +34,17 @@
   let anchor = $state.raw<{ key: string; node: DOMRect; room: DOMRect; layer: DOMRect } | null>(
     null,
   );
+  /** The room less what stands at the desk's foot: its tools, the island. */
+  function clearOfFoot(room: DOMRect): DOMRect {
+    let bottom = room.bottom;
+    for (const foot of document.querySelectorAll<HTMLElement>("[data-desk-foot]")) {
+      const at = foot.getBoundingClientRect();
+      if (at.height <= 0 || at.top >= bottom || at.top <= room.top + room.height / 2) continue;
+      if (at.right <= room.left || at.left >= room.right) continue;
+      bottom = at.top;
+    }
+    return new DOMRect(room.left, room.top, room.width, Math.max(0, bottom - room.top));
+  }
   $effect(() => {
     const shown = card;
     untrack(() => {
@@ -42,20 +57,16 @@
       anchor = {
         key,
         node: node.getBoundingClientRect(),
-        room: bounds,
+        room: clearOfFoot(room ?? bounds),
         layer: layer.getBoundingClientRect(),
       };
     });
   });
   let place = $derived.by(() => {
     if (!anchor) return null;
-    const { node, room, layer: at } = anchor;
-    const { width, margin, gap } = MAP.card;
-    const right = node.right + gap + width <= room.right - margin;
-    const x = right ? node.right + gap : Math.max(room.left + margin, node.left - gap - width);
-    const most = room.bottom - margin - Math.min(height, MAP.card.maxHeight);
-    const y = Math.max(room.top + margin, Math.min(node.top, most));
-    return { x: x - at.left, y: y - at.top, side: right ? ("right" as const) : ("left" as const) };
+    const { node, room: clear, layer: at } = anchor;
+    const placed = placeCard(node, clear, height);
+    return { ...placed, x: placed.x - at.left, y: placed.y - at.top };
   });
   // The desk moving under it lets it go; crossing toward it keeps it.
   $effect(() => {
@@ -94,6 +105,7 @@
         x={place.x}
         y={place.y}
         side={place.side}
+        maxHeight={place.maxHeight}
         {icon}
         onheight={(value) => (height = value || MAP.card.maxHeight)}
       />

@@ -542,6 +542,7 @@ for (const theme of ["light", "dark"])
           ],
         }),
       ];
+      await userEvent.hover(document.body, { position: { x: 4, y: 4 } });
       screen = await open();
       const node = () =>
         document.querySelector<HTMLElement>('[data-canvas-stop="d:q-tides/britannica"]');

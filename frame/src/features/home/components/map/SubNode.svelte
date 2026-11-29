@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getContext } from "svelte";
   import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
   import { focusStop } from "$shared/canvas";
   import Icon from "$shared/ui/Icon";
@@ -8,6 +9,8 @@
   import { mapKey } from "../../lib/map/keyboard";
   import type { MapMoves } from "../../lib/map/keys";
   import type { MapPiece } from "../../lib/map/layout";
+  import { homeTop, type HomeTop } from "../../lib/context";
+  import Mark from "../nodes/Mark.svelte";
 
   let {
     search,
@@ -21,7 +24,11 @@
     host: MapHost;
   } = $props();
   const at = focusStop();
+  const top = getContext<HomeTop>(homeTop);
   let parent = $derived(piece.parent.slice(piece.parent.indexOf("/") + 1));
+  // Each subpage wears its site's mark, so it reads as that site's page.
+  let site = $derived(search.destinations.find((one) => one.id === parent) ?? null);
+  let image = $derived(site ? top.icon(site.icon) : null);
   let sub = $derived(piece.kind === "sub" ? piece.sub : null);
   let label = $derived(
     sub ? sub.label : m.map_more_subpages({ count: piece.kind === "more" ? piece.count : 0 }),
@@ -52,12 +59,13 @@
       looks: false,
     })}
 >
+  {#if sub && site}<Mark {image} name={site.site} host={site.host} size={12} />{/if}
+  <span class="label" dir="auto">{label}</span>
+  {#if sub?.host}<span class="host" dir="auto">{sub.host}</span>{/if}
   {#if sub?.tab}<span class="dot" aria-hidden="true"></span>
   {:else if sub?.tab === ""}<span class="glyph" aria-hidden="true"
       ><Icon icon={ArrowUpRight01Icon} size={11} /></span
     >{/if}
-  <span class="label" dir="auto">{label}</span>
-  {#if sub?.host}<span class="host" dir="auto">{sub.host}</span>{/if}
 </div>
 
 <style>
@@ -68,7 +76,7 @@
     box-sizing: border-box;
     inline-size: 100%;
     block-size: 100%;
-    padding-inline: 10px;
+    padding-inline: 8px 10px;
     border-radius: var(--radius-inset);
     background: var(--home-object);
     box-shadow: var(--shadow-home-object);

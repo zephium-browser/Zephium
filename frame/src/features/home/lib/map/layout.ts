@@ -1,6 +1,6 @@
 import type { Destination, MapSearch } from "$domain/home";
-import { LEAD_SUBS, MAP, PITCH } from "./size";
-import { stations } from "./stations";
+import { gather, type BranchKind } from "./branches";
+import { LEAD_SUBS, MAP, PITCH, ROWS } from "./size";
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -20,30 +20,42 @@ export type MapPiece =
       stop: string;
       box: Box;
       destination: Destination;
+      /** A picture tile, the lead of its branch; else a compact row. */
+      form: "tile" | "row";
+      /** The site the query named, its subpages always shown. */
       lead: boolean;
-      /** It has subpages to show beside its station. */
+      branch: number;
+      /** It has subpages to show beside its column. */
       expandable: boolean;
       expanded: boolean;
     }
-  | { kind: "sub"; stop: string; box: Box; parent: string; sub: SubItem }
-  | { kind: "more"; stop: string; box: Box; parent: string; count: number };
+  | { kind: "sub"; stop: string; box: Box; parent: string; branch: number; sub: SubItem }
+  | { kind: "more"; stop: string; box: Box; parent: string; branch: number; count: number };
 
-type ColumnKind = "lead" | "leadSubs" | "station" | "subs";
-
-/** A column of stops, top to bottom: a station of destinations or a column of subpages. */
-export type Column = {
+/** A column of stops on a branch, top to bottom: destinations, or one destination's subpages. */
+type Column = {
   id: string;
-  kind: ColumnKind;
+  kind: "items" | "subs";
+  branch: number;
   box: Box;
   stops: string[];
-  /** What the column is called to a screen reader: by caption, or by the ranks it holds. */
-  name:
-    | { kind: "videos" | "discussions" }
-    | { kind: "results"; from: number; to: number }
-    | { kind: "subpages"; of: string };
-  caption: "videos" | "discussions" | null;
-  /** The stop each subpage grows from. */
+  /** The stop subpages grow from. */
   parent?: string;
+};
+
+/** What the map's destinations are, as one cable off the trunk. */
+type Branch = {
+  id: string;
+  kind: BranchKind;
+  /** The only branch: a short list rather than a tree. */
+  only: boolean;
+  count: number;
+  /** Where its label stands, over its first column. */
+  label: Box;
+  /** Its cable's height. */
+  level: number;
+  /** Its destinations in reading order: by column, then top to bottom. */
+  stops: string[];
 };
 
 export type MapLaid = {
@@ -55,17 +67,22 @@ export type MapLaid = {
   /** The stop of the map's root: the request, as every search's head. */
   head: string;
   pieces: readonly MapPiece[];
+  branches: readonly Branch[];
   columns: readonly Column[];
-  /** One path per station: its spine and ticks; the trunk first. */
+  /** The trunk first, then each branch's cable and its columns' spines. */
   paths: readonly { id: string; d: string }[];
   /** The trunk's first stretch, drawn while the results are still being read. */
   stub: Box | null;
+  /** What is drawn, inside the room kept for it: the view frames this. */
+  content: Box;
 };
 
-export type MapBirth = { rows: number };
+/** Where the trunk was born; zero lets the branches centre it. */
+export type MapBirth = { trunk: number };
 
 const R = 8;
 const round = (value: number) => Math.round(value * 100) / 100;
+const tidy = (d: string) => d.replace(/-?\d+\.\d+/gu, (value) => String(round(Number(value))));
 
 /**
  * A spine at `x` from where it leaves `level` to every centre in `centres`,
@@ -87,7 +104,14 @@ function spine(x: number, level: number, centres: readonly number[], to: number)
   for (const centre of centres)
     if (centre !== top && centre !== bottom) parts.push(`M${x} ${centre}H${to}`);
     else if (Math.abs(centre - level) <= 0.5) parts.push(`M${x} ${centre}H${to}`);
-  return parts.join("").replace(/-?\d+\.\d+/gu, (value) => String(round(Number(value))));
+  return tidy(parts.join(""));
+}
+
+/** A soft cable from the fork at `x` on the trunk to a branch's level, then along it to `end`. */
+function cable(x: number, trunk: number, level: number, end: number): string {
+  if (Math.abs(level - trunk) < 1) return tidy(`M${x} ${trunk}H${end}`);
+  const bend = x + MAP.arm / 2;
+  return tidy(`M${x} ${trunk}C${bend} ${trunk} ${bend} ${level} ${x + MAP.arm} ${level}H${end}`);
 }
 
 const stopOf = (search: string, id: string) => `d:${search}/${id}`;
@@ -119,12 +143,23 @@ function tabOf(search: MapSearch, row: string, fallback: string | null): string 
   return page ? (page.tab ?? "") : fallback;
 }
 
+type Plan =
+  | { kind: "items"; members: Destination[]; tile: boolean }
+  | {
+      kind: "subs";
+      groups: { parent: Destination; subs: SubItem[]; more: number; centred: boolean }[];
+    };
+
+const rowsOf = (count: number) => count * MAP.row.height + (count - 1) * MAP.rowGap;
+const subsHeight = (count: number) => count * MAP.sub.height + (count - 1) * MAP.subGap;
+
 /**
- * A map from its search: the root at the left on the trunk, the lead and its
- * subpages next, then stations of destinations in relevance order. Every slot
- * is fixed by the rows chosen at birth and the destinations ranked before it,
- * so a later destination only ever joins the end. Subpages the person expands
- * open a column beside their station and push later stations right.
+ * A map from its search: the root at the left on the trunk, and a branch for
+ * each kind of destination, the tree centred on the trunk. A branch's lead is
+ * its best destination with a real picture, drawn as a tile; the rest are
+ * compact rows in columns of three, in rank order. Subpages hang beside their site, pushing later columns of
+ * that branch right. Nothing moves but what the person expands or what native
+ * adds at a branch's end.
  */
 export function mapLayout(
   search: MapSearch,
@@ -134,197 +169,247 @@ export function mapLayout(
   const id = search.id;
   const head = `s:${id}`;
   const rootHeight = search.state === "failed" ? MAP.root.failed : MAP.root.minHeight;
-  const lead = search.destinations.find((one) => one.id === search.lead) ?? null;
-  const rest = search.destinations.filter((one) => one !== lead);
-  const pieces: MapPiece[] = [];
-  const columns: Column[] = [];
-  const paths: { id: string; d: string }[] = [];
-  if (!search.destinations.length) {
-    const root = { x: 0, y: 0, width: MAP.root.width, height: rootHeight };
+  const gathered = gather(search.destinations, search.lead);
+  if (!gathered.length) {
     const reading = search.state === "reading";
+    const trunk = Math.max(birth.trunk, rootHeight / 2);
+    const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
     return {
       width: MAP.root.width + (reading ? MAP.stub : 0),
-      height: rootHeight,
-      trunk: rootHeight / 2,
+      height: Math.max(trunk * 2, rootHeight),
+      trunk,
       root,
       head,
-      pieces,
-      columns,
-      paths,
-      stub: reading ? { x: MAP.root.width, y: rootHeight / 2, width: MAP.stub, height: 0 } : null,
+      pieces: [],
+      branches: [],
+      columns: [],
+      paths: [],
+      stub: reading ? { x: MAP.root.width, y: trunk, width: MAP.stub, height: 0 } : null,
+      content: { ...root, width: MAP.root.width + (reading ? MAP.stub : 0) },
     };
   }
-  const rows = Math.max(1, birth.rows);
-  const grid = rows * MAP.node.height + (rows - 1) * MAP.rowGap;
-  const band = Math.max(grid, lead ? MAP.lead.height : 0, rootHeight);
-  const trunk = MAP.caption + band / 2;
-  const gridTop = trunk - grid / 2;
-  const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
-  let x = MAP.root.width + MAP.stationGap;
-  let rank = 0;
+  const only = gathered.length === 1;
+  const start = MAP.root.width + MAP.trunk + (only ? 0 : MAP.arm);
 
-  const subColumn = (
-    columnId: string,
-    kind: "leadSubs" | "subs",
-    spineX: number,
-    groups: { parent: Destination; top: number; level: number; subs: SubItem[]; more: number }[],
-  ) => {
-    const stops: string[] = [];
-    let floor = -Infinity;
-    let d = "";
-    for (const group of groups) {
-      const parentStop = stopOf(id, group.parent.id);
-      const count = group.subs.length + (group.more ? 1 : 0);
-      const height = count * MAP.sub.height + (count - 1) * MAP.subGap;
-      let y = kind === "leadSubs" ? group.level - height / 2 : group.top;
-      y = Math.max(y, floor);
-      const centres: number[] = [];
-      const nodeX = spineX + MAP.spine;
-      group.subs.forEach((sub, n) => {
-        const box = { x: nodeX, y: y + n * (MAP.sub.height + MAP.subGap), ...MAP.sub };
-        const stop = subStopOf(id, group.parent.id, sub.id);
-        pieces.push({ kind: "sub", stop, box, parent: parentStop, sub });
-        stops.push(stop);
-        centres.push(box.y + MAP.sub.height / 2);
+  // Each branch is laid out around its own cable first, then the branches are stacked.
+  const drawn = gathered.map(({ kind, members }, branch) => {
+    // The branch's lead is its best destination with a real picture, among its first few.
+    const pictured = members.slice(0, ROWS + 1).find((one) => one.picture !== null);
+    const tile = !!pictured && (members.length >= ROWS || only);
+    const plans: Plan[] = [];
+    const rest = tile ? members.filter((one) => one !== pictured) : members;
+    const columns: Destination[][] = tile ? [[pictured!]] : [];
+    for (let n = 0; n < rest.length; n += ROWS) columns.push(rest.slice(n, n + ROWS));
+    columns.forEach((column, n) => {
+      plans.push({ kind: "items", members: column, tile: tile && n === 0 });
+      const groups = column.flatMap((parent) => {
+        const subs = subsOf(search, parent);
+        if (!subs.length) return [];
+        if (parent.id === search.lead) {
+          const shown = subs.slice(0, LEAD_SUBS);
+          return [{ parent, subs: shown, more: subs.length - shown.length, centred: true }];
+        }
+        return expanded.has(`${id}/${parent.id}`)
+          ? [{ parent, subs, more: 0, centred: false }]
+          : [];
       });
-      if (group.more) {
-        const box = {
-          x: nodeX,
-          y: y + group.subs.length * (MAP.sub.height + MAP.subGap),
-          ...MAP.sub,
-        };
-        const stop = subStopOf(id, group.parent.id, "more");
-        pieces.push({ kind: "more", stop, box, parent: parentStop, count: group.more });
-        stops.push(stop);
-        centres.push(box.y + MAP.sub.height / 2);
+      if (groups.length) plans.push({ kind: "subs", groups });
+    });
+
+    const pieces: MapPiece[] = [];
+    const laidColumns: Column[] = [];
+    const lines: Line[] = [];
+    const stops: string[] = [];
+    const level = 0;
+    // Rows hang from the band's top, so a destination joining a column's end moves nothing.
+    const band = rowsOf(tile ? ROWS : Math.min(ROWS, rest.length));
+    let x = start;
+    let spineEnd = start;
+    let previous: { tops: Map<string, number>; right: number } = { tops: new Map(), right: 0 };
+    for (const [n, plan] of plans.entries()) {
+      const nodeX = x + MAP.spine;
+      if (plan.kind === "items") {
+        const size = plan.tile ? MAP.tile : MAP.row;
+        const height = plan.tile ? MAP.tile.height : rowsOf(plan.members.length);
+        const top = level - band / 2;
+        const columnStops: string[] = [];
+        const centres: number[] = [];
+        const tops = new Map<string, number>();
+        plan.members.forEach((destination, row) => {
+          const box = {
+            x: nodeX,
+            y: top + row * (MAP.row.height + MAP.rowGap),
+            width: size.width,
+            height: size.height,
+          };
+          const stop = stopOf(id, destination.id);
+          const lead = destination.id === search.lead;
+          const subs = lead ? [] : subsOf(search, destination);
+          pieces.push({
+            kind: "destination",
+            stop,
+            box,
+            destination,
+            form: plan.tile ? "tile" : "row",
+            lead,
+            branch,
+            expandable: subs.length > 0,
+            expanded: lead || (subs.length > 0 && expanded.has(`${id}/${destination.id}`)),
+          });
+          columnStops.push(stop);
+          centres.push(box.y + box.height / 2);
+          tops.set(destination.id, box.y);
+        });
+        stops.push(...columnStops);
+        laidColumns.push({
+          id: `${branch}/${n}`,
+          kind: "items",
+          branch,
+          box: { x, y: top, width: MAP.spine + size.width, height },
+          stops: columnStops,
+        });
+        lines.push({ x, level, centres, to: nodeX });
+        spineEnd = x;
+        previous = { tops, right: nodeX + size.width };
+        x += plan.tile ? PITCH.tile : PITCH.row;
+        continue;
       }
-      if (kind === "subs") d += `M${spineX - MAP.stationGap} ${group.level}H${spineX}`;
-      d += spine(spineX, group.level, centres, nodeX);
-      floor = y + height + MAP.rowGap;
-      const column: Column = {
-        id: `${columnId}/${group.parent.id}`,
-        kind,
-        box: { x: spineX, y, width: MAP.spine + MAP.sub.width, height },
-        stops: stops.splice(0),
-        name: { kind: "subpages", of: group.parent.title },
-        caption: null,
-        parent: parentStop,
-      };
-      columns.push(column);
-    }
-    if (d) paths.push({ id: columnId, d });
-  };
-
-  if (lead) {
-    const box = { x: x + MAP.spine, y: trunk - MAP.lead.height / 2, ...pick(MAP.lead) };
-    const subs = subsOf(search, lead);
-    const stop = stopOf(id, lead.id);
-    pieces.push({
-      kind: "destination",
-      stop,
-      box,
-      destination: lead,
-      lead: true,
-      expandable: false,
-      expanded: subs.length > 0,
-    });
-    columns.push({
-      id: `lead`,
-      kind: "lead",
-      box: { x, y: box.y, width: MAP.spine + MAP.lead.width, height: MAP.lead.height },
-      stops: [stop],
-      name: { kind: "results", from: 1, to: 1 },
-      caption: null,
-    });
-    paths.push({ id: "lead", d: spine(x, trunk, [trunk], box.x) });
-    rank = 1;
-    x += PITCH.lead;
-    const shown = subs.slice(0, LEAD_SUBS);
-    if (shown.length)
-      subColumn("leadSubs", "leadSubs", x, [
-        { parent: lead, top: trunk, level: trunk, subs: shown, more: subs.length - shown.length },
-      ]);
-    x += PITCH.sub;
-  }
-
-  for (const [n, station] of stations(rest, rows).entries()) {
-    const stops: string[] = [];
-    const centres: number[] = [];
-    const nodeX = x + MAP.spine;
-    const opened: { parent: Destination; top: number; level: number; subs: SubItem[] }[] = [];
-    for (const [row, member] of station.members.entries()) {
-      const destination = rest.find((one) => one.id === member)!;
-      const box = {
-        x: nodeX,
-        y: gridTop + row * (MAP.node.height + MAP.rowGap),
-        ...pick(MAP.node),
-      };
-      const stop = stopOf(id, member);
-      const subs = subsOf(search, destination);
-      const open = subs.length > 0 && expanded.has(`${id}/${member}`);
-      pieces.push({
-        kind: "destination",
-        stop,
-        box,
-        destination,
-        lead: false,
-        expandable: subs.length > 0,
-        expanded: open,
-      });
-      stops.push(stop);
-      centres.push(box.y + MAP.node.height / 2);
-      if (open)
-        opened.push({ parent: destination, top: box.y, level: box.y + MAP.node.height / 2, subs });
-    }
-    columns.push({
-      id: `station-${n}`,
-      kind: "station",
-      box: { x, y: gridTop, width: MAP.spine + MAP.node.width, height: grid },
-      stops,
-      name:
-        station.kind === "general"
-          ? { kind: "results", from: rank + 1, to: rank + station.members.length }
-          : { kind: station.kind === "video" ? "videos" : "discussions" },
-      caption: station.caption ? (station.kind === "video" ? "videos" : "discussions") : null,
-    });
-    rank += station.members.length;
-    paths.push({ id: `station-${n}`, d: spine(x, trunk, centres, nodeX) });
-    x += PITCH.node;
-    if (opened.length) {
-      subColumn(
-        `subs-${n}`,
-        "subs",
-        x,
-        opened.map((group) => ({ ...group, more: 0 })),
-      );
+      let floor = -Infinity;
+      for (const group of plan.groups) {
+        const parentStop = stopOf(id, group.parent.id);
+        const count = group.subs.length + (group.more ? 1 : 0);
+        const height = subsHeight(count);
+        const parentTop = previous.tops.get(group.parent.id) ?? level;
+        const parentHeight = pieces.find((piece) => piece.stop === parentStop)!.box.height;
+        const parentLevel = parentTop + parentHeight / 2;
+        const y = Math.max(group.centred ? parentLevel - height / 2 : parentTop, floor);
+        const columnStops: string[] = [];
+        const centres: number[] = [];
+        const at = (k: number) => ({
+          x: nodeX,
+          y: y + k * (MAP.sub.height + MAP.subGap),
+          ...MAP.sub,
+        });
+        group.subs.forEach((sub, k) => {
+          const box = at(k);
+          const stop = subStopOf(id, group.parent.id, sub.id);
+          pieces.push({ kind: "sub", stop, box, parent: parentStop, branch, sub });
+          columnStops.push(stop);
+          centres.push(box.y + MAP.sub.height / 2);
+        });
+        if (group.more) {
+          const box = at(group.subs.length);
+          const stop = subStopOf(id, group.parent.id, "more");
+          pieces.push({ kind: "more", stop, box, parent: parentStop, branch, count: group.more });
+          columnStops.push(stop);
+          centres.push(box.y + MAP.sub.height / 2);
+        }
+        lines.push({ from: previous.right, y: parentLevel, to: x });
+        lines.push({ x, level: parentLevel, centres, to: nodeX });
+        floor = y + height + MAP.rowGap;
+        laidColumns.push({
+          id: `${branch}/${n}/${group.parent.id}`,
+          kind: "subs",
+          branch,
+          box: { x, y, width: MAP.spine + MAP.sub.width, height },
+          stops: columnStops,
+          parent: parentStop,
+        });
+      }
       x += PITCH.sub;
     }
-  }
-  const lastSpine = Math.max(
-    ...columns.filter((one) => one.kind !== "subs").map((one) => one.box.x),
-  );
-  paths.unshift({ id: "trunk", d: `M${MAP.root.width} ${trunk}H${lastSpine}` });
+    const above = -Math.min(...pieces.map((piece) => piece.box.y));
+    const below = Math.max(...pieces.map((piece) => piece.box.y + piece.box.height));
+    return {
+      kind,
+      count: members.length,
+      pieces,
+      columns: laidColumns,
+      lines,
+      stops,
+      above,
+      below,
+      spineEnd,
+    };
+  });
+
+  const stack =
+    drawn.reduce((sum, one) => sum + MAP.label + one.above + one.below, 0) +
+    (drawn.length - 1) * MAP.branchGap;
+  // One branch runs on the trunk itself; several are centred round it.
+  const trunk = only
+    ? Math.max(birth.trunk, MAP.label + drawn[0]!.above, rootHeight / 2)
+    : Math.max(birth.trunk, stack / 2, rootHeight / 2);
+  const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
+  const fork = MAP.root.width + MAP.trunk;
+  const pieces: MapPiece[] = [];
+  const columns: Column[] = [];
+  const branches: Branch[] = [];
+  const paths: { id: string; d: string }[] = [
+    { id: "trunk", d: `M${MAP.root.width} ${trunk}H${only ? drawn[0]!.spineEnd : fork}` },
+  ];
+  let top = only ? trunk - drawn[0]!.above - MAP.label : trunk - stack / 2;
+  drawn.forEach((one, n) => {
+    const level = top + MAP.label + one.above;
+    const shift = (box: Box): Box => ({ ...box, y: box.y + level });
+    for (const piece of one.pieces) pieces.push({ ...piece, box: shift(piece.box) });
+    for (const column of one.columns) columns.push({ ...column, box: shift(column.box) });
+    const right = Math.max(...one.pieces.map((piece) => piece.box.x + piece.box.width));
+    branches.push({
+      id: `${id}/${one.kind}`,
+      kind: one.kind,
+      only,
+      count: one.count,
+      label: { x: start + MAP.spine, y: top, width: right - start - MAP.spine, height: MAP.label },
+      level,
+      stops: one.stops,
+    });
+    const cableD = only ? "" : cable(fork, trunk, level, one.spineEnd);
+    paths.push({
+      id: `branch-${n}`,
+      d: cableD + one.lines.map((line) => drawLine(line, level)).join(""),
+    });
+    top = level + one.below + MAP.branchGap;
+  });
   const extent = pieces.reduce<{ right: number; bottom: number }>(
     (most, piece) => ({
       right: Math.max(most.right, piece.box.x + piece.box.width),
       bottom: Math.max(most.bottom, piece.box.y + piece.box.height),
     }),
-    { right: root.width, bottom: Math.max(root.y + root.height, gridTop + grid) },
+    { right: root.width, bottom: root.y + root.height },
   );
+  const contentTop = Math.min(root.y, ...branches.map((one) => one.label.y));
   return {
     width: Math.ceil(extent.right),
-    height: Math.ceil(extent.bottom),
+    height: Math.ceil(Math.max(extent.bottom, trunk * 2)),
     trunk,
     root,
     head,
     pieces,
+    branches,
     columns,
     paths,
     stub: null,
+    content: {
+      x: 0,
+      y: contentTop,
+      width: Math.ceil(extent.right),
+      height: Math.ceil(extent.bottom - contentTop),
+    },
   };
 }
 
-const pick = (size: { width: number; height: number }) => ({
-  width: size.width,
-  height: size.height,
-});
+/** A line of a branch, laid out around level zero. */
+type Line =
+  | { x: number; level: number; centres: number[]; to: number }
+  | { from: number; y: number; to: number };
+
+const drawLine = (line: Line, dy: number) =>
+  "from" in line
+    ? tidy(`M${line.from} ${line.y + dy}H${line.to}`)
+    : spine(
+        line.x,
+        line.level + dy,
+        line.centres.map((centre) => centre + dy),
+        line.to,
+      );

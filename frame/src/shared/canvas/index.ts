@@ -1,5 +1,16 @@
 export { absolutePosition } from "./nodes";
-export { bezier, centreOn, frameSpan, reveal, toCanvas, toScreen, type Viewport } from "./camera";
+export {
+  bezier,
+  centreOn,
+  frameArrival,
+  frameSpan,
+  reveal,
+  toCanvas,
+  toScreen,
+  type Viewport,
+} from "./camera";
+export { stepZoom, zoomAt, zoomKeyDirection } from "./zoom";
+export { zoomGestures } from "./zoom-gestures";
 export { cameNear, seenFar } from "./cull";
 export { nextStop, type Direction, type FocusStop } from "./focus";
 export { canvasArrival, canvasFar, canvasSeen, focusStop } from "./context";

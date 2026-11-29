@@ -10,7 +10,7 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
-pub const MAX_RESULTS: usize = crate::destinations::MAX_DESTINATIONS;
+pub const MAX_RESULTS: usize = 20;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
 pub const MAX_VIDEO: usize = 8;

@@ -31,7 +31,19 @@
   import AreaNode from "./AreaNode.svelte";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
-  import { arrivals, centreOn, frameSpan, reveal, toCanvas, toScreen } from "$shared/canvas";
+  import {
+    arrivals,
+    centreOn,
+    frameArrival,
+    frameSpan,
+    reveal,
+    stepZoom,
+    toCanvas,
+    toScreen,
+    zoomAt,
+    zoomGestures,
+    zoomKeyDirection,
+  } from "$shared/canvas";
   import {
     followMove,
     glideMs,
@@ -40,6 +52,8 @@
     type CameraMove,
     type CameraView,
   } from "$shared/canvas/capabilities";
+  import { keymap } from "$domain/keymap";
+  import { acceleratorFrom } from "$shared/lib/accelerator";
   import { duration, reducedMotion } from "$shared/lib/motion";
   import { IS_MAC } from "$shared/platform";
   import SelectionBar from "./SelectionBar.svelte";
@@ -252,15 +266,49 @@
     );
     publishView();
   }
+  /** A map just asked for, framed again once its rows are born unless the person moves first. */
+  let arriving = $state<string | null>(null);
+  function frameMap(node: WorkNode, ms: number) {
+    if (!isItemNode(node) || !node.data.search) return;
+    const { box, head, map } = node.data.search;
+    const at = absolutePosition(node, nodes);
+    const drawn = map?.content ?? box;
+    const view = frameArrival(
+      {
+        x: at.x + drawn.x - box.x,
+        y: at.y + drawn.y - box.y,
+        width: drawn.width,
+        height: drawn.height,
+      },
+      { x: at.x + head.x - box.x, y: at.y + head.y - box.y + head.height / 2 },
+      { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+    );
+    glide({ view, ms: reducedMotion() ? 0 : ms });
+  }
+  $effect(() => {
+    const id = arriving;
+    const node = id ? nodes.find((one) => one.id === id) : undefined;
+    const born = node && isItemNode(node) ? node.data.search?.map?.born : undefined;
+    if (!node || !born) return;
+    untrack(() => {
+      arriving = null;
+      if (!moving && !still) frameMap(node, duration("base"));
+    });
+  });
   function revealSearch(id: string) {
     const node = nodeFor(id);
     if (!node || !isItemNode(node) || !node.data.search) return false;
-    const { box, head } = node.data.search;
+    const { box, head, map } = node.data.search;
     const at = absolutePosition(node, nodes);
     const room = cameraRoom();
     if (!canvasWidth || !canvasHeight || !camera) return false;
     following = false;
     homed = false;
+    if (map) {
+      frameMap(node, duration("page"));
+      arriving = map.born ? null : id;
+      return true;
+    }
     glide({
       view: centreOn(
         { ...head, x: at.x + head.x - box.x, y: at.y + head.y - box.y },
@@ -839,6 +887,54 @@
       onareaedit?.(id.slice("area:".length), { kind: "rename", title }),
     remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
   });
+  // Zoom: Ctrl (⌘ on macOS) with the wheel or a pinch at the pointer, the zoom keys at the middle.
+  /** The person took the camera: nothing the canvas was doing by itself goes on. */
+  function tookCamera() {
+    following = false;
+    homed = false;
+    aim = undefined;
+    arriving = null;
+  }
+  let viewSettle: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(viewSettle));
+  $effect(() => {
+    const element = host;
+    if (!element) return;
+    return zoomGestures(element, {
+      view: () => viewport,
+      range: zoomRange,
+      meta: IS_MAC,
+      started: tookCamera,
+      apply(next) {
+        viewport = next;
+        clearTimeout(viewSettle);
+        viewSettle = setTimeout(publishView, 200);
+      },
+    });
+  });
+  const zoomKey = (event: KeyboardEvent) => {
+    const pressed = acceleratorFrom(event, IS_MAC);
+    const command = pressed === null ? null : keymap.commandFor(event, IS_MAC, pressed);
+    return zoomKeyDirection(event, command, IS_MAC);
+  };
+  function zoomKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || !host?.isConnected) return;
+    if (!(event.metaKey || event.ctrlKey) || !(host.checkVisibility?.() ?? true)) return;
+    const active = document.activeElement;
+    if (active instanceof Element && !host.contains(active) && active.closest('[role="dialog"]'))
+      return;
+    const direction = zoomKey(event);
+    if (direction === null || !canvasWidth) return;
+    event.preventDefault();
+    const from = cameraView();
+    const zoom = direction === 0 ? 1 : stepZoom(from.zoom, direction, zoomRange);
+    const middle = { x: canvasWidth / 2, y: (fitTopInset + canvasHeight - fitBottomInset) / 2 };
+    const next = zoomAt(from, zoom, middle, zoomRange);
+    tookCamera();
+    if (next === from) return;
+    glide({ view: next, ms: reducedMotion() ? 0 : duration("fast") });
+  }
+
   /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */
   function canvasKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -857,6 +953,7 @@
 
 <svelte:window
   onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
+  onkeydowncapture={zoomKeys}
   onkeydown={canvasKeys}
 />
 
@@ -886,11 +983,7 @@
         drag: {
           threshold: 3,
           autoPan: true,
-          onstart: () => {
-            following = false;
-            homed = false;
-            aim = undefined;
-          },
+          onstart: tookCamera,
           onstop: ({ targetNode, nodes: carried }) => {
             const work = [];
             for (const node of carried) {
@@ -969,9 +1062,7 @@
       onmovestart={(event) => {
         if (!event) return;
         moving = true;
-        following = false;
-        homed = false;
-        aim = undefined;
+        tookCamera();
       }}
       oncamera={(ready) => (camera = ready)}
     >

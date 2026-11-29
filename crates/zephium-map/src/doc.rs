@@ -17,6 +17,7 @@ pub const MAX_HEAD_ITEMS: usize = 16;
 #[derive(Clone, Copy)]
 pub struct DocLimits {
     pub reading_runs: bool,
+    pub article_content: bool,
     pub input_bytes: u32,
     pub arena_elements: u32,
     pub arena_depth: u32,
@@ -31,6 +32,7 @@ impl Default for DocLimits {
     fn default() -> Self {
         Self {
             reading_runs: false,
+            article_content: false,
             input_bytes: MAX_INPUT_BYTES as u32,
             arena_elements: MAX_ARENA_ELEMENTS as u32,
             arena_depth: MAX_ARENA_DEPTH as u32,
@@ -46,6 +48,7 @@ impl Default for DocLimits {
 impl DocLimits {
     pub const RESULTS: Self = Self {
         reading_runs: false,
+        article_content: false,
         input_bytes: 2 * 1024 * 1024,
         arena_elements: 64 * 1024,
         arena_depth: 96,
@@ -58,6 +61,7 @@ impl DocLimits {
     };
     pub const SITE_PAGE: Self = Self {
         reading_runs: false,
+        article_content: false,
         input_bytes: 7 * 512 * 1024,
         arena_elements: 96 * 1024,
         arena_depth: 112,
@@ -69,6 +73,7 @@ impl DocLimits {
         url_bytes: MAX_URL_BYTES as u32,
     };
     pub const GLANCE: Self = Self {
+        article_content: true,
         input_bytes: 384 * 1024,
         arena_elements: 32 * 1024,
         arena_text_bytes: 192 * 1024,
@@ -79,6 +84,7 @@ impl DocLimits {
     };
     pub const ARTICLE: Self = Self {
         reading_runs: true,
+        article_content: true,
         arena_elements: 80 * 1024,
         nodes: 10 * 1024,
         arena_text_bytes: 896 * 1024,
@@ -204,6 +210,7 @@ impl Marks {
     pub(crate) const ORDERED: Self = Self(1 << 10);
     pub(crate) const QUOTE: Self = Self(1 << 11);
     pub(crate) const RULE: Self = Self(1 << 12);
+    pub(crate) const LARGE_IMAGE: Self = Self(1 << 14);
     pub(crate) const CAPTION: Self = Self(1 << 13);
     pub(crate) const ANCILLARY: Self = Self(64);
     pub(crate) const LANGUAGE_HOST: Self = Self(512);
@@ -276,6 +283,7 @@ pub struct Head {
     pub description: Option<String>,
     pub kind: Option<String>,
     pub published: Option<String>,
+    pub(crate) modified: Option<String>,
     pub image_size: Option<(u32, u32)>,
     pub(crate) social_image: bool,
     pub video: bool,
@@ -453,7 +461,7 @@ pub struct DocBuilder {
     text_bytes: usize,
     path: Vec<usize>,
     gap: bool,
-    icon_rank: Option<bool>,
+    icon_rank: Option<(bool, u32)>,
     image_rank: u8,
     image_width: Option<u32>,
     image_height: Option<u32>,

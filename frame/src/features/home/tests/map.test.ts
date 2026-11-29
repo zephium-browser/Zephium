@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { fromSnapshot, loadMaps, type MapSearch } from "$domain/home";
 import type { MapDestination } from "$shared/ipc/bindings";
 import { snapshot } from "$shared/testing/home-wire";
-import { dest, mapSearchWire, TIDES } from "$shared/testing/map-wire";
+import { dest, glanced, mapSearchWire, TIDES } from "$shared/testing/map-wire";
 import { CARD, IDLE, inCorridor, step, type CardState } from "../lib/map/card";
 import { FOLD_AFTER_MS, folds } from "../lib/map/fold";
 import { mapKeys } from "../lib/map/keys";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
-import { MAP } from "../lib/map/size";
-import { rowsFor, stations } from "../lib/map/stations";
+import { MAP, PITCH } from "../lib/map/size";
+import { Births, branchOf, gather } from "../lib/map/branches";
 
 (await loadMaps()).start();
 
@@ -19,100 +19,180 @@ const boxes = (laid: MapLaid) =>
   new Map(laid.pieces.map((piece) => [piece.stop, { x: piece.box.x, y: piece.box.y }]));
 const many = (count: number) => Array.from({ length: count }, (_, n) => dest(`p${n}`, n));
 
-describe("map rows", () => {
-  it("chooses rows from the room the map is born in", () => {
-    expect(rowsFor(3000, 12, false, false)).toBe(3);
-    expect(rowsFor(900, 12, false, false)).toBe(5);
-    expect(rowsFor(1400, 12, true, false)).toBeGreaterThanOrEqual(3);
-  });
-
-  it("never draws empty rows for a short finished map", () => {
-    expect(rowsFor(1600, 2, false, false)).toBe(2);
-    expect(rowsFor(1600, 2, false, true)).toBe(3);
-  });
+const PICTURE = "zephium-preview://localhost/home/a/b/c?v=1";
+const pictured = (search: MapSearch, ...ids: string[]): MapSearch => ({
+  ...search,
+  destinations: search.destinations.map((one) =>
+    ids.includes(one.id) ? { ...one, picture: PICTURE } : one,
+  ),
 });
+const BORN = { trunk: 0 };
+const destinationsOf = (laid: MapLaid) =>
+  laid.pieces.filter((piece) => piece.kind === "destination");
+const SHOPPING = [
+  dest("serious", 0, { title: "The 7 Best Espresso Grinders of 2026, Tested" }),
+  dest("chronicler", 1, { title: "6 Espresso Grinders Tested & Compared" }),
+  dest("amazon", 2, { title: "Amazon.com: Coffee Grinders", host: "www.amazon.com" }),
+  dest("verge", 3, { title: "The portable espresso grinder", kind: "article" }),
+  dest("yt", 4, { title: "Grinder shootout", host: "www.youtube.com" }),
+  dest("ikea", 5, { title: "Coffee grinders", host: "www.ikea.com" }),
+  dest("forum", 6, { title: "Which grinder?", host: "www.reddit.com" }),
+  dest("crawford", 7, { title: "Crawford Espresso | Machines" }),
+];
 
-describe("map stations", () => {
-  it("gathers videos and discussions into stations of their own, captioned once", () => {
-    const list = [
-      ...many(2),
-      dest("v1", 2, { kind: "video" }),
-      dest("v2", 3, { kind: "video" }),
-      dest("v3", 4, { kind: "video" }),
-      dest("v4", 5, { kind: "video" }),
-      dest("r1", 6, { kind: "discussion" }),
-    ];
-    const laid = stations(list, 3);
-    expect(laid.map((one) => [one.kind, one.caption, one.members])).toEqual([
-      ["general", false, ["p0", "p1"]],
-      ["video", true, ["v1", "v2", "v3"]],
-      ["video", false, ["v4"]],
-      ["discussion", true, ["r1"]],
+describe("map branches", () => {
+  it("names a branch from what the results page said, never from a later glance", () => {
+    const kinds = map(SHOPPING).destinations.map((one) => [one.id, branchOf(one)]);
+    expect(Object.fromEntries(kinds)).toEqual({
+      serious: "reviews",
+      chronicler: "reviews",
+      amazon: "shops",
+      verge: "reviews",
+      yt: "videos",
+      ikea: "shops",
+      forum: "discussions",
+      crawford: "pages",
+    });
+    const read = map(SHOPPING, { glances: [glanced(7, "crawford", { kind: "product" })] });
+    expect(branchOf(read.destinations.find((one) => one.id === "crawford")!)).toBe("pages");
+  });
+
+  it("orders branches by the best rank inside them, each in rank order, lone ones gathered", () => {
+    const gathered = gather(map(SHOPPING).destinations, null);
+    expect(gathered.map((one) => [one.kind, one.members.map((member) => member.id)])).toEqual([
+      ["reviews", ["serious", "chronicler", "verge"]],
+      ["shops", ["amazon", "ikea"]],
+      ["pages", ["yt", "forum", "crawford"]],
     ]);
+    const fewer = gather(map(SHOPPING.slice(0, 6)).destinations, null);
+    expect(fewer.map((one) => one.kind)).toEqual(["reviews", "shops", "videos"]);
+  });
+
+  it("puts the lead first and gathers lone destinations once the branches are many", () => {
+    const search = map(TIDES);
+    const gathered = gather(search.destinations, search.lead);
+    expect(gathered.map((one) => one.kind)).toEqual(["official", "pages", "videos"]);
+    expect(gathered[1]!.members.map((one) => one.id)).toEqual([
+      "britannica",
+      "khan",
+      "reddit",
+      "nasa",
+      "wiki",
+    ]);
+  });
+
+  it("keeps a small search, or one of a single kind, as one branch", () => {
+    expect(gather(map(SHOPPING.slice(0, 4)).destinations, null)).toHaveLength(1);
+    expect(gather(map(SHOPPING.slice(0, 4)).destinations, null)[0]!.kind).toBe("pages");
+    const reviews = gather(map(many(9)).destinations, null);
+    expect(reviews.map((one) => one.kind)).toEqual(["pages"]);
   });
 });
 
 describe("map layout", () => {
-  it("reserves the lead beside the root and fills stations after it", () => {
-    const laid = mapLayout(map(TIDES), { rows: 3 }, NONE);
-    const lead = laid.pieces.find((piece) => piece.kind === "destination" && piece.lead)!;
-    expect(lead.box.width).toBe(MAP.lead.width);
-    expect(lead.box.x).toBe(MAP.root.width + MAP.stationGap + MAP.spine);
-    const subs = laid.pieces.filter((piece) => piece.kind === "sub");
-    expect(subs).toHaveLength(3);
-    expect(laid.columns.map((one) => one.kind)).toEqual([
-      "lead",
-      "leadSubs",
-      "station",
-      "station",
-      "station",
-      "station",
+  it("centres the branches on the trunk, each under its label", () => {
+    const laid = mapLayout(map(SHOPPING), BORN, NONE);
+    const top = Math.min(...laid.branches.map((one) => one.label.y));
+    const bottom = Math.max(...laid.pieces.map((piece) => piece.box.y + piece.box.height));
+    expect(Math.abs(laid.trunk - (top + bottom) / 2)).toBeLessThan(1);
+    expect(laid.root.y + laid.root.height / 2).toBe(laid.trunk);
+    for (const branch of laid.branches) {
+      const first = laid.pieces.find((piece) => piece.stop === branch.stops[0])!;
+      expect(branch.label.y + branch.label.height).toBeLessThanOrEqual(first.box.y);
+      expect(branch.label.x).toBe(first.box.x);
+    }
+    expect(laid.paths.map((one) => one.id)).toEqual([
+      "trunk",
+      ...laid.branches.map((_, n) => `branch-${n}`),
     ]);
   });
 
+  it("stands a branch's lead as a tile only where it has a real picture", () => {
+    const plain = destinationsOf(mapLayout(map(SHOPPING), BORN, NONE));
+    expect(plain.every((piece) => piece.kind === "destination" && piece.form === "row")).toBe(true);
+    const laid = mapLayout(pictured(map(SHOPPING), "serious", "chronicler", "amazon"), BORN, NONE);
+    const forms = Object.fromEntries(
+      destinationsOf(laid).map((piece) => [
+        piece.kind === "destination" ? piece.destination.id : "",
+        piece.kind === "destination" ? piece.form : "",
+      ]),
+    );
+    // One tile a branch, and a branch of two keeps its rows.
+    expect(forms).toMatchObject({ serious: "tile", chronicler: "row", amazon: "row" });
+    const second = mapLayout(pictured(map(SHOPPING), "chronicler"), BORN, NONE);
+    expect(second.branches[0]!.stops[0]).toBe(`d:${second.head.slice(2)}/chronicler`);
+    expect(
+      destinationsOf(second).find((piece) => piece.stop === second.branches[0]!.stops[0]),
+    ).toMatchObject({ form: "tile" });
+  });
+
+  it("fills a branch's columns three rows deep, the next column to the right", () => {
+    const laid = mapLayout(map(many(8)), BORN, NONE);
+    const columns = laid.columns.filter((one) => one.kind === "items");
+    expect(columns.map((one) => one.stops.length)).toEqual([3, 3, 2]);
+    expect(columns[1]!.box.x).toBe(columns[0]!.box.x + PITCH.row);
+  });
+
+  it("draws a small search as one short list on the trunk, without a fork", () => {
+    const laid = mapLayout(map(many(3)), BORN, NONE);
+    expect(laid.branches).toHaveLength(1);
+    expect(laid.branches[0]!.level).toBe(laid.trunk);
+    expect(laid.paths[0]!.d).toBe(`M${MAP.root.width} ${laid.trunk}H${MAP.root.width + MAP.trunk}`);
+    expect(laid.paths[1]!.d).not.toContain("C");
+  });
+
   it("keeps every slot when more destinations join the end", () => {
-    const before = boxes(mapLayout(map(many(5), { live: true, more: true }), { rows: 3 }, NONE));
-    const after = boxes(mapLayout(map(many(11)), { rows: 3 }, NONE));
+    const before = boxes(mapLayout(map(many(5), { live: true, more: true }), BORN, NONE));
+    const after = boxes(mapLayout(map(many(9)), BORN, NONE));
     for (const [stop, at] of before) expect(after.get(stop)).toEqual(at);
   });
 
-  it("keeps every slot after the view is resized, rows being fixed at birth", () => {
-    const search = map(many(9));
-    const born = { rows: rowsFor(1600, 9, false, false) };
-    const first = boxes(mapLayout(search, born, NONE));
-    rowsFor(700, 9, false, false);
-    expect(boxes(mapLayout(search, born, NONE))).toEqual(first);
-  });
-
-  it("opens subpages beside their station and pushes later stations right", () => {
-    const list = [
-      dest("a", 0, {
-        subpages: [
-          { id: "x", label: "Pricing" },
-          { id: "y", label: "Docs" },
-        ],
-      }),
-      ...many(5).map((one, n) => ({ ...one, rank: n + 1 })),
-    ];
+  it("opens subpages beside their column and pushes only that branch right", () => {
+    const list = SHOPPING.map((one) =>
+      one.id === "serious"
+        ? {
+            ...one,
+            subpages: [
+              { id: "x", label: "Pricing" },
+              { id: "y", label: "Docs" },
+            ],
+          }
+        : one,
+    );
     const search = map(list);
-    const closed = mapLayout(search, { rows: 3 }, NONE);
-    const open = mapLayout(search, { rows: 3 }, new Set([`${search.id}/a`]));
-    const later = (laid: MapLaid) => laid.pieces.find((piece) => piece.stop.endsWith("/p4"))!.box.x;
-    expect(later(open) - later(closed)).toBe(MAP.spine + MAP.sub.width + MAP.stationGap);
+    const closed = mapLayout(search, BORN, NONE);
+    const open = mapLayout(search, BORN, new Set([`${search.id}/serious`]));
+    const x = (laid: MapLaid, id: string) =>
+      laid.pieces.find((piece) => piece.stop.endsWith(`/${id}`))!.box.x;
+    expect(x(open, "verge") - x(closed, "verge")).toBe(0);
     expect(open.pieces.filter((piece) => piece.kind === "sub")).toHaveLength(2);
+    expect(x(open, "amazon")).toBe(x(closed, "amazon"));
+    const subs = open.columns.find((one) => one.kind === "subs")!;
+    expect(subs.parent).toBe(`d:${search.id}/serious`);
   });
 
   it("draws the reading stub before anything is named", () => {
-    const laid = mapLayout(map([], { reading: true, live: true }), { rows: 0 }, NONE);
+    const laid = mapLayout(map([], { reading: true, live: true }), BORN, NONE);
     expect(laid.stub).not.toBeNull();
     expect(laid.width).toBe(MAP.root.width + MAP.stub);
+  });
+
+  it("keeps the root where it stood while reading as the branches arrive", () => {
+    const births = new Births();
+    const reading = map([], { reading: true, live: true });
+    const first = mapLayout(reading, births.of(reading), NONE);
+    const arrived = { ...map(SHOPPING.slice(0, 6)), id: reading.id };
+    const born = mapLayout(arrived, births.of(arrived), NONE);
+    expect(born.root.y).toBe(first.root.y);
+    expect(born.trunk).toBe(first.trunk);
+    expect(new Births().of(map(SHOPPING)).trunk).toBe(0);
   });
 
   it("lays out twenty destinations in well under a millisecond", () => {
     const search = map(many(20));
     const runs = 200;
     const start = performance.now();
-    for (let n = 0; n < runs; n++) mapLayout(search, { rows: 4 }, NONE);
+    for (let n = 0; n < runs; n++) mapLayout(search, BORN, NONE);
     const each = (performance.now() - start) / runs;
     expect(each).toBeLessThan(1);
   });
@@ -120,7 +200,7 @@ describe("map layout", () => {
 
 describe("map keys", () => {
   const search = map(TIDES);
-  const laid = mapLayout(search, { rows: 3 }, NONE);
+  const laid = mapLayout(search, BORN, NONE);
   const keys = mapKeys(laid);
   const d = (id: string) => `d:${search.id}/${id}`;
 
@@ -129,30 +209,37 @@ describe("map keys", () => {
     expect(keys.get(d("noaa"))?.left).toBe(`s:${search.id}`);
   });
 
-  it("goes from the lead into its subpages and on to the next station", () => {
+  it("goes from the lead into its subpages and back", () => {
     const sub = keys.get(d("noaa"))!.right!;
     expect(sub).toMatch(/^u:/u);
     const moves = keys.get(sub)!;
     expect(moves.left).toBe(d("noaa"));
-    expect([d("britannica"), d("khan"), d("nasa")]).toContain(moves.right);
     expect(moves.down).toBeDefined();
   });
 
-  it("moves up and down a station and across to the nearest row", () => {
+  it("moves down a column, then on into the branch below", () => {
     expect(keys.get(d("britannica"))).toMatchObject({ down: d("khan") });
     expect(keys.get(d("khan"))).toMatchObject({ up: d("britannica") });
-    const across = keys.get(d("khan"))!.right!;
+    expect(keys.get(d("noaa"))!.down).toBe(d("britannica"));
+    const pages = laid.branches[1]!;
+    const lastOfColumn = laid.columns
+      .find((one) => one.kind === "items" && one.branch === 1)!
+      .stops.at(-1)!;
+    expect(keys.get(lastOfColumn)!.down).toBe(laid.branches[2]!.stops[0]);
+    expect(pages.stops[0]).toBe(d("britannica"));
+  });
+
+  it("crosses a branch's columns by the nearest row", () => {
+    const across = keys.get(d("britannica"))!.right!;
     expect(laid.pieces.find((piece) => piece.stop === across)!.box.y).toBe(
-      laid.pieces.find((piece) => piece.stop === d("khan"))!.box.y,
+      laid.pieces.find((piece) => piece.stop === d("britannica"))!.box.y,
     );
   });
 
-  it("goes home to the first destination and end to the last drawn", () => {
-    const last = laid.columns
-      .filter((one) => one.kind === "station")
-      .at(-1)!
-      .stops.at(-1);
-    expect(keys.get(d("reddit"))).toMatchObject({ home: d("noaa"), end: last });
+  it("goes home to the first destination and end to the last, in branch order", () => {
+    const order = laid.branches.flatMap((one) => one.stops);
+    expect(keys.get(d("reddit"))).toMatchObject({ home: d("noaa"), end: order.at(-1) });
+    expect(order.at(-1)).toBe(d("yt2"));
   });
 
   it("names every stop it moves to", () => {

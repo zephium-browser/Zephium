@@ -30,7 +30,8 @@ const WIDTH: Record<ToolKind, number> = {
 };
 export const panelWidth = (kind: ToolKind) => WIDTH[kind];
 /** Tools that grow into a sheet over the main view. */
-export const expandable = (kind: ToolKind) => kind === "time" || kind === "tasks";
+export const expandable = (kind: ToolKind) =>
+  kind === "time" || kind === "tasks" || kind === "history";
 
 let tool = $state<ToolKind | null>(null);
 let expanded = $state(false);
@@ -102,6 +103,13 @@ export function fold() {
 async function initialize(owner: number) {
   const unsubscribe = await events.uiCommand.listen(({ payload }) => {
     if (owner !== generation) return;
+    if (payload.startsWith("tool.") && payload.endsWith(".expand")) {
+      const kind = payload.slice(5, -7);
+      if (SHORTCUT_TOOLS.includes(kind) && expandable(kind as ToolKind)) {
+        open(kind as ToolKind, { expanded: true });
+      }
+      return;
+    }
     if (payload.startsWith("tool.") && SHORTCUT_TOOLS.includes(payload.slice(5))) {
       // A tool's own shortcut closes it again; another's swaps it in place.
       toggle(payload.slice(5) as ToolKind);

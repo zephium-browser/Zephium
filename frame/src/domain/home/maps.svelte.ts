@@ -11,8 +11,8 @@ import { tabs } from "$domain/tabs";
 import { admitMapsWith } from "./admit";
 import { mapSearch } from "./admit-map";
 import { mapsArrived, run, watchScope, whenReleased, type Refused } from "./home.svelte";
-import { fitPicture, type Picture, type Refusal } from "./model";
-import { admitReading, type Reading } from "./reading";
+import type { Picture, Refusal } from "./model";
+import { admitReading, admitReadingImage, type Reading } from "./reading";
 
 /*
  * What only maps need, fetched the first time native names destinations:
@@ -197,17 +197,16 @@ export async function readingImage(
   index: number,
 ): Promise<Picture | null> {
   try {
-    return fitReadingImage(await commands.homeMapReadingImage(search, id, index));
+    return admitReadingImage(
+      await commands.homeMapReadingImage(search, id, index),
+      search,
+      id,
+      index,
+    );
   } catch {
     return null;
   }
 }
-
-const READING_IMAGE =
-  /^(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/reading(?:\/[\w-]+){3}\?v=\d{1,20}$/u;
-const fitReadingImage = (value: unknown): Picture | null =>
-  fitPicture(value) ??
-  (typeof value === "string" && value.length <= 512 && READING_IMAGE.test(value) ? value : null);
 
 /** Opens a link of a reading by its index: on this desk, or behind. */
 export const openReadingLink = (search: string, id: string, link: number, background = false) =>

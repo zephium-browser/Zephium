@@ -15,6 +15,7 @@
   import { historySession } from "../lib/history-session.svelte";
   import HistoryList from "./HistoryList.svelte";
 
+  let { hosted = false }: { hosted?: boolean } = $props();
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let session = $state.raw(untrack(() => historySession(profile, "page")));
   let query = $state("");
@@ -70,14 +71,14 @@
   }}
 />
 
-<section class="library-shell">
-  <header class="internal-toolbar">
-    <IconButton
-      icon={ArrowLeft02Icon}
-      label={m.settings_back()}
-      onclick={() => void browser.close()}
-    /><span class="toolbar-current">{m.browser_history_title()}</span>
-  </header>
+<section class="library-shell" data-hosted={hosted || undefined}>
+  {#if !hosted}<header class="internal-toolbar">
+      <IconButton
+        icon={ArrowLeft02Icon}
+        label={m.settings_back()}
+        onclick={() => void browser.close()}
+      /><span class="toolbar-current">{m.browser_history_title()}</span>
+    </header>{/if}
 
   <div class="content">
     <div class="controls">
@@ -136,6 +137,12 @@
 </section>
 
 <style>
+  /* In the sheet the window's material is the ground. */
+  .library-shell[data-hosted] {
+    border-radius: 0;
+    background: transparent;
+  }
+
   /* The reading column, published for the list as well: the controls and the
      rows they act on have to sit on the same two edges, and the list makes its
      column out of the scroller's padding rather than a wrapper. */
