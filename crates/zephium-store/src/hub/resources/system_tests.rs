@@ -184,7 +184,7 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     ));
     assert_eq!(
         migrations::validate_current(&db, migrations::PROFILE).unwrap(),
-        50
+        51
     );
 }
 #[test]
