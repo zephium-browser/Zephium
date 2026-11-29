@@ -59,6 +59,7 @@ pub(crate) mod browse_reader;
 mod cookie_transfer;
 pub(crate) mod extension_navigation;
 pub(crate) mod extensions;
+mod input_shield;
 #[cfg(feature = "agentic-browser")]
 pub(crate) mod page_glow;
 mod page_layer;
