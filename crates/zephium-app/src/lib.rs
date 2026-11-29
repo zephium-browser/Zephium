@@ -42,6 +42,7 @@ pub mod profile_cleanup;
 mod reply;
 mod shell;
 mod store_reads;
+pub mod system;
 #[cfg(feature = "work-execution")]
 mod work;
 #[cfg(feature = "work-execution")]

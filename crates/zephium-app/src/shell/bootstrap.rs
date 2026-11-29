@@ -385,6 +385,25 @@ impl Shell {
             self.persist();
         }
         self.desk_prepare_home();
+        for profile in self.profiles.iter().filter(|p| {
+            p.kind != ProfileKind::Incognito && !self.profile_deletion_quarantines(p.id)
+        }) {
+            let areas = self.spaces.of(profile.id);
+            if !areas.is_empty() {
+                self.store.system_call(
+                    profile.id,
+                    zephium_core::ports::store::SystemStoreCall::Adopt {
+                        first: areas[0],
+                        areas,
+                    },
+                    Box::new(|reply| {
+                        if !matches!(reply, zephium_core::ports::store::SystemStoreReply::Applied) {
+                            crate::diagnostic!("system: area adoption unavailable");
+                        }
+                    }),
+                );
+            }
+        }
     }
 
     pub(super) fn create_default_space(&mut self) -> Option<SpaceId> {

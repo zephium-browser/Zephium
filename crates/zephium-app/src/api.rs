@@ -243,7 +243,10 @@ pub enum SpaceCommand {
         name: String,
         look: zephium_core::spaces::SpaceLook,
     },
-    Delete(zephium_core::ids::SpaceId),
+    Delete {
+        id: zephium_core::ids::SpaceId,
+        disposal: zephium_core::areas::AreaDisposal,
+    },
     Reorder {
         id: zephium_core::ids::SpaceId,
         before: Option<zephium_core::ids::SpaceId>,

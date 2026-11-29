@@ -194,7 +194,9 @@ impl Shell {
                 }
                 self.spaces_changed()
             }
-            SpaceCommand::Delete(id) => self.delete_space(profile, current, id),
+            SpaceCommand::Delete { id, disposal } => {
+                self.delete_space(profile, current, id, disposal)
+            }
             SpaceCommand::Switch(id) => {
                 if !self.owned_space(profile, id) {
                     return rejected(OperationReason::InvalidScope);
@@ -373,6 +375,7 @@ impl Shell {
         profile: ProfileId,
         current: SpaceId,
         id: SpaceId,
+        disposal: zephium_core::areas::AreaDisposal,
     ) -> OperationDisposition {
         if !self.owned_space(profile, id) {
             return rejected(OperationReason::InvalidScope);
@@ -380,6 +383,20 @@ impl Shell {
         let order = self.spaces.of(profile);
         if order.len() < 2 {
             return rejected(OperationReason::InvalidInput);
+        }
+        if let zephium_core::areas::AreaDisposal::MoveTo(to) = disposal {
+            if to == id || !self.owned_space(profile, to) {
+                return rejected(OperationReason::InvalidScope);
+            }
+        }
+        if (crate::system::ProfileSystem {
+            profile,
+            store: &self.store,
+        })
+        .dispose(id, disposal)
+        .is_err()
+        {
+            return rejected(OperationReason::StoreAdmissionRejected);
         }
         let mut native = NativeWork::default();
         if id == current {

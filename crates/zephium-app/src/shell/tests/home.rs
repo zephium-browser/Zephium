@@ -2520,7 +2520,10 @@ fn deleting_a_space_erases_only_its_desks_after_the_session_removes_it() {
     let removed = create(&mut shell);
     assert_ne!(
         shell
-            .handle_operation(Command::Space(Box::new(SpaceCommand::Delete(space))))
+            .handle_operation(Command::Space(Box::new(SpaceCommand::Delete {
+                id: space,
+                disposal: zephium_core::areas::AreaDisposal::Trash
+            })))
             .outcome,
         OperationOutcome::Rejected
     );
@@ -6467,4 +6470,27 @@ fn desk_canvas_uses_the_main_frame_when_it_has_no_focus() {
             matches!(submit(&mut shell, Intent::Contents { desk }).try_recv(), Ok(Response::Contents { contents }) if contents.things.is_empty())
         );
     }
+}
+
+#[test]
+fn private_window_refuses_system_resource_queries() {
+    use zephium_core::resources::{ResourceCall, ResourceError, ResourceResponse};
+    let (mut shell, _, _, _) = private_home_shell();
+    let profile = shell.windows.focused().unwrap().profile;
+    let (send, receive) = std::sync::mpsc::channel();
+    shell.handle(Command::ResourceCall {
+        expected_profile: profile,
+        call: Arc::new(ResourceCall::TaskOverview {
+            today: "2026-11-29".into(),
+        }),
+        done: crate::ResourceCompletion::new(move |r| send.send(r).unwrap()),
+    });
+    let reply = receive.try_recv().unwrap();
+    assert!(reply.profile.is_none());
+    assert!(matches!(
+        reply.response,
+        ResourceResponse::Error {
+            error: ResourceError::Private
+        }
+    ));
 }

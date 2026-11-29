@@ -1299,21 +1299,39 @@ impl Shell {
                 done,
             } => {
                 use zephium_core::resources::{ResourceError, ResourceReply, ResourceResponse};
-                if let Some(profile) = self
-                    .windows
-                    .focused()
-                    .map(|window| window.profile)
-                    .filter(|profile| *profile == expected_profile)
-                    .filter(|profile| !self.incognito_profile(*profile))
+                let focused = self.windows.focused().map(|w| w.profile);
+                if focused == Some(expected_profile) && self.incognito_profile(expected_profile) {
+                    done.finish(ResourceReply {
+                        profile: None,
+                        response: ResourceResponse::Error {
+                            error: ResourceError::Private,
+                        },
+                    });
+                } else if focused == Some(expected_profile)
+                    && !self.profile_deletion_quarantines(expected_profile)
                 {
-                    self.store.resource_call(
-                        profile,
+                    let names = if matches!(call.as_ref(),zephium_core::resources::ResourceCall::Mutate{command} if matches!(command.intent,zephium_core::resources::ResourceIntent::CaptureTask{..}))
+                    {
+                        self.spaces
+                            .iter()
+                            .filter(|a| a.profile == expected_profile)
+                            .map(|a| (a.id, a.name.clone()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let sys = crate::system::ProfileSystem {
+                        store: &self.store,
+                        profile: expected_profile,
+                    };
+                    sys.resource_call(
                         Arc::unwrap_or_clone(call),
+                        &names,
                         Box::new(move |response| {
                             done.finish(ResourceReply {
-                                profile: Some(profile.to_string()),
+                                profile: Some(expected_profile.to_string()),
                                 response,
-                            })
+                            });
                         }),
                     );
                 } else {

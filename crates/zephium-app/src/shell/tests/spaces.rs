@@ -281,7 +281,13 @@ fn deleting_a_space_closes_its_tabs_and_never_the_last_one() {
     navigate_and_commit(&mut shell, c, "c.example");
     assert_eq!(last(&screen).spaces[1].tabs, 2);
 
-    let deleted = space_op(&mut shell, SpaceCommand::Delete(studio));
+    let deleted = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
     assert_ne!(deleted.outcome, OperationOutcome::Rejected);
     assert!(shell.spaces.get(studio).is_none());
     assert_eq!(current(&shell), home);
@@ -294,7 +300,13 @@ fn deleting_a_space_closes_its_tabs_and_never_the_last_one() {
         .any(|entry| entry.space == studio));
     assert_eq!(last(&screen).spaces.len(), 1);
 
-    let last_one = space_op(&mut shell, SpaceCommand::Delete(home));
+    let last_one = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: home,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
     assert_eq!(last_one.outcome, OperationOutcome::Rejected);
     assert!(shell.items.tab(kept).is_some());
 }
@@ -546,7 +558,13 @@ fn deleting_a_space_takes_its_essentials_and_their_pages_with_it() {
         "Idle",
     ));
 
-    let deleted = space_op(&mut shell, SpaceCommand::Delete(studio));
+    let deleted = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
 
     assert_ne!(deleted.outcome, OperationOutcome::Rejected);
     assert!(shell.items.get(board).is_none());
@@ -718,4 +736,26 @@ fn moving_there_and_back_keeps_the_tabs_history_until_close() {
         assert!(shell.items.tab(tab).is_none());
         assert!(engine.calls()[before..].contains(&forget));
     }
+}
+
+#[test]
+fn refused_area_disposal_preserves_space_and_tabs() {
+    let (mut shell, engine, screen, store) = browsed();
+    let studio = create(&mut shell, "Studio", SpaceLook::default());
+    let tab = active_id(&screen);
+    store
+        .reject_area_disposal
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let before = engine.calls();
+    let result = space_op(
+        &mut shell,
+        SpaceCommand::Delete {
+            id: studio,
+            disposal: zephium_core::areas::AreaDisposal::Trash,
+        },
+    );
+    assert_eq!(result.outcome, OperationOutcome::Rejected);
+    assert_eq!(current(&shell), studio);
+    assert!(shell.items.get(tab).is_some());
+    assert_eq!(engine.calls(), before);
 }

@@ -1215,6 +1215,7 @@ pub(crate) struct FakeStore {
     reject_backup_clears: std::sync::atomic::AtomicBool,
     reject_time_clears: std::sync::atomic::AtomicBool,
     reject_focus_records: std::sync::atomic::AtomicBool,
+    reject_area_disposal: std::sync::atomic::AtomicBool,
     recorded_focus: Mutex<Vec<zephium_core::time::FocusRecord>>,
     pub(crate) statistics:
         Mutex<std::collections::HashMap<ProfileId, zephium_core::blocker::BlockerStatistics>>,
@@ -1554,6 +1555,26 @@ impl Store for FakeStore {
         }
         true
     }
+    fn system_call(
+        &self,
+        _profile: ProfileId,
+        call: zephium_core::ports::store::SystemStoreCall,
+        done: zephium_core::ports::store::SystemStoreDone,
+    ) {
+        use zephium_core::ports::store::{SystemStoreCall as C, SystemStoreReply as R};
+        done(match call {
+            C::DisposeArea { .. }
+                if self
+                    .reject_area_disposal
+                    .load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                R::Error(zephium_core::resources::ResourceError::Unavailable)
+            }
+            C::DisposeArea { .. } | C::Adopt { .. } => R::Applied,
+            _ => R::Error(zephium_core::resources::ResourceError::Unavailable),
+        })
+    }
+
     fn resource_call(
         &self,
         _profile: ProfileId,
