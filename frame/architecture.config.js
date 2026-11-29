@@ -55,11 +55,18 @@ export const architecture = {
                       "bookmarks",
                       "time",
                       "assist",
+                      "account",
                     ],
                   },
                 },
               },
             },
+          },
+          // The profile menu shows the account, and Settings signs in with the
+          // same flow the Account tool uses.
+          {
+            from: { element: { type: "features", captured: { module: ["dock", "settings"] } } },
+            allow: { to: { element: { type: "features", captured: { module: "account" } } } },
           },
           // Settings edits the sites focus shuts with the same control as Time.
           {

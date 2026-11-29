@@ -12,7 +12,7 @@
   import AccountIdentity from "../account/AccountIdentity.svelte";
   import AccountPlan from "../account/AccountPlan.svelte";
   import AccountServer from "../account/AccountServer.svelte";
-  import AccountSignIn from "../account/AccountSignIn.svelte";
+  import { loadAccountSignIn } from "$features/account";
   import { explainAccountFault } from "../../lib/account";
 
   onMount(() => {
@@ -59,7 +59,9 @@
 {:else if account}
   {#if !account.signed_in}
     <AccountGate>
-      <AccountSignIn {notices} />
+      {#await loadAccountSignIn() then { default: AccountSignIn }}<AccountSignIn
+          {notices}
+        />{/await}
       {#snippet foot()}<AccountServer />{/snippet}
     </AccountGate>
   {:else}
