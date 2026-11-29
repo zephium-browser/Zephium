@@ -120,8 +120,21 @@ impl Drop for Output {
     }
 }
 
+pub struct StartReceipt(
+    pub(crate) Option<tokio::sync::oneshot::Receiver<Result<(), StartRefusal>>>,
+);
+impl StartReceipt {
+    pub async fn ready(self) -> Result<(), StartRefusal> {
+        match self.0 {
+            Some(reply) => reply.await.unwrap_or(Err(StartRefusal::Unavailable)),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AgentHost {
+    custom: Option<locate::Located>,
     archive: Option<Arc<dyn ItemArchive>>,
     sessions: Arc<Mutex<Sessions>>,
     output: Option<Arc<Output>>,
@@ -173,6 +186,7 @@ impl AgentHost {
             })
         });
         Self {
+            custom: None,
             archive: None,
             sessions,
             output,
@@ -180,6 +194,22 @@ impl AgentHost {
         }
     }
 
+    pub async fn for_acp(&self, registration: AcpProgram, refresh: bool) -> Option<Self> {
+        let runtime = self.native.as_ref()?;
+        let provider = Provider::Acp {
+            preset_or_custom: registration.name.clone(),
+        };
+        let custom = runtime
+            .located_for(&provider, refresh, Some(registration))
+            .await?;
+        Some(Self {
+            custom: Some(custom),
+            ..self.clone()
+        })
+    }
+    pub fn custom_status(&self) -> Option<ProviderStatus> {
+        self.custom.as_ref().map(locate::Located::status)
+    }
     pub fn with_archive(mut self, archive: Arc<dyn ItemArchive>) -> Self {
         self.archive = Some(archive);
         self
@@ -230,29 +260,60 @@ impl AgentHost {
     }
 
     pub async fn start(&self, spec: StartSpec) -> Result<(), StartRefusal> {
+        if let Some(output) = &self.output {
+            Self::validate_fake_start(&spec)?;
+            let permit = output
+                .tx
+                .reserve()
+                .await
+                .map_err(|_| StartRefusal::Unavailable)?;
+            return self.start_fake(spec, permit).map(|_| ());
+        }
+        self.admit_start(spec, Vec::new())?.ready().await
+    }
+    pub fn admit_start(
+        &self,
+        spec: StartSpec,
+        images: Vec<StagedImage>,
+    ) -> Result<StartReceipt, StartRefusal> {
         if let Some(rt) = &self.native {
             let last = self
                 .archive
                 .as_ref()
                 .and_then(|a| a.page(&spec.id, None, 1).pop())
                 .map_or(0, |i| i.seq);
-            return rt.start(spec, last).await;
+            return rt.start(spec, last, self.custom.clone(), images);
         }
         let output = self.output.as_ref().ok_or(StartRefusal::Unavailable)?;
-        let Launch::New { prompt } = spec.launch else {
+        Self::validate_fake_start(&spec)?;
+        let permit = output.tx.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => StartRefusal::Busy,
+            _ => StartRefusal::Unavailable,
+        })?;
+        self.start_fake(spec, permit)
+    }
+
+    fn validate_fake_start(spec: &StartSpec) -> Result<(), StartRefusal> {
+        let Launch::New { prompt } = &spec.launch else {
             return Err(StartRefusal::Unavailable);
         };
-        if let Some(input) = &prompt {
+        if let Some(input) = prompt {
             validate_fake_input(input).map_err(|reason| match reason {
                 SessionRefusal::Invalid => StartRefusal::Invalid,
                 _ => StartRefusal::Unavailable,
             })?;
         }
-        let permit = output
-            .tx
-            .reserve()
-            .await
-            .map_err(|_| StartRefusal::Unavailable)?;
+        Ok(())
+    }
+
+    fn start_fake(
+        &self,
+        spec: StartSpec,
+        permit: mpsc::Permit<'_, Batch>,
+    ) -> Result<StartReceipt, StartRefusal> {
+        let Launch::New { prompt } = spec.launch else {
+            return Err(StartRefusal::Unavailable);
+        };
         let mut state = self.sessions.lock().expect("session lock");
         if state.closed {
             return Err(StartRefusal::Unavailable);
@@ -277,7 +338,7 @@ impl AgentHost {
         }
         state.live.insert(spec.id.clone(), session);
         permit.send(Batch::Events(spec.id, batch));
-        Ok(())
+        Ok(StartReceipt(None))
     }
 
     pub fn send(
@@ -285,8 +346,16 @@ impl AgentHost {
         id: &SessionId,
         input: TurnInput,
     ) -> Result<SendDisposition, SessionRefusal> {
+        self.send_with_images(id, input, Vec::new())
+    }
+    pub fn send_with_images(
+        &self,
+        id: &SessionId,
+        input: TurnInput,
+        images: Vec<StagedImage>,
+    ) -> Result<SendDisposition, SessionRefusal> {
         if let Some(rt) = &self.native {
-            return rt.send(id, input);
+            return rt.send(id, input, images);
         }
         let mut state = self.sessions.lock().expect("session lock");
         let focused = state.focus.as_ref() == Some(id);
@@ -417,7 +486,7 @@ impl AgentHost {
     }
     pub async fn discover(&self, _query: DiscoverQuery) -> DiscoverPage {
         if let Some(rt) = &self.native {
-            return rt.discovery.list(rt, _query).await;
+            return rt.discovery.list(rt, _query, self.custom.clone()).await;
         }
         DiscoverPage::default()
     }

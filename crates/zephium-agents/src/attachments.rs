@@ -31,6 +31,84 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
         None
     }
 }
+pub struct StagedImage {
+    _file: tempfile::TempPath,
+    _bytes: tokio::sync::OwnedSemaphorePermit,
+}
+
+pub const STAGED_IMAGE_BYTES: usize = 40 << 20;
+pub fn stage_image(
+    root: &Path,
+    session: &SessionId,
+    label: &str,
+    source: &mut std::fs::File,
+    budget: std::sync::Arc<tokio::sync::Semaphore>,
+) -> Result<(AttachmentRef, StagedImage), Failure> {
+    use std::io::{Read, Seek, Write};
+    let len = source.metadata().map_err(|_| Failure::Protocol)?.len();
+    if len > IMAGE as u64 || !root.is_absolute() || label.len() > 4096 {
+        return Err(Failure::Protocol);
+    }
+    let charge = budget
+        .try_acquire_many_owned((len as u32).max(4096))
+        .map_err(|_| Failure::Overloaded)?;
+    source.rewind().map_err(|_| Failure::Protocol)?;
+    let mut header = [0u8; 12];
+    let header = &mut header[..len.min(12) as usize];
+    source.read_exact(header).map_err(|_| Failure::Protocol)?;
+    let mime = mime(header).ok_or(Failure::Protocol)?;
+    std::fs::create_dir_all(root).map_err(|_| Failure::Spawn)?;
+    let dir = root
+        .canonicalize()
+        .map_err(|_| Failure::Spawn)?
+        .join(session.0.to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    #[cfg(windows)]
+    builder.recursive(false);
+    if let Err(e) = builder.create(&dir) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(Failure::Spawn);
+        }
+    }
+    if dir.canonicalize().ok().as_ref() != Some(&dir) {
+        return Err(Failure::Protocol);
+    }
+    let mut file = tempfile::Builder::new()
+        .suffix(&format!(".{}", &mime[6..]))
+        .tempfile_in(dir)
+        .map_err(|_| Failure::Spawn)?;
+    file.write_all(header).map_err(|_| Failure::Spawn)?;
+    let remaining = len - header.len() as u64;
+    if std::io::copy(&mut source.take(remaining), &mut file).map_err(|_| Failure::Spawn)?
+        != remaining
+        || source.read(&mut [0]).map_err(|_| Failure::Protocol)? != 0
+    {
+        return Err(Failure::Protocol);
+    }
+    let id = file
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Failure::Protocol)?
+        .to_owned();
+    Ok((
+        AttachmentRef {
+            id,
+            kind: AttachmentKind::Image,
+            label: label.into(),
+        },
+        StagedImage {
+            _file: file.into_temp_path(),
+            _bytes: charge,
+        },
+    ))
+}
+
 pub async fn save_image(
     root: &Path,
     session: &SessionId,

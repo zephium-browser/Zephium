@@ -150,7 +150,9 @@ async fn serve(mut rx: mpsc::Receiver<Query>) {
             let loc = match &query {
                 Query::List(l, ..) | Query::Preview(l, ..) => l,
             };
-            if server.as_ref().is_none_or(|s| s.provider != loc.provider) {
+            let registered = matches!(&loc.provider, Provider::Acp { preset_or_custom }
+                if ulid::Ulid::from_string(preset_or_custom).is_ok());
+            if registered || server.as_ref().is_none_or(|s| s.provider != loc.provider) {
                 drop(server.take());
                 server = Some(Server::open(loc).await?)
             }
@@ -201,14 +203,23 @@ impl Discovery {
             index.take();
         }
     }
-    pub async fn list(&self, rt: &Runtime, q: DiscoverQuery) -> DiscoverPage {
+    pub async fn list(
+        &self,
+        rt: &Runtime,
+        q: DiscoverQuery,
+        custom: Option<Located>,
+    ) -> DiscoverPage {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return DiscoverPage::default();
         }
         if q.provider == Provider::Claude && !configured_root_allowed() {
             return DiscoverPage::default();
         }
-        let loc = rt.located(&q.provider, false).await;
+        let loc = match custom {
+            Some(loc) if loc.provider == q.provider => Some(loc),
+            Some(_) => return DiscoverPage::default(),
+            None => rt.located(&q.provider, false).await,
+        };
         if q.provider != Provider::Claude {
             let Some(loc) = loc else {
                 return DiscoverPage::default();

@@ -10,6 +10,7 @@ record = []
 ipc-types = ["dep:specta"]
 
 [dependencies]
+tempfile.workspace = true
 ulid = { workspace = true, features = ["serde"] }
 serde.workspace = true
 specta = { workspace = true, optional = true }
@@ -32,7 +33,6 @@ libc = "=0.2.191"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]

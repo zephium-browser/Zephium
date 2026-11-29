@@ -43,6 +43,15 @@ fn main() {
     let mut last = Value::Null;
     for line in script.lines() {
         let op: Value = serde_json::from_str(line).unwrap();
+        if let Some(expected) = op["expect_args"].as_array() {
+            assert_eq!(
+                args,
+                expected
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect::<Vec<_>>()
+            );
+        }
         if op["reject_stdio"] == true
             && args
                 .windows(2)

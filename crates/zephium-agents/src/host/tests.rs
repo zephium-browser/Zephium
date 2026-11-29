@@ -1,6 +1,16 @@
 use super::*;
 use ulid::Ulid;
 
+#[tokio::test]
+async fn a_lost_start_receipt_cannot_claim_a_terminal_event() {
+    let (sender, reply) = tokio::sync::oneshot::channel();
+    drop(sender);
+    assert_eq!(
+        StartReceipt(Some(reply)).ready().await,
+        Err(StartRefusal::Unavailable)
+    );
+}
+
 fn spec(n: u128) -> StartSpec {
     StartSpec {
         id: SessionId(Ulid::from(n)),

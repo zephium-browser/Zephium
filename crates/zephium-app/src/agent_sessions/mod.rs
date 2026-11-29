@@ -86,7 +86,7 @@ fn refusal(e: SessionRefusal) -> R {
 }
 fn start_refusal(e: StartRefusal) -> R {
     match e {
-        StartRefusal::Unavailable => R::Unavailable,
+        StartRefusal::Unavailable | StartRefusal::SessionEnded => R::Unavailable,
         StartRefusal::Full => R::Full,
         StartRefusal::AlreadyStarted | StartRefusal::Busy => R::Busy,
         StartRefusal::Invalid => R::Invalid,
@@ -166,9 +166,9 @@ pub fn title(text: &str, p: &ProviderSel) -> String {
         .unwrap_or_else(|| label(p).label)
 }
 
-pub struct Start {
+pub struct Start<A = WorkAreaId> {
     pub owner: Scope,
-    pub area: WorkAreaId,
+    pub area: A,
     pub folder: PathBuf,
     pub provider: ProviderSel,
     pub launch: Launch,
@@ -177,6 +177,39 @@ pub struct Start {
     pub effort: Option<String>,
     pub mode: String,
     pub confirm_full_access: bool,
+}
+
+enum LaunchFailure {
+    Agent(R),
+    Control(zephium_control::wire::Error),
+}
+impl From<R> for LaunchFailure {
+    fn from(value: R) -> Self {
+        Self::Agent(value)
+    }
+}
+impl LaunchFailure {
+    fn agent(self) -> R {
+        match self {
+            Self::Agent(r) => r,
+            Self::Control(_) => R::Unavailable,
+        }
+    }
+    fn control(self) -> zephium_control::wire::Error {
+        match self {
+            Self::Control(error) => error,
+            Self::Agent(r) => crate::shell::control_actions::error(control_port::map(r)),
+        }
+    }
+}
+
+struct PreparedStart {
+    owner: Scope,
+    row: Record,
+    spec: StartSpec,
+    images: Vec<StagedImage>,
+    host: AgentHost,
+    restarting: bool,
 }
 
 pub type DeskReply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -212,6 +245,7 @@ impl DeskAdmission for crate::Handle {
     }
 }
 pub struct AgentSessions {
+    image_budget: Arc<tokio::sync::Semaphore>,
     pub host: AgentHost,
     claude_key: fn() -> Result<Option<String>>,
     store: Arc<SqliteStore>,
@@ -260,6 +294,7 @@ impl AgentSessions {
     ) -> Self {
         Self {
             host,
+            image_budget: Arc::new(tokio::sync::Semaphore::new(STAGED_IMAGE_BYTES)),
             claude_key,
             desk,
             runtime: tokio::runtime::Handle::current(),
@@ -393,6 +428,39 @@ impl AgentSessions {
                 .agent_sessions(owner.profile, move |db| db.update(&r)),
         )
     }
+    pub async fn provider_host(
+        &self,
+        owner: Scope,
+        p: &ProviderSel,
+        refresh: bool,
+    ) -> Result<AgentHost> {
+        if let ProviderSel::Acp { preset_or_custom } = p {
+            if WorkAreaId::parse(preset_or_custom).is_some() {
+                let registration = self.registered_acp(owner, preset_or_custom)?;
+                return self
+                    .host
+                    .for_acp(registration, refresh)
+                    .await
+                    .ok_or(R::Provider);
+            }
+        }
+        Ok(self.host.clone())
+    }
+    fn registered_acp(&self, owner: Scope, id: &str) -> Result<AcpProgram> {
+        session_id(id)?;
+        let id = id.to_owned();
+        let row = saved(
+            self.store
+                .agent_sessions(owner.profile, move |db| db.acp(&id)),
+        )?
+        .ok_or(R::Provider)?;
+        validate_acp(&row)?;
+        Ok(AcpProgram {
+            name: row.id,
+            program: row.program.into(),
+            args: row.args,
+        })
+    }
     pub async fn preflight(
         &self,
         owner: Scope,
@@ -401,6 +469,18 @@ impl AgentSessions {
         mode: &str,
         confirm: bool,
     ) -> Result<ProviderStatus> {
+        self.launch_provider(owner, path, p, mode, confirm)
+            .await
+            .map(|v| v.0)
+    }
+    async fn launch_provider(
+        &self,
+        owner: Scope,
+        path: &Path,
+        p: &ProviderSel,
+        mode: &str,
+        confirm: bool,
+    ) -> Result<(ProviderStatus, AgentHost)> {
         if self.desk.active().await? != owner {
             return Err(R::NotFound);
         }
@@ -420,40 +500,18 @@ impl AgentSessions {
                 return Err(R::Full);
             }
         }
-        let status = self
-            .host
-            .providers(false)
-            .await
-            .into_iter()
-            .find(|s| {
-                s.provider == *p
-                    && s.path.as_ref().is_some_and(|path| path.is_absolute())
-                    && !s.below_floor
-            })
-            .ok_or(R::Provider)?;
-        if let ProviderSel::Acp { preset_or_custom } = p {
-            if WorkAreaId::parse(preset_or_custom).is_some() {
-                let id = preset_or_custom.clone();
-                let configured = saved(
-                    self.store
-                        .agent_sessions(owner.profile, move |db| db.acp(&id)),
-                )?
-                .ok_or(R::Provider)?;
-                let expected = Path::new(&configured.program)
-                    .canonicalize()
-                    .map_err(|_| R::Provider)?;
-                let located = status
-                    .path
-                    .as_ref()
-                    .ok_or(R::Provider)?
-                    .canonicalize()
-                    .map_err(|_| R::Provider)?;
-                if located != expected {
-                    return Err(R::Provider);
-                }
-            }
+        let host = self.provider_host(owner, p, false).await?;
+        let status = match host.custom_status() {
+            Some(status) => Some(status),
+            None => host
+                .providers(false)
+                .await
+                .into_iter()
+                .find(|status| status.provider == *p),
         }
-        Ok(status)
+        .filter(|s| s.path.as_ref().is_some_and(|p| p.is_absolute()) && !s.below_floor)
+        .ok_or(R::Provider)?;
+        Ok((status, host))
     }
     pub async fn start_intent(
         &self,
@@ -496,7 +554,8 @@ impl AgentSessions {
                 None,
                 Some(original_request),
             )
-            .await?;
+            .await
+            .map_err(LaunchFailure::agent)?;
         Ok(AgentSessionIdV1 { session })
     }
     pub async fn start(&self, s: Start) -> Result<String> {
@@ -509,19 +568,21 @@ impl AgentSessions {
         restart: Option<Record>,
         pair: Option<(String, &str)>,
     ) -> Result<String> {
-        self.launch_checked(s, restart, pair, None, None).await
+        self.launch_checked(s, restart, pair, None, None)
+            .await
+            .map_err(LaunchFailure::agent)
     }
 
-    async fn launch_checked(
+    async fn launch_checked<A: Into<Option<WorkAreaId>>>(
         &self,
-        mut s: Start,
+        mut s: Start<A>,
         restart: Option<Record>,
         pair: Option<(String, &str)>,
-        gate: Option<crate::control::Gate>,
+        gate: Option<(crate::control::Gate, Arc<Self>)>,
         request: Option<String>,
-    ) -> Result<String> {
-        let status = self
-            .preflight(
+    ) -> std::result::Result<String, LaunchFailure> {
+        let (status, host) = self
+            .launch_provider(
                 s.owner,
                 &s.folder,
                 &s.provider,
@@ -542,11 +603,12 @@ impl AgentSessions {
                 env_extra.push(("ANTHROPIC_API_KEY".into(), key));
             }
         }
-        self.desk
-            .area(s.owner, Some(&s.area.to_string()), "")
-            .await?;
+        let area = s.area.into();
+        if let Some(area) = area {
+            self.desk.area(s.owner, Some(&area.to_string()), "").await?;
+        }
         if self.book().closed {
-            return Err(R::Unavailable);
+            return Err(R::Unavailable.into());
         }
         if restart.is_none() {
             if let Launch::Continue(native) = &s.launch {
@@ -568,7 +630,7 @@ impl AgentSessions {
         let mut row = restart.unwrap_or_else(|| Record {
             id: new_id(),
             space: s.owner.space.to_string(),
-            task: s.area.to_string(),
+            task: String::new(),
             provider: match &s.provider {
                 ProviderSel::Codex => "codex",
                 ProviderSel::Claude => "claude",
@@ -618,56 +680,121 @@ impl AgentSessions {
         row.updated_at = now();
         let id = row.id.clone();
         let sid = session_id(&id)?;
-        if let Launch::New {
+        let images = if let Launch::New {
             prompt: Some(input),
         } = &mut s.launch
         {
-            self.prepare_attachments(s.owner, &sid, input).await?;
+            self.prepare_attachments(s.owner, &sid, input).await?
+        } else {
+            Vec::new()
+        };
+        let prepared = PreparedStart {
+            owner: s.owner,
+            row,
+            images,
+            host,
+            restarting,
+            spec: StartSpec {
+                id: sid,
+                provider: s.provider,
+                folder: s.folder,
+                launch: s.launch,
+                model: s.model,
+                effort: s.effort,
+                mode: ModeId(s.mode),
+                mcp: None,
+                attachments_dir: self.root.join(s.owner.profile.to_string()),
+                env_extra,
+            },
+        };
+        let receipt = match gate {
+            Some((gate, sessions)) => gate
+                .start(Box::new(move |area, permit| {
+                    sessions
+                        .admit_start(prepared, area, Some(permit))
+                        .map_err(LaunchFailure::control)
+                }))
+                .await
+                .map_err(LaunchFailure::Control)?,
+            None => self.admit_start(prepared, area.ok_or(R::Invalid)?, None)?,
+        };
+        match receipt.ready().await {
+            Ok(()) | Err(StartRefusal::SessionEnded) => Ok(id),
+            Err(e) => {
+                self.apply(&id, SessionEvent::State(State::Failed(Failure::Spawn)))?;
+                Err(start_refusal(e).into())
+            }
         }
+    }
+    fn admit_start(
+        &self,
+        mut ready: PreparedStart,
+        area: WorkAreaId,
+        permit: Option<crate::control::StartPermit<'_>>,
+    ) -> std::result::Result<StartReceipt, LaunchFailure> {
+        let id = ready.row.id.clone();
+        ready.row.task = area.to_string();
+        ready.spec.mcp = self
+            .issuer
+            .issue(SessionGrantRequest {
+                profile: ready.owner.profile.to_string(),
+                space: ready.row.space.clone(),
+                task: Some(ready.row.task.clone()),
+                session: id.clone(),
+                label: ready.row.title.clone(),
+                scopes: ScopeSet::agent_session(Some(&ready.row.task)),
+                permission_tool: ready.spec.provider == ProviderSel::Claude,
+            })
+            .ok();
+        let grant = ready.spec.mcp.as_ref().map(|e| e.grant.clone());
+        let persist_and_start = || self.persist_and_start(ready);
+        let result = match permit {
+            Some(permit) => permit
+                .admit(persist_and_start)
+                .map_err(LaunchFailure::Control)
+                .and_then(|result| result.map_err(LaunchFailure::Agent)),
+            None => persist_and_start().map_err(LaunchFailure::Agent),
+        };
+        if result.is_err() {
+            if self.book().live.contains_key(&id) {
+                let _ = self.apply(&id, SessionEvent::State(State::Failed(Failure::Spawn)));
+            } else if let Some(grant) = grant {
+                self.issuer.revoke(&grant);
+            }
+        }
+        result
+    }
+
+    fn persist_and_start(&self, ready: PreparedStart) -> Result<StartReceipt> {
+        let PreparedStart {
+            owner,
+            mut row,
+            spec,
+            images,
+            host,
+            restarting,
+        } = ready;
+        let id = row.id.clone();
         let mut base = if restarting {
-            self.page_db(s.owner, &id, None, 1)?
+            self.page_db(owner, &id, None, 1)?
                 .last()
                 .map_or(0, |i| i.seq)
         } else {
             0
         };
         if restarting {
-            self.save(s.owner, &row)?
+            self.save(owner, &row)?
         } else {
             let new = row.clone();
-            let store = self.store.clone();
-            let insert =
-                move || saved(store.agent_sessions(s.owner.profile, move |db| db.insert(&new)));
-            let inserted = if let Some(gate) = gate {
-                gate.commit(Some(Box::new(move || {
-                    insert()
-                        .map(serde_json::Value::Bool)
-                        .map_err(|_| zephium_control::wire::Error::Unavailable)
-                })))
-                .await
-                .map_err(|_| R::Unavailable)?
-                .as_bool()
-                .ok_or(R::Unavailable)?
-            } else {
-                insert()?
-            };
+            let inserted = saved(
+                self.store
+                    .agent_sessions(owner.profile, move |db| db.insert(&new)),
+            )?;
             if !inserted {
                 return Err(R::Full);
             }
         }
-        let endpoint = self
-            .issuer
-            .issue(SessionGrantRequest {
-                profile: s.owner.profile.to_string(),
-                space: row.space.clone(),
-                task: Some(row.task.clone()),
-                session: id.clone(),
-                label: row.title.clone(),
-                scopes: ScopeSet::agent_session(Some(&row.task)),
-                permission_tool: s.provider == ProviderSel::Claude,
-            })
-            .ok();
-        if endpoint.is_none() {
+        if spec.mcp.is_none() {
             base += 1;
             let item = Item {
                 id: ItemId(new_id()),
@@ -683,48 +810,30 @@ impl AgentSessions {
             let key = id.clone();
             saved(
                 self.store
-                    .agent_sessions(s.owner.profile, move |db| db.write_items(&key, vec![item])),
+                    .agent_sessions(owner.profile, move |db| db.write_items(&key, vec![item])),
             )?;
         }
         {
             let mut book = self.book();
             if book.closed {
                 drop(book);
-                if let Some(e) = endpoint {
-                    self.issuer.revoke(&e.grant);
-                }
                 row.state = State::Stopped(StopReason::AppClosed);
-                self.save(s.owner, &row)?;
+                self.save(owner, &row)?;
                 return Err(R::Unavailable);
             }
             book.live.insert(
                 id.clone(),
                 Live::new(
-                    s.owner,
+                    owner,
                     row,
                     if self.archived_host { 0 } else { base },
-                    endpoint.as_ref().map(|e| e.grant.clone()),
+                    spec.mcp.as_ref().map(|e| e.grant.clone()),
                 ),
             );
-            self.dirty(&mut book, s.owner, &id);
+            self.dirty(&mut book, owner, &id);
         }
-        let spec = StartSpec {
-            id: sid,
-            provider: s.provider,
-            folder: s.folder,
-            launch: s.launch,
-            model: s.model,
-            effort: s.effort,
-            mode: ModeId(s.mode),
-            mcp: endpoint,
-            attachments_dir: self.root.join(s.owner.profile.to_string()),
-            env_extra,
-        };
-        if let Err(e) = self.host.start(spec).await {
-            self.apply(&id, SessionEvent::State(State::Failed(Failure::Spawn)))?;
-            return Err(start_refusal(e));
-        }
-        Ok(id)
+        let _runtime = self.runtime.enter();
+        host.admit_start(spec, images).map_err(start_refusal)
     }
     pub async fn copy_session(&self, owner: Scope, id: &str) -> Result<String> {
         let row = self.record(owner, id)?;
@@ -789,8 +898,8 @@ impl AgentSessions {
         confirm_full_access: bool,
     ) -> Result<SendDisposition> {
         let row = self.record(owner, id)?;
-        self.prepare_attachments(owner, &session_id(id)?, &mut input)
-            .await?;
+        let sid = session_id(id)?;
+        let images = self.prepare_attachments(owner, &sid, &mut input).await?;
         if matches!(row.state, State::Ready { awake: false }) {
             let _gate = self.lifecycle.lock().await;
             self.preflight(
@@ -802,9 +911,14 @@ impl AgentSessions {
             )
             .await?;
             self.desk.area(owner, Some(&row.task), "").await?;
-            return self.send_now(owner, id, input);
+            return self
+                .host
+                .send_with_images(&sid, input, images)
+                .map_err(refusal);
         }
-        self.send_now(owner, id, input)
+        self.host
+            .send_with_images(&sid, input, images)
+            .map_err(refusal)
     }
 
     pub fn interrupt(&self, owner: Scope, id: &str) -> Result<()> {
@@ -1103,14 +1217,27 @@ impl AgentSessions {
             {
                 p.provider.label = name;
             } else {
+                let status = self
+                    .provider_host(
+                        owner,
+                        &ProviderSel::Acp {
+                            preset_or_custom: id.clone(),
+                        },
+                        refresh,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|h| h.custom_status());
                 providers.push(AgentProviderV1 {
                     provider: AgentProviderLabelV1 {
                         kind: AgentProviderKindV1::Acp,
                         label: name,
                         acp_agent: Some(id),
                     },
-                    path: None,
-                    version: None,
+                    path: status
+                        .as_ref()
+                        .and_then(|s| s.path.as_ref()?.to_str().map(str::to_owned)),
+                    version: status.and_then(|s| s.version),
                     signed_in: SignedIn::Unknown,
                     below_floor: false,
                 });
@@ -1119,25 +1246,7 @@ impl AgentSessions {
         Ok(providers)
     }
     pub fn add_acp(&self, owner: Scope, a: AgentAcpV1) -> Result<()> {
-        session_id(&a.id)?;
-        let p = Path::new(&a.program);
-        if !p.is_absolute()
-            || !p.is_file()
-            || a.args.len() > 32
-            || a.args.iter().any(|s| s.len() > 4096 || s.contains('\0'))
-            || a.name.trim().is_empty()
-            || a.name.len() > 256
-        {
-            return Err(R::Invalid);
-        }
-        #[cfg(windows)]
-        if !p
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-        {
-            return Err(R::Invalid);
-        }
+        validate_acp(&a)?;
         saved(
             self.store
                 .agent_sessions(owner.profile, move |d| d.save_acp(&a)),
@@ -1154,6 +1263,29 @@ impl AgentSessions {
             Err(R::NotFound)
         }
     }
+}
+
+fn validate_acp(a: &AgentAcpV1) -> Result<()> {
+    session_id(&a.id)?;
+    let p = Path::new(&a.program);
+    if !p.is_absolute()
+        || !p.is_file()
+        || a.args.len() > 32
+        || a.args.iter().any(|s| s.len() > 4096 || s.contains('\0'))
+        || a.name.trim().is_empty()
+        || a.name.len() > 256
+    {
+        return Err(R::Invalid);
+    }
+    #[cfg(windows)]
+    if !p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err(R::Invalid);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

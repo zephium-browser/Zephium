@@ -166,7 +166,6 @@ struct Desktop {
     sessions: Arc<AgentSessions>,
     stream: Arc<Mutex<Stream>>,
     drained: tokio::sync::watch::Receiver<bool>,
-    events: Mutex<Option<tokio::sync::mpsc::Sender<HostEvent>>>,
 }
 fn claude_key() -> Reply<Option<String>> {
     use zephium_credentials as vault;
@@ -201,7 +200,7 @@ pub(super) fn install(
     let (tx, rx) = tokio::sync::mpsc::channel(512);
     let rt = tauri::async_runtime::handle();
     let _enter = rt.inner().enter();
-    let host = AgentHost::new(HostConfig::Native(Default::default()), tx.clone());
+    let host = AgentHost::new(HostConfig::Native(Default::default()), tx);
     let sessions = Arc::new(
         AgentSessions::new(
             host,
@@ -221,7 +220,6 @@ pub(super) fn install(
         sessions: sessions.clone(),
         stream: stream.clone(),
         drained,
-        events: Mutex::new(Some(tx)),
     });
     app.manage(sessions.clone() as Arc<dyn zephium_app::control::AgentActions>);
     tauri::async_runtime::spawn(observe(app.clone(), sessions.clone(), stream, rx, done));
@@ -414,6 +412,7 @@ async fn observe(
     let mut tiles = TileBatch::default();
     let mut deltas_at = None;
     let mut text = Deltas::new();
+    let mut archive_clean = true;
     loop {
         tokio::select! {
             biased;
@@ -444,7 +443,8 @@ async fn observe(
                 tiles_at.get_or_insert(now + Duration::from_millis(500));
             }
             event=rx.recv()=>{
-                let Some(event)=event else {break};
+                let Some(event)=event else {return};
+                if event == HostEvent::Drained {break;}
                 let HostEvent::Session{id,event}=event else {continue};
                 let key=id.0.to_string();
                 if let SessionEvent::Delta{item,append}=event {
@@ -460,13 +460,13 @@ async fn observe(
                 }
                 match sessions.apply(&key,event) {
                     Ok(Some((owner,event)))=>publish_item(&app,&stream,&mut text,&key,owner,event).await,
-                    Err(_)=>{let host=sessions.host.clone();tokio::spawn(async move{host.stop(&id).await;});}
+                    Err(_)=>{archive_clean = false; let host=sessions.host.clone();tokio::spawn(async move{host.stop(&id).await;});}
                     Ok(None)=>{}
                 }
             }
         }
     }
-    let _ = done.send(sessions.flush_items().is_ok());
+    let _ = done.send(sessions.flush_items().is_ok() && archive_clean);
 }
 async fn active(app: &AppHandle) -> Reply<Scope> {
     let shell = app
@@ -497,7 +497,6 @@ pub(super) async fn shutdown(app: &AppHandle) -> bool {
     let mut drained = d.drained.clone();
     tokio::time::timeout(Duration::from_secs(6), async {
         d.sessions.shutdown().await;
-        d.events.lock().expect("agent event sender").take();
         drained.wait_for(|v| *v).await.is_ok() && super::control::drained(app).await
     })
     .await
@@ -710,6 +709,7 @@ pub(super) async fn agents_attach(
                 .and_then(zephium_core::ids::ItemId::parse)
                 .ok_or(R::Invalid)?;
             let shell = app.state::<zephium_app::Handle>().inner().clone();
+            let epoch = zephium_engine::page_reader::committed_epoch(id).ok_or(R::Unavailable)?;
             let meta = tauri::async_runtime::spawn_blocking(move || {
                 shell
                     .window_tabs(owner.profile)
@@ -726,7 +726,9 @@ pub(super) async fn agents_attach(
                 .filter(|u| super::trusted_web_url(u))
                 .ok_or(R::Invalid)?;
             let engine = app.state::<Desktop>().engine.clone();
-            let epoch = zephium_engine::page_reader::committed_epoch(id).ok_or(R::Unavailable)?;
+            if !zephium_engine::page_reader::matches_document(id, epoch, &url) {
+                return Err(R::NotFound);
+            }
             let (tx, rx) = tokio::sync::oneshot::channel();
             if kind == K::Selection {
                 engine.page_selection(id, epoch, move |v| {
@@ -751,7 +753,7 @@ pub(super) async fn agents_attach(
                 .map_err(|_| R::Unavailable)?
                 .map_err(|_| R::Unavailable)?
                 .ok_or(R::NotFound)?;
-            if zephium_engine::page_reader::committed_epoch(id) != Some(epoch) {
+            if !zephium_engine::page_reader::matches_document(id, epoch, &url) {
                 return Err(R::NotFound);
             }
             let parsed = tauri::Url::parse(&url).map_err(|_| R::Invalid)?;
@@ -936,10 +938,12 @@ pub(super) async fn agents_discover(
         .as_deref()
         .map(|g| s.folder(owner, g))
         .transpose()?;
+    let provider = sessions::provider(input.provider, input.acp_agent)?;
     let p = s
-        .host
+        .provider_host(owner, &provider, false)
+        .await?
         .discover(host::DiscoverQuery {
-            provider: sessions::provider(input.provider, input.acp_agent)?,
+            provider,
             folder,
             cursor: input.cursor,
         })
@@ -970,10 +974,11 @@ pub(super) async fn agents_preview(
     provider: Bounded<ProviderSel>,
     native: Bounded<String>,
 ) -> Result<Vec<AgentItemV1>, AgentRefusalV1> {
-    let (_owner, s) = context(&caller, "agents_preview").await?;
+    let (owner, s) = context(&caller, "agents_preview").await?;
     let provider = provider.0?;
     let native = native.0?;
-    Ok(s.host
+    Ok(s.provider_host(owner, &provider, false)
+        .await?
         .preview(provider, &NativeId(native))
         .await
         .into_iter()
@@ -996,11 +1001,11 @@ pub(super) async fn agents_continue(
             return Ok(AgentSessionIdV1 { session });
         }
     }
+    let host = s.provider_host(owner, &input.provider, false).await?;
     let mut cursor = None;
     let mut found = None;
     for _ in 0..64 {
-        let page = s
-            .host
+        let page = host
             .discover(host::DiscoverQuery {
                 provider: input.provider.clone(),
                 folder: None,

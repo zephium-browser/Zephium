@@ -167,6 +167,25 @@ async fn trust_mode_scope_and_live_cap_gate_every_start() {
     assert!(start.elapsed() < Duration::from_secs(7));
 }
 #[tokio::test]
+async fn admitted_start_projects_the_archived_sign_in_recovery() {
+    let f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    f.s.apply(&id, SessionEvent::State(State::Failed(Failure::SignedOut)))
+        .unwrap();
+    assert!(!f.s.book().live.contains_key(&id));
+    let failed =
+        f.s.sessions(f.owner)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .failure
+            .unwrap();
+    assert_eq!(failed.kind, Failure::SignedOut);
+    assert_eq!(failed.action, Some(AgentRecoveryV1::SignIn));
+}
+
+#[tokio::test]
 async fn normalized_history_and_handoffs_preserve_task_and_provider() {
     let mut f = Fixture::new();
     f.trust();
@@ -461,6 +480,14 @@ async fn custom_acp_registration_is_visible_without_claiming_a_successful_probe(
     assert_eq!(f.s.add_acp(f.owner, config.clone()), Err(R::Invalid));
     config.program = program.to_str().unwrap().into();
     f.s.add_acp(f.owner, config).unwrap();
+    let registration = f.s.registered_acp(f.owner, &id).unwrap();
+    assert_eq!(registration.program, program);
+    assert_eq!(registration.args, ["--acp"]);
+    let foreign = Scope {
+        profile: ProfileId::generate(),
+        ..f.owner
+    };
+    assert!(f.s.registered_acp(foreign, &id).is_err());
     let list = f.s.providers(f.owner, false).await.unwrap();
     let p = list
         .iter()
@@ -469,6 +496,7 @@ async fn custom_acp_registration_is_visible_without_claiming_a_successful_probe(
     assert_eq!(p.provider.label, "Fixture ACP");
     assert!(p.path.is_none());
     f.s.remove_acp(f.owner, id.clone()).unwrap();
+    assert!(f.s.registered_acp(f.owner, &id).is_err());
     assert_eq!(f.s.remove_acp(f.owner, id), Err(R::NotFound));
 }
 
@@ -539,6 +567,69 @@ async fn attachment_handles_are_scoped_and_validated_before_start() {
         .unwrap();
     assert_eq!(input.text, "Read\nSelected text");
     assert!(input.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn refused_images_release_files_and_the_full_staging_budget() {
+    let f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    let sid = session_id(&id).unwrap();
+    let image = f.dir.path().join("source.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    let source = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&image)
+        .unwrap();
+    source
+        .set_len(zephium_agents::bounds::IMAGE as u64)
+        .unwrap();
+    let picked =
+        f.s.attach(
+            f.owner,
+            AttachmentKind::Image,
+            "image".into(),
+            AttachmentSource::Image(Arc::new(Mutex::new(source))),
+        )
+        .unwrap();
+    let input = TurnInput {
+        text: "image".into(),
+        attachments: vec![picked.0],
+        handoff: None,
+    };
+    let dir = f.dir.path().join(f.owner.profile.to_string()).join(&id);
+    for _ in 0..2 {
+        assert!(f.s.send(f.owner, &id, input.clone(), false).await.is_err());
+        assert_eq!(dir.read_dir().unwrap().count(), 0);
+    }
+    let mut full = input.clone();
+    full.attachments = vec![input.attachments[0].clone(); 8];
+    let leases =
+        f.s.prepare_attachments(f.owner, &sid, &mut full)
+            .await
+            .unwrap();
+    let bytes: u64 = dir
+        .read_dir()
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(bytes, STAGED_IMAGE_BYTES as u64);
+    assert_eq!(f.s.image_budget.available_permits(), 0);
+    assert!(matches!(
+        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+            .await,
+        Err(R::Full)
+    ));
+    drop(leases);
+    std::fs::write(image, b"malformed").unwrap();
+    assert!(matches!(
+        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+            .await,
+        Err(R::Invalid)
+    ));
+    assert_eq!(f.s.image_budget.available_permits(), STAGED_IMAGE_BYTES);
+    assert_eq!(dir.read_dir().unwrap().count(), 0);
 }
 
 #[tokio::test]

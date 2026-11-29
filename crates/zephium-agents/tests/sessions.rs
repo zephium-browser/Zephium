@@ -234,6 +234,163 @@ async fn deferred_interrupt_waits_for_provider_turn_id() {
     f.host.stop(&f.id).await;
 }
 #[tokio::test]
+async fn admitted_signed_out_start_delivers_its_recovery_reason() {
+    let script = CODEX.replace(r#""account":{}"#, r#""account":null"#);
+    let mut f = Fixture::new(Provider::Codex, &script);
+    assert_eq!(
+        f.host.start(f.spec()).await,
+        Err(StartRefusal::SessionEnded)
+    );
+    loop {
+        if let SessionEvent::State(State::Failed(reason)) = f.next().await {
+            assert_eq!(reason, Failure::SignedOut);
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn profile_registration_starts_custom_acp_with_its_arguments() {
+    let id = ulid::Ulid::new().to_string();
+    let mut f = Fixture::new(
+        Provider::Acp {
+            preset_or_custom: id.clone(),
+        },
+        &format!("{{\"expect_args\":[\"--custom\",\"two words\"]}}\n{ACP}"),
+    );
+    let installed = f
+        .host
+        .for_acp(
+            AcpProgram {
+                name: id,
+                program: f.program.clone(),
+                args: vec!["--custom".into(), "two words".into()],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(installed.custom_status().unwrap().provider, f.provider);
+    installed.start(f.spec()).await.unwrap();
+    while !matches!(
+        f.next().await,
+        SessionEvent::State(State::Ready { awake: true })
+    ) {}
+    installed.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
+    use std::sync::Arc;
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"turn"}}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"turn"}}}}
+{"read":{"/method":"turn/interrupt"},"reply":{}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"interrupted"}}}}
+{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"next"}}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"next"}}}}
+{"sleep":true}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    let root = f.dir.path().to_owned();
+    let source = root.join("picked.png");
+    fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
+    let budget = Arc::new(tokio::sync::Semaphore::new(STAGED_IMAGE_BYTES));
+    f.start().await;
+    for stop in [false, true] {
+        let (attachment, lease) = stage_image(
+            &root,
+            &f.id,
+            "picked",
+            &mut fs::File::open(&source).unwrap(),
+            budget.clone(),
+        )
+        .unwrap();
+        let path = root.join(f.id.0.to_string()).join(&attachment.id);
+        f.host
+            .send_with_images(
+                &f.id,
+                TurnInput {
+                    text: "read".into(),
+                    attachments: vec![attachment],
+                    handoff: None,
+                },
+                vec![lease],
+            )
+            .unwrap();
+        while !matches!(f.next().await, SessionEvent::TurnStarted { .. }) {}
+        assert!(path.is_file());
+        if stop {
+            f.host.stop(&f.id).await;
+        } else {
+            f.host.interrupt(&f.id).unwrap();
+            while !matches!(f.next().await, SessionEvent::TurnEnded { .. }) {}
+        }
+        assert!(!path.exists());
+        assert_eq!(budget.available_permits(), STAGED_IMAGE_BYTES);
+    }
+}
+
+#[tokio::test]
+async fn quit_drains_a_working_turn_before_the_observer_barrier() {
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"turn"}}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"turn"}}}}
+{"sleep":true}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    while !matches!(f.next().await, SessionEvent::TurnStarted { .. }) {}
+    f.host.shutdown(Duration::from_secs(5)).await;
+    let mut ended = false;
+    let mut stopped = false;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(1), f.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            HostEvent::Session {
+                event:
+                    SessionEvent::TurnEnded {
+                        outcome: TurnOutcome::Interrupted,
+                        ..
+                    },
+                ..
+            } => ended = true,
+            HostEvent::Session {
+                event: SessionEvent::State(State::Stopped(StopReason::AppClosed)),
+                ..
+            } => {
+                assert!(ended);
+                stopped = true;
+            }
+            HostEvent::Drained => {
+                assert!(stopped);
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn quitting_an_empty_host_acknowledges_without_waiting_for_eof() {
+    let mut f = Fixture::new(Provider::Codex, CODEX);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        f.host.shutdown(Duration::from_secs(6)).await;
+        assert_eq!(f.events.recv().await, Some(HostEvent::Drained));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn stop_during_initialization_settles_start() {
     let mut f = Fixture::new(
         Provider::Codex,
@@ -249,7 +406,7 @@ async fn stop_during_initialization_settles_start() {
     tokio::time::timeout(Duration::from_secs(6), f.host.stop(&f.id))
         .await
         .unwrap();
-    assert_eq!(starting.await.unwrap(), Err(StartRefusal::Unavailable));
+    assert_eq!(starting.await.unwrap(), Err(StartRefusal::SessionEnded));
     assert_eq!(f.next().await, SessionEvent::State(State::Stopping));
     assert_eq!(
         f.next().await,
@@ -386,6 +543,9 @@ async fn full_host_and_shutdown_kill_descendant() {
     let monitor = tokio::spawn(async move {
         let mut stops = 0;
         while let Some(event) = events.recv().await {
+            if event == HostEvent::Drained {
+                break;
+            }
             if matches!(
                 event,
                 HostEvent::Session {
@@ -394,9 +554,6 @@ async fn full_host_and_shutdown_kill_descendant() {
                 }
             ) {
                 stops += 1;
-                if stops == 5 {
-                    break;
-                }
             }
         }
         stops
@@ -454,7 +611,7 @@ async fn discovery_reuses_server_and_pages_by_opaque_cursor() {
 {"read":{"/method":"thread/items/list","/params/threadId":"saved","/params/limit":1},"reply":{"data":[{"turnId":"turn","item":{"id":"message","type":"agentMessage","text":"history"}}],"nextCursor":"page2"}}
 {"read":{"/method":"thread/items/list","/params/cursor":"page2"},"reply":{"data":[]}}"#
     );
-    let f = Fixture::new(Provider::Codex, &script);
+    let mut f = Fixture::new(Provider::Codex, &script);
     let query = |cursor| DiscoverQuery {
         provider: Provider::Codex,
         folder: None,
@@ -471,6 +628,7 @@ async fn discovery_reuses_server_and_pages_by_opaque_cursor() {
         .await;
     assert_eq!(preview.len(), 1);
     f.host.shutdown(Duration::from_secs(1)).await;
+    assert_eq!(f.events.recv().await, Some(HostEvent::Drained));
 }
 
 #[tokio::test]
@@ -507,7 +665,7 @@ async fn claude_rejects_fallback_without_endpoint() {
     );
     let mut spec = f.spec();
     spec.mcp = None;
-    assert_eq!(f.host.start(spec).await, Err(StartRefusal::Unavailable));
+    assert_eq!(f.host.start(spec).await, Err(StartRefusal::SessionEnded));
 }
 #[cfg(target_os = "macos")]
 #[tokio::test]

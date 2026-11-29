@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
+use std::fs::File;
 
 const IMAGE_LIMIT: u64 = 5 << 20;
 
@@ -62,9 +59,9 @@ impl AgentSessions {
         owner: Scope,
         id: &SessionId,
         input: &mut TurnInput,
-    ) -> Result<()> {
+    ) -> Result<Vec<StagedImage>> {
         if input.attachments.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if input.attachments.len() > 8 {
             return Err(R::Invalid);
@@ -85,6 +82,7 @@ impl AgentSessions {
         };
         let root = self.root.join(owner.profile.to_string());
         let mut refs = vec![];
+        let mut images = vec![];
         for (ticket, source) in input.attachments.iter().zip(staged) {
             match source {
                 AttachmentSource::File(path) => refs.push(AttachmentRef {
@@ -99,33 +97,26 @@ impl AgentSessions {
                     input.text.push_str(&block);
                 }
                 AttachmentSource::Image(file) => {
-                    let bytes = tokio::task::spawn_blocking(move || {
+                    let (root, id, label) = (root.clone(), id.clone(), ticket.label.clone());
+                    let budget = self.image_budget.clone();
+                    let (attachment, lease) = tokio::task::spawn_blocking(move || {
                         let mut file = file.lock().map_err(|_| R::Unavailable)?;
-                        file.seek(SeekFrom::Start(0)).map_err(|_| R::Invalid)?;
-                        let mut bytes = Vec::new();
-                        (&mut *file)
-                            .take(IMAGE_LIMIT + 1)
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| R::Invalid)?;
-                        if bytes.len() as u64 > IMAGE_LIMIT {
-                            return Err(R::Invalid);
-                        }
-                        Ok(bytes)
+                        stage_image(&root, &id, &label, &mut file, budget).map_err(|e| {
+                            if e == Failure::Overloaded {
+                                R::Full
+                            } else {
+                                R::Invalid
+                            }
+                        })
                     })
                     .await
                     .map_err(|_| R::Unavailable)??;
-                    tokio::fs::create_dir_all(&root)
-                        .await
-                        .map_err(|_| R::Unavailable)?;
-                    refs.push(
-                        zephium_agents::save_image(&root, id, &ticket.label, &bytes)
-                            .await
-                            .map_err(|_| R::Invalid)?,
-                    );
+                    refs.push(attachment);
+                    images.push(lease);
                 }
             }
         }
         input.attachments = refs;
-        Ok(())
+        Ok(images)
     }
 }

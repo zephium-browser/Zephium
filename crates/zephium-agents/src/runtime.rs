@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 type Slot = OwnedSemaphorePermit;
 type RejectedAutoMode = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 enum Intent {
-    Send(Message, Option<Slot>),
+    Send(Message, Option<Slot>, Vec<StagedImage>),
     Interrupt,
     Answer(RequestId, Answer),
     Configure(ConfigChange),
@@ -68,6 +68,12 @@ struct Registry {
     closed: bool,
     recent: std::collections::VecDeque<(SessionId, SessionDiagnostics)>,
 }
+struct Probe {
+    provider: Provider,
+    registration: Option<AcpProgram>,
+    checked: tokio::time::Instant,
+    location: Option<Located>,
+}
 pub(crate) struct Runtime {
     pub config: NativeConfig,
     closing: watch::Sender<bool>,
@@ -78,7 +84,7 @@ pub(crate) struct Runtime {
     slots: Arc<Semaphore>,
     focus: Arc<Mutex<Option<SessionId>>>,
     events: Arc<Delivery>,
-    cache: tokio::sync::Mutex<Vec<(Provider, tokio::time::Instant, Option<Located>)>>,
+    cache: tokio::sync::Mutex<Vec<Probe>>,
     pub discovery: Discovery,
 }
 impl Runtime {
@@ -103,20 +109,39 @@ impl Runtime {
         }
     }
     pub async fn located(&self, p: &Provider, refresh: bool) -> Option<Located> {
+        self.located_for(p, refresh, None).await
+    }
+    pub async fn located_for(
+        &self,
+        p: &Provider,
+        refresh: bool,
+        registration: Option<AcpProgram>,
+    ) -> Option<Located> {
         let mut cache = self.cache.lock().await;
         if !refresh {
-            if let Some((_, _, loc)) = cache.iter().find(|(provider, time, _)| {
-                provider == p && time.elapsed() < Duration::from_secs(300)
+            if let Some(probe) = cache.iter().find(|probe| {
+                &probe.provider == p
+                    && probe.registration == registration
+                    && probe.checked.elapsed() < Duration::from_secs(300)
             }) {
-                return loc.clone();
+                return probe.location.clone();
             }
         }
-        let found = locate::inspect(&self.config, p).await;
-        cache.retain(|(provider, _, _)| provider != p);
+        let config = registration.as_ref().map(|program| NativeConfig {
+            acp: vec![program.clone()],
+            ..Default::default()
+        });
+        let found = locate::inspect(config.as_ref().unwrap_or(&self.config), p).await;
+        cache.retain(|probe| &probe.provider != p);
         if cache.len() >= 128 {
             cache.remove(0);
         }
-        cache.push((p.clone(), tokio::time::Instant::now(), found.clone()));
+        cache.push(Probe {
+            provider: p.clone(),
+            registration,
+            checked: tokio::time::Instant::now(),
+            location: found.clone(),
+        });
         found
     }
     pub async fn sign_in(&self, p: Provider, url: oneshot::Sender<String>) -> Result<(), Failure> {
@@ -133,10 +158,7 @@ impl Runtime {
                 crate::login::sign_in(loc,url).await
             })=>result.map_err(|_|Failure::SignedOut)?
         };
-        self.cache
-            .lock()
-            .await
-            .retain(|(provider, _, _)| provider != &p);
+        self.cache.lock().await.retain(|probe| probe.provider != p);
         result
     }
     pub async fn providers(&self, refresh: bool) -> Vec<ProviderStatus> {
@@ -196,12 +218,18 @@ impl Runtime {
             })
             .map(|e| e.id.clone())
     }
-    pub async fn start(
+    pub fn start(
         self: &Arc<Self>,
         mut spec: StartSpec,
         last_seq: u64,
-    ) -> Result<(), StartRefusal> {
-        if !valid_spec(&spec) {
+        custom: Option<Located>,
+        images: Vec<StagedImage>,
+    ) -> Result<StartReceipt, StartRefusal> {
+        if !valid_spec(&spec)
+            || custom
+                .as_ref()
+                .is_some_and(|loc| loc.provider != spec.provider)
+        {
             return Err(StartRefusal::Invalid);
         }
         let native = match &spec.launch {
@@ -256,6 +284,9 @@ impl Runtime {
         self.events.start();
         let runtime = Arc::downgrade(self);
         let env = SessionEnv {
+            custom,
+            images: Mutex::new(Vec::new()),
+            first_images: images,
             auto_refused: self.auto_refused.clone(),
             pending: Default::default(),
             finish: None,
@@ -266,12 +297,13 @@ impl Runtime {
         tokio::spawn(async move {
             run(runtime, env, &mut spec, slot, rx, stop_rx, (ready, done)).await;
         });
-        result.await.unwrap_or(Err(StartRefusal::Unavailable))
+        Ok(StartReceipt(Some(result)))
     }
     pub fn send(
         &self,
         id: &SessionId,
         input: TurnInput,
+        images: Vec<StagedImage>,
     ) -> Result<SendDisposition, SessionRefusal> {
         if !crate::attachments::valid(&input) {
             return Err(SessionRefusal::Invalid);
@@ -315,7 +347,7 @@ impl Runtime {
         if disposition == SendDisposition::Steered {
             message.steer = Some(v.active_turn.clone().ok_or(SessionRefusal::Busy)?);
         }
-        submit(&e, Intent::Send(message.clone(), slot))?;
+        submit(&e, Intent::Send(message.clone(), slot, images))?;
         if message.turn.is_some() {
             v.accepted.push_back(message)
         }
@@ -404,8 +436,12 @@ impl Runtime {
         let _ = tokio::time::timeout_at(until, async {
             for e in entries {
                 let mut done = e.done.clone();
-                let _ = done.wait_for(|b| *b).await;
+                // stop() can be acknowledged early under backpressure. Sender closure
+                // follows the final event, including any wait for delivery capacity.
+                while done.changed().await.is_ok() {}
             }
+            self.events.start();
+            let _ = self.events.wait_for_capacity(HostEvent::Drained).await;
         })
         .await;
     }
@@ -481,7 +517,11 @@ impl Delivery {
                 let Ok(mut permits) = sink.reserve_many(count).await else {
                     break;
                 };
+                let drained = matches!(event, HostEvent::Drained);
                 permits.next().expect("event permit").send(event);
+                if drained {
+                    break;
+                }
             }
         });
     }
@@ -504,7 +544,7 @@ impl Delivery {
             }
         }
         let HostEvent::Session { event, .. } = event else {
-            unreachable!()
+            return 1;
         };
         let mut count = Count(size_of::<HostEvent>());
         serde_json::to_writer(&mut count, event).expect("session event");
@@ -554,6 +594,9 @@ impl Delivery {
     }
 }
 struct SessionEnv {
+    images: Mutex<Vec<(Option<TurnId>, Vec<StagedImage>)>>,
+    first_images: Vec<StagedImage>,
+    custom: Option<Located>,
     auto_refused: RejectedAutoMode,
     pending: Mutex<Option<HostEvent>>,
     entry: Arc<Entry>,
@@ -562,6 +605,19 @@ struct SessionEnv {
     focus: Arc<Mutex<Option<SessionId>>>,
 }
 impl SessionEnv {
+    fn hold_images(&self, message: &Message, images: Vec<StagedImage>, active: Option<&TurnId>) {
+        if !images.is_empty()
+            && message
+                .steer
+                .as_ref()
+                .is_none_or(|turn| Some(turn) == active)
+        {
+            self.images.lock().expect("turn images").push((
+                message.steer.clone().or_else(|| message.turn.clone()),
+                images,
+            ));
+        }
+    }
     async fn emit(&self, event: SessionEvent) -> Result<(), Failure> {
         let id = self.entry.id.clone();
         if matches!(event, SessionEvent::Delta { .. }) {
@@ -657,6 +713,11 @@ impl SessionEnv {
                     }
                 }
                 SessionEvent::TurnStarted { turn } => {
+                    for (bound, _) in self.images.lock().expect("turn images").iter_mut() {
+                        if bound.is_none() {
+                            *bound = Some(turn.clone());
+                        }
+                    }
                     let mut v = self.entry.view.lock().expect("view");
                     v.busy = true;
                     v.active_turn = Some(turn.clone());
@@ -664,6 +725,10 @@ impl SessionEnv {
                     state = Some(State::Working { turn: turn.clone() })
                 }
                 SessionEvent::TurnEnded { turn, outcome } => {
+                    self.images
+                        .lock()
+                        .expect("turn images")
+                        .retain(|(bound, _)| bound.as_ref() != Some(turn));
                     ended = Some(turn.clone());
                     if let TurnOutcome::Failed(reason) = outcome {
                         failure = Some(reason.clone())
@@ -983,7 +1048,8 @@ async fn drive(
         };
         idle_since = None;
         match cmd {
-            Intent::Send(input, _) => {
+            Intent::Send(input, _, images) => {
+                env.hold_images(&input, images, d.turn.as_ref());
                 let steered = input.steer.is_some();
                 let events = d
                     .send(link, spec, &input.input, input.turn, input.steer)
@@ -1033,6 +1099,7 @@ async fn run(
     let mut link: Option<Link> = None;
     let mut d = Driver::new(spec);
     let session = async {
+        let mut images = std::mem::take(&mut env.first_images);
         let mut prompt = match &mut spec.launch {
             Launch::New { prompt } => prompt.take().map(|input| {
                 let message = Message::new(&spec.provider, input);
@@ -1049,12 +1116,15 @@ async fn run(
             _ => None,
         };
         loop {
-            let loc = rt
-                .upgrade()
-                .ok_or(Failure::Spawn)?
-                .located(&spec.provider, false)
-                .await
-                .ok_or(Failure::NotInstalled)?;
+            let loc = match &env.custom {
+                Some(loc) => loc.clone(),
+                None => rt
+                    .upgrade()
+                    .ok_or(Failure::Spawn)?
+                    .located(&spec.provider, false)
+                    .await
+                    .ok_or(Failure::NotInstalled)?,
+            };
             if loc.below_floor {
                 return Err::<(), _>(Failure::BelowFloor);
             }
@@ -1070,6 +1140,7 @@ async fn run(
             .map_err(|_| Failure::Protocol)??;
             let transport = link.as_mut().expect("initialized");
             if let Some(input) = prompt.take() {
+                env.hold_images(&input, std::mem::take(&mut images), d.turn.as_ref());
                 {
                     let mut v = env.entry.view.lock().expect("view");
                     v.busy = true;
@@ -1101,7 +1172,8 @@ async fn run(
             env.emit(SessionEvent::State(State::Ready { awake: false }))
                 .await?;
             match rx.recv().await {
-                Some(Intent::Send(input, Some(permit))) => {
+                Some(Intent::Send(input, Some(permit), staged)) => {
+                    images = staged;
                     slot = Some(permit);
                     prompt = Some(input)
                 }
@@ -1112,7 +1184,7 @@ async fn run(
     let failure = tokio::select! {biased;_=stop.changed()=>None,result=session=>result.err()};
     env.entry.view.lock().expect("view").ready = false;
     if let Some(reply) = ready {
-        let _ = reply.send(Err(StartRefusal::Unavailable));
+        let _ = reply.send(Err(StartRefusal::SessionEnded));
     }
     {
         let mut v = env.entry.view.lock().expect("view");
@@ -1155,6 +1227,8 @@ async fn run(
             }
         }
     }
+    env.images.lock().expect("turn images").clear();
+    env.first_images.clear();
     drop(slot);
     if failure.is_some() {
         let stderr = env.entry.view.lock().expect("view").stderr.take();

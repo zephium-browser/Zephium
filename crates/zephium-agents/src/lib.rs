@@ -7,7 +7,7 @@ pub use locate::{AcpProgram, NativeConfig};
 pub use process::responsibility_disclaimed;
 mod acp;
 mod attachments;
-pub use attachments::save_image;
+pub use attachments::{save_image, stage_image, StagedImage, STAGED_IMAGE_BYTES};
 mod claude;
 mod codex;
 mod discovery;
@@ -19,7 +19,7 @@ mod protocol;
 mod record;
 mod runtime;
 
-pub use host::AgentHost;
+pub use host::{AgentHost, StartReceipt};
 pub use model::*;
 use std::path::PathBuf;
 use zephium_control::grants::ScopedMcpEndpoint;
@@ -63,6 +63,8 @@ pub enum Launch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartRefusal {
+    /// An admitted session will publish its own terminal state.
+    SessionEnded,
     Unavailable,
     Full,
     AlreadyStarted,
@@ -127,6 +129,7 @@ pub trait ItemArchive: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {
+    Drained,
     Session { id: SessionId, event: SessionEvent },
     Providers(Vec<ProviderStatus>),
 }

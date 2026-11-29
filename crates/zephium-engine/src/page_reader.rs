@@ -5,6 +5,7 @@
 //! invocations; nothing page-derived is ever executed, and every answer is
 //! decoded as hostile data.
 
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -258,8 +259,9 @@ impl std::fmt::Debug for PageReaderPolicy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct TabState {
+    url_digest: [u8; 32],
     epoch: u64,
     ready: bool,
 }
@@ -277,13 +279,21 @@ pub fn committed_epoch(tab: ItemId) -> Option<u64> {
     with_tabs(|tabs| tabs.get(&tab).map(|state| state.epoch))
 }
 
+pub fn matches_document(tab: ItemId, epoch: u64, url: &str) -> bool {
+    let digest: [u8; 32] = Sha256::digest(url.as_bytes()).into();
+    with_tabs(|tabs| {
+        tabs.get(&tab)
+            .is_some_and(|s| s.epoch == epoch && s.url_digest == digest)
+    })
+}
+
 /// Whether `tab`'s current document can be read now.
 pub fn readable(tab: ItemId) -> bool {
     with_tabs(|tabs| tabs.get(&tab).is_some_and(|state| state.ready))
 }
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub(crate) fn publish_commit(tab: ItemId, epoch: u64) {
+pub(crate) fn publish_commit(tab: ItemId, epoch: u64, url: &str) {
     with_tabs(|tabs| {
         if tabs.len() >= 4_096 && !tabs.contains_key(&tab) {
             tabs.clear();
@@ -291,6 +301,7 @@ pub(crate) fn publish_commit(tab: ItemId, epoch: u64) {
         tabs.insert(
             tab,
             TabState {
+                url_digest: Sha256::digest(url.as_bytes()).into(),
                 epoch,
                 ready: false,
             },
@@ -1075,5 +1086,23 @@ pub(crate) mod read {
             }
             let _ = snapshot;
         }
+    }
+}
+
+#[cfg(test)]
+mod attachment_epoch_tests {
+    use super::*;
+
+    #[test]
+    fn navigation_during_metadata_lookup_refuses_the_read() {
+        let tab = ItemId::generate();
+        publish_commit(tab, 1, "https://old.example/");
+        let selected = committed_epoch(tab).unwrap();
+        publish_commit(tab, 2, "https://new.example/");
+        assert!(!matches_document(tab, selected, "https://old.example/"));
+        assert!(!matches_document(tab, 2, "https://old.example/"));
+        assert!(matches_document(tab, 2, "https://new.example/"));
+        forget(tab);
+        assert!(!matches_document(tab, 2, "https://new.example/"));
     }
 }
