@@ -1,0 +1,199 @@
+import { SvelteMap } from "svelte/reactivity";
+import { tabs } from "$domain/tabs";
+import { admitMapsWith } from "./admit";
+import { mapSearch } from "./admit-map";
+import { mapsArrived, run, whenReleased, type Refused } from "./home.svelte";
+import { fitPicture, type Picture, type Refusal } from "./model";
+import { admitReading, type Reading } from "./reading";
+import { mapWire, type HomeReadingV1, type MapFailureV2, type MapTargetV2 } from "./wire";
+
+/*
+ * What only maps need, fetched the first time native names destinations:
+ * their admission, their quick look's readings and the ways they open.
+ */
+
+/** A destination's reading as the quick look draws it. */
+export type ReadingState =
+  | { state: "reading" }
+  | { state: "read"; reading: Reading }
+  | { state: "failed"; failure: Refusal };
+
+/** Readings held beside the one in sight: what was read last for the pointer, and the one before. */
+const HELD_READINGS = 2;
+const readings = new SvelteMap<string, ReadingState>();
+const readingOrder: string[] = [];
+let readingInFlight: string | null = null;
+let readingSince = 0;
+/** A read that never answered stops holding the next prefetch back after this long. */
+const READING_PATIENCE_MS = 10_000;
+let pinnedReading: string | null = null;
+const readingKey = (search: string, id: string) => `${search}/${id}`;
+
+function heldReading(key: string) {
+  const at = readingOrder.indexOf(key);
+  if (at >= 0) readingOrder.splice(at, 1);
+  readingOrder.push(key);
+  const spare = readingOrder.filter((one) => one !== pinnedReading);
+  while (spare.length > HELD_READINGS) {
+    const gone = spare.shift()!;
+    readingOrder.splice(readingOrder.indexOf(gone), 1);
+    readings.delete(gone);
+  }
+}
+
+const FAILURES: ReadonlySet<string> = new Set([
+  "cancelled",
+  "blocked",
+  "challenge",
+  "consent",
+  "no_results",
+  "unreadable",
+  "unavailable",
+  "timeout",
+  "limit",
+  "missing",
+  "offline",
+]);
+const failureOf = (value: unknown): Refusal =>
+  typeof value === "string" && FAILURES.has(value) ? (value as MapFailureV2) : "unreadable";
+
+function received(event: HomeReadingV1) {
+  if (!event || typeof event.search !== "string" || typeof event.id !== "string") return;
+  const key = readingKey(event.search, event.id);
+  if (!readings.has(key)) return;
+  if (readingInFlight === key) readingInFlight = null;
+  const reading = event.failure ? null : admitReading(event.reading);
+  readings.set(
+    key,
+    reading
+      ? { state: "read", reading }
+      : { state: "failed", failure: event.failure ? failureOf(event.failure) : "unreadable" },
+  );
+}
+
+/** A destination's reading, once asked for. */
+export const reading = (search: string, id: string): ReadingState | null =>
+  readings.get(readingKey(search, id)) ?? null;
+
+let listening = false;
+/**
+ * Asks native to read a destination for its quick look. A prefetch waits its
+ * turn behind the one read in flight; the one in sight is asked for at once and
+ * held while it is shown.
+ */
+export async function read(search: string, id: string, prefetch = false): Promise<void> {
+  if (!listening) {
+    listening = true;
+    mapWire.onReading(received);
+  }
+  const key = readingKey(search, id);
+  if (!prefetch) pinnedReading = key;
+  const held = readings.get(key);
+  if (held && held.state !== "failed") return heldReading(key);
+  if (
+    prefetch &&
+    readingInFlight !== null &&
+    performance.now() - readingSince < READING_PATIENCE_MS
+  )
+    return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    readings.set(key, { state: "failed", failure: "offline" });
+    return heldReading(key);
+  }
+  readings.set(key, { state: "reading" });
+  heldReading(key);
+  readingInFlight = key;
+  readingSince = performance.now();
+  try {
+    const answer = await mapWire.read(search, id);
+    if (!answer.accepted && readings.get(key)?.state === "reading")
+      readings.set(key, {
+        state: "failed",
+        failure: answer.refusal === "map_gone" ? "gone" : "unavailable",
+      });
+  } catch {
+    if (readings.get(key)?.state === "reading")
+      readings.set(key, { state: "failed", failure: "unavailable" });
+  } finally {
+    if (readingInFlight === key && readings.get(key)?.state !== "reading") readingInFlight = null;
+  }
+}
+
+/** The quick look let go of what it showed: it may be dropped like any other. */
+export function letGoReading(search: string, id: string) {
+  if (pinnedReading === readingKey(search, id)) pinnedReading = null;
+  const key = readingKey(search, id);
+  if (readings.has(key)) heldReading(key);
+}
+
+const openWith = (search: string, target: MapTargetV2, background: boolean) =>
+  run(mapWire.open(search, target, background));
+
+/** Opens a destination full, as a page of this desk; one already open is shown instead. */
+export function openDestination(
+  search: string,
+  id: string,
+  tab: string | null,
+  background = false,
+): Promise<Refused | null> {
+  if (tab) {
+    if (!background) tabs.activate(tab);
+    return Promise.resolve(null);
+  }
+  return openWith(search, { kind: "destination", id }, background);
+}
+
+export function openSub(
+  search: string,
+  id: string,
+  sub: string,
+  tab: string | null,
+  background = false,
+): Promise<Refused | null> {
+  if (tab) {
+    if (!background) tabs.activate(tab);
+    return Promise.resolve(null);
+  }
+  return openWith(search, { kind: "sub", id, sub }, background);
+}
+
+/** Keeps a destination on the desk as a page of its own, beside its map. */
+export const keepDestination = (search: string, id: string) => run(mapWire.keep(search, id));
+
+/** A picture of a reading, by its index: the address native serves it at, or null. */
+export async function readingImage(
+  search: string,
+  id: string,
+  index: number,
+): Promise<Picture | null> {
+  try {
+    return fitReadingImage(await mapWire.image(search, id, index));
+  } catch {
+    return null;
+  }
+}
+
+const READING_IMAGE =
+  /^(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/reading(?:\/[\w-]+){3}\?v=\d{1,20}$/u;
+const fitReadingImage = (value: unknown): Picture | null =>
+  fitPicture(value) ??
+  (typeof value === "string" && value.length <= 512 && READING_IMAGE.test(value) ? value : null);
+
+/** Opens a link of a reading by its index: on this desk, or behind. */
+export const openReadingLink = (search: string, id: string, link: number, background = false) =>
+  run(mapWire.link(search, id, link, background));
+
+let started = false;
+/** Joins maps to Home: its model admits them and their readings are followed from here on. */
+export function start() {
+  if (started) return;
+  started = true;
+  admitMapsWith(mapSearch);
+  whenReleased(() => {
+    readings.clear();
+    readingOrder.length = 0;
+    readingInFlight = null;
+    pinnedReading = null;
+  });
+  mapsArrived();
+}

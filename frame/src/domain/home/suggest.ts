@@ -29,7 +29,14 @@ export function suggest(home: HomeModel, front: string | null, query: string): H
   const shown = searches.find((search) => search.id === front) ?? null;
   const rows: HomeSuggestion[] = [];
   if (shown && shown.kind !== "pages") {
-    const places = shown.kind === "place" ? [shown.place] : shown.places;
+    const places =
+      shown.kind === "place"
+        ? [shown.place]
+        : shown.kind === "map"
+          ? shown.place
+            ? [shown.place]
+            : []
+          : shown.places;
     for (const place of places)
       for (const row of place.rows) {
         if (row.menu || !fold(row.label).includes(wanted)) continue;
