@@ -20,7 +20,7 @@
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
-  import { UpdateNotice } from "$features/updates";
+  import { deskIntro, loadDeskIntro, UpdateNotice } from "$features/updates";
   import { EssentialsRail } from "$features/essentials";
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
@@ -324,6 +324,37 @@
   const showingToday = $derived(stageFocus === null && !incognito);
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
+  const introPlain = $derived(preferences.value("home.mode") === "classic");
+  const showDeskIntro = $derived(deskShown && showingToday && !introPlain && deskIntro.active());
+  const introNotice = $derived(
+    incognito
+      ? "none"
+      : showDeskIntro
+        ? "showing"
+        : deskIntro.due() && (!deskShown || introPlain)
+          ? "card"
+          : "none",
+  );
+  let afterTaken = false;
+  $effect(() => {
+    if (afterTaken || !deskShown || !showingToday || !stageStore || !scope) return;
+    afterTaken = true;
+    const owner = deskIdentity;
+    const stage = stageStore;
+    void Promise.resolve()
+      .then(() => commands.onboardingAfterTake())
+      .then((after) => {
+        if (
+          after?.kind === "start_agent" &&
+          owner === deskIdentity &&
+          deskShown &&
+          showingToday &&
+          preferences.aiEnabled()
+        )
+          stage.requestAgentStart(after.agent);
+      })
+      .catch(() => {});
+  });
   let now = $state(new Date());
   const visited = new SvelteMap<string, number>();
   const currentDay = $derived(calendarDay(now));
@@ -573,12 +604,60 @@
     }
   }
   function watchDeskResult() {
+    deskIntro.fieldSubmitted();
     const current = desks.watch();
     return (disposition: OperationDisposition | null) =>
       current() && desks.observe(disposition) !== null;
   }
   let homeRested = $state(0);
   let homeHeld = $state<HomeField | null>(null);
+  function introHome(): HomeField | null {
+    const target = homeHeld;
+    if (!target) return null;
+    return {
+      suggest: target.suggest,
+      run(suggestion) {
+        deskIntro.fieldSubmitted();
+        target.run(suggestion);
+      },
+    };
+  }
+  const introComposer = $derived.by((): DeskComposer | null => {
+    const target = currentComposer;
+    if (!target) return null;
+    return {
+      get text() {
+        return target.text;
+      },
+      get busy() {
+        return target.busy;
+      },
+      get disabled() {
+        return target.disabled;
+      },
+      get placeholder() {
+        return target.placeholder;
+      },
+      get continuing() {
+        return target.continuing;
+      },
+      get attach() {
+        return target.attach;
+      },
+      get chips() {
+        return target.chips;
+      },
+      get model() {
+        return target.model;
+      },
+      change: target.change,
+      dictate: target.dictate,
+      submit() {
+        deskIntro.fieldSubmitted();
+        return target.submit();
+      },
+    };
+  });
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: { scope: string; enter: () => void } | null = null;
 
@@ -614,8 +693,18 @@
         openTask(r.area);
       }
     }
+    function replayIntro() {
+      if (incognito || introPlain) return;
+      deskIntro.replay();
+      showToday();
+      if (!tabs.tabs().some((tab) => tab.home)) tabs.open();
+    }
     window.addEventListener("zephium:control-reveal", reveal);
-    return () => window.removeEventListener("zephium:control-reveal", reveal);
+    window.addEventListener("zephium:desk-intro-replay", replayIntro);
+    return () => {
+      window.removeEventListener("zephium:control-reveal", reveal);
+      window.removeEventListener("zephium:desk-intro-replay", replayIntro);
+    };
   });
   let entering: { area: string; rect: DOMRect } | null = null;
   let flight: Animation | undefined;
@@ -1280,7 +1369,7 @@
               profile={tabs.profile()!.id}
               onopen={() => toolHost.open("downloads")}
             />{/if}
-          <UpdateNotice view="cards" />
+          <UpdateNotice view="cards" intro={introNotice} {introPlain} />
           <PrivateReturn />
           {@render player(false)}
         {/if}
@@ -1289,10 +1378,12 @@
           compact
         />{:else if compact}{@render player(true)}{#if tabs.profile()?.id}<DownloadPulse
             profile={tabs.profile()?.id ?? ""}
-          />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
-          compact
-          roomy={besideRail}
-        >
+          />{/if}<PrivateReturn compact /><UpdateNotice
+          view="glyph"
+          onabout={openAbout}
+          intro={introNotice}
+          {introPlain}
+        /><Dock compact roomy={besideRail}>
           {#snippet beside()}{#if tabs.activeSpace()}<SpaceChip compact glyphOnly />{/if}{/snippet}
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
@@ -1427,11 +1518,11 @@
                 tabId={tabs.activeId()}
                 {loadMenu}
                 onsettings={openSearchSettings}
-                home={homeShown ? () => homeHeld : undefined}
+                home={homeShown ? introHome : undefined}
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? enterDesk : undefined}
                 onready={(next) => (homeField = next)}
-                desk={ask ? { ask, composer: currentComposer } : null}
+                desk={ask ? { ask, composer: introComposer } : null}
                 {agentFocus}
                 {dictation}
               />{/snippet}</LazyView
@@ -1450,28 +1541,39 @@
                   {showingToday}
                   {agentRefusal}
                   >{#snippet today(top, onfield)}
-                    {#key deskIdentity}<LazyView
-                        loader={loadToday}
+                    {#if showDeskIntro}
+                      <LazyView
+                        loader={loadDeskIntro}
                         loadingLabel={m.surface_loading()}
                         failureLabel={m.surface_render_failed()}
                         retryLabel={m.surface_retry()}
                       >
-                        {#snippet children(Today)}<Today
-                            {rows}
-                            home={homeModel}
-                            {snapshot}
-                            {now}
-                            profile={scope?.profile ?? null}
-                            {top}
-                            {onfield}
-                            onopen={openTask}
-                            onsearch={openSearch}
-                            onputaway={() =>
-                              void write(() => tasks?.putAwayDone() ?? Promise.resolve(false))}
-                            onanswer={(row, choice) => void answer(row, choice)}
-                            {unanswered}
-                          />{/snippet}
-                      </LazyView>{/key}
+                        {#snippet children(Intro)}<Intro {top} />{/snippet}
+                      </LazyView>
+                    {:else}
+                      {#key deskIdentity}<LazyView
+                          loader={loadToday}
+                          loadingLabel={m.surface_loading()}
+                          failureLabel={m.surface_render_failed()}
+                          retryLabel={m.surface_retry()}
+                        >
+                          {#snippet children(Today)}<Today
+                              {rows}
+                              home={homeModel}
+                              {snapshot}
+                              {now}
+                              profile={scope?.profile ?? null}
+                              {top}
+                              {onfield}
+                              onopen={openTask}
+                              onsearch={openSearch}
+                              onputaway={() =>
+                                void write(() => tasks?.putAwayDone() ?? Promise.resolve(false))}
+                              onanswer={(row, choice) => void answer(row, choice)}
+                              {unanswered}
+                            />{/snippet}
+                        </LazyView>{/key}
+                    {/if}
                   {/snippet}
                 </Desk>{/snippet}</LazyView
             >{:else}<LazyView

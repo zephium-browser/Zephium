@@ -6,7 +6,8 @@
 import { commands } from "$shared/ipc/bindings";
 import { runtime } from "$domain/runtime";
 import { updates } from "$domain/updates";
-import { selectNotices, type Notices } from "./select";
+import * as intro from "./intro.svelte";
+import { selectNotices, type NoticeFacts, type Notices } from "./select";
 
 const SEEN = "notice.seen-version";
 const SECURITY = "notice.security-dismissed";
@@ -25,9 +26,13 @@ export const highlights = (version: string): string[] =>
   releaseHighlights?.version === version ? releaseHighlights.items : [];
 let generation = 0;
 let started = false;
+let acknowledgeOnRead = false;
 
-export const current = (): Notices =>
+export const current = (
+  state: Pick<NoticeFacts, "intro" | "introPlain"> = { intro: "none", introPlain: false },
+): Notices =>
   selectNotices({
+    ...state,
     status: updates.status(),
     relaunching: updates.pendingRelaunch(),
     version,
@@ -71,13 +76,14 @@ export async function init(): Promise<void> {
     read(SEEN),
     read(SECURITY),
     commands.updateHighlights().catch(() => null),
+    intro.init(acknowledgeUpdate),
   ]);
   if (at !== generation || !about) return;
   version = about.version;
   releaseHighlights = shipped;
   securityDismissed = storedSecurity;
   // A first run has nothing to announce; it only marks where it started.
-  if (storedSeen === "") {
+  if (storedSeen === "" || acknowledgeOnRead) {
     seen = about.version;
     remember(SEEN, about.version);
   } else {
@@ -87,13 +93,18 @@ export async function init(): Promise<void> {
 
 export function dispose() {
   started = false;
+  acknowledgeOnRead = false;
+  intro.dispose();
   generation += 1;
   version = seen = securityDismissed = null;
   releaseHighlights = null;
 }
 
 export function acknowledgeUpdate() {
-  if (version === null) return;
+  if (version === null) {
+    acknowledgeOnRead = true;
+    return;
+  }
   seen = version;
   remember(SEEN, version);
 }

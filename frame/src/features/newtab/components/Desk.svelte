@@ -6,7 +6,7 @@
   import { duration, reducedMotion } from "$shared/lib/motion";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import { fade } from "svelte/transition";
-  import DeskGround from "./DeskGround.svelte";
+  import DotGround from "$shared/ui/DotGround";
   import type { FieldAsk, FieldMode } from "../lib/field";
   import type { DeskCamera, DeskStage } from "../lib/desk";
   import { groundPath, notchWidth, tabShape, type Notch } from "../lib/ground";
@@ -158,7 +158,7 @@
   bind:clientHeight={height}
 >
   <div class="sheet" style:clip-path={sheet ? `path(evenodd, "${sheet}")` : undefined}>
-    <DeskGround {focus} {clear} {camera} />
+    <DotGround {focus} {clear} view={camera?.view} />
   </div>
 
   <div class="drag" data-tauri-drag-region aria-hidden="true" style:height={`${TOP}px`}></div>
