@@ -29,7 +29,7 @@ const WIDTH: Record<ToolKind, number> = {
 };
 export const panelWidth = (kind: ToolKind) => WIDTH[kind];
 /** Tools that grow into a sheet over the main view. Tasks follows with its board. */
-export const expandable = (kind: ToolKind) => kind === "time";
+export const expandable = (kind: ToolKind) => kind === "time" || kind === "history";
 
 let tool = $state<ToolKind | null>(null);
 let expanded = $state(false);

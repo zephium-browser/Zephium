@@ -57,12 +57,15 @@ it("a tool's own shortcut closes it, another's swaps it, and pages close it", as
   expect(tools.activeTool()).toBeNull();
   tools.dispose();
 });
-it("only Time grows into a sheet, and the sheet resets when the panel closes", async () => {
+it("only Time and History grow into a sheet, and the sheet resets when the panel closes", async () => {
   const tools = await import("../tools.svelte");
   await tools.init();
-  tools.open("history");
+  tools.open("bookmarks");
   tools.expand();
   expect(tools.isExpanded()).toBe(false);
+  tools.open("history");
+  tools.expand();
+  expect(tools.isExpanded()).toBe(true);
   tools.open("time");
   tools.expand();
   expect(tools.isExpanded()).toBe(true);
