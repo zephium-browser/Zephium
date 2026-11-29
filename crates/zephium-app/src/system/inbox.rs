@@ -167,6 +167,17 @@ impl ProfileSystem<'_> {
         option: &str,
         batch: bool,
     ) -> Result<(), Error> {
+        self.apply_task_answer(id, generation, option, batch)
+            .map(|_| ())
+    }
+
+    pub(super) fn apply_task_answer(
+        &self,
+        id: ResourceId,
+        generation: &str,
+        option: &str,
+        batch: bool,
+    ) -> Result<Option<String>, Error> {
         if !self.tasks_enabled() {
             return Err(Error::NotFound);
         }
@@ -182,6 +193,118 @@ impl ProfileSystem<'_> {
         let state = match effect {
             InboxEffect::AcceptResult => InboxClose::Answered,
             InboxEffect::Dismiss => InboxClose::Dismissed,
+            InboxEffect::Reply { .. }
+            | InboxEffect::OpenSettings { .. }
+            | InboxEffect::MakeTasks
+            | InboxEffect::ReviewOnGithub { .. }
+                if !batch =>
+            {
+                return Ok(None)
+            }
+            InboxEffect::TaskDone { task }
+            | InboxEffect::TaskTakeBack { task }
+            | InboxEffect::RestartAgent { task }
+            | InboxEffect::ResumeAgent { task, .. }
+            | InboxEffect::TrustFolderAndStart { task, .. } => {
+                use zephium_core::{
+                    ports::store::{TaskAnswer, TaskCommit},
+                    resources::*,
+                    tasks::{
+                        reducer::{TaskChange, TaskEffect},
+                        SystemEvent,
+                    },
+                };
+                let r = self.record(&task.to_string()).map_err(inbox_error)?;
+                let restart = matches!(
+                    effect,
+                    InboxEffect::ResumeAgent { .. }
+                        | InboxEffect::RestartAgent { .. }
+                        | InboxEffect::TrustFolderAndStart { .. }
+                );
+                if restart && !self.agents_enabled() {
+                    return Err(Error::Unavailable);
+                }
+                let mut set = vec![
+                    TaskField::Status {
+                        value: if matches!(effect, InboxEffect::TaskDone { .. }) {
+                            TaskState::Done
+                        } else {
+                            TaskState::Ready
+                        },
+                    },
+                    TaskField::Next { text: None },
+                ];
+                if matches!(effect, InboxEffect::TaskTakeBack { .. }) {
+                    set.push(TaskField::Owner {
+                        owner: TaskOwner::You,
+                        agent: None,
+                    });
+                }
+                let index = item
+                    .options
+                    .iter()
+                    .position(|o| o.id == option)
+                    .ok_or(Error::Invalid)?;
+                let command = ResourceCommand {
+                    version: 1,
+                    request_id: format!("{id}-{generation}-{index}"),
+                    intent: ResourceIntent::UpdateTask {
+                        id: task.to_string(),
+                        set: set.clone(),
+                        expect: vec![],
+                    },
+                };
+                let mut out = self
+                    .reduce(
+                        *task,
+                        r.draft,
+                        TaskChange::Fields {
+                            set,
+                            expect: vec![],
+                        },
+                        super::tasks::Authority::person(),
+                        true,
+                    )
+                    .map_err(inbox_error)?;
+                if restart {
+                    out.effects.push(TaskEffect::StartSession);
+                }
+                let choice = item
+                    .options
+                    .iter()
+                    .find(|o| o.id == option)
+                    .ok_or(Error::Invalid)?;
+                out.activity.push(ActivityEntry {
+                    at: now(),
+                    actor: ActivityActor::You,
+                    kind: ActivityKind::Answered {
+                        item_title: item.title.clone(),
+                        option_label: choice.label.clone(),
+                    },
+                });
+                out.effects
+                    .push(TaskEffect::Event(SystemEvent::InboxAnswered {
+                        item: InboxId::Durable(id),
+                        option: option.into(),
+                    }));
+                let response = self
+                    .commit(TaskCommit {
+                        command: Some(command),
+                        writes: vec![super::tasks::task_write(Some(r.revision), out)],
+                        claim: None,
+                        answer: Some(TaskAnswer {
+                            item: id,
+                            generation: generation.parse().map_err(|_| Error::Invalid)?,
+                            option: option.into(),
+                        }),
+                    })
+                    .map_err(inbox_error)?;
+                return Ok(match response {
+                    ResourceResponse::Applied { .. } => None,
+                    ResourceResponse::Deferred { operation } => Some(operation),
+                    _ => return Err(Error::Unavailable),
+                });
+            }
             _ => return Err(Error::Unavailable),
         };
         match self
@@ -200,7 +323,7 @@ impl ProfileSystem<'_> {
                         option: option.to_owned(),
                     },
                 );
-                Ok(())
+                Ok(None)
             }
             _ => Err(Error::Unavailable),
         }
@@ -521,10 +644,14 @@ impl ProfileSystem<'_> {
         agents: &crate::agent_sessions::AgentSessions,
     ) -> zephium_ipc::system::InboxOutcomeV1 {
         use zephium_ipc::system::InboxOutcomeV1 as O;
+        if let InboxId::Durable(id) = id {
+            return match self.apply_task_answer(*id, generation, option, batch) {
+                Ok(Some(operation)) => O::Deferred { operation },
+                Ok(None) => O::Applied,
+                Err(error) => O::Error { error },
+            };
+        }
         let result = async {
-            if let InboxId::Durable(id) = id {
-                return self.durable_answer(*id, generation, option, batch);
-            }
             let mut live = controls.inbox(self.profile);
             live.extend(agents.inbox(self.profile));
             let item = self.lookup_item(id, &live)?;

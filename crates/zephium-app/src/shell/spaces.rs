@@ -195,7 +195,7 @@ impl Shell {
                 self.spaces_changed()
             }
             SpaceCommand::Delete { id, disposal } => {
-                self.delete_space(profile, current, id, disposal)
+                self.delete_space(profile, current, id, disposal, None)
             }
             SpaceCommand::Switch(id) => {
                 if !self.owned_space(profile, id) {
@@ -370,12 +370,33 @@ impl Shell {
         (effects, blank)
     }
 
+    pub(super) fn trash_area_operation(
+        &mut self,
+        id: SpaceId,
+        operation: String,
+    ) -> OperationDisposition {
+        if !self.bootstrapped {
+            return rejected(OperationReason::NoFocusedWindow);
+        }
+        let Some((profile, current)) = self.space_scope() else {
+            return rejected(OperationReason::InvalidScope);
+        };
+        self.delete_space(
+            profile,
+            current,
+            id,
+            zephium_core::areas::AreaDisposal::Trash,
+            Some(operation),
+        )
+    }
+
     fn delete_space(
         &mut self,
         profile: ProfileId,
         current: SpaceId,
         id: SpaceId,
         disposal: zephium_core::areas::AreaDisposal,
+        operation: Option<String>,
     ) -> OperationDisposition {
         if !self.owned_space(profile, id) {
             return rejected(OperationReason::InvalidScope);
@@ -389,14 +410,43 @@ impl Shell {
                 return rejected(OperationReason::InvalidScope);
             }
         }
-        if (crate::system::ProfileSystem {
+        let sys = crate::system::ProfileSystem {
             profile,
             store: &self.store,
-        })
-        .dispose(id, disposal)
-        .is_err()
-        {
-            return rejected(OperationReason::StoreAdmissionRejected);
+        };
+        match sys.try_dispose(id, disposal) {
+            Ok(sessions) if !sessions.is_empty() => {
+                let Some(queue) = self.self_queue.clone() else {
+                    return rejected(OperationReason::StoreAdmissionRejected);
+                };
+                let receipt = operation.clone();
+                let resume = Box::new(move || {
+                    let command = Command::Space(Box::new(SpaceCommand::Delete { id, disposal }));
+                    let next = match receipt {
+                        Some(operation_id) => Command::Operation {
+                            operation_id,
+                            command: Box::new(command),
+                        },
+                        None => command,
+                    };
+                    queue.try_push(next).is_ok()
+                });
+                if crate::system::area_stops::submit(crate::system::area_stops::AreaStop {
+                    profile,
+                    sessions,
+                    operation,
+                    resume,
+                }) {
+                    return OperationDisposition {
+                        operation_id: String::new(),
+                        outcome: OperationOutcome::Deferred,
+                        reason: OperationReason::StoreWorkPending,
+                    };
+                }
+                return rejected(OperationReason::StoreAdmissionRejected);
+            }
+            Ok(_) => {}
+            Err(_) => return rejected(OperationReason::StoreAdmissionRejected),
         }
         let mut native = NativeWork::default();
         if id == current {

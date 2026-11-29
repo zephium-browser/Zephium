@@ -13,12 +13,34 @@ impl ProfileSystem<'_> {
     }
 
     pub fn dispose(&self, area: SpaceId, disposal: AreaDisposal) -> Result<(), ResourceError> {
-        self.applied(Call::DisposeArea { area, disposal })
+        if self.try_dispose(area, disposal)?.is_empty() {
+            Ok(())
+        } else {
+            Err(ResourceError::Conflict)
+        }
+    }
+
+    pub(crate) fn try_dispose(
+        &self,
+        area: SpaceId,
+        disposal: AreaDisposal,
+    ) -> Result<Vec<(SpaceId, String)>, ResourceError> {
+        match self.system(Call::DisposeArea { area, disposal })? {
+            Reply::Applied => {
+                super::coordinator::wake();
+                Ok(vec![])
+            }
+            Reply::AreaSessions(sessions) => Ok(sessions),
+            _ => Err(ResourceError::Unavailable),
+        }
     }
 
     fn applied(&self, call: Call) -> Result<(), ResourceError> {
         match self.system(call)? {
-            Reply::Applied => Ok(()),
+            Reply::Applied => {
+                super::coordinator::wake();
+                Ok(())
+            }
             _ => Err(ResourceError::Unavailable),
         }
     }
@@ -56,7 +78,10 @@ impl ProfileSystem<'_> {
             expected_revision,
             set,
         })? {
-            Reply::Area(settings) => Ok(settings),
+            Reply::Area(settings) => {
+                super::coordinator::wake();
+                Ok(settings)
+            }
             _ => Err(ResourceError::Unavailable),
         }
     }

@@ -426,3 +426,494 @@ fn frame_and_control_route_resource_mutations_through_task_admission() {
         assert!(!flat(source).contains("store.resource_call("));
     }
 }
+
+#[test]
+fn repeated_completion_rearms_once_and_replays_the_original_receipt() {
+    use zephium_core::{
+        ports::store::{TaskClock, TaskStoreCall as Q},
+        tasks::{Repeat, RepeatFrom, RepeatUnit},
+    };
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let reading = zephium_core::capture::parse(
+        "Build",
+        today(),
+        now(),
+        &zephium_core::capture::CaptureContext {
+            area: Some(1.into()),
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut draft = tasks::capture_draft(&reading, &Default::default()).unwrap();
+    let ResourceContent::Task {
+        owner,
+        repeat,
+        due_date,
+        ..
+    } = &mut draft.content
+    else {
+        unreachable!()
+    };
+    *owner = TaskOwner::Agent;
+    *due_date = Some(today().to_string());
+    *repeat = Some(Repeat {
+        every: 1,
+        from: RepeatFrom::Due,
+        unit: RepeatUnit::Day,
+        weekdays: 0,
+        month_day: None,
+        until: None,
+    });
+    let cmd = |intent| ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent,
+    };
+    let admit = |command| sys.admit(command, tasks::Authority::person(), &[]);
+    let ResourceResponse::Applied { record, .. } =
+        admit(cmd(ResourceIntent::Create { draft })).unwrap()
+    else {
+        panic!("created")
+    };
+    let original = cmd(ResourceIntent::CompleteTask {
+        id: record.id.clone(),
+        expect_revision: Some(record.revision),
+    });
+    let ResourceResponse::Applied { record: done, .. } = admit(original.clone()).unwrap() else {
+        panic!("rolled")
+    };
+    let date = today().add_days(1).unwrap();
+    assert!(
+        matches!(done.draft.content,ResourceContent::Task{status:TaskState::Ready,ref due_date,..} if due_date.as_deref()==Some(&date.to_string()))
+    );
+    let at = reminders::local_instant(date, "00:00").unwrap();
+    assert!(
+        matches!(sys.task_store(Q::Earliest(TaskClock::Pickup)),Ok(Reply::Earliest(Some(a))) if a==at)
+    );
+    assert!(
+        matches!(admit(original.clone()).unwrap(),ResourceResponse::Applied{applied_revision,..} if applied_revision==done.revision)
+    );
+    let task = ResourceId::parse(&record.id).unwrap();
+    let claim = ResourceId::generate();
+    assert!(matches!(
+        sys.task_store(Q::ClaimPickup { now: at - 1, claim }),
+        Ok(Reply::Due(None))
+    ));
+    assert!(
+        matches!(sys.task_store(Q::ClaimPickup{now:at,claim}),Ok(Reply::Due(Some(p))) if p.task==task)
+    );
+    assert!(matches!(
+        sys.task_store(Q::ClaimPickup { now: at, claim }),
+        Ok(Reply::Due(None))
+    ));
+    assert!(matches!(
+        sys.task_store(Q::RetryPickup {
+            task,
+            claim: ResourceId::generate(),
+            at
+        }),
+        Err(ResourceError::Conflict)
+    ));
+    assert!(matches!(
+        sys.task_store(Q::RetryPickup {
+            task,
+            claim,
+            at: at + 30_000
+        }),
+        Ok(Reply::Applied)
+    ));
+    sys.task_store(Q::DisarmPickups).unwrap();
+    assert!(matches!(
+        sys.task_store(Q::Earliest(TaskClock::Pickup)),
+        Ok(Reply::Earliest(None))
+    ));
+    let mut reused = original;
+    reused.intent = ResourceIntent::StopAgent { task: record.id };
+    assert_eq!(admit(reused).unwrap_err(), ResourceError::Conflict);
+}
+
+#[test]
+fn rejected_inbox_effect_rolls_back_task_activity_and_receipt() {
+    use zephium_core::{
+        ports::store::{TaskCommit, TaskStoreCall as Q},
+        tasks::reducer::{TaskChange, TaskEffect},
+    };
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let cmd = ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent: ResourceIntent::CaptureTask {
+            text: "Build #Home".into(),
+            today: today(),
+            now: now(),
+            context: Default::default(),
+        },
+    };
+    let ResourceResponse::Applied { record, .. } = sys
+        .admit(
+            cmd,
+            tasks::Authority::person(),
+            &[(1.into(), "Home".into())],
+        )
+        .unwrap()
+    else {
+        panic!("capture")
+    };
+    let text = "finished".to_owned();
+    let task = ResourceId::parse(&record.id).unwrap();
+    let cmd = ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent: ResourceIntent::Comment {
+            task: record.id.clone(),
+            text: text.clone(),
+        },
+    };
+    let mut outcome = sys
+        .reduce(
+            task,
+            record.draft,
+            TaskChange::Comment {
+                text,
+                on_github: false,
+            },
+            tasks::Authority::person(),
+            true,
+        )
+        .unwrap();
+    outcome
+        .effects
+        .push(TaskEffect::CreateInbox(Box::new(InboxDraft {
+            kind: InboxKind::Result,
+            source: InboxSource::System,
+            task: Some(task),
+            title: String::new(),
+            area: None,
+            area_name: None,
+            task_title: None,
+            reason: None,
+            detail: String::new(),
+            untrusted: false,
+            danger: false,
+            options: vec![],
+            recommendation: None,
+            group: None,
+            created_at: now(),
+            expires_at: None,
+        })));
+    let before = sys.detail(&record.id).unwrap().activity.entries;
+    let result = sys.commit(TaskCommit {
+        command: Some(cmd.clone()),
+        writes: vec![tasks::task_write(Some(record.revision.clone()), outcome)],
+        claim: None,
+        answer: None,
+    });
+    assert_eq!(result.unwrap_err(), ResourceError::Invalid);
+    assert_eq!(sys.record(&record.id).unwrap().revision, record.revision);
+    assert_eq!(sys.detail(&record.id).unwrap().activity.entries, before);
+    assert!(matches!(
+        sys.task_store(Q::Receipt(Box::new(cmd))),
+        Ok(Reply::Applied)
+    ));
+}
+
+#[test]
+fn reminder_wake_settles_before_delivery_and_advances_missed_repeats() {
+    use zephium_core::{
+        ports::store::{TaskClock, TaskStoreCall as Q},
+        tasks::{Reminder, Repeat, RepeatFrom, RepeatUnit},
+    };
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let date = today().add_days(1).unwrap();
+    let reading = zephium_core::capture::parse(
+        "Check",
+        today(),
+        now(),
+        &zephium_core::capture::CaptureContext {
+            area: Some(1.into()),
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut draft = tasks::capture_draft(&reading, &Default::default()).unwrap();
+    let ResourceContent::Task {
+        due_date,
+        due_time,
+        repeat,
+        reminders,
+        ..
+    } = &mut draft.content
+    else {
+        unreachable!()
+    };
+    *due_date = Some(date.to_string());
+    *due_time = Some("09:00".into());
+    *repeat = Some(Repeat {
+        every: 1,
+        unit: RepeatUnit::Day,
+        from: RepeatFrom::Due,
+        until: None,
+        weekdays: 0,
+        month_day: None,
+    });
+    reminders.push(Reminder::BeforeDue { minutes: 0 });
+    let cmd = ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent: ResourceIntent::Create { draft },
+    };
+    let ResourceResponse::Applied { record, .. } =
+        sys.admit(cmd, tasks::Authority::person(), &[]).unwrap()
+    else {
+        unreachable!()
+    };
+    let at = reminders::local_instant(date, "09:00").unwrap();
+    let fired = AtomicUsize::new(0);
+    let notify = |p, id: ResourceId, _: &str| {
+        assert_eq!(p, profile);
+        assert_eq!(id.to_string(), record.id);
+        fired.fetch_add(1, Ordering::Relaxed);
+    };
+    for t in [at - 1, at + 1, at + 1] {
+        sys.deliver_reminder_at(t, &notify).unwrap();
+    }
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
+    let tomorrow = reminders::local_instant(date.add_days(1).unwrap(), "09:00").unwrap();
+    assert!(
+        matches!(sys.task_store(Q::Earliest(TaskClock::Reminder)),Ok(Reply::Earliest(Some(t))) if t==tomorrow)
+    );
+    sys.deliver_reminder_at(tomorrow + 43_200_001, &notify)
+        .unwrap();
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
+    assert!(
+        matches!(sys.task_store(Q::Earliest(TaskClock::Reminder)),Ok(Reply::Earliest(Some(t))) if t>tomorrow)
+    );
+}
+
+#[test]
+fn pickup_failures_settle_as_decisions_and_busy_retries_are_bounded() {
+    use zephium_core::ports::store::{TaskClock, TaskStoreCall as Q};
+    for refusal in [
+        Refusal::NeedsTrust,
+        Refusal::Provider,
+        Refusal::Unavailable,
+        Refusal::Invalid,
+        Refusal::Full,
+        Refusal::Busy,
+    ] {
+        let (store, profile) = fixture();
+        let sys = ProfileSystem {
+            store: &store,
+            profile,
+        };
+        let task = create_agent_task(&sys);
+        let area = sys.area(1.into()).unwrap();
+        sys.update_area(
+            area.space,
+            area.revision,
+            vec![zephium_core::areas::AreaField::DefaultAgent(Some(
+                TaskAgent {
+                    provider: AgentProviderKind::Codex,
+                    acp_agent: None,
+                    folder: None,
+                    model: None,
+                },
+            ))],
+        )
+        .unwrap();
+        let start = ResourceCommand {
+            version: 1,
+            request_id: ResourceId::generate().to_string(),
+            intent: ResourceIntent::StartAgent {
+                task: task.to_string(),
+            },
+        };
+        assert!(matches!(
+            sys.admit(start.clone(), tasks::Authority::person(), &[]),
+            Ok(ResourceResponse::Deferred { .. })
+        ));
+        let mut at = now();
+        let retries = if matches!(refusal, Refusal::Full | Refusal::Busy) {
+            10
+        } else {
+            0
+        };
+        for count in 0..=retries {
+            let claim = ResourceId::generate();
+            let Reply::Due(Some(p)) = sys.task_store(Q::ClaimPickup { now: at, claim }).unwrap()
+            else {
+                panic!("armed")
+            };
+            assert_eq!((p.task, p.retries), (task, count));
+            sys.settle_pickup(&p, claim, Err(refusal.clone())).unwrap();
+            if count < retries {
+                let Reply::Earliest(Some(t)) =
+                    sys.task_store(Q::Earliest(TaskClock::Pickup)).unwrap()
+                else {
+                    panic!("retry")
+                };
+                assert!(t >= now() - 1000 + 30_000);
+                at = t;
+                assert_eq!(sys.inbox_counts().unwrap().needs_you, 0);
+            }
+        }
+        assert!(matches!(
+            sys.task_store(Q::Earliest(TaskClock::Pickup)),
+            Ok(Reply::Earliest(None))
+        ));
+        assert_eq!(sys.inbox_counts().unwrap().needs_you, 1);
+        let row = sys.detail(&task.to_string()).unwrap().row;
+        assert_eq!(
+            row.status,
+            if refusal == Refusal::NeedsTrust {
+                TaskState::NeedsYou
+            } else {
+                TaskState::Waiting
+            }
+        );
+        assert!(row.next_action.is_some());
+        assert!(
+            matches!(sys.task_store(Q::TakeSettlements), Ok(Reply::Settlements(ops)) if ops == [(start.request_id.clone(),false)])
+        );
+        assert!(
+            matches!(sys.task_store(Q::TakeSettlements), Ok(Reply::Settlements(ops)) if ops.is_empty())
+        );
+        assert_eq!(
+            sys.admit(start, tasks::Authority::person(), &[])
+                .unwrap_err(),
+            ResourceError::Unavailable
+        );
+    }
+}
+
+fn create_agent_task(sys: &ProfileSystem<'_>) -> ResourceId {
+    let reading = zephium_core::capture::parse(
+        "Build",
+        today(),
+        now(),
+        &zephium_core::capture::CaptureContext {
+            area: Some(1.into()),
+            ..Default::default()
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut draft = tasks::capture_draft(&reading, &Default::default()).unwrap();
+    let ResourceContent::Task { owner, .. } = &mut draft.content else {
+        panic!("task")
+    };
+    *owner = TaskOwner::Agent;
+    let cmd = ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent: ResourceIntent::Create { draft },
+    };
+    let ResourceResponse::Applied { record, .. } =
+        sys.admit(cmd, tasks::Authority::person(), &[]).unwrap()
+    else {
+        unreachable!()
+    };
+    ResourceId::parse(&record.id).unwrap()
+}
+
+#[test]
+fn recovery_never_restarts_an_interrupted_task_and_live_asks_fold_across_its_sessions() {
+    use zephium_core::ports::store::{TaskClock, TaskStoreCall as Q};
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let task = create_agent_task(&sys);
+    let claim = ResourceId::generate();
+    let Reply::Due(Some(p)) = sys
+        .task_store(Q::ClaimPickup { now: now(), claim })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    sys.settle_pickup(&p, claim, Ok(ResourceId::generate().to_string()))
+        .unwrap();
+    let mut prior = Default::default();
+    let mut state = HomeState::default();
+    sys.fold_home(task, &state, None, None, &mut prior, true)
+        .unwrap();
+    assert_eq!(
+        sys.detail(&task.to_string()).unwrap().row.status,
+        TaskState::NeedsYou
+    );
+    assert_eq!(sys.inbox_counts().unwrap().needs_you, 1);
+    assert!(
+        matches!(sys.task_store(Q::Recover{after:String::new()}),Ok(Reply::Recover(r)) if r.is_empty())
+    );
+    assert!(matches!(
+        sys.task_store(Q::Earliest(TaskClock::Pickup)),
+        Ok(Reply::Earliest(None))
+    ));
+    let scope = crate::ImportDestination {
+        profile,
+        space: 1.into(),
+    };
+    state.sessions = vec![
+        (
+            scope,
+            "one".into(),
+            State::Working {
+                turn: zephium_agents::TurnId("one".into()),
+            },
+        ),
+        (scope, "two".into(), State::NeedsYou { turn: None }),
+    ];
+    state.ask = Some("Use these files?".into());
+    sys.fold_home(task, &state, None, None, &mut prior, false)
+        .unwrap();
+    let before = sys.record(&task.to_string()).unwrap().revision;
+    sys.fold_home(task, &state, None, None, &mut prior, false)
+        .unwrap();
+    assert_eq!(sys.record(&task.to_string()).unwrap().revision, before);
+    state.sessions.pop();
+    state.ask = None;
+    sys.fold_home(task, &state, None, None, &mut prior, false)
+        .unwrap();
+    assert_eq!(
+        sys.detail(&task.to_string()).unwrap().row.status,
+        TaskState::Running
+    );
+    let session = ResourceId::generate().to_string();
+    state.sessions = vec![(scope, session.clone(), State::Ready { awake: true })];
+    state.finished.push(FinishedTurn {
+        session,
+        turn: zephium_agents::TurnId("last".into()),
+        provider: AgentLabel {
+            kind: AgentProviderKind::Codex,
+            label: "Codex".into(),
+            acp_agent: None,
+        },
+        summary: "Finished".into(),
+        files: 0,
+        make_tasks: false,
+        prs: vec![],
+        at: None,
+    });
+    sys.fold_home(task, &state, None, None, &mut prior, false)
+        .unwrap();
+    let revision = sys.record(&task.to_string()).unwrap().revision;
+    sys.fold_home(task, &state, None, None, &mut prior, false)
+        .unwrap();
+    assert_eq!(sys.record(&task.to_string()).unwrap().revision, revision);
+    assert_eq!(sys.inbox_counts().unwrap().results, 1);
+}

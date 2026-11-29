@@ -7,6 +7,7 @@ use zephium_core::{
     tasks::Date,
 };
 
+pub(crate) mod area_stops;
 pub mod areas;
 pub mod coordinator;
 pub mod events;
@@ -29,6 +30,14 @@ impl ProfileSystem<'_> {
         if !call.validate() {
             return Err(ResourceError::Invalid);
         }
+        let lost = if matches!(
+            call,
+            SystemStoreCall::Tasks(zephium_core::ports::store::TaskStoreCall::Commit(_))
+        ) {
+            ResourceError::OutcomeUnknown
+        } else {
+            ResourceError::Unavailable
+        };
         let (tx, rx) = sync_channel(1);
         self.store.system_call(
             self.profile,
@@ -37,10 +46,7 @@ impl ProfileSystem<'_> {
                 let _ = tx.send(value);
             }),
         );
-        match rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| ResourceError::Unavailable)?
-        {
+        match rx.recv_timeout(Duration::from_secs(5)).map_err(|_| lost)? {
             SystemStoreReply::Error(e) => Err(e),
             v => Ok(v),
         }
