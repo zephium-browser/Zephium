@@ -54,3 +54,10 @@ pub mod theme;
 
 /// Durable user-authored resources shared by Browse and Work.
 pub mod resources;
+
+pub mod areas;
+pub mod capture;
+pub mod github;
+pub mod inbox;
+pub mod projects;
+pub mod tasks;

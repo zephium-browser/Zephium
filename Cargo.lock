@@ -7836,6 +7836,7 @@ dependencies = [
  "specta",
  "tempfile",
  "ulid",
+ "unicode-normalization",
  "url",
  "winreg 0.56.0",
  "zeroize",

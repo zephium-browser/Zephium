@@ -1,4 +1,8 @@
 //! Validated UI preferences shared by desktop admission and the application actor.
+// Written by native shortcut registration and profile adoption respectively.
+pub const CAPTURE_SHORTCUT: &str = "capture.shortcut";
+pub const SYSTEM_ADOPTED: &str = "system.adopted";
+
 pub const KEYS: &[&str] = &[
     "appearance",
     "search.engine",
@@ -358,6 +362,12 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_registration_and_adoption_are_native_writes() {
+        assert!(!value_allowed(CAPTURE_SHORTCUT, "Ctrl+Shift+Space"));
+        assert!(!value_allowed(SYSTEM_ADOPTED, "1"));
+    }
+
     #[test]
     fn only_native_can_mark_desk_intro_pending() {
         let key = "notice.desk-intro";

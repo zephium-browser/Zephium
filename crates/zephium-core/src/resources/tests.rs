@@ -205,7 +205,7 @@ struct TaskParts {
     completed: bool,
     due_date: Option<String>,
     due_time: Option<String>,
-    status: TaskStatus,
+    status: TaskState,
     context: Option<TaskContext>,
     sort_key: Option<String>,
     work: Option<String>,
@@ -222,8 +222,14 @@ fn task(parts: TaskParts) -> ResourceDraft {
             due_date: parts.due_date,
             due_time: parts.due_time,
             status: parts.status,
-            assignee: TaskActor::User,
-            origin: TaskActor::User,
+            owner: TaskOwner::You,
+            area: (parts.status != TaskState::Inbox).then_some(1.into()),
+            project: None,
+            agent: None,
+            next_action: None,
+            repeat: None,
+            reminders: vec![],
+            origin: TaskOrigin::You,
             context: parts.context,
             sort_key: parts.sort_key,
             work: parts.work,
@@ -235,7 +241,7 @@ fn task_status_and_completed_must_agree() {
     assert!(task(TaskParts::default()).validate());
     assert!(task(TaskParts {
         completed: true,
-        status: TaskStatus::Done,
+        status: TaskState::Done,
         ..TaskParts::default()
     })
     .validate());
@@ -247,13 +253,13 @@ fn task_status_and_completed_must_agree() {
     })
     .validate());
     assert!(!task(TaskParts {
-        status: TaskStatus::Done,
+        status: TaskState::Done,
         ..TaskParts::default()
     })
     .validate());
     // An in-flight task is not a finished one.
     assert!(task(TaskParts {
-        status: TaskStatus::Active,
+        status: TaskState::Running,
         ..TaskParts::default()
     })
     .validate());
@@ -330,16 +336,18 @@ fn a_due_time_is_a_wall_clock_moment_on_a_day_it_has() {
 #[test]
 fn task_details_reject_ambiguous_membership_and_duplicate_subtasks() {
     let mut draft = task(TaskParts::default());
-    let ResourceContent::Task { details, .. } = &mut draft.content else {
+    let ResourceContent::Task { project, .. } = &mut draft.content else {
         panic!()
     };
-    details.list = Some("00000000000000000000000001".into());
-    details.inbox = true;
+    *project = Some(2.into());
     assert!(!draft.validate());
-    let ResourceContent::Task { details, .. } = &mut draft.content else {
+    let ResourceContent::Task {
+        project, details, ..
+    } = &mut draft.content
+    else {
         panic!()
     };
-    details.inbox = false;
+    *project = None;
     let step = TaskStep {
         id: "step-00000000000001".into(),
         title: "Read the source".into(),

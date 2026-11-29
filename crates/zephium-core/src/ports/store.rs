@@ -319,6 +319,97 @@ pub enum AppSettingReadback {
     Unavailable,
 }
 
+pub enum SystemStoreCall {
+    ListAreas,
+    GetArea {
+        space: crate::ids::SpaceId,
+    },
+    UpdateArea {
+        space: crate::ids::SpaceId,
+        expected_revision: u64,
+        set: Vec<crate::areas::AreaField>,
+    },
+    DisposeArea {
+        area: crate::ids::SpaceId,
+        disposal: crate::areas::AreaDisposal,
+    },
+    Adopt {
+        first: crate::ids::SpaceId,
+        areas: Vec<crate::ids::SpaceId>,
+    },
+    InboxPage {
+        section: Option<crate::inbox::InboxKind>,
+        after: Option<String>,
+        limit: u16,
+    },
+    InboxCounts,
+    GetInbox {
+        id: crate::ids::ResourceId,
+    },
+    CreateInbox {
+        draft: Box<crate::inbox::InboxDraft>,
+        dedupe: Option<String>,
+    },
+    CloseInbox {
+        id: crate::ids::ResourceId,
+        expected_revision: u64,
+        state: InboxClose,
+    },
+}
+impl SystemStoreCall {
+    pub fn validate(&self) -> bool {
+        match self {
+            Self::UpdateArea { set, .. } => crate::areas::AreaField::valid_set(set),
+            Self::DisposeArea {
+                area,
+                disposal: crate::areas::AreaDisposal::MoveTo(target),
+            } => area != target,
+            Self::Adopt { first, areas } => {
+                areas.len() <= crate::spaces::MAX_PROFILE_SPACES
+                    && areas.first() == Some(first)
+                    && areas
+                        .iter()
+                        .enumerate()
+                        .all(|(i, a)| !areas[..i].contains(a))
+            }
+            Self::InboxPage { after, limit, .. } => {
+                (1..=100).contains(limit)
+                    && after
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 2048 && !v.contains('\0'))
+            }
+            Self::CreateInbox { draft, dedupe } => {
+                draft.durable()
+                    && dedupe
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 256 && !v.contains('\0'))
+            }
+            Self::CloseInbox {
+                expected_revision, ..
+            } => *expected_revision > 0,
+            _ => true,
+        }
+    }
+}
+pub enum InboxClose {
+    Answered,
+    Dismissed,
+    Expired,
+}
+pub enum SystemStoreReply {
+    Applied,
+    Areas(Vec<crate::areas::AreaSettings>),
+    Area(crate::areas::AreaSettings),
+    InboxItem(Box<crate::inbox::InboxItem>),
+    InboxPage {
+        items: Vec<crate::inbox::InboxItem>,
+        next: Option<String>,
+    },
+    InboxCounts(crate::inbox::InboxCounts),
+    Error(crate::resources::ResourceError),
+}
+pub type SystemStoreDone = Box<dyn FnOnce(SystemStoreReply) + Send>;
+
 pub trait Store {
     /// Dormant product Work authoring lane. The application selects the profile;
     /// Store independently rejects unregistered/private/deleting profiles.
@@ -354,6 +445,11 @@ pub trait Store {
         done(crate::resources::ResourceResponse::Error {
             error: crate::resources::ResourceError::Unavailable,
         });
+    }
+    fn system_call(&self, _profile: ProfileId, _call: SystemStoreCall, done: SystemStoreDone) {
+        done(SystemStoreReply::Error(
+            crate::resources::ResourceError::Unavailable,
+        ));
     }
     /// Every saved profile avatar, read once at startup. Profiles without a
     /// row are drawn with [`crate::profiles::ProfileAvatar::initial`].
