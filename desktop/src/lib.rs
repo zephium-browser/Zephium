@@ -4325,7 +4325,14 @@ fn execute_command_or(
             rejected_operation()
         };
     }
-    if matches!(id, "desk.switch" | "desk.new") {
+    // A feature switched off has no way in, from any menu, key or launcher.
+    if !app
+        .try_state::<keymap::Keymap>()
+        .is_none_or(|keymap| keymap.offers(id))
+    {
+        return rejected_operation();
+    }
+    if matches!(id, "desk.switch" | "desk.new" | "desk.agent.start") {
         return if mini::focused(app).is_none()
             && try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id)
         {
@@ -4333,13 +4340,6 @@ fn execute_command_or(
         } else {
             rejected_operation()
         };
-    }
-    // A feature switched off has no way in, from any menu, key or launcher.
-    if !app
-        .try_state::<keymap::Keymap>()
-        .is_none_or(|keymap| keymap.offers(id))
-    {
-        return rejected_operation();
     }
     if id == help::DIAGNOSTICS {
         return execute_command(app, "settings.about");
@@ -6590,17 +6590,6 @@ fn build_quit_menu_item(
         .build(handle)
 }
 
-fn build_desk_menu_items(
-    handle: &tauri::AppHandle,
-) -> tauri::Result<[tauri::menu::MenuItem<tauri::Wry>; 2]> {
-    use tauri::menu::MenuItemBuilder;
-
-    Ok([
-        MenuItemBuilder::with_id("desk.switch", menu_text::label("Desks")).build(handle)?,
-        MenuItemBuilder::with_id("desk.new", menu_text::label("New desk")).build(handle)?,
-    ])
-}
-
 /// Page keystrokes never reach privileged chrome, so the Work pane's
 /// dismissal keys are menu items, present in View only while a pane is shown.
 const WORK_PANE_MENU_COMMAND_IDS: [&str; 2] = ["work.pane.close", "work.pane.openInBrowse"];
@@ -6635,14 +6624,13 @@ fn build_menu(
         .show_all_with_text(menu_text::label("Show All"))
         .separator();
     let app_menu = app_menu.item(&build_quit_menu_item(handle)?).build()?;
-    let [desks, new_desk] = build_desk_menu_items(handle)?;
     let file = SubmenuBuilder::new(handle, menu_text::label("File"))
         .item(&item("tab.new")?)
         .item(&item("window.newPrivate")?)
         .item(&item("window.newMini")?)
         .item(&item("note.new")?)
-        .item(&desks)
-        .item(&new_desk)
+        .item(&item("desk.new")?)
+        .item(&item("desk.agent.start")?)
         .item(&item("split.choose")?)
         .separator()
         .item(&item("page.save")?)
@@ -6676,6 +6664,9 @@ fn build_menu(
         .item(&item("theme.dark")?)
         .build()?;
     let view = SubmenuBuilder::new(handle, menu_text::label("View"))
+        .item(&item("desk.switch")?)
+        .item(&item("tool.tasks")?)
+        .separator()
         .item(&item("nav.reload")?)
         .item(&item("nav.hardReload")?)
         .item(&item("nav.stop")?)
@@ -6733,7 +6724,6 @@ fn build_menu(
         .item(&item("tab.above")?)
         .separator()
         .item(&item("tool.notes")?)
-        .item(&item("tool.tasks")?)
         .item(&item("tool.time")?)
         .item(&item("tool.history")?)
         .item(&item("tool.downloads")?)
@@ -7198,7 +7188,9 @@ fn build_profile_menu(
         MenuItemBuilder::with_id("settings.account", menu_text::label("Account…")).build(handle)?;
     let first = PredefinedMenuItem::separator(handle)?;
     let new_tab = item("tab.new")?;
-    let [desks, new_desk] = build_desk_menu_items(handle)?;
+    let today = item("desk.switch")?;
+    let new_task = item("desk.new")?;
+    let new_agent = item("desk.agent.start")?;
     let new_private = item("window.newPrivate")?;
     let sides = private_window::items(handle, &resolved)?;
     let split =
@@ -7221,8 +7213,9 @@ fn build_profile_menu(
         &first,
         &new_tab,
         &new_private,
-        &desks,
-        &new_desk,
+        &today,
+        &new_task,
+        &new_agent,
     ];
     items.extend(private_window::refs(&sides));
     items.extend([
@@ -9525,23 +9518,23 @@ mod tests {
     }
 
     #[test]
-    fn desks_use_menu_actions_without_accelerators() {
+    fn desk_commands_use_the_shared_file_and_view_menus() {
         let source = include_str!("lib.rs");
-        let builder = source
-            .split_once("fn build_desk_menu_items(")
-            .and_then(|(_, rest)| rest.split_once("/// Page keystrokes"))
-            .map(|(body, _)| body)
-            .expect("desk menu item builder");
-        assert!(builder.contains(r#"with_id("desk.switch", menu_text::label("Desks"))"#));
-        assert!(builder.contains(r#"with_id("desk.new", menu_text::label("New desk"))"#));
-        assert!(!builder.contains(".accelerator("));
-        let file = source
-            .split_once("let file = SubmenuBuilder::new")
-            .expect("file menu")
-            .1;
-        assert!(file.starts_with(r#"(handle, menu_text::label("File"))"#));
-        let file = file.split_once(".build()?").expect("built file menu").0;
-        assert!(file.contains(".item(&desks)") && file.contains(".item(&new_desk)"));
+        for (menu, ids) in [
+            ("file", ["desk.new", "desk.agent.start"]),
+            ("view", ["desk.switch", "tool.tasks"]),
+        ] {
+            let body = source
+                .split_once(&format!("let {menu} = SubmenuBuilder::new"))
+                .unwrap()
+                .1
+                .split_once(".build()?")
+                .unwrap()
+                .0;
+            for id in ids {
+                assert!(body.contains(&format!("item(\"{id}\")")));
+            }
+        }
     }
 
     #[test]

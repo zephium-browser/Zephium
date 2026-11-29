@@ -9,8 +9,10 @@ type FoldListener = (area: string) => void;
 let session = $state.raw<WorkEnvironmentSession | null>(null);
 let local = $state.raw<StageFocus>(null);
 const listeners = new SvelteSet<FoldListener>();
-let pendingStart: InstalledAgentV1 | null = null;
-let agentStart: ((agent: InstalledAgentV1) => void) | null = null;
+let pendingTitle = $state<string | null>(null);
+type AgentStart = InstalledAgentV1 | "choose";
+let pendingStart: AgentStart | null = null;
+let agentStart: ((agent: AgentStart) => void) | null = null;
 function readFocus(): StageFocus {
   if (!session) return local;
   const snapshot = session.snapshot;
@@ -32,6 +34,8 @@ class StageProjection {
 }
 const projection = new StageProjection();
 export function bindStage(next: WorkEnvironmentSession | null) {
+  pendingTitle = null;
+  pendingStart = null;
   session = next;
   local = null;
 }
@@ -54,6 +58,7 @@ function change(next: StageFocus) {
           : null,
     );
   } else local = next;
+  pendingTitle = null;
   if (previous?.kind === "task") for (const listener of listeners) listener(previous.area);
 }
 
@@ -61,8 +66,16 @@ export const stage = {
   get focus(): StageFocus {
     return projection.focus;
   },
-  focusTask(area: string): void {
-    if (area.trim()) change({ kind: "task", area });
+  takeTitleEdit(area: string): boolean {
+    if (pendingTitle !== area) return false;
+    pendingTitle = null;
+    return true;
+  },
+  focusTask(area: string, editTitle = false): void {
+    if (!area.trim()) return;
+    change({ kind: "task", area });
+    if (editTitle && projection.focus?.kind === "task" && projection.focus.area === area)
+      pendingTitle = area;
   },
   focusSearch(element: string): void {
     if (!element.trim()) return;
@@ -81,11 +94,11 @@ export const stage = {
   showToday(): void {
     change(null);
   },
-  requestAgentStart(agent: InstalledAgentV1): void {
+  requestAgentStart(agent: AgentStart = "choose"): void {
     if (agentStart) agentStart(agent);
     else pendingStart = agent;
   },
-  onagentstart(listener: (agent: InstalledAgentV1) => void): () => void {
+  onagentstart(listener: (agent: AgentStart) => void): () => void {
     agentStart = listener;
     if (pendingStart) {
       const agent = pendingStart;

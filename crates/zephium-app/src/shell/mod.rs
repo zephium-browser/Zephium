@@ -706,12 +706,21 @@ impl Shell {
             Command::CaptureTabPreview => self.capture_tab_preview(),
             Command::TabPreviewReady { request, bytes } => self.tab_preview_ready(request, bytes),
             Command::ReadTabPreview {
+                restoring,
                 window,
                 tab,
                 revision,
                 done,
             } => {
-                let bytes = self.read_tab_preview(window, tab, revision);
+                let allowed = !restoring
+                    || self.presentation.restoring.contains(&tab)
+                        && self
+                            .windows
+                            .focused()
+                            .is_some_and(|w| w.active == Some(tab));
+                let bytes = allowed
+                    .then(|| self.read_tab_preview(window, tab, revision))
+                    .flatten();
                 let _ = done.send(bytes);
             }
             Command::WorkDocument(submission) => self.work_document(submission),

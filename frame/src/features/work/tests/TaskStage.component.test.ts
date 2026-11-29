@@ -9,6 +9,7 @@ import type {
   WorkEnvironmentSnapshot,
 } from "$shared/ipc/bindings";
 import { provideSessionSource } from "$domain/sessions";
+import { deskTasks } from "$domain/desk-tasks";
 import { stage, WorkEnvironmentSession, type DeskComposer } from "$domain/work-environment";
 import { tabFixture } from "$shared/testing/fixtures";
 import Workspace from "../components/WorkEnvironmentWorkspace.svelte";
@@ -59,6 +60,7 @@ async function workspace(
     areas: [
       { id: "task-a", title: "Alpha" },
       { id: "task-b", title: "Bravo" },
+      { id: "empty", title: "Untitled task" },
     ],
     elements: [
       { id: "tab-a", area: "task-a", reference: { kind: "browser", tab: "a" } },
@@ -391,6 +393,43 @@ test("a fresh empty checklist takes typing focus and is removed and trashed on b
       .toContainEqual(["p", { kind: "acknowledge", request_id: trash()[0]!.request_id }]);
     expect(edit.mock.calls.slice(1).map(([operation]) => operation)).toEqual([remove, remove]);
     await expect.poll(() => screen.container.querySelector("[data-id='block']")).toBeNull();
+  } finally {
+    await dispose();
+  }
+});
+
+test("a new empty task selects its inline title once and keeps its camera on a title click", async () => {
+  const { screen, dispose } = await workspace(fixtureSource([]));
+  const rename = vi.spyOn(deskTasks, "rename").mockResolvedValue(true);
+  try {
+    stage.showToday();
+    const create = vi
+      .spyOn(deskTasks, "create")
+      .mockResolvedValue({ area: "empty", task: "new-task" });
+    await screen.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("button", { name: "New task", exact: true }).click();
+    expect(create).toHaveBeenCalledWith({ title: "Untitled task", select: false });
+    const editor = screen.getByRole("textbox", { name: "Rename" });
+    await expect.element(editor).toHaveFocus();
+    const input = editor.element() as HTMLInputElement;
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, "Untitled task".length]);
+    await userEvent.keyboard("{Escape}");
+    expect(rename).not.toHaveBeenCalled();
+    const title = screen.getByRole("button", { name: "Untitled task", exact: true });
+    await expect.element(title).toBeVisible();
+    await expect.element(screen.getByText(/Add a note, link, page or agent/)).toBeVisible();
+    const viewport = screen.container.querySelector<HTMLElement>(".svelte-flow__viewport")!;
+    const camera = viewport.style.transform;
+    await title.click();
+    expect(viewport.style.transform).toBe(camera);
+    expect(title.element().parentElement?.querySelector("button.done")).toBeTruthy();
+    await title.dblClick();
+    await editor.fill("Review weather");
+    await userEvent.keyboard("{Enter}");
+    expect(rename).toHaveBeenCalledExactlyOnceWith("empty", "Review weather");
+    stage.focusTask("task-b");
+    await expect.element(screen.getByRole("button", { name: "Bravo", exact: true })).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Add a note, link, page or agent");
   } finally {
     await dispose();
   }

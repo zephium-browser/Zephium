@@ -826,7 +826,11 @@
 </script>
 
 <svelte:window
-  onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
+  onpointerdowncapture={(event) => {
+    engaged = !!host?.contains(event.target as Node);
+    if (engaged && event.target instanceof Element && event.target.closest("[data-task-head]"))
+      homed = false;
+  }}
   onkeydown={canvasKeys}
 />
 

@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { IS_MAC } from "$shared/platform";
   import { isComposing } from "$shared/lib/keyboard";
   import { SvelteDate } from "svelte/reactivity";
-  import { tick } from "svelte";
+  import { stage } from "$domain/work-environment";
+  import { tick, untrack } from "svelte";
   import { deskTasks, type DeskTask } from "$domain/desk-tasks";
   import TaskState from "$shared/ui/TaskState";
   import AgentStack from "$shared/ui/AgentStack";
@@ -11,13 +13,16 @@
   import * as m from "$shared/i18n/messages";
   let {
     task,
+    empty,
     ondue,
     onwrite,
   }: {
     task: DeskTask;
+    empty: boolean;
     ondue: (id: string) => void;
     onwrite: (write: () => Promise<boolean>) => void;
   } = $props();
+  const pasteKeys = IS_MAC ? "⌘V" : "Ctrl+V";
   const labels = {
     todo: m.desk_state_todo,
     running: m.desk_state_running,
@@ -33,15 +38,19 @@
     draft = task.title;
     editing = true;
     await tick();
+    input?.focus({ preventScroll: true });
     input?.select();
   }
-  function finish(save: boolean) {
+  $effect(() => {
+    if (stage.takeTitleEdit(task.area)) untrack(() => void rename());
+  });
+  function finish(save: boolean, returnFocus = true) {
     if (!editing) return;
     editing = false;
     const value = draft.trim(),
       area = task.area;
     if (save && value && value !== task.title) onwrite(() => deskTasks.rename(area, value));
-    void tick().then(() => title?.focus({ preventScroll: true }));
+    if (returnFocus) void tick().then(() => title?.focus({ preventScroll: true }));
   }
   function act(id: string) {
     const { area, state } = task;
@@ -73,38 +82,40 @@
 </script>
 
 <header class="head nodrag nopan" data-task-head={task.area}>
-  {#if editing}<input
-      bind:this={input}
-      bind:value={draft}
-      aria-label={m.desk_task_rename()}
-      maxlength="160"
-      onblur={() => finish(true)}
-      onkeydown={(e) => {
-        if (isComposing(e)) return;
-        if (e.key === "Escape" || e.key === "Enter") {
-          e.preventDefault();
-          e.stopPropagation();
-          finish(e.key === "Enter");
-        }
-      }}
-    />
-  {:else}<button
-      class="title"
-      bind:this={title}
-      data-canvas-stop="task-head"
-      ondblclick={rename}
-      onkeydown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void rename();
-        }
-      }}>{task.title}</button
-    >{/if}
-  <div class="meta">
-    <span class="state" data-state={task.state}
-      ><TaskState state={task.state} size={12} />{labels[task.state]()}</span
-    ><AgentStack agents={task.agents} />
-    {#if due}<span class:overdue={due.overdue}>{due.label}</span>{/if}
+  <div class="heading">
+    {#if editing}<input
+        size={Math.max(1, Math.min(40, draft.length))}
+        bind:this={input}
+        bind:value={draft}
+        aria-label={m.desk_task_rename()}
+        maxlength="160"
+        onblur={() => finish(true, false)}
+        onkeydown={(e) => {
+          if (isComposing(e)) return;
+          if (e.key === "Escape" || e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(e.key === "Enter");
+          }
+        }}
+      />
+    {:else}<button
+        class="title"
+        bind:this={title}
+        data-canvas-stop="task-head"
+        onmousedown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
+        }}
+        ondblclick={rename}
+        onkeydown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void rename();
+          }
+        }}>{task.title}</button
+      >{/if}
     <button
       class="done"
       class:filled={task.state === "done"}
@@ -132,12 +143,25 @@
       onselect={act}>{#snippet trigger()}<span class="more">···</span>{/snippet}</Menu
     >
   </div>
+  <div class="meta">
+    <span class="state" data-state={task.state}
+      ><TaskState state={task.state} size={12} />{labels[task.state]()}</span
+    ><AgentStack agents={task.agents} />
+    {#if due}<span class:overdue={due.overdue}>{due.label}</span>{/if}
+  </div>
+  {#if empty}<p>{m.desk_task_empty_hint({ keys: pasteKeys })}</p>{/if}
 </header>
 
 <style>
   .head {
     width: 560px;
     color: var(--color-text);
+  }
+
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .title,
@@ -162,7 +186,11 @@
   }
 
   input {
-    width: 100%;
+    display: block;
+    min-width: 1ch;
+    appearance: none;
+    outline: none;
+    box-shadow: none;
   }
 
   .meta,
@@ -209,7 +237,7 @@
   }
 
   .done {
-    margin-inline-start: auto;
+    flex: none;
     border: 1px solid var(--color-border);
     border-radius: 50%;
     background: transparent;
@@ -221,8 +249,13 @@
     color: var(--color-canvas);
   }
 
-  button:focus-visible,
-  input:focus-visible {
+  p {
+    margin: 4px 0 0;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+  }
+
+  button:focus-visible {
     outline: 2px solid var(--color-ring);
   }
 </style>

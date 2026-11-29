@@ -84,3 +84,40 @@ test("Today moves through the card grid and returns to the field above the first
   await userEvent.keyboard("{ArrowUp}");
   expect(onfield).toHaveBeenCalledOnce();
 });
+
+test("searches count opened pages even when the engine supplied no organic results", async () => {
+  const { screen } = await mount([]);
+  const search = {
+    kind: "pages" as const,
+    id: "one",
+    text: "Tokyo",
+    at: 30,
+    engine: null,
+    results: { state: "unmapped" as const, failure: null, organic: 0, picture: null },
+    also: [],
+    pages: [
+      {
+        id: "p",
+        title: "Tokyo",
+        host: "example.test",
+        tab: null,
+        from: null,
+        icon: null,
+        picture: null,
+      },
+    ],
+  };
+  await screen.rerender({
+    home: {
+      today: {
+        key: "2026-11-29",
+        entries: [search, { ...search, id: "two", text: "Osaka", pages: [] }],
+      },
+      earlier: [],
+    },
+  });
+  await expect.element(screen.getByRole("button", { name: /Tokyo/ })).toHaveTextContent("1 page");
+  expect(screen.getByRole("button", { name: /Osaka/ }).element().textContent).not.toMatch(
+    /results|pages/,
+  );
+});

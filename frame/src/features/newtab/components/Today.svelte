@@ -221,7 +221,13 @@
             >
               <Icon icon={Search01Icon} size={14} />
               <span class="query">{entry.search.text}</span>
-              <span>{m.desk_search_result_count({ count: entry.search.results.organic })}</span>
+              {#if entry.search.pages.length}
+                <span
+                  >{entry.search.pages.length === 1
+                    ? m.desk_pages_one()
+                    : m.desk_pages({ count: entry.search.pages.length })}</span
+                >
+              {/if}
               {#if when}<span>{when}</span>{/if}
             </button>
           {/each}

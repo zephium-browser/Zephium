@@ -97,3 +97,22 @@ test("delivers the pending onboarding request once and routes later requests to 
   expect(next.mock.calls).toEqual([["gemini"]]);
   stop();
 });
+
+test("a newly focused title enters edit once and only in its own task", () => {
+  stage.focusTask("created", true);
+  expect(stage.takeTitleEdit("another")).toBe(false);
+  expect(stage.takeTitleEdit("created")).toBe(true);
+  expect(stage.takeTitleEdit("created")).toBe(false);
+  stage.focusTask("other", true);
+  stage.showToday();
+  expect(stage.takeTitleEdit("other")).toBe(false);
+});
+
+test("a menu start opens the provider chooser once when the stage mounts", () => {
+  stage.requestAgentStart();
+  const listener = vi.fn();
+  const off = stage.onagentstart(listener);
+  off();
+  stage.onagentstart(listener)();
+  expect(listener.mock.calls).toEqual([["choose"]]);
+});

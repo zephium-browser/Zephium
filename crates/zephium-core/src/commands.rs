@@ -193,6 +193,14 @@ pub const REGISTRY: &[CommandSpec] = &[
         mac_only("CmdOrCtrl+Alt+N"),
         Group::File,
     ),
+    command("desk.new", "New Task", Keys::NONE, Group::File),
+    command(
+        "desk.agent.start",
+        "New Agent Session…",
+        Keys::same("CmdOrCtrl+Shift+A"),
+        Group::File,
+    ),
+    command("desk.switch", "Today", Keys::NONE, Group::View),
     command("split.choose", "Split View…", Keys::NONE, Group::File),
     command(
         "page.save",
@@ -693,6 +701,7 @@ pub fn feature_of(id: &str) -> Option<&'static str> {
     match id {
         "work.dictate" | "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
+        "desk.agent.start" => Some("ai"),
         "tool.tasks" | "browser.tasks" => Some("tasks"),
         "tool.time" | "browser.time" | "settings.focus" => Some("time"),
         id if id.starts_with("focus.") => Some("time"),
@@ -1057,6 +1066,27 @@ mod tests {
             validate_binding_on(&resolved, "tab.new", Some("Alt+Left"), Platform::Other),
             Ok(Some("Alt+Left".into()))
         );
+    }
+
+    #[test]
+    fn new_agent_session_has_one_shortcut_on_each_supported_platform() {
+        for platform in [Platform::Mac, Platform::Other] {
+            let entries = resolve_on(&HashMap::new(), platform);
+            let start = entries
+                .iter()
+                .find(|entry| entry.id == "desk.agent.start")
+                .unwrap();
+            assert_eq!(start.title, "New Agent Session…");
+            assert!(start.accelerator.is_some());
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.accelerator == start.accelerator)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(feature_of("desk.agent.start"), Some("ai"));
     }
 
     #[test]

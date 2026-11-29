@@ -309,6 +309,7 @@ pub enum Command {
         bytes: Option<Vec<u8>>,
     },
     ReadTabPreview {
+        restoring: bool,
         window: WindowId,
         tab: ItemId,
         revision: u64,

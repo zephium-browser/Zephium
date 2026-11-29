@@ -4,6 +4,7 @@
 
   let {
     sites,
+    showSites = true,
     above,
     compact = false,
     roomy = false,
@@ -12,6 +13,7 @@
     beside,
   }: {
     sites?: Snippet;
+    showSites?: boolean;
     /** Kept sites that did not fit beside the shelf, in rows over it. */
     above?: Snippet;
     compact?: boolean;
@@ -44,12 +46,12 @@
   <!-- In the row the profile leads; down the rail it closes the column. -->
   <div class="dock-base">
     {#if tools && !compact}<ToolShelf />{#if beside}{@render beside()}{/if}
-      {#if sites}<span class="dock-rule" aria-hidden="true"></span>{/if}{/if}
-    {#if sites}<div class="dock-sites-slot">
+      {#if sites && showSites}<span class="dock-rule" aria-hidden="true"></span>{/if}{/if}
+    {#if sites && showSites}<div class="dock-sites-slot">
         {@render sites()}
       </div>{/if}
-    {#if tools && compact}<span class="dock-rule" aria-hidden="true"
-      ></span>{#if beside}{@render beside()}{/if}<ToolShelf compact {roomy} />{/if}
+    {#if tools && compact}{#if sites && showSites}<span class="dock-rule" aria-hidden="true"
+        ></span>{/if}{#if beside}{@render beside()}{/if}<ToolShelf compact {roomy} />{/if}
     {#if foot}<span class="dock-rule" aria-hidden="true"></span>{@render foot()}{/if}
   </div>
 </footer>

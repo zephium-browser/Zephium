@@ -35,8 +35,8 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import type { DeskScope } from "./desk-chrome-actions";
-  import DeskFold from "./DeskFold.svelte";
-  import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
+  const loadDeskFold = () => import("./DeskFold.svelte");
+  import { loadWakeCover, loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { expanded as sidebarWidth, expandBriefly, isHidden } from "$session/sidebar-mode.svelte";
@@ -459,7 +459,7 @@
       await write(async () => {
         if (!origin || scope !== origin) return false;
         const created = await owner.create({ title: m.desk_task_untitled(), select: false });
-        if (created && scope === origin) openTask(created.area);
+        if (created && scope === origin) openTask(created.area, undefined, true);
         return !!created;
       });
     } finally {
@@ -697,7 +697,6 @@
       if (incognito || introPlain) return;
       deskIntro.replay();
       showToday();
-      if (!tabs.tabs().some((tab) => tab.home)) tabs.open();
     }
     window.addEventListener("zephium:control-reveal", reveal);
     window.addEventListener("zephium:desk-intro-replay", replayIntro);
@@ -708,11 +707,11 @@
   });
   let entering: { area: string; rect: DOMRect } | null = null;
   let flight: Animation | undefined;
-  function openTask(area: string, rect?: DOMRect) {
+  function openTask(area: string, rect?: DOMRect, editTitle = false) {
     visited.set(deskIdentity, currentDay);
     entering = rect && area !== taskArea && !reducedMotion() ? { area, rect } : null;
     bringDesk();
-    stageStore?.focusTask(area);
+    stageStore?.focusTask(area, editTitle);
   }
 
   $effect(() => {
@@ -831,6 +830,7 @@
     const home = tabs.tabs().find((tab) => tab.home);
     if (browserPage.currentPage() !== null) void browserPage.open(null);
     if (home && tabs.activeId() !== home.id) tabs.activate(home.id);
+    else if (!home && !incognito) tabs.open();
   }
   $effect(() => {
     const command = ui.uiCommand();
@@ -912,12 +912,13 @@
     const active = tabs.activeTab();
     return active && !tabs.isListed(active) ? active : null;
   });
-  const capacityTab = $derived.by(() => {
+  const unavailableTab = $derived.by(() => {
     const active = tabs.activeTab();
     const availability = active?.availability?.state;
     return active &&
-      tabs.isListed(active) &&
-      (availability === "waiting_for_capacity" || availability === "blocked_by_capacity")
+      (availability === "restoring" ||
+        (tabs.isListed(active) &&
+          (availability === "waiting_for_capacity" || availability === "blocked_by_capacity")))
       ? active
       : null;
   });
@@ -956,6 +957,10 @@
     untrack(() => {
       if (command.id === "desk.switch" && scope) showToday();
       if (command.id === "desk.new" && scope) void newTask();
+      if (command.id === "desk.agent.start" && scope && preferences.aiEnabled()) {
+        bringDesk();
+        stageStore?.requestAgentStart();
+      }
       if (command.id === "split.choose") chooseSplit();
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
@@ -1079,7 +1084,9 @@
 
 <svelte:window onkeydowncapture={escapeSplit} onkeydown={chromeKeys} />
 {#if folding}{#key folding}{@const origin = folding}
-    <DeskFold {...origin} onfinish={() => folded(origin)} />
+    {#await loadDeskFold().catch(() => folded(origin)) then module}
+      {#if module}<module.default {...origin} onfinish={() => folded(origin)} />{/if}
+    {/await}
   {/key}{/if}
 
 <!-- The player of a tab playing behind the page in front; its code loads the
@@ -1383,7 +1390,11 @@
           onabout={openAbout}
           intro={introNotice}
           {introPlain}
-        /><Dock compact roomy={besideRail}>
+        /><Dock
+          compact
+          roomy={besideRail}
+          showSites={railEssentials.length > 0 || !!tabDrag.draggedId()}
+        >
           {#snippet beside()}{#if tabs.activeSpace()}<SpaceChip compact glyphOnly />{/if}{/snippet}
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
@@ -1392,7 +1403,7 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock>
+        <PrivateBar />{:else}<Dock showSites={favorites.length > 0 || !!tabDrag.draggedId()}>
           {#snippet above()}
             <div
               class="dock-sites"
@@ -1411,6 +1422,9 @@
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
+            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+                {m.essential_move_failed()}
+              </p>{/if}
           {/snippet}
           {#snippet sites()}
             <div
@@ -1433,9 +1447,6 @@
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
-            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-                {m.essential_move_failed()}
-              </p>{/if}
           {/snippet}
           {#snippet beside()}
             {#if tabs.activeSpace()}<SpaceChip
@@ -1474,14 +1485,16 @@
           >
         </div>
       </main>
-    {:else if capacityTab && browserPage.currentPage() === null}
+    {:else if unavailableTab && browserPage.currentPage() === null}
       <main class="internal-stage">
         <LazyView
-          loader={loadTabCapacityState}
+          loader={unavailableTab.availability?.state === "restoring"
+            ? loadWakeCover
+            : loadTabCapacityState}
           loadingLabel={m.surface_loading()}
           failureLabel={m.surface_render_failed()}
           retryLabel={m.surface_retry()}
-          >{#snippet children(View)}<View tab={capacityTab} />{/snippet}</LazyView
+          >{#snippet children(View)}<View tab={unavailableTab} />{/snippet}</LazyView
         >
       </main>
     {:else if tabs.activeTab() && failedPane(tabs.activeTab()!) && browserPage.currentPage() === null}

@@ -1020,14 +1020,17 @@
     }
   });
   let opening: Promise<string | null> | undefined;
-  async function newTask(title: string) {
+  async function newTask(title: string, editTitle = false) {
     const created = await deskTasks.create({ title: clipText(title, 120), select: false });
     if (!created || !inScope()) {
       if (inScope())
-        failed(() => newTask(title).then(Boolean), (session.snapshot?.areas.length ?? 0) >= 64);
+        failed(
+          () => newTask(title, editTitle).then(Boolean),
+          (session.snapshot?.areas.length ?? 0) >= 64,
+        );
       return null;
     }
-    deskStage.focusTask(created.area);
+    deskStage.focusTask(created.area, editTitle);
     return created.area;
   }
   async function ensureArea(title: string = m.desk_task_untitled()) {
@@ -1037,7 +1040,7 @@
   }
   onMount(() => deskStage.onagentstart(startAgent));
 
-  function startAgent(agent: SessionAgent | null) {
+  function startAgent(agent: SessionAgent | "choose" | null) {
     addOpen = false;
     if (agent === "zephium") {
       focusAgent();
@@ -1048,7 +1051,10 @@
       return;
     }
     lifted = null;
-    startSheet = { ...(agent ? { agent } : {}), mode: agent ? "new" : "continue" };
+    startSheet = {
+      ...(agent && agent !== "choose" ? { agent } : {}),
+      mode: agent ? "new" : "continue",
+    };
   }
   $effect(() => {
     const r = controlReveal.session();
@@ -3362,7 +3368,12 @@
 {/snippet}
 {#snippet stageFace(id: string)}
   {#if id === "task-head" && task}<div use:stageEnter>
-      <TaskHead {task} ondue={openTask} onwrite={(op) => void write(op)} />
+      <TaskHead
+        {task}
+        empty={!snapshot?.elements.length && !tiles.length && !noteDraft}
+        ondue={openTask}
+        onwrite={(op) => void write(op)}
+      />
     </div>
     {#if points.length}<svg class="trunk" aria-hidden="true"
         ><path d={trunk} />{#each lanes.filter((l) => l.live) as lane (lane.id)}<svg
@@ -4111,7 +4122,7 @@
       {busy}
       bind:open={addOpen}
       onzoom={() => canvasRef?.resetZoom()}
-      onnew={() => void newTask(m.desk_task_untitled())}
+      onnew={() => void newTask(m.desk_task_untitled(), true)}
       onblock={(kind) => void createBlock(kind)}
       onagent={startAgent}
       onkind={(kind) => (attachKind = kind)}
