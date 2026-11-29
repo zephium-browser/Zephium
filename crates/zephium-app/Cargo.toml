@@ -68,6 +68,7 @@ windows-core = "0.61"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
+zephium-control = { workspace = true, features = ["test-support"] }
 zephium-agent-model-catalog.workspace = true
 zephium-credentials.workspace = true
 serde_json.workspace = true

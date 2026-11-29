@@ -396,7 +396,7 @@ struct ChromeRaise {
 }
 
 impl FakeEngine {
-    fn calls(&self) -> Vec<String> {
+    pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
     fn proxies(&self) -> Vec<Option<String>> {
@@ -2877,6 +2877,16 @@ mod webext;
 mod recent_tabs;
 #[cfg(target_os = "windows")]
 mod webext_windows;
+
+pub(super) fn deferred_control_shell() -> (Shell, ItemId, Arc<FakeEngine>) {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let tab = active_id(&screen);
+    navigate_and_commit(&mut shell, tab, "example.com");
+    shell.handle(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    shell.chrome = Arc::new(AsyncChrome::default());
+    (shell, tab, engine)
+}
 
 pub(super) fn control_shell() -> Shell {
     let (mut shell, _, _) = setup();

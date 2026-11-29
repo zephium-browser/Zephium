@@ -16,6 +16,13 @@ use std::{
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+pub fn pending_execution(access: Access) -> Execution {
+    Execution::new(access)
+}
+pub fn disconnect(execution: &Execution) {
+    execution.withdraw();
+}
+
 struct Row {
     digest: TokenHash,
     sender: watch::Sender<Option<Caller>>,

@@ -148,6 +148,15 @@ impl Registry {
         Ok(rows)
     }
     fn detach(&self, clients: &mut Clients, id: &str) -> Result<Option<Entry>, Error> {
+        if clients.get(id).is_some_and(|entry| {
+            entry
+                .access
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.kind == ClientKind::Session)
+        }) {
+            return Ok(clients.remove(id));
+        }
         if let Some((profile, _, _)) = self
             .store
             .control_active_client(id.into())
@@ -441,6 +450,42 @@ mod tests {
         profiles::ProfileKind,
         session::{PersistedProfile, SessionState},
     };
+
+    #[test]
+    fn stopped_store_cannot_keep_a_session_grant_alive() {
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        let registry = Registry::new(store.clone(), |_| {});
+        let id = ProfileId::generate().to_string();
+        registry.set_profiles(vec![RegularProfile {
+            id: id.clone(),
+            name: "Regular".into(),
+            default: true,
+        }]);
+        let client = zephium_app::agent_sessions::new_id();
+        let digest = TokenHash([9; 32]);
+        let access = registry
+            .register(
+                Caller {
+                    client: client.clone(),
+                    kind: ClientKind::Session,
+                    label: "Session".into(),
+                    profile: registry.regular_profile(&id).unwrap(),
+                    scopes: ScopeSet::agent_session(None),
+                    space: None,
+                    task: None,
+                    session: Some(client.clone()),
+                    permission_tool: false,
+                },
+                digest.clone(),
+            )
+            .unwrap();
+        let connection = registry.authenticate(&digest).unwrap().access;
+        store.shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(2));
+        assert!(store.control_active_client(client.clone()).is_err());
+        registry.revoke(&client).unwrap();
+        assert!(access.borrow().is_none() && connection.borrow().is_none());
+        assert!(registry.authenticate(&digest).is_err());
+    }
 
     #[test]
     fn browser_access_and_revocation_reach_every_authenticated_connection() {

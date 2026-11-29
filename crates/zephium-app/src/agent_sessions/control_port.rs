@@ -36,7 +36,7 @@ fn permit(c: &Caller, right: Right, task: Option<&str>) -> std::result::Result<(
     }
     Ok(())
 }
-fn map(e: R) -> Deny {
+pub(super) fn map(e: R) -> Deny {
     match e {
         R::Private => Deny::Private,
         R::Full | R::Busy => Deny::Busy,
@@ -107,21 +107,12 @@ impl AgentSessions {
                 };
                 let folder =
                     admission::folder(Path::new(p.folder.as_str())).map_err(|_| Error::Invalid)?;
-                self.preflight(owner, &folder, &provider, mode, false)
-                    .await
-                    .map_err(|r| crate::shell::control_actions::error(map(r)))?;
-                let (area, gate) = if let Some(area) = gate.target.task.as_deref() {
-                    (WorkAreaId::parse(area).ok_or(Error::Bound)?, Some(gate))
-                } else {
-                    let task = gate.commit(None).await?;
-                    (
-                        task["id"]
-                            .as_str()
-                            .and_then(WorkAreaId::parse)
-                            .ok_or(Error::Unavailable)?,
-                        None,
-                    )
-                };
+                let area = gate
+                    .target
+                    .task
+                    .as_deref()
+                    .map(|id| WorkAreaId::parse(id).ok_or(Error::Bound))
+                    .transpose()?;
                 let text = p.text.as_str();
                 let start = Start {
                     owner,
@@ -141,9 +132,9 @@ impl AgentSessions {
                     confirm_full_access: false,
                 };
                 let session = self
-                    .launch_checked(start, None, None, gate, None)
+                    .launch_checked(start, None, None, Some((gate, self.clone())), None)
                     .await
-                    .map_err(|r| crate::shell::control_actions::error(map(r)))?;
+                    .map_err(LaunchFailure::control)?;
                 Ok(json!({"session":session}))
             }
             A::AgentsSend(p) => {

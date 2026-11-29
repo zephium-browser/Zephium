@@ -274,6 +274,33 @@ impl Context<'_> {
         }
         Ok(r)
     }
+    pub(super) fn discard_start_task(&self, id: WorkAreaId) -> Result<()> {
+        let desk = self.desk()?;
+        let area = desk
+            .areas
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or(Error::Conflict)?;
+        self.remove_task(&desk, area)
+    }
+    fn remove_task(&self, d: &WorkEnvironmentSnapshot, area: &WorkArea) -> Result<()> {
+        let r = self.linked(area)?;
+        let trashed = self.mutate(ResourceIntent::Trash {
+            id: r.id,
+            expected_revision: r.revision,
+        })?;
+        if let Err(error) = self.edit(d, WorkEnvironmentEdit::RemoveArea { area: area.id }) {
+            let fresh = self.desk()?;
+            if fresh.id != d.id || fresh.areas.iter().any(|a| a.id == area.id) {
+                self.mutate(ResourceIntent::Restore {
+                    id: trashed.id,
+                    expected_revision: trashed.revision,
+                })?;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn create_task(
         &self,
         d: &WorkEnvironmentSnapshot,
@@ -614,22 +641,7 @@ impl Context<'_> {
             }
             Action::TasksDelete(_) => {
                 let area = area()?;
-                let r = self.linked(area)?;
-                let trashed = self.mutate(ResourceIntent::Trash {
-                    id: r.id,
-                    expected_revision: r.revision,
-                })?;
-                if let Err(error) = self.edit(&d, WorkEnvironmentEdit::RemoveArea { area: area.id })
-                {
-                    let fresh = self.desk()?;
-                    if fresh.id != d.id || fresh.areas.iter().any(|a| a.id == area.id) {
-                        self.mutate(ResourceIntent::Restore {
-                            id: trashed.id,
-                            expected_revision: trashed.revision,
-                        })?;
-                        return Err(error);
-                    }
-                }
+                self.remove_task(&d, area)?;
                 Ok(json!({"ok":true}))
             }
             Action::DeskFocus(_) => {

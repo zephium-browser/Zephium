@@ -37,11 +37,17 @@ impl Identity {
             std::env::var_os("HOME").map(|s| PathBuf::from(s).join("Library/Application Support"));
         #[cfg(windows)]
         let base = std::env::var_os("APPDATA").map(PathBuf::from);
-        Ok(base
-            .filter(|b| b.is_absolute())
-            .ok_or_else(untrusted)?
-            .join(self.identifier())
-            .join("control"))
+        self.control_dir_at(&base.ok_or_else(untrusted)?)
+    }
+
+    fn control_dir_at(self, base: &Path) -> io::Result<PathBuf> {
+        if !base.is_absolute() {
+            return Err(untrusted());
+        }
+        let root = base.join(self.identifier());
+        #[cfg(windows)]
+        let root = zephium_core::webview2::resolve_data_root(&root)?;
+        Ok(root.join("control"))
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,6 +117,49 @@ pub async fn connect(id: Identity, d: &Discovery) -> io::Result<BoxStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn cli_reads_desktop_grant_through_a_profile_junction() {
+        use crate::{
+            auth::Token,
+            files::{ControlFiles, GrantFile},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("relocated");
+        let roaming = Path::new("AppData").join("Roaming");
+        let app = real.join(&roaming).join(Identity::Dev.identifier());
+        std::fs::create_dir_all(&app).unwrap();
+        let link = temp.path().join("profile");
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success());
+        let desktop = ControlFiles::open(
+            zephium_core::webview2::resolve_data_root(&app)
+                .unwrap()
+                .join("control"),
+            true,
+        )
+        .unwrap();
+        let id = ulid::Ulid::new().to_string();
+        let grant = desktop
+            .write_grant(&GrantFile {
+                client: id.clone(),
+                token: Token::generate().unwrap(),
+            })
+            .unwrap();
+        let cli = ControlFiles::open(
+            Identity::Dev.control_dir_at(&link.join(roaming)).unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(cli.read_grant(&grant).unwrap().client, id);
+        assert!(cli.read_grant(&temp.path().join(id)).is_err());
+    }
+
     #[test]
     fn pairing_parent_is_only_a_short_display_name() {
         assert_eq!(

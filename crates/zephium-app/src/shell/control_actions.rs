@@ -4,6 +4,7 @@ use crate::{
     ImportDestination,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 use zephium_control::{
     catalog::{types as ct, Action},
     ports::{Caller, ClientKind, Resolution, Target},
@@ -26,9 +27,66 @@ struct Context<'a> {
 }
 
 impl Shell {
-    pub(super) fn control_action(&mut self, req: &ControlCommand) {
+    pub(super) fn control_action(&mut self, req: &Arc<ControlCommand>) {
+        if let Operation::Execute(exec, target) = &req.operation {
+            if self.control_needs_browser_return(&req.action, target) {
+                let admission = exec.prepare(&req.action, target, |caller| {
+                    let ctx = Context::new(self, &req.services, caller, &req.action)?;
+                    if ctx.resolve(&req.action)? != *target {
+                        return Err(Error::Conflict);
+                    }
+                    if ctx.shell.browser_after_return.is_some() {
+                        return Err(Error::Busy);
+                    }
+                    Ok(())
+                });
+                if let Err(e) = admission {
+                    req.finish(Err(e));
+                    return;
+                }
+                self.browser_after_return = Some(Box::new(crate::Command::Control(req.clone())));
+                let result = self.request_browser_return();
+                if result.outcome != zephium_ipc::OperationOutcome::Deferred {
+                    self.browser_after_return = None;
+                    req.finish(Err(Error::Unavailable));
+                }
+                return;
+            }
+        }
         let reply = self.execute_control_command(req);
         req.finish(reply);
+    }
+
+    fn control_needs_browser_return(&self, action: &Action, target: &Target) -> bool {
+        if self.browser_return_ready {
+            return false;
+        }
+        let page = self.active_browser_page().is_some();
+        if matches!(action, Action::SpacesSwitch(_)) {
+            return page;
+        }
+        let Some(id) = target.resource.as_deref().and_then(ItemId::parse) else {
+            return false;
+        };
+        let Some(tab) = self.items.tab(id) else {
+            return false;
+        };
+        let active = self.windows.focused().is_some_and(|w| w.active == Some(id));
+        use zephium_core::item::TabContent;
+        match action {
+            Action::TabsNavigate(_) => page && !self.work_pane_shows(id),
+            Action::TabsClose(_) => {
+                active
+                    && tab.content != TabContent::Web
+                    && !self.is_lone_new_tab(id)
+                    && !self.home_stays(id)
+            }
+            Action::TabsFocus(_) => {
+                page && !(active && tab.content != TabContent::Web
+                    || matches!(tab.content, TabContent::BrowserOwned(_)))
+            }
+            _ => false,
+        }
     }
 
     fn execute_control_command(&mut self, req: &ControlCommand) -> Result<ResultValue> {
@@ -38,14 +96,38 @@ impl Shell {
                     .resolve(&req.action)
                     .map(ResultValue::Target)
             }
-            Operation::Execute(exec, target) | Operation::Mutation(exec, target, _) => {
-                (exec, target)
-            }
+            Operation::Execute(exec, target)
+            | Operation::Start(exec, target, _)
+            | Operation::Mutation(exec, target, _) => (exec, target),
         };
         let caller = exec.caller()?;
         let mut ctx = Context::new(self, &req.services, &caller, &req.action)?;
         if ctx.resolve(&req.action)? != *target {
             return Err(Error::Conflict);
+        }
+        if let Operation::Start(_, _, slot) = &req.operation {
+            if !matches!(req.action, Action::AgentsStart(_)) {
+                return Err(Error::Invalid);
+            }
+            let admit = slot
+                .lock()
+                .expect("control start")
+                .take()
+                .ok_or(Error::Unavailable)?;
+            let area = if let Some(id) = &target.task {
+                zephium_core::work::WorkAreaId::parse(id).ok_or(Error::Invalid)?
+            } else {
+                exec.prepare(&req.action, target, |_| {
+                    let task = ctx.apply(&req.action, target)?;
+                    task["id"]
+                        .as_str()
+                        .and_then(zephium_core::work::WorkAreaId::parse)
+                        .ok_or(Error::Unavailable)
+                })?
+            };
+            return ctx
+                .finish_start(exec, &req.action, target, area, admit)
+                .map(ResultValue::Started);
         }
         exec.commit(&req.action, target, |live| {
             if live.scopes != caller.scopes {
@@ -66,6 +148,32 @@ impl Shell {
 }
 
 impl<'a> Context<'a> {
+    fn finish_start(
+        &self,
+        exec: &zephium_control::ports::Execution,
+        action: &Action,
+        target: &Target,
+        area: zephium_core::work::WorkAreaId,
+        admit: impl FnOnce(
+            zephium_core::work::WorkAreaId,
+            app::StartPermit<'_>,
+        ) -> Result<zephium_agents::StartReceipt>,
+    ) -> Result<zephium_agents::StartReceipt> {
+        let result = exec.prepare(action, target, |_| Ok(())).and_then(|()| {
+            admit(
+                area,
+                app::StartPermit {
+                    execution: exec,
+                    action,
+                    target,
+                },
+            )
+        });
+        if result.is_err() && target.task.is_none() {
+            self.discard_start_task(area)?;
+        }
+        result
+    }
     fn new(
         shell: &'a mut Shell,
         services: &'a Services,
@@ -219,6 +327,22 @@ impl<'a> Context<'a> {
             }
             Action::NotesAppend(p) => self.note_target(&p.note, within, &mut target)?,
             _ => {}
+        }
+        if matches!(
+            a,
+            Action::TabsNavigate(_) | Action::TabsClose(_) | Action::TabsFocus(_)
+        ) && target
+            .resource
+            .as_deref()
+            .and_then(ItemId::parse)
+            .is_some_and(|id| {
+                matches!(
+                    self.shell.residency.discard_probes.get(&id),
+                    Some(super::view_lifecycle::PendingDiscardProbe::Closing { .. })
+                )
+            })
+        {
+            return Err(Error::Busy);
         }
         if matches!(
             a,
@@ -457,6 +581,11 @@ fn applied(d: zephium_ipc::OperationDisposition) -> Result<Value> {
         zephium_ipc::OperationOutcome::Applied | zephium_ipc::OperationOutcome::NoOp => {
             Ok(json!({"ok":true}))
         }
+        zephium_ipc::OperationOutcome::Deferred
+            if d.reason == zephium_ipc::OperationReason::NativeWorkPending =>
+        {
+            Ok(json!({"ok":true}))
+        }
         _ => Err(Error::Unavailable),
     }
 }
@@ -495,6 +624,111 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use zephium_control::catalog::Name;
+    fn fixture(shell: &Shell) -> (Caller, Services) {
+        let profile = shell.windows.focused().unwrap().profile;
+        (
+            Caller {
+                client: "fixture".into(),
+                kind: ClientKind::Cli,
+                label: "Fixture".into(),
+                profile: ct::Profile {
+                    id: profile.to_string(),
+                    name: "Personal".into(),
+                },
+                scopes: zephium_control::ScopeSet::command_line(true),
+                session: None,
+                task: None,
+                space: None,
+                permission_tool: false,
+            },
+            Services {
+                agents: Arc::new(app::Unavailable),
+                visits: Default::default(),
+                resource_changed: Arc::new(|_, _| {}),
+                needs: Arc::new(app::ControlNeeds::new(|_| {})),
+                version: "1".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn withdrawn_taskless_start_rolls_back_before_provider_admission() {
+        let mut shell = super::super::tests::control_shell();
+        let (caller, services) = fixture(&shell);
+        let (_access, rx) = tokio::sync::watch::channel(Some(caller.clone()));
+        let execution = zephium_control::testing::pending_execution(rx);
+        let folder = tempfile::tempdir().unwrap();
+        let action = Name::AgentsStart
+            .parse(json!({"provider":"codex","folder":folder.path(),"text":"Build it"}))
+            .unwrap();
+        let mut ctx = Context::new(&mut shell, &services, &caller, &action).unwrap();
+        let target = ctx.resolve(&action).unwrap();
+        let task = execution
+            .prepare(&action, &target, |_| ctx.apply(&action, &target))
+            .unwrap();
+        let area = zephium_core::work::WorkAreaId::parse(task["id"].as_str().unwrap()).unwrap();
+        assert!(ctx.desk().unwrap().areas.iter().any(|a| a.id == area));
+        assert!(matches!(
+            ctx.finish_start(&execution, &action, &target, area, |_, permit| {
+                zephium_control::testing::disconnect(&execution);
+                permit.admit(|| panic!("withdrawn launch"))
+            }),
+            Err(Error::Unavailable)
+        ));
+        assert!(!ctx.desk().unwrap().areas.iter().any(|a| a.id == area));
+    }
+
+    #[test]
+    fn deferred_navigation_rechecks_execution_and_resolved_document() {
+        for scenario in ["approved", "disconnected", "revoked", "changed"] {
+            let (mut shell, id, engine) = super::super::tests::deferred_control_shell();
+            let (caller, services) = fixture(&shell);
+            let (access, rx) = tokio::sync::watch::channel(Some(caller.clone()));
+            let execution = zephium_control::testing::pending_execution(rx);
+            let action = Name::TabsNavigate
+                .parse(json!({"tab":id,"url":"https://destination.example/"}))
+                .unwrap();
+            let target = Context::new(&mut shell, &services, &caller, &action)
+                .unwrap()
+                .resolve(&action)
+                .unwrap();
+            let (request, mut reply) = ControlCommand::pending(
+                &services,
+                Operation::Execute(execution.clone(), target),
+                action,
+            );
+            shell.handle(crate::Command::Control(request));
+            assert!(matches!(
+                reply.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            match scenario {
+                "disconnected" => zephium_control::testing::disconnect(&execution),
+                "revoked" => {
+                    access.send_replace(None);
+                }
+                "changed" => {
+                    shell.items.set_title(id, "Changed".into());
+                }
+                _ => {}
+            }
+            shell.browser_chrome_restored(shell.browser_return_revision, true);
+            assert_eq!(
+                matches!(reply.try_recv(), Ok(Ok(_))),
+                scenario == "approved"
+            );
+            assert_eq!(
+                engine
+                    .calls()
+                    .iter()
+                    .filter(|call| call.as_str()
+                        == format!("navigate {id} https://destination.example/"))
+                    .count(),
+                usize::from(scenario == "approved"),
+            );
+        }
+    }
+
     #[test]
     fn catalog_links_durable_tasks_and_rejects_stale_and_cross_profile_targets() {
         let mut shell = super::super::tests::control_shell();

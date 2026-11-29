@@ -179,6 +179,23 @@ impl Execution {
         target: &Target,
         apply: impl FnOnce(&Caller) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.authorized(action, target, true, apply)
+    }
+    pub fn prepare<T>(
+        &self,
+        action: &Action,
+        target: &Target,
+        apply: impl FnOnce(&Caller) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.authorized(action, target, false, apply)
+    }
+    fn authorized<T>(
+        &self,
+        action: &Action,
+        target: &Target,
+        commit: bool,
+        apply: impl FnOnce(&Caller) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut state = self.state.lock().unwrap();
         if *state != ExecutionState::Pending {
             return Err(Error::Unavailable);
@@ -186,7 +203,9 @@ impl Execution {
         let access = self.access.borrow();
         let caller = access.as_ref().ok_or(Error::Unauthorized)?;
         action.authorize(caller, target.task.as_deref(), target.session.as_deref())?;
-        *state = ExecutionState::Started;
+        if commit {
+            *state = ExecutionState::Started;
+        }
         apply(caller)
     }
 }

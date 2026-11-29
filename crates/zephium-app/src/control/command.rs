@@ -102,6 +102,20 @@ pub struct Services {
 }
 
 pub type Mutation = Box<dyn FnOnce() -> Result<Value, Error> + Send>;
+pub struct StartPermit<'a> {
+    pub(crate) execution: &'a Execution,
+    pub(crate) action: &'a Action,
+    pub(crate) target: &'a Target,
+}
+impl StartPermit<'_> {
+    pub(crate) fn admit<T>(&self, start: impl FnOnce() -> T) -> Result<T, Error> {
+        self.execution
+            .commit(self.action, self.target, |_| Ok(start()))
+    }
+}
+pub type StartMutation = Box<
+    dyn FnOnce(WorkAreaId, StartPermit<'_>) -> Result<zephium_agents::StartReceipt, Error> + Send,
+>;
 pub struct Gate {
     pub shell: crate::Handle,
     pub services: Services,
@@ -111,6 +125,16 @@ pub struct Gate {
 }
 
 impl Gate {
+    pub(crate) async fn start(
+        self,
+        admit: StartMutation,
+    ) -> Result<zephium_agents::StartReceipt, Error> {
+        let op = Operation::Start(self.execution, self.target, Mutex::new(Some(admit)));
+        match ControlCommand::submit(&self.shell, &self.services, op, self.action).await? {
+            ResultValue::Started(receipt) => Ok(receipt),
+            _ => Err(Error::Unavailable),
+        }
+    }
     pub async fn commit(self, mutation: Option<Mutation>) -> Result<Value, Error> {
         let op = match mutation {
             Some(f) => Operation::Mutation(self.execution, self.target, Mutex::new(Some(f))),
@@ -124,11 +148,13 @@ impl Gate {
 }
 
 pub enum Operation {
+    Start(Execution, Target, Mutex<Option<StartMutation>>),
     Mutation(Execution, Target, Mutex<Option<Mutation>>),
     Resolve(Caller),
     Execute(Execution, Target),
 }
 pub enum ResultValue {
+    Started(zephium_agents::StartReceipt),
     Target(Target),
     Result(Value),
 }
@@ -150,19 +176,30 @@ impl ControlCommand {
             let _ = tx.send(value);
         }
     }
+    pub(crate) fn pending(
+        services: &Services,
+        operation: Operation,
+        action: Action,
+    ) -> (Arc<Self>, oneshot::Receiver<Result<ResultValue, Error>>) {
+        let (tx, rx) = oneshot::channel();
+        (
+            Arc::new(Self {
+                action,
+                operation,
+                services: services.clone(),
+                reply: Mutex::new(Some(tx)),
+            }),
+            rx,
+        )
+    }
     pub async fn submit(
         shell: &crate::Handle,
         services: &Services,
         operation: Operation,
         action: Action,
     ) -> Result<ResultValue, Error> {
-        let (tx, rx) = oneshot::channel();
-        if !shell.dispatch(crate::Command::Control(Arc::new(Self {
-            action,
-            operation,
-            services: services.clone(),
-            reply: Mutex::new(Some(tx)),
-        }))) {
+        let (request, rx) = Self::pending(services, operation, action);
+        if !shell.dispatch(crate::Command::Control(request)) {
             return Err(Error::Busy);
         }
         rx.await.map_err(|_| Error::Unavailable)?

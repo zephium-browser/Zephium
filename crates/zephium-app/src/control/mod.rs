@@ -8,4 +8,5 @@ pub use client_scopes::{client_scopes, scope_labels};
 pub use needs::{ControlNeeds, CONTROL_REQUEST_TIMEOUT};
 
 mod command;
+pub(crate) use command::StartPermit;
 pub use command::{ControlCommand, DeskVisits, Gate, Operation, ResultValue, Services};
