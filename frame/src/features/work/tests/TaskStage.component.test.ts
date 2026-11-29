@@ -136,10 +136,12 @@ async function workspace(
   const release = provideSessionSource(tiles);
   const onfold = vi.fn();
   const oncomposer = vi.fn<(composer: DeskComposer | null) => void>();
+  const onfocusstop = vi.fn<(focus: (id: string) => void) => void>();
   const screen = await render(Workspace, {
     session,
     onfold,
     oncomposer,
+    onfocusstop,
     tabs: [tabFixture({ id: "a", title: "Page A" }), tabFixture({ id: "b", title: "Page B" })],
     spaceName: "Space",
     aiEnabled: true,
@@ -154,6 +156,7 @@ async function workspace(
     onfold,
     oncomposer,
     tiles,
+    focusTile: (id: string) => onfocusstop.mock.lastCall![0](`session:${id}`),
     dispose: async () => {
       await screen.unmount();
       release();
@@ -165,7 +168,7 @@ async function workspace(
 
 test("five session tiles, ask options and a refused answer stay scoped to the displayed task", async () => {
   const source = fixtureSource();
-  const { screen, tiles, onfold, oncomposer, dispose } = await workspace(
+  const { screen, tiles, onfold, oncomposer, focusTile, dispose } = await workspace(
     fixtureSource([...source.tiles()].reverse()),
   );
   try {
@@ -190,13 +193,16 @@ test("five session tiles, ask options and a refused answer stay scoped to the di
     await expect
       .element(screen.getByText("Timed out waiting for the agent handshake."))
       .toBeVisible();
+    focusTile("failure");
     await screen.getByRole("button", { name: "Retry", exact: true }).click();
     expect(tiles.retry).toHaveBeenCalledExactlyOnceWith("failure");
     tiles.answer.mockResolvedValueOnce(false);
+    focusTile("approval");
     await screen.getByRole("button", { name: "Approve" }).click();
     expect(tiles.answer).toHaveBeenCalledWith("approval", "ask", "yes");
     await screen.getByRole("button", { name: "Try again" }).click();
     expect(tiles.answer).toHaveBeenCalledTimes(2);
+    focusTile("work");
     await screen.getByRole("button", { name: "Open work", exact: true }).click();
     await expect.element(screen.getByRole("button", { name: "Close fixture" })).toBeVisible();
     expect(tiles.seen).toHaveBeenCalledWith("work");
