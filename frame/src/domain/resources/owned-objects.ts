@@ -41,6 +41,36 @@ export function blankObject(kind: BlankKind): { title: string; data: ObjectData 
   };
 }
 
+export function emptyObject(data: ObjectData | ObjectRead): boolean {
+  switch (data?.kind) {
+    case "list":
+      return (
+        data.style === "todo" &&
+        Array.isArray(data.items) &&
+        data.items.every(
+          (item) =>
+            typeof item?.title === "string" &&
+            !item.title.trim() &&
+            (item.detail == null || (typeof item.detail === "string" && !item.detail.trim())),
+        )
+      );
+    case "sheet":
+      return (
+        Array.isArray(data.columns) &&
+        Array.isArray(data.rows) &&
+        data.rows.every(
+          (row) =>
+            Array.isArray(row?.cells) &&
+            row.cells.every((cell) => typeof cell === "string" && !cell.trim()),
+        )
+      );
+    case "plan":
+      return data.calendar === true && Array.isArray(data.steps) && data.steps.length === 0;
+    default:
+      return false;
+  }
+}
+
 /** What is kept of an edit: a row still being typed (no words yet) is shown, never written. */
 function kept(data: ObjectData): ObjectData {
   if (data.kind === "list")
