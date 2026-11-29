@@ -2,7 +2,11 @@ use super::{
     resources::{parse, tag},
     *,
 };
-use zephium_core::github::*;
+use zephium_core::{
+    github::*,
+    ports::store::{GithubSnapshot, IncomingGithubChange, SystemStoreReply as Reply, TaskCommit},
+    resources::{ResourceError, ResourceResponse},
+};
 
 pub(super) fn attach(
     db: &Connection,
@@ -99,17 +103,6 @@ pub struct SyncState {
     pub last_comment: Option<String>,
 }
 
-pub struct RemoteUpdate<'a> {
-    pub node: Option<&'a str>,
-    pub title: &'a str,
-    pub state: GithubState,
-    pub state_reason: Option<&'a str>,
-    pub draft: bool,
-    pub author: Option<&'a str>,
-    pub remote_updated: &'a str,
-    pub last_comment: Option<&'a str>,
-    pub synced_ms: i64,
-}
 pub(super) fn enqueue(
     db: &Connection,
     link: &str,
@@ -123,7 +116,101 @@ pub(super) fn enqueue(
             params![link, tag(field)?, value, now],
         )? == 1)
 }
+pub(super) fn update(db: &Connection, id: &str, remote: &GithubSnapshot) -> rusqlite::Result<bool> {
+    if remote.remote_updated.len() > 128 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(db.execute(
+            "UPDATE github_links SET node=?2,title=?3,state=?4,state_reason=?5,draft=?6,author=?7,remote_updated=?8,last_comment=?9,synced_ms=max(?10,coalesce(synced_ms+1,?10)),error=NULL WHERE id=?1 AND (synced_ms IS NULL OR synced_ms<=?10)",
+            params![id, remote.node, remote.title, tag(remote.state)?, remote.state_reason, remote.draft, remote.author, remote.remote_updated, remote.last_comment, remote.synced_ms],
+        )? == 1)
+}
+
+pub(super) fn commit(
+    tx: &rusqlite::Transaction,
+    profile: ProfileId,
+    change: IncomingGithubChange,
+) -> rusqlite::Result<Reply> {
+    let task = change.task.to_string();
+    let link = change.link.to_string();
+    let remote = &change.snapshot;
+    let cursor = tx.query_row(
+        "SELECT remote_updated IS ?3 AND last_comment IS ?4 AND synced_ms IS ?5,
+                remote_updated IS ?6 AND last_comment IS ?7 AND node IS ?8 AND title=?9 AND state IS ?10
+                AND state_reason IS ?11 AND draft=?12 AND author IS ?13 AND error IS NULL
+         FROM github_links WHERE id=?1 AND task=?2 AND EXISTS (
+             SELECT 1 FROM user_resources WHERE id=?2 AND kind='task' AND trashed=0
+         )",
+        params![
+            link, task, change.expected_updated, change.expected_comment, change.expected_synced,
+            remote.remote_updated, remote.last_comment, remote.node, remote.title, tag(remote.state)?,
+            remote.state_reason, remote.draft, remote.author
+        ],
+        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+    ).optional()?;
+    let Some((expected, identical)) = cursor else {
+        return Ok(Reply::Error(ResourceError::NotFound));
+    };
+    let unchanged = || Reply::Resource(Box::new(ResourceResponse::Acknowledged));
+    if !expected {
+        return Ok(if identical {
+            unchanged()
+        } else {
+            Reply::Error(ResourceError::Conflict)
+        });
+    }
+
+    let mut reply = Reply::Applied;
+    if let Some(mut write) = change.write {
+        for (node, entry) in change.comments {
+            let inserted = tx.execute(
+                "INSERT INTO github_seen_comments(task,node) VALUES(?1,?2) ON CONFLICT(task,node) DO NOTHING",
+                params![task, node],
+            )?;
+            if inserted == 1 {
+                write.outcome.activity.push(entry);
+            }
+        }
+        if !write.outcome.activity.is_empty() || !write.outcome.effects.is_empty() {
+            reply = resources::coordination::commit_tasks(tx, profile, TaskCommit {
+                command: None, claim: None, answer: None, writes: vec![write]
+            })?;
+            if !matches!(reply, Reply::Committed(..)) {
+                return Ok(reply);
+            }
+        } else if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND revision=?2 AND kind='task' AND trashed=0)",
+            params![task, write.expected], |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Reply::Error(ResourceError::Conflict));
+        }
+    }
+    if identical && matches!(reply, Reply::Applied) {
+        return Ok(unchanged());
+    }
+    if !update(tx, &link, remote)? {
+        return Ok(Reply::Error(ResourceError::Conflict));
+    }
+    Ok(reply)
+}
+
 impl Database<'_> {
+    pub fn notification_thread(
+        &self,
+        item: zephium_core::ids::ResourceId,
+    ) -> rusqlite::Result<Option<String>> {
+        let thread: Option<String> = self.0.query_row(
+            "WITH notification AS (
+                 SELECT substr(dedupe,4) AS token FROM inbox_items
+                 WHERE id=?1 AND kind='update' AND state='open' AND (expires_ms IS NULL OR expires_ms>?2)
+                   AND json_extract(body,'$.source.kind')='github' AND dedupe GLOB 'gh:*Z'
+             ) SELECT substr(token,1,instr(token,':')-1) FROM notification
+               WHERE julianday(substr(token,instr(token,':')+1)) IS NOT NULL",
+            params![item.to_string(), now_ms()], |r| r.get(0),
+        ).optional()?;
+        Ok(thread.filter(|s| (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())))
+    }
+
     pub fn account(&self) -> rusqlite::Result<Account> {
         self.0.query_row("SELECT state,login,user_id,notifications_modified,poll_s,rate_remaining,rate_reset_ms FROM github_account WHERE id=1", [], |r| {
             Ok(Account {
@@ -168,15 +255,6 @@ impl Database<'_> {
             [id],
             |r| Ok(SyncState { node: r.get(0)?, state_reason: r.get(1)?, remote_updated: r.get(2)?, last_comment: r.get(3)? }),
         ).optional()
-    }
-    pub fn update(&self, id: &str, remote: &RemoteUpdate<'_>) -> rusqlite::Result<bool> {
-        if remote.remote_updated.len() > 128 {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        Ok(self.0.execute(
-            "UPDATE github_links SET node=?2,title=?3,state=?4,state_reason=?5,draft=?6,author=?7,remote_updated=?8,last_comment=?9,synced_ms=?10,error=NULL WHERE id=?1 AND (synced_ms IS NULL OR synced_ms<=?10)",
-            params![id, remote.node, remote.title, tag(remote.state)?, remote.state_reason, remote.draft, remote.author, remote.remote_updated, remote.last_comment, remote.synced_ms],
-        )? == 1)
     }
     pub fn set_error(&self, id: &str, error: GithubError) -> rusqlite::Result<bool> {
         Ok(self.0.execute(

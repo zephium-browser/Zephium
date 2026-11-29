@@ -657,6 +657,7 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM popup_sites;
          DELETE FROM download_sites;
          DELETE FROM app_link_sites;
+         DELETE FROM github_seen_comments;
          DELETE FROM github_outbox;
          DELETE FROM github_links;
          DELETE FROM github_account;
@@ -980,6 +981,7 @@ mod tests {
              INSERT INTO task_activity(task,at_ms,actor,kind,body) VALUES ('00000000000000000000000001',1,'you','comment','{}');
              INSERT INTO task_links(task,id,kind,target,created_ms) VALUES ('00000000000000000000000001','00000000000000000000000009','github','https://github.com/x/y/issues/1',1);
              INSERT INTO github_links(id,task,kind,owner,repo,number) VALUES ('00000000000000000000000009','00000000000000000000000001','issue','x','y',1);
+             INSERT INTO github_seen_comments(task,node) VALUES ('00000000000000000000000001','private-node');
              INSERT INTO github_outbox(link,field,value,queued_ms,next_ms) VALUES ('00000000000000000000000009','comment','private',1,1);
              UPDATE github_account SET login='private',state='connected';
              INSERT INTO inbox_items(id,kind,revision,body,state,created_ms) VALUES ('00000000000000000000000004','result',1,'{}','open',1);"
@@ -1039,6 +1041,7 @@ mod tests {
             "github_account",
             "github_links",
             "github_outbox",
+            "github_seen_comments",
             "history",
             "history_fts",
             "history_fts_config",
@@ -1116,6 +1119,7 @@ mod tests {
             "inbox_items",
             "github_links",
             "github_outbox",
+            "github_seen_comments",
             "github_account",
             "agent_folder_trust",
             "blocker_statistics",

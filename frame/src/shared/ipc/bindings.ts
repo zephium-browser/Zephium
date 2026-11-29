@@ -2769,7 +2769,7 @@ export type GithubBadge = {
 	state: GithubState | null,
 };
 
-export type GithubCallV1 = { kind: "status" } | { kind: "connect_device" } | { kind: "poll_device"; flow: ResourceId } | { kind: "cancel_device"; flow: ResourceId } | { kind: "mark_read"; thread: string } | { kind: "merge"; item: ResourceId; generation: string; option: string; method: GithubMergeMethodV1 } | { kind: "import_gh" } | { kind: "disconnect" } | { kind: "refresh"; task: ResourceId | null } | { kind: "resolve"; link: ResourceId; keep: GithubKeepV1 };
+export type GithubCallV1 = { kind: "status" } | { kind: "connect_device" } | { kind: "poll_device"; flow: ResourceId } | { kind: "cancel_device"; flow: ResourceId } | { kind: "mark_read"; item: ResourceId } | { kind: "merge"; item: ResourceId; generation: string; option: string; method: GithubMergeMethodV1 } | { kind: "import_gh" } | { kind: "disconnect" } | { kind: "refresh"; task: ResourceId | null } | { kind: "resolve"; link: ResourceId; keep: GithubKeepV1 };
 
 export type GithubError = "auth" | "not_found" | "forbidden" | "rate" | "offline" | "invalid";
 

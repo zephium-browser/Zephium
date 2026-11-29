@@ -40,3 +40,11 @@ CREATE TRIGGER remove_github_link AFTER DELETE ON task_links WHEN OLD.kind='gith
     DELETE FROM github_outbox WHERE link=OLD.id;
     DELETE FROM github_links WHERE id=OLD.id;
 END;
+CREATE TABLE github_seen_comments (
+    task TEXT NOT NULL CHECK(length(task)=26),
+    node TEXT NOT NULL CHECK(length(node) BETWEEN 1 AND 64),
+    PRIMARY KEY(task,node)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER remove_github_comments AFTER DELETE ON user_resources WHEN OLD.kind='task' BEGIN
+    DELETE FROM github_seen_comments WHERE task=OLD.id;
+END;

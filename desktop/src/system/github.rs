@@ -1,21 +1,13 @@
 use super::*;
-use zephium_app::system::github_sync::{github_error, GithubSync, RemoteCommit, RemoteTaskChange};
+use zephium_app::system::github_sync::{github_error, GithubSync};
 use zephium_core::github::GithubError;
 use zephium_github::{api::MergeMethod, Error};
-
-struct Inbound;
-impl RemoteCommit for Inbound {
-    fn commit(&self, _: ProfileId, _: RemoteTaskChange<'_>) -> Result<(), Error> {
-        // The cursor must never advance independently of the reducer effects.
-        Err(Error::Unavailable)
-    }
-}
 
 pub(super) fn native(
     profile: ProfileId,
     store: Arc<zephium_store::SqliteStore>,
 ) -> Result<GithubSync, Error> {
-    GithubSync::native(profile, store, Arc::new(Inbound))
+    GithubSync::native(profile, store)
 }
 
 fn broker_error(e: Error) -> GithubErrorV1 {

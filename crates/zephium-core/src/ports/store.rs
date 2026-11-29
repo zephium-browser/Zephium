@@ -326,6 +326,18 @@ pub struct TaskWrite {
     pub finished_turn: Option<[u8; 32]>,
 }
 
+impl TaskWrite {
+    fn valid(&self) -> bool {
+        self.expected
+            .as_deref()
+            .is_none_or(|r| crate::resources::revision(r).is_some())
+            && self.outcome.next.draft.kind() == crate::resources::ResourceKind::Task
+            && self.outcome.next.draft.validate()
+            && self.outcome.effects.len() <= 64
+            && self.outcome.activity.len() <= 64
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TaskAnswer {
     pub item: crate::ids::ResourceId,
@@ -360,7 +372,71 @@ pub struct DueTask {
     pub resume: Option<String>,
 }
 
+pub struct GithubSnapshot {
+    pub node: Option<String>,
+    pub title: String,
+    pub state: crate::github::GithubState,
+    pub state_reason: Option<String>,
+    pub draft: bool,
+    pub author: Option<String>,
+    pub remote_updated: String,
+    pub last_comment: Option<String>,
+    pub synced_ms: i64,
+}
+
+pub struct IncomingGithubChange {
+    pub task: crate::ids::ResourceId,
+    pub link: crate::ids::ResourceId,
+    pub expected_updated: Option<String>,
+    pub expected_comment: Option<String>,
+    pub expected_synced: Option<i64>,
+    pub snapshot: GithubSnapshot,
+    pub write: Option<TaskWrite>,
+    pub comments: Vec<(String, crate::tasks::ActivityEntry)>,
+}
+
+impl IncomingGithubChange {
+    fn valid(&self) -> bool {
+        use crate::tasks::{reducer::TaskEffect, ActivityActor, ActivityKind};
+        let valid_write = self.write.as_ref().is_none_or(|w| {
+            w.valid()
+                && w.expected.is_some()
+                && w.outcome.next.id == self.task
+                && w.finished_turn.is_none()
+                && !w.outcome.deferred()
+                && w.outcome
+                    .activity
+                    .iter()
+                    .all(|entry| matches!(entry.actor, ActivityActor::GitHub { .. }))
+                && w.outcome.effects.iter().all(|effect| {
+                    matches!(
+                        effect,
+                        TaskEffect::Event(_)
+                            | TaskEffect::ArmPickup { .. }
+                            | TaskEffect::ReschedulePickup { .. }
+                            | TaskEffect::Disarm
+                            | TaskEffect::ResolveInbox { .. }
+                            | TaskEffect::ScheduleReminders
+                            | TaskEffect::CreateInbox(_)
+                    )
+                })
+        });
+        (1..=128).contains(&self.snapshot.remote_updated.len())
+            && valid_write
+            && self.comments.len() <= 20
+            && (self.write.is_some() || self.comments.is_empty())
+            && self.comments.iter().all(|(id, entry)| {
+                (1..=64).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='))
+                    && matches!((&entry.actor, &entry.kind),
+                        (ActivityActor::GitHub { login }, ActivityKind::GithubComment { author, body, .. })
+                        if login == author && body.len() <= 4096)
+            })
+    }
+}
+
 pub enum TaskStoreCall {
+    CommitGithub(Box<IncomingGithubChange>),
     TakeSettlements,
     Receipt(Box<crate::resources::ResourceCommand>),
     Links(crate::ids::ResourceId),
@@ -433,24 +509,18 @@ impl SystemStoreCall {
     pub fn validate(&self) -> bool {
         match self {
             Self::Tasks(call) => match call {
+                TaskStoreCall::CommitGithub(c) => c.valid(),
                 TaskStoreCall::Receipt(cmd) => cmd.validate(),
                 TaskStoreCall::Commit(c) => {
                     (1..=20).contains(&c.writes.len())
                         && c.command.as_ref().is_none_or(|cmd| cmd.validate())
                         && c.writes.iter().all(|w| {
-                            w.expected
-                                .as_deref()
-                                .is_none_or(|r| crate::resources::revision(r).is_some())
-                                && w.outcome.next.draft.kind()
-                                    == crate::resources::ResourceKind::Task
-                                && w.outcome.next.draft.validate()
+                            w.valid()
                                 && (w.finished_turn.is_none()
                                     || (c.writes.len() == 1
                                         && c.command.is_none()
                                         && c.claim.is_none()
                                         && c.answer.is_none()))
-                                && w.outcome.effects.len() <= 64
-                                && w.outcome.activity.len() <= 64
                         })
                         && c.answer.as_ref().is_none_or(|a| {
                             a.generation > 0

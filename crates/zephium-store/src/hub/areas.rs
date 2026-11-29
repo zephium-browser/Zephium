@@ -4,7 +4,7 @@ use super::{
 };
 use zephium_core::{
     areas::*,
-    ports::store::{SystemStoreCall as Call, SystemStoreReply as Reply},
+    ports::store::{SystemStoreCall as Call, SystemStoreReply as Reply, TaskStoreCall, TaskWrite},
     resources::*,
 };
 
@@ -29,10 +29,13 @@ impl Hub {
         }
         let owns = |space: SpaceId| self.session_scopes.contains(&(profile, space));
         if let Call::Tasks(task) = call {
-            if let zephium_core::ports::store::TaskStoreCall::Commit(c) = &task {
-                if c.writes.iter().any(|w| !matches!(&w.outcome.next.draft.content,ResourceContent::Task { area, .. } if area.is_none_or(owns))) {
-                    return Reply::Error(ResourceError::NotFound);
-                }
+            let writes: &[TaskWrite] = match &task {
+                TaskStoreCall::Commit(c) => &c.writes,
+                TaskStoreCall::CommitGithub(c) => c.write.as_slice(),
+                _ => &[],
+            };
+            if writes.iter().any(|w| !matches!(&w.outcome.next.draft.content, ResourceContent::Task { area, .. } if area.is_none_or(owns))) {
+                return Reply::Error(ResourceError::NotFound);
             }
             return self
                 .profile_conn(profile)
