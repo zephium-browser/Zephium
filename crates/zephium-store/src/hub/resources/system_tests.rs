@@ -963,3 +963,168 @@ fn empty_profile_areas_are_lazy_scoped_and_revisioned() {
     };
     assert_eq!(areas, vec![updated]);
 }
+
+#[test]
+fn area_picker_pages_and_desk_counts_stay_with_their_owner() {
+    let mut hub = Hub::in_memory().unwrap();
+    let profile = ProfileId::from(1);
+    let space = SpaceId::from(10);
+    hub.registry.insert(profile);
+    hub.session_scopes.insert((profile, space));
+    let db = hub.profile_conn(profile).unwrap();
+    desk(db, 10, 20, 1);
+    desk(db, 10, 21, 1);
+    desk(db, 11, 22, 1);
+    for (n, area, deleted) in [(31, 10, 0), (32, 10, 1), (33, 11, 0), (34, 10, 0)] {
+        db.execute("INSERT INTO projects(id,area,title,state,revision,deleted,created_ms,updated_ms) VALUES(?1,?2,'Ship','active',1,?3,1,1)", params![id(n),id(area),deleted]).unwrap();
+    }
+    assert!(matches!(
+        hub.system_call(profile, Call::DeskCount { space }),
+        Reply::DeskCount(2)
+    ));
+    assert!(matches!(
+        hub.system_call(profile, Call::DeskCount { space: 11.into() }),
+        Reply::Error(ResourceError::NotFound)
+    ));
+    let page = |after, limit| Call::AreaProjects {
+        space,
+        after,
+        limit,
+    };
+    let Reply::AreaProjects { items, next } = hub.system_call(profile, page(None, 1)) else {
+        panic!("first page")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(next, Some(31.into()));
+    let Reply::AreaProjects { items, next } = hub.system_call(profile, page(next, 1)) else {
+        panic!("second page")
+    };
+    assert_eq!(items[0].id, 34.into());
+    assert_eq!(next, None);
+    for call in [page(Some(33.into()), 1), page(None, 0), page(None, 101)] {
+        assert!(matches!(
+            hub.system_call(profile, call),
+            Reply::Error(ResourceError::Invalid)
+        ));
+    }
+    let db = hub.profile_conn(profile).unwrap();
+    let title = format!("P{}Z", "\t".repeat(1022));
+    for n in 50..100 {
+        db.execute(
+            "INSERT INTO projects(id,area,title,revision) VALUES(?1,?2,?3,1)",
+            params![id(n), space.to_string(), title],
+        )
+        .unwrap();
+    }
+    let mut after = None;
+    let mut total = 0;
+    let mut max_bytes = 0;
+    loop {
+        let Reply::AreaProjects { items, next } = hub.system_call(profile, page(after, 100)) else {
+            panic!("bounded page")
+        };
+        let count = items.len();
+        let reply = zephium_ipc::system::AreaReplyV1::Projects { items, next };
+        let bytes = json(&reply).unwrap().len();
+        assert!(bytes <= 65536 && count > 0);
+        max_bytes = max_bytes.max(bytes);
+        total += count;
+        if next.is_none() {
+            break;
+        }
+        after = next;
+    }
+    assert_eq!(total, 52);
+    eprintln!("52 project picker rows: max {max_bytes} bytes");
+}
+
+#[test]
+fn session_working_view_looks_up_only_the_owning_profile() {
+    let mut hub = Hub::in_memory().unwrap();
+    let profile = ProfileId::from(1);
+    let other = ProfileId::from(2);
+    hub.registry.extend([profile, other]);
+    hub.profile_conn(profile).unwrap().execute(
+        "INSERT INTO agent_sessions(id,space,task,provider,program,origin,folder,title,mode,state,created_at,updated_at) VALUES(?1,?2,NULL,'codex','fixture','new','/tmp','Session','edits','{}','0','0')",
+        params![id(30), id(10)]
+    ).unwrap();
+    assert_eq!(
+        hub.session_database(profile)
+            .unwrap()
+            .working_view(&id(30))
+            .unwrap(),
+        Some((id(10), None))
+    );
+    assert_eq!(
+        hub.session_database(other)
+            .unwrap()
+            .working_view(&id(30))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        hub.session_database(profile)
+            .unwrap()
+            .working_view("bad")
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn task_rows_page_large_contexts_and_omit_invalid_destinations() {
+    let mut db = fixture();
+    for n in 1..=30 {
+        seed(&db, n, "open", false, None, "", false);
+    }
+    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    let url = format!("https://example.org/{}", "p".repeat(8000));
+    db.execute(
+        "UPDATE user_resources SET context_url=?1, context_title=?2",
+        params![url, "\"".repeat(1024)],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE user_resources SET context_url='javascript:bad' WHERE id=?1",
+        [id(30)],
+    )
+    .unwrap();
+    let mut query = TaskQuery {
+        view: TaskView::Search,
+        today: "2026-11-29".parse().unwrap(),
+        area: None,
+        project: None,
+        search: String::new(),
+        limit: 100,
+        after: None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    let mut max_bytes = 0;
+    loop {
+        let ResourceResponse::TaskPage(page) = task_query::list(&db, query.clone()).unwrap() else {
+            panic!("task page")
+        };
+        let bytes = json(&page).unwrap().len();
+        assert!(bytes < 65536);
+        max_bytes = max_bytes.max(bytes);
+        pages += 1;
+        for row in page.sections.iter().flat_map(|s| &s.rows) {
+            assert!(seen.insert(row.id));
+            let wire = serde_json::to_value(row).unwrap();
+            assert_eq!(wire["duration"], 25);
+            if row.id == 30.into() {
+                assert!(wire.get("context").is_none());
+            } else {
+                assert_eq!(wire["context"]["url"], url);
+            }
+        }
+        query.after = page.next;
+        if query.after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 30);
+    assert!(pages > 1);
+    eprintln!("30 context rows: {pages} pages, max {max_bytes} bytes");
+}

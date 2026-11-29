@@ -584,6 +584,45 @@ async fn browser_scopes_change_live_and_only_the_person_settles_permission() {
     assert!(matches!(f.rx.recv().await, Some(HostEvent::Session { .. })));
 }
 #[tokio::test]
+async fn disabled_tasks_still_count_this_profiles_agent_and_control_requests() {
+    use zephium_core::inbox::InboxCounts;
+    let f = Fixture::with_issuer(Arc::new(Issuer::default()));
+    f.trust();
+    let mut start = f.start(None);
+    start.provider = ProviderSel::Claude;
+    let id = f.s.start(start).await.unwrap();
+    let store: crate::SharedStore = f.s.store.clone();
+    let sys = crate::system::ProfileSystem {
+        store: &store,
+        profile: f.owner.profile,
+    };
+    assert!(store.set_app_setting("tasks.enabled".into(), "false".into()));
+    let controls = crate::control::ControlNeeds::new(|_| {});
+    let card = || zephium_ipc::control::ControlConfirmV1 {
+        id: new_id(),
+        client_label: "Tool".into(),
+        action_label: "Confirm".into(),
+        detail: "Apply?".into(),
+        danger: false,
+        created_at: now(),
+    };
+    let _mine = controls.confirm(f.owner.profile, new_id(), card()).unwrap();
+    let _foreign = controls
+        .confirm(ProfileId::generate(), new_id(), card())
+        .unwrap();
+    let grant = GrantId(id);
+    let input = serde_json::json!({"name":"file"});
+    let _ask = f.s.permission_request(&grant, "read", &input);
+    let expected = InboxCounts {
+        needs_you: 2,
+        ..Default::default()
+    };
+    assert_eq!(sys.inbox_counts(&controls, &f.s).unwrap(), expected);
+    controls.expire(std::time::Instant::now() + Duration::from_secs(3600));
+    assert_eq!(sys.inbox_counts(&controls, &f.s).unwrap().needs_you, 1);
+}
+
+#[tokio::test]
 async fn provider_request_pauses_a_pair_and_keeps_native_option_order() {
     let mut f = Fixture::new();
     f.trust();
@@ -1175,7 +1214,7 @@ async fn task_worker_picks_up_folds_confirms_and_finishes_once() {
         .await;
         f.s.apply(&id, SessionEvent::State(State::Ready { awake: true }))
             .unwrap();
-        let counts = sys.inbox_counts().unwrap();
+        let counts = sys.durable_inbox_counts().unwrap();
         assert_eq!((counts.results, counts.needs_you), (1, u32::from(review)));
         let result = sys
             .inbox_items(Some(InboxKind::Result), None, 10)
@@ -1208,7 +1247,7 @@ async fn task_worker_picks_up_folds_confirms_and_finishes_once() {
             f.s.apply(&id, SessionEvent::State(State::Stopped(StopReason::Person)))
                 .unwrap();
             wait_for_state(&mut events, task, TaskState::Done).await;
-            assert_eq!(sys.inbox_counts().unwrap().needs_you, 0);
+            assert_eq!(sys.durable_inbox_counts().unwrap().needs_you, 0);
         } else {
             let record = sys.record(&task.to_string()).unwrap();
             let cmd = ResourceCommand {

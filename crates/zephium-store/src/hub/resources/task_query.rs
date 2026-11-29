@@ -33,7 +33,7 @@ pub(super) fn overview(db: &Connection, today: &str) -> rusqlite::Result<Resourc
 const COLUMNS:&str="u.id,u.revision,u.title,u.status,u.task_owner,u.task_area,p.id,p.title,
     u.task_priority,u.due_date,u.due_time,u.task_deadline,u.task_repeat,u.task_next,u.task_steps_done,u.task_steps,
     g.kind,g.state,u.task_done_by,u.task_completed_at,u.updated_at,u.sort_key,u.task_agent,u.task_has_reminders,u.task_duration,
-    ifnull(u.task_pickup_ms<=unixepoch('subsec')*1000,0)";
+    ifnull(u.task_pickup_ms<=unixepoch('subsec')*1000,0),u.context_url,u.context_title";
 const JOINS:&str="LEFT JOIN projects p ON p.id=u.task_project
     LEFT JOIN github_links g ON g.id=(SELECT id FROM github_links WHERE task=u.id ORDER BY id LIMIT 1)";
 fn agent_label(provider: AgentProviderKind, acp_agent: Option<String>) -> AgentLabel {
@@ -95,6 +95,16 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         agent: agent.map(|a| agent_label(a.provider, a.acp_agent)),
         reminder: r.get::<_, Option<bool>>(23)?.unwrap_or(false),
         duration: r.get(24)?,
+        context: match (
+            r.get_ref(26)?.as_str_or_null()?,
+            r.get_ref(27)?.as_str_or_null()?,
+        ) {
+            (Some(url), Some(title)) if TaskContext::valid_page(url, title) => Some(TaskContext {
+                url: url.to_owned(),
+                title: title.to_owned(),
+            }),
+            _ => None,
+        },
         live: queued.then(|| LiveAgent {
             state: AgentPhase::Planning,
             line: String::new(),
@@ -117,6 +127,13 @@ fn row_byte_bound(row: &TaskRow) -> usize {
                 .sum::<usize>()
     }
     512 + text(&row.title)
+        + row.duration.map_or(0, |minutes| {
+            r#","duration":"#.len() + 1 + minutes.checked_ilog10().unwrap_or(0) as usize
+        })
+        + row
+            .context
+            .as_ref()
+            .map_or(0, |c| 32 + text(&c.title) + text(&c.url))
         + row.sort_key.as_deref().map_or(0, text)
         + row.next_action.as_deref().map_or(0, text)
         + row.completed_at.as_deref().map_or(0, text)

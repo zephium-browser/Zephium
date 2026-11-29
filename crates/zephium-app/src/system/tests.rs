@@ -406,7 +406,7 @@ fn disabled_tasks_hide_persisted_pages_and_reject_malformed_cursors() {
     assert!(
         matches!(reply.recv().unwrap(),ResourceResponse::TaskPage(p) if p.sections.is_empty() && p.next.is_none())
     );
-    assert_eq!(sys.inbox_counts().unwrap(), Default::default());
+    assert_eq!(sys.durable_inbox_counts().unwrap(), Default::default());
     assert_eq!(
         sys.inbox_page(None, Some("x"), 100, &[]),
         Err(InboxErrorV1::Invalid)
@@ -769,14 +769,14 @@ fn pickup_failures_settle_as_decisions_and_busy_retries_are_bounded() {
                 };
                 assert!(t >= now() - 1000 + 30_000);
                 at = t;
-                assert_eq!(sys.inbox_counts().unwrap().needs_you, 0);
+                assert_eq!(sys.durable_inbox_counts().unwrap().needs_you, 0);
             }
         }
         assert!(matches!(
             sys.task_store(Q::Earliest(TaskClock::Pickup)),
             Ok(Reply::Earliest(None))
         ));
-        assert_eq!(sys.inbox_counts().unwrap().needs_you, 1);
+        assert_eq!(sys.durable_inbox_counts().unwrap().needs_you, 1);
         let row = sys.detail(&task.to_string()).unwrap().row;
         assert_eq!(
             row.status,
@@ -857,7 +857,7 @@ fn recovery_never_restarts_an_interrupted_task_and_live_asks_fold_across_its_ses
         sys.detail(&task.to_string()).unwrap().row.status,
         TaskState::NeedsYou
     );
-    assert_eq!(sys.inbox_counts().unwrap().needs_you, 1);
+    assert_eq!(sys.durable_inbox_counts().unwrap().needs_you, 1);
     assert!(
         matches!(sys.task_store(Q::Recover{after:String::new()}),Ok(Reply::Recover(r)) if r.is_empty())
     );
@@ -916,7 +916,7 @@ fn recovery_never_restarts_an_interrupted_task_and_live_asks_fold_across_its_ses
     sys.fold_home(task, &state, None, None, &mut prior, false)
         .unwrap();
     assert_eq!(sys.record(&task.to_string()).unwrap().revision, revision);
-    assert_eq!(sys.inbox_counts().unwrap().results, 1);
+    assert_eq!(sys.durable_inbox_counts().unwrap().results, 1);
 }
 
 #[test]
@@ -1051,4 +1051,124 @@ fn page_capture_commits_the_github_link_once_with_the_task() {
     assert_eq!(detail.links.len(), 1);
     assert_eq!(detail.links[0].kind, LinkKind::Github);
     assert_eq!(detail.links[0].target, url);
+}
+
+#[test]
+fn github_update_answers_commit_the_task_link_and_close_together() {
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let update = |url: &str, effect| {
+        let draft = InboxDraft {
+            kind: InboxKind::Update,
+            reason: None,
+            source: InboxSource::GitHub {
+                repo: "org/repo".into(),
+                author: None,
+            },
+            area: Some(1.into()),
+            area_name: None,
+            task: None,
+            task_title: None,
+            title: "Review the change".into(),
+            detail: url.into(),
+            untrusted: true,
+            danger: false,
+            options: vec![inbox::option(
+                "answer",
+                OptionLabel::MakeTask,
+                Tone::Neutral,
+                AnswerClass::Neutral,
+                effect,
+            )],
+            recommendation: None,
+            group: None,
+            created_at: 1,
+            expires_at: None,
+        };
+        let Reply::InboxItem(item) = sys
+            .system(Call::CreateInbox {
+                draft: Box::new(draft),
+                dedupe: None,
+            })
+            .unwrap()
+        else {
+            panic!("update")
+        };
+        let InboxId::Durable(id) = item.id else {
+            panic!("durable")
+        };
+        id
+    };
+    let make = InboxEffect::MakeTaskFromUpdate;
+    let url = "https://github.com/org/repo/pull/1";
+    let id = update(url, make.clone());
+    assert_eq!(
+        sys.durable_answer(id, "2", "answer", false),
+        Err(InboxErrorV1::Stale)
+    );
+    sys.durable_answer(id, "1", "answer", false).unwrap();
+    assert!(sys.durable_answer(id, "1", "answer", false).is_err());
+    let ResourceResponse::TaskPage(page) = sys
+        .resource(ResourceCall::ListTasks {
+            query: TaskQuery {
+                view: TaskView::Area,
+                today: today(),
+                area: Some(1.into()),
+                project: None,
+                search: String::new(),
+                after: None,
+                limit: 100,
+            },
+        })
+        .unwrap()
+    else {
+        panic!("page")
+    };
+    let rows = page
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    let task = rows[0].id;
+    let detail = || sys.detail(&task.to_string()).unwrap();
+    assert_eq!(detail().links[0].target, url);
+    assert_eq!(rows[0].title, "Review the change");
+    assert!(matches!(
+        sys.record(&task.to_string()).unwrap().draft.content,
+        ResourceContent::Task {
+            origin: TaskOrigin::GitHub,
+            ..
+        }
+    ));
+    let linked = update(
+        "https://github.com/org/repo/issues/2",
+        InboxEffect::LinkUpdateTo { task },
+    );
+    sys.durable_answer(linked, "1", "answer", false).unwrap();
+    let picked = update("https://github.com/org/repo/issues/3", make.clone());
+    assert!(sys.link_update_to(picked, "1", 999.into()).is_err());
+    sys.link_update_to(picked, "1", task).unwrap();
+    assert_eq!(detail().github.len(), 3);
+    let revision = detail().row.revision;
+    let duplicate = update(url, make.clone());
+    assert!(sys.durable_answer(duplicate, "1", "answer", false).is_err());
+    assert_eq!(sys.durable_item(duplicate).unwrap().generation, "1");
+    assert_eq!(detail().row.revision, revision);
+    for url in ["file:///tmp/1", "https://github.com/other/repo/issues/1"] {
+        let id = update(url, make.clone());
+        assert_eq!(
+            sys.durable_answer(id, "1", "answer", false),
+            Err(InboxErrorV1::Invalid)
+        );
+        assert!(sys.durable_item(id).is_ok());
+    }
+    assert!(store.set_app_setting("tasks.enabled".into(), "false".into()));
+    assert_eq!(
+        sys.link_update_to(duplicate, "1", task),
+        Err(InboxErrorV1::NotFound)
+    );
 }

@@ -32,6 +32,42 @@ fn read(db: &Connection, id: &str) -> rusqlite::Result<Option<Project>> {
     )
     .optional()
 }
+pub(super) fn picker(
+    db: &Connection,
+    space: SpaceId,
+    after: Option<ResourceId>,
+    limit: u16,
+) -> rusqlite::Result<zephium_core::ports::store::SystemStoreReply> {
+    use zephium_core::ports::store::SystemStoreReply as Reply;
+    let space = space.to_string();
+    let after = after.map(|id| id.to_string());
+    if let Some(id) = &after {
+        if !db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND area=?2)")?
+            .query_row(params![id, space], |r| r.get::<_, bool>(0))?
+        {
+            return Ok(Reply::Error(ResourceError::Invalid));
+        }
+    }
+    let mut stmt = db.prepare_cached("SELECT id,title FROM projects WHERE area=?1 AND deleted=0 AND id>ifnull(?2,'') ORDER BY id LIMIT ?3")?;
+    let mut rows = stmt.query(params![space, after, limit + 1])?;
+    let mut items: Vec<ProjectRef> = vec![];
+    let mut bytes = 0;
+    let mut next = None;
+    while let Some(row) = rows.next()? {
+        let project = ProjectRef {
+            id: parse(row.get(0)?)?,
+            title: row.get(1)?,
+        };
+        bytes += resources::json(&project)?.len() + 1;
+        if items.len() == usize::from(limit) || bytes > 64 * 1024 - 128 {
+            next = items.last().map(|p| p.id);
+            break;
+        }
+        items.push(project);
+    }
+    Ok(Reply::AreaProjects { items, next })
+}
 pub(super) fn summaries(db: &Connection) -> rusqlite::Result<Vec<ProjectSummary>> {
     let mut stmt = db.prepare(&format!("SELECT {COLUMNS} FROM projects WHERE deleted=0 AND area IS NOT NULL ORDER BY sort_key IS NULL,sort_key,title COLLATE NOCASE,id"))?;
     let mut counts = db.prepare_cached("SELECT count(*) FILTER(WHERE completed=0),count(*) FILTER(WHERE status='done'),count(*) FILTER(WHERE status='needs_you'),count(*) FILTER(WHERE status='running') FROM user_resources WHERE task_project=?1 AND trashed=0")?;

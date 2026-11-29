@@ -24,6 +24,15 @@ pub const MAX_SYSTEM_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_SYSTEM_PAGE_ROWS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AgentWorkingViewV1 {
+    pub profile: ProfileId,
+    pub space: SpaceId,
+    pub session: ResourceId,
+    pub area: Option<ResourceId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AreaCallV1 {
     List,
@@ -35,6 +44,14 @@ pub enum AreaCallV1 {
         expected_revision: String,
         set: Vec<AreaFieldV1>,
     },
+    DeskCount {
+        space: SpaceId,
+    },
+    Projects {
+        space: SpaceId,
+        after: Option<ResourceId>,
+        limit: u16,
+    },
     PickFolder {
         space: SpaceId,
     },
@@ -43,6 +60,9 @@ pub enum AreaCallV1 {
 impl AreaCallV1 {
     pub fn validate(&self) -> bool {
         match self {
+            Self::Projects { limit, .. } => {
+                (1..=MAX_SYSTEM_PAGE_ROWS).contains(&usize::from(*limit))
+            }
             Self::Update {
                 expected_revision,
                 set,
@@ -77,11 +97,28 @@ pub struct AreaCountsV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AreaReplyV1 {
-    Areas { items: Vec<AreaV1> },
-    Area { area: AreaV1 },
-    Applied { area: AreaV1 },
-    Folder { folder: FolderConnection },
-    Error { error: AreaErrorV1 },
+    Areas {
+        items: Vec<AreaV1>,
+    },
+    Area {
+        area: AreaV1,
+    },
+    Applied {
+        area: AreaV1,
+    },
+    DeskCount {
+        count: u32,
+    },
+    Projects {
+        items: Vec<zephium_core::tasks::ProjectRef>,
+        next: Option<ResourceId>,
+    },
+    Folder {
+        folder: FolderConnection,
+    },
+    Error {
+        error: AreaErrorV1,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -110,6 +147,11 @@ pub enum InboxCallV1 {
         generation: String,
         option: OptionId,
     },
+    LinkUpdateTo {
+        item: ResourceId,
+        generation: String,
+        task: ResourceId,
+    },
     Preview {
         line: String,
         scope: Vec<InboxId>,
@@ -132,6 +174,9 @@ impl InboxCallV1 {
                     && after.as_deref().is_none_or(|s| valid_key(s, 1024))
             }
             Self::Counts => true,
+            Self::LinkUpdateTo {
+                item, generation, ..
+            } => valid_generation(&InboxId::Durable(*item), generation),
             Self::Answer {
                 item,
                 generation,
@@ -390,6 +435,7 @@ pub struct SystemChangedV1 {
     pub profile: ProfileId,
     pub topics: Vec<SystemTopicV1>,
     pub counts: Option<InboxCountsV1>,
+    // Null when Tasks is off, neither tasks nor projects changed, or counts could not be read.
     pub today: Option<TaskCountsLiteV1>,
 }
 
@@ -443,6 +489,27 @@ mod tests {
         let mut malformed = request;
         malformed["today"] = json!("2026-02-29");
         assert!(serde_json::from_value::<CaptureParseV1>(malformed).is_err());
+    }
+
+    #[test]
+    fn picker_requests_reject_malformed_ids_and_unbounded_pages() {
+        let id = ResourceId::from(1);
+        let page = |after, limit| {
+            serde_json::from_value::<AreaCallV1>(
+                json!({"kind":"projects","space": id, "after":after,"limit":limit}),
+            )
+        };
+        assert!(page(None, 100).unwrap().validate());
+        assert!(!page(None, 101).unwrap().validate());
+        assert!(page(Some("bad"), 1).is_err());
+        let link = |generation, task| {
+            serde_json::from_value::<InboxCallV1>(
+                json!({"kind":"link_update_to","item":id,"generation":generation,"task":task}),
+            )
+        };
+        assert!(link("1", id.to_string()).unwrap().validate());
+        assert!(!link("01", id.to_string()).unwrap().validate());
+        assert!(link("1", "bad".into()).is_err());
     }
 
     #[test]

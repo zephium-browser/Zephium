@@ -121,6 +121,13 @@ impl Database<'_> {
         folders.collect()
     }
 
+    pub fn working_view(&self, session: &str) -> Result<Option<(String, Option<String>)>> {
+        self.0
+            .prepare_cached("SELECT space,task FROM agent_sessions WHERE id=?1")?
+            .query_row([session], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+    }
+
     pub fn list(&self, space: &str) -> Result<Vec<Record>> {
         let mut statement = self.0.prepare(
             "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,

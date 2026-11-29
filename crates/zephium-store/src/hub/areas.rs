@@ -56,7 +56,10 @@ impl Hub {
                     .map(Reply::Areas)
                     .unwrap_or(Reply::Error(ResourceError::Unavailable));
             }
-            Call::GetArea { space } | Call::UpdateArea { space, .. } => owns(*space),
+            Call::GetArea { space }
+            | Call::DeskCount { space }
+            | Call::AreaProjects { space, .. }
+            | Call::UpdateArea { space, .. } => owns(*space),
             Call::DisposeArea { area, disposal } => {
                 owns(*area)
                     && match disposal {
@@ -204,6 +207,15 @@ pub(super) fn move_tasks(db: &Connection, movement: Move) -> rusqlite::Result<()
 pub(super) fn run(db: &mut Connection, call: Call) -> rusqlite::Result<Reply> {
     let tx = db.transaction()?;
     let reply = match call {
+        Call::DeskCount { space } => Reply::DeskCount(
+            tx.prepare_cached("SELECT count(*) FROM work_environments WHERE space_id=?1")?
+                .query_row([space.to_string()], |r| r.get(0))?,
+        ),
+        Call::AreaProjects {
+            space,
+            after,
+            limit,
+        } => projects::picker(&tx, space, after, limit)?,
         Call::GetArea { space } => Reply::Area(settings(&tx, space)?),
         Call::UpdateArea {
             space,

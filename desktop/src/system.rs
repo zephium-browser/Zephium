@@ -317,31 +317,21 @@ pub(super) fn forward_events(app: &AppHandle) {
                 }
             }
             if let Some(change) = change.filter(|c| scope_for(state.scope(), c.profile).is_ok()) {
-                super::emit_to_privileged(&app, MAIN_LABEL, "zephium:system-changed", &change);
+                super::emit_to_privileged(&app, MAIN_LABEL, SystemChanged::NAME, &change);
             }
         }
     });
 }
 
 fn inbox_counts(app: &AppHandle, profile: ProfileId) -> Option<InboxCountsV1> {
-    if app
-        .try_state::<super::keymap::Keymap>()
-        .is_some_and(|keymap| !keymap.offers("tool.inbox"))
-    {
-        return Some(InboxCountsV1::default());
-    }
     let store = store()?;
     let control = app.try_state::<Arc<ControlState>>()?;
-    let mut counts = ProfileSystem {
+    ProfileSystem {
         store: &store,
         profile,
     }
-    .inbox_counts()
-    .ok()?;
-    counts.needs_you = counts.needs_you.saturating_add(
-        (control.needs.inbox(profile).len() + control.agents.inbox(profile).len()) as u32,
-    );
-    Some(counts)
+    .inbox_counts(&control.needs, &control.agents)
+    .ok()
 }
 
 fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChangedV1 {
@@ -363,14 +353,14 @@ fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChanged
         store: &store,
         profile,
     };
+    if bits & topic_bit(Inbox) != 0 {
+        change.counts = inbox_counts(app, profile);
+    }
     if app
         .try_state::<super::keymap::Keymap>()
         .is_some_and(|keymap| !keymap.offers("tool.tasks"))
     {
         return change;
-    }
-    if bits & topic_bit(Inbox) != 0 {
-        change.counts = inbox_counts(app, profile);
     }
     if bits & (topic_bit(Tasks) | topic_bit(Projects)) != 0 {
         change.today = local_date().and_then(|today| {
@@ -600,6 +590,98 @@ async fn pick_folder(
         return Err(AreaErrorV1::Invalid);
     }
     Ok(folder)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn open_agent_working_view(
+    caller: WebviewWindow,
+    expected_profile: String,
+    session: ResourceId,
+) -> Result<AgentWorkingViewV1, ResourceError> {
+    let scope = caller_scope(
+        &caller,
+        CallerPolicy::Main,
+        "open_agent_working_view",
+        &expected_profile,
+    )?;
+    let permit = permit()?;
+    let app = caller.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let store = super::APP_STORE.get().ok_or(ResourceError::Unavailable)?;
+        use zephium_core::ports::store::Store;
+        if !zephium_core::preferences::ai_enabled(|key| store.app_setting(key)) {
+            return Err(ResourceError::AgentsOff);
+        }
+        let location = store
+            .agent_sessions(scope.profile, move |db| {
+                db.working_view(&session.to_string())
+            })
+            .map_err(|_| ResourceError::Unavailable)?
+            .ok_or(ResourceError::NotFound)?;
+        let current = current_scope(&app, scope.profile)?;
+        let target = working_view_target(&current, session, location)?;
+        super::try_emit_to_privileged(&app, MAIN_LABEL, "zephium:control-reveal", &target)
+            .then_some(target)
+            .ok_or(ResourceError::Unavailable)
+    })
+    .await
+    .map_err(|_| ResourceError::Unavailable)?
+}
+
+fn working_view_target(
+    scope: &Scope,
+    session: ResourceId,
+    (space, area): (String, Option<String>),
+) -> Result<AgentWorkingViewV1, ResourceError> {
+    if !scope.spaces.iter().any(|view| view.id == space) {
+        return Err(ResourceError::NotFound);
+    }
+    Ok(AgentWorkingViewV1 {
+        profile: scope.profile,
+        space: SpaceId::parse(&space).ok_or(ResourceError::Invalid)?,
+        session,
+        area: area
+            .map(|id| ResourceId::parse(&id).ok_or(ResourceError::Invalid))
+            .transpose()?,
+    })
+}
+
+fn settings_section(section: &str) -> Option<&str> {
+    match section {
+        "agents" => Some("ai"),
+        "general" | "appearance" | "tabs" | "newtab" | "search" | "privacy" | "focus"
+        | "performance" | "profiles" | "work" | "ai" | "skills" | "memory" | "sites" | "mcp"
+        | "features" | "shortcuts" | "about" | "account" | "connections" => Some(section),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) fn open_settings_section(
+    caller: WebviewWindow,
+    expected_profile: String,
+    section: String,
+) -> Result<zephium_ipc::OperationAdmission, ResourceError> {
+    caller_scope(
+        &caller,
+        CallerPolicy::Main,
+        "open_settings_section",
+        &expected_profile,
+    )?;
+    let section = settings_section(&section).ok_or(ResourceError::Invalid)?;
+    let app = caller.app_handle();
+    if !super::try_emit_to_privileged(
+        app,
+        MAIN_LABEL,
+        super::EVENT_UI,
+        &format!("settings.section.{section}"),
+    ) {
+        return Err(ResourceError::Unavailable);
+    }
+    Ok(super::execute_command(app, "browser.settings"))
 }
 
 #[tauri::command]
@@ -968,6 +1050,55 @@ fn task_sessions(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn system_changed_event_matches_the_frame_listener() {
+        assert!(crate::frame_sources::SRC_SHARED_IPC_NATIVE_EVENTS_TS
+            .lines()
+            .any(|line| line.trim() == format!("systemChanged: \"{}\",", SystemChanged::NAME)));
+    }
+
+    #[test]
+    fn working_view_requires_a_current_area_and_valid_desk_area() {
+        let space = SpaceId::from(2);
+        let target = Scope {
+            profile: 1.into(),
+            private: false,
+            spaces: vec![serde_json::from_value(json!({
+                "id":space,"name":"Home","color":0,"tabs":0,"previews":[]
+            }))
+            .unwrap()],
+        };
+        let open = |space: SpaceId, area: Option<&str>| {
+            working_view_target(
+                &target,
+                3.into(),
+                (space.to_string(), area.map(str::to_owned)),
+            )
+        };
+        let session = open(space, None).unwrap();
+        assert_eq!(
+            (
+                session.profile,
+                session.space,
+                session.session,
+                session.area
+            ),
+            (target.profile, space, 3.into(), None)
+        );
+        assert_eq!(open(4.into(), None), Err(ResourceError::NotFound));
+        assert_eq!(open(space, Some("malformed")), Err(ResourceError::Invalid));
+    }
+
+    #[test]
+    fn settings_accepts_only_known_destinations() {
+        assert_eq!(settings_section("agents"), Some("ai"));
+        assert_eq!(settings_section("connections"), Some("connections"));
+        assert_eq!(settings_section("privacy"), Some("privacy"));
+        for invalid in ["", "agents\0", "../about", "browser.quit"] {
+            assert_eq!(settings_section(invalid), None);
+        }
+    }
 
     #[test]
     fn launcher_resource_access_is_limited_to_capture() {

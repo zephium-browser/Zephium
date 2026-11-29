@@ -238,7 +238,7 @@ pub(in crate::hub) fn commit_tasks(
             }
         }
         let row=tx.query_row("SELECT revision,created_at,trashed,pickup_claim,stop_request,kind FROM user_resources WHERE id=?1",[&id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,String>(5)?))).optional()?;
-        let (rev, created, active_claim, pending) = match (row, w.expected) {
+        let (rev, created, active_claim, pending) = match (row, w.expected.as_deref()) {
             (None, None) => (1, now_secs(), None, None),
             (Some((rev, created, trashed, c, p, kind)), Some(expected))
                 if kind == "task"
@@ -275,9 +275,45 @@ pub(in crate::hub) fn commit_tasks(
                 return Ok(Reply::Error(ResourceError::Conflict));
             }
         }
-        if let Some(a) = &answer {
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM inbox_items WHERE id=?1 AND revision=?2 AND task=?3 AND state='open' AND (expires_ms IS NULL OR expires_ms>?4))",params![a.item.to_string(),a.generation,id,now_ms()],|r|r.get::<_,bool>(0))? {return Ok(Reply::Error(ResourceError::Conflict));}
-        }
+        let answered_item = if let Some(a) = &answer {
+            use zephium_core::inbox::{InboxEffect, InboxKind};
+            let Reply::InboxItem(item) = inbox::run(tx, SystemStoreCall::GetInbox { id: a.item })?
+            else {
+                return Ok(Reply::Error(ResourceError::Conflict));
+            };
+            if item.generation != a.generation.to_string() {
+                return Ok(Reply::Error(ResourceError::Conflict));
+            }
+            let Some(choice) = item.options.iter().find(|o| o.id == a.option) else {
+                return Ok(Reply::Error(ResourceError::Invalid));
+            };
+            let target = w.outcome.next.id;
+            let matches = match (&choice.effect, a.selected_task) {
+                (InboxEffect::MakeTaskFromUpdate, Some(task)) => {
+                    item.kind == InboxKind::Update
+                        && item.task.is_none()
+                        && task == target
+                        && w.expected.is_some()
+                }
+                (InboxEffect::MakeTaskFromUpdate, None) => {
+                    item.kind == InboxKind::Update && item.task.is_none() && w.expected.is_none()
+                }
+                (InboxEffect::LinkUpdateTo { task }, None) => {
+                    item.kind == InboxKind::Update
+                        && item.task.is_none()
+                        && *task == target
+                        && w.expected.is_some()
+                }
+                (_, None) => item.task == Some(target),
+                _ => false,
+            };
+            if !matches {
+                return Ok(Reply::Error(ResourceError::Conflict));
+            }
+            Some((choice.effect.clone(), item.area, item.detail.clone(), a))
+        } else {
+            None
+        };
         if stop && (active_claim.is_some() || tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE home_task=?1 AND json_extract(state,'$.kind') NOT IN ('stopped','failed'))",[&id],|r|r.get::<_,bool>(0))?) {
             let Some(cmd)=&command else {return Ok(Reply::Error(ResourceError::Invalid))};
             let deferred = ResourceResponse::Deferred { operation:request_id };
@@ -287,24 +323,14 @@ pub(in crate::hub) fn commit_tasks(
             return Ok(Reply::Committed(Box::new(deferred),vec![]));
         }
         let mut resume = None;
-        if let Some(a) = &answer {
+        if let Some((effect, area, detail, a)) = answered_item {
             use zephium_core::inbox::InboxEffect;
-            let Reply::InboxItem(item) = inbox::run(tx, SystemStoreCall::GetInbox { id: a.item })?
-            else {
-                return Ok(Reply::Error(ResourceError::Conflict));
-            };
-            if item.generation != a.generation.to_string() || item.task != Some(w.outcome.next.id) {
-                return Ok(Reply::Error(ResourceError::Conflict));
-            }
-            let Some(choice) = item.options.iter().find(|o| o.id == a.option) else {
-                return Ok(Reply::Error(ResourceError::Invalid));
-            };
-            match &choice.effect {
+            match &effect {
                 InboxEffect::ResumeAgent { session, .. } => {
                     resume = Some(session.clone());
                 }
                 InboxEffect::TrustFolderAndStart { folder, .. } => {
-                    let Some(area) = item.area else {
+                    let Some(area) = area else {
                         return Ok(Reply::Error(ResourceError::Conflict));
                     };
                     let settings = areas::settings(tx, area)?;
@@ -312,15 +338,15 @@ pub(in crate::hub) fn commit_tasks(
                         .connections
                         .folders
                         .iter()
-                        .any(|f| f.id == *folder && f.path == item.detail)
+                        .any(|f| f.id == *folder && f.path == detail)
                     {
                         return Ok(Reply::Error(ResourceError::Conflict));
                     }
-                    tx.execute("INSERT OR IGNORE INTO agent_folder_trust VALUES(?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",[&item.detail])?;
+                    tx.execute("INSERT OR IGNORE INTO agent_folder_trust VALUES(?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",[&detail])?;
                 }
                 _ => {}
             }
-            tx.execute("UPDATE inbox_items SET state='answered',closed_ms=?2,revision=revision+1 WHERE id=?1",params![a.item.to_string(),now_ms()])?;
+            tx.execute("UPDATE inbox_items SET state='answered',closed_ms=?2,task=?3,revision=revision+1 WHERE id=?1",params![a.item.to_string(),now_ms(),id])?;
         }
         let record = match save_record(
             tx,

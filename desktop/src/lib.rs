@@ -2283,6 +2283,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tab_drag_over,
             resource_call,
             system::area_call,
+            system::open_agent_working_view,
+            system::open_settings_section,
             system::inbox_call,
             system::github_call,
             system::capture_parse,
@@ -4309,6 +4311,14 @@ fn toggle_window_fullscreen(window: &WebviewWindow) {
     let _ = changed;
 }
 
+fn menu_command_id(id: &str) -> &str {
+    if id == "browser.history" {
+        "tool.history.expand"
+    } else {
+        id
+    }
+}
+
 fn shell_command_id(id: &str) -> &str {
     zephium_core::commands::runs_as(id)
 }
@@ -4476,6 +4486,7 @@ fn execute_command_or(
             | "tool.ai"
             | "tool.time"
             | "tool.history"
+            | "tool.history.expand"
             | "tool.downloads"
             | "tool.bookmarks"
             | "extensions.manage"
@@ -7961,7 +7972,7 @@ fn finish_browser_setup(
     app.on_menu_event(|app, event| {
         let id = event.id().0.as_str();
         if !mini::on_menu(app, id) {
-            let _ = execute_command(app, id);
+            let _ = execute_command(app, menu_command_id(id));
         }
     });
     overlay::configure_capture_menu(app);
@@ -10010,6 +10021,19 @@ mod tests {
     }
 
     #[test]
+    fn show_all_history_requests_expansion_and_the_panel_shortcut_stays_a_toggle() {
+        assert_eq!(
+            super::menu_command_id("browser.history"),
+            "tool.history.expand"
+        );
+        assert_eq!(super::menu_command_id("tool.history"), "tool.history");
+        assert_eq!(
+            super::menu_command_id("browser.settings"),
+            "browser.settings"
+        );
+    }
+
+    #[test]
     fn export_typescript_bindings() {
         super::specta_builder()
             .export(
@@ -10020,7 +10044,95 @@ mod tests {
         // Specta emits trailing spaces for documented union variants. Keep
         // generated output deterministic and clean without hand-edited types.
         let path = "../frame/src/shared/ipc/bindings.ts";
-        let generated = std::fs::read_to_string(path).expect("read generated bindings");
+        let mut generated = std::fs::read_to_string(path).expect("read generated bindings");
+        // Specta’s second serde phase pass wraps tagged unions that contain intersections.
+        use specta::{
+            datatype::{DataType, Fields, Variant},
+            Format,
+        };
+        let resources = specta::Types::default().register::<super::system::FrameResourceReply>();
+        let phases = specta_serde::PhasesFormat.map_types(&resources).unwrap();
+        let typescript = specta_typescript::Typescript::default();
+        fn group_unions(
+            ty: &mut DataType,
+            typescript: &specta_typescript::Typescript,
+            types: &specta::Types,
+        ) {
+            if let DataType::Intersection(parts) = ty {
+                for part in parts {
+                    if let DataType::Enum(aliases) = part {
+                        for (name, alias) in &mut aliases.variants {
+                            let Fields::Unnamed(fields) = &alias.fields else {
+                                panic!("expected a field alias")
+                            };
+                            let Some(DataType::Struct(object)) = &fields.fields[0].ty else {
+                                panic!("expected an aliased property")
+                            };
+                            let Fields::Named(properties) = &object.fields else {
+                                panic!("expected a named property")
+                            };
+                            *name = properties.fields[0].0.clone();
+                            alias.fields = object.fields.clone();
+                        }
+                        let union =
+                            specta_typescript::primitives::inline(typescript, types, part).unwrap();
+                        *part =
+                            DataType::Reference(specta_typescript::define(format!("({union})")));
+                    } else {
+                        group_unions(part, typescript, types);
+                    }
+                }
+            }
+        }
+        for name in [
+            "ResourceContent_Deserialize",
+            "ResourceResponse_Serialize",
+            "ResourceResponse_Deserialize",
+        ] {
+            let mut ty = phases
+                .into_unsorted_iter()
+                .find(|ty| ty.name == name)
+                .unwrap()
+                .clone();
+            let Some(DataType::Enum(union)) = ty.ty.as_mut() else {
+                panic!("expected enum {name}")
+            };
+            for (tag, variant) in &mut union.variants {
+                let Fields::Named(fields) = &mut variant.fields else {
+                    panic!("expected tagged variant {tag}")
+                };
+                let [(key, payload)] = fields.fields.as_slice() else {
+                    panic!("expected a single wrapper for {tag}")
+                };
+                assert_eq!(tag, key);
+                let mut payload = payload.clone();
+                group_unions(payload.ty.as_mut().unwrap(), &typescript, &phases);
+                variant.fields = Variant::unnamed().field(payload).build().fields;
+                *tag = "".into();
+            }
+            let rendered = specta_typescript::primitives::export(
+                &typescript,
+                &phases,
+                std::iter::once(&ty),
+                "",
+            )
+            .unwrap();
+            let prefix = format!("export type {name}");
+            let start = generated.find(&prefix).unwrap();
+            let len = generated[start..].find(";\n\n").unwrap() + 1;
+            assert!(
+                rendered.starts_with(&prefix)
+                    && rendered.contains("kind:")
+                    && !rendered.contains("({ acknowledged:")
+                    && !rendered.contains("({ note:")
+            );
+            if name == "ResourceContent_Deserialize" {
+                assert!(
+                    rendered.contains("assignee?: never") && rendered.contains("owner?: never")
+                );
+            }
+            generated.replace_range(start..start + len, rendered.trim_end());
+        }
         let command = generated
             .lines()
             .find(|line| line.trim_start().starts_with("resourceCall:"))

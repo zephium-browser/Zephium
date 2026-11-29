@@ -28,13 +28,17 @@ pub struct TaskContext {
 
 impl TaskContext {
     pub fn validate(&self) -> bool {
-        self.url.len() <= MAX_TASK_CONTEXT_URL_BYTES
-            && url::Url::parse(&self.url).is_ok_and(|target| {
+        Self::valid_page(&self.url, &self.title)
+    }
+
+    pub fn valid_page(url: &str, title: &str) -> bool {
+        title.len() <= 1024
+            && !title.contains('\0')
+            && url.len() <= MAX_TASK_CONTEXT_URL_BYTES
+            && url::Url::parse(url).is_ok_and(|target| {
                 target.as_str().len() <= MAX_TASK_CONTEXT_URL_BYTES
                     && crate::navigation::is_allowed(&target)
             })
-            && self.title.len() <= 1024
-            && !self.title.contains('\0')
     }
 }
 
