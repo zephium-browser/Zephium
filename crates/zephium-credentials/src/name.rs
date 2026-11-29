@@ -179,6 +179,27 @@ mod tests {
     }
 
     #[test]
+    fn provider_targets_are_isolated_for_every_non_release_identity() {
+        let service = "app.zephium.agent-provider.anthropic";
+        let mut seen = std::collections::HashSet::new();
+        for id in [RELEASE_IDENTITY, "app.zephium.dev", "org.example.qa"] {
+            let identity = CredentialIdentity::new(id).unwrap();
+            let mac = native_name(
+                Some(&identity),
+                LogicalName::Keychain {
+                    service,
+                    account: Some("development"),
+                },
+            )
+            .unwrap();
+            assert_eq!(mac.account, Some("development"));
+            assert_eq!(mac.name == service, id == RELEASE_IDENTITY);
+            assert_eq!(windows(&identity, service, false).unwrap(), mac.name);
+            assert!(seen.insert(mac.name));
+        }
+    }
+
+    #[test]
     fn development_and_qa_have_distinct_names_on_both_platforms() {
         let service = "app.zephium.connection.profile.server";
         for (id, prefix) in [
