@@ -16,6 +16,7 @@ pub const MAX_HEAD_ITEMS: usize = 16;
 
 #[derive(Clone, Copy)]
 pub struct DocLimits {
+    pub reading_runs: bool,
     pub input_bytes: u32,
     pub arena_elements: u32,
     pub arena_depth: u32,
@@ -29,6 +30,7 @@ pub struct DocLimits {
 impl Default for DocLimits {
     fn default() -> Self {
         Self {
+            reading_runs: false,
             input_bytes: MAX_INPUT_BYTES as u32,
             arena_elements: MAX_ARENA_ELEMENTS as u32,
             arena_depth: MAX_ARENA_DEPTH as u32,
@@ -43,6 +45,7 @@ impl Default for DocLimits {
 }
 impl DocLimits {
     pub const RESULTS: Self = Self {
+        reading_runs: false,
         input_bytes: 2 * 1024 * 1024,
         arena_elements: 64 * 1024,
         arena_depth: 96,
@@ -54,6 +57,7 @@ impl DocLimits {
         url_bytes: MAX_URL_BYTES as u32,
     };
     pub const SITE_PAGE: Self = Self {
+        reading_runs: false,
         input_bytes: 7 * 512 * 1024,
         arena_elements: 96 * 1024,
         arena_depth: 112,
@@ -64,7 +68,17 @@ impl DocLimits {
         node_text_bytes: 6144,
         url_bytes: MAX_URL_BYTES as u32,
     };
+    pub const GLANCE: Self = Self {
+        input_bytes: 384 * 1024,
+        arena_elements: 32 * 1024,
+        arena_text_bytes: 192 * 1024,
+        nodes: 4 * 1024,
+        text_bytes: 96 * 1024,
+        node_text_bytes: 4 * 1024,
+        ..Self::RESULTS
+    };
     pub const ARTICLE: Self = Self {
+        reading_runs: true,
         arena_elements: 80 * 1024,
         nodes: 10 * 1024,
         arena_text_bytes: 896 * 1024,
@@ -187,6 +201,10 @@ impl Marks {
     pub const GENERATED: Self = Self(8);
     pub const FEATURED: Self = Self(16);
     pub const WIDGET: Self = Self(32);
+    pub(crate) const ORDERED: Self = Self(1 << 10);
+    pub(crate) const QUOTE: Self = Self(1 << 11);
+    pub(crate) const RULE: Self = Self(1 << 12);
+    pub(crate) const CAPTION: Self = Self(1 << 13);
     pub(crate) const ANCILLARY: Self = Self(64);
     pub(crate) const LANGUAGE_HOST: Self = Self(512);
     pub(crate) const ACTION: Self = Self(256);
@@ -255,6 +273,13 @@ impl Node {
 
 #[derive(Default)]
 pub struct Head {
+    pub description: Option<String>,
+    pub kind: Option<String>,
+    pub published: Option<String>,
+    pub image_size: Option<(u32, u32)>,
+    pub(crate) social_image: bool,
+    pub video: bool,
+    pub language: Option<String>,
     pub truncated: bool,
     pub title: String,
     pub canonical: Option<Url>,
@@ -371,7 +396,18 @@ impl Truncations {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Style {
+    pub strong: bool,
+    pub emphasis: bool,
+    pub code: bool,
+    pub link: Option<usize>,
+}
+
 pub struct Doc {
+    pub(crate) spans: std::collections::BTreeMap<usize, Vec<(usize, Style)>>,
+    pub(crate) image_ratios: std::collections::BTreeMap<usize, u16>,
+    pub(crate) next_offset: Option<u32>,
     page: Url,
     pub(crate) menu_links: std::collections::BTreeMap<usize, Vec<MenuLink>>,
     nodes: Vec<Node>,
@@ -419,6 +455,9 @@ pub struct DocBuilder {
     gap: bool,
     icon_rank: Option<bool>,
     image_rank: u8,
+    image_width: Option<u32>,
+    image_height: Option<u32>,
+    meta_description: bool,
 }
 impl DocBuilder {
     pub fn new(page: &Url, limits: DocLimits) -> Result<Self, DocError> {
@@ -428,6 +467,9 @@ impl DocBuilder {
             doc: Doc {
                 page: page.clone(),
                 menu_links: Default::default(),
+                spans: Default::default(),
+                image_ratios: Default::default(),
+                next_offset: None,
                 nodes: Vec::new(),
                 head: Head::default(),
                 truncated: false,
@@ -439,6 +481,9 @@ impl DocBuilder {
             gap: false,
             icon_rank: None,
             image_rank: 0,
+            image_width: None,
+            image_height: None,
+            meta_description: false,
         })
     }
 

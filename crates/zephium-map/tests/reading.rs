@@ -1,0 +1,139 @@
+use url::Url;
+use zephium_map::{
+    reading::{reading, Block, Reading, MAX_BLOCKS, MAX_TEXT_BYTES},
+    Doc, DocLimits,
+};
+fn read(body: &str) -> Option<Reading> {
+    let doc = Doc::from_html(
+        &Url::parse("https://journal.example.com/post").unwrap(),
+        body.as_bytes(),
+        None,
+        DocLimits::ARTICLE,
+    )
+    .unwrap();
+    reading(&doc)
+}
+fn paragraph() -> String {
+    "Arctic foxes grow a dense winter coat. ".repeat(18)
+}
+#[test]
+fn an_article_keeps_inline_order_and_only_exposes_indexes() {
+    let body=format!("<title>Arctic fox</title><meta property='og:image' content='/hero.jpg'><nav><p>Outside {0}</p></nav><main><h1>Habitat</h1><p>{0}<strong>North</strong> and <em>south</em> <a href='/field-guide' >field guide</a> <code>fox</code>.</p><blockquote>Quotation</blockquote><ol><li>One</li><li>Two</li></ol><pre><code class='language-rust'>fn test() {{}}</code></pre><hr><figure><img src='/fox.jpg' width='800' height='400' alt='Fox'><figcaption>Winter coat</figcaption></figure><table><tr><th>Season</th></tr><tr><td>Winter</td></tr></table><aside><p>Excluded {0}</p></aside></main>",paragraph());
+    let r = read(&body).unwrap();
+    assert_eq!(r.title, "Arctic fox");
+    assert_eq!(
+        r.image(r.lead_picture.unwrap()).unwrap().path(),
+        "/hero.jpg"
+    );
+    assert!(matches!(&r.blocks[0],Block::Heading{level:2,text} if text=="Habitat"));
+    let Block::Paragraph(runs) = &r.blocks[1] else {
+        panic!()
+    };
+    assert!(runs
+        .iter()
+        .any(|run| run.strong && run.text.trim() == "North"));
+    assert!(runs
+        .iter()
+        .any(|run| run.emphasis && run.text.trim() == "south"));
+    assert!(runs.iter().any(|run| run.code && run.text.trim() == "fox"));
+    let i = runs.iter().find_map(|run| run.link).unwrap();
+    assert_eq!(r.link(i).unwrap().path(), "/field-guide");
+    assert!(r.image(u16::MAX).is_none() && r.link(u16::MAX).is_none());
+    assert!(r.blocks.iter().any(|b| matches!(b, Block::Quote(_))));
+    assert!(r
+        .blocks
+        .iter()
+        .any(|b| matches!(b,Block::List{ordered:true,items} if items.len()==2)));
+    assert!(r
+        .blocks
+        .iter()
+        .any(|b| matches!(b,Block::Code{language:Some(lang),..} if lang=="rust")));
+    assert!(r.blocks.contains(&Block::Rule));
+    assert!(r.blocks.iter().any(|b|matches!(b,Block::Image{index,caption:Some(c),ratio_milli:Some(2000),..} if c=="Winter coat" && r.image(*index).unwrap().path()=="/fox.jpg")));
+    assert!(r
+        .blocks
+        .iter()
+        .any(|b| matches!(b,Block::Table{header,rows} if header==&["Season"] && rows.len()==1)));
+    let visible = format!("{:?}", r.blocks);
+    assert_eq!(visible.matches("Winter coat").count(), 1);
+    assert!(!["Outside", "Excluded", "://", "/field-guide", "fox.jpg"]
+        .iter()
+        .any(|s| visible.contains(s)));
+}
+
+#[test]
+fn docs_forum_and_product_pages_choose_content_and_refuse_empty_or_walled_pages() {
+    for element in ["article", "section", "div"] {
+        let r = read(&format!(
+            "<nav>{}</nav><{element}><p>{}</p></{element}><footer>Boilerplate</footer>",
+            paragraph(),
+            paragraph()
+        ))
+        .unwrap();
+        assert_eq!(r.blocks.len(), 1);
+    }
+    for html in [
+        include_str!("fixtures/shell.html"),
+        include_str!("fixtures/wall.html"),
+        "<main><p>Short</p></main>",
+    ] {
+        assert!(read(html).is_none());
+    }
+    assert!(read(&format!("<main><dialog><p>{0}</p></dialog><form><p>{0}</p></form><p>We use cookies {0}</p><p hidden>{0}</p><p class='sponsored'>{0}</p></main>",paragraph())).is_none());
+}
+#[test]
+fn article_limits_bound_serialized_text_tables_images_and_links() {
+    let p = paragraph();
+    let r = read(&format!(
+        "<main>{}</main>",
+        format!("<p>{p}</p>").repeat(300)
+    ))
+    .unwrap();
+    assert!(r.truncated && r.blocks.len() <= MAX_BLOCKS);
+    assert!(
+        r.blocks
+            .iter()
+            .filter_map(|b| if let Block::Paragraph(r) = b {
+                Some(r.iter().map(|r| r.text.len()).sum::<usize>())
+            } else {
+                None
+            })
+            .sum::<usize>()
+            <= MAX_TEXT_BYTES
+    );
+    let links = (0..410)
+        .map(|i| format!("<p><a href='/r/{i}'>Reference {i}</a></p>"))
+        .collect::<String>();
+    let imgs = (0..18)
+        .map(|i| format!("<img src='/i/{i}'>"))
+        .collect::<String>();
+    let cells = format!("<td>{}</td>", "x".repeat(140)).repeat(10);
+    let table = format!("<table>{}</table>", format!("<tr>{cells}</tr>").repeat(28));
+    let r = read(&format!("<main><p>{p}</p>{table}{imgs}{links}</main>")).unwrap();
+    assert!(r.truncated && r.image(12).is_none() && r.link(400).is_none());
+    assert!(r.blocks.iter().any(|b|matches!(b,Block::Table{rows,..} if rows.len()==24 && rows.iter().all(|r|r.len()==8 && r.iter().all(|s|s.len()<=120)))));
+}
+
+#[test]
+fn reading_threshold_counts_unicode_characters() {
+    assert!(read(&format!("<main><p>{}</p></main>", "雪".repeat(599))).is_none());
+    assert!(read(&format!(
+        "<main><ul><li><p>{}</p></li></ul></main>",
+        "雪".repeat(599)
+    ))
+    .is_none());
+    assert!(read(&format!("<main><p>{}</p></main>", "雪".repeat(600))).is_some());
+}
+
+#[test]
+fn a_cookie_recipe_is_prose_while_consent_controls_are_excluded() {
+    let recipe = "Mix the cookie dough before baking. ".repeat(22);
+    let r = read(&format!(
+        "<main><p>Manage cookies for this site.</p><p>{recipe}</p></main>"
+    ))
+    .unwrap();
+    assert_eq!(r.blocks.len(), 1);
+    assert!(
+        matches!(&r.blocks[0], Block::Paragraph(runs) if runs[0].text.contains("cookie dough"))
+    );
+}

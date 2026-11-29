@@ -11,25 +11,38 @@ use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest, Rea
 /// One per map: reads share connections only within it.
 pub struct PublicIo {
     session: Arc<ReadSession>,
+    robots: Option<Arc<crate::media::RobotsBook>>,
 }
 
 impl PublicIo {
     pub fn new(reader: &PublicReader) -> Self {
         Self {
-            session: Arc::new(reader.session()),
+            robots: Some(Arc::default()),
+            session: Arc::new(
+                reader
+                    .session()
+                    .with_map_budget(zephium_map::session::MAX_TOTAL_BYTES),
+            ),
         }
     }
 
     pub fn direct(reader: &PublicReader, admits: fn(&url::Url) -> bool) -> Self {
         Self {
+            robots: None,
             session: Arc::new(reader.direct_session(admits)),
         }
     }
 }
 
 impl Fetcher for PublicIo {
+    fn learn_robots(&self, url: &url::Url, rules: &zephium_map::robots::Robots) {
+        if let Some(robots) = &self.robots {
+            robots.learn_origin(url, rules);
+        }
+    }
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
         let session = Arc::clone(&self.session);
+        let robots = self.robots.clone();
         Box::pin(async move {
             let now = Instant::now();
             let read = ReadRequest {
@@ -42,8 +55,19 @@ impl Fetcher for PublicIo {
                 max_bytes: request.max_bytes as usize,
                 deadline: now.checked_add(request.timeout).unwrap_or(now),
             };
+            let policy_file = read.expect == PublicExpect::Text
+                && read.url.path() == "/robots.txt"
+                && read.url.query().is_none();
             session
-                .read(read)
+                .read_with_redirect_policy(read, &|url| {
+                    robots.as_ref().is_none_or(|book| {
+                        if policy_file {
+                            url.path() == "/robots.txt" && url.query().is_none()
+                        } else {
+                            book.permits_redirect(url)
+                        }
+                    })
+                })
                 .await
                 .map(|body| fetch_result(body, request.expect))
                 .map_err(failure)
@@ -54,6 +78,7 @@ impl Fetcher for PublicIo {
 impl RasterFetcher for PublicIo {
     fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>> {
         let session = Arc::clone(&self.session);
+        let robots = self.robots.clone();
         Box::pin(async move {
             let now = Instant::now();
             let read = ReadRequest {
@@ -62,7 +87,14 @@ impl RasterFetcher for PublicIo {
                 max_bytes: request.max_bytes,
                 deadline: now.checked_add(request.timeout).unwrap_or(now),
             };
-            let body = session.read(read).await.map_err(failure)?;
+            let body = session
+                .read_with_redirect_policy(read, &|url| {
+                    robots
+                        .as_ref()
+                        .is_none_or(|book| book.permits_redirect(url))
+                })
+                .await
+                .map_err(failure)?;
             if body.truncated {
                 return Err(Failure::Limit);
             }
@@ -106,7 +138,8 @@ pub(crate) fn failure(refusal: ReadRefusal) -> Failure {
         }
         R::Timeout(_) => Failure::Timeout,
         R::Status(S::Client) => Failure::Client,
-        R::Status(S::RateLimited | S::Server) => Failure::Server,
+        R::Status(S::RateLimited) => Failure::Backoff,
+        R::Status(S::Server) => Failure::Server,
         R::Status(S::Challenge) => Failure::Challenge,
         R::Status(S::Unexpected) | R::Encoding => Failure::Unreadable,
         R::WrongContentType => Failure::ContentType,
@@ -133,7 +166,7 @@ mod tests {
             F::Timeout,
             F::Timeout,
             F::Unavailable,
-            F::Server,
+            F::Backoff,
             F::Challenge,
             F::Client,
             F::Server,

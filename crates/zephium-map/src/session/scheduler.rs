@@ -55,6 +55,13 @@ impl Session {
             {
                 break;
             }
+            let reserved: u64 = self.reserved.values().copied().map(u64::from).sum();
+            let received = self.received_bytes();
+            if received < self.cfg.total_bytes
+                && received.saturating_add(reserved) >= self.cfg.total_bytes
+            {
+                break;
+            }
             let active: Vec<_> = jobs
                 .iter()
                 .map(|j| (origin(&j.url), j.work == Work::Robots))
@@ -64,12 +71,34 @@ impl Session {
                 .iter()
                 .filter_map(|job| self.section_rank(job))
                 .min();
-            let received = self.received_bytes();
+            let priority_group = |j: &Job| match j.work {
+                Work::Robots => 0,
+                Work::Glance(i) if i < 8 => 1,
+                Work::Glance(_) => 3,
+                _ => 2,
+            };
+            self.queue.make_contiguous().sort_by_key(priority_group);
+            let group = self.queue.front().map(priority_group);
+            if let Some(next) = group {
+                if jobs.iter().any(|j| priority_group(j) < next)
+                    || (next == 3
+                        && self
+                            .pending
+                            .values()
+                            .any(|p| matches!(p, Pending::Cache(_))))
+                {
+                    break;
+                }
+            }
             let mut progressed = false;
             for _ in 0..self.queue.len() {
                 let Some(job) = self.queue.pop_front() else {
                     break;
                 };
+                if Some(priority_group(&job)) != group {
+                    self.queue.push_back(job);
+                    continue;
+                }
                 if self
                     .section_rank(&job)
                     .zip(priority)
@@ -87,15 +116,19 @@ impl Session {
                     progressed = true;
                     continue;
                 }
-                let blocked = if received >= self.cfg.total_bytes
-                    && matches!(
-                        job.work,
-                        Work::Robots
-                            | Work::Section(..)
-                            | Work::Sitemap(_)
-                            | Work::Llms(_)
-                            | Work::Passage(_)
-                    ) {
+                if self.stopped_hosts.contains(hostname) {
+                    self.set_read(
+                        &job,
+                        ReadState::Refused {
+                            failure: Failure::Backoff,
+                        },
+                        out,
+                    );
+                    self.refused(phase, Failure::Backoff);
+                    progressed = true;
+                    continue;
+                }
+                let blocked = if received >= self.cfg.total_bytes {
                     Some(Budget::TotalBytes)
                 } else if self.started >= self.cfg.fetches {
                     Some(Budget::Fetches)
@@ -248,6 +281,25 @@ impl Session {
             return;
         }
         match &job.work {
+            Work::Glance(i) => {
+                if self.stale_glances & (1 << i) != 0 {
+                    return;
+                }
+                let failure = match read {
+                    ReadState::Refused { failure } => failure,
+                    ReadState::Skipped {
+                        budget: Budget::Elapsed,
+                    } => Failure::Timeout,
+                    _ => Failure::Limit,
+                };
+                self.emit(
+                    MapEvent::GlanceFailed {
+                        id: self.destinations[*i].id.clone(),
+                        failure,
+                    },
+                    out,
+                );
+            }
             Work::Section(i, key) => {
                 if let Some(s) = &mut self.sites[*i] {
                     s.reads.insert(key.clone(), read);
@@ -294,16 +346,18 @@ impl Session {
         } else if matches!(job.work, Work::Render(_)) {
             Effect::Render { id, url }
         } else {
+            let reserved: u64 = self.reserved.values().copied().map(u64::from).sum();
+            let remaining = self
+                .cfg
+                .total_bytes
+                .saturating_sub(self.received_bytes())
+                .saturating_sub(reserved);
+            let max_bytes = u64::from(job.work.byte_cap(&self.cfg)).min(remaining) as u32;
+            self.reserved.insert(id, max_bytes);
             Effect::Fetch {
                 id,
                 expect,
-                max_bytes: if job.work == Work::Robots && self.landings.contains_key(&origin(&url))
-                {
-                    let remaining = self.cfg.total_bytes.saturating_sub(self.received_bytes());
-                    u64::from(job.work.byte_cap(&self.cfg)).min(remaining) as u32
-                } else {
-                    job.work.byte_cap(&self.cfg)
-                },
+                max_bytes,
                 url,
                 timeout: self
                     .cfg
@@ -322,6 +376,10 @@ impl Session {
     ) {
         let phase = job.work.phase();
         let expect = job.work.expect();
+        if matches!(result, Err(Failure::Backoff)) {
+            self.stopped_hosts
+                .insert(job.url.host_str().unwrap_or_default().to_owned());
+        }
         let count = self.counts(phase);
         count.completed += 1;
         if let Ok(r) = &result {
@@ -329,7 +387,7 @@ impl Session {
         }
         let result = result.and_then(|mut r| {
             let cap = job.work.byte_cap(&self.cfg) as usize;
-            if matches!(job.work, Work::Robots | Work::Sitemap(_)) {
+            if matches!(job.work, Work::Robots | Work::Sitemap(_) | Work::Glance(_)) {
                 if r.bytes.len() > cap {
                     r.bytes.truncate(cap);
                     r.truncated = true;
@@ -430,6 +488,15 @@ impl Session {
                     .or_insert_with(|| policy.clone());
                 if landing != host {
                     self.resolve_landings(&landing, out);
+                }
+            }
+            if let Some(cache) = &self.destination_cache {
+                if matches!(
+                    policy.outcome,
+                    RobotsOutcome::Parsed | RobotsOutcome::Missing
+                ) && !policy.truncated
+                {
+                    cache.remember_robots(&host, self.cfg.now, &policy);
                 }
             }
             self.robots.insert(host.clone(), policy);
@@ -570,6 +637,24 @@ impl Session {
                 }
                 self.rebuild(i, out);
                 self.plan_sections(i);
+            }
+            Work::Glance(i) => {
+                let doc = html(&r, DocLimits::GLANCE)?;
+                if site::challenge(&doc) {
+                    return Err(Failure::Challenge);
+                }
+                let glance = glance::glance_at(&doc, self.cfg.now);
+                if glance.title.is_none()
+                    && glance.text.is_none()
+                    && glance.facts.is_empty()
+                    && glance.picture.is_none()
+                {
+                    return Err(Failure::Unreadable);
+                }
+                if let Some(cache) = &self.destination_cache {
+                    cache.remember_glance(&self.destinations[i].id, self.cfg.now, &glance);
+                }
+                self.glanced(i, glance, out);
             }
             Work::Passage(pos) => {
                 let doc = html(&r, DocLimits::ARTICLE)?;

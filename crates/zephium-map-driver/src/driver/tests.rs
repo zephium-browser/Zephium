@@ -277,7 +277,10 @@ async fn a_place_streams_first_layer_then_places_then_one_end() {
     let changes = rest(&mut rx).await;
     checked(&changes, 0);
     assert!(matches!(changes[0], Change::FirstLayer { organic: 1, .. }));
-    let places = &changes[1..changes.len() - 1];
+    let places: Vec<_> = changes
+        .iter()
+        .filter(|change| matches!(change, Change::Place { .. }))
+        .collect();
     assert!(!places.is_empty());
     assert!(places
         .iter()
@@ -458,9 +461,11 @@ async fn the_driver_refuses_reads_over_the_ceilings() {
         opening: None,
         session_id: 0,
     };
-    for (n, host) in ["a.com", "a.com", "a.com", "b.com", "c.com", "d.com"]
-        .into_iter()
-        .enumerate()
+    for (n, host) in [
+        "a.com", "a.com", "a.com", "b.com", "c.com", "d.com", "e.com", "f.com",
+    ]
+    .into_iter()
+    .enumerate()
     {
         run.fetch(
             Id {
@@ -509,7 +514,7 @@ async fn two_fetch_answers_are_counted_and_the_counts_survive_cancel() {
     ));
     // The first layer fills the buffer so the first place blocks further effects.
     let (driver, mut rx) =
-        Driver::start_buffered(request("acme"), io(&fake), &Handle::current(), 1).unwrap();
+        Driver::start_buffered(request("acme"), io(&fake), &Handle::current(), 2).unwrap();
     let bytes = (ROBOTS.len() + NAV.len()) as u64;
     tokio::time::timeout(FETCH_TIMEOUT, async {
         while driver.counts().bytes < bytes {
@@ -534,13 +539,14 @@ async fn cancel_ends_once_and_starts_nothing_after() {
     let (driver, mut rx) = start(&fake, request("acme"));
     let first = rx.recv().await.unwrap();
     assert!(matches!(first, Change::FirstLayer { seq: 0, .. }));
+    assert!(matches!(rx.recv().await, Some(Change::Destinations { .. })));
     until(&fake, "acme.com/").await;
     assert_eq!(active(&fake), 1);
     let fetched = fake.seen().fetches.len();
     driver.cancel();
     driver.cancel();
     let changes = rest(&mut rx).await;
-    checked(&changes, 1);
+    checked(&changes, 2);
     assert_eq!(changes.len(), 1);
     assert_eq!(outcome(&changes).0, Outcome::Cancelled);
     assert!(tokio::time::timeout(FETCH_TIMEOUT, rx.recv())
@@ -569,7 +575,7 @@ async fn a_blocked_place_cannot_dispatch_a_fetch_after_the_deadline() {
 }
 
 fn stalled(fake: &Arc<Fake>) -> (Driver, mpsc::Receiver<Change>) {
-    Driver::start_buffered(request("acme"), io(fake), &Handle::current(), 1).unwrap()
+    Driver::start_buffered(request("acme"), io(fake), &Handle::current(), 2).unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -584,7 +590,8 @@ async fn cancel_does_not_wait_behind_a_stalled_receiver() {
     tokio::time::sleep(Duration::from_secs(30)).await;
     let changes = rest(&mut rx).await;
     checked(&changes, 0);
-    assert_eq!(changes.len(), 2);
+    assert_eq!(changes.len(), 3);
+    assert!(matches!(changes[1], Change::Destinations { .. }));
     assert!(matches!(changes[0], Change::FirstLayer { .. }));
     assert_eq!(outcome(&changes).0, Outcome::Cancelled);
     assert_eq!(fake.seen().fetches.len(), fetched);
@@ -602,7 +609,8 @@ async fn a_receiver_that_never_reads_is_released_by_dropping_the_driver() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     drop(driver);
     let changes = rest(&mut rx).await;
-    assert_eq!(changes.len(), 1);
+    assert_eq!(changes.len(), 2);
+    assert!(matches!(changes[1], Change::Destinations { .. }));
     assert!(matches!(changes[0], Change::FirstLayer { .. }));
 }
 
@@ -612,6 +620,7 @@ async fn dropping_the_driver_or_the_receiver_stops_reads_silently() {
         let fake = Arc::new(Fake::new(html(RESULT)).site("acme.com", &[("/", Plan::Hang)]));
         let (driver, mut rx) = start(&fake, request("acme"));
         rx.recv().await.unwrap();
+        assert!(matches!(rx.recv().await, Some(Change::Destinations { .. })));
         until(&fake, "acme.com/").await;
         let fetched = fake.seen().fetches.len();
         if drop_driver {
@@ -647,34 +656,27 @@ async fn waiting_for_results(
 }
 
 #[tokio::test(start_paused = true)]
-async fn delayed_results_leave_the_site_read_budget_intact() {
-    for pause in [LAST_START - Duration::from_secs(1), LAST_START, MAX_ELAPSED] {
-        let (_fake, driver, mut rx, deliver) = waiting_for_results(html(RESULT)).await;
-        tokio::time::advance(Duration::from_secs(11)).await;
-        deliver.send(()).unwrap();
-        // A full change buffer holds the first place before its follow-up reads.
-        tokio::time::timeout(FETCH_TIMEOUT, async {
-            while driver.counts().bytes < NAV.len() as u64 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the initial site reads should start after results delivery");
-        assert_eq!(driver.counts().fetches, 2);
-        tokio::time::advance(pause).await;
-        let changes = rest(&mut rx).await;
-        checked(&changes, 0);
-        let (result, elapsed_ms) = outcome(&changes);
-        assert_eq!(result, Outcome::Done);
-        assert!((pause..pause + TICK).contains(&Duration::from_millis(elapsed_ms.into())));
-        assert_eq!(driver.counts().fetches > 2, pause < LAST_START);
-    }
+async fn delayed_results_share_the_session_deadline() {
+    let (_fake, driver, mut rx, deliver) = waiting_for_results(html(RESULT)).await;
+    tokio::time::advance(LAST_START).await;
+    deliver.send(()).unwrap();
+    let changes = rest(&mut rx).await;
+    checked(&changes, 0);
+    assert!(changes.iter().any(|change| matches!(
+        change,
+        Change::GlanceFailed {
+            failure: WireFailure::Limit,
+            ..
+        }
+    )));
+    assert_eq!(outcome(&changes).0, Outcome::Done);
+    assert_eq!(driver.counts().fetches, 0);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_late_results_failure_keeps_the_source_failure() {
     let (fake, _driver, mut rx, deliver) = waiting_for_results(Plan::Fail(Failure::Consent)).await;
-    tokio::time::advance(MAX_ELAPSED * 2).await;
+    tokio::time::advance(Duration::from_secs(3)).await;
     deliver.send(()).unwrap();
     let changes = rest(&mut rx).await;
     checked(&changes, 0);
@@ -684,7 +686,7 @@ async fn a_late_results_failure_keeps_the_source_failure() {
             Outcome::Failed {
                 failure: WireFailure::Consent
             },
-            0
+            3000
         )
     );
     assert!(fake.seen().fetches.is_empty());
@@ -704,7 +706,7 @@ async fn a_results_page_that_never_arrives_ends_as_a_timeout() {
             Outcome::Failed {
                 failure: WireFailure::Timeout
             },
-            0
+            MAX_ELAPSED.as_millis() as u32
         )
     );
     tokio::time::timeout(TICK, deliver.closed()).await.unwrap();
@@ -715,16 +717,17 @@ async fn a_results_page_that_never_arrives_ends_as_a_timeout() {
 async fn cancel_or_drop_releases_a_pending_first_results_page() {
     for cancel in [true, false] {
         let (fake, driver, mut rx, mut deliver) = waiting_for_results(html(RESULT)).await;
-        assert!(tokio::time::timeout(MAX_ELAPSED * 2, rx.recv())
-            .await
-            .is_err());
+        assert!(tokio::time::timeout(TICK, rx.recv()).await.is_err());
         if cancel {
             driver.cancel();
             driver.cancel();
             let changes = rest(&mut rx).await;
             assert_eq!(changes.len(), 1);
             checked(&changes, 0);
-            assert_eq!(outcome(&changes), (Outcome::Cancelled, 0));
+            assert_eq!(
+                outcome(&changes),
+                (Outcome::Cancelled, TICK.as_millis() as u32)
+            );
         } else {
             drop(driver);
         }
@@ -783,7 +786,7 @@ async fn non_map_queries_are_refused_before_any_io() {
             StartRefusal::NotAMap,
         ),
         (
-            "how to reset the timer",
+            "https://acme.com/timer",
             SearchEngine::Google,
             StartRefusal::NotAMap,
         ),
@@ -827,7 +830,10 @@ async fn a_private_map_never_reads_or_writes_the_memo() {
             ..
         })
     ));
-    assert_eq!(fake.seen().fetches.len(), fetched);
+    assert_eq!(
+        &fake.seen().fetches[fetched..],
+        ["acme.com/robots.txt", "acme.com/"]
+    );
     let calls = fake.memo_calls.load(Ordering::SeqCst);
     let (driver, mut rx) = start(
         &fake,
@@ -873,6 +879,8 @@ async fn opens_wait_for_search_end_and_the_queue_refuses_at_capacity() {
         Err(OpenRefusal::NoPlace)
     );
     assert!(matches!(rx.recv().await, Some(Change::FirstLayer { .. })));
+    assert!(matches!(rx.recv().await, Some(Change::Destinations { .. })));
+    assert!(matches!(rx.recv().await, Some(Change::Glance { .. })));
     let Some(Change::Place {
         slot: 0,
         place,
@@ -1021,7 +1029,7 @@ async fn an_idle_map_keeps_no_periodic_clock_or_io_activity() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn comparison_also_targets_use_the_original_results_without_fetching_them() {
+async fn comparison_also_targets_keep_the_original_addresses_and_glance_only_https() {
     let results = BOTH.replace(
         "</main>",
         concat!(
@@ -1055,5 +1063,77 @@ async fn comparison_also_targets_use_the_original_results_without_fetching_them(
         .seen()
         .fetches
         .iter()
-        .any(|path| path.starts_with("reddit.com") || path.starts_with("reviews.example")));
+        .any(|path| path.starts_with("reviews.example")));
+    assert!(fake.seen().fetches.contains(&"reddit.com/r/example".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn destinations_publish_safe_ids_settle_in_order_and_keep_targets_native() {
+    let html="<main><article><h2><a href='https://first.com/private?token=secret'>Field guide</a></h2><ul><li><a href='https://first.com/sub?key=hidden'>Chapters</a></li></ul></article><article><h2><a href='https://second.com/read'>Second source</a></h2></article></main>";
+    let fake=Arc::new(Fake::new(self::html(html)).site("first.com",&[("/private",self::html("<title>Field guide</title><meta name='description' content='Own words'><meta property='og:image' content='https://img.example.com/secret.jpg'>"))]));
+    let (driver, mut rx) = start(&fake, request("how to identify wild berries"));
+    let changes = rest(&mut rx).await;
+    checked(&changes, 0);
+    let list = changes
+        .iter()
+        .find_map(|c| {
+            if let Change::Destinations { destinations, .. } = c {
+                Some(destinations)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(changes
+        .iter()
+        .any(|c| matches!(c,Change::Glance{id,glance,..} if id==&list[0].id && glance.picture)));
+    assert!(changes
+        .iter()
+        .any(|c| matches!(c,Change::GlanceFailed{id,..} if id==&list[1].id)));
+    let target = Target::Destination {
+        id: list[0].id.clone(),
+    };
+    assert_eq!(
+        driver.target(0, &target).unwrap().query(),
+        Some("token=secret")
+    );
+    let target = Target::Sub {
+        id: list[0].id.clone(),
+        sub: list[0].subpages[0].id.clone(),
+    };
+    assert_eq!(
+        driver.target(0, &target).unwrap().query(),
+        Some("key=hidden")
+    );
+    assert!(driver
+        .target(
+            0,
+            &Target::Sub {
+                id: list[1].id.clone(),
+                sub: list[0].subpages[0].id.clone()
+            }
+        )
+        .is_none());
+    let json = serde_json::to_string(&changes).unwrap();
+    for needle in ["://", "/private", "secret", "hidden", "/sub"] {
+        assert!(!json.contains(needle));
+    }
+    assert_eq!(driver.counts().render_unavailable, 0);
+    let summary = driver.destination_stats().unwrap();
+    assert_eq!(
+        (
+            summary.destinations,
+            summary.glance_success,
+            summary.declared_pictures
+        ),
+        (2, 1, 1)
+    );
+    assert!(summary
+        .first_destination
+        .is_some_and(|first| first <= summary.settled));
+    let diagnostic = format!("{:?} {summary:?}", driver.counts());
+    for private in ["first.com", "Field guide", "wild berries", "secret", "://"] {
+        assert!(!diagnostic.contains(private));
+    }
 }

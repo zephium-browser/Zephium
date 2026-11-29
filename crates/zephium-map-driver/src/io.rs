@@ -31,6 +31,7 @@ pub struct FetchRequest {
 }
 
 pub trait Fetcher: Send + Sync {
+    fn learn_robots(&self, _url: &Url, _rules: &zephium_map::robots::Robots) {}
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>>;
 }
 

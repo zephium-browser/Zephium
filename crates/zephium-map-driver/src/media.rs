@@ -10,7 +10,7 @@ use std::{
 };
 
 use url::{Position, Url};
-use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS, MAX_HOME_ALSO};
+use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS};
 use zephium_map::{
     robots::{Robots, MAX_ROBOTS_BYTES},
     session::{Expect, Failure},
@@ -21,10 +21,12 @@ use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest};
 /// Hosts a search asks an icon of: one per node it can wear, its places
 /// and its listed results. A node bound anew to another host past it is
 /// refused.
-pub const MAX_ICON_HOSTS_PER_SEARCH: usize = HOME_PLACE_SLOTS as usize + MAX_HOME_ALSO as usize;
-const _: () = assert!(crate::wire::MAX_ALSO == MAX_HOME_ALSO as usize);
-/// Pictures a search reads from the pages it read: one per place.
-pub const MAX_PICTURES_PER_SEARCH: usize = 2;
+pub const MAX_ICON_HOSTS_PER_SEARCH: usize =
+    HOME_PLACE_SLOTS as usize + zephium_map::destinations::MAX_DESTINATIONS;
+pub const MAX_MEDIA_READS: usize = 6;
+static MEDIA_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_MEDIA_READS);
+/// Picture reads shared by the places and destinations in one search.
+pub const MAX_PICTURES_PER_SEARCH: usize = 24;
 /// Addresses tried for one host's icon: the link its page names, then
 /// `/favicon.ico`.
 pub const MAX_ICON_CANDIDATES: usize = 2;
@@ -108,7 +110,8 @@ pub struct Planned {
 pub struct MediaPlan {
     hosts: BTreeSet<String>,
     nodes: BTreeMap<HomeNode, String>,
-    pictures: BTreeMap<u8, Url>,
+    pictures: BTreeMap<HomeNode, Url>,
+    picture_reads: usize,
 }
 
 impl MediaPlan {
@@ -132,16 +135,21 @@ impl MediaPlan {
 
     /// The picture a place names, once per place and address.
     pub fn picture(&mut self, slot: u8, url: &Url) -> Result<bool, MediaRefusal> {
+        self.node_picture(HomeNode::Place(slot), url)
+    }
+
+    pub fn node_picture(&mut self, node: HomeNode, url: &Url) -> Result<bool, MediaRefusal> {
         if !admitted(url) {
             return Err(MediaRefusal::NotPublic);
         }
-        if self.pictures.get(&slot) == Some(url) {
+        if self.pictures.get(&node) == Some(url) {
             return Ok(false);
         }
-        if !self.pictures.contains_key(&slot) && self.pictures.len() >= MAX_PICTURES_PER_SEARCH {
+        if self.picture_reads >= MAX_PICTURES_PER_SEARCH {
             return Err(MediaRefusal::Bound);
         }
-        self.pictures.insert(slot, url.clone());
+        self.picture_reads += 1;
+        self.pictures.insert(node, url.clone());
         Ok(true)
     }
 
@@ -167,6 +175,22 @@ impl RobotsBook {
             }
             known.entry(origin.clone()).or_insert_with(|| rules.clone());
         }
+    }
+
+    pub(crate) fn learn_origin(&self, url: &Url, rules: &Robots) {
+        let origin = url.origin().ascii_serialization();
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() < MAX_ROBOTS_ORIGINS {
+            known.entry(origin).or_insert_with(|| rules.clone());
+        }
+    }
+
+    pub(crate) fn permits_redirect(&self, url: &Url) -> bool {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&url.origin().ascii_serialization())
+            .is_some_and(|r| r.allows(&url[Position::BeforePath..Position::AfterQuery]))
     }
 
     fn held(&self, origin: &str) -> Option<Robots> {
@@ -204,6 +228,7 @@ impl RobotsBook {
                 known.entry(origin).or_insert(rules).clone()
             }
         };
+        fetch.learn_robots(url, &rules);
         rules.allows(&url[Position::BeforePath..Position::AfterQuery])
     }
 }
@@ -239,6 +264,10 @@ pub async fn read_raster(
     if !admitted(url) {
         return Err(MediaRefusal::NotPublic);
     }
+    let _permit = MEDIA_READS
+        .acquire()
+        .await
+        .map_err(|_| MediaRefusal::Bound)?;
     if !robots.allows(fetch, url).await {
         return Err(MediaRefusal::Robots);
     }
@@ -260,6 +289,74 @@ pub async fn read_raster(
         return Err(MediaRefusal::Robots);
     }
     Ok(bytes)
+}
+
+pub async fn read_article(
+    fetch: &dyn Fetcher,
+    robots: &RobotsBook,
+    url: &Url,
+) -> Result<zephium_map::reading::Reading, Failure> {
+    if !admitted(url) {
+        return Err(Failure::External);
+    }
+    if !robots.allows(fetch, url).await {
+        return Err(Failure::Robots);
+    }
+    let limits = zephium_map::DocLimits::ARTICLE;
+    let reply = tokio::time::timeout(
+        zephium_map::session::FETCH_TIMEOUT,
+        fetch.fetch(FetchRequest {
+            url: url.clone(),
+            expect: Expect::Html,
+            max_bytes: limits.input_bytes,
+            timeout: zephium_map::session::FETCH_TIMEOUT,
+        }),
+    )
+    .await
+    .map_err(|_| Failure::Timeout)??;
+    if !reply.media(Expect::Html) {
+        return Err(Failure::ContentType);
+    }
+    if !admitted(&reply.final_url) || !robots.allows(fetch, &reply.final_url).await {
+        return Err(Failure::Robots);
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut doc = zephium_map::Doc::from_html(
+            &reply.final_url,
+            &reply.bytes,
+            reply.charset.as_deref(),
+            limits,
+        )
+        .map_err(|_| Failure::Unreadable)?;
+        if reply.truncated {
+            doc.record_body_truncation(zephium_map::doc::Truncation::InputBytes);
+        }
+        drop(reply);
+        zephium_map::reading::reading(&doc).ok_or(Failure::Unreadable)
+    })
+    .await
+    .map_err(|_| Failure::Unavailable)?
+}
+
+pub async fn read_article_image(
+    fetch: &dyn Fetcher,
+    rasters: &dyn RasterFetcher,
+    robots: &RobotsBook,
+    reading: &zephium_map::reading::Reading,
+    index: u16,
+) -> Result<Vec<u8>, MediaRefusal> {
+    static IMAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let url = reading.image(index).ok_or(MediaRefusal::Bound)?;
+    let _permit = IMAGES.acquire().await.map_err(|_| MediaRefusal::Bound)?;
+    read_raster(
+        fetch,
+        rasters,
+        robots,
+        url,
+        MAX_PICTURE_BYTES,
+        PICTURE_READ_TIMEOUT,
+    )
+    .await
 }
 
 #[cfg(test)]
