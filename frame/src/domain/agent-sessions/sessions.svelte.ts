@@ -1,0 +1,168 @@
+import { untrack } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
+import type {
+  AgentHandoffChipV1,
+  AgentNeedV1,
+  AgentSessionV1,
+  AgentTileV1,
+} from "$shared/ipc/bindings";
+import {
+  agentOutcome,
+  type AgentDeskAreas,
+  type AgentOutcome,
+  type AgentScope,
+  type AgentTransport,
+} from "./transport";
+
+export type HandoffDraft =
+  { kind: "result"; chip: AgentHandoffChipV1 } | { kind: "text"; text: string };
+
+const empty: readonly AgentSessionV1[] = [];
+const noNeeds: readonly AgentNeedV1[] = [];
+let scope = $state.raw<AgentScope | null>(null);
+let rows = $state.raw<readonly AgentSessionV1[]>(empty);
+let asks = $state.raw<readonly AgentNeedV1[]>(noNeeds);
+let tiles = $state.raw<ReadonlyMap<string, AgentTileV1>>(new Map());
+const seen = new SvelteMap<string, string>();
+const handoffs = new SvelteMap<string, HandoffDraft>();
+const handoffRequests = new SvelteMap<string, object>();
+let transport: AgentTransport | undefined;
+let deskAreas: AgentDeskAreas | undefined;
+let generation = 0;
+let unsubscribe: (() => void) | undefined;
+let installation: object | undefined;
+
+function connect(next: AgentScope | null) {
+  const revision = ++generation;
+  unsubscribe?.();
+  unsubscribe = undefined;
+  scope = next;
+  rows = empty;
+  asks = noNeeds;
+  tiles = new Map();
+  seen.clear();
+  handoffs.clear();
+  handoffRequests.clear();
+  if (!next || !transport) return;
+  const stop = transport.subscribe(next, {
+    sessions(event) {
+      if (revision !== generation || event.space !== next.space) return;
+      rows = event.sessions;
+      const current = new Set(rows.map((row) => row.session));
+      tiles = new Map(rows.map((row) => [row.session, tiles.get(row.session) ?? row]));
+      for (const id of handoffs.keys()) if (!current.has(id)) handoffs.delete(id);
+      for (const id of seen.keys()) if (!current.has(id)) seen.delete(id);
+      for (const id of handoffRequests.keys()) if (!current.has(id)) handoffRequests.delete(id);
+    },
+    tiles(event) {
+      if (revision !== generation) return;
+      const updated = new SvelteMap(tiles);
+      const current = new Set(rows.map((row) => row.session));
+      for (const row of event.tiles) {
+        const previous = updated.get(row.session);
+        if (current.has(row.session) && (!previous || previous.updated_at <= row.updated_at))
+          updated.set(row.session, row);
+      }
+      tiles = updated;
+    },
+    needs(event) {
+      if (revision === generation && event.space === next.space) asks = event.items;
+    },
+  });
+  if (revision === generation) unsubscribe = stop;
+  else stop();
+}
+
+export const agentSessions = {
+  install(
+    client: AgentTransport | undefined,
+    currentScope: () => AgentScope | null,
+    areas?: AgentDeskAreas,
+  ) {
+    const owner = {};
+    installation = owner;
+    transport = client;
+    deskAreas = areas;
+    untrack(() => connect(currentScope()));
+    const stop = $effect.root(() => {
+      $effect(() => {
+        const next = currentScope();
+        if (installation === owner) untrack(() => agentSessions.setScope(next));
+      });
+    });
+    return () => {
+      stop();
+      if (installation !== owner) return;
+      installation = undefined;
+      connect(null);
+      transport = undefined;
+      deskAreas = undefined;
+    };
+  },
+  setScope(next: AgentScope | null) {
+    if (scope?.profile !== next?.profile || scope?.space !== next?.space) connect(next);
+  },
+  matches(profile: string, space?: string) {
+    return scope?.profile === profile && (space === undefined || scope.space === space);
+  },
+  areas(profile: string, space: string, desk: string) {
+    return this.matches(profile, space) ? (deskAreas?.({ profile, space }, desk) ?? []) : [];
+  },
+  bySpace(space: string) {
+    return scope?.space === space ? rows : empty;
+  },
+  byTask(task: string) {
+    return rows.filter((row) => row.task === task);
+  },
+  session(id: string) {
+    return rows.find((row) => row.session === id);
+  },
+  tile(id: string) {
+    return tiles.get(id);
+  },
+  needs(space: string) {
+    return scope?.space === space ? asks : noNeeds;
+  },
+  requests(session: string) {
+    return asks.filter((ask) => ask.session === session);
+  },
+  seen(id: string) {
+    const tile = this.tile(id);
+    if (tile) seen.set(id, tile.updated_at);
+  },
+  lit(tile: AgentTileV1) {
+    return tile.attention && seen.get(tile.session) !== tile.updated_at;
+  },
+  handoff(session: string) {
+    return handoffs.get(session);
+  },
+  prepareHandoff(session: string) {
+    const request = {};
+    handoffRequests.set(session, request);
+    return (draft?: HandoffDraft) => {
+      if (handoffRequests.get(session) !== request) return false;
+      handoffRequests.delete(session);
+      if (!draft) return false;
+      handoffs.set(session, draft);
+      return true;
+    };
+  },
+  clearHandoff(session: string, draft: HandoffDraft) {
+    if (handoffs.get(session) === draft) handoffs.delete(session);
+  },
+};
+
+export async function agentIntent<T>(
+  call: (client: AgentTransport) => Promise<T>,
+  context?: string | AgentScope,
+): Promise<AgentOutcome<T>> {
+  const client = transport;
+  const revision = generation;
+  if (!scope || !client) return { kind: "refused", reason: "unavailable" };
+  if (typeof context === "string" && !agentSessions.session(context))
+    return { kind: "refused", reason: "not_found" };
+  if (typeof context === "object" && !agentSessions.matches(context.profile, context.space))
+    return { kind: "refused", reason: "not_found" };
+  const result = await agentOutcome(() => call(client));
+  return generation === revision ? result : { kind: "refused", reason: "not_found" };
+}

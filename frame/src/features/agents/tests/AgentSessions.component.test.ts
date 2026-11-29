@@ -1,0 +1,281 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { render } from "vitest-browser-svelte";
+import { agentSessions, type AgentTransport } from "$domain/agent-sessions";
+import type { AgentStreamV1, AttachmentV1 } from "$shared/ipc/bindings";
+import {
+  agentCapabilities,
+  agentFolder,
+  agentFound,
+  agentItem,
+  agentItems,
+  agentNeed,
+  agentScope,
+  agentSession,
+  claudeProvider,
+  codexProvider,
+  reviewerSession,
+} from "$shared/testing/agent-sessions";
+import { loadAgentRequestCard, type AgentRequestCardProps } from "../index";
+import { transportFixture } from "./transport-fixture";
+import StartSheet from "../components/StartSheet.svelte";
+import WorkingView from "../components/WorkingView.svelte";
+
+vi.mock("$domain/surface", () => ({ holdChromeModal: () => () => {}, surface: {} }));
+
+let dispose: (() => void) | undefined;
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+});
+
+function useAgentFixture(overrides: Partial<AgentTransport> = {}) {
+  let stream: ((event: AgentStreamV1) => void) | undefined;
+  const answer = vi.fn<AgentTransport["answer"]>().mockResolvedValue();
+  const send = vi.fn<AgentTransport["send"]>().mockResolvedValue({ disposition: "steered" });
+  const interrupt = vi.fn<AgentTransport["interrupt"]>().mockResolvedValue();
+  const start = vi.fn<AgentTransport["start"]>().mockResolvedValue({ session: "new-session" });
+  const continueSession = vi
+    .fn<AgentTransport["continue"]>()
+    .mockResolvedValue({ session: "copy-session" });
+  const attach = vi.fn<AgentTransport["attach"]>();
+  const trustFolder = vi.fn<AgentTransport["trustFolder"]>().mockResolvedValue();
+  const focus = vi.fn<AgentTransport["focus"]>(async (id, receive) => {
+    if (id) stream = receive;
+    return { items: id ? agentItems : [], cursor: null };
+  });
+  const fixture = transportFixture({
+    subscribe: (scope, receive) => {
+      receive.sessions({ space: scope.space, sessions: [agentSession, reviewerSession] });
+      receive.needs({ space: scope.space, items: [agentNeed] });
+      return () => {};
+    },
+    providers: async () => [codexProvider, claudeProvider],
+    launchOptions: async () => agentCapabilities,
+    pickFolder: async () => agentFolder,
+    trustFolder,
+    start,
+    discover: async () => ({
+      rows: [
+        { ...agentFound, running_elsewhere: true },
+        { ...agentFound, native: "missing", title: "Missing project", folder_exists: false },
+      ],
+      cursor: null,
+    }),
+    preview: async () => [agentItems[0]!],
+    continue: continueSession,
+    attach,
+    focus,
+    answer,
+    send,
+    interrupt,
+    ...overrides,
+  });
+  dispose = agentSessions.install(fixture, () => agentScope);
+  return {
+    answer,
+    send,
+    interrupt,
+    start,
+    continueSession,
+    attach,
+    trustFolder,
+    focus,
+    emit: (event: AgentStreamV1) => stream?.(event),
+  };
+}
+
+test("renders each transcript item and keeps native approval order through refusal and settlement", async () => {
+  const { answer, emit, focus } = useAgentFixture();
+  answer.mockRejectedValueOnce("busy");
+  const onclose = vi.fn();
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose,
+  });
+  await expect.element(ui.getByText("Verified.")).toBeVisible();
+  const kinds = [...ui.container.querySelectorAll("[data-agent-item]")].map((item) =>
+    item.getAttribute("data-kind"),
+  );
+  expect(kinds).toEqual(agentItems.map((item) => item.body.kind));
+  expect(ui.container.querySelector("img, a[href^=javascript]")).toBeNull();
+  await ui.getByText("Diff", { exact: true }).click();
+  await expect.element(ui.getByText("+return value;", { exact: true })).toBeVisible();
+
+  const card = ui.getByRole("region", { name: "Run a command" });
+  await expect.element(card).toBeVisible();
+  expect(
+    [...card.element().querySelectorAll("button")].map((button) => button.textContent?.trim()),
+  ).toEqual(agentNeed.options.map((option) => option.label));
+  await card.getByRole("button", { name: "Always allow this command" }).click();
+  await expect.element(card.getByRole("alert")).toHaveTextContent("The agent is busy.");
+  expect(answer).toHaveBeenCalledExactlyOnceWith(agentSession.session, agentNeed.request, {
+    kind: "option",
+    native: "acceptWithExecpolicyAmendment",
+  });
+  await card.getByRole("button", { name: "Allow once" }).click();
+  await expect.element(card.getByRole("status")).toBeVisible();
+  emit({ kind: "settled", value: { request: agentNeed.request } });
+  await expect.element(card).not.toBeInTheDocument();
+  await ui.getByRole("textbox", { name: "Message" }).click();
+  await userEvent.keyboard("{Escape}");
+  expect(onclose).toHaveBeenCalledOnce();
+  await ui.unmount();
+  await expect.poll(() => focus.mock.calls.at(-1)?.[0]).toBeNull();
+});
+
+test("keeps at most sixty transcript rows mounted for a long session", async () => {
+  useAgentFixture({
+    focus: async (id) => ({
+      items: id
+        ? Array.from({ length: 2000 }, (_, seq) =>
+            agentItem(seq, { kind: "notice", level: "info", text: `Row ${seq}` }),
+          )
+        : [],
+      cursor: null,
+    }),
+  });
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByText("Row 1999", { exact: true })).toBeInTheDocument();
+  expect(ui.container.querySelectorAll("[data-agent-item]").length).toBeLessThanOrEqual(60);
+  expect(ui.container.querySelector('[data-agent-item="item-0"]')).toBeNull();
+  await ui.unmount();
+});
+
+test("starts with composer focus, preserves refusals, steers, and interrupts with the keyboard", async () => {
+  const { send, emit, interrupt } = useAgentFixture();
+  send.mockRejectedValueOnce("full");
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  const editor = ui.getByRole("textbox", { name: "Message" });
+  await expect.element(editor).toHaveFocus();
+  await expect.element(ui.getByText("Verified.")).toBeVisible();
+  await editor.fill("First line");
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ui.getByRole("alert")).toHaveTextContent("Five agents are running.");
+  await expect.element(editor).toHaveValue("First line\n");
+  emit({ kind: "state", value: { kind: "working", value: { turn: "turn-one" } } });
+  await expect.element(ui.getByRole("button", { name: "Steer" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ui.getByText("Message sent to the current turn")).toBeVisible();
+  expect(send.mock.calls[1]?.[0]).toEqual({
+    session: agentSession.session,
+    text: "First line",
+    attachments: [],
+    handoff: null,
+  });
+  await userEvent.keyboard("{Control>}.{/Control}");
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(agentSession.session);
+  await ui.unmount();
+});
+
+test("shows Queue and limits attachment grants to eight", async () => {
+  const { attach, emit } = useAgentFixture();
+  for (let index = 0; index < 8; index += 1) {
+    const attachment: AttachmentV1 = { id: `grant-${index}`, label: `file-${index}`, kind: "file" };
+    attach.mockResolvedValueOnce(attachment);
+  }
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: reviewerSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByText("Verified.")).toBeVisible();
+  emit({ kind: "state", value: { kind: "working", value: { turn: "turn-one" } } });
+  for (let index = 0; index < 8; index += 1) {
+    await ui.getByRole("button", { name: "Add attachment" }).click();
+    await ui.getByRole("button", { name: "File path" }).click();
+    await expect.element(ui.getByText(`file-${index}`, { exact: true })).toBeVisible();
+  }
+  await expect.element(ui.getByRole("button", { name: "Add attachment" })).toBeDisabled();
+  await expect.element(ui.getByRole("button", { name: "Queue" })).toBeEnabled();
+  expect(attach).toHaveBeenCalledTimes(8);
+  await ui.unmount();
+});
+
+test("requires folder trust and an explicit red Full access confirmation before admitting a start", async () => {
+  const { start, trustFolder } = useAgentFixture();
+  const onstarted = vi.fn();
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted,
+  });
+  await ui.getByRole("button", { name: "Choose folder…" }).click();
+  await expect.element(ui.getByText("AGENTS.md", { exact: true })).toBeVisible();
+  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
+  await ui.getByRole("button", { name: "Trust folder" }).click();
+  expect(trustFolder).toHaveBeenCalledExactlyOnceWith(agentFolder.grant);
+  await ui.getByRole("combobox", { name: "Mode" }).selectOptions("danger-full-access");
+  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
+  expect(start).not.toHaveBeenCalled();
+  await ui.getByRole("button", { name: "Enable Full access" }).click();
+  await ui.getByRole("button", { name: "Start session" }).click();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      folder: agentFolder.grant,
+      mode: "danger-full-access",
+      confirm_full_access: true,
+    }),
+  );
+  await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  await ui.unmount();
+});
+
+test("only offers copy for an active external session and gates a missing folder on a grant", async () => {
+  const { continueSession } = useAgentFixture();
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "continue",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  await ui.getByRole("button", { name: /Repair the parser/u }).click();
+  await expect
+    .element(ui.getByRole("button", { name: "Continue", exact: true }))
+    .not.toBeInTheDocument();
+  await ui.getByRole("button", { name: "Open a copy" }).click();
+  expect(continueSession).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ native: agentFound.native, how: "copy" }),
+  );
+  await ui.getByRole("button", { name: /Missing project/u }).click();
+  await expect.element(ui.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await ui.getByRole("button", { name: "Choose folder…" }).click();
+  await ui.getByRole("button", { name: "Trust folder" }).click();
+  await ui.getByRole("button", { name: "Continue", exact: true }).click();
+  expect(continueSession).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      native: "missing",
+      how: "continue",
+      folder_override: agentFolder.grant,
+    }),
+  );
+  await ui.unmount();
+});
+
+test("the desk can load the same card in list density without auto-answering", async () => {
+  const { answer } = useAgentFixture();
+  const { default: Card } = await loadAgentRequestCard();
+  const props: AgentRequestCardProps = { need: agentNeed, density: "list" };
+  const ui = await render(Card, props);
+  await expect.element(ui.getByRole("region", { name: "Run a command" })).toBeVisible();
+  expect(answer).not.toHaveBeenCalled();
+  await ui.unmount();
+});

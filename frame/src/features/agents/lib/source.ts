@@ -1,0 +1,132 @@
+import {
+  agentIntent,
+  agentSessions,
+  type AgentDeskAreas,
+  type AgentResultRef,
+  type AgentTransport,
+} from "$domain/agent-sessions";
+import { provideSessionSource, type SessionSource } from "$domain/sessions";
+import { tabs } from "$domain/tabs";
+import { agentKind, secondaryOption, tileState } from "./words";
+import { textHandoff } from "./handoff";
+
+export function areaTask(profile: string, space: string, area: string) {
+  const desk = tabs.selectedDeskId();
+  return desk
+    ? (agentSessions.areas(profile, space, desk).find((row) => row.area === area)?.task ?? null)
+    : null;
+}
+
+export async function handResult(target: string, from: AgentResultRef) {
+  if (target === from.session || !agentSessions.session(from.session)) return false;
+  if (!agentSessions.session(target)) return false;
+  const finish = agentSessions.prepareHandoff(target);
+  const result = await agentIntent((client) => client.resolveHandoff(target, from), target);
+  return finish(result.kind === "settled" ? { kind: "result", chip: result.value } : undefined);
+}
+
+type SessionViews = Pick<SessionSource, "loadView" | "loadStart">;
+
+const base: Omit<SessionSource, keyof SessionViews> = {
+  tiles(profile, desk) {
+    const space = tabs.activeSpaceId();
+    if (!space || desk !== tabs.selectedDeskId() || !agentSessions.matches(profile, space))
+      return [];
+    const needs = agentSessions.needs(space);
+    const areas = agentSessions.areas(profile, space, desk);
+    return agentSessions.bySpace(space).flatMap((row) => {
+      const area = areas.find((entry) => entry.task === row.task)?.area;
+      if (!area) return [];
+      const tile = agentSessions.tile(row.session) ?? row;
+      const ask = needs.find((need) => need.session === row.session);
+      const updatedAt = Date.parse(tile.updated_at) || 0;
+      return [
+        {
+          id: tile.session,
+          area,
+          agent: agentKind(tile.provider),
+          title: tile.title,
+          request: "",
+          model: tile.model_label || null,
+          folder: tile.folder_name || null,
+          continuity: tile.origin,
+          pair: null,
+          state: tileState(tile.state),
+          reason: tile.line || null,
+          tail: tile.last_text
+            ? [
+                {
+                  id: tile.session,
+                  kind: "message",
+                  text: tile.last_text,
+                  at: updatedAt,
+                },
+              ]
+            : [],
+          ask: ask
+            ? {
+                id: ask.request,
+                kind: ask.kind.kind === "question" ? "question" : "approval",
+                text: ask.summary,
+                detail: ask.kind.kind === "command" ? ask.kind.command.slice(0, 400) : null,
+                options: ask.options.map((option) => ({
+                  id: option.native,
+                  label: option.label,
+                  tone: secondaryOption(option.kind) ? "neutral" : "primary",
+                })),
+              }
+            : null,
+          lit: agentSessions.lit(tile),
+          startedAt: Date.parse(row.updated_at) || 0,
+          updatedAt,
+        },
+      ];
+    });
+  },
+  async answer(session, ask, option) {
+    const request = agentSessions.requests(session).find((row) => row.request === ask);
+    if (!request?.options.some((row) => row.native === option)) return false;
+    return (
+      (
+        await agentIntent(
+          (client) => client.answer(session, ask, { kind: "option", native: option }),
+          session,
+        )
+      ).kind === "settled"
+    );
+  },
+  async stop(session) {
+    return (await agentIntent((client) => client.stop(session), session)).kind === "settled";
+  },
+  seen: (session) => agentSessions.seen(session),
+  async handoff(target, payload) {
+    if (!agentSessions.session(target)) return false;
+    if (payload.kind === "session") return handResult(target, { session: payload.session });
+    const draft = textHandoff(payload.text);
+    if (!draft) return false;
+    return agentSessions.prepareHandoff(target)(draft);
+  },
+};
+
+export function installAgentSessions(
+  views: SessionViews,
+  client?: AgentTransport,
+  areas?: AgentDeskAreas,
+) {
+  const dispose = agentSessions.install(
+    client,
+    () => {
+      const profile = tabs.profile();
+      const space = tabs.activeSpaceId();
+      return profile && profile.kind !== "incognito" && space
+        ? { profile: profile.id, space }
+        : null;
+    },
+    areas,
+  );
+  const unregister = provideSessionSource({ ...base, ...views });
+  return () => {
+    unregister();
+    dispose();
+  };
+}

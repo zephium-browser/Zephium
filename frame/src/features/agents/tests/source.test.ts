@@ -1,0 +1,90 @@
+import { expect, test, vi } from "vitest";
+import type { AgentTransport } from "$domain/agent-sessions";
+import { sessions } from "$domain/sessions";
+import {
+  agentDesk,
+  agentNeed,
+  agentScope,
+  agentSession,
+  reviewerSession,
+} from "$shared/testing/agent-sessions";
+import { installAgentSessions } from "../index";
+import { transportFixture } from "./transport-fixture";
+
+vi.mock("$domain/tabs", () => ({
+  tabs: {
+    activeSpaceId: () => "space-one",
+    selectedDeskId: () => "desk-one",
+    profile: () => ({ id: "profile-one", kind: "named" }),
+  },
+}));
+
+test("projects only the selected desk and retains native approval IDs", async () => {
+  const answer = vi.fn<AgentTransport["answer"]>().mockResolvedValue();
+  const stop = vi.fn<AgentTransport["stop"]>().mockRejectedValue("busy");
+  const resolveHandoff = vi.fn<AgentTransport["resolveHandoff"]>().mockResolvedValue({
+    source: { session: agentSession.session, source: { kind: "turn", turn: "turn-one" } },
+    provider: agentSession.provider,
+    task: agentSession.task,
+    folder_display: agentSession.folder_display,
+    excerpt: "The finished result",
+    diff: null,
+    files: [],
+  });
+  const send = vi.fn<AgentTransport["send"]>();
+  const client = transportFixture({
+    subscribe: (scope, handlers) => {
+      handlers.sessions({ space: scope.space, sessions: [agentSession, reviewerSession] });
+      handlers.needs({ space: scope.space, items: [agentNeed] });
+      return () => {};
+    },
+    answer,
+    stop,
+    resolveHandoff,
+    send,
+  });
+  const dispose = installAgentSessions(client, () => [{ area: "area-one", task: "task-one" }]);
+  try {
+    const source = sessions.source!;
+    expect(sessions.tiles("different-profile", agentDesk)).toEqual([]);
+    expect(sessions.tiles(agentScope.profile, "different-desk")).toEqual([]);
+    expect(sessions.tiles(agentScope.profile, agentDesk)[0]).toMatchObject({
+      id: agentSession.session,
+      area: "area-one",
+      agent: "codex",
+      lit: true,
+      state: "waiting",
+      ask: {
+        options: [
+          { id: "cancel", tone: "neutral" },
+          { id: "acceptWithExecpolicyAmendment", tone: "primary" },
+          { id: "accept", tone: "primary" },
+        ],
+      },
+    });
+    expect(await source.answer(agentSession.session, agentNeed.request, "Allow once")).toBe(false);
+    expect(answer).not.toHaveBeenCalled();
+    expect(await source.answer(agentSession.session, agentNeed.request, "accept")).toBe(true);
+    expect(answer).toHaveBeenCalledExactlyOnceWith(agentSession.session, agentNeed.request, {
+      kind: "option",
+      native: "accept",
+    });
+    expect(await source.stop(agentSession.session)).toBe(false);
+
+    expect(
+      await source.handoff(reviewerSession.session, { kind: "session", session: "outside" }),
+    ).toBe(false);
+    expect(
+      await source.handoff(reviewerSession.session, {
+        kind: "session",
+        session: agentSession.session,
+      }),
+    ).toBe(true);
+    expect(resolveHandoff).toHaveBeenCalledExactlyOnceWith(reviewerSession.session, {
+      session: agentSession.session,
+    });
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
+});
