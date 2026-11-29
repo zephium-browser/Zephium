@@ -28,11 +28,22 @@ pub(super) fn apply(
         home.join(".local/bin"),
         home.join("bin"),
     ];
-    let path = login_shell()
-        .and_then(|shell| read_path(&shell, SHELL_TIMEOUT))
+    let shell = login_shell().ok();
+    let path = shell
+        .as_deref()
+        .and_then(|shell| read_path(shell, SHELL_TIMEOUT).ok())
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    apply_to(operation, source, name, &dirs, &path)
+    let mut status = apply_to(operation, source, name, &dirs, &path)?;
+    if let Some(setup) = &mut status.shell_setup {
+        setup.shell = shell
+            .as_deref()
+            .and_then(|shell| Path::new(shell).file_name())
+            .and_then(OsStr::to_str)
+            .filter(|shell| matches!(*shell, "bash" | "zsh" | "fish"))
+            .map(str::to_owned);
+    }
+    Ok(status)
 }
 
 fn apply_to(
@@ -91,6 +102,7 @@ fn apply_to(
     let shell_setup =
         (!on_path && link.as_deref() == Some(fallback.join(name).as_path())).then(|| {
             CliShellSetup {
+                shell: None,
                 bash: r#"export PATH="$HOME/.local/bin:$PATH""#.into(),
                 zsh: r#"export PATH="$HOME/.local/bin:$PATH""#.into(),
                 fish: "fish_add_path $HOME/.local/bin".into(),

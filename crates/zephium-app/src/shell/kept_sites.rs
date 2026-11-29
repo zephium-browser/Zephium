@@ -180,17 +180,4 @@ impl Shell {
             );
         }
     }
-
-    /// Names the focused profile, which is who the browser greets.
-    pub(super) fn operation_rename_focused_profile(&mut self, name: &str) -> OperationDisposition {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
-            return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
-        };
-        if !self.profiles.rename(profile, name) {
-            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
-        }
-        self.project_items();
-        self.schedule_persist();
-        operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
-    }
 }

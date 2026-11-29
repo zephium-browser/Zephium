@@ -2,75 +2,66 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
+import type { InstalledAgentV1, OnboardingAfterV1 } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { acceleratorKeys } from "$shared/lib/accelerator";
-import { IS_MAC } from "$shared/platform";
-import type {
-  AccountReplyV1,
-  Material,
-  WorkLocalServerV1,
-  WorkModelsV1,
-} from "$shared/ipc/bindings";
 import { browserImport, type ImportAdapter, type ImportJob } from "$domain/browser-import";
 import { fakeTabs } from "./onboarding-tabs.svelte";
 import OnboardingApp from "../OnboardingApp.svelte";
 
 const native = vi.hoisted(() => ({
-  settings: {} as Record<string, string>,
-  intro: 0,
-  ready: 0,
-  finished: 0,
-  endpoint: null as string | null,
-  opens: true,
-  modelFailure: null as "fault" | "invoke" | null,
-  material: "none" as Material,
-  discovery: null as Promise<WorkLocalServerV1[]> | null,
+  agents: vi.fn<() => Promise<InstalledAgentV1[]>>(),
+  finish: vi.fn<(_after: OnboardingAfterV1 | null) => Promise<boolean>>(),
+  install: vi.fn(),
+  status: vi.fn(),
+  makeDefault: vi.fn(),
+  blocking: vi.fn(),
+  protection: true,
+  revision: 0,
 }));
+
+const importSources: ImportAdapter["sources"] = async () => [
+  {
+    id: "chrome",
+    browser: "chrome",
+    name: "Chrome",
+    profiles: [{ id: "Default", name: "Personal" }],
+    kinds: ["bookmarks", "history"],
+    needsPermission: false,
+    running: false,
+  },
+];
+let report: ((job: ImportJob) => void) | undefined;
+const importer: ImportAdapter = {
+  sources: importSources,
+  start: async () => true,
+  cancel: async () => {},
+  openPermissionSettings: async () => {},
+  onProgress(listener) {
+    report = listener;
+    return () => (report = undefined);
+  },
+};
+
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
-    settingGet: async (key: string) => native.settings[key] ?? null,
-    settingSet: async (key: string, value: string) => {
-      native.settings[key] = value;
-      return { accepted: true, operation_id: null };
-    },
-    uiInfo: async () => ({ material: native.material }),
+    settingGet: async (key) => (key === "ui.reduce-motion" ? "true" : null),
+    uiInfo: async () => ({ material: "none" }),
+    uiReady: async () => true,
     operationsReconcile: async () => [],
-    operationAcknowledge: async () => true,
-    uiReady: async () => {
-      native.ready++;
-      return true;
-    },
-    onboardingFinish: async () => {
-      native.finished++;
-      return native.opens;
-    },
-    accountGet: async () =>
-      ({
-        account: { available: true, hosted_models: true, signed_in: false },
-        fault: null,
-        retry_after: null,
-      }) as unknown as AccountReplyV1,
-    workLocalServers: async () =>
-      native.discovery ?? [{ kind: "ollama", base: "http://localhost:11434/v1", models: 3 }],
-    workSetModelEndpoint: async (_profile: string, base: string | null) => {
-      native.endpoint = base;
-      if (native.modelFailure === "invoke") throw new Error("unavailable");
-      return { fault: native.modelFailure === "fault" ? "unavailable" : null } as WorkModelsV1;
-    },
-    onboardingPlayIntro: async () => {
-      native.intro++;
-      return true;
-    },
+    onboardingFinish: native.finish,
+    onboardingPlayIntro: async () => true,
+    agentsInstalled: native.agents,
+    controlCliInstall: native.install,
     keymapEntries: async () => [
       {
-        id: "url.focus",
-        title: "Open Location",
-        group: "view",
-        accelerator: "CmdOrCtrl+L",
-        default_accelerator: "CmdOrCtrl+L",
+        id: "tab.new",
+        title: "New Tab",
+        group: "file",
+        accelerator: "CmdOrCtrl+Y",
+        default_accelerator: "CmdOrCtrl+T",
         customizable: true,
-        customized: false,
+        customized: true,
       },
     ],
     launcherTrigger: async () => ({
@@ -82,380 +73,262 @@ vi.mock("$shared/ipc/bindings", async () => {
       double_tap_supported: true,
       accessibility: true,
     }),
+    tabsOpen: async () => {
+      fakeTabs.open();
+      return { accepted: true, operation_id: null };
+    },
+    defaultBrowserStatus: native.status,
+    defaultBrowserRequest: native.makeDefault,
+    blockerStatus: async () =>
+      ({
+        status: "ok",
+        data: {
+          projection_revision: String(++native.revision).padStart(32, "0"),
+          protection: native.protection ? "active" : "disabled",
+          desired_enabled: native.protection,
+        },
+      }) as Awaited<ReturnType<typeof import("$shared/ipc/bindings").commands.blockerStatus>>,
+    blockerSetEnabled: native.blocking,
   });
 });
 vi.mock("$domain/tabs", async () => ({
   tabs: (await import("./onboarding-tabs.svelte")).fakeTabs,
 }));
 
-let report: ((job: ImportJob) => void) | null = null;
-const importer: ImportAdapter = {
-  sources: async () => [
-    {
-      id: "arc",
-      browser: "arc",
-      name: "Arc",
-      profiles: [{ id: "Default", name: "Personal" }],
-      kinds: ["bookmarks", "history"],
-      needsPermission: false,
-      running: false,
-    },
-    {
-      id: "chrome",
-      browser: "chrome",
-      name: "Chrome",
-      profiles: [{ id: "Default", name: "Alex" }],
-      kinds: ["bookmarks", "history"],
-      needsPermission: false,
-      running: false,
-    },
-    {
-      id: "safari",
-      browser: "safari",
-      name: "Safari",
-      profiles: [],
-      kinds: ["bookmarks", "history"],
-      needsPermission: true,
-      running: false,
-    },
-  ],
-  start: async () => true,
-  cancel: async () => {},
-  onProgress: (listener) => {
-    report = listener;
-    return () => (report = null);
-  },
-  openPermissionSettings: async () => {},
-};
-
 beforeEach(async () => {
-  native.settings = {};
-  native.intro = 0;
-  native.ready = 0;
-  native.finished = 0;
-  native.endpoint = null;
-  native.opens = true;
-  native.modelFailure = null;
-  native.discovery = null;
-  native.material = "none";
+  vi.resetAllMocks();
+  native.agents.mockResolvedValue([]);
+  native.finish.mockResolvedValue(true);
+  native.status.mockResolvedValue({ is_default: false, can_request: true });
+  native.protection = true;
+  native.revision = 0;
   fakeTabs.reset();
   browserImport.provide(importer);
   await page.viewport(1320, 860);
 });
 afterEach(() => {
   browserImport.provide(null);
+  delete document.documentElement.dataset.reduceMotion;
   delete document.documentElement.dataset.theme;
-  delete document.documentElement.dataset.material;
-  document.body.style.background = "";
 });
 
-const settled = () =>
-  Promise.all(
-    document
-      .getAnimations()
-      .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
-      .map((animation) => animation.finished.catch(() => undefined)),
-  );
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function capture(name: string, { wait = true } = {}) {
-  if (wait) await Promise.race([settled(), pause(3000)]);
-  for (const theme of ["dark", "light"]) {
-    document.documentElement.dataset.theme = theme;
-    await pause(80);
-    await page.screenshot({ path: `../../../../../target/onboarding/${name}-${theme}.png` });
-  }
-  document.documentElement.dataset.theme = "dark";
+async function enter(title: string) {
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("heading", { name: title })).toHaveFocus();
 }
 
-const next = () =>
-  page
-    .getByRole("navigation")
-    .getByRole("button", { name: /^(Continue|Skip|Not now)/u })
-    .click();
-/** The name has formed: only then does welcome answer. */
-const formed = () =>
-  expect
-    .poll(() => document.querySelector(".onboarding")?.getAttribute("data-phase"), {
-      timeout: 6000,
-    })
-    .toMatch(/^(formed|still)$/u);
+async function start() {
+  const screen = await render(OnboardingApp);
+  await expect.element(screen.getByRole("button", { name: /Get started/ })).toBeEnabled();
+  await enter("Bring your browser with you.");
+  return screen;
+}
 
-test("the first run, from the name in the air to the browser", { timeout: 180_000 }, async () => {
-  document.documentElement.dataset.theme = "dark";
-  render(OnboardingApp);
-  // Drawn before native is told it may show the window, and told once.
-  await expect.poll(() => native.ready).toBe(1);
+async function basics() {
+  await enter("Keep what you use every day.");
+  await enter("Yours from the first tab.");
+}
 
-  // The air gathers into the name, once, with the intro asked for once.
-  await pause(900);
-  await capture("01-forming", { wait: false });
-  const begin = page.getByRole("button", { name: /Get started/u });
-  await formed();
-  await pause(1600);
-  await capture("02-welcome", { wait: false });
-  expect(native.intro).toBe(1);
-  // Nothing of the formation is left running.
-  await expect.poll(() => document.querySelector("canvas.air"), { timeout: 4000 }).toBeNull();
+async function agents() {
+  native.agents.mockResolvedValue(["claude_code", "codex"]);
+  const screen = await start();
+  await basics();
+  await enter("New tabs open your desk.");
+  await enter("Your agents, on the desk.");
+  return screen;
+}
 
-  // Welcome pulls back from the new tab's sky to the window it belongs to.
-  await begin.click();
+test("walks the no-agent path, keeps Essentials optional, focuses headings, and opens Today", async () => {
+  const screen = await start();
+  await expect.element(screen.getByRole("list", { name: "Step 1 of 4" })).toBeVisible();
+  await enter("Keep what you use every day.");
+  const slack = screen.getByRole("button", { name: "Keep Slack", exact: true });
+  await slack.click();
   await expect
-    .element(page.getByRole("heading", { name: "Bring your web with you." }))
-    .toBeVisible();
-  // No greeting is turned on, and the name is left as it was.
-  expect(native.settings["ui.newtab-greeting"]).toBeUndefined();
-  expect(fakeTabs.profile().name).toBe("Personal");
-  // The engine chosen beside the import is the one search uses.
-  await page.getByRole("radio", { name: "Google" }).click();
-  await expect.poll(() => native.settings["search.engine"]).toBe("google");
-  await page.getByRole("radio", { name: "Arc" }).click();
-  await capture("04-import");
-  await page.getByRole("button", { name: "Import", exact: true }).click();
+    .element(screen.getByRole("button", { name: "Remove Slack", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+  const heading = screen.getByRole("heading", { name: "Keep what you use every day." });
+  (heading.element() as HTMLElement).focus();
+  await enter("Yours from the first tab.");
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+  await expect
+    .element(screen.getByRole("heading", { name: "Bring your browser with you." }))
+    .toHaveFocus();
+  await basics();
+  await enter("New tabs open your desk.");
+  await enter("You're all set.");
+  expect(screen.container.querySelector("canvas.air")).toBeNull();
+  await expect.element(screen.getByText("Search from any app")).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => native.finish.mock.calls).toEqual([[null]]);
+});
+
+test("leaves Import with null intent and retries a refused handover", async () => {
+  native.finish.mockResolvedValueOnce(false);
+  const screen = await start();
+  fakeTabs.showPage("https://example.test/");
+  await screen.getByRole("button", { name: "Skip setup" }).click();
+  await expect.element(screen.getByText("The browser could not open. Try again.")).toBeVisible();
+  expect(fakeTabs.opened()).toBe(1);
+  await screen.getByRole("button", { name: "Skip setup" }).click();
+  await expect.poll(() => native.finish.mock.calls).toEqual([[null], [null]]);
+});
+
+test("puts settled imported bookmarks in the window and Ready", async () => {
+  const screen = await start();
+  await screen.getByRole("radio", { name: "Chrome" }).click();
+  await screen.getByRole("button", { name: "Import", exact: true }).click();
   report?.({
-    source: "arc",
-    profile: "Default",
-    finished: false,
-    cancelled: false,
-    kinds: [
-      { kind: "bookmarks", state: "done", done: 1204, total: 1204 },
-      { kind: "history", state: "running", done: 9200, total: 18392 },
-    ],
-  });
-  await capture("05-importing");
-  report?.({
-    source: "arc",
+    source: "chrome",
     profile: "Default",
     finished: true,
     cancelled: false,
-    kinds: [
-      { kind: "bookmarks", state: "done", done: 1204, total: 1204 },
-      { kind: "history", state: "done", done: 18392, total: 18392 },
-    ],
+    kinds: [{ kind: "bookmarks", state: "done", done: 7, total: 7 }],
   });
-  await expect.element(page.getByText("19,596 items brought over")).toBeVisible();
-  await capture("06-imported");
-
-  await next();
-  // Every site kept is thrown into the dock, not only the first.
-  let thrown = 0;
-  const watch = new MutationObserver((changes) => {
-    for (const change of changes)
-      for (const added of change.addedNodes)
-        if (added instanceof HTMLElement && added.classList.contains("flight")) thrown++;
-  });
-  watch.observe(document.body, { childList: true, subtree: true });
-  for (const site of ["Slack", "Notion", "Linear", "Figma", "GitHub"]) {
-    await page.getByRole("button", { name: `Keep ${site}` }).click();
-    await pause(160);
-  }
   await expect
-    .poll(() => fakeTabs.sidebarNodes().filter((node) => node.section === "favorites").length)
-    .toBe(5);
-  await expect.poll(() => thrown).toBe(5);
-  watch.disconnect();
-  await capture("07-essentials");
-  // A second press lets the site go: closing an Essential would keep it.
-  await page.getByRole("button", { name: "Remove GitHub" }).click();
-  await expect.poll(() => fakeTabs.sidebarNodes().length).toBe(5);
-  await expect.element(page.getByRole("button", { name: "Keep GitHub" })).toBeVisible();
-
-  await next();
-  await expect
-    .element(page.getByRole("heading", { name: "Always a keystroke away." }))
-    .toBeVisible();
-  await expect.element(page.getByText("For a page’s address in Zephium.")).toBeVisible();
-  await expect
-    .element(page.getByLabelText(acceleratorKeys("CmdOrCtrl+L", IS_MAC).join(" "), { exact: true }))
-    .toBeVisible();
-  // It opens and types on its own, and steps aside for the real one.
-  await pause(1800);
-  await capture("08-launcher", { wait: false });
-  emitNativeEvent("uiCommand", "launcher.presented");
-  await expect.element(page.getByText("Try it now, from any app.")).toBeVisible();
-  await expect
-    .poll(() => document.querySelector(".launcher[data-away]")?.getAttribute("data-away"))
-    .toBe("true");
-  emitNativeEvent("uiCommand", "launcher.dismissed");
-  await expect
-    .poll(() => document.querySelector(".launcher[data-away]")?.getAttribute("data-away"))
-    .toBe("false");
-
-  await next();
-  await pause(5600);
-  await capture("10-work", { wait: false });
-
-  await next();
-  await expect
-    .element(page.getByRole("heading", { name: "Choose how Work thinks." }))
-    .toBeVisible();
-  // Nothing is chosen for the person; a server already running here is named.
-  await expect.element(page.getByRole("button", { name: /^Not now/u })).toBeVisible();
-  await expect.element(page.getByText("Ollama is running")).toBeVisible();
-  await page.getByRole("radio", { name: /A local model/u }).click();
-  await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeVisible();
-  await capture("10b-ai");
-
-  await next();
-  await expect.element(page.getByRole("heading", { name: "Ready when you are." })).toBeVisible();
-  await capture("11-ready");
-
-  // The scene steps back, then native takes the window for the browser and
-  // nothing of onboarding stays mounted.
-  await page.getByRole("button", { name: /Start browsing/u }).click();
-  await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-  // The running server is connected here, and the browser opens on the new
-  // tab the scene ended on, with no other tab opened for it.
-  expect(native.endpoint).toBe("http://localhost:11434/v1");
-  expect(fakeTabs.opened()).toBe(0);
-  await expect.poll(() => document.querySelector(".onboarding")).toBeNull();
+    .poll(() => screen.container.querySelector("[data-imported]")?.textContent)
+    .toContain("From Chrome");
+  (
+    screen.getByRole("heading", { name: "Bring your browser with you." }).element() as HTMLElement
+  ).focus();
+  await basics();
+  await enter("New tabs open your desk.");
+  await enter("You're all set.");
+  await expect.element(screen.getByText("7 bookmarks from Chrome")).toBeVisible();
 });
 
-test(
-  "if the browser cannot open, onboarding comes back and says so",
-  { timeout: 30_000 },
-  async () => {
-    native.opens = false;
-    document.documentElement.dataset.theme = "dark";
-    render(OnboardingApp);
-    await formed();
-    await page.getByRole("button", { name: /Get started/u }).click();
-    await page.getByRole("button", { name: "Skip setup" }).click();
-    await expect.element(page.getByText("The browser could not open. Try again.")).toBeVisible();
-    expect(native.finished).toBe(1);
-    await expect
-      .poll(() => document.querySelector(".onboarding")?.getAttribute("data-leaving"))
-      .toBe("false");
-  },
-);
-
-test("over a material, the window's own glass is the ground", { timeout: 30_000 }, async () => {
-  document.documentElement.dataset.theme = "dark";
-  native.material = "liquid_glass";
-  document.body.style.background =
-    "linear-gradient(115deg, #2b1c3a, #c2553f 38%, #e9a26b 52%, #2f6b5e 70%, #10222a)";
-  render(OnboardingApp);
-  await formed();
-  await pause(1600);
-  await capture("02-welcome-glass", { wait: false });
+test("stays on the first static beat with reduced motion and updates on chip selection", async () => {
+  const screen = await start();
+  await basics();
+  await enter("New tabs open your desk.");
+  const search = screen.getByRole("button", { name: "Search draws a map" });
+  await expect.element(search).toHaveAttribute("aria-pressed", "true");
+  const today = screen.getByRole("button", { name: "Today shows it all" });
+  await today.click();
+  await expect.element(today).toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByText(/Open Zephium to see what's running/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Play again" }).query()).toBeNull();
 });
 
-test("skipping finishes onboarding from anywhere", { timeout: 20_000 }, async () => {
-  document.documentElement.dataset.theme = "dark";
-  render(OnboardingApp);
-  await formed();
-  await page.getByRole("button", { name: /Get started/u }).click();
-  await page.getByRole("button", { name: "Skip setup" }).click();
-  await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-  await expect.poll(() => document.querySelector(".onboarding")).toBeNull();
+test("ignores an agent lookup that finishes after entering Desk", async () => {
+  let complete!: (agents: InstalledAgentV1[]) => void;
+  native.agents.mockImplementation(() => new Promise((resolve) => (complete = resolve)));
+  const screen = await start();
+  await basics();
+  await enter("New tabs open your desk.");
+  complete(["claude_code"]);
+  await enter("You're all set.");
+  expect(screen.getByText("Your agents, on the desk.").query()).toBeNull();
+  expect(native.agents).toHaveBeenCalledOnce();
 });
 
-test("Enter moves on", { timeout: 20_000 }, async () => {
-  document.documentElement.dataset.theme = "dark";
-  render(OnboardingApp);
-  await formed();
-  await userEvent.keyboard("{Enter}");
+test("offers one agent handover and waits for the CLI installation to settle", async () => {
+  let complete!: (result: unknown) => void;
+  native.install.mockImplementation(() => new Promise((resolve) => (complete = resolve)));
+  const screen = await agents();
+  await expect.element(screen.getByRole("list", { name: "Step 4 of 5" })).toBeVisible();
+  const startSession = screen.getByRole("button", { name: "Start a session" });
+  await startSession.first().click();
   await expect
-    .element(page.getByRole("heading", { name: "Bring your web with you." }))
-    .toBeVisible();
-  await userEvent.keyboard("{Enter}");
-  await expect
-    .element(page.getByRole("heading", { name: "Keep what you use every day." }))
-    .toBeVisible();
-});
-
-test("whatever was chosen, the browser opens on a new tab", { timeout: 30_000 }, async () => {
-  document.documentElement.dataset.theme = "dark";
-  // A profile from before, left on a page.
-  fakeTabs.showPage("https://example.com/");
-  render(OnboardingApp);
-  await formed();
-  await page.getByRole("button", { name: /Get started/u }).click();
-  await page.getByRole("button", { name: "Skip setup" }).click();
-  await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-  expect(fakeTabs.opened()).toBe(1);
-});
-
-for (const failure of ["fault", "invoke"] as const) {
-  test(
-    `local model ${failure} failure keeps onboarding open for retry`,
-    { timeout: 30_000 },
-    async () => {
-      native.modelFailure = failure;
-      fakeTabs.showPage("https://example.com/");
-      render(OnboardingApp);
-      await formed();
-      await page.getByRole("button", { name: /Get started/u }).click();
-      for (let step = 0; step < 4; step++) await next();
-      await page.getByRole("radio", { name: /A local model/u }).click();
-      await next();
-      await page.getByRole("button", { name: /Start browsing/u }).click();
-      await expect
-        .element(page.getByText("The local model could not be saved. Try again."))
-        .toBeVisible();
-      expect(native.finished).toBe(0);
-      expect(fakeTabs.opened()).toBe(0);
-      await expect
-        .poll(() => document.querySelector(".onboarding")?.getAttribute("data-leaving"))
-        .toBe("false");
-      native.modelFailure = null;
-      await page.getByRole("button", { name: /Start browsing/u }).click();
-      await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-      expect(fakeTabs.opened()).toBe(1);
+    .element(screen.getByRole("button", { name: "Starts after setup" }))
+    .toHaveAttribute("aria-pressed", "true");
+  expect(native.finish).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  const installer = screen.getByRole("button", { name: "Install", exact: true });
+  await installer.click();
+  await expect.element(installer).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByText("Installed", { exact: true }).query()).toBeNull();
+  complete({
+    status: "ok",
+    data: {
+      installed: true,
+      on_path: true,
+      path: "/usr/local/bin/zephium",
+      shell_setup: null,
     },
-  );
-}
-
-for (const result of ["found", "empty", "failed"] as const) {
-  test(`local choice waits for ${result} discovery`, { timeout: 30_000 }, async () => {
-    let resolve!: (servers: WorkLocalServerV1[]) => void;
-    let reject!: (error: Error) => void;
-    native.discovery = new Promise<WorkLocalServerV1[]>((done, failed) => {
-      resolve = done;
-      reject = failed;
-    });
-    render(OnboardingApp);
-    await formed();
-    await page.getByRole("button", { name: /Get started/u }).click();
-    for (let step = 0; step < 4; step++) await next();
-    await expect.element(page.getByRole("status")).toHaveTextContent("Looking for local models…");
-    await expect.element(page.getByRole("status")).toBeVisible();
-    await page.getByRole("radio", { name: /A local model/u }).click();
-    await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeDisabled();
-    await expect.element(page.getByRole("button", { name: "Skip setup" })).toBeDisabled();
-    for (const name of [/^Continue/u, "Skip setup"]) {
-      await expect
-        .element(page.getByRole("button", { name }))
-        .toHaveAccessibleDescription("Looking for local models…");
-    }
-    await userEvent.keyboard("{Enter}");
-    expect(document.querySelector(".onboarding")?.getAttribute("data-step")).toBe("ai");
-    expect(native.finished).toBe(0);
-    if (result === "failed") reject(new Error("discovery failed"));
-    else
-      resolve(
-        result === "found"
-          ? [{ kind: "ollama", base: "http://localhost:11434/v1", models: 3 }]
-          : [],
-      );
-    await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeEnabled();
-    await expect.element(page.getByText("Looking for local models…")).not.toBeInTheDocument();
-    for (const name of [/^Continue/u, "Skip setup"]) {
-      await expect
-        .element(page.getByRole("button", { name }))
-        .not.toHaveAttribute("aria-describedby");
-    }
-    await next();
-    await page.getByRole("button", { name: /Start browsing/u }).click();
-    if (result === "found") {
-      await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-      expect(native.endpoint).toBe("http://localhost:11434/v1");
-    } else {
-      await expect
-        .element(page.getByText("The local model could not be saved. Try again."))
-        .toBeVisible();
-      expect(native.finished).toBe(0);
-      expect(native.endpoint).toBeNull();
-    }
   });
-}
+  await expect.element(screen.getByText("Installed", { exact: true })).toBeVisible();
+  (
+    screen.getByRole("heading", { name: "Your agents, on the desk." }).element() as HTMLElement
+  ).focus();
+  await enter("You're all set.");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => native.finish.mock.calls)
+    .toEqual([[{ kind: "start_agent", agent: "claude_code" }]]);
+});
+
+test("shows one shell line after retrying a busy installation", async () => {
+  native.install.mockResolvedValueOnce({ status: "error", error: "busy" }).mockResolvedValueOnce({
+    status: "ok",
+    data: {
+      installed: true,
+      on_path: false,
+      path: "/Users/person/.local/bin/zephium",
+      shell_setup: {
+        shell: "fish",
+        zsh: "zsh export",
+        bash: "bash export",
+        fish: "fish_add_path $HOME/.local/bin",
+      },
+    },
+  });
+  const screen = await agents();
+  const install = screen.getByRole("button", { name: "Install", exact: true });
+  await install.click();
+  await expect
+    .element(screen.getByText("Couldn't install. Try again, or later in Settings."))
+    .toBeVisible();
+  await install.click();
+  await expect.element(screen.getByText("fish_add_path $HOME/.local/bin")).toBeVisible();
+  expect(screen.getByText("bash export").query()).toBeNull();
+  expect(screen.getByText("zsh export").query()).toBeNull();
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    await screen.getByRole("button", { name: "Copy", exact: true }).click();
+    expect(clipboard).toHaveBeenCalledWith("fish_add_path $HOME/.local/bin");
+    await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+  } finally {
+    clipboard.mockRestore();
+  }
+});
+
+test("does not offer Install again when native finds a conflict", async () => {
+  native.install.mockResolvedValue({ status: "error", error: "conflict" });
+  const screen = await agents();
+  await screen.getByRole("button", { name: "Install", exact: true }).click();
+  await expect
+    .element(screen.getByText("Another zephium command is already there. Manage it in Settings."))
+    .toBeVisible();
+  expect(screen.getByRole("button", { name: "Install", exact: true }).query()).toBeNull();
+});
+
+test("Basics waits for default-browser and blocker confirmation", async () => {
+  let finishDefault!: (status: unknown) => void;
+  let finishBlocker!: (status: unknown) => void;
+  native.makeDefault.mockImplementation(() => new Promise((resolve) => (finishDefault = resolve)));
+  native.blocking.mockImplementation(() => new Promise((resolve) => (finishBlocker = resolve)));
+  const screen = await start();
+  await basics();
+  const makeDefault = screen.getByRole("button", { name: "Make default" });
+  await makeDefault.click();
+  await expect.element(makeDefault).toBeDisabled();
+  finishDefault({ is_default: true, can_request: true });
+  await expect.element(screen.getByText("Zephium is your default browser")).toBeVisible();
+  const protection = screen.getByRole("switch", { name: "Block ads and trackers" });
+  await protection.click();
+  expect(native.blocking).toHaveBeenCalledWith(false);
+  await expect.element(protection).toHaveAttribute("aria-checked", "true");
+  native.protection = false;
+  finishBlocker({ accepted: false, operation_id: null });
+  await expect.element(protection).toHaveAttribute("aria-checked", "false");
+});
+
+test("Basics explains when an installed app is needed", async () => {
+  native.status.mockResolvedValue({ is_default: false, can_request: false });
+  const screen = await start();
+  await basics();
+  await expect.element(screen.getByText("Available in the installed app")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Make default" }).query()).toBeNull();
+  emitNativeEvent("uiCommand", "preference.ui.reduce-motion=true");
+});

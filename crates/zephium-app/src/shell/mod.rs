@@ -959,9 +959,6 @@ impl Shell {
             Command::ReleaseSite(id) => {
                 let _ = self.operation_release_site(&id);
             }
-            Command::RenameFocusedProfile(name) => {
-                let _ = self.operation_rename_focused_profile(&name);
-            }
             Command::CreateProfile {
                 name,
                 avatar,

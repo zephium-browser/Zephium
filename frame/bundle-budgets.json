@@ -1,8 +1,8 @@
 {
   "onboarding": {
     "onboarding": {
-      "js": 250893,
-      "css": 129528
+      "js": 273076,
+      "css": 132863
     }
   },
   "browser-panel-mini": {
@@ -393,6 +393,10 @@
     "lazy:features/tools/components/ToolSlot.svelte": {
       "js": 7180,
       "css": 369
+    },
+    "lazy:features/updates/components/DeskIntro.svelte": {
+      "js": 39968,
+      "css": 15431
     },
     "lazy:features/updates/components/UpdateCards.svelte": {
       "js": 13919,

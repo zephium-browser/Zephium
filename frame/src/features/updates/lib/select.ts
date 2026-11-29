@@ -15,10 +15,13 @@ export type UpdatePill =
 export type UpdateCard =
   | { kind: "session" }
   | { kind: "cleanup" }
+  | { kind: "desk"; plain: boolean }
   | { kind: "security"; target: SystemUpdateTarget }
   | { kind: "updated"; version: string };
 
 export type NoticeFacts = {
+  intro: "none" | "card" | "showing";
+  introPlain: boolean;
   status: UpdateStatus;
   relaunching: boolean;
   /** The running version; null until native has said. */
@@ -61,7 +64,9 @@ export function selectNotices(facts: NoticeFacts): Notices {
     !facts.cleanupDismissed && facts.advisories.some(({ kind }) => kind === "cleanup_overdue")
       ? { kind: "cleanup" }
       : null;
-  const first = session ?? cleanup;
+  const desk: UpdateCard | null =
+    facts.intro === "card" ? { kind: "desk", plain: facts.introPlain } : null;
+  const first = session ?? cleanup ?? desk;
   // A restart the runtime waits on is due in every build, even one that
   // cannot update Zephium itself.
   const restart: UpdatePill | null = facts.restart
@@ -77,7 +82,7 @@ export function selectNotices(facts: NoticeFacts): Notices {
   const target = systemUpdateTarget(facts.advisories);
   if (target !== null && securityDismissed !== null && securityDue(securityDismissed, version))
     return { pill, card: { kind: "security", target } };
-  if (seen !== null && seen !== "" && seen !== version)
+  if (facts.intro === "none" && seen !== null && seen !== "" && seen !== version)
     return { pill, card: { kind: "updated", version } };
   return { pill, card: null };
 }

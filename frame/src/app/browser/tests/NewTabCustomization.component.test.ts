@@ -36,13 +36,13 @@ vi.mock("$domain/tabs", () => ({
     homeOn: () => false,
   },
 }));
-vi.mock("$shared/sky", async (original) => {
-  const real = await original<typeof import("$shared/sky")>();
+vi.mock("$shared/sky/picture", async (original) => {
+  const real = await original<typeof import("$shared/sky/picture")>();
   return {
     ...real,
-    prepareSky: (scene: import("$shared/sky").Scene) => {
+    loadPicture: (scene: import("$shared/sky").Scene) => {
       native.decode(scene);
-      return real.prepareSky(scene);
+      return real.loadPicture(scene);
     },
   };
 });

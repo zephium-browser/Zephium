@@ -2,7 +2,7 @@ pub mod bounds;
 mod locate;
 mod login;
 mod process;
-pub use locate::{AcpProgram, NativeConfig};
+pub use locate::{installed, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
 pub use process::responsibility_disclaimed;
 mod acp;

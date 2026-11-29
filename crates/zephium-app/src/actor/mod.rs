@@ -1336,7 +1336,6 @@ fn tracked_operation_command(command: &Command) -> bool {
             | Command::SetTabEssential { .. }
             | Command::KeepSite(_)
             | Command::ReleaseSite(_)
-            | Command::RenameFocusedProfile(_)
             | Command::CreateProfile { .. }
             | Command::SwitchProfile(_)
             | Command::RenameProfile { .. }

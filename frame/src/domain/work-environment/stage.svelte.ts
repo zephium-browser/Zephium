@@ -1,3 +1,4 @@
+import type { InstalledAgentV1 } from "$shared/ipc/bindings";
 import { SvelteSet } from "svelte/reactivity";
 import type { WorkEnvironmentSession } from "./environment.svelte";
 
@@ -8,6 +9,8 @@ type FoldListener = (area: string) => void;
 let session = $state.raw<WorkEnvironmentSession | null>(null);
 let local = $state.raw<StageFocus>(null);
 const listeners = new SvelteSet<FoldListener>();
+let pendingStart: InstalledAgentV1 | null = null;
+let agentStart: ((agent: InstalledAgentV1) => void) | null = null;
 function readFocus(): StageFocus {
   if (!session) return local;
   const snapshot = session.snapshot;
@@ -77,6 +80,21 @@ export const stage = {
   },
   showToday(): void {
     change(null);
+  },
+  requestAgentStart(agent: InstalledAgentV1): void {
+    if (agentStart) agentStart(agent);
+    else pendingStart = agent;
+  },
+  onagentstart(listener: (agent: InstalledAgentV1) => void): () => void {
+    agentStart = listener;
+    if (pendingStart) {
+      const agent = pendingStart;
+      pendingStart = null;
+      listener(agent);
+    }
+    return () => {
+      if (agentStart === listener) agentStart = null;
+    };
   },
   onfold(listener: FoldListener): () => void {
     listeners.add(listener);

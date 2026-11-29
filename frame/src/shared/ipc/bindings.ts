@@ -5,6 +5,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	agentsInstalled: () => __TAURI_INVOKE<InstalledAgentV1[]>("agents_installed"),
 	agentsProviders: (refresh: boolean) => typedError<AgentProviderV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_providers", { refresh })),
 	agentsLaunchOptions: (provider: AgentProviderLabelV1) => typedError<Capabilities, AgentRefusalV1>(__TAURI_INVOKE("agents_launch_options", { provider })),
 	agentsCopy: (session: string) => typedError<AgentSessionIdV1, AgentRefusalV1>(__TAURI_INVOKE("agents_copy", { session })),
@@ -289,14 +290,14 @@ export const commands = {
 	 */
 	essentialsKeep: (site: string) => __TAURI_INVOKE<OperationAdmission>("essentials_keep", { site }),
 	essentialsRelease: (site: string) => __TAURI_INVOKE<OperationAdmission>("essentials_release", { site }),
-	profileRename: (name: string) => __TAURI_INVOKE<OperationAdmission>("profile_rename", { name }),
 	/**  Onboarding's intro sound, played natively; chrome keeps `autoplay=()`. */
 	onboardingPlayIntro: () => __TAURI_INVOKE<boolean>("onboarding_play_intro"),
 	/**
 	 *  Finishes onboarding: records it, then opens the browser in its place, on
 	 *  the new tab the closing scene ends on, whatever was chosen there.
 	 */
-	onboardingFinish: () => __TAURI_INVOKE<boolean>("onboarding_finish"),
+	onboardingFinish: (after: { kind: "start_agent"; agent: InstalledAgentV1 } | null) => __TAURI_INVOKE<boolean>("onboarding_finish", { after }),
+	onboardingAfterTake: () => __TAURI_INVOKE<{ kind: "start_agent"; agent: InstalledAgentV1 } | null>("onboarding_after_take"),
 	tabsNavigate: (id: string, input: string) => __TAURI_INVOKE<OperationAdmission>("tabs_navigate", { id, input }),
 	tabsReload: (id: string) => __TAURI_INVOKE<OperationAdmission>("tabs_reload", { id }),
 	tabsAnswerPageRequest: (id: string, request: number, answer: PageRequestAnswer) => __TAURI_INVOKE<OperationAdmission>("tabs_answer_page_request", { id, request, answer }),
@@ -1705,6 +1706,7 @@ export type CliPathStatus = {
 };
 
 export type CliShellSetup = {
+	shell: string | null,
 	bash: string,
 	zsh: string,
 	fish: string,
@@ -2772,6 +2774,8 @@ export type ImportSourceView = {
 
 export type ImportStateView = "queued" | "running" | "done" | "partial" | "failed" | "skipped";
 
+export type InstalledAgentV1 = "claude_code" | "codex" | "gemini";
+
 export type ItemBody = { kind: "user"; text: string; attachments: AttachmentRef[]; handoff: HandoffRef | null } | { kind: "agent"; markdown: string } | { kind: "reasoning"; summary: string } | { kind: "command"; command: string; cwd: string; output_tail: string; exit_code: number | null; duration_ms: number | null } | { kind: "file_change"; files: FileDiff[] } | { kind: "tool"; server: string | null; name: string; input: string; result: string; error: boolean } | { kind: "search"; query: string } | { kind: "plan"; entries: PlanEntry[] } | { kind: "subagent"; label: string; parent: string | null } | { kind: "notice"; level: Level; text: string };
 
 export type ItemId = string;
@@ -3270,6 +3274,8 @@ export type NoteTarget = {
 };
 
 export type NotesChanged = NoteChanges;
+
+export type OnboardingAfterV1 = { kind: "start_agent"; agent: InstalledAgentV1 };
 
 /**
  *  Immediate result returned by a privileged IPC command. `accepted` with an

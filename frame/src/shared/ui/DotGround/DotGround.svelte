@@ -1,23 +1,32 @@
 <script lang="ts">
-  import { ALPHA_STEPS, groundDots, type GroundRect, type GroundFocus } from "../lib/dots";
-  import type { DeskCamera } from "../lib/desk";
+  import { ALPHA_STEPS, groundDots, type GroundRect, type GroundFocus } from "$shared/canvas/dots";
 
   let {
     focus,
     clear = null,
-    camera = null,
+    view = null,
+    onpaint,
   }: {
     /** Where the work is before anything is drawn, as fractions of the ground. */
     focus: GroundFocus;
     /** What stands on the ground, in its pixels: the dots open round each. */
     clear?: readonly GroundRect[] | null;
     /** The canvas's camera, once there is one: the dots are the desk's and move with it. */
-    camera?: DeskCamera | null;
+    view?: { x: number; y: number; zoom: number } | null;
+    onpaint?: () => void;
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
   let width = $state(0);
   let height = $state(0);
+  $effect(() => {
+    const element = canvas;
+    if (!element) return;
+    return () => {
+      element.width = 0;
+      element.height = 0;
+    };
+  });
   // A change of theme repaints with the new ink.
   let theme = $state(document.documentElement.dataset.theme ?? "");
   $effect(() => {
@@ -37,7 +46,7 @@
     const dots = groundDots({
       width: w,
       height: h,
-      view: camera?.view,
+      view,
       focus: { x: focus.x * w, y: focus.y * h, rx: focus.rx * w, ry: focus.ry * h },
       clear,
     });
@@ -54,7 +63,7 @@
     context.clearRect(0, 0, w, h);
     context.fillStyle = getComputedStyle(element).color;
     // A grain keeps nearly its size as the desk zooms, so it reads as the desk's surface.
-    const zoomed = Math.min(1.15, Math.max(0.75, Math.sqrt(camera?.view.zoom ?? 1)));
+    const zoomed = Math.min(1.15, Math.max(0.75, Math.sqrt(view?.zoom ?? 1)));
     for (let step = 1; step <= ALPHA_STEPS; step++) {
       const share = step / ALPHA_STEPS;
       // One size everywhere: only how much of a dot shows changes.
@@ -70,6 +79,7 @@
       }
       context.fill();
     }
+    onpaint?.();
   });
 </script>
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ALPHA_STEPS, MAX_DOTS, MAX_SIDE, groundDots, type Ground } from "../lib/dots";
+import { ALPHA_STEPS, MAX_DOTS, MAX_SIDE, groundDots, type Ground } from "../dots";
 
 type Dot = { x: number; y: number; a: number };
 

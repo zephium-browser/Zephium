@@ -447,6 +447,7 @@ struct HardExitWatchdog {
 
 #[derive(Clone)]
 struct UiStartupGate {
+    after_onboarding: Arc<Mutex<Option<zephium_ipc::onboarding::OnboardingAfterV1>>>,
     expected_url: Arc<Mutex<tauri::Url>>,
     /// Set when this launch opened onboarding first: the window then shows
     /// onboarding, and later hands over to the browser in place.
@@ -478,6 +479,7 @@ impl UiStartupGate {
         Self {
             expected_url: Arc::new(Mutex::new(expected_url)),
             handover: None,
+            after_onboarding: Arc::new(Mutex::new(None)),
             document_loaded: Arc::new(AtomicBool::new(false)),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(false)),
@@ -700,7 +702,11 @@ impl UiStartupGate {
     /// is hidden until the browser has initialized, under the same two facts
     /// startup requires, so neither a half-built browser nor its opaque
     /// first paint is ever shown; the window keeps only its material.
-    fn hand_over(&self, window: &WebviewWindow) -> bool {
+    fn hand_over(
+        &self,
+        window: &WebviewWindow,
+        after: Option<zephium_ipc::onboarding::OnboardingAfterV1>,
+    ) -> bool {
         let Some(handover) = &self.handover else {
             return false;
         };
@@ -713,6 +719,10 @@ impl UiStartupGate {
         {
             return false;
         }
+        *self
+            .after_onboarding
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = after;
         *self
             .expected_url
             .lock()
@@ -1996,6 +2006,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     let builder = agent_sessions::register_types(tauri_specta::Builder::<tauri::Wry>::new());
     control::register_types(builder)
         .commands(collect_commands![
+            agent_sessions::agents_installed,
             agent_sessions::agents_providers,
             agent_sessions::agents_launch_options,
             agent_sessions::agents_copy,
@@ -2147,9 +2158,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tabs_set_essential,
             essentials_keep,
             essentials_release,
-            profile_rename,
             onboarding_play_intro,
             onboarding_finish,
+            onboarding_after_take,
             tabs_navigate,
             tabs_reload,
             tabs_answer_page_request,
@@ -3364,23 +3375,6 @@ fn essentials_release(
         return rejected_operation();
     }
     dispatch_operation(caller.app_handle(), &shell, Command::ReleaseSite(site))
-}
-
-#[tauri::command]
-#[specta::specta]
-fn profile_rename(
-    caller: WebviewWindow,
-    shell: State<'_, Handle>,
-    name: String,
-) -> zephium_ipc::OperationAdmission {
-    if !authorize_onboarding(&caller, "profile_rename") || !bounded(&name, MAX_PROFILE_NAME_BYTES) {
-        return rejected_operation();
-    }
-    dispatch_operation(
-        caller.app_handle(),
-        &shell,
-        Command::RenameFocusedProfile(name),
-    )
 }
 
 #[tauri::command]
@@ -6176,11 +6170,15 @@ fn onboarding_first(store: &SqliteStore) -> bool {
     if blocker_bench::enabled() {
         return false;
     }
+    let forced =
+        cfg!(debug_assertions) && std::env::var("ZEPHIUM_ONBOARDING").as_deref() == Ok("1");
+    let onboarding = forced || zephium_app::onboarding_due(store);
+    zephium_app::decide_desk_intro(store, onboarding, forced);
     #[cfg(debug_assertions)]
-    if std::env::var("ZEPHIUM_ONBOARDING").as_deref() == Ok("1") {
-        return true;
+    if !onboarding && std::env::var("ZEPHIUM_DESK_INTRO").as_deref() == Ok("1") {
+        let _ = store.set_app_setting("notice.desk-intro".into(), "pending".into());
     }
-    zephium_app::onboarding_due(store)
+    onboarding
 }
 
 /// Onboarding's commands answer only the onboarding page, and only until it
@@ -6207,7 +6205,11 @@ fn onboarding_play_intro(caller: WebviewWindow, app: tauri::AppHandle) -> bool {
 /// the new tab the closing scene ends on, whatever was chosen there.
 #[tauri::command]
 #[specta::specta]
-fn onboarding_finish(caller: WebviewWindow, gate: State<'_, UiStartupGate>) -> bool {
+fn onboarding_finish(
+    caller: WebviewWindow,
+    gate: State<'_, UiStartupGate>,
+    after: Option<zephium_ipc::onboarding::OnboardingAfterV1>,
+) -> bool {
     if !authorize_onboarding(&caller, "onboarding_finish") {
         return false;
     }
@@ -6219,7 +6221,33 @@ fn onboarding_finish(caller: WebviewWindow, gate: State<'_, UiStartupGate>) -> b
     {
         diagnostic!("onboarding: finishing could not be recorded");
     }
-    gate.hand_over(&caller)
+    gate.hand_over(&caller, after)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn onboarding_after_take(
+    caller: WebviewWindow,
+    gate: State<'_, UiStartupGate>,
+) -> Option<zephium_ipc::onboarding::OnboardingAfterV1> {
+    if !authorize(&caller, CallerPolicy::Main, "onboarding_after_take") {
+        return None;
+    }
+    take_onboarding_after(&gate, &caller.url().ok()?)
+}
+
+fn take_onboarding_after(
+    gate: &UiStartupGate,
+    url: &tauri::Url,
+) -> Option<zephium_ipc::onboarding::OnboardingAfterV1> {
+    let handover = gate.handover.as_ref()?;
+    if url != &handover.browser || !gate.handed_over.load(Ordering::Acquire) {
+        return None;
+    }
+    gate.after_onboarding
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
 }
 
 /// Opens the launcher on the current page's address. At rail width the field
@@ -10609,6 +10637,42 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_intent_is_available_once_and_only_to_the_browser_document() {
+        use zephium_ipc::onboarding::{InstalledAgentV1, OnboardingAfterV1};
+        let onboarding = Url::parse("https://onboarding.invalid/onboarding.html").unwrap();
+        let browser = Url::parse("http://tauri.localhost/browser.html").unwrap();
+        let gate = super::UiStartupGate::onboarding_first(onboarding.clone(), browser.clone());
+        let intent = OnboardingAfterV1::StartAgent {
+            agent: InstalledAgentV1::ClaudeCode,
+        };
+        *gate.after_onboarding.lock().unwrap() = Some(intent);
+        assert_eq!(super::take_onboarding_after(&gate, &browser), None);
+        gate.handed_over
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(super::take_onboarding_after(&gate, &onboarding), None);
+        assert_eq!(super::take_onboarding_after(&gate, &browser), Some(intent));
+        assert_eq!(super::take_onboarding_after(&gate, &browser), None);
+    }
+
+    #[test]
+    fn passive_agent_lookup_uses_main_and_non_private_scope_before_touching_the_filesystem() {
+        let source = include_str!("agent_sessions.rs");
+        let command = source.split("fn agents_installed(").nth(1).unwrap();
+        let authorize = command
+            .find(r#"context(&caller, "agents_installed")"#)
+            .unwrap();
+        assert!(authorize < command.find("spawn_blocking").unwrap());
+        let context = source.split("fn context(").nth(1).unwrap();
+        assert!(context.contains("CallerPolicy::Main"));
+        assert!(context.contains("active(app).await?"));
+        assert!(source.contains("admission::scope(&shell).await"));
+        assert!(!super::caller_allowed(
+            super::CallerPolicy::Main,
+            super::overlay::PANEL_LABEL
+        ));
+    }
+
+    #[test]
     fn onboarding_hands_the_window_to_the_browser_without_showing_it_unready() {
         let source = include_str!("lib.rs");
         let production = source
@@ -10616,7 +10680,7 @@ mod tests {
             .next()
             .expect("desktop production source");
         let hand_over = production
-            .split("fn hand_over(&self, window: &WebviewWindow) -> bool {")
+            .split("fn hand_over(")
             .nth(1)
             .and_then(|body| body.split("fn reveal_browser").next())
             .expect("onboarding handover");
@@ -10677,7 +10741,6 @@ mod tests {
             "onboarding_finish",
             "essentials_keep",
             "essentials_release",
-            "profile_rename",
         ] {
             assert!(
                 production.contains(&format!("authorize_onboarding(&caller, \"{command}\")")),
