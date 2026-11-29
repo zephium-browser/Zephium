@@ -4,6 +4,7 @@
   import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
   import type { AgentRefusalV1, AttachmentV1, HandoffRef } from "$shared/ipc/bindings";
+  import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
   import { ATTACHMENT_LIMIT } from "../lib/content";
   import { refusalLabel } from "../lib/words";
@@ -103,7 +104,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.isComposing || event.key !== "Enter" || event.shiftKey) return;
+    if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     void send();
   }
@@ -171,7 +172,8 @@
       aria-label={m.agent_message()}
       placeholder={m.agent_message_placeholder({ provider })}
       bind:this={focusEditor}
-      bind:value={text}
+      value={text}
+      oninput={(event) => (text = event.currentTarget.value)}
       onkeydown={keydown}></textarea>
   </div>
   <div class="actions">

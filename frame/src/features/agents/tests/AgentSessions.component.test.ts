@@ -272,6 +272,44 @@ test("a new task folder is selected by default and Start waits for native settle
   await ui.unmount();
 });
 
+test("typing in the start sheet keeps the same editor as launch options arrive", async () => {
+  let resolveOptions!: (options: typeof agentCapabilities) => void;
+  const options = new Promise<typeof agentCapabilities>((resolve) => (resolveOptions = resolve));
+  const { start } = useAgentFixture({ launchOptions: () => options });
+  start.mockRejectedValueOnce("busy");
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  const message = ui.getByRole("textbox", { name: "Message" });
+  await message.click();
+  const editor = message.element();
+  await userEvent.keyboard("Review these");
+  resolveOptions(agentCapabilities);
+  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
+  await userEvent.keyboard(" parser changes and explain the shortest fix");
+  const text = "Review these parser changes and explain the shortest fix";
+  await expect.element(message).toHaveValue(text);
+  expect(document.activeElement).toBe(editor);
+  const committing = new KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(committing, "keyCode", { value: 229 });
+  editor.dispatchEvent(committing);
+  expect(start).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ui.getByRole("alert")).toHaveTextContent("The agent is busy.");
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
+  await expect.element(message).toHaveValue(text);
+  expect(document.activeElement).toBe(editor);
+  await ui.unmount();
+});
+
 test("preselects a recent folder and shows installed agents without account identifiers", async () => {
   const recent = { ...agentFolder, trusted: true };
   const claude = {
