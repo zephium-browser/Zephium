@@ -1485,6 +1485,7 @@ pub(super) const LEAD_SCENARIOS: [LeadScenario; 26] = [
 async fn seed_tasks(
     handle: &zephium_app::Handle,
     profile: zephium_core::ids::ProfileId,
+    space: zephium_core::ids::SpaceId,
 ) -> Result<(), &'static str> {
     use zephium_core::resources::*;
     let today = zephium_app::work_personal::local_day();
@@ -1531,9 +1532,15 @@ async fn seed_tasks(
                         completed: false,
                         due_date: Some(today.clone()),
                         due_time: time.map(str::to_owned),
-                        status: TaskStatus::Open,
-                        assignee: TaskActor::User,
-                        origin: TaskActor::User,
+                        status: TaskState::Ready,
+                        owner: TaskOwner::You,
+                        area: Some(space),
+                        project: None,
+                        agent: None,
+                        repeat: None,
+                        reminders: vec![],
+                        next_action: None,
+                        origin: TaskOrigin::You,
                         context: None,
                         sort_key: None,
                         work: None,
@@ -2311,7 +2318,7 @@ pub(super) async fn lead_workflow(
         })
         .map_err(|_| "search_provider")?;
     if scenario.name == "day" {
-        seed_tasks(handle, profile).await?;
+        seed_tasks(handle, profile, space).await?;
     }
     let block_fixture = super::work_blocks::seed(handle, profile, space, scenario.name).await?;
     if let Some(fixture) = heldout_blocks {

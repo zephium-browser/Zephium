@@ -8,8 +8,7 @@ use jiff::ToSpan;
 use zephium_core::ids::ProfileId;
 use zephium_core::notes::{NoteCall, NoteQuery, NoteReply, NoteResponse, NoteSummary};
 use zephium_core::resources::{
-    ResourceCall, ResourceReply, ResourceResponse, ResourceSummary, TaskMetadata, TaskQuery,
-    TaskStatus, TaskView,
+    ResourceCall, ResourceReply, ResourceResponse, TaskQuery, TaskRow, TaskView,
 };
 
 use crate::{reply, Command, Handle, NoteCompletion, ResourceCompletion};
@@ -103,17 +102,6 @@ impl Words {
     }
 }
 
-/// The day a task is next answerable for: its planned day or its deadline,
-/// whichever comes first.
-fn day_due<'a>(item: &'a ResourceSummary, meta: Option<&'a TaskMetadata>) -> Option<&'a str> {
-    let planned = item.due_date.as_deref();
-    let deadline = meta.and_then(|meta| meta.deadline.as_deref());
-    match (planned, deadline) {
-        (Some(planned), Some(deadline)) => Some(planned.min(deadline)),
-        (planned, deadline) => planned.or(deadline),
-    }
-}
-
 fn due_word(today: Date, due: &str) -> Option<String> {
     let due = Date::strptime("%Y-%m-%d", due).ok()?;
     let days = due.since(today).ok()?.get_days();
@@ -140,30 +128,24 @@ fn week(date: Date) -> (i16, i8) {
 
 /// The open task whose title has the most of the words; of equals, the one
 /// due soonest.
-fn best_task(
-    words: &Words,
-    today: Date,
-    items: &[ResourceSummary],
-    metadata: &[TaskMetadata],
-) -> Option<TaskMatch> {
+fn best_task(words: &Words, today: Date, items: &[TaskRow]) -> Option<TaskMatch> {
     items
         .iter()
-        .filter(|task| task.completed != Some(true) && task.status != Some(TaskStatus::Done))
+        .filter(|task| !task.status.closed())
         .filter_map(|task| {
-            let meta = metadata.iter().find(|meta| meta.id == task.id);
-            let due = day_due(task, meta);
+            let due = task.day_due();
             let key = (
                 std::cmp::Reverse(words.score(&task.title)?),
-                due.unwrap_or("9999-12-31"),
-                task.id.as_str(),
+                (due.is_none(), due),
+                task.id,
             );
             Some((key, task, due))
         })
         .min_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, task, due)| TaskMatch {
-            id: task.id.clone(),
+            id: task.id.to_string(),
             title: task.title.clone(),
-            due: due.and_then(|due| due_word(today, due)),
+            due: due.and_then(|due| due_word(today, &due.to_string())),
         })
 }
 
@@ -197,6 +179,7 @@ impl Handle {
     pub async fn find_task(&self, profile: ProfileId, words: &str) -> Option<TaskMatch> {
         let words = Words::new(words)?;
         let today = jiff::Zoned::now().date();
+        let query_date = today.to_string().parse().ok()?;
         let asked: Vec<_> = words
             .needles()
             .into_iter()
@@ -205,9 +188,10 @@ impl Handle {
                     profile,
                     ResourceCall::ListTasks {
                         query: TaskQuery {
-                            list: None,
-                            view: TaskView::All,
-                            today: today.strftime("%Y-%m-%d").to_string(),
+                            area: None,
+                            project: None,
+                            view: TaskView::Search,
+                            today: query_date,
                             search: needle,
                             after: None,
                             limit: HITS_PER_WORD,
@@ -216,25 +200,19 @@ impl Handle {
                 )
             })
             .collect();
-        let (mut items, mut metadata) = (Vec::new(), Vec::new());
+        let mut items = Vec::new();
         for answer in asked {
             if let Some(ResourceReply {
                 profile: Some(owner),
-                response:
-                    ResourceResponse::TaskPage {
-                        items: page,
-                        metadata: meta,
-                        ..
-                    },
+                response: ResourceResponse::TaskPage(page),
             }) = answer.await
             {
                 if owner == profile.to_string() {
-                    items.extend(page);
-                    metadata.extend(meta);
+                    items.extend(page.sections.into_iter().flat_map(|s| s.rows));
                 }
             }
         }
-        best_task(&words, today, &items, &metadata)
+        best_task(&words, today, &items)
     }
 
     /// The best note whose title has at least half of `words`; of equal
@@ -298,45 +276,41 @@ impl Handle {
 }
 
 #[cfg(test)]
-pub(crate) fn task_row(
-    id: &str,
-    title: &str,
-    due: Option<&str>,
-    done: bool,
-) -> (ResourceSummary, TaskMetadata) {
-    (
-        ResourceSummary {
-            id: id.into(),
-            revision: "r".into(),
-            title: title.into(),
-            pinned: false,
-            updated_at: "0".into(),
-            completed: Some(done),
-            due_date: due.map(Into::into),
-            due_time: None,
-            status: Some(if done {
-                TaskStatus::Done
-            } else {
-                TaskStatus::Open
-            }),
-            assignee: None,
-            origin: None,
-            context: None,
-            sort_key: None,
-            work: None,
+pub(crate) fn task_row(id: &str, title: &str, due: Option<&str>, done: bool) -> TaskRow {
+    use zephium_core::tasks::{TaskOwner, TaskState};
+    TaskRow {
+        id: fixture_task_id(id),
+        revision: "1".into(),
+        title: title.into(),
+        updated_at: "0".into(),
+        status: if done {
+            TaskState::Done
+        } else {
+            TaskState::Ready
         },
-        TaskMetadata {
-            id: id.into(),
-            list: None,
-            inbox: false,
-            priority: Default::default(),
-            steps: 0,
-            steps_done: 0,
-            completed_at: None,
-            deadline: None,
-            duration: None,
-        },
-    )
+        owner: TaskOwner::You,
+        area: None,
+        project: None,
+        agent: None,
+        priority: Default::default(),
+        due_date: due.map(|d| d.parse().unwrap()),
+        due_time: None,
+        deadline: None,
+        duration: None,
+        repeat: false,
+        reminder: false,
+        steps: (0, 0),
+        github: None,
+        next_action: None,
+        live: None,
+        done_by: None,
+        completed_at: None,
+        sort_key: None,
+    }
+}
+#[cfg(test)]
+pub(crate) fn fixture_task_id(s: &str) -> zephium_core::ids::ResourceId {
+    s.bytes().fold(0u128, |n, b| n * 256 + u128::from(b)).into()
 }
 
 #[cfg(test)]
@@ -367,13 +341,9 @@ mod tests {
         Date::strptime("%Y-%m-%d", text).unwrap()
     }
 
-    fn pick(
-        text: &str,
-        rows: Vec<(ResourceSummary, TaskMetadata)>,
-    ) -> Option<(String, Option<String>)> {
-        let (items, metadata): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        best_task(&words(text), day("2026-10-23"), &items, &metadata)
-            .map(|found| (found.id, found.due))
+    fn pick(text: &str, rows: Vec<TaskRow>) -> Option<(String, Option<String>)> {
+        let items = rows;
+        best_task(&words(text), day("2026-10-23"), &items).map(|found| (found.id, found.due))
     }
 
     #[test]
@@ -422,11 +392,14 @@ mod tests {
         ];
         assert_eq!(
             pick("renew passport", rows.clone()),
-            Some(("soon".into(), Some("This week".into())))
+            Some((
+                fixture_task_id("soon").to_string(),
+                Some("This week".into())
+            ))
         );
         assert_eq!(
             pick("renew passport visa", rows.clone()),
-            Some(("both".into(), Some("Later".into())))
+            Some((fixture_task_id("both").to_string(), Some("Later".into())))
         );
         assert_eq!(pick("buy milk", rows), None);
     }
@@ -439,24 +412,23 @@ mod tests {
         ];
         assert_eq!(
             pick("renew passport", rows.clone()),
-            Some(("open".into(), None))
+            Some((fixture_task_id("open").to_string(), None))
         );
         assert_eq!(pick("renew passport", rows[..1].to_vec()), None);
 
         let mut finished = task_row("finished", "Renew passport", None, false);
-        finished.0.completed = None;
-        finished.0.status = Some(TaskStatus::Done);
+        finished.status = zephium_core::tasks::TaskState::Done;
         assert_eq!(pick("renew passport", vec![finished]), None);
     }
 
     #[test]
     fn a_deadline_before_the_planned_day_is_when_the_task_is_due() {
         let mut early = task_row("early", "Pay rent", Some("2026-11-05"), false);
-        early.1.deadline = Some("2026-10-23".into());
+        early.deadline = Some("2026-10-23".parse().unwrap());
         let planned = task_row("planned", "Pay rent", Some("2026-10-25"), false);
         assert_eq!(
             pick("pay rent", vec![planned, early]),
-            Some(("early".into(), Some("Today".into())))
+            Some((fixture_task_id("early").to_string(), Some("Today".into())))
         );
     }
 

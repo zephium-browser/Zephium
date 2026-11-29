@@ -1314,12 +1314,7 @@ pub(crate) struct FakeStore {
     zoom_save_fails: std::sync::atomic::AtomicBool,
     zoom_save_fail_site: Mutex<Option<String>>,
     /// Tasks `resource_call` lists, and the searches it was asked for.
-    pub(super) task_rows: Mutex<
-        Vec<(
-            zephium_core::resources::ResourceSummary,
-            zephium_core::resources::TaskMetadata,
-        )>,
-    >,
+    pub(super) task_rows: Mutex<Vec<zephium_core::tasks::TaskRow>>,
     pub(super) task_searches: Mutex<Vec<String>>,
 }
 
@@ -1575,22 +1570,25 @@ impl Store for FakeStore {
             .lock()
             .unwrap()
             .push(query.search.clone());
-        let (items, metadata) = self
+        use zephium_core::tasks::{SectionKey, TaskPage, TaskSection};
+        let rows: Vec<_> = self
             .task_rows
             .lock()
             .unwrap()
             .iter()
-            .filter(|(task, _)| task.title.to_lowercase().contains(&query.search))
+            .filter(|t| t.title.to_lowercase().contains(&query.search))
             .take(usize::from(query.limit))
             .cloned()
-            .unzip();
-        done(ResourceResponse::TaskPage {
-            lists: Vec::new(),
-            metadata,
-            items,
+            .collect();
+        done(ResourceResponse::TaskPage(TaskPage {
+            sections: vec![TaskSection {
+                key: SectionKey::Loose,
+                total: rows.len() as u32,
+                rows,
+            }],
             next: None,
             counts: Default::default(),
-        });
+        }));
     }
 
     fn save_profile_avatar(

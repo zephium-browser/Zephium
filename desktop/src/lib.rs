@@ -5156,19 +5156,21 @@ async fn resource_call(
                         ResourceKind::Media => Some(ResourceChangeKind::Media),
                         ResourceKind::Note => None,
                     }
-                    .map(|kind| (kind, &record.id, &record.revision))
+                    .map(|kind| (kind, record.id.clone(), record.revision.clone()))
                 }
-                ResourceResponse::TaskListApplied { list, .. } => {
-                    Some((ResourceChangeKind::TaskList, &list.id, &list.revision))
-                }
+                ResourceResponse::ProjectApplied { project, .. } => Some((
+                    ResourceChangeKind::TaskList,
+                    project.id.to_string(),
+                    project.revision.to_string(),
+                )),
                 _ => None,
             };
             if let (Some(profile), Some((kind, id, revision))) = (&reply.profile, changed) {
                 let event = ResourceChanged {
                     profile: profile.clone(),
                     kind,
-                    id: id.clone(),
-                    revision: revision.clone(),
+                    id,
+                    revision,
                 };
                 // The launcher never hosts a resource view, so waking it for
                 // every write would only cost a hidden WebView work.

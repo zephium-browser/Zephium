@@ -287,7 +287,7 @@ async fn publish_changes(
                         profile.to_string(),
                         zephium_control::wire::Topic::Agents,
                         "state",
-                        Some(row.task.clone()),
+                        Some(row.desk_area.clone()),
                         Some(id.clone()),
                         serde_json::json!(&row.state)["kind"]
                             .as_str()
@@ -298,7 +298,7 @@ async fn publish_changes(
                         profile.to_string(),
                         zephium_control::wire::Topic::Needs,
                         "changed",
-                        Some(row.task),
+                        Some(row.desk_area),
                         Some(id.clone()),
                         None,
                     );
@@ -576,7 +576,7 @@ pub(super) fn reveal(app: &AppHandle, argument: &str) {
             let Ok(row) = state.sessions.record(owner, &dest) else {
                 return;
             };
-            Some(row.task)
+            Some(row.desk_area)
         };
         super::emit_to_privileged(
             &app,

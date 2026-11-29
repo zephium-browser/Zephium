@@ -56,7 +56,10 @@ fn a_task_is_found_by_its_words_among_the_open_ones() {
     let found = block_on(request).expect("a task");
     assert_eq!(
         (found.id.as_str(), found.title.as_str()),
-        ("open", "Passport renewal")
+        (
+            crate::lookup::fixture_task_id("open").to_string().as_str(),
+            "Passport renewal"
+        )
     );
     assert_eq!(found.due.as_deref(), Some("Today"));
     assert_eq!(*store.task_searches.lock().unwrap(), ["rene", "pass"]);

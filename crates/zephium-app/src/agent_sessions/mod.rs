@@ -734,7 +734,8 @@ impl AgentSessions {
         let mut row = restart.unwrap_or_else(|| Record {
             id: new_id(),
             space: s.owner.space.to_string(),
-            task: String::new(),
+            desk_area: String::new(),
+            home_task: None,
             provider: match &s.provider {
                 ProviderSel::Codex => "codex",
                 ProviderSel::Claude => "claude",
@@ -838,17 +839,17 @@ impl AgentSessions {
         permit: Option<crate::control::StartPermit<'_>>,
     ) -> std::result::Result<StartReceipt, LaunchFailure> {
         let id = ready.row.id.clone();
-        ready.row.task = area.to_string();
+        ready.row.desk_area = area.to_string();
         admission::still_admitting()?;
         ready.spec.mcp = self
             .issuer
             .issue(SessionGrantRequest {
                 profile: ready.owner.profile.to_string(),
                 space: ready.row.space.clone(),
-                task: Some(ready.row.task.clone()),
+                task: Some(ready.row.desk_area.clone()),
                 session: id.clone(),
                 label: ready.row.title.clone(),
-                scopes: ScopeSet::agent_session(Some(&ready.row.task)),
+                scopes: ScopeSet::agent_session(Some(&ready.row.desk_area)),
                 permission_tool: ready.spec.provider == ProviderSel::Claude,
             })
             .ok();
@@ -948,7 +949,7 @@ impl AgentSessions {
         let row = self.record(owner, id)?;
         self.start(Start {
             owner,
-            area: WorkAreaId::parse(&row.task).ok_or(R::Invalid)?,
+            area: WorkAreaId::parse(&row.desk_area).ok_or(R::Invalid)?,
             provider: from_row(&row),
             folder: row.folder.into(),
             launch: Launch::Fork(NativeId(row.native.ok_or(R::NotFound)?)),
@@ -980,7 +981,7 @@ impl AgentSessions {
         }
         let s = Start {
             owner,
-            area: WorkAreaId::parse(&row.task).ok_or(R::Invalid)?,
+            area: WorkAreaId::parse(&row.desk_area).ok_or(R::Invalid)?,
             folder: row.folder.clone().into(),
             provider: from_row(&row),
             launch: match &row.native {
@@ -1029,7 +1030,7 @@ impl AgentSessions {
                 confirm_full_access,
             )
             .await?;
-            self.desk.area(owner, Some(&row.task), "").await?;
+            self.desk.area(owner, Some(&row.desk_area), "").await?;
             return self
                 .host
                 .send_with_images(&sid, input, images)
@@ -1157,7 +1158,7 @@ impl AgentSessions {
                 .ok_or(R::NotFound)?;
             (
                 l.grant.clone().ok_or(R::Unavailable)?,
-                ScopeSet::agent_session(Some(&l.row.task)).with_browser_access(on),
+                ScopeSet::agent_session(Some(&l.row.desk_area)).with_browser_access(on),
             )
         };
         self.issuer

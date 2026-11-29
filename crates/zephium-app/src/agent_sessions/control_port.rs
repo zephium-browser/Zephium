@@ -151,7 +151,7 @@ impl AgentSessions {
                     .await
                     .map_err(|_| Error::Unavailable)?;
                     self.desk
-                        .area(owner, Some(&row.task), "")
+                        .area(owner, Some(&row.desk_area), "")
                         .await
                         .map_err(|_| Error::Bound)?;
                 }
@@ -531,7 +531,7 @@ impl AgentActions for AgentSessions {
         }
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::AgentsRead, Some(&r.task))?;
+        permit(c, Right::AgentsRead, Some(&r.desk_area))?;
         let s = self
             .sessions(owner)
             .map_err(map)?
@@ -580,7 +580,7 @@ impl AgentActions for AgentSessions {
         }
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::AgentsWrite, Some(&r.task))?;
+        permit(c, Right::AgentsWrite, Some(&r.desk_area))?;
         let input = TurnInput {
             text: text.into(),
             ..Default::default()
@@ -608,7 +608,10 @@ impl AgentActions for AgentSessions {
             .map(|s| self.record(owner, s))
             .transpose()
             .map_err(map)?;
-        let task = row.as_ref().map(|r| r.task.as_str()).or(c.task.as_deref());
+        let task = row
+            .as_ref()
+            .map(|r| r.desk_area.as_str())
+            .or(c.task.as_deref());
         permit(c, Right::AgentsHandoff, task)?;
         let mut text = text.to_string();
         if include_diff {
@@ -655,7 +658,7 @@ impl AgentActions for AgentSessions {
                         port::StartRequest {
                             provider,
                             folder: row.folder.clone().into(),
-                            task: Some(row.task.clone()),
+                            task: Some(row.desk_area.clone()),
                             text: text.clone(),
                             mode: None,
                             model: None,
@@ -710,12 +713,12 @@ impl AgentActions for AgentSessions {
     fn request_stop(&self, c: &Caller, id: &str) -> std::result::Result<port::ConfirmTicket, Deny> {
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::Act, Some(&r.task))?;
-        permit(c, Right::AgentsLifecycle, Some(&r.task))?;
+        permit(c, Right::Act, Some(&r.desk_area))?;
+        permit(c, Right::AgentsLifecycle, Some(&r.desk_area))?;
         self.confirm(
             owner,
             id.into(),
-            r.task,
+            r.desk_area,
             format!("Stop {}?", r.title),
             "Stop",
             Action::Stop(id.into(), c.client.clone()),
@@ -741,7 +744,7 @@ impl AgentActions for AgentSessions {
                     .values()
                     .find(|l| l.grant.as_ref() == Some(grant) && l.row.provider == "claude")
                     .ok_or(Deny::Unauthorized)?;
-                (l.owner, l.row.id.clone(), l.row.task.clone())
+                (l.owner, l.row.id.clone(), l.row.desk_area.clone())
             };
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.confirm(

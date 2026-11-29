@@ -307,13 +307,13 @@ impl Context<'_> {
         p: &ct::CreateTask,
     ) -> Result<Value> {
         let actor = if self.caller.kind == ClientKind::Cli {
-            TaskActor::User
+            TaskOwner::You
         } else {
-            TaskActor::Agent
+            TaskOwner::Agent
         };
         let owner = match p.owner {
-            Some(ct::Owner::Agent) => TaskActor::Agent,
-            Some(ct::Owner::You) => TaskActor::User,
+            Some(ct::Owner::Agent) => TaskOwner::Agent,
+            Some(ct::Owner::You) => TaskOwner::You,
             None => actor,
         };
         let record = self.mutate(ResourceIntent::Create {
@@ -322,13 +322,23 @@ impl Context<'_> {
                 related: vec![],
                 pinned: false,
                 content: ResourceContent::Task {
-                    description: p.next.as_ref().map_or("", ct::Next::as_str).into(),
+                    description: String::new(),
+                    next_action: p.next.as_ref().map(|n| n.as_str().to_owned()),
                     completed: false,
                     due_date: p.due.as_ref().map(|d| d.as_str().into()),
                     due_time: None,
-                    status: TaskStatus::Open,
-                    assignee: owner,
-                    origin: actor,
+                    status: TaskState::Ready,
+                    owner,
+                    origin: if actor == TaskOwner::You {
+                        TaskOrigin::You
+                    } else {
+                        TaskOrigin::Agent { session: None }
+                    },
+                    area: Some(self.scope.space),
+                    project: None,
+                    agent: None,
+                    repeat: None,
+                    reminders: vec![],
                     context: None,
                     work: None,
                     sort_key: None,
@@ -574,7 +584,7 @@ impl Context<'_> {
                     .is_some_and(|title| title.as_str() != area.title);
                 let original = rename.then(|| r.draft.clone());
                 let ResourceContent::Task {
-                    description,
+                    next_action,
                     status,
                     completed,
                     due_date,
@@ -588,7 +598,7 @@ impl Context<'_> {
                     r.draft.title = title.as_str().into()
                 }
                 if let Some(next) = &p.next {
-                    *description = next.as_str().into()
+                    *next_action = (!next.as_str().is_empty()).then(|| next.as_str().into())
                 }
                 if let ct::DueChange::Set(date) = &p.due {
                     *due_date = date.as_ref().map(|v| v.as_str().into());
@@ -598,11 +608,11 @@ impl Context<'_> {
                 }
                 if let Some(state) = p.state {
                     *status = match state {
-                        ct::EditableState::Done => TaskStatus::Done,
-                        ct::EditableState::Waiting => TaskStatus::Blocked,
-                        ct::EditableState::Todo => TaskStatus::Open,
+                        ct::EditableState::Done => TaskState::Done,
+                        ct::EditableState::Waiting => TaskState::Waiting,
+                        ct::EditableState::Todo => TaskState::Ready,
                     };
-                    *completed = *status == TaskStatus::Done
+                    *completed = *status == TaskState::Done
                 }
                 let r = self.mutate(ResourceIntent::Replace {
                     id: r.id,
@@ -926,10 +936,10 @@ impl Context<'_> {
         sessions: &[app::SessionSummary],
     ) -> Result<ProjectedTask> {
         let ResourceContent::Task {
-            description,
+            next_action,
             completed,
             due_date,
-            assignee,
+            owner,
             status,
             ..
         } = &r.draft.content
@@ -1009,9 +1019,9 @@ impl Context<'_> {
             "needs_you"
         } else if running {
             "running"
-        } else if *completed || *status == TaskStatus::Done {
+        } else if *completed || *status == TaskState::Done {
             "done"
-        } else if *status == TaskStatus::Blocked {
+        } else if *status == TaskState::Waiting {
             "waiting"
         } else {
             "todo"
@@ -1029,7 +1039,7 @@ impl Context<'_> {
         });
         Ok(ProjectedTask {
             finished,
-            value: json!({"id":area.id,"space":self.scope.space,"title":r.draft.title,"state":state,"owner":if *assignee==TaskActor::User{"you"}else{"agent"},"next":description,"due":due_date,"revision":r.revision.parse::<u64>().map_err(|_|Error::Unavailable)?,"updated_at":r.updated_at,"sessions":attached.iter().map(|s|&s.id).collect::<Vec<_>>()}),
+            value: json!({"id":area.id,"space":self.scope.space,"title":r.draft.title,"state":state,"owner":if *owner==TaskOwner::You{"you"}else{"agent"},"next":next_action.as_deref().unwrap_or_default(),"due":due_date,"revision":r.revision.parse::<u64>().map_err(|_|Error::Unavailable)?,"updated_at":r.updated_at,"sessions":attached.iter().map(|s|&s.id).collect::<Vec<_>>()}),
         })
     }
 }

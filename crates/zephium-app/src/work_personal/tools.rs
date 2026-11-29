@@ -550,22 +550,28 @@ const TASK_HITS: u16 = 40;
 
 async fn list_tasks(context: LeadToolContext<'_>, arguments: &Value) -> LeadToolOutcome {
     use zephium_core::resources::{
-        ResourceCall, ResourceResponse, TaskPriority, TaskQuery, TaskStatus, TaskView,
+        ResourceCall, ResourceResponse, TaskPriority, TaskQuery, TaskState, TaskView,
     };
     let view = match text_arg(arguments, "view") {
-        Some("upcoming") => TaskView::Upcoming,
+        Some("upcoming") => TaskView::Upcoming { days: 14 },
         Some("today") => TaskView::Today,
-        _ => TaskView::All,
+        _ => TaskView::Search,
     };
     if let Err(outcome) = allowed(context, WorkContextSourceV1::Notes, arguments).await {
         return outcome;
     }
     let today = super::day::local_day();
+    let day: zephium_core::tasks::Date = today.parse().expect("local calendar date");
     let call = ResourceCall::ListTasks {
         query: TaskQuery {
-            list: None,
+            area: None,
+            project: None,
             view,
-            today: today.clone(),
+            today: if matches!(view, TaskView::Upcoming { .. }) {
+                day.add_days(1).unwrap_or(day)
+            } else {
+                day
+            },
             search: String::new(),
             after: None,
             limit: TASK_HITS,
@@ -582,61 +588,57 @@ async fn list_tasks(context: LeadToolContext<'_>, arguments: &Value) -> LeadTool
     if reply.profile.as_deref() != Some(context.profile().to_string().as_str()) {
         return LeadToolOutcome::error("tasks are unavailable right now; carry on");
     }
-    let ResourceResponse::TaskPage {
-        lists,
-        metadata,
-        items,
-        ..
-    } = reply.response
-    else {
+    let ResourceResponse::TaskPage(page) = reply.response else {
         return LeadToolOutcome::error("tasks are unavailable right now; carry on");
     };
     context
         .input(input(WorkInputKindV1::Notes, "Your tasks", None))
         .await;
-    let open: Vec<_> = items
+    let open: Vec<_> = page
+        .sections
         .iter()
-        .filter(|task| task.completed != Some(true) && task.status != Some(TaskStatus::Done))
+        .flat_map(|s| &s.rows)
+        .filter(|task| {
+            !task.status.closed()
+                && (view != TaskView::Today || task.day_due().is_some_and(|d| d <= day))
+        })
         .collect();
     if open.is_empty() {
         return LeadToolOutcome::ok(match view {
-            TaskView::All => "The person has no open task.".to_owned(),
-            TaskView::Upcoming => format!("No open task is due after {today}."),
+            TaskView::Search => "The person has no open task.".to_owned(),
+            TaskView::Upcoming { .. } => format!("No open task is due after {today}."),
             _ => format!("No open task is due by {today}."),
         });
     }
     let tasks: Vec<Value> = open
         .into_iter()
         .map(|task| {
-            let meta = metadata.iter().find(|m| m.id == task.id);
-            let when = task_when(task.due_date.as_deref(), &today);
+            let when = task_when(task.due_date.map(String::from).as_deref(), &today);
             let mut out = json!({"title": clip(&task.title, 160), "when": when});
             if let Some(date) = &task.due_date {
                 out["due"] = json!(match &task.due_time {
                     Some(time) => format!("{date} {time}"),
-                    None => date.clone(),
+                    None => date.to_string(),
                 });
             }
-            if let Some(deadline) = meta.and_then(|m| m.deadline.as_ref()) {
+            if let Some(deadline) = task.deadline {
                 out["deadline"] = json!(deadline);
             }
-            if let Some(minutes) = meta.and_then(|m| m.duration) {
+            if let Some(minutes) = task.duration {
                 out["minutes"] = json!(minutes);
             }
-            match meta.map(|m| m.priority) {
-                Some(TaskPriority::High) => out["priority"] = json!("high"),
-                Some(TaskPriority::Medium) => out["priority"] = json!("medium"),
+            match task.priority {
+                TaskPriority::Urgent => out["priority"] = json!("urgent"),
+                TaskPriority::High => out["priority"] = json!("high"),
+                TaskPriority::Medium => out["priority"] = json!("medium"),
                 _ => {}
             }
             match task.status {
-                Some(TaskStatus::Active) => out["status"] = json!("in progress"),
-                Some(TaskStatus::Blocked) => out["status"] = json!("blocked"),
+                TaskState::Running => out["status"] = json!("in progress"),
+                TaskState::Waiting => out["status"] = json!("blocked"),
                 _ => {}
             }
-            if let Some(list) = meta
-                .and_then(|m| m.list.as_ref())
-                .and_then(|id| lists.iter().find(|l| &l.id == id))
-            {
+            if let Some(list) = &task.project {
                 out["list"] = json!(clip(&list.title, 60));
             }
             out

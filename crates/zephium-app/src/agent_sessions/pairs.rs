@@ -326,7 +326,7 @@ impl AgentSessions {
                     .filter(|l| l.owner == owner)?;
                 Some(AgentNeedV1 {
                     session: l.row.id.clone(),
-                    task: l.row.task.clone(),
+                    task: l.row.desk_area.clone(),
                     request: id.clone(),
                     kind: RequestKind::Permission {
                         summary: reason.clone(),

@@ -322,7 +322,7 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
             .unwrap()
             .session;
     let row = f.s.record(f.owner, &id).unwrap();
-    assert!(WorkAreaId::parse(&row.task).is_some());
+    assert!(WorkAreaId::parse(&row.desk_area).is_some());
     assert_eq!(row.title, "🦀".repeat(80));
 }
 

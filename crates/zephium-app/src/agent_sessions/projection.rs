@@ -136,7 +136,7 @@ fn project(
             request: r.request.clone(),
             tail: r.tail.clone(),
             session: r.id.clone(),
-            task: r.task.clone(),
+            task: r.desk_area.clone(),
             provider: label(&from_row(r)),
             title: r.title.clone(),
             folder_name: Path::new(&r.folder)
@@ -334,7 +334,7 @@ impl AgentSessions {
                 }
                 l.needs.push(AgentNeedV1 {
                     session: id.into(),
-                    task: l.row.task.clone(),
+                    task: l.row.desk_area.clone(),
                     request: req.id.0.clone(),
                     kind: req.kind.clone(),
                     summary,
@@ -420,7 +420,7 @@ impl AgentSessions {
         let mut chip = AgentHandoffChipV1 {
             source: source.clone(),
             provider: label(&from_row(&r)),
-            task: r.task,
+            task: r.desk_area,
             folder_display: r.folder,
             excerpt: String::new(),
             diff: None,
