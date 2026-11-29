@@ -317,6 +317,7 @@ export class TaskSession {
   #serial = 0;
   #creation = $state.raw<{
     command: ResourceCommand;
+    retainedRequest?: string;
     input: TaskInput;
     /** The capture field as it read when this was submitted. */
     draft: string;
@@ -627,14 +628,18 @@ export class TaskSession {
     this.#accept(found.record);
   }
 
-  async create(input: TaskInput): Promise<string | null> {
+  async create(input: TaskInput, retainedRequest?: string): Promise<string | null> {
     const title = input.title.trim().slice(0, 256);
     const pending = this.#creation;
     if (pending) {
       // The same text again is a retry of the capture that failed, never a
       // second task; different text waits until the earlier one has landed.
       const settled = await this.#saveCreation();
-      if (settled === null || pending.input.title.trim() === title) return settled;
+      if (
+        settled === null ||
+        (pending.input.title.trim() === title && pending.retainedRequest === retainedRequest)
+      )
+        return settled;
     }
     if (!title) return null;
     const list = input.list === undefined ? this.listId : input.list;
@@ -668,10 +673,15 @@ export class TaskSession {
       },
     };
     this.#creation = {
+      retainedRequest,
       input: { ...input, title },
       draft: input.draft ?? this.captureDraft,
       error: null,
-      command: { version: 1, request_id: crypto.randomUUID(), intent: { kind: "create", draft } },
+      command: {
+        version: 1,
+        request_id: retainedRequest ?? crypto.randomUUID(),
+        intent: { kind: "create", draft },
+      },
     };
     return this.#saveCreation();
   }
@@ -687,7 +697,8 @@ export class TaskSession {
         this.#creation = { ...creation, error };
         return null;
       }
-      this.#ack(creation.command.request_id);
+      // Desk adoption acknowledges after every member has reached the new area.
+      if (!creation.retainedRequest) this.#ack(creation.command.request_id);
       this.#creation = null;
       // Settled from anywhere, a retry included, the capture is spent; words
       // typed since are a different task and stay.
