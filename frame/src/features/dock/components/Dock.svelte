@@ -14,8 +14,6 @@
     /** Kept sites that did not fit beside the shelf, in rows over it. */
     above?: Snippet;
     compact?: boolean;
-    /** No longer shapes the profile's stack, which always has its full width. */
-    roomy?: boolean;
     /** The profile and its tools; Work keeps its own on the canvas. */
     tools?: boolean;
     /** What closes the rail at its very foot, below the kept sites. */

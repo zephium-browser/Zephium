@@ -493,9 +493,7 @@
     list[(next + list.length) % list.length]!.enter();
   }
   // Settings stands beside the rail the way a tool panel does.
-  let paneled = $derived(
-    toolHost.activeTool() !== null || browserPage.currentPage() === "settings",
-  );
+  let paneled = $derived(browserPage.currentPage() === "settings");
   // A tool in full keeps the same rail beside its page, under the window's
   // own head, as Work does.
   let toolPage = $derived(browserPage.toolPage());
@@ -751,8 +749,6 @@
     sidebarBody?.clearSelection();
     selectTab(id);
   }
-  // The Inbox opens in the tool panel; its kind arrives with the panel's own lane.
-  const INBOX: string = "inbox";
   let selecting = 0;
   async function selectTab(id: string) {
     if (splitting) {
@@ -772,12 +768,9 @@
   }
   const inbox = {
     get current() {
-      return toolHost.activeTool() === INBOX;
+      return toolHost.activeTool() === "inbox";
     },
-    open: () =>
-      toolHost.activeTool() === INBOX
-        ? toolHost.close()
-        : toolHost.open(INBOX as toolHost.ToolKind),
+    open: () => toolHost.toggle("inbox", { opener: document.activeElement as HTMLElement | null }),
   };
 </script>
 
@@ -1009,7 +1002,6 @@
             profile={tabs.profile()?.id ?? ""}
           />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
           compact
-          roomy={besideRail}
         >
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
