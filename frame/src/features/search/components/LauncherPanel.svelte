@@ -1,15 +1,26 @@
 <script module lang="ts">
+  import type { Snippet } from "svelte";
   export { default as TabSwitcher } from "./TabSwitcher.svelte";
+
+  /** Task mode, composed by the host: its line in the field and its reading in the
+   *  sheet. Switching keeps the words: `take` receives them, `give` hands them back. */
+  export type LauncherTask = {
+    field: Snippet;
+    body: Snippet;
+    take: (text: string) => void;
+    give: () => string;
+  };
 </script>
 
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { Globe02Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import type { PanelState, ToolKind } from "$shared/ipc/bindings";
+  import type { PanelMode, PanelState, ToolKind } from "$shared/ipc/bindings";
   import { commands } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
+  import SegmentedControl from "$shared/ui/SegmentedControl";
   import { favicons } from "$domain/favicons";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import ResultList from "./ResultList.svelte";
@@ -29,6 +40,8 @@
     hidden = [],
     destinations = launcherDestinations((kind) => !hidden.includes(kind)),
     onAgent,
+    task,
+    onMode = () => {},
   }: {
     /** The current presentation. The launcher stays mounted while hidden and
      *  binds each new session as it is shown. */
@@ -43,6 +56,10 @@
     /** ⌘Enter on a page: the words go to the agent with this page attached.
      *  Absent, the key does nothing rather than mean something else. */
     onAgent?: (text: string) => void;
+    /** Offers Task beside Search; absent, the launcher only searches. */
+    task?: LauncherTask;
+    /** Asks native for the other mode; the change arrives as the next presentation. */
+    onMode?: (mode: PanelMode) => void;
   } = $props();
 
   const MOD = IS_MAC ? "⌘" : "Ctrl";
@@ -57,7 +74,8 @@
     tabId: null,
     destinations: untrack(() => destinations),
     onTool: (tool) => onTool(tool),
-    onCapture: untrack(() => onCapture),
+    // With Task offered, "Add to Tasks" switches to it instead of saving blind.
+    onCapture: untrack(() => onCapture ?? (task ? () => Promise.resolve(null) : undefined)),
     captureKeys: keys.capture,
     sitesOnly: () => !!context?.mini,
   });
@@ -120,13 +138,31 @@
     Math.min(sheetMax, Math.max(contentHeight + FOOTER, menu ? menuHeight + FOOTER + 8 : 0)),
   );
 
+  let taskMode = $derived(!!task && context?.mode === "task" && !context.mini);
+  let switchable = $derived(!!task && !paged && !context?.mini);
+  let modeSwitch = $state<HTMLElement>();
+  /** The switch shows the mode native is in; a choice moves it only once native agrees. */
+  let modeValue = $derived(taskMode ? "task" : "search");
+  function chooseMode(value: string) {
+    modeValue = taskMode ? "task" : "search";
+    onMode(value === "task" ? "task" : "search");
+  }
+  const focusSwitch = () =>
+    modeSwitch?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus();
+  /** Search's "Add to Tasks" opens Task with the words, where Rust reads them first. */
+  function capture() {
+    if (!task) return void surface.capture();
+    if (surface.query.trim()) onMode("task");
+  }
   let home = $derived(!surface.query.trim());
   let announcement = $derived(
-    surface.empty
-      ? m.panel_no_results()
-      : !home && !surface.pending && surface.rows.length
-        ? m.launcher_results_count({ count: surface.rows.length })
-        : "",
+    taskMode
+      ? ""
+      : surface.empty
+        ? m.panel_no_results()
+        : !home && !surface.pending && surface.rows.length
+          ? m.launcher_results_count({ count: surface.rows.length })
+          : "",
   );
   let row = $derived(surface.selectedRow);
   let primary = $derived(primaryLabel(row));
@@ -160,7 +196,7 @@
         id: "capture",
         label: m.launcher_add_task(),
         keys: keys.capture,
-        run: () => void surface.capture(),
+        run: capture,
       });
     return available;
   });
@@ -190,6 +226,7 @@
   /** Only an action that failed says so: a search native could not answer
    *  still offers what was typed, as its own row. */
   function failure() {
+    if (context?.capture_refusal) return m.capture_refused_private();
     if (context?.error || surface.failed) return m.panel_action_failed();
     return null;
   }
@@ -230,6 +267,28 @@
         commandHeld = false;
         surface.end();
       }
+    });
+  });
+
+  // A mode change inside one presentation carries the words across; a new
+  // presentation, such as one opened from a private window, carries nothing.
+  let shownMode: { session: string; mode: PanelMode } | null = null;
+  $effect(() => {
+    const next = context;
+    untrack(() => {
+      if (!next?.visible || !task) {
+        shownMode = null;
+        return;
+      }
+      const mode = next.mode ?? "search";
+      if (shownMode?.session === next.session_id && shownMode.mode !== mode) {
+        if (mode === "task") task.take(surface.query);
+        else {
+          surface.changed(task.give());
+          void tick().then(() => input?.focus());
+        }
+      }
+      shownMode = { session: next.session_id, mode };
     });
   });
 
@@ -300,6 +359,18 @@
     // isComposing already false; that key still reports the IME's 229.
     if (event.defaultPrevented || surface.composing || event.isComposing || event.keyCode === 229)
       return;
+    // Task's line owns its keys; Tab from it reaches the mode switch.
+    if (taskMode) {
+      if (
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        (event.target as Element).closest?.(".capsule")
+      ) {
+        event.preventDefault();
+        focusSwitch();
+      }
+      return;
+    }
     if (event.key === "Backspace" && event.target === input && surface.backspace()) {
       event.preventDefault();
       return;
@@ -326,6 +397,7 @@
     // Like Spotlight, Tab does not take the keyboard out of the field.
     if (event.key === "Tab" && !menuOpen && event.target === input) {
       event.preventDefault();
+      if (switchable && !event.shiftKey) focusSwitch();
       return;
     }
     // A focused button activates itself instead of running the field's row.
@@ -357,10 +429,11 @@
       void surface.move(down ? 1 : -1);
     } else if (event.key === "Enter" && event.altKey) {
       event.preventDefault();
-      void surface.capture();
+      capture();
     } else if (event.key === "Enter") {
       event.preventDefault();
-      surface.submit(mod);
+      if (task && surface.selectedRow?.id === "capture:task") capture();
+      else surface.submit(mod);
     } else if (mod && event.shiftKey && key === "c") {
       event.preventDefault();
       void surface.copy();
@@ -417,39 +490,39 @@
   style:--inset={`${inset}px`}
 >
   <div class="capsule" data-shortcut={surface.activeShortcut?.id} data-paged={paged}>
-    <span class="lead" aria-hidden="true"
-      >{#if lead.image}<FavIcon image={lead.image} tone={lead.tone} size={16} lit />{:else}<Icon
-          icon={lead.icon}
-          size={paged ? 16 : 20}
-        />{/if}</span
-    ><input
-      bind:this={input}
-      value={surface.query}
-      oninput={(event) => surface.changed(event.currentTarget.value)}
-      oncompositionstart={surface.compositionStart}
-      oncompositionend={(event) => surface.compositionEnd(event.currentTarget.value)}
-      maxlength={2048}
-      autocomplete="off"
-      autocapitalize="off"
-      autocorrect="off"
-      spellcheck={false}
-      placeholder={context?.mini ? m.panel_mini_placeholder() : m.panel_search_placeholder()}
-      aria-label={surface.activeShortcut
-        ? m.search_shortcut_label({ name: surface.activeShortcut.name })
-        : context?.mini
-          ? m.panel_mini_placeholder()
-          : m.panel_search_placeholder()}
-      role="combobox"
-      aria-haspopup={menu ? "menu" : "listbox"}
-      aria-controls={menu ? ACTIONS_ID : "launcher-results"}
-      aria-expanded={menu || surface.rows.length > 0}
-      aria-autocomplete="both"
-      aria-activedescendant={menu
-        ? menuItem
-        : surface.selectedIndex >= 0
-          ? `launcher-results-option-${surface.selectedIndex}`
-          : undefined}
-    />
+    {#if taskMode}{@render task!.field()}{:else}<span class="lead" aria-hidden="true"
+        >{#if lead.image}<FavIcon image={lead.image} tone={lead.tone} size={16} lit />{:else}<Icon
+            icon={lead.icon}
+            size={paged ? 16 : 20}
+          />{/if}</span
+      ><input
+        bind:this={input}
+        value={surface.query}
+        oninput={(event) => surface.changed(event.currentTarget.value)}
+        oncompositionstart={surface.compositionStart}
+        oncompositionend={(event) => surface.compositionEnd(event.currentTarget.value)}
+        maxlength={2048}
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck={false}
+        placeholder={context?.mini ? m.panel_mini_placeholder() : m.panel_search_placeholder()}
+        aria-label={surface.activeShortcut
+          ? m.search_shortcut_label({ name: surface.activeShortcut.name })
+          : context?.mini
+            ? m.panel_mini_placeholder()
+            : m.panel_search_placeholder()}
+        role="combobox"
+        aria-haspopup={menu ? "menu" : "listbox"}
+        aria-controls={menu ? ACTIONS_ID : "launcher-results"}
+        aria-expanded={menu || surface.rows.length > 0}
+        aria-autocomplete="both"
+        aria-activedescendant={menu
+          ? menuItem
+          : surface.selectedIndex >= 0
+            ? `launcher-results-option-${surface.selectedIndex}`
+            : undefined}
+      />{/if}
   </div>
   <!-- Rows arrive without the focus moving to them, so a screen reader hears
        what came back from here. Quiet at home, where nothing was asked. -->
@@ -458,68 +531,99 @@
   <div class="sheet" style:height={`${sheetHeight}px`} style:margin-top={`${gap}px`}>
     <div class="scroll" style:max-height={`${Math.max(0, sheetMax - FOOTER)}px`}>
       <div class="content" bind:this={content}>
-        {#if failure()}
-          <div class="failure" role="alert">
-            <span>{failure()}</span>
-            <button type="button" onclick={surface.retry}>{m.panel_retry()}</button>
-          </div>
+        {#if taskMode}{@render task!.body()}{:else}
+          {#if failure()}
+            <div class="failure" role="alert">
+              <span>{failure()}</span>
+              <button type="button" onclick={surface.retry}>{m.panel_retry()}</button>
+            </div>
+          {/if}
+          <ResultList
+            rows={surface.rows}
+            selected={surface.selectedId}
+            query={surface.answered}
+            listId="launcher-results"
+            busy={surface.pending}
+            variant={paged ? "field" : "launcher"}
+            dense={paged}
+            bind:ref={list}
+            onhover={surface.hover}
+            onrun={(target, background) =>
+              task && target.id === "capture:task"
+                ? capture()
+                : surface.activate(target, background)}
+          />
+          {#if surface.empty}<p class="empty">{m.panel_no_results()}</p>{/if}
+          {#if surface.error === "too_long"}<p class="note">{m.field_too_long()}</p>{/if}
         {/if}
-        <ResultList
-          rows={surface.rows}
-          selected={surface.selectedId}
-          query={surface.answered}
-          listId="launcher-results"
-          busy={surface.pending}
-          variant={paged ? "field" : "launcher"}
-          dense={paged}
-          bind:ref={list}
-          onhover={surface.hover}
-          onrun={surface.activate}
-        />
-        {#if surface.empty}<p class="empty">{m.panel_no_results()}</p>{/if}
-        {#if surface.error === "too_long"}<p class="note">{m.field_too_long()}</p>{/if}
       </div>
     </div>
 
     {#if !paged}<footer>
-        <div class="start" aria-live="polite">
-          {#if surface.captured}<span class="status"
-              >{m.launcher_captured({ title: surface.captured })}</span
-            >{:else if surface.notice === "opened"}<span class="status">{m.launcher_opened()}</span
-            >{:else if surface.notice === "copied"}<span class="status">{m.launcher_copied()}</span
-            >{:else if surface.notice === "answer"}<span class="status"
-              >{m.launcher_answer_copied()}</span
-            >{:else if surface.running}<span class="status">{m.panel_opening()}</span
-            >{:else if home && !context?.mini}
-            <div class="destinations" role="group" aria-label={m.launcher_destinations()}>
-              {#each destinations as destination (destination.kind)}
-                <button
-                  type="button"
-                  class="chip"
-                  aria-keyshortcuts={destination.keys?.join("+")}
-                  onpointerdown={(event) => event.preventDefault()}
-                  onclick={() => onTool(destination.kind)}
-                  ><Icon icon={destination.icon} size={15} /><span>{destination.label}</span
-                  >{#if commandHeld && destination.keys}<kbd>{destination.keys.at(-1)}</kbd
-                    >{/if}</button
-                >
-              {/each}
-            </div>
-          {/if}
-        </div>
-        {#if row}<div class="actions">
-            <span class="primary">{primary}<kbd>↵</kbd></span>
-            {#if actions.length > 1}<span class="rule" aria-hidden="true"></span><button
-                type="button"
-                class="more"
-                aria-label={m.launcher_actions()}
-                aria-expanded={menu}
-                aria-haspopup="menu"
-                onpointerdown={(event) => event.preventDefault()}
-                onclick={() => (menu = !menu)}
-                >{m.launcher_actions()}<kbd>{MOD}</kbd><kbd>K</kbd></button
-              >{/if}
+        {#if switchable}<div class="mode" bind:this={modeSwitch}>
+            <SegmentedControl
+              label={m.capture_mode()}
+              options={[
+                { value: "search", label: m.capture_mode_search() },
+                { value: "task", label: m.capture_mode_task() },
+              ]}
+              bind:value={modeValue}
+              size="compact"
+              full
+              onchange={chooseMode}
+            />
           </div>{/if}
+        {#if taskMode}<div class="start"></div>
+          <div class="actions">
+            <span class="primary">{m.capture_add()}<kbd>↵</kbd></span><span
+              class="rule"
+              aria-hidden="true"
+            ></span><span class="primary secondary"
+              >{m.capture_notes()}<kbd>⇧</kbd><kbd>↵</kbd></span
+            >
+          </div>
+        {:else}
+          <div class="start" aria-live="polite">
+            {#if surface.captured}<span class="status"
+                >{m.launcher_captured({ title: surface.captured })}</span
+              >{:else if surface.notice === "opened"}<span class="status"
+                >{m.launcher_opened()}</span
+              >{:else if surface.notice === "copied"}<span class="status"
+                >{m.launcher_copied()}</span
+              >{:else if surface.notice === "answer"}<span class="status"
+                >{m.launcher_answer_copied()}</span
+              >{:else if surface.running}<span class="status">{m.panel_opening()}</span
+              >{:else if home && !context?.mini}
+              <div class="destinations" role="group" aria-label={m.launcher_destinations()}>
+                {#each destinations as destination (destination.kind)}
+                  <button
+                    type="button"
+                    class="chip"
+                    aria-keyshortcuts={destination.keys?.join("+")}
+                    onpointerdown={(event) => event.preventDefault()}
+                    onclick={() => onTool(destination.kind)}
+                    ><Icon icon={destination.icon} size={15} /><span>{destination.label}</span
+                    >{#if commandHeld && destination.keys}<kbd>{destination.keys.at(-1)}</kbd
+                      >{/if}</button
+                  >
+                {/each}
+              </div>
+            {/if}
+          </div>
+          {#if row}<div class="actions">
+              <span class="primary">{primary}<kbd>↵</kbd></span>
+              {#if actions.length > 1}<span class="rule" aria-hidden="true"></span><button
+                  type="button"
+                  class="more"
+                  aria-label={m.launcher_actions()}
+                  aria-expanded={menu}
+                  aria-haspopup="menu"
+                  onpointerdown={(event) => event.preventDefault()}
+                  onclick={() => (menu = !menu)}
+                  >{m.launcher_actions()}<kbd>{MOD}</kbd><kbd>K</kbd></button
+                >{/if}
+            </div>{/if}
+        {/if}
       </footer>{/if}
 
     {#if menu}<LauncherActions
@@ -748,6 +852,16 @@
 
   .primary {
     padding-inline-end: 6px;
+  }
+
+  .primary.secondary {
+    padding-inline: 8px 6px;
+    color: var(--color-muted);
+  }
+
+  .mode {
+    flex: none;
+    width: 132px;
   }
 
   .more {
