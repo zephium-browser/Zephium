@@ -167,13 +167,13 @@ test("defaults do no image work, and every figure and wordmark updates live and 
   expect(preferences.value("search.engine")).toBe("google");
 });
 
-test("Settings chooses between Home and the classic new tab, offers a plain ground, and resets both", async () => {
+test("Settings chooses between Desk and Plain new tab, offers a plain ground, and resets both", async () => {
   await preferences.init();
   const ntp = await tab();
   const settings = await settingsScreen();
   await settings.getByRole("button", { name: "New tabs open to", exact: true }).click();
-  await expect.element(page.getByRole("option", { name: "Home", exact: true })).toBeVisible();
-  await page.getByRole("option", { name: "Classic new tab", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: "Desk", exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "Plain new tab", exact: true }).click();
   await expect.poll(() => native.settings["home.mode"]).toBe("classic");
   await settings.getByRole("button", { name: "Background", exact: true }).click();
   await page.getByRole("option", { name: "Plain", exact: true }).click();
