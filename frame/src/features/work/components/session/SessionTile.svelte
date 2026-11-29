@@ -1,6 +1,7 @@
 <script lang="ts">
   import { sessions, type SessionTile } from "$domain/sessions";
   import Icon from "$shared/ui/Icon";
+  import Markdown from "$shared/ui/Markdown";
   import { ArrowUpRight01Icon, StopIcon, WorkHistoryIcon } from "../../lib/icons";
   import SessionMark from "./SessionMark.svelte";
   import { sessionLabels } from "./state";
@@ -15,6 +16,7 @@
   const transfer = "application/x-zephium-session";
   const elapsed = $derived(Math.max(0, Math.floor((tile.updatedAt - tile.startedAt) / 1000)));
   const live = $derived(["starting", "working", "waiting", "needs_you"].includes(tile.state));
+  const listMarker = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/mu;
   async function write(fn: () => Promise<boolean> | undefined) {
     if (pending) return;
     pending = true;
@@ -100,7 +102,9 @@
           {#if line.kind === "command"}<span>$</span>{:else if line.kind === "tool"}<Icon
               icon={WorkHistoryIcon}
               size={12}
-            />{/if}<span>{line.text}</span>{#if line.meta}<small
+            />{/if}{#if line.kind === "message" && listMarker.test(line.text)}
+            <div class="list-preview"><Markdown text={line.text.slice(0, 240)} compact /></div>
+          {:else}<span>{line.text}</span>{/if}{#if line.meta}<small
               class:bad={line.kind === "command" && line.meta !== "0"}
               >{#if line.kind === "diff"}{#each line.meta.split(/\s+/u) as count (count)}<span
                     class:bad={/^[-−]/u.test(count)}
@@ -254,6 +258,17 @@
     font-size: 12px;
     color: var(--color-muted);
     animation: arrive var(--motion-fast) var(--ease-emphasized);
+  }
+
+  .line:has(.list-preview) {
+    height: auto;
+    line-height: 18px;
+  }
+
+  .list-preview {
+    min-inline-size: 0;
+    max-block-size: 108px;
+    overflow: hidden;
   }
 
   [data-kind="thinking"] {
