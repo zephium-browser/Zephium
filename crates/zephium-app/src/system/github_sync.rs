@@ -1511,8 +1511,9 @@ mod github_tests {
             }))
         }
     }
+    type Committed = (TaskState, Vec<ActivityEntry>, Vec<TaskEffect>);
     #[derive(Default)]
-    struct Commits(Mutex<Vec<(TaskState, Vec<ActivityEntry>, Vec<TaskEffect>)>>);
+    struct Commits(Mutex<Vec<Committed>>);
     impl RemoteCommit for Commits {
         fn commit(&self, _: ProfileId, change: RemoteTaskChange<'_>) -> Result<(), Error> {
             let ResourceContent::Task { status, .. } = change.task.draft.content else {
