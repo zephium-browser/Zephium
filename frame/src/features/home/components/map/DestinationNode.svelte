@@ -12,6 +12,7 @@
   import { MAP } from "../../lib/map/size";
   import { duration, glanceOf, kindOf, nodeFact, nodeName } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
+  import Plate from "./Plate.svelte";
   import { mapKey } from "../../lib/map/keyboard";
 
   let {
@@ -34,14 +35,15 @@
   let lead = $derived(piece.lead);
   let size = $derived(lead ? MAP.lead : MAP.node);
   let glance = $derived(glanceOf(destination));
-  let failed = $derived(typeof destination.glance === "object" && "failed" in destination.glance);
   let kind = $derived(kindOf(destination));
   let video = $derived(kind === "video");
   let fact = $derived(nodeFact(destination));
   let length = $derived(video ? glance?.facts.find((one) => one.kind === "duration") : undefined);
   let image = $derived(top.icon(destination.icon));
-  let picture = $derived(near ? destination.picture : null);
+  let broken = $state<string | null>(null);
+  let picture = $derived(near && destination.picture !== broken ? destination.picture : null);
   let loaded = $state<string | null>(null);
+  let shownPicture = $derived(!!picture && loaded === picture);
   let opened = $derived(!!destination.opened);
   let open = $derived(!!destination.opened?.tab);
   let selected = $derived(host.selected.has(piece.stop));
@@ -71,11 +73,14 @@
     (event.currentTarget as HTMLElement).matches(":focus-visible");
 </script>
 
+{#if piece.expandable && !piece.expanded && !lead}<span class="stack" aria-hidden="true"
+  ></span>{/if}
 <div
   class="destination"
   class:lead
   class:visited={opened}
   class:selected
+  class:pictured={!!shownPicture}
   role="button"
   tabindex="-1"
   data-card-id={cardId(search.id, destination.id)}
@@ -84,7 +89,6 @@
   aria-busy={destination.glance === "reading" || undefined}
   style:inline-size={`${size.width}px`}
   style:block-size={`${size.height}px`}
-  style:--tint={destination.colour ?? undefined}
   {@attach at(piece.stop)}
   onclick={click}
   onkeydown={keys}
@@ -101,25 +105,30 @@
     style:inline-size={`${size.picture.width}px`}
     style:block-size={`${size.picture.height}px`}
   >
-    <span class="plate" class:tinted={!!destination.colour}>
-      <Mark {image} name={destination.site} host={destination.host} size={28} />
-    </span>
+    <Plate
+      {image}
+      name={destination.site}
+      host={destination.host}
+      colour={destination.colour}
+      mark={lead ? 32 : 24}
+    />
     {#if picture}
       <img
         src={picture}
         alt=""
+        width={size.picture.width}
+        height={size.picture.height}
         decoding="async"
         draggable="false"
-        class:shown={loaded === picture}
+        class:shown={shownPicture}
         onload={() => (loaded = picture)}
-        onerror={() => (loaded = null)}
+        onerror={() => (broken = picture)}
       />
     {/if}
-    {#if video && picture}
-      <span class="disc" aria-hidden="true"><Icon icon={PlayIcon} size={16} /></span>
-      {#if length}<span class="chip duration">{duration(length.seconds)}</span>{/if}
+    {#if video && shownPicture}
+      <span class="disc" aria-hidden="true"><Icon icon={PlayIcon} size={14} /></span>
+      {#if length}<span class="chip">{duration(length.seconds)}</span>{/if}
     {/if}
-    {#if failed}<span class="chip">{m.map_no_preview()}</span>{/if}
   </span>
   <span class="site">
     {#if open}<span class="dot" aria-hidden="true"></span>
@@ -149,6 +158,8 @@
 {/if}
 
 <style>
+  /* Calm by default: a small plate, the site, the title. A real picture is
+     the hero only where the page has one; otherwise its site's own plate. */
   .destination {
     position: relative;
     display: flex;
@@ -187,25 +198,25 @@
     pointer-events: none;
   }
 
+  /* More pages of the same site wait under it, as a page stack. */
+  .stack {
+    position: absolute;
+    inset-block-end: -5px;
+    inset-inline: 10px;
+    block-size: 32px;
+    border-radius: var(--radius-card);
+    background: var(--home-object);
+    box-shadow: var(--shadow-home-object);
+    opacity: 0.6;
+    pointer-events: none;
+  }
+
   .picture {
     position: relative;
     display: block;
     flex: none;
     overflow: hidden;
     border-radius: var(--radius-row);
-    background: var(--home-object);
-  }
-
-  .plate {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: var(--color-fill);
-  }
-
-  .plate.tinted {
-    background: color-mix(in oklab, var(--tint) 12%, var(--home-object));
   }
 
   img {
@@ -228,9 +239,9 @@
     inset-inline-start: 50%;
     display: grid;
     place-items: center;
-    inline-size: 36px;
-    block-size: 36px;
-    margin: -18px 0 0 -18px;
+    inline-size: 32px;
+    block-size: 32px;
+    margin: -16px 0 0 -16px;
     border-radius: 50%;
     background: color-mix(in oklab, var(--color-float) 92%, transparent);
     color: var(--color-text);
@@ -239,20 +250,15 @@
   .chip {
     position: absolute;
     inset-block-end: 6px;
-    inset-inline-start: 6px;
+    inset-inline-end: 6px;
     padding: 1px 6px;
     border-radius: var(--radius-inset);
     background: var(--color-float);
-    color: var(--color-muted);
-    font-size: var(--text-caption);
-    line-height: 16px;
-  }
-
-  .chip.duration {
-    inset-inline: auto 6px;
     color: var(--color-text);
+    font-size: var(--text-caption);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    line-height: 16px;
   }
 
   .site {
@@ -351,6 +357,16 @@
     transition: opacity var(--motion-fast) var(--ease-out);
   }
 
+  .chevron:hover {
+    color: var(--color-text);
+  }
+
+  .chevron:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+    opacity: 1;
+  }
+
   .chevron.open {
     rotate: 180deg;
     opacity: 1;
@@ -379,5 +395,9 @@
 
   :global(:root[data-reduce-motion="true"]) .destination:hover {
     translate: none;
+  }
+
+  :global(:root[data-reduce-motion="true"]) .destination:active {
+    scale: none;
   }
 </style>

@@ -9,6 +9,7 @@
   import { LEAD_SUBS, MAP } from "../../lib/map/size";
   import { day, factRow, glanceOf } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
+  import Plate from "./Plate.svelte";
 
   let {
     host,
@@ -17,6 +18,7 @@
     x,
     y,
     side,
+    maxHeight = MAP.card.maxHeight,
     icon,
     onheight,
   }: {
@@ -27,6 +29,8 @@
     y: number;
     /** The side of the node it stands on, so it grows from there. */
     side: "right" | "left";
+    /** The most the room lets it grow to. */
+    maxHeight?: number;
     icon: (ref: IconRef | null) => ImageData | null;
     onheight?: (height: number) => void;
   } = $props();
@@ -55,8 +59,12 @@
   let lead = $derived(destination.id === search.lead);
   let subs = $derived(subsOf(search, destination));
   let listed = $derived(lead ? subs.slice(LEAD_SUBS) : subs.slice(0, 4));
-  let picture = $derived(destination.card ?? destination.picture);
-  let loaded = $state(false);
+  let broken = $state<string | null>(null);
+  // The picture is the card's head only where the page has one; else the title leads.
+  let picture = $derived(
+    [destination.card, destination.picture].find((one) => one && one !== broken) ?? null,
+  );
+  let loaded = $state<string | null>(null);
   let image = $derived(icon(destination.icon));
   let height = $state(0);
   $effect(() => onheight?.(height));
@@ -71,27 +79,31 @@
   style:left={`${x}px`}
   style:top={`${y}px`}
   style:inline-size={`${MAP.card.width}px`}
-  style:max-block-size={`${MAP.card.maxHeight}px`}
+  style:max-block-size={`${maxHeight}px`}
   bind:offsetHeight={height}
   onpointerenter={() => host.onCard(true)}
   onpointerleave={() => host.onCard(false)}
 >
-  <span class="picture">
-    <span
-      class="plate"
-      class:tinted={!!destination.colour}
-      style:--tint={destination.colour ?? undefined}
-      ><Mark {image} name={destination.site} host={destination.host} size={36} /></span
-    >
-    {#if picture}<img
+  {#if picture}<span class="picture">
+      <Plate
+        {image}
+        name={destination.site}
+        host={destination.host}
+        colour={destination.colour}
+        mark={32}
+      />
+      <img
         src={picture}
         alt=""
+        width="296"
+        height="166"
         decoding="async"
         draggable="false"
-        class:shown={loaded}
-        onload={() => (loaded = true)}
-      />{/if}
-  </span>
+        class:shown={loaded === picture}
+        onload={() => (loaded = picture)}
+        onerror={() => (broken = picture)}
+      />
+    </span>{/if}
   <p class="title" dir="auto">{glance?.title ?? destination.title}</p>
   <p class="site">
     <Mark {image} name={destination.site} host={destination.host} size={14} />
@@ -190,18 +202,6 @@
     border-radius: var(--radius-row);
   }
 
-  .plate {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: var(--color-fill);
-  }
-
-  .plate.tinted {
-    background: color-mix(in oklab, var(--tint) 12%, var(--home-object));
-  }
-
   img {
     position: absolute;
     inset: 0;
@@ -218,7 +218,6 @@
 
   .title {
     display: -webkit-box;
-    margin-block-start: 12px;
     overflow: hidden;
     font-size: var(--text-card-title);
     font-weight: 600;
@@ -226,6 +225,10 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
+  }
+
+  .picture + .title {
+    margin-block-start: 12px;
   }
 
   .site {

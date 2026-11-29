@@ -1,9 +1,9 @@
 /** Every size a map is drawn at: the layout is the drawing. */
 export const MAP = {
   root: { width: 220, minHeight: 64, failed: 104 },
-  lead: { width: 272, height: 272, picture: { width: 260, height: 146 } },
-  node: { width: 192, height: 176, picture: { width: 180, height: 101 } },
-  sub: { width: 168, height: 30 },
+  lead: { width: 248, height: 252, picture: { width: 236, height: 133 } },
+  node: { width: 184, height: 164, picture: { width: 172, height: 86 } },
+  sub: { width: 160, height: 28 },
   chip: { height: 40, maxWidth: 448 },
   stationGap: 36,
   spine: 18,
@@ -25,5 +25,7 @@ export const PITCH = {
 /** Subpages drawn beside the lead before the rest wait in its card. */
 export const LEAD_SUBS = 8;
 export const ROWS = { min: 3, max: 5 } as const;
+/** The most destinations the engine names in a map's first ring. */
+export const FIRST_RING = 12;
 /** Room kept clear of the desk's edge when the map's rows are chosen. */
 export const EDGE_ROOM = 96;

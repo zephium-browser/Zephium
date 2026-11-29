@@ -94,6 +94,17 @@ test("without a glance the results page's words stand, said to be from there", (
   expect(element.querySelector(".caption")!.textContent).toBe("From the results page");
 });
 
+test("the picture slot stands only where a picture exists, over a plate until it loads", () => {
+  const bare = place("britannica", false, { card: null, picture: null }).element;
+  expect(bare.querySelector(".picture")).toBeNull();
+  expect(bare.firstElementChild?.classList.contains("title")).toBe(true);
+  target?.remove();
+  const pictured = place("britannica", false, { picture: "zephium-image://britannica" }).element;
+  const slot = pictured.querySelector(".picture")!;
+  expect(slot.querySelector(".plate")).not.toBeNull();
+  expect(slot.querySelector("img:not(.shown)")).not.toBeNull();
+});
+
 test("Ask shows only when the agent can be asked", () => {
   expect(place("nasa", true).element.querySelectorAll(".actions button")).toHaveLength(4);
 });
