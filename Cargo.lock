@@ -7865,6 +7865,7 @@ name = "zephium-desktop"
 version = "1.0.5"
 dependencies = [
  "async-io",
+ "async-trait",
  "base64 0.22.1",
  "block2",
  "dispatch2",

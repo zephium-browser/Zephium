@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   # Updater artifacts need the signing key, and the notices are generated per
   # build, so neither belongs in the base configuration.
-  RELEASE_CONFIG: '{"bundle":{"createUpdaterArtifacts":true,"resources":{"../target/THIRD_PARTY_NOTICES.txt":"licenses/THIRD_PARTY_NOTICES.txt"}}}'
+  RELEASE_CONFIG: '{"bundle":{"externalBin":["binaries/zephium-cli"],"createUpdaterArtifacts":true,"resources":{"../target/THIRD_PARTY_NOTICES.txt":"licenses/THIRD_PARTY_NOTICES.txt"}}}'
 
 jobs:
   gate:

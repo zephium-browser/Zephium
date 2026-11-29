@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "node ../scripts/require-supported-platform.mjs && cargo xtask bundle-cli && tauri dev --config tauri.dev.conf.json",
-    "build": "node ../scripts/require-supported-platform.mjs && cargo xtask bundle-cli --release && tauri build"
+    "build": "node ../scripts/require-supported-platform.mjs && cargo xtask bundle-cli --release && tauri build --config tauri.bundle-cli.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6"
