@@ -8,6 +8,7 @@
     SidebarLeftIcon,
   } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
+  import { deskLabel, desks } from "$domain/desks";
   import { blocker, siteMenuState } from "$domain/blocker";
   import { pageSite } from "$domain/site-data";
   import { extensions } from "$domain/extensions";
@@ -42,6 +43,12 @@
   } = $props();
 
   let active = $derived(tabs.activeTab());
+  // A desk's page at the start of its history goes back to its desk, and stays open.
+  let backDesk = $derived(
+    active?.desk_id && !active.home && !active.can_go_back
+      ? deskLabel(desks.all.find((desk) => desk.id === active?.desk_id) ?? null)
+      : null,
+  );
   // In fullscreen the lights are gone, and so is the room kept for them.
   let lights = $derived(IS_MAC && !fullscreen());
 
@@ -171,11 +178,11 @@
       >
         <IconButton
           icon={ArrowLeft02Icon}
-          label={m.ui_back()}
+          label={backDesk ? m.left_back_to_desk({ desk: backDesk }) : m.ui_back()}
           shape="rounded"
           buttonSize={28}
           size={16}
-          disabled={active?.can_go_back !== true}
+          disabled={active?.can_go_back !== true && !backDesk}
           onclick={tabs.backActive}
           onmenu={(anchor) => openHistoryMenu(false, anchor)}
         />

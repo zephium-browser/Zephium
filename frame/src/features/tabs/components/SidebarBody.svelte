@@ -4,8 +4,13 @@
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
-  import type { SidebarEntry } from "../lib/sidebar-model";
+  import { deskLabel, desks } from "$domain/desks";
+  import { groupByDesk, type SidebarEntry } from "../lib/sidebar-model";
+  import { deskFolds } from "../lib/desk-folds.svelte";
   import TabList from "./TabList.svelte";
+  import InboxRow from "./InboxRow.svelte";
+  import DeskHome from "./DeskHome.svelte";
+  import DeskGroupHead from "./DeskGroupHead.svelte";
   import TabSelectionBar from "./TabSelectionBar.svelte";
   import { TabSelection } from "../lib/tab-selection.svelte";
   import SpaceBar from "./SpaceBar.svelte";
@@ -21,7 +26,12 @@
     splitting,
     onSelect,
     extras,
-    head,
+    system = false,
+    inbox,
+    deskRequest,
+    onDeskClose,
+    onDeskSelect,
+    agents,
   }: {
     pinned: SidebarEntry[];
     today: SidebarEntry[];
@@ -29,26 +39,59 @@
     onSelect: (id: string) => void;
     /** Set beside the way to open a tab: pinned extensions. */
     extras?: Snippet;
-    /** What heads the list under the space's name and stays put as it scrolls. */
-    head?: Snippet;
+    /** Desks, Inbox and pages grouped by desk; off, the left side is the browser's alone. */
+    system?: boolean;
+    inbox?: { current: boolean; open: () => void };
+    deskRequest?: { serial: number; create?: () => boolean } | null;
+    onDeskClose?: (opened?: boolean) => void;
+    /** Shows the desk in front. */
+    onDeskSelect?: (id: string) => void;
+    /** The current desk's agents, under its row. */
+    agents?: Snippet;
   } = $props();
 
+  // The list of desks loads after the first paint; its home row stands in until then.
+  const loadDesks = () => import("./DeskList.svelte");
   const selection = new TabSelection();
   const backgroundClick = openOnBackgroundMiddleClick(tabs.open);
   export function clearSelection() {
     selection.clear();
   }
 
+  const kept = $derived(tabs.profile()?.kind !== "incognito");
+  // Every desk's pages, each under its desk; private browsing keeps no desks.
+  const grouped = $derived(system && kept && tabs.homeOn());
+  const deskGroups = $derived(
+    grouped
+      ? groupByDesk(
+          { pinned, today },
+          desks.all.map((desk) => desk.id),
+          tabs.selectedDeskId() ?? null,
+          tabs.activeId(),
+        )
+      : null,
+  );
+  const deskName = (id: string) => deskLabel(desks.all.find((desk) => desk.id === id) ?? null);
+
   let pinnedOrder = $state.raw<string[]>([]);
   let todayOrder = $state.raw<string[]>([]);
-  const rangeOrder = $derived([...pinnedOrder, ...todayOrder]);
+  let groupOrders = $state.raw<Record<string, string[]>>({});
+  const rangeOrder = $derived([
+    ...pinnedOrder,
+    ...(deskGroups
+      ? deskGroups.groups.flatMap((group) => groupOrders[group.key] ?? [])
+      : todayOrder),
+  ]);
+  const keepOrder = (key: string, order: string[]) =>
+    (groupOrders = { ...untrack(() => groupOrders), [key]: order });
   const visiblePinned = $derived(
-    pinned.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab)),
+    deskGroups?.pinned ??
+      pinned.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab)),
   );
   let spacePanelOpen = $state(false);
 
   // Private browsing keeps one space, so it has no switcher.
-  const spaced = $derived(tabs.profile()?.kind !== "incognito" && tabs.activeSpace() !== undefined);
+  const spaced = $derived(kept && tabs.activeSpace() !== undefined);
   const order = $derived(tabs.spaces().map((space) => space.id));
   let stage = $state<HTMLElement>();
   let sheet = $state<HTMLElement>();
@@ -106,7 +149,6 @@
       </button>{/if}
     {@render extras?.()}
   </div>{/if}
-{@render head?.()}
 
 <div
   bind:this={stage}
@@ -124,6 +166,17 @@
       data-glide-scroller
       {...backgroundClick}
     >
+      {#if system && kept && inbox}<div class="lead" data-cascade style:--cascade={1}>
+          <InboxRow current={inbox.current} onopen={inbox.open} />
+        </div>{/if}
+      {#if tabs.homeOn()}{#await loadDesks()}<DeskHome
+            onSelect={onDeskSelect ?? onSelect}
+          />{:then { default: DeskList }}<DeskList
+            onSelect={onDeskSelect ?? onSelect}
+            request={deskRequest}
+            onclose={onDeskClose}
+            {agents}
+          />{:catch}<DeskHome onSelect={onDeskSelect ?? onSelect} />{/await}{/if}
       <TabList
         {selection}
         {rangeOrder}
@@ -133,6 +186,7 @@
         section="pinned"
         label={m.pinned_tabs()}
         cascadeFrom={1}
+        desk={grouped ? "" : undefined}
         {splitting}
         {onSelect}
       />
@@ -141,18 +195,65 @@
         <div class="tab-divider" aria-hidden="true"></div>
       {/if}
 
-      <TabList
-        {selection}
-        {rangeOrder}
-        onVisibleOrder={(order) => (todayOrder = order)}
-        selectionEscapeBlocked={spacePanelOpen}
-        entries={today}
-        section="today"
-        label={m.open_tabs()}
-        cascadeFrom={visiblePinned.length + 1}
-        {splitting}
-        {onSelect}
-      />
+      {#if deskGroups}
+        {#each deskGroups.groups as group (group.key)}
+          {#if group.desk}
+            {@const name = deskName(group.desk)}
+            {@const desk = group.desk}
+            <DeskGroupHead
+              {desk}
+              {name}
+              count={group.count}
+              collapsed={deskFolds.has(desk)}
+              controls={`left-${group.key}`}
+              ontoggle={() => (deskFolds.has(desk) ? deskFolds.delete(desk) : deskFolds.add(desk))}
+            />
+            <div id={`left-${group.key}`} class="desk-pages">
+              <TabList
+                {selection}
+                {rangeOrder}
+                onVisibleOrder={(order) => keepOrder(group.key, order)}
+                selectionEscapeBlocked={spacePanelOpen}
+                entries={group.entries}
+                section="today"
+                label={m.left_desk_pages({ name })}
+                cascadeFrom={visiblePinned.length + 1}
+                {desk}
+                collapsed={deskFolds.has(desk)}
+                {splitting}
+                {onSelect}
+              />
+            </div>
+          {:else}
+            <TabList
+              {selection}
+              {rangeOrder}
+              onVisibleOrder={(order) => keepOrder(group.key, order)}
+              selectionEscapeBlocked={spacePanelOpen}
+              entries={group.entries}
+              section="today"
+              label={deskGroups.groups.length > 1 ? m.left_loose_pages() : m.open_tabs()}
+              cascadeFrom={visiblePinned.length + 1}
+              desk=""
+              {splitting}
+              {onSelect}
+            />
+          {/if}
+        {/each}
+      {:else}
+        <TabList
+          {selection}
+          {rangeOrder}
+          onVisibleOrder={(order) => (todayOrder = order)}
+          selectionEscapeBlocked={spacePanelOpen}
+          entries={today}
+          section="today"
+          label={m.open_tabs()}
+          cascadeFrom={visiblePinned.length + 1}
+          {splitting}
+          {onSelect}
+        />
+      {/if}
     </div>
     <TabSelectionBar {selection} />
     {#if peeking && after}<SpacePeek space={after} side="next" />{/if}
@@ -184,6 +285,16 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding-block-end: 4px;
+  }
+
+  .lead {
+    padding-inline: var(--sidebar-inset);
+    padding-block: 2px 0;
+  }
+
+  /* A desk's head sits flush on its pages, as a heading does on its text. */
+  .desk-pages > :global(.tab-list) {
+    padding-block-start: 0;
   }
 
   .tab-divider {

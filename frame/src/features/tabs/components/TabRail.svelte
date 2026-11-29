@@ -3,6 +3,7 @@
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
   import HomeEntry from "./HomeEntry.svelte";
+  import InboxRow from "./InboxRow.svelte";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
@@ -32,6 +33,8 @@
     switcher,
     spaces = true,
     roomy = false,
+    system = false,
+    inbox,
     deskRequest,
     onDeskClose,
     onDeskSelect,
@@ -47,6 +50,9 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
+    /** Desks and Inbox lead the rail; the page in front is listed wherever it belongs. */
+    system?: boolean;
+    inbox?: { current: boolean; open: () => void };
     deskRequest?: { serial: number; create?: () => boolean } | null;
     onDeskClose?: (opened?: boolean) => void;
     onDeskSelect?: (id: string) => void;
@@ -121,7 +127,7 @@
     });
   });
   let homed = $derived(tabs.homeOn());
-  const listed = $derived(entries.filter(tabs.isListed));
+  const listed = $derived(system ? entries : entries.filter(tabs.isListed));
   let shown = $derived(homed ? homeRailTabs(listed, tabs.activeId()) : listed);
   const detachedDesk = $derived(homed && !shown.some((tab) => tab.home));
   let shape = $derived(shown.map((tab) => tab.id).join(" "));
@@ -130,7 +136,7 @@
     untrack(() => {
       motion.capture(list);
       const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
-      if (dragged && !tabs.isListed(dragged)) drag.abandon();
+      if (dragged && !system && !tabs.isListed(dragged)) drag.abandon();
       drag.landed();
     });
   });
@@ -139,7 +145,13 @@
     untrack(() => motion.play(list));
   });
   $effect(() => () => drag.abandon());
+  const loadDesks = () => import("./RailDesks.svelte");
 </script>
+
+{#snippet otherDesks()}{#await loadDesks() then { default: RailDesks }}<RailDesks
+      request={deskRequest}
+      onclose={onDeskClose}
+    />{/await}{/snippet}
 
 <!--
   The rail starts with the spaces and ends with the row that opens a new tab.
@@ -163,12 +175,7 @@
     data-audio-host
   >
     {#if home}
-      <HomeEntry
-        rail
-        onSelect={onDeskSelect ?? onSelect}
-        request={deskRequest}
-        onclose={onDeskClose}
-      />
+      <HomeEntry onSelect={onDeskSelect ?? onSelect} />
     {:else}
       <button
         type="button"
@@ -225,6 +232,7 @@
 
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
+    {#if inbox}<InboxRow rail current={inbox.current} onopen={inbox.open} />{/if}
   </div>{/if}
 
 <div
@@ -252,14 +260,12 @@
         aria-label={m.open_tabs()}
       >
         {#if detachedDesk}<li>
-            <HomeEntry
-              rail
-              onSelect={onDeskSelect ?? onSelect}
-              request={deskRequest}
-              onclose={onDeskClose}
-            />
+            <HomeEntry onSelect={onDeskSelect ?? onSelect} />
           </li>{/if}
-        {#each shown as tab (tab.id)}{@render row(tab)}
+        {#if detachedDesk && system}{@render otherDesks()}{/if}
+        {#each shown as tab (tab.id)}{@render row(
+            tab,
+          )}{#if system && homed && tab.home}{@render otherDesks()}{/if}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>
           {#if switcher}{@const label = m.tab_switcher_all({

@@ -2,7 +2,12 @@
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
-  import { commands, type TabSwitcherAction, type TabSwitcherState } from "$shared/ipc/bindings";
+  import {
+    commands,
+    type TabSwitcherAction,
+    type TabSwitcherEntry,
+    type TabSwitcherState,
+  } from "$shared/ipc/bindings";
   import { favicons } from "$domain/favicons";
   import FavIcon from "$shared/ui/FavIcon";
   import Icon from "$shared/ui/Icon";
@@ -20,6 +25,33 @@
   const PAD = 12;
   const PEEK = 36;
   const PREVIEWS = COLUMNS * (ROWS + 1);
+
+  // Native names the desk a page belongs to, where it has one.
+  type Entry = TabSwitcherEntry & { desk_name?: string | null };
+  const under = (entry: Entry) => entry.desk_name || entry.url_host;
+
+  // A card with no picture yet is its site's mark on a plate tinted by it,
+  // never blank. The tint is the mark's own colour, read once per raster.
+  const tints = new WeakMap<ImageData, string | null>();
+  function tint(image: ImageData | null): string | null {
+    if (!image) return null;
+    const known = tints.get(image);
+    if (known !== undefined) return known;
+    const data = image.data;
+    let [r, g, b, n] = [0, 0, 0, 0];
+    for (let at = 0; at + 3 < data.length; at += 4) {
+      const [red, green, blue] = [data[at]!, data[at + 1]!, data[at + 2]!];
+      if (data[at + 3]! < 160 || Math.max(red, green, blue) - Math.min(red, green, blue) < 24)
+        continue;
+      r += red;
+      g += green;
+      b += blue;
+      n++;
+    }
+    const value = n ? `rgb(${Math.round(r / n)} ${Math.round(g / n)} ${Math.round(b / n)})` : null;
+    tints.set(image, value);
+    return value;
+  }
 
   let {
     snapshot,
@@ -183,86 +215,84 @@
 
 <svelte:window onkeydown={keydown} onkeyup={keyup} bind:innerWidth={viewport} />
 <section aria-label={m.tab_switcher_title()} data-layout={detached ? "detached" : "fused"}>
-  <div
-    bind:this={row}
-    class="cards"
-    style:inline-size={detached ? `${plate.width}px` : undefined}
-    style:block-size={detached ? `${plate.height}px` : undefined}
-    style:--across={across}
-    data-above={above || undefined}
-    data-below={below || undefined}
-    onscroll={edges}
-    role="listbox"
-    tabindex="0"
-    aria-label={m.tab_switcher_title()}
-    aria-activedescendant={`switcher-${snapshot.selected}`}
-  >
-    {#each snapshot.entries as entry, index (entry.tab_id)}
-      <div class="slot">
-        <button
-          id={`switcher-${index}`}
-          class="card"
-          data-index={index}
-          type="button"
-          role="option"
-          tabindex="-1"
-          aria-selected={index === snapshot.selected}
-          aria-label={`${entry.title || entry.url_host} ${entry.url_host}`}
-          onclick={() => choose(entry.tab_id)}
-        >
-          <span class="page">
-            {#if entry.preview_url && visible.has(index)}<img
-                src={entry.preview_url}
-                alt=""
-                draggable="false"
-              />{:else}<span class="blank"
-                ><span class="badge"
+  {#key snapshot.session_id}<div
+      bind:this={row}
+      class="cards"
+      style:inline-size={detached ? `${plate.width}px` : undefined}
+      style:block-size={detached ? `${plate.height}px` : undefined}
+      style:--across={across}
+      data-above={above || undefined}
+      data-below={below || undefined}
+      onscroll={edges}
+      role="listbox"
+      tabindex="0"
+      aria-label={m.tab_switcher_title()}
+      aria-activedescendant={`switcher-${snapshot.selected}`}
+    >
+      {#each snapshot.entries as entry, index (entry.tab_id)}
+        {@const image = favicons.image(entry.favicon)}
+        {@const plate = tint(image)}
+        <div class="slot">
+          <button
+            id={`switcher-${index}`}
+            class="card"
+            data-index={index}
+            type="button"
+            role="option"
+            tabindex="-1"
+            aria-selected={index === snapshot.selected}
+            aria-label={`${entry.title || entry.url_host} ${under(entry)}`}
+            onclick={() => choose(entry.tab_id)}
+            onauxclick={(event) => {
+              if (event.button === 1) closeTab(entry.tab_id);
+            }}
+          >
+            <span class="page">
+              {#if entry.preview_url && visible.has(index)}<img
+                  src={entry.preview_url}
+                  alt=""
+                  draggable="false"
+                />{:else}<span class="blank" style:--plate-tint={plate}
                   ><FavIcon
-                    size={24}
-                    image={favicons.image(entry.favicon)}
+                    size={32}
+                    {image}
                     tone={favicons.tone(entry.favicon)}
                     fallback={Globe02Icon}
                   /></span
-                ><span class="host">{entry.url_host}</span></span
-              >{/if}
-          </span>
-          <span class="caption">
-            <FavIcon
-              size={14}
-              image={favicons.image(entry.favicon)}
-              tone={favicons.tone(entry.favicon)}
-              fallback={Globe02Icon}
-            />
-            <span class="title">{entry.title || entry.url_host}</span>
-          </span>
-        </button>
+                >{/if}
+            </span>
+            <span class="caption">
+              <span class="title">{entry.title || entry.url_host}</span>
+              <span class="under">{under(entry)}</span>
+            </span>
+          </button>
+          <button
+            class="close"
+            type="button"
+            tabindex="-1"
+            aria-label={m.close_tab()}
+            onclick={() => closeTab(entry.tab_id)}
+            ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
+          >
+        </div>
+      {/each}
+      <div class="slot">
         <button
-          class="close"
+          id={`switcher-${snapshot.entries.length}`}
           type="button"
+          class="card new"
+          role={snapshot.keyboard ? undefined : "option"}
+          aria-selected={snapshot.keyboard
+            ? undefined
+            : snapshot.selected === snapshot.entries.length}
           tabindex="-1"
-          aria-label={m.close_tab()}
-          onclick={() => closeTab(entry.tab_id)}
-          ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
+          onclick={newTab}
         >
+          <span class="page"><span class="plus"><Icon icon={Add01Icon} size={22} /></span></span>
+          <span class="caption"><span class="title">{m.new_tab()}</span></span>
+        </button>
       </div>
-    {/each}
-    <div class="slot">
-      <button
-        id={`switcher-${snapshot.entries.length}`}
-        type="button"
-        class="card new"
-        role={snapshot.keyboard ? undefined : "option"}
-        aria-selected={snapshot.keyboard
-          ? undefined
-          : snapshot.selected === snapshot.entries.length}
-        tabindex="-1"
-        onclick={newTab}
-      >
-        <span class="page"><span class="plus"><Icon icon={Add01Icon} size={22} /></span></span>
-        <span class="caption"><span class="title">{m.new_tab()}</span></span>
-      </button>
-    </div>
-  </div>
+    </div>{/key}
   {#if failed && !frozen}<p role="alert">{m.panel_action_failed()}</p>{/if}
 </section>
 
@@ -297,6 +327,14 @@
     outline: none;
     overscroll-behavior: contain;
     scrollbar-width: none;
+    animation: plate-in var(--motion-fast) var(--ease-out);
+  }
+
+  @keyframes plate-in {
+    from {
+      opacity: 0;
+      scale: 0.98;
+    }
   }
 
   .cards[data-below] {
@@ -384,7 +422,7 @@
     flex-direction: column;
     box-sizing: border-box;
     min-inline-size: 0;
-    gap: 8px;
+    gap: 6px;
     padding: 6px;
     border: 0;
     border-radius: var(--radius-control);
@@ -404,7 +442,7 @@
     position: relative;
     display: block;
     overflow: hidden;
-    block-size: 120px;
+    block-size: 108px;
     border-radius: var(--radius-inset);
     background: var(--color-tile);
     box-shadow: var(--shadow-raised);
@@ -444,58 +482,38 @@
     object-position: top center;
   }
 
-  /* A tab not seen since it slept has no picture: its mark on a raised
-     badge and the site it is on stand in for one. */
+  /* A tab not seen since it slept has no picture: its mark on a plate
+     tinted by the mark stands in for one. */
   .blank {
-    display: flex;
-    block-size: 100%;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding-inline: 12px;
-    background: linear-gradient(
-      to bottom,
-      color-mix(in srgb, var(--color-text) 4%, transparent),
-      transparent
-    );
-  }
-
-  .badge {
     display: grid;
+    block-size: 100%;
+    background: color-mix(in srgb, var(--plate-tint, var(--color-text)) 12%, var(--color-tile));
     place-items: center;
-    inline-size: 44px;
-    block-size: 44px;
-    border-radius: var(--radius-row);
-    background: var(--color-float);
-    box-shadow: var(--shadow-raised);
-  }
-
-  .host {
-    max-inline-size: 100%;
-    overflow: hidden;
-    color: var(--color-faint);
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .caption {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    display: grid;
     min-inline-size: 0;
-    block-size: 16px;
     padding-inline: 2px;
-    font-size: var(--text-label);
-    font-weight: 500;
-    line-height: 16px;
   }
 
-  .title {
+  .title,
+  .under {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .title {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+  }
+
+  .under {
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+    line-height: 14px;
   }
 
   p {
@@ -507,6 +525,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .cards {
+      animation: none;
+    }
+
     .card,
     .close {
       transition: none;

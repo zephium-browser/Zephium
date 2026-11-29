@@ -225,6 +225,7 @@ export function collapsedSidebarUnits(
 export function homeDisplayUnits(
   units: readonly SidebarDisplayUnit[],
   activeId: string | null,
+  nested = true,
 ): SidebarDisplayUnit[] {
   const groups = new Map<string, { text: string; members: SidebarTabEntry[] }>();
   const order: (SidebarDisplayUnit | string)[] = [];
@@ -260,8 +261,84 @@ export function homeDisplayUnits(
       depth: 0,
     };
     // The pages hang under their search, one step in: the outline is a tree.
+    // Under a desk the search is the second level already, and its pages stay flush.
+    if (!nested) return [head, ...group.members];
     return [head, ...group.members.map((member) => ({ ...member, depth: member.depth + 1 }))];
   });
+}
+
+/** A desk's pages in the left side, or the loose pages when `desk` is null. */
+export type DeskGroup = {
+  key: string;
+  desk: string | null;
+  entries: SidebarEntry[];
+  /** Pages it holds, for its folded head. */
+  count: number;
+};
+
+/**
+ * Pages grouped by the desk they belong to: the current desk first, then the
+ * others in the order given, then loose pages. Inside a group pinned pages
+ * come first, then the rest in tree order. A folder keeps its subtree and
+ * stays loose, a desk not named in `desks` holds nothing, and loose pinned
+ * pages keep their own list. Each tab lands once, with its entry unchanged;
+ * a desk with nothing to show has no group.
+ */
+export function groupByDesk(
+  tree: Pick<SidebarTree, "pinned" | "today">,
+  desks: readonly string[],
+  current: string | null,
+  activeId: string | null = null,
+): { pinned: SidebarEntry[]; groups: DeskGroup[] } {
+  const known = new Set(desks);
+  const order = current !== null && known.has(current) ? [current] : [];
+  for (const desk of desks) if (desk !== current) order.push(desk);
+  const held = new Map<string | null, { pinned: SidebarEntry[]; rest: SidebarEntry[] }>();
+  const loosePinned: SidebarEntry[] = [];
+  const place = (entries: readonly SidebarEntry[], pinned: boolean) => {
+    let desk: string | null = null;
+    for (const entry of entries) {
+      if (entry.depth === 0)
+        desk =
+          entry.kind === "tab" && entry.tab.desk_id && known.has(entry.tab.desk_id)
+            ? entry.tab.desk_id
+            : null;
+      if (entry.kind === "tab" && entry.tab.home) continue;
+      if (pinned && desk === null) {
+        loosePinned.push(entry);
+        continue;
+      }
+      let group = held.get(desk);
+      if (!group) held.set(desk, (group = { pinned: [], rest: [] }));
+      (pinned ? group.pinned : group.rest).push(entry);
+    }
+  };
+  place(tree.pinned, true);
+  place(tree.today, false);
+  const groups: DeskGroup[] = [];
+  for (const desk of [...order, null]) {
+    const group = held.get(desk);
+    if (!group) continue;
+    const entries = [...group.pinned, ...group.rest];
+    // A results page stands only while it is in front, as the list draws it.
+    const count = entries.filter(
+      (entry) => entry.kind === "tab" && (!entry.tab.search?.results || entry.tab.id === activeId),
+    ).length;
+    if (count === 0 && desk !== null) continue;
+    groups.push({ key: desk === null ? "loose" : `desk:${desk}`, desk, entries, count });
+  }
+  return { pinned: loosePinned, groups };
+}
+
+/** The page a desk shows for itself: the one in front, else its last in order. */
+export function deskFace(entries: readonly TabView[], desk: string, activeId: string | null) {
+  let face: TabView | undefined;
+  for (const tab of entries) {
+    if (tab.desk_id !== desk || tab.home) continue;
+    if (tab.id === activeId) return tab;
+    face = tab;
+  }
+  return face;
 }
 
 /**

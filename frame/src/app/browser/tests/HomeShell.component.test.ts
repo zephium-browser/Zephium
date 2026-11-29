@@ -179,7 +179,7 @@ test("the left side puts the space name before the desk and the desk before the 
     home.compareDocumentPosition(row("wiki")!) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(newTabPlus()).toBeNull();
-  expect(home.closest(".sidebar-head")).not.toBeNull();
+  expect(home.closest(".desks")).not.toBeNull();
   expect(home.querySelector("[data-zephium-tab-label]")!.textContent).toBe("New Tab");
   expect(home.querySelector('[aria-current="page"]')).not.toBeNull();
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
@@ -195,10 +195,10 @@ test("the left side puts the space name before the desk and the desk before the 
   expect(
     list.map((element) => element.dataset.zephiumTabId ?? `head:${element.textContent?.trim()}`),
   ).toEqual(["wiki", "head:stripe pricing", "tab-pricing", "tab-docs", "tab-g1"]);
-  // The outline is a tree: a search's pages hang one step under it.
-  expect(row("tab-pricing")!.classList).toContain("tree-leaf");
-  expect(row("wiki")!.classList).not.toContain("tree-leaf");
-  expect(row("tab-g1")!.classList).not.toContain("tree-leaf");
+  // With the desks listed, a search is a lighter second level whose pages stay flush.
+  expect(document.querySelector(".search-head[data-quiet]")).not.toBeNull();
+  for (const id of ["wiki", "tab-pricing", "tab-g1"])
+    expect(row(id)!.classList).not.toContain("tree-leaf");
   // The results page is listed only while it is the page in front.
   expect(row("tab-results")).toBeNull();
   await canvasDrawn();
