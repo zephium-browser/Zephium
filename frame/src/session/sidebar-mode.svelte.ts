@@ -2,8 +2,8 @@ import { commands } from "$shared/ipc/bindings";
 import { settle } from "$domain/operations";
 import { observe } from "$shared/lib/observe";
 
-/** The three widths a person picks from: full, icons only, hidden. Work and
- *  tools also hold the column at icons only while they are shown. */
+/** The three widths a person picks from: full, icons only, hidden. Work also
+ *  holds the column at icons only while it is shown. */
 export type SidebarMode = "default" | "compact" | "hidden";
 
 /** What the toggle puts the column into. */
@@ -49,7 +49,7 @@ export const isHidden = () => mode === "hidden" && !held && !fullColumnShown();
 let fullColumnHolds = $state(0);
 export const fullColumnShown = () => fullColumnHolds > 0;
 
-/** A destination that wants the column in view, the rail of Work or a tool,
+/** A destination that wants the column in view, such as the rail of Work,
  *  holds a hidden sidebar out for as long as it is shown. */
 let held = $state.raw(false);
 export function holdShown(value: boolean) {
@@ -58,30 +58,19 @@ export function holdShown(value: boolean) {
   if (mode === "hidden") publish(true);
 }
 export const expanded = () => expandedWidth;
-/** The gap between the rail and a tool's panel beside it. */
+/** The gap between the column and a tool's panel floating beside it. */
 export const PANEL_GAP = 8;
-let panelExtent = $state.raw(0);
 
 export const effectiveWidth = () =>
   fullColumnShown()
     ? expandedWidth
-    : panelExtent > 0
-      ? COMPACT_WIDTH + PANEL_GAP + panelExtent
-      : mode === "compact"
-        ? COMPACT_WIDTH
-        : // Hidden keeps its width: it comes back over the page at that width.
-          expandedWidth;
+    : mode === "compact"
+      ? COMPACT_WIDTH
+      : // Hidden keeps its width: it comes back over the page at that width.
+        expandedWidth;
 
-export const hasPanel = () => panelExtent > 0;
-
-/** A tool's panel stands beside the rail, without changing the persisted width
- *  or mode. */
-export function setPanelExtent(extent: number) {
-  const next = Math.max(0, Math.min(MAX_EXPANDED_WIDTH - COMPACT_WIDTH - PANEL_GAP, extent));
-  if (next === panelExtent) return;
-  panelExtent = next;
-  publish(true);
-}
+/** Tools float over the main view now, so none ever stands inside the column. */
+export const hasPanel = () => false;
 
 function clampExpanded(value: number) {
   return Math.max(MIN_EXPANDED_WIDTH, Math.min(MAX_EXPANDED_WIDTH, Math.round(value)));
@@ -125,7 +114,7 @@ export function resolveDragWidth(value: number): { mode: SidebarMode; expanded: 
 
 /**
  * Tells native the column's width. `travel` marks a deliberate change of
- * shape — a toggle, a snap, a tool opening — which the page slides with;
+ * shape — a toggle or a snap — which the page slides with;
  * a drag in progress or a restored preference moves it without ceremony.
  */
 function publish(travel = false) {

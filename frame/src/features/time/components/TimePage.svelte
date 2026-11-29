@@ -52,6 +52,9 @@
   import ShutSites from "./ShutSites.svelte";
   import SiteList from "./SiteList.svelte";
 
+  /** Hosted in the tool sheet, whose header already names it and folds it back. */
+  let { hosted = false }: { hosted?: boolean } = $props();
+
   let profile = $derived(tabs.profile()?.id ?? "unbound");
   let privateWindow = $derived(tabs.profile()?.kind === "incognito");
   let session = $state.raw(untrack(() => new TimeSession(profile, "day")));
@@ -147,14 +150,14 @@
   }
 </script>
 
-<section class="library-shell">
-  <header class="internal-toolbar">
-    <IconButton
-      icon={ArrowLeft02Icon}
-      label={m.settings_back()}
-      onclick={() => void browser.close()}
-    /><span class="toolbar-current">{m.time_title()}</span>
-  </header>
+<section class="library-shell" data-hosted={hosted || undefined}>
+  {#if !hosted}<header class="internal-toolbar">
+      <IconButton
+        icon={ArrowLeft02Icon}
+        label={m.settings_back()}
+        onclick={() => void browser.close()}
+      /><span class="toolbar-current">{m.time_title()}</span>
+    </header>{/if}
 
   <div class="scroller">
     {#if privateWindow}
@@ -344,6 +347,12 @@
 </section>
 
 <style>
+  /* In the sheet the window's material is the ground. */
+  .library-shell[data-hosted] {
+    border-radius: 0;
+    background: transparent;
+  }
+
   .scroller {
     flex: 1;
     min-height: 0;

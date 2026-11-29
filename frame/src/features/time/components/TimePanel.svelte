@@ -1,6 +1,6 @@
 <!--
   Time in the sidebar: the day or week at a glance, focus, and where the time
-  went. Everything deeper lives on the Time page.
+  went. Everything deeper lives in the Time sheet.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -39,7 +39,7 @@
     profile: string;
     span: Span;
     privateWindow?: boolean;
-    /** Opens the Time page. */
+    /** Opens the week in depth. */
     onopen: () => void;
   } = $props();
 

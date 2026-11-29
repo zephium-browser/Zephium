@@ -84,18 +84,19 @@ test("the tasks panel keeps search in view without taking focus from the page", 
   });
   await expect.element(screen.getByRole("region", { name: "Tasks", exact: true })).toBeVisible();
 
-  // The scope is the title; More holds the tool's own actions, the page and
-  // closing.
+  // The scope is the title; More holds the tool's own actions and the page,
+  // and closing is the header's own last button.
   await expect.element(screen.getByRole("button", { name: /Show/u })).toBeVisible();
   const header = screen.container.querySelector(".shared-tool-header")!;
   expect(
     [...header.querySelectorAll('button:not([role="menuitem"])')].map((button) => button.ariaLabel),
-  ).toEqual(["Show", "More actions"]);
-  expect(header.querySelector(".shared-tool-icon")).toBeNull();
+  ).toEqual(["Show", "More actions", "Close tool"]);
+  // The panel stands apart from the menu that opened it, so it carries its glyph.
+  expect(header.querySelector(".shared-tool-icon")).not.toBeNull();
   await screen.getByRole("button", { name: "More actions", exact: true }).click();
   await expect.element(screen.getByRole("menuitem", { name: "Trash" })).toBeVisible();
   await expect.element(screen.getByRole("menuitem", { name: "Full mode" })).toBeVisible();
-  await expect.element(screen.getByRole("menuitem", { name: "Close tool" })).toBeVisible();
+  expect(screen.getByRole("menuitem", { name: "Close tool" }).query()).toBeNull();
   await userEvent.keyboard("{Escape}");
 
   const field = screen.getByRole("searchbox", { name: "Search tasks", exact: true });

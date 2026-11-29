@@ -19,7 +19,6 @@ const {
   COMPACT_WIDTH,
   MAX_EXPANDED_WIDTH,
   MIN_EXPANDED_WIDTH,
-  PANEL_GAP,
   SNAP_THRESHOLD,
   applyDragWidth,
   adoptResizeWidth,
@@ -33,17 +32,16 @@ const {
   isHidden,
   resolveDragWidth,
   adoptMode,
+  hasPanel,
   holdShown,
-  setPanelExtent,
   setMode,
   sidebarMode,
   toggleMode,
 } = await import("../sidebar-mode.svelte");
 
 describe("temporary full browser column", () => {
-  it("holds hidden and tool layouts until every owner releases, without changing the chosen mode", () => {
+  it("holds a hidden column until every owner releases, without changing the chosen mode", () => {
     setMode("hidden");
-    setPanelExtent(336);
     const first = expandBriefly({ fullColumn: true });
     const second = expandBriefly({ fullColumn: true });
     try {
@@ -58,11 +56,10 @@ describe("temporary full browser column", () => {
       second();
       expect(fullColumnShown()).toBe(false);
       expect(isHidden()).toBe(true);
-      expect(effectiveWidth()).toBe(COMPACT_WIDTH + PANEL_GAP + 336);
+      expect(effectiveWidth()).toBe(expanded());
     } finally {
       first();
       second();
-      setPanelExtent(0);
       setMode("default");
     }
   });
@@ -175,11 +172,11 @@ describe("which width changes the page travels with", () => {
     adoptMode("default");
   });
 
-  it("slides when a tool opens beside the rail and when it closes", () => {
-    setPanelExtent(336);
-    expect(last()[1]).toBe(true);
-    setPanelExtent(0);
-    expect(last()[1]).toBe(true);
+  it("a tool never widens the column: it floats over the main view", () => {
+    setMode("compact");
+    expect(effectiveWidth()).toBe(COMPACT_WIDTH);
+    expect(hasPanel()).toBe(false);
+    setMode("default");
   });
 
   it("keeps the sidebar and layout fixed while a guide moves, then commits once, travelling", () => {
