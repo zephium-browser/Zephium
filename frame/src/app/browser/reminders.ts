@@ -1,10 +1,8 @@
 import { events } from "$shared/ipc/native-events";
 
-/** Stand-in for the Tasks tool's `revealTask(profile, id)` from `$features/tasks`;
- *  repoint this one line to it when the new tool lands. Loaded on the first reminder,
- *  so the window's startup carries none of it. */
+/** Loaded on the first reminder, so the window's startup carries none of it. */
 const revealTask = (profile: string, id: string) =>
-  void import("$domain/tasks").then(({ taskSession }) => taskSession(profile, "page").load(id));
+  void import("$features/tasks").then(({ revealTask }) => revealTask(profile, id));
 
 const ID = /^[\w-]{1,64}$/u;
 /** Native switches the window's profile before it says which task; the projection of

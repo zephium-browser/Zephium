@@ -3,7 +3,6 @@
 export const loadTasksTool = () => import("./components/TasksTool.svelte");
 export const loadTasksPage = () => import("./components/TasksPage.svelte");
 export const loadTasksHost = () => import("./lib/host");
-export const loadCapture = () => import("./lib/capture");
 export type { TasksModel } from "./lib/model.svelte";
 export type { Place } from "./lib/place";
 export { revealTask } from "./lib/reveal.svelte";
