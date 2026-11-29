@@ -8,6 +8,7 @@
     dock,
     bottomInset = 0,
     onfit,
+    frame,
   }: {
     label: string;
     fitLabel: string;
@@ -16,6 +17,8 @@
     bottomInset?: number;
     /** The person asked for the whole picture. */
     onfit?: () => void;
+    /** What its owner would rather fit: true once it framed the view itself, or the nodes to fit; none fits all. */
+    frame?: () => true | readonly string[];
   } = $props();
   const flow = useSvelteFlow();
   const viewport = useViewport();
@@ -51,7 +54,10 @@
   const travel = (name: "fast" | "slow") => (reducedMotion() ? 0 : duration(name));
   function fit() {
     onfit?.();
+    const owned = frame?.();
+    if (owned === true) return;
     void flow.fitView({
+      ...(owned?.length ? { nodes: owned.map((id) => ({ id })) } : {}),
       duration: travel("slow"),
       padding:
         bottomInset > 0

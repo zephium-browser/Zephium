@@ -401,7 +401,8 @@
       case "ask":
         return onattach?.({ kind: "destination", search: intent.search, ids: intent.ids });
       case "unfold":
-        return maps?.unfold(intent.search);
+        maps?.unfold(intent.search);
+        return front.show(intent.search);
       case "mapCard":
         return maps?.show(intent.search, intent.id);
     }

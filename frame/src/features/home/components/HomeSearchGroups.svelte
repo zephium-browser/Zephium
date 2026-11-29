@@ -56,7 +56,8 @@
       const retained = new SvelteSet<string>();
       for (const { thing, root } of Object.values(current.lanes)) {
         const head = root ? known.get(root) : undefined;
-        if (!thing || !head) continue;
+        // A folded search stands in the column with the others, never where it once stood open.
+        if (!thing || !head || head.kind === "chip" || head.kind === "folded") continue;
         const key = deskThingKey(thing);
         retained.add(key);
         if (!anchors.has(key) && !tidying.has(key) && !stage.placements?.position(thing))
