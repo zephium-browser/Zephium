@@ -9,7 +9,7 @@
   import { deskFolds } from "../lib/desk-folds.svelte";
   import TabList from "./TabList.svelte";
   import InboxRow from "./InboxRow.svelte";
-  import DeskList from "./DeskList.svelte";
+  import DeskHome from "./DeskHome.svelte";
   import DeskGroupHead from "./DeskGroupHead.svelte";
   import TabSelectionBar from "./TabSelectionBar.svelte";
   import { TabSelection } from "../lib/tab-selection.svelte";
@@ -50,6 +50,8 @@
     agents?: Snippet;
   } = $props();
 
+  // The list of desks loads after the first paint; its home row stands in until then.
+  const loadDesks = () => import("./DeskList.svelte");
   const selection = new TabSelection();
   const backgroundClick = openOnBackgroundMiddleClick(tabs.open);
   export function clearSelection() {
@@ -167,12 +169,14 @@
       {#if system && kept && inbox}<div class="lead" data-cascade style:--cascade={1}>
           <InboxRow current={inbox.current} onopen={inbox.open} />
         </div>{/if}
-      {#if tabs.homeOn()}<DeskList
-          onSelect={onDeskSelect ?? onSelect}
-          request={deskRequest}
-          onclose={onDeskClose}
-          {agents}
-        />{/if}
+      {#if tabs.homeOn()}{#await loadDesks()}<DeskHome
+            onSelect={onDeskSelect ?? onSelect}
+          />{:then { default: DeskList }}<DeskList
+            onSelect={onDeskSelect ?? onSelect}
+            request={deskRequest}
+            onclose={onDeskClose}
+            {agents}
+          />{:catch}<DeskHome onSelect={onDeskSelect ?? onSelect} />{/await}{/if}
       <TabList
         {selection}
         {rangeOrder}
