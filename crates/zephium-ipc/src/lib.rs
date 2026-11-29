@@ -11,6 +11,7 @@ pub mod desk;
 pub mod desk_agent;
 pub mod onboarding;
 pub mod page_assist;
+pub mod system;
 mod time;
 pub mod work;
 mod zoom;
@@ -708,6 +709,7 @@ pub enum SearchAction {
 pub enum ToolKind {
     Notes,
     Tasks,
+    Inbox,
     Ai,
     History,
     Downloads,
@@ -842,6 +844,8 @@ pub struct TabSwitcherState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PanelState {
+    #[serde(default)]
+    pub mode: PanelMode,
     pub switcher: Option<TabSwitcherState>,
     pub window_id: Option<String>,
     pub revision: String,
@@ -858,6 +862,14 @@ pub struct PanelState {
     pub seed_tab: Option<String>,
     /// An address chosen in this presentation opens in a new mini window.
     pub mini: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelMode {
+    #[default]
+    Search,
+    Task,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1965,7 +1977,9 @@ pub enum Projection {
 }
 
 /// Shared Rust-owned Notes/Tasks wire model.
-pub use zephium_core::resources::{ResourceCall, ResourceReply, ResourceResponse};
+pub use zephium_core::resources::ResourceCall;
+pub type ResourceReply = zephium_core::resources::ResourceReply<agent_session::AgentTileV1>;
+pub type ResourceResponse = zephium_core::resources::ResourceResponse<agent_session::AgentTileV1>;
 
 #[cfg(test)]
 mod blocker_status_tests {
