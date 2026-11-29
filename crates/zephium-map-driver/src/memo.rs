@@ -11,6 +11,12 @@ pub const MAX_MEMO_PROFILES: usize = 16;
 pub const MAX_PROFILE_KEY_BYTES: usize = 128;
 
 pub trait Memo: Send + Sync {
+    fn destination_cache(
+        &self,
+        _profile: &str,
+    ) -> Option<std::sync::Arc<dyn zephium_map::session::DestinationCache>> {
+        None
+    }
     fn lookup(&self, profile: &str, site: &PlaceKey) -> Option<Vec<u8>>;
     fn remember(&self, profile: &str, site: &PlaceKey, memo: Vec<u8>);
 }

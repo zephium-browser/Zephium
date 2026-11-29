@@ -15,10 +15,9 @@ use tokio::{
 use url::Url;
 use zephium_core::search::SearchEngine;
 use zephium_map::{
-    query::Confidence,
-    read_query,
+    query::{map_intent, Confidence},
     session::{Failure, HeldSite, Id, ReadState, Sections, MAX_CONCURRENT, MAX_HOST_CONCURRENT},
-    Config, Effect, Input, MapEvent, QueryKind, Session,
+    Config, Effect, Input, MapEvent, Session,
 };
 
 use crate::{
@@ -33,7 +32,7 @@ pub const CHANGE_BUFFER: usize = 64;
 pub const MAX_WAITING_OPENS: usize = 4;
 /// The longest a run waits for its first results page when its source sets
 /// no bound of its own.
-pub const RESULTS_WAIT: Duration = Duration::from_secs(60);
+pub const RESULTS_WAIT: Duration = zephium_map::session::MAX_ELAPSED;
 const SLOTS: usize = 2;
 
 pub struct MapRequest {
@@ -83,7 +82,10 @@ fn bump(counter: &AtomicU32) {
 struct Published {
     slots: [Option<PublishedPlace>; SLOTS],
     also: Vec<Url>,
+    destinations: Vec<zephium_map::destinations::Destination>,
+    pictures: BTreeMap<String, Url>,
     result_delivery: wire::ResultDelivery,
+    quality: Option<zephium_map::session::DestinationStats>,
 }
 
 struct PublishedPlace {
@@ -103,9 +105,13 @@ enum Publication {
     Place(usize, Box<PublishedPlace>),
     PlaceFailed(usize),
     Also(Vec<Url>, wire::ResultDelivery),
+    Destinations(Vec<zephium_map::destinations::Destination>),
+    Picture(String, Option<Url>),
+    Quality(zephium_map::session::DestinationStats),
 }
 
 pub struct Driver {
+    private: bool,
     cancel: watch::Sender<bool>,
     task: JoinHandle<()>,
     shared: Arc<Shared>,
@@ -127,31 +133,55 @@ impl Driver {
         runtime: &Handle,
         buffer: usize,
     ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
-        let read = read_query(&request.query).map_err(|_| StartRefusal::Invalid)?;
-        if !matches!(
-            read.kind(),
-            QueryKind::Place { .. } | QueryKind::Compare { .. }
-        ) {
+        Self::start_configured_buffered(request, io, runtime, buffer, String::new())
+    }
+
+    pub fn start_configured(
+        request: MapRequest,
+        io: Io,
+        runtime: &Handle,
+        custom_template: String,
+    ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
+        Self::start_configured_buffered(request, io, runtime, CHANGE_BUFFER, custom_template)
+    }
+
+    fn start_configured_buffered(
+        request: MapRequest,
+        io: Io,
+        runtime: &Handle,
+        buffer: usize,
+        custom_template: String,
+    ) -> Result<(Self, mpsc::Receiver<Change>), StartRefusal> {
+        if map_intent(&request.query)
+            .map_err(|_| StartRefusal::Invalid)?
+            .is_none()
+        {
             return Err(StartRefusal::NotAMap);
         }
-        if request.engine == SearchEngine::Custom {
+        if request.engine == SearchEngine::Custom
+            && !zephium_core::search::valid_template(&custom_template)
+        {
             return Err(StartRefusal::UnsupportedEngine);
         }
         let config = Config {
             session_id: request.session_id,
             engine: request.engine,
+            custom_template,
             now: io.clock.unix(),
             sections: Sections::Asked,
             ..Config::default()
         };
-        let (session, effects) =
+        let (mut session, effects) =
             Session::start(config, &request.query).map_err(|_| StartRefusal::Invalid)?;
+        if !request.private {
+            session.set_destination_cache(io.memo.destination_cache(&request.profile));
+        }
         let (tx, rx) = mpsc::channel(buffer);
         let (cancel, cancelled) = watch::channel(false);
         let (opens, open_requests) = mpsc::channel(MAX_WAITING_OPENS);
         let shared = Arc::new(Shared::default());
         let run = Run {
-            started: None,
+            started: Some(io.clock.now()),
             session: Some(session),
             io,
             profile: request.profile,
@@ -173,6 +203,7 @@ impl Driver {
         let task = runtime.spawn(run.run(effects));
         Ok((
             Self {
+                private: request.private,
                 cancel,
                 task,
                 shared,
@@ -218,6 +249,26 @@ impl Driver {
 
     pub fn target(&self, slot: u8, target: &Target) -> Option<Url> {
         let published = self.shared.published();
+        match target {
+            Target::Destination { id } => {
+                return published
+                    .destinations
+                    .iter()
+                    .find(|d| d.id.as_str() == id)
+                    .map(|d| d.url.clone())
+            }
+            Target::Sub { id, sub } => {
+                return published
+                    .destinations
+                    .iter()
+                    .find(|d| d.id.as_str() == id)?
+                    .sublinks
+                    .iter()
+                    .find(|link| wire::destination::sub_id(link).as_deref() == Some(sub))
+                    .map(|link| link.url.clone())
+            }
+            _ => {}
+        }
         if let Target::Also { index } = target {
             return wire::also_target(&published.also, *index);
         }
@@ -227,6 +278,22 @@ impl Driver {
             .as_ref()?
             .targets
             .resolve(target)
+    }
+
+    pub fn destination_media(&self, id: &str) -> Option<PlaceMedia> {
+        if self.private {
+            return None;
+        }
+        let published = self.shared.published();
+        let item = published
+            .destinations
+            .iter()
+            .find(|d| d.id.as_str() == id)?;
+        Some(PlaceMedia {
+            entry: Some(item.url.clone()),
+            picture: published.pictures.get(id).cloned(),
+            ..Default::default()
+        })
     }
 
     /// What the place in `slot` offers for its marks, once it was read.
@@ -249,6 +316,10 @@ impl Driver {
 
     pub fn result_delivery(&self) -> wire::ResultDelivery {
         self.shared.published().result_delivery
+    }
+
+    pub fn destination_stats(&self) -> Option<zephium_map::session::DestinationStats> {
+        self.shared.published().quality
     }
 
     pub fn counts(&self) -> Counts {
@@ -502,9 +573,7 @@ impl Run {
 
     async fn handle(&mut self, input: Option<Input>) -> Option<Vec<Effect>> {
         let mut session = self.session.take()?;
-        if matches!(input, Some(Input::Results { .. })) {
-            self.started.get_or_insert_with(|| self.io.clock.now());
-        }
+
         let time = self.elapsed();
         let cancelling = self.cancelling;
         let shared = Arc::clone(&self.shared);
@@ -580,6 +649,10 @@ impl Run {
                 match self.unsent.take() {
                     Some(Publication::Place(index, place)) => published.slots[index] = Some(*place),
                     Some(Publication::PlaceFailed(index)) => published.slots[index] = None,
+                    Some(Publication::Destinations(list)) => published.destinations = list,
+                    Some(Publication::Picture(id, Some(url))) => { published.pictures.insert(id, url); }
+                    Some(Publication::Picture(id, None)) => { published.pictures.remove(&id); }
+                    Some(Publication::Quality(stats)) => published.quality = Some(stats),
                     Some(Publication::Also(targets, delivery)) => {
                         published.also = targets;
                         published.result_delivery = delivery;
@@ -738,6 +811,9 @@ impl Run {
             return;
         }
         let fetcher = Arc::clone(&self.io.fetch);
+        if let Some(rules) = self.session.as_ref().and_then(|s| s.rules(&request.url)) {
+            fetcher.learn_robots(&request.url, rules);
+        }
         let clock = Arc::clone(&self.io.clock);
         let shared = Arc::clone(&self.shared);
         let read = self.reads.spawn(async move {
@@ -777,6 +853,34 @@ impl Run {
 
     fn project(&mut self, event: MapEvent) -> Option<Change> {
         Some(match event {
+            MapEvent::Destinations { list, more } => {
+                let destinations = list.iter().map(wire::destination).collect();
+                self.unsent = Some(Publication::Destinations(list));
+                Change::Destinations {
+                    seq: self.next_seq(),
+                    destinations,
+                    more,
+                }
+            }
+            MapEvent::Glance { id, glance } => {
+                let id = id.as_str().to_owned();
+                let mut projected = wire::MapGlance::from(&glance);
+                if self.private {
+                    projected.picture = false;
+                } else {
+                    self.unsent = Some(Publication::Picture(id.clone(), glance.picture));
+                }
+                Change::Glance {
+                    seq: self.next_seq(),
+                    id,
+                    glance: projected,
+                }
+            }
+            MapEvent::GlanceFailed { id, failure } => Change::GlanceFailed {
+                seq: self.next_seq(),
+                id: id.as_str().to_owned(),
+                failure: failure.into(),
+            },
             MapEvent::FirstLayer { layer } => {
                 let places = self
                     .session
@@ -881,7 +985,10 @@ impl Run {
                     rows,
                 }
             }
-            MapEvent::End { outcome, .. } => self.end(outcome.into()),
+            MapEvent::End { outcome, stats } => {
+                self.unsent = Some(Publication::Quality(stats.destination));
+                self.end(outcome.into())
+            }
             MapEvent::Kind { .. } | MapEvent::Passages { .. } => return None,
         })
     }

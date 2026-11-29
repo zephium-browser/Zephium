@@ -525,3 +525,32 @@ fn a_menu_only_row_projects_children_without_registering_a_page_target() {
             .is_some());
     }
 }
+
+#[test]
+fn cached_glance_fields_and_facts_are_checked_at_projection() {
+    use zephium_map::glance::{Fact, Glance, TextSource};
+    let projected = MapGlance::from(&Glance {
+        title: Some("See https://example.com/private".into()),
+        site: Some("Journal".into()),
+        text: None,
+        text_source: TextSource::Lead,
+        published: None,
+        author: Some("A".repeat(160)),
+        kind: None,
+        facts: vec![
+            Fact::Rating {
+                tenths: 99,
+                count: None,
+            },
+            Fact::Author("https://example.com/byline".into()),
+            Fact::Duration { seconds: u32::MAX },
+            Fact::InStock(true),
+        ],
+        picture: Some(Url::parse("https://user:secret@example.com/photo").unwrap()),
+        readable: true,
+    });
+    assert_eq!(projected.title, None);
+    assert!(!projected.picture);
+    assert_eq!(projected.author.unwrap().len(), 80);
+    assert_eq!(projected.facts, [MapFact::InStock { value: true }]);
+}
