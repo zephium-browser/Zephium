@@ -82,6 +82,10 @@
       "js": 40652,
       "css": 0
     },
+    "lazy:features/inbox/components/InboxTool.svelte": {
+      "js": 183391,
+      "css": 19611
+    },
     "lazy:features/library/components/LibraryPage.svelte": {
       "js": 2248,
       "css": 0

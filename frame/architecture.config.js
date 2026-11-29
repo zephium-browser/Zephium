@@ -56,6 +56,7 @@ export const architecture = {
                       "time",
                       "assist",
                       "account",
+                      "inbox",
                     ],
                   },
                 },
