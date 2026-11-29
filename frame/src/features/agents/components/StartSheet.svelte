@@ -47,6 +47,8 @@
   let providerError = $state<AgentRefusalV1 | null>(null);
   let settingsError = $state(false);
   let folder = $state.raw<AgentFolderV1 | null>(null);
+  let defaultReady = $state(false);
+  let defaultError = $state<AgentRefusalV1 | null>(null);
   let override = $state.raw<AgentFolderV1 | null>(null);
   let discovered = $state.raw<AgentFoundV1[]>([]);
   let cursor = $state<string | null>(null);
@@ -66,7 +68,7 @@
   const launchable = $derived(!!validProvider && provider?.signed_in.kind !== "no");
   const startable = $derived(
     launchable &&
-      !!folder?.trusted &&
+      (folder ? folder.trusted : defaultReady) &&
       !!modeChoice &&
       !pending &&
       (!fullAccess(modeChoice) || confirmedMode === modeChoice),
@@ -85,10 +87,9 @@
   }
 
   function status(row: AgentProviderV1) {
-    if (!row.path) return m.agent_not_installed();
     if (row.below_floor) return m.agent_below_floor();
     if (row.signed_in.kind === "no") return m.agent_signed_out();
-    if (row.signed_in.kind === "yes") return row.signed_in.value || m.agent_signed_in();
+    if (row.signed_in.kind === "yes") return m.agent_signed_in();
     return m.agent_sign_in_unknown();
   }
 
@@ -105,6 +106,7 @@
     element.showModal();
     const release = holdChromeModal();
     void loadProviders(false);
+    if (mode === "new") void loadDefaultFolder();
     return () => {
       live = false;
       release();
@@ -115,6 +117,21 @@
 
   function intent<T>(call: (client: AgentTransport) => Promise<T>) {
     return agentIntent(call, { profile, space });
+  }
+
+  async function loadDefaultFolder() {
+    const task = area ? areaTask(profile, space, area) : null;
+    if (area && !task) {
+      defaultError = "not_found";
+      return;
+    }
+    const result = await intent((client) => client.defaultFolder(space, task));
+    if (!live || folder) return;
+    if (result.kind === "refused") defaultError = result.reason;
+    else {
+      folder = result.value;
+      defaultReady = true;
+    }
   }
 
   async function loadProviders(refresh: boolean) {
@@ -128,13 +145,13 @@
       providerError = result.reason;
       return;
     }
-    providers = result.value;
+    providers = result.value.filter((row) => row.path);
     const previous = provider && key(provider.provider);
     const preferred =
       providers.find((row) => previous === key(row.provider)) ??
       providers.find((row) => agentKind(row.provider) === agent);
     await chooseProvider(
-      preferred ?? providers.find((row) => row.path && !row.below_floor) ?? providers[0] ?? null,
+      preferred ?? providers.find((row) => !row.below_floor) ?? providers[0] ?? null,
     );
   }
 
@@ -183,7 +200,10 @@
     if (result.kind === "refused") error = result.reason;
     else if (result.value) {
       if (target === "override") override = result.value;
-      else folder = result.value;
+      else {
+        folder = result.value;
+        defaultError = null;
+      }
       if (target === "filter") void find();
     }
   }
@@ -272,7 +292,7 @@
   }
 
   async function start(text: string, attachments: AttachmentV1[], handoff: HandoffRef | null) {
-    if (!provider || !folder || !startable) return false;
+    if (!provider || !startable) return false;
     const task = area ? areaTask(profile, space, area) : null;
     if (area && !task) {
       error = "not_found";
@@ -281,12 +301,12 @@
     pending = true;
     error = null;
     const label = provider.provider;
-    const grant = folder.grant;
+    const choice = folder;
     const result = await intent((client) =>
       client.start({
         space,
         task,
-        folder: grant,
+        folder: choice ? { kind: "grant", grant: choice.grant } : { kind: "new_folder" },
         provider: label.kind,
         acp_agent: label.acp_agent,
         model,
@@ -408,6 +428,9 @@
       </div>
       {#if providerLoading}<p class="quiet" role="status">{m.agent_loading()}</p>{/if}
       {#if providerError}<p class="error" role="alert">{refusalLabel(providerError)}</p>{/if}
+      {#if !providerLoading && !providerError && !providers.length}
+        <p class="quiet">{m.agent_no_installed_providers()}</p>
+      {/if}
       <div class="provider-list" role="group" aria-label={m.agent_providers()}>
         {#each providers as row (key(row.provider))}
           <button
@@ -431,13 +454,21 @@
     {#if mode === "new"}
       {#if provider}
         <section class="start">
-          <div class="label">
-            <h2>{m.agent_folder()}</h2>
+          <h2>{m.agent_folder()}</h2>
+          <div class="folder-choice">
+            {#if folder}
+              <p class="path" title={folder.display}>{folder.display}</p>
+            {:else if defaultReady}
+              <p class="path">{m.agent_new_folder()}</p>
+            {:else if defaultError}
+              <p class="error" role="alert">{refusalLabel(defaultError)}</p>
+            {:else}
+              <p class="quiet" role="status">{m.agent_loading()}</p>
+            {/if}
             <Button disabled={pending} onclick={() => void pick("folder")}>
-              {folder ? m.agent_change_folder() : m.agent_pick_folder()}
+              {m.agent_pick_folder()}
             </Button>
           </div>
-          {#if folder}<p class="path" title={folder.display}>{folder.display}</p>{/if}
           {#if folderTrust && !folderTrust.trusted}
             <FolderTrust folder={folderTrust} {pending} ontrust={() => void trust()} />
           {/if}
@@ -600,6 +631,7 @@
 
   header,
   .label,
+  .folder-choice,
   .continue-actions {
     display: flex;
     align-items: center;
@@ -661,6 +693,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .folder-choice :global(button) {
+    flex-shrink: 0;
   }
 
   .provider,

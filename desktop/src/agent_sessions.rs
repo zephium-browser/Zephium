@@ -686,6 +686,18 @@ pub(super) async fn agents_pick_folder(
 
 #[tauri::command]
 #[specta::specta]
+pub(super) async fn agents_default_folder(
+    caller: WebviewWindow,
+    space: Bounded<String>,
+    task: Bounded<Option<String>>,
+) -> Result<Option<AgentFolderV1>, AgentRefusalV1> {
+    let (owner, s) = context(&caller, "agents_default_folder").await?;
+    admission::space_matches(owner, &space.0?)?;
+    s.default_folder(owner, task.0?).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub(super) async fn agents_attach(
     caller: WebviewWindow,
     kind: host::AttachmentKind,
@@ -931,7 +943,8 @@ pub(super) async fn agents_start(
 ) -> Result<AgentSessionIdV1, AgentRefusalV1> {
     let (owner, s) = context(&caller, "agents_start").await?;
     let input = input.0?;
-    s.start_intent(owner, input).await
+    let documents = || caller.app_handle().path().document_dir().ok();
+    s.start_intent(owner, input, documents).await
 }
 
 #[tauri::command]
@@ -1353,6 +1366,31 @@ pub(super) async fn agents_acp_remove(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn default_folder_intent_rejects_a_path_or_implicit_creation() {
+        let mut input = json!({
+            "space": sessions::new_id(), "task": null,
+            "provider": "codex", "acp_agent": null, "mode": "ask",
+            "model": null, "effort": null, "confirm_full_access": false,
+            "text": "", "attachments": [], "handoff": null
+        });
+        assert_eq!(
+            decode::<AgentStartV1>(Some(&input), "input"),
+            Err(R::Invalid)
+        );
+        input["folder"] = json!({"kind": "new_folder", "path": "/elsewhere"});
+        assert_eq!(
+            decode::<AgentStartV1>(Some(&input), "input"),
+            Err(R::Invalid)
+        );
+        input["folder"] = json!({"kind": "grant", "grant": "not-a-grant"});
+        assert_eq!(
+            decode::<AgentStartV1>(Some(&input), "input"),
+            Err(R::Invalid)
+        );
+        input["folder"] = json!({"kind": "new_folder"});
+        assert!(decode::<AgentStartV1>(Some(&input), "input").is_ok());
+    }
     #[test]
     fn bounded_arguments_reject_bad_ids_oversize_and_nested_unknown_fields() {
         let id = sessions::new_id();

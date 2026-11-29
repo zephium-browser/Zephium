@@ -83,6 +83,7 @@ export function refusalLabel(reason: AgentRefusalV1) {
     private: m.agent_private,
     not_found: m.agent_not_found,
     folder: m.agent_invalid_folder,
+    create_folder: m.agent_create_folder_failed,
     needs_trust: m.agent_needs_trust,
     full: m.agent_full,
     provider: m.agent_provider_refused,

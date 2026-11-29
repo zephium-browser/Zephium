@@ -64,11 +64,18 @@ pub struct AgentFolderV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentStartFolderV1 {
+    Grant { grant: String },
+    NewFolder,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStartV1 {
     pub space: String,
     pub task: Option<String>,
-    pub folder: String,
+    pub folder: AgentStartFolderV1,
     pub provider: AgentProviderKindV1,
     pub acp_agent: Option<String>,
     pub model: Option<String>,
@@ -352,6 +359,7 @@ pub enum AgentRefusalV1 {
     Private,
     NotFound,
     Folder,
+    CreateFolder,
     NeedsTrust,
     Full,
     Provider,

@@ -13,6 +13,12 @@ export const commands = {
 	agentsRecover: (session: string, action: AgentRecoveryV1) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_recover", { session, action })),
 	agentsAttach: (kind: AttachmentKind, tab: string | null) => typedError<AttachmentRef | null, AgentRefusalV1>(__TAURI_INVOKE("agents_attach", { kind, tab })),
 	agentsPickFolder: () => typedError<AgentFolderV1, AgentRefusalV1>(__TAURI_INVOKE("agents_pick_folder")),
+	agentsDefaultFolder: (space: string, task: string | null) => typedError<{
+	grant: string,
+	display: string,
+	trusted: boolean,
+	settings_files: string[],
+} | null, AgentRefusalV1>(__TAURI_INVOKE("agents_default_folder", { space, task })),
 	agentsTrustFolder: (grant: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_trust_folder", { grant })),
 	agentsSessions: (space: string) => typedError<AgentSessionV1_Serialize[], AgentRefusalV1>(__TAURI_INVOKE("agents_sessions", { space })),
 	agentsNeeds: (space: string) => typedError<AgentNeedV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_needs", { space })),
@@ -1244,7 +1250,7 @@ export type AgentProviderV1 = {
 
 export type AgentRecoveryV1 = "sign_in" | "update" | "pick_folder" | "restart";
 
-export type AgentRefusalV1 = "private" | "not_found" | "folder" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
+export type AgentRefusalV1 = "private" | "not_found" | "folder" | "create_folder" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
 
 export type AgentRequestV1 = Request;
 
@@ -1296,10 +1302,12 @@ export type AgentSessionsChanged_Serialize = {
 	sessions: AgentSessionV1_Serialize[],
 };
 
+export type AgentStartFolderV1 = { kind: "grant"; grant: string } | { kind: "new_folder" };
+
 export type AgentStartV1 = {
 	space: string,
 	task: string | null,
-	folder: string,
+	folder: AgentStartFolderV1,
 	provider: AgentProviderKindV1,
 	acp_agent: string | null,
 	model: string | null,

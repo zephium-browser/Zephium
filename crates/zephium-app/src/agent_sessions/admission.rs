@@ -45,6 +45,78 @@ pub fn folder(path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+fn task_folder_name(title: &str) -> String {
+    let name: String = clipped(title, 160)
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if name.is_empty() {
+        return "Task".into();
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        matches!(
+            upper.strip_prefix(prefix),
+            Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        )
+    }) {
+        return format!("_{name}");
+    }
+    name.into()
+}
+
+pub(super) fn create_task_folder(documents: &Path, title: &str) -> Result<PathBuf> {
+    use std::{fs, io::ErrorKind::AlreadyExists};
+
+    let documents = folder(documents).map_err(|_| R::CreateFolder)?;
+    let base = documents.join("Zephium");
+    match fs::create_dir(&base) {
+        Ok(()) => {}
+        Err(error) if error.kind() == AlreadyExists => {}
+        Err(_) => return Err(R::CreateFolder),
+    }
+    if !fs::symlink_metadata(&base)
+        .map_err(|_| R::CreateFolder)?
+        .is_dir()
+    {
+        return Err(R::CreateFolder);
+    }
+    let base = folder(&base).map_err(|_| R::CreateFolder)?;
+    if base.parent() != Some(documents.as_path())
+        || !base
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Zephium"))
+    {
+        return Err(R::CreateFolder);
+    }
+    let name = task_folder_name(title);
+    for suffix in 1..=100 {
+        let path = if suffix == 1 {
+            base.join(&name)
+        } else {
+            base.join(format!("{name} ({suffix})"))
+        };
+        match fs::create_dir(&path) {
+            Ok(()) if folder(&path).is_ok_and(|current| current == path) => return Ok(path),
+            Ok(()) => return Err(R::CreateFolder),
+            Err(error) if error.kind() == AlreadyExists => {}
+            Err(_) => return Err(R::CreateFolder),
+        }
+    }
+    Err(R::CreateFolder)
+}
+
 #[cfg(target_os = "macos")]
 fn local(path: &Path) -> bool {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -189,12 +261,7 @@ async fn selected_desk(
     selected.ok_or(R::NotFound)
 }
 
-pub async fn task(
-    shell: &crate::Handle,
-    owner: Scope,
-    wanted: Option<&str>,
-    title: &str,
-) -> Result<WorkAreaId> {
+async fn desk_snapshot(shell: &crate::Handle, owner: Scope) -> Result<WorkEnvironmentSnapshot> {
     let desk = selected_desk(shell, owner).await?;
     let WorkEnvironmentReply::Snapshot { snapshot } =
         environment(shell, owner, WorkEnvironmentCall::Read { id: desk }).await?
@@ -204,26 +271,46 @@ pub async fn task(
     if snapshot.profile != owner.profile || snapshot.space != owner.space {
         return Err(R::NotFound);
     }
-    if let Some(id) = wanted {
-        let area = WorkAreaId::parse(id).ok_or(R::Invalid)?;
-        let found = snapshot
-            .areas
-            .iter()
-            .find(|a| a.id == area)
-            .ok_or(R::NotFound)?;
-        let id = found.task.ok_or(R::NotFound)?.to_string();
-        return match resource(shell, owner, ResourceCall::Get { id }).await? {
-            ResourceResponse::Record { record }
-                if !record.trashed && record.draft.kind() == ResourceKind::Task =>
-            {
-                if selected_desk(shell, owner).await? != desk {
-                    return Err(R::NotFound);
-                }
-                Ok(area)
+    Ok(*snapshot)
+}
+
+pub(super) async fn existing_task(
+    shell: &crate::Handle,
+    owner: Scope,
+    wanted: &str,
+) -> Result<(WorkAreaId, String)> {
+    let area = WorkAreaId::parse(wanted).ok_or(R::Invalid)?;
+    let snapshot = desk_snapshot(shell, owner).await?;
+    let found = snapshot
+        .areas
+        .iter()
+        .find(|a| a.id == area)
+        .ok_or(R::NotFound)?;
+    let id = found.task.ok_or(R::NotFound)?.to_string();
+    match resource(shell, owner, ResourceCall::Get { id }).await? {
+        ResourceResponse::Record { record }
+            if !record.trashed && record.draft.kind() == ResourceKind::Task =>
+        {
+            if selected_desk(shell, owner).await? != snapshot.id {
+                return Err(R::NotFound);
             }
-            _ => Err(R::NotFound),
-        };
+            Ok((area, record.draft.title))
+        }
+        _ => Err(R::NotFound),
     }
+}
+
+pub async fn task(
+    shell: &crate::Handle,
+    owner: Scope,
+    wanted: Option<&str>,
+    title: &str,
+) -> Result<WorkAreaId> {
+    if let Some(id) = wanted {
+        return existing_task(shell, owner, id).await.map(|(area, _)| area);
+    }
+    let snapshot = desk_snapshot(shell, owner).await?;
+    let desk = snapshot.id;
     let command = ResourceCommand {
         version: 1,
         request_id: new_id(),
@@ -326,5 +413,56 @@ pub async fn task(
     match checkpoint {
         WorkEnvironmentReply::Checkpointed { .. } => Ok(area),
         _ => Err(R::Unavailable),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_folder_names_are_portable_and_bounded() {
+        assert_eq!(task_folder_name(" .. "), "Task");
+        assert_eq!(task_folder_name(" ../x\\y: <\0>|?* ."), "_x_y_ ______");
+        assert_eq!(task_folder_name(" NuL.txt. "), "_NuL.txt");
+        assert_eq!(task_folder_name("COM¹"), "_COM¹");
+        assert_eq!(task_folder_name("📄 Review"), "📄 Review");
+        assert_eq!(task_folder_name(&"🦀".repeat(50)), "🦀".repeat(40));
+    }
+
+    #[test]
+    fn task_folder_creation_never_reuses_a_collision() {
+        let documents = tempfile::tempdir().unwrap();
+        let base = documents.path().join("Zephium");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("Review"), b"occupied").unwrap();
+        std::fs::create_dir(base.join("Review (2)")).unwrap();
+        assert_eq!(
+            create_task_folder(documents.path(), "Review").unwrap(),
+            base.join("Review (3)").canonicalize().unwrap()
+        );
+        assert_eq!(std::fs::read(base.join("Review")).unwrap(), b"occupied");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn task_folder_creation_refuses_unwritable_documents_and_redirected_base() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+        let documents = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let original = fs::metadata(documents.path()).unwrap().permissions();
+        fs::set_permissions(documents.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = create_task_folder(documents.path(), "Review");
+        fs::set_permissions(documents.path(), original).unwrap();
+        assert_eq!(result, Err(R::CreateFolder));
+        symlink(outside.path(), documents.path().join("Zephium")).unwrap();
+        assert_eq!(
+            create_task_folder(documents.path(), "Review"),
+            Err(R::CreateFolder)
+        );
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 }

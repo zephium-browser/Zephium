@@ -2014,6 +2014,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             agent_sessions::agents_recover,
             agent_sessions::agents_attach,
             agent_sessions::agents_pick_folder,
+            agent_sessions::agents_default_folder,
             agent_sessions::agents_trust_folder,
             agent_sessions::agents_sessions,
             agent_sessions::agents_needs,

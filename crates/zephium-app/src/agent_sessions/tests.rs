@@ -12,6 +12,16 @@ impl DeskAdmission for Desk {
     fn active(&self) -> DeskReply<'_, Scope> {
         Box::pin(std::future::ready(self.0.lock().unwrap().ok_or(R::Private)))
     }
+    fn existing_task<'a>(
+        &'a self,
+        owner: Scope,
+        wanted: &'a str,
+    ) -> DeskReply<'a, (WorkAreaId, String)> {
+        Box::pin(async move {
+            let area = self.area(owner, Some(wanted), "").await?;
+            Ok((area, "Review: weather".into()))
+        })
+    }
     fn area<'a>(
         &'a self,
         owner: Scope,
@@ -254,7 +264,9 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
     let intent = AgentStartV1 {
         space: f.owner.space.to_string(),
         task: None,
-        folder: folder.grant,
+        folder: AgentStartFolderV1::Grant {
+            grant: folder.grant,
+        },
         provider: AgentProviderKindV1::Codex,
         acp_agent: None,
         model: None,
@@ -265,10 +277,143 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
         attachments: vec![],
         handoff: None,
     };
-    let id = f.s.start_intent(f.owner, intent).await.unwrap().session;
+    let id =
+        f.s.start_intent(f.owner, intent, || panic!("chosen folder"))
+            .await
+            .unwrap()
+            .session;
     let row = f.s.record(f.owner, &id).unwrap();
     assert!(WorkAreaId::parse(&row.task).is_some());
     assert_eq!(row.title, "🦀".repeat(80));
+}
+
+fn new_folder_intent(f: &Fixture) -> AgentStartV1 {
+    AgentStartV1 {
+        space: f.owner.space.to_string(),
+        task: Some(f.area.to_string()),
+        folder: AgentStartFolderV1::NewFolder,
+        provider: AgentProviderKindV1::Codex,
+        acp_agent: None,
+        model: None,
+        effort: None,
+        mode: "ask".into(),
+        confirm_full_access: false,
+        text: "Check tomorrow".into(),
+        attachments: vec![],
+        handoff: None,
+    }
+}
+
+#[test]
+fn built_in_agents_use_their_display_names() {
+    assert_eq!(label(&ProviderSel::Codex).label, "Codex");
+    assert_eq!(label(&ProviderSel::Claude).label, "Claude Code");
+    assert_eq!(
+        label(&ProviderSel::Acp {
+            preset_or_custom: "gemini".into()
+        })
+        .label,
+        "Gemini"
+    );
+}
+
+#[tokio::test]
+async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths() {
+    let f = Fixture::new();
+    let task = f.area.to_string();
+    assert_eq!(
+        f.s.default_folder(f.owner, Some(task.clone())).await,
+        Ok(None)
+    );
+    assert!(!f.dir.path().join("Zephium").exists());
+    assert_eq!(
+        f.s.default_folder(f.owner, Some("../other".into())).await,
+        Err(R::Invalid)
+    );
+    let id =
+        f.s.start_intent(f.owner, new_folder_intent(&f), || {
+            Some(f.dir.path().to_owned())
+        })
+        .await
+        .unwrap()
+        .session;
+    let old = f.s.record(f.owner, &id).unwrap();
+    let path = f
+        .dir
+        .path()
+        .join("Zephium/Review_ weather")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(Path::new(&old.folder), path);
+    let other = f.dir.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    let other_path = other.to_str().unwrap().to_owned();
+    let stale = f.dir.path().join("Missing");
+    let mut latest = old.clone();
+    latest.id = new_id();
+    latest.native = None;
+    latest.space = SpaceId::generate().to_string();
+    latest.folder = other_path.clone();
+    latest.last_turn_at = Some("2999-01-01T00:00:00Z".into());
+    let mut missing = old.clone();
+    missing.id = new_id();
+    missing.native = None;
+    missing.folder = stale.to_str().unwrap().into();
+    missing.last_turn_at = Some("2999-01-02T00:00:00Z".into());
+    f.s.store
+        .agent_sessions(f.owner.profile, move |db| {
+            db.insert(&latest)?;
+            db.insert(&missing)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let chosen =
+        f.s.default_folder(f.owner, Some(task))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(f.s.folder(f.owner, &chosen.grant).unwrap(), path);
+    assert!(chosen.trusted);
+    let fallback =
+        f.s.default_folder(f.owner, Some(new_id()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(fallback.display, other_path);
+    assert!(!fallback.trusted);
+    let mut input = new_folder_intent(&f);
+    input.folder = AgentStartFolderV1::Grant {
+        grant: fallback.grant,
+    };
+    assert_eq!(
+        f.s.start_intent(f.owner, input, || panic!("chosen folder"))
+            .await,
+        Err(R::NeedsTrust)
+    );
+}
+
+#[tokio::test]
+async fn failed_documents_creation_does_not_admit_or_provision_a_session() {
+    let f = Fixture::new();
+    let base = f.dir.path().join("Zephium");
+    std::fs::write(&base, b"occupied").unwrap();
+    let mut input = new_folder_intent(&f);
+    input.task = None;
+    assert_eq!(
+        f.s.start_intent(f.owner, input.clone(), || Some(f.dir.path().to_owned()))
+            .await,
+        Err(R::CreateFolder)
+    );
+    input.task = Some("bad-task".into());
+    assert_eq!(
+        f.s.start_intent(f.owner, input, || panic!("invalid task"))
+            .await,
+        Err(R::Invalid)
+    );
+    assert!(f.s.rows(f.owner).unwrap().is_empty());
+    assert_eq!(std::fs::read(&base).unwrap(), b"occupied");
 }
 #[derive(Default)]
 struct Issuer {

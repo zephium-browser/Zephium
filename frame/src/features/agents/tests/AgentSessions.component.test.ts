@@ -53,6 +53,7 @@ function useAgentFixture(overrides: Partial<AgentTransport> = {}) {
     },
     providers: async () => [codexProvider, claudeProvider],
     launchOptions: async () => agentCapabilities,
+    defaultFolder: async () => null,
     pickFolder: async () => agentFolder,
     trustFolder,
     start,
@@ -229,12 +230,84 @@ test("requires folder trust and an explicit red Full access confirmation before 
   await ui.getByRole("button", { name: "Start session" }).click();
   expect(start).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      folder: agentFolder.grant,
+      folder: { kind: "grant", grant: agentFolder.grant },
       mode: "danger-full-access",
       confirm_full_access: true,
     }),
   );
   await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  await ui.unmount();
+});
+
+test("a new task folder is selected by default and Start waits for native settlement", async () => {
+  const onstarted = vi.fn();
+  let settle!: (value: { session: string }) => void;
+  const start = vi.fn<AgentTransport["start"]>();
+  start.mockRejectedValueOnce("create_folder");
+  start.mockImplementationOnce(() => new Promise((resolve) => (settle = resolve)));
+  const choose = vi.fn<AgentTransport["defaultFolder"]>().mockResolvedValue(null);
+  useAgentFixture({ start, defaultFolder: choose });
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted,
+  });
+  await expect.element(ui.getByText("A new folder for this task")).toBeVisible();
+  await expect.element(ui.getByRole("button", { name: "Choose folder…" })).toBeVisible();
+  const button = ui.getByRole("button", { name: "Start session" });
+  await button.click();
+  expect(choose).toHaveBeenCalledExactlyOnceWith(agentScope.space, null);
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ folder: { kind: "new_folder" } }),
+  );
+  await expect.element(ui.getByRole("alert")).toHaveTextContent("Couldn't create a task folder");
+  expect(onstarted).not.toHaveBeenCalled();
+  await button.click();
+  await expect.element(button).toBeDisabled();
+  expect(onstarted).not.toHaveBeenCalled();
+  settle({ session: "new-session" });
+  await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
+  await ui.unmount();
+});
+
+test("preselects a recent folder and shows installed agents without account identifiers", async () => {
+  const recent = { ...agentFolder, trusted: true };
+  const claude = {
+    ...claudeProvider,
+    signed_in: { kind: "yes", value: "user@example.invalid" } as const,
+  };
+  const { start } = useAgentFixture({
+    defaultFolder: async () => recent,
+    providers: async () => [
+      codexProvider,
+      claude,
+      {
+        ...codexProvider,
+        provider: { kind: "acp", label: "Gemini", acp_agent: "gemini" },
+        path: null,
+      },
+    ],
+  });
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    agent: "claude_code",
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  await expect.element(ui.getByText(recent.display, { exact: true })).toBeVisible();
+  await expect
+    .element(ui.getByRole("button", { name: /Claude Code Signed in · 1.0.0/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  expect(ui.getByText("Gemini", { exact: true }).query()).toBeNull();
+  expect(ui.getByText("user@example.invalid", { exact: true }).query()).toBeNull();
+  await ui.getByRole("button", { name: "Start session" }).click();
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ folder: { kind: "grant", grant: recent.grant }, provider: "claude" }),
+  );
   await ui.unmount();
 });
 

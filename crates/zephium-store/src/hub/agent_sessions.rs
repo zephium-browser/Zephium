@@ -101,6 +101,18 @@ impl FinishedItem {
 }
 
 impl Database<'_> {
+    pub fn recent_folders(&self, space: &str, task: Option<&str>) -> Result<Vec<String>> {
+        let mut query = self.0.prepare(
+            "SELECT folder FROM agent_sessions GROUP BY folder
+             ORDER BY MAX(CASE WHEN space=?1 AND task=?2
+                               THEN julianday(coalesce(last_turn_at,created_at)) END) DESC,
+                      MAX(julianday(coalesce(last_turn_at,created_at))) DESC, MAX(id) DESC
+             LIMIT 512",
+        )?;
+        let folders = query.query_map(params![space, task], |row| row.get(0))?;
+        folders.collect()
+    }
+
     pub fn list(&self, space: &str) -> Result<Vec<Record>> {
         let mut statement = self.0.prepare(
             "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,

@@ -53,6 +53,7 @@ export const nativeTransport: AgentTransport = {
   providers: (refresh) => value(commands.agentsProviders(refresh)),
   launchOptions: (provider) => value(commands.agentsLaunchOptions(provider)),
   pickFolder: () => value(commands.agentsPickFolder()),
+  defaultFolder: (space, task) => value(commands.agentsDefaultFolder(space, task)),
   trustFolder: (grant) => done(commands.agentsTrustFolder(grant)),
   start: (input) => value(commands.agentsStart(input)),
   discover: (input) => value(commands.agentsDiscover(input)),

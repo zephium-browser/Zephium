@@ -10,6 +10,7 @@ export function transportFixture(overrides: Partial<AgentTransport>): AgentTrans
     providers: unavailable,
     launchOptions: unavailable,
     pickFolder: unavailable,
+    defaultFolder: unavailable,
     trustFolder: unavailable,
     start: unavailable,
     discover: unavailable,

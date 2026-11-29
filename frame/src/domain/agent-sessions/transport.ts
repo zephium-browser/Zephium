@@ -43,6 +43,7 @@ export interface AgentTransport {
   ): () => void;
   providers(refresh: boolean): Promise<AgentProviderV1[]>;
   launchOptions(provider: AgentProviderLabelV1): Promise<Capabilities>;
+  defaultFolder(space: string, task: string | null): Promise<AgentFolderV1 | null>;
   pickFolder(): Promise<AgentFolderV1 | null>;
   trustFolder(grant: string): Promise<void>;
   start(input: AgentStartV1): Promise<AgentSessionIdV1>;
@@ -73,6 +74,7 @@ const refusals: readonly AgentRefusalV1[] = [
   "private",
   "not_found",
   "folder",
+  "create_folder",
   "needs_trust",
   "full",
   "provider",

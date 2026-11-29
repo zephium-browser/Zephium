@@ -44,6 +44,11 @@ pub fn label(provider: &ProviderSel) -> AgentProviderLabelV1 {
     let (kind, name, acp) = match provider {
         ProviderSel::Codex => (AgentProviderKindV1::Codex, "Codex", None),
         ProviderSel::Claude => (AgentProviderKindV1::Claude, "Claude Code", None),
+        ProviderSel::Acp { preset_or_custom } if preset_or_custom == "gemini" => (
+            AgentProviderKindV1::Acp,
+            "Gemini",
+            Some(preset_or_custom.clone()),
+        ),
         ProviderSel::Acp {
             preset_or_custom: a,
         } => (AgentProviderKindV1::Acp, a.as_str(), Some(a.clone())),
@@ -215,6 +220,11 @@ struct PreparedStart {
 pub type DeskReply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub trait DeskAdmission: Send + Sync {
     fn active(&self) -> DeskReply<'_, Scope>;
+    fn existing_task<'a>(
+        &'a self,
+        owner: Scope,
+        wanted: &'a str,
+    ) -> DeskReply<'a, (WorkAreaId, String)>;
     fn area<'a>(
         &'a self,
         owner: Scope,
@@ -225,6 +235,13 @@ pub trait DeskAdmission: Send + Sync {
 impl DeskAdmission for crate::Handle {
     fn active(&self) -> DeskReply<'_, Scope> {
         Box::pin(admission::scope(self))
+    }
+    fn existing_task<'a>(
+        &'a self,
+        owner: Scope,
+        wanted: &'a str,
+    ) -> DeskReply<'a, (WorkAreaId, String)> {
+        Box::pin(admission::existing_task(self, owner, wanted))
     }
     fn area<'a>(
         &'a self,
@@ -356,6 +373,38 @@ impl AgentSessions {
             settings_files,
         })
     }
+    pub async fn default_folder(
+        self: &Arc<Self>,
+        owner: Scope,
+        task: Option<String>,
+    ) -> Result<Option<AgentFolderV1>> {
+        if self.desk.active().await? != owner {
+            return Err(R::NotFound);
+        }
+        if let Some(task) = task.as_deref() {
+            self.desk.existing_task(owner, task).await?;
+        }
+        let sessions = self.clone();
+        let chosen = tokio::task::spawn_blocking(move || {
+            let space = owner.space.to_string();
+            let paths = saved(sessions.store.agent_sessions(owner.profile, move |db| {
+                db.recent_folders(&space, task.as_deref())
+            }))?;
+            for path in paths {
+                match sessions.picked(owner, Path::new(&path)) {
+                    Err(R::Folder) => continue,
+                    result => return result.map(Some),
+                }
+            }
+            Ok(None)
+        })
+        .await
+        .map_err(|_| R::Unavailable)??;
+        if self.desk.active().await? != owner {
+            return Err(R::NotFound);
+        }
+        Ok(chosen)
+    }
     pub fn folder(&self, owner: Scope, grant: &str) -> Result<PathBuf> {
         let path = self
             .book()
@@ -371,11 +420,10 @@ impl AgentSessions {
         Ok(path)
     }
     pub fn trust(&self, owner: Scope, grant: &str) -> Result<()> {
-        let p = self
-            .folder(owner, grant)?
-            .to_str()
-            .ok_or(R::Folder)?
-            .to_owned();
+        self.trust_path(owner, &self.folder(owner, grant)?)
+    }
+    fn trust_path(&self, owner: Scope, path: &Path) -> Result<()> {
+        let p = path.to_str().ok_or(R::Folder)?.to_owned();
         saved(
             self.store
                 .agent_sessions(owner.profile, move |db| db.trust(&p)),
@@ -490,6 +538,15 @@ impl AgentSessions {
         if !self.trusted(owner, path)? {
             return Err(R::NeedsTrust);
         }
+        self.available_provider(owner, p, mode, confirm).await
+    }
+    async fn available_provider(
+        &self,
+        owner: Scope,
+        p: &ProviderSel,
+        mode: &str,
+        confirm: bool,
+    ) -> Result<(ProviderStatus, AgentHost)> {
         admission::mode(p, mode, confirm)?;
         {
             let book = self.book();
@@ -517,23 +574,60 @@ impl AgentSessions {
         &self,
         owner: Scope,
         input: AgentStartV1,
+        documents: impl FnOnce() -> Option<PathBuf> + Send,
     ) -> Result<AgentSessionIdV1> {
         let _gate = self.lifecycle.lock().await;
         admission::space_matches(owner, &input.space)?;
-        let folder = self.folder(owner, &input.folder)?;
         let provider = provider(input.provider, input.acp_agent)?;
-        self.preflight(
-            owner,
-            &folder,
-            &provider,
-            &input.mode,
-            input.confirm_full_access,
-        )
-        .await?;
         let title = title(&input.text, &provider);
         let original_request = short(&input.text, 2000);
         let msg = self.message(owner, input.text, input.attachments, input.handoff)?;
-        let area = self.desk.area(owner, input.task.as_deref(), &title).await?;
+        let (folder, existing_area) = match input.folder {
+            AgentStartFolderV1::Grant { grant } => {
+                let folder = self.folder(owner, &grant)?;
+                self.preflight(
+                    owner,
+                    &folder,
+                    &provider,
+                    &input.mode,
+                    input.confirm_full_access,
+                )
+                .await?;
+                (folder, None)
+            }
+            AgentStartFolderV1::NewFolder => {
+                if self.desk.active().await? != owner {
+                    return Err(R::NotFound);
+                }
+                self.available_provider(owner, &provider, &input.mode, input.confirm_full_access)
+                    .await?;
+                let existing = match input.task.as_deref() {
+                    Some(task) => Some(self.desk.existing_task(owner, task).await?),
+                    None => None,
+                };
+                if self.desk.active().await? != owner {
+                    return Err(R::NotFound);
+                }
+                let documents = documents().ok_or(R::CreateFolder)?;
+                let folder_title = existing
+                    .as_ref()
+                    .map_or_else(|| title.clone(), |(_, name)| name.clone());
+                let folder = tokio::task::spawn_blocking(move || {
+                    admission::create_task_folder(&documents, &folder_title)
+                })
+                .await
+                .map_err(|_| R::CreateFolder)??;
+                if self.desk.active().await? != owner {
+                    return Err(R::NotFound);
+                }
+                self.trust_path(owner, &folder)?;
+                (folder, existing.map(|(area, _)| area))
+            }
+        };
+        let area = match existing_area {
+            Some(area) => area,
+            None => self.desk.area(owner, input.task.as_deref(), &title).await?,
+        };
         let prompt = (!msg.text.is_empty() || !msg.attachments.is_empty()).then_some(msg);
         let session = self
             .launch_checked(
