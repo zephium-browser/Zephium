@@ -38,7 +38,6 @@
   const moment = $derived(intro.moment());
   const agents = $derived(intro.agents());
   let region: HTMLElement;
-  let title = $state<HTMLHeadingElement>();
   let primary = $state<HTMLButtonElement>();
   let initial = true;
 
@@ -81,16 +80,19 @@
 
   async function move(by: 1 | -1) {
     if (intro.saving()) return;
-    if (by === 1 && moment === 2) {
+    const previous = intro.moment();
+    if (by === 1 && previous === 2) {
       await intro.finish();
       return;
     }
     const hadFocus = region.contains(document.activeElement);
     if (by === 1) intro.next();
     else intro.back();
-    if (hadFocus && moment !== intro.moment()) {
+    if (hadFocus && previous !== intro.moment()) {
       await tick();
-      title?.focus({ preventScroll: true });
+      region?.querySelector<HTMLHeadingElement>(".moment:not([inert]) h1")?.focus({
+        preventScroll: true,
+      });
     }
   }
 
@@ -194,7 +196,7 @@
           {#if moment === 2 && intro.error()}<p class="failure" role="alert">
               {m.intro_failed()}
             </p>{/if}
-          <h1 tabindex="-1" bind:this={title}>{titles[moment]!()}</h1>
+          <h1 tabindex="-1">{titles[moment]!()}</h1>
           <p class="description">{descriptions[moment]!()}</p>
           {#if moment === 1 && agents.length}
             <p class="agents">

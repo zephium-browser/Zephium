@@ -8,6 +8,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { preferences } from "$domain/preferences";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { stage } from "$domain/work-environment";
 import { deskIntro, updateNotices } from "$features/updates";
 import Shell from "../Shell.svelte";
 
@@ -16,14 +17,7 @@ const native = vi.hoisted(() => ({
   mode: "home",
   after: vi.fn<() => Promise<OnboardingAfterV1 | null>>(),
   open: vi.fn(),
-  startAgent: vi.fn(),
 }));
-
-vi.mock("$domain/work-environment", async (original) => {
-  const environment = await original<typeof import("$domain/work-environment")>();
-  environment.stage.requestAgentStart = native.startAgent;
-  return environment;
-});
 
 vi.mock("$shared/ipc/bindings", () => {
   const overrides: Record<string, unknown> = {
@@ -42,6 +36,7 @@ vi.mock("$shared/ipc/bindings", () => {
     deskCall: async () => ({ kind: "listed", desks: [], next: null, held: 0, selected: null }),
     homeSnapshot: async () => ({ profile: "p", space: "s", searches: [] }),
     timeCall: async () => ({ kind: "focus_days", days: [] }),
+    controlNeeds: async () => ({ status: "ok", data: { confirms: [], pairs: [] } }),
   };
   return {
     commands: new Proxy(overrides, {
@@ -51,20 +46,21 @@ vi.mock("$shared/ipc/bindings", () => {
   };
 });
 
+let projection = 0;
 function project(
   active: "desk" | "page",
   kind: "default" | "incognito" = "default",
-  number = 100,
   selectedDesk?: string,
 ) {
+  const current = revision(++projection);
   const tab = tabFixture({
     id: active,
     url: active === "desk" ? null : "https://example.test/",
     home: active === "desk",
-    projection_revision: revision(number),
+    projection_revision: current,
   });
   emitNativeEvent("itemsChanged", {
-    projection_revision: revision(number),
+    projection_revision: current,
     profile: { id: "p", name: "Personal", kind },
     spaces: [spaceFixture("s", "Personal")],
     active_space_id: "s",
@@ -83,10 +79,7 @@ beforeEach(async () => {
   native.notice = "pending";
   native.mode = "home";
   native.after.mockResolvedValue(null);
-  native.open.mockImplementation(async () => {
-    project("desk", "default", 101);
-    return { accepted: true, operation_id: null };
-  });
+  native.open.mockResolvedValue({ accepted: true, operation_id: null });
   await page.viewport(1250, 850);
   await Promise.all([preferences.init(), surface.init(), tabs.init()]);
 });
@@ -96,6 +89,7 @@ afterEach(() => {
   surface.dispose();
   tabs.dispose();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 test("draws the intro in the Today slot while the field and sidebar stay live", async () => {
@@ -115,8 +109,10 @@ test("offers a restored page the desk card and opens the intro in a new tab", as
   await expect.element(screen.getByText("Zephium has a desk now")).toBeVisible();
   expect(screen.getByRole("region", { name: "What's new in Zephium" }).query()).toBeNull();
   await screen.getByRole("button", { name: "Show me" }).click();
+  await expect.poll(() => native.open.mock.calls).toEqual([[]]);
+  expect(screen.getByRole("region", { name: "What's new in Zephium" }).query()).toBeNull();
+  project("desk");
   await expect.element(screen.getByRole("region", { name: "What's new in Zephium" })).toBeVisible();
-  expect(native.open).toHaveBeenCalledOnce();
 });
 
 test.each(["desk", "page"] as const)(
@@ -142,11 +138,23 @@ test("a previous acknowledgment leaves Today in place", async () => {
 });
 
 test("hands a native onboarding choice to the stage once when Today mounts", async () => {
+  const start = vi.spyOn(stage, "requestAgentStart").mockImplementation(() => {});
   native.notice = "done";
   native.after.mockResolvedValue({ kind: "start_agent", agent: "codex" });
-  project("desk", "default", 100, "desk-1");
+  project("page", "default", "desk-1");
   await updateNotices.init();
-  await render(Shell);
-  await expect.poll(() => native.startAgent.mock.calls).toEqual([["codex"]]);
+  const screen = await render(Shell);
+  const today = screen
+    .getByRole("region", { name: "Desk", exact: true })
+    .getByRole("img", { name: "Zephium", exact: true });
+  expect(native.after).not.toHaveBeenCalled();
+  project("desk", "default", "desk-1");
+  await expect.element(today).toBeVisible();
+  await expect.poll(() => start.mock.calls).toEqual([["codex"]]);
+  project("page", "default", "desk-1");
+  await expect.element(today).not.toBeInTheDocument();
+  project("desk", "default", "desk-1");
+  await expect.element(today).toBeVisible();
+  expect(start).toHaveBeenCalledExactlyOnceWith("codex");
   expect(native.after).toHaveBeenCalledOnce();
 });
