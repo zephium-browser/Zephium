@@ -157,7 +157,18 @@
   --color-success: #7fcaa1;
   --color-warning: #dcb977;
   --color-info: #8fbcf7;
+  --color-state-running: var(--color-info);
+  --color-state-needs: var(--color-warning);
+  --color-state-needs-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-state-done: var(--color-success);
+  --color-state-waiting: var(--color-muted);
+  --color-state-todo: var(--color-faint);
+  --color-line: color-mix(in srgb, var(--color-text) 24%, transparent);
+  --color-line-live: color-mix(in srgb, var(--color-info) 70%, transparent);
+  --text-card-title: 15px;
+  --task-card-min: 248px;
   --color-product-plate: #e9e9ec;
+  --color-product-ink: var(--gray-900);
 
   /* Code, lightly: each kind a quiet tone of the text rather than a colour of
      its own, so a block reads as text first. Mixed from the theme's tints, so
@@ -533,6 +544,7 @@
   --motion-base: 200ms;
   --motion-slow: 300ms;
   --motion-page: 400ms;
+  --motion-task-running: 1.2s;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
@@ -762,6 +774,16 @@
   --color-success: #2f7f5a;
   --color-warning: #8c6a2a;
   --color-info: #2f6fd6;
+  --color-state-running: var(--color-info);
+  --color-state-needs: var(--color-warning);
+  --color-state-needs-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-state-done: var(--color-success);
+  --color-state-waiting: var(--color-muted);
+  --color-state-todo: var(--color-faint);
+  --color-line: color-mix(in srgb, var(--color-text) 24%, transparent);
+  --color-line-live: color-mix(in srgb, var(--color-info) 70%, transparent);
+  --text-card-title: 15px;
+  --task-card-min: 248px;
   --color-product-plate: #f4f4f6;
   --color-soft-sky: #4f8fe0;
   --color-soft-mint: #2f9c77;
