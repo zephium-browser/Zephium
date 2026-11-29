@@ -40,7 +40,7 @@
       open: stage.open ?? [],
       lead: stage.lead ?? null,
       marked: stage.marked ?? null,
-      ...(stage.map ? { map: { birth: stage.map.birth, expanded: stage.map.expanded } } : {}),
+      ...(stage.map ? { map: stage.map } : {}),
       placement: (thing) => {
         const key = deskThingKey(thing);
         if (tidying.has(key)) return undefined;
@@ -66,6 +66,13 @@
     });
   });
   const stops = $derived(new Map(laid.stops.map((stop) => [stop.id, stop])));
+  // What a map draws, in canvas space: the view frames this rather than the room it keeps.
+  const contentOf = (entry: string) => {
+    const node = nodes.get(`m:${entry}`);
+    if (node?.kind !== "map") return undefined;
+    const { content } = node.laid;
+    return { ...content, x: node.box.x + content.x, y: node.box.y + content.y };
+  };
   const idFor = (entry: string) => `desk-search:${entry}`;
   const byId = $derived(
     new Map(Object.entries(laid.lanes).map(([entry, lane]) => [idFor(entry), lane])),
@@ -168,7 +175,7 @@
             box,
             head: lane.head,
             ...(entry.kind === "map" && (stage.open ?? []).includes(entry.id)
-              ? { map: { born: entry.state !== "reading" } }
+              ? { map: { born: entry.state !== "reading", content: contentOf(entry.id) } }
               : {}),
             stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
             draw: group,

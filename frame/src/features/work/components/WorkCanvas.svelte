@@ -270,10 +270,16 @@
   let arriving = $state<string | null>(null);
   function frameMap(node: WorkNode, ms: number) {
     if (!isItemNode(node) || !node.data.search) return;
-    const { box, head } = node.data.search;
+    const { box, head, map } = node.data.search;
     const at = absolutePosition(node, nodes);
+    const drawn = map?.content ?? box;
     const view = frameArrival(
-      { x: at.x, y: at.y, width: box.width, height: box.height },
+      {
+        x: at.x + drawn.x - box.x,
+        y: at.y + drawn.y - box.y,
+        width: drawn.width,
+        height: drawn.height,
+      },
       { x: at.x + head.x - box.x, y: at.y + head.y - box.y + head.height / 2 },
       { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
     );

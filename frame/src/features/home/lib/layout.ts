@@ -27,8 +27,8 @@ import {
 import { ELEMENT } from "./elements";
 import { fan, gather, row, type Kid, type Line, type LineState } from "./fan";
 import type { HomeIntent } from "./intent";
-import { mapKeys } from "./map/keys";
-import { mapLayout, type MapBirth, type MapLaid, type MapPiece } from "./map/layout";
+import type { MapMoves } from "./map/keys";
+import type { MapLaid, MapPiece } from "./map/layout";
 
 /** Every size a node is drawn at. The nodes read these, so the layout is the drawing. */
 export const SIZE = {
@@ -205,8 +205,8 @@ export type View = {
   elements?: readonly DeskElement[];
   /** How tall a thing put on the desk was last drawn, once it has been. */
   drawnHeight?: (element: string) => number | undefined;
-  /** Each map's rows from its birth, and the destinations showing their subpages, by `search/id`. */
-  map?: { birth: (search: MapSearch) => MapBirth; expanded: ReadonlySet<string> };
+  /** Lays a map out; it arrives with the map host, and a map waits for it. */
+  map?: { lay: (search: MapSearch) => { laid: MapLaid; keys: Map<string, MapMoves> } };
 };
 
 /** The strip a thing is held by: its kind and its name. */
@@ -1063,8 +1063,6 @@ function laidAgent(entry: AgentEntry, top: number, day: string, view: View): Lan
 const isFolded = (entry: DeskEntry, view: View) =>
   entry.kind === "address" || !view.open.includes(entry.id);
 
-const NO_EXPANDED: ReadonlySet<string> = new Set();
-
 function mapActivate(search: string, piece: MapPiece): Activate {
   if (piece.kind === "destination")
     return { kind: "destination", search, id: piece.destination.id };
@@ -1088,15 +1086,11 @@ function mapLane(search: MapSearch, top: number, day: string, view: View): Lane 
     };
     return single(node, `s:${search.id}`, { kind: "unfold", search: search.id });
   }
-  const laid = mapLayout(
-    search,
-    view.map?.birth(search) ?? { rows: 3 },
-    view.map?.expanded ?? NO_EXPANDED,
-  );
+  if (!view.map) return { nodes: [], stops: [], lines: [], parents: [], first: null };
+  const { laid, keys } = view.map.lay(search);
   const id = `m:${search.id}`;
   const box = { x: 0, y: top, width: laid.width, height: laid.height };
   const at = (rect: Box): Box => ({ ...rect, y: rect.y + top });
-  const keys = mapKeys(laid);
   const moves = (stop: string): Stop["moves"] => {
     const { up, down, left, right } = keys.get(stop) ?? {};
     return {

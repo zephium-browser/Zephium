@@ -3,14 +3,13 @@ import type { Destination, Entry, HomeMaps, MapSearch } from "$domain/home";
 import type { HomeIntent } from "../intent";
 import { CARD, due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
 import { folds, touch, touchedAt } from "./fold";
-import type { MapBirth, SubItem } from "./layout";
-import { Births } from "./stations";
+import { mapLayout, type SubItem } from "./layout";
+import { Births } from "./branches";
+import { mapKeys } from "./keys";
 
 export type MapHostPorts = {
   entries: () => readonly Entry[];
   intent: (intent: HomeIntent) => void;
-  /** The room the desk has across, for a map's rows at birth. */
-  width: () => number;
   /** The person can ask the agent about what they chose. */
   canAsk: () => boolean;
   domain: HomeMaps;
@@ -21,7 +20,7 @@ const keyOf = (search: string, id: string) => `${search}/${id}`;
 /**
  * What a desk's maps share with the layer over them: the hover card and its
  * timing, the quick look, the selection to ask about, which maps are folded,
- * and the rows each map was born with. One per desk frame.
+ * and where each map was born. One per desk frame.
  */
 export class MapHost {
   card = $state.raw<CardState>(IDLE);
@@ -50,8 +49,11 @@ export class MapHost {
     this.domain = ports.domain;
   }
 
-  /** The rows a map's stations hold, chosen once, when its destinations first arrive. */
-  birth = (search: MapSearch): MapBirth => this.births.of(search, this.ports.width());
+  /** A map laid out from where its trunk was born, with its keyboard moves. */
+  lay = (search: MapSearch) => {
+    const laid = mapLayout(search, this.births.of(search), this.expanded);
+    return { laid, keys: mapKeys(laid) };
+  };
 
   canAsk = () => this.ports.canAsk();
 

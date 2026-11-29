@@ -183,7 +183,7 @@
       placement: (thing) => placements?.position(thing),
       elements: placements?.things ?? [],
       drawnHeight: (element) => heights.get(element),
-      ...(map ? { map: { birth: map.birth, expanded: map.expanded } } : {}),
+      ...(map ? { map } : {}),
     }),
   );
   const geometry = canvasGeometry((kind) =>

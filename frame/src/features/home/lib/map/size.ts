@@ -1,31 +1,40 @@
 /** Every size a map is drawn at: the layout is the drawing. */
 export const MAP = {
   root: { width: 220, minHeight: 64, failed: 104 },
-  lead: { width: 248, height: 252, picture: { width: 236, height: 133 } },
-  node: { width: 184, height: 164, picture: { width: 172, height: 86 } },
+  /** A branch's lead where it has a real picture. */
+  tile: { width: 224, height: 196, picture: { width: 224, height: 116 } },
+  /** Everything else: the site's mark, the title and one fact. */
+  row: { width: 256, height: 60 },
   sub: { width: 160, height: 28 },
   chip: { height: 40, maxWidth: 448 },
-  stationGap: 36,
+  /** From the root to where the branches part. */
+  trunk: 32,
+  /** The cable from the fork to a branch's first column. */
+  arm: 64,
+  columnGap: 32,
   spine: 18,
-  rowGap: 14,
+  rowGap: 8,
   subGap: 4,
-  caption: 20,
-  pad: 6,
+  /** A branch's label above its band. */
+  label: 22,
+  branchGap: 28,
   stub: 120,
   card: { width: 320, maxHeight: 440, margin: 16, gap: 12 },
 } as const;
 
-/** How far one station of each kind reaches, from its spine to the next one's. */
+/** How far one column of each kind reaches, from its spine to the next one's. */
 export const PITCH = {
-  node: MAP.spine + MAP.node.width + MAP.stationGap,
-  lead: MAP.spine + MAP.lead.width + MAP.stationGap,
-  sub: MAP.spine + MAP.sub.width + MAP.stationGap,
+  tile: MAP.spine + MAP.tile.width + MAP.columnGap,
+  row: MAP.spine + MAP.row.width + MAP.columnGap,
+  sub: MAP.spine + MAP.sub.width + MAP.columnGap,
 } as const;
 
+/** Rows a branch's column holds: a tile stands as tall as three. */
+export const ROWS = 3;
 /** Subpages drawn beside the lead before the rest wait in its card. */
 export const LEAD_SUBS = 8;
-export const ROWS = { min: 3, max: 5 } as const;
-/** The most destinations the engine names in a map's first ring. */
-export const FIRST_RING = 12;
-/** Room kept clear of the desk's edge when the map's rows are chosen. */
-export const EDGE_ROOM = 96;
+/** Fewer destinations than this are one branch: a short list, not a sparse tree. */
+export const SMALL = 5;
+/** The height a map still reading keeps for its branches, so its root stays put as they arrive. */
+export const READING_BAND =
+  3 * (MAP.label + ROWS * MAP.row.height + (ROWS - 1) * MAP.rowGap) + 2 * MAP.branchGap;

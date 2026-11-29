@@ -123,7 +123,6 @@
       }),
     ),
   );
-  let deskWidth = $state(0);
   // Maps, their card and their quick look are fetched the first time native names destinations.
   const loadMapLayer = () => import("./map/MapLayer.svelte");
   let maps = $state.raw<MapHost | null>(null);
@@ -137,7 +136,6 @@
           intent: (intent) => {
             if (scoped) act(intent);
           },
-          width: () => deskWidth || window.innerWidth,
           canAsk: () => !!onattach,
           domain,
         });
@@ -674,7 +672,6 @@
 <div
   class="home"
   bind:this={homeElement}
-  bind:clientWidth={deskWidth}
   style:--home-top={`${top}px`}
   style:--home-foot={`${foot}px`}
 >

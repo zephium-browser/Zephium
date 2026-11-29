@@ -107,20 +107,20 @@ const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
 test("destinations draw their states and screen reader names", async () => {
   await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
   const lead = stop(d("noaa"))!;
-  expect(lead.classList.contains("lead")).toBe(true);
+  expect(lead.closest('[role="group"]')!.getAttribute("aria-label")).toBe("Official site, 1 page");
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
   expect(lead.querySelector(".dot")).not.toBeNull();
-  expect(lead.textContent).toContain("Tide predictions and water levels");
+  expect(lead.textContent).toContain("Tides and water levels");
   const failed = stop(d("khan"))!;
   expect(failed.textContent).not.toContain("No preview");
-  expect(failed.querySelector(".plate")).not.toBeNull();
+  expect(failed.querySelector(".tile")).toBeNull();
   expect(stop(d("britannica"))!.getAttribute("aria-label")).toBe(
     "Tide | Definition, causes and types, Britannica, Article",
   );
-  const columns = [...document.querySelectorAll('[role="group"]')].map((one) =>
+  const branches = [...document.querySelectorAll('[role="group"]')].map((one) =>
     one.getAttribute("aria-label"),
   );
-  expect(columns.some((name) => name && /video/iu.test(name))).toBe(true);
+  expect(branches).toContain("Videos, 2 pages");
   expect(document.querySelectorAll(".destination")).toHaveLength(TIDES.length);
 });
 
