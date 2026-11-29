@@ -2,6 +2,7 @@
   import { onMount, untrack, type Component, type ComponentProps, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
+  import AgentMark from "$shared/ui/AgentMark";
   import type { DeskAgentNativeAskV1, MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
   import {
@@ -33,10 +34,10 @@
   import { ELEMENT } from "../lib/elements";
   import { homeDesk } from "../lib/editing.svelte";
   const loadDeskTools = () => import("./DeskTools.svelte");
-  import { visitAt } from "../lib/agent";
+  import { MADE_WORD, visitAt } from "../lib/agent";
   import { deskDays } from "../lib/desk-days";
   // Fetched the first time something the agent made is opened.
-  const loadMadeSheet = () => import("./MadeSheet.svelte");
+  const loadFocus = () => import("$shared/ui/Focus");
   // Fetched once the desk holds something of the person's, or they put something on it.
   const loadResources = () => import("../lib/desk-resources.svelte");
 
@@ -471,6 +472,33 @@
     const thing = request.made.find((one) => one.id === showing!.made);
     return thing ? { request, made: thing } : null;
   });
+  // It opens in the centre of what is visible of the desk, under the field's band.
+  let homeElement = $state<HTMLElement>();
+  let canvasElement = $state<HTMLElement>();
+  let homeRect = $state.raw<DOMRect | null>(null);
+  const opened = $derived(!!shown);
+  $effect(() => {
+    const element = homeElement;
+    if (!element || !opened) return;
+    const measure = () => (homeRect = element.getBoundingClientRect());
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  });
+  const focusBounds = $derived(
+    homeRect &&
+      new DOMRect(
+        homeRect.left,
+        homeRect.top + top,
+        homeRect.width,
+        Math.max(0, homeRect.height - top),
+      ),
+  );
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
@@ -561,7 +589,12 @@
       onclear={() => homeDesk.clear()}
     />{/await}{/snippet}
 
-<div class="home" style:--home-top={`${top}px`} style:--home-foot={`${foot}px`}>
+<div
+  class="home"
+  bind:this={homeElement}
+  style:--home-top={`${top}px`}
+  style:--home-foot={`${foot}px`}
+>
   {#if integrated}
     <div class="integrated">
       {@render integrated({
@@ -583,7 +616,7 @@
       })}
     </div>
   {:else if searched}
-    <div class="canvas">
+    <div class="canvas" bind:this={canvasElement}>
       {#if Canvas}{#key desk}<Canvas
             home={model}
             {placements}
@@ -619,12 +652,24 @@
           />{/key}{/if}
     </div>
   {/if}
-  {#if shown && made}{#await Promise.all( [loadMadeSheet(), made()] ) then [{ default: MadeSheet }, { default: View }]}<MadeSheet
-        request={shown.request}
-        made={shown.made}
+  {#if shown && made && focusBounds}
+    {@const kind = shown.made ? MADE_WORD[shown.made.kind]() : m.agent_hover_reply()}
+    {@const title = shown.made?.title || shown.request.reply?.headline || ""}
+    {#await Promise.all( [loadFocus(), made()] ) then [{ FocusView, FocusHeader }, { default: View }]}<FocusView
+        source={shown.made ? `gm:${shown.request.id}/${shown.made.id}` : `gr:${shown.request.id}`}
+        bounds={focusBounds}
+        behind={canvasElement}
+        kind={shown.made ? `made:${shown.made.kind}` : "reply"}
+        preferred={{ width: 920, height: focusBounds.height }}
+        hug={false}
+        flush
+        title={title || kind}
         onclose={() => (showing = null)}
-        ><View request={shown.request} made={shown.made} /></MadeSheet
-      >{:catch}<p class="status" role="status">{m.agent_made_unreadable()}</p>{/await}{/if}
+        ><FocusHeader {kind} title={title || undefined} meta={shown.request.text}
+          >{#snippet leading()}<AgentMark size={16} />{/snippet}</FocusHeader
+        ><View request={shown.request} made={shown.made} /></FocusView
+      >{:catch}<p class="status" role="status">{m.agent_made_unreadable()}</p>{/await}
+  {/if}
   {#if failed}
     <p class="status" role="status">
       <span>{m.home_canvas_failed()}</span>
