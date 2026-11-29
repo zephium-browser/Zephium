@@ -16,6 +16,10 @@ pub use window_frame::{WindowFrame, WindowMonitor, WindowRect};
 mod windows_file_identity;
 
 pub use actor::SqliteStore;
+pub use hub::control_clients::{
+    ControlAuditClass, ControlAuditRecord, ControlClientPreset, ControlClientRecord,
+    ControlStoreError, ControlStoreSnapshot,
+};
 pub use hub::StoreOpenError;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use hub::WindowsWorkStorage;
