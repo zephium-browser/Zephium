@@ -219,6 +219,8 @@ pub enum ResultSection {
     /// What the user typed, plus the online suggestions that continue it.
     Search,
     Tabs,
+    Desks,
+    DeskSearches,
     History,
     Notes,
     Commands,
@@ -235,6 +237,7 @@ pub fn kind_capacity(kind: &str) -> usize {
         "search" | "url" => 1,
         "suggestion" => 3,
         "tab" => 3,
+        "desk" | "desk_search" => 2,
         "history" | "bookmark" => 4,
         // A past query is not a destination, and retyping it is cheap.
         "search_history" => 1,
@@ -248,7 +251,8 @@ pub fn kind_capacity(kind: &str) -> usize {
 /// to, so adding bookmarks to the list never makes it longer.
 pub fn capacity_group(kind: &str) -> &str {
     match kind {
-        "bookmark" => "history",
+        "url" => "search",
+        "bookmark" | "search_history" => "history",
         other => other,
     }
 }
@@ -257,6 +261,8 @@ pub fn capacity_group(kind: &str) -> &str {
 pub fn result_section(kind: &str) -> ResultSection {
     match kind {
         "tab" => ResultSection::Tabs,
+        "desk" => ResultSection::Desks,
+        "desk_search" => ResultSection::DeskSearches,
         "history" | "bookmark" | "search_history" => ResultSection::History,
         "note" => ResultSection::Notes,
         "command" => ResultSection::Commands,
@@ -519,7 +525,9 @@ mod tests {
             ResultSection::Notes,
             ResultSection::Search,
             ResultSection::History,
+            ResultSection::DeskSearches,
             ResultSection::Tabs,
+            ResultSection::Desks,
         ];
         sections.sort();
         assert_eq!(
@@ -527,6 +535,8 @@ mod tests {
             [
                 ResultSection::Search,
                 ResultSection::Tabs,
+                ResultSection::Desks,
+                ResultSection::DeskSearches,
                 ResultSection::History,
                 ResultSection::Notes,
                 ResultSection::Commands,
@@ -535,8 +545,30 @@ mod tests {
         assert_eq!(result_section("search"), ResultSection::Search);
         assert_eq!(result_section("suggestion"), ResultSection::Search);
         assert_eq!(result_section("url"), ResultSection::Search);
+        assert_eq!(result_section("desk"), ResultSection::Desks);
+        assert_eq!(result_section("desk_search"), ResultSection::DeskSearches);
         assert_eq!(result_section("search_history"), ResultSection::History);
         assert_eq!(result_section("note"), ResultSection::Notes);
+    }
+
+    #[test]
+    fn search_capacities_and_groups_match_the_field_order() {
+        for (kind, group, cap) in [
+            ("search", "search", 1),
+            ("url", "search", 1),
+            ("suggestion", "suggestion", 3),
+            ("tab", "tab", 3),
+            ("desk", "desk", 2),
+            ("desk_search", "desk_search", 2),
+            ("history", "history", 4),
+            ("bookmark", "history", 4),
+            ("note", "note", 2),
+            ("command", "command", 2),
+        ] {
+            assert_eq!(capacity_group(kind), group);
+            assert_eq!(kind_capacity(group), cap);
+        }
+        assert_eq!(MAX_RESULTS, 14);
     }
 
     #[test]

@@ -11,6 +11,308 @@ fn search_sink() -> (Arc<Mutex<Vec<SearchResults>>>, EmitFn) {
     (seen, emit)
 }
 
+fn scoped_search(
+    shell: &mut Shell,
+    query: &str,
+    request: &str,
+    newtab: bool,
+) -> zephium_ipc::SearchContext {
+    let window = shell.windows.focused().unwrap();
+    let context = zephium_ipc::SearchContext {
+        window_id: window.id.to_string(),
+        profile_id: window.profile.to_string(),
+        space_id: window.space.to_string(),
+        session_id: if newtab {
+            format!("newtab:{}:1", window.active.unwrap())
+        } else {
+            "panel-session".into()
+        },
+        request_id: request.into(),
+        plain: None,
+    };
+    shell.search_scoped(query, context.clone(), false);
+    context
+}
+
+#[test]
+fn blank_search_keeps_the_desk_empty_and_limits_panel_recents_to_five_pages() {
+    let (mut shell, _, _) = setup();
+    shell.handle(Command::Bootstrap);
+    for index in 0..6 {
+        shell.handle(Command::Open);
+        let tab = shell.windows.focused().unwrap().active.unwrap();
+        navigate_and_commit(&mut shell, tab, &format!("https://page{index}.example/"));
+    }
+    shell.handle(Command::Open);
+    scoped_search(&mut shell, "   ", "blank-desk", true);
+    assert!(shell.search.results.is_empty());
+    scoped_search(&mut shell, "", "blank-panel", false);
+    assert_eq!(shell.search.results.len(), 5);
+    assert!(shell
+        .search
+        .results
+        .iter()
+        .all(|row| row.kind == "tab" && !row.detail.is_empty()));
+}
+
+#[test]
+fn search_promotes_a_host_prefix_ahead_of_late_online_suggestions() {
+    let (seen, emit) = search_sink();
+    let mut shell = shell_with_pages(Vec::new(), Vec::new(), emit);
+    let tab = shell.windows.focused().unwrap().active.unwrap();
+    navigate_and_commit(&mut shell, tab, "https://www.github.com/rust-lang");
+    let context = scoped_search(&mut shell, "git", "host-prefix", false);
+    shell.search_additional(
+        context,
+        "git".into(),
+        (0..4)
+            .map(|index| SearchResult {
+                kind: "suggestion".into(),
+                title: format!("git example {index}"),
+                detail: String::new(),
+                icon: None,
+                action: SearchAction::OpenUrl {
+                    url: format!("https://duckduckgo.com/?q=git+example+{index}"),
+                },
+            })
+            .collect(),
+    );
+    let seen = seen.lock().unwrap();
+    let results = seen.last().unwrap();
+    assert_eq!(results.completion.as_deref(), Some("github.com"));
+    assert_eq!(
+        results
+            .results
+            .iter()
+            .map(|row| row.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["search", "tab", "suggestion", "suggestion", "suggestion"]
+    );
+}
+
+#[test]
+fn desk_search_suggestions_are_ranked_capped_deduplicated_and_scoped() {
+    use crate::home::HomeMapsAttachment;
+    use zephium_core::home::HomeMode;
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(directory.path()).unwrap());
+    let (seen, emit) = search_sink();
+    let mut shell = Shell::new(
+        Arc::new(FakeEngine::default()),
+        store.clone(),
+        Arc::new(FakeChrome),
+        emit,
+    );
+    shell.handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
+    shell.handle(Command::Bootstrap);
+    assert!(store.flush());
+    shell.tab_preferences.home_mode = HomeMode::Home;
+    shell.handle(Command::Home(Box::new(crate::home::HomeCommand::Attach(
+        HomeMapsAttachment(Arc::new(super::home::FakeMaps::default())),
+    ))));
+    let queue = CommandQueue::new();
+    let create = |shell: &mut Shell, title: &str| {
+        let DeskResponseV1::Selected { id } = shell.desk_intent(DeskIntentV1::Create {
+            title: title.into(),
+        }) else {
+            panic!("expected a selected desk");
+        };
+        id
+    };
+    let run = |shell: &mut Shell, context, action| {
+        shell.operation_run_search_action(context, action, false, None, false)
+    };
+    let save = |shell: &mut Shell, query: &str| {
+        let window = shell.windows.focused().unwrap();
+        let owner = crate::ImportDestination {
+            profile: window.profile,
+            space: window.space,
+        };
+        shell.control_search(owner, query).unwrap();
+    };
+    let first = create(&mut shell, "desk topic notes");
+    save(&mut shell, "first topic search");
+    let second = create(&mut shell, "Topic reference");
+    save(&mut shell, "second topic search");
+    let selected = create(&mut shell, "Topic");
+    for query in ["a topic guide", "topic examples", "topic tutorial", "TOPIC"] {
+        save(&mut shell, query);
+    }
+
+    shell.self_queue = Some(queue.clone());
+    for query in [
+        "topic\0",
+        "/Users/me/topic",
+        "@tabs topic",
+        &"topic ".repeat(900),
+    ] {
+        scoped_search(&mut shell, query, query, false);
+        assert!(shell
+            .search
+            .results
+            .iter()
+            .all(|row| !row.kind.starts_with("desk")));
+    }
+    assert!(store.flush());
+    assert!(queue.try_recv().is_none());
+    let empty = scoped_search(&mut shell, "zebras", "no-match", false);
+    assert!(store.flush());
+    shell.handle(
+        queue
+            .try_recv()
+            .expect("a desk lookup settles even without rows"),
+    );
+    shell.search_supplementary_finished(empty, "zebras".into());
+    assert!(!seen.lock().unwrap().last().unwrap().pending);
+    assert_eq!(
+        shell
+            .search
+            .results
+            .iter()
+            .map(|row| row.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["search"]
+    );
+
+    let context = scoped_search(&mut shell, " topic ", "ranked", false);
+    assert!(store.flush());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        last.results
+            .iter()
+            .filter(|row| matches!(row.kind.as_str(), "desk" | "desk_search"))
+            .map(|row| (row.kind.as_str(), row.title.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("desk", "Topic"),
+            ("desk", "Topic reference"),
+            ("desk_search", "topic tutorial"),
+            ("desk_search", "topic examples"),
+        ],
+    );
+    let earlier = last
+        .results
+        .iter()
+        .find(|row| row.kind == "desk_search")
+        .unwrap()
+        .action
+        .clone();
+    let open = SearchAction::OpenDesk { id: second };
+    assert_eq!(
+        run(
+            &mut shell,
+            context.clone(),
+            SearchAction::OpenDesk { id: first }
+        )
+        .reason,
+        OperationReason::InvalidScope
+    );
+    assert_ne!(
+        run(&mut shell, context.clone(), earlier.clone()).outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(
+        run(&mut shell, context, open.clone()).reason,
+        OperationReason::InvalidScope
+    );
+
+    let context = scoped_search(&mut shell, "topic", "open", false);
+    assert!(store.flush());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert_eq!(
+        run(&mut shell, context, open.clone()).outcome,
+        OperationOutcome::Applied
+    );
+    let window = shell.windows.focused().unwrap();
+    assert_eq!(
+        shell.selected_desk(window.profile, window.space),
+        Some(second)
+    );
+    assert_ne!(second, selected);
+
+    let stale = scoped_search(&mut shell, "topic", "before-space-change", false);
+    assert!(store.flush());
+    let reply = queue.try_recv().expect("the desk lookup returned");
+    assert_ne!(
+        shell
+            .handle_operation(Command::Space(Box::new(crate::SpaceCommand::Create {
+                name: "Other Space".into(),
+                look: Default::default(),
+            })))
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    let other = scoped_search(&mut shell, "topic", "other-space", false);
+    shell.handle(reply);
+    assert!(store.flush());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert!(shell
+        .search
+        .results
+        .iter()
+        .all(|row| !row.kind.starts_with("desk")));
+    assert_eq!(
+        run(&mut shell, stale, open.clone()).reason,
+        OperationReason::InvalidScope
+    );
+    assert_eq!(
+        run(&mut shell, other, earlier).reason,
+        OperationReason::InvalidScope
+    );
+
+    let profile = shell.windows.focused().unwrap().profile;
+    let created = shell.handle_operation(Command::CreateProfile {
+        name: "Work".into(),
+        avatar: zephium_core::profiles::ProfileAvatar {
+            style: zephium_core::profiles::ProfileAvatarStyle::Symbol,
+            color: 2,
+            symbol: 5,
+            revision: 0,
+        },
+        photo: None,
+        switch: true,
+    });
+    assert_ne!(created.outcome, OperationOutcome::Rejected);
+    assert_ne!(shell.windows.focused().unwrap().profile, profile);
+    scoped_search(&mut shell, "topic", "other-profile", false);
+    assert!(store.flush());
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    assert!(shell
+        .search
+        .results
+        .iter()
+        .all(|row| !row.kind.starts_with("desk")));
+
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+    let private = scoped_search(&mut shell, "topic", "private-search", false);
+    assert!(store.flush());
+    while let Some(command) = queue.try_recv() {
+        assert!(!matches!(command, Command::SearchAdditional { .. }));
+        shell.handle(command);
+    }
+    assert!(shell
+        .search
+        .results
+        .iter()
+        .all(|row| !row.kind.starts_with("desk")));
+    assert_eq!(
+        run(&mut shell, private, open).reason,
+        OperationReason::InvalidScope
+    );
+}
+
 #[test]
 fn search_ranks_tabs_primary_action_commands_and_history() {
     let (seen, emit) = search_sink();
