@@ -314,13 +314,13 @@
       "js": 7866,
       "css": 452
     },
-    "lazy:features/tabs/components/SpaceEditor.svelte": {
-      "js": 10961,
-      "css": 5623
+    "lazy:features/areas/components/AreaEditor.svelte": {
+      "js": 22317,
+      "css": 7747
     },
-    "lazy:features/tabs/components/SpaceSwitcher.svelte": {
-      "js": 5146,
-      "css": 4029
+    "lazy:features/areas/components/AreaSwitcher.svelte": {
+      "js": 12520,
+      "css": 4485
     },
     "lazy:features/tabs/components/TabCapacityState.svelte": {
       "js": 1537,

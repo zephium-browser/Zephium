@@ -10,7 +10,7 @@
   import FavIcon from "$shared/ui/FavIcon";
   import Icon from "$shared/ui/Icon";
   import { recall } from "../lib/space-memory";
-  import SpaceEmpty from "./SpaceEmpty.svelte";
+  import { AreaEmpty } from "$features/areas";
 
   let {
     space,
@@ -90,7 +90,7 @@
 <div class="peek" data-sheet={side} data-rail={rail || undefined} inert aria-hidden="true">
   {#if rows}
     {#if rows.pinned.length + rows.open.length === 0}
-      {#if !rail}<SpaceEmpty {space} />{/if}
+      {#if !rail}<AreaEmpty {space} />{/if}
     {:else}
       <ul class="peek-list">
         {#each rows.pinned as row (row.key)}{@render line(row)}{/each}
@@ -101,7 +101,7 @@
       </ul>
     {/if}
   {:else if placeholders === 0}
-    {#if !rail}<SpaceEmpty {space} />{/if}
+    {#if !rail}<AreaEmpty {space} />{/if}
   {:else}
     <ul class="peek-list">
       {#each { length: placeholders } as _, index (index)}

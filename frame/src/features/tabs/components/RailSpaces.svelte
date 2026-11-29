@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import "./space-hue.css";
+  import "$shared/ui/AreaGlyph/area-hue.css";
   import * as m from "$shared/i18n/messages";
   import { Add01Icon, Layers01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
   import type { SpaceView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
   import Disclosure from "$shared/ui/Disclosure";
   import Icon from "$shared/ui/Icon";
-  import SpaceGlyph from "./SpaceGlyph.svelte";
+  import AreaGlyph from "$shared/ui/AreaGlyph";
   import { spaceKeys } from "../lib/space-keys";
   import * as requests from "../lib/space-requests.svelte";
 
@@ -46,7 +46,7 @@
   onopen={listen}
   onclose={unlisten}
 >
-  {#snippet trigger()}{#if active.icon}<SpaceGlyph
+  {#snippet trigger()}{#if active.icon}<AreaGlyph
         icon={active.icon}
         color={active.color}
         size={18}
@@ -65,7 +65,7 @@
       onclick={() => space.id !== active.id && void tabs.switchSpace(space.id)}
     >
       {#if ctrl && keys && !roomy}<span class="rail-space-keys">{keys}</span
-        >{:else if space.icon}<SpaceGlyph
+        >{:else if space.icon}<AreaGlyph
           icon={space.icon}
           color={space.color}
           size={18}

@@ -6,7 +6,7 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import Icon from "$shared/ui/Icon";
   import { untrack, type Snippet } from "svelte";
-  import SpaceGlyph from "./SpaceGlyph.svelte";
+  import AreaGlyph from "$shared/ui/AreaGlyph";
   import SpaceFlowBody from "./SpaceFlowBody.svelte";
   import * as requests from "../lib/space-requests.svelte";
   import { SpaceFlow } from "../lib/space-flow.svelte";
@@ -94,7 +94,7 @@
     onfocus={load}
     onclick={() => (flow.open ? flow.dismiss() : flow.show())}
   >
-    {#if flow.active}<SpaceGlyph icon={flow.active.icon} color={flow.active.color} size={18} />{/if}
+    {#if flow.active}<AreaGlyph icon={flow.active.icon} color={flow.active.color} size={18} />{/if}
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>

@@ -352,15 +352,17 @@ test("an IME Escape leaves the space editor open", async () => {
   await expect.element(screen.getByRole("menuitemradio", { name: "Studio" })).toBeVisible();
 });
 
-test("deleting asks first and says how many tabs will close", async () => {
+test("deleting asks first, says what closes and waits for a place for its work", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
   await screen.getByRole("button", { name: "Delete…" }).click();
-  await expect.element(screen.getByText("Its 3 tabs will close.")).toBeVisible();
+  await expect.element(screen.getByText("It holds 3 pages.")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Choose where they go" })).toBeDisabled();
   expect(native.remove).not.toHaveBeenCalled();
-  await screen.getByRole("button", { name: "Delete Space" }).click();
-  expect(native.remove).toHaveBeenCalledWith("studio", { move_to: "home" });
+  await screen.getByText("Move to Home").click();
+  await screen.getByRole("button", { name: "Move to Home and Delete" }).click();
+  expect(native.remove).toHaveBeenCalledExactlyOnceWith("studio", { move_to: "home" });
 });
 
 test("New Space makes one at once, with no icon, and opens it to be named", async () => {
@@ -377,6 +379,8 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   await expect.element(name).toHaveFocus();
   await userEvent.keyboard("Reading{Enter}");
   await expect.poll(() => native.update.mock.calls.at(-1)?.[1]).toBe("Reading");
+  // A new one goes on to what it lives on, which can always be skipped.
+  await screen.getByRole("button", { name: "Skip" }).click();
 
   emitNativeEvent("uiCommand", "space.edit");
   await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");

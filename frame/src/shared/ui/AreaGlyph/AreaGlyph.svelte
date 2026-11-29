@@ -1,26 +1,25 @@
 <script lang="ts">
-  import "./space-hue.css";
-  import type { SpaceIconView } from "$shared/ipc/bindings";
-  import Icon from "$shared/ui/Icon";
-  import { SPACE_COLORS, SPACE_SYMBOLS } from "../lib/space-look";
+  import "./area-hue.css";
+  import Icon from "../Icon/Icon.svelte";
+  import { AREA_COLORS, AREA_SYMBOLS, type AreaIcon } from "./area-look";
 
   let {
     icon,
     color,
     size = 16,
   }: {
-    icon: SpaceIconView | null;
+    icon: AreaIcon | null;
     color: number;
     size?: number;
   } = $props();
-  const hue = $derived(Number.isInteger(color) && color >= 0 && color < SPACE_COLORS ? color : 0);
+  const hue = $derived(Number.isInteger(color) && color >= 0 && color < AREA_COLORS ? color : 0);
   const symbol = $derived(
-    icon?.kind === "symbol" ? (SPACE_SYMBOLS[icon.index] ?? SPACE_SYMBOLS[0]) : null,
+    icon?.kind === "symbol" ? (AREA_SYMBOLS[icon.index] ?? AREA_SYMBOLS[0]) : null,
   );
 </script>
 
-<!-- The mark a person gave the space, in the hue they chose: a glyph drawn in
-     it, or an emoji as it is. A space without one shows nothing. -->
+<!-- The mark a person gave the area, in the hue they chose: a glyph drawn in
+     it, or an emoji as it is. An area without one shows nothing. -->
 {#if icon !== null}<span
     class="space-glyph"
     data-space-hue={hue}

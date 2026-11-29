@@ -1,13 +1,13 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import type { SpaceView } from "$shared/ipc/bindings";
-  import SpaceGlyph from "./SpaceGlyph.svelte";
+  import AreaGlyph from "$shared/ui/AreaGlyph";
 
   let { space }: { space: SpaceView } = $props();
 </script>
 
 <div class="space-empty">
-  <SpaceGlyph icon={space.icon} color={space.color} size={28} />
+  <AreaGlyph icon={space.icon} color={space.color} size={28} />
   <p class="space-empty-title">{m.space_empty_title({ name: space.name })}</p>
   <p class="space-empty-body">{m.space_empty_body()}</p>
 </div>

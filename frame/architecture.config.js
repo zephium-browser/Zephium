@@ -68,6 +68,12 @@ export const architecture = {
             from: { element: { type: "features", captured: { module: ["dock", "settings"] } } },
             allow: { to: { element: { type: "features", captured: { module: "account" } } } },
           },
+          // The left side's area row opens the area switcher and editor, and Settings
+          // connects GitHub with the same control an area's connections use.
+          {
+            from: { element: { type: "features", captured: { module: ["tabs", "settings"] } } },
+            allow: { to: { element: { type: "features", captured: { module: "areas" } } } },
+          },
           // Settings edits the sites focus shuts with the same control as Time.
           {
             from: { element: { type: "features", captured: { module: "settings" } } },
