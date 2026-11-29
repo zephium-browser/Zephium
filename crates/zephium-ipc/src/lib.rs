@@ -800,6 +800,15 @@ impl PanelLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TabSwitcherAction {
+    Move {
+        dx: i8,
+        dy: i8,
+    },
+    #[serde(skip)]
+    #[specta(skip)]
+    GridColumns {
+        columns: u8,
+    },
     Step {
         reverse: bool,
     },
@@ -1966,6 +1975,22 @@ pub enum Projection {
 
 /// Shared Rust-owned Notes/Tasks wire model.
 pub use zephium_core::resources::{ResourceCall, ResourceReply, ResourceResponse};
+
+#[cfg(test)]
+mod tab_switcher_tests {
+    use super::TabSwitcherAction;
+
+    #[test]
+    fn the_frame_can_move_the_selection_but_cannot_supply_native_grid_geometry() {
+        let decode = serde_json::from_str::<TabSwitcherAction>;
+        assert_eq!(
+            decode(r#"{"type":"move","dx":0,"dy":-1}"#).unwrap(),
+            TabSwitcherAction::Move { dx: 0, dy: -1 }
+        );
+        assert!(decode(r#"{"type":"move","dx":128,"dy":0}"#).is_err());
+        assert!(decode(r#"{"type":"grid_columns","columns":4}"#).is_err());
+    }
+}
 
 #[cfg(test)]
 mod blocker_status_tests {

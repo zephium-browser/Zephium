@@ -2609,6 +2609,67 @@ fn open_page_on_second_desk(shell: &mut Shell) -> (zephium_core::work::WorkEnvir
 }
 
 #[test]
+fn moving_a_page_changes_one_durable_claim_and_refusal_preserves_it() {
+    let (_directory, mut shell, first_desk, search) = review_desk_with_search();
+    let tab = open_page(&mut shell, search, "site");
+    loaded(&mut shell, tab, "https://example.com/first");
+    let (second_desk, _) = open_page_on_second_desk(&mut shell);
+    let before = shell.desk_current_binding(tab).unwrap();
+    assert_eq!(before.desk, first_desk);
+    let unknown = zephium_core::work::WorkEnvironmentId::generate();
+    assert_eq!(
+        shell
+            .handle_operation(Command::set_tab_desk(tab, Some(unknown)))
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(shell.desk_current_binding(tab), Some(before));
+    assert_eq!(
+        shell
+            .handle_operation(Command::set_tab_desk(tab, Some(second_desk)))
+            .outcome,
+        OperationOutcome::Applied
+    );
+    let moved = shell.desk_current_binding(tab).unwrap();
+    assert_eq!(moved.desk, second_desk);
+    assert_ne!(moved.page, before.page);
+    assert_eq!(
+        shell
+            .handle_operation(Command::set_tab_desk(tab, Some(second_desk)))
+            .outcome,
+        OperationOutcome::NoOp
+    );
+    assert_eq!(
+        shell
+            .handle_operation(Command::Run(format!("tab.desk={tab}/invalid")))
+            .outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(shell.desk_current_binding(tab), Some(moved));
+    assert_eq!(
+        shell
+            .handle_operation(Command::set_tab_desk(tab, None))
+            .outcome,
+        OperationOutcome::Applied
+    );
+    shell.desk_reconcile(before.profile);
+    assert!(shell.desk_current_binding(tab).is_none());
+    assert!(shell.items.tab(tab).unwrap().desk.is_none());
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private_tab = front(&shell);
+    navigate_and_commit(&mut shell, private_tab, "private.example");
+    for id in [private_tab, tab] {
+        assert_eq!(
+            shell
+                .handle_operation(Command::set_tab_desk(id, Some(second_desk)))
+                .reason,
+            OperationReason::InvalidScope
+        );
+        assert!(shell.items.tab(id).unwrap().desk.is_none());
+    }
+}
+
+#[test]
 fn tab_movement_uses_the_selected_desks_order() {
     use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
     let (_directory, mut shell, first_desk, search) = review_desk_with_search();
@@ -2639,7 +2700,7 @@ fn tab_movement_uses_the_selected_desks_order() {
     assert_eq!(order(&shell), [home, kept, pinned, second]);
     let roster = shell.space_tab_order(space);
 
-    for (position, expected) in order(&shell).into_iter().enumerate() {
+    for (position, expected) in [kept, home, pinned, second].into_iter().enumerate() {
         shell.handle(Command::Run(format!("tab.select.{}", position + 1)));
         assert_eq!(front(&shell), expected);
     }
@@ -2656,7 +2717,7 @@ fn tab_movement_uses_the_selected_desks_order() {
         ("tab.below", kept),
         ("tab.above", home),
         ("tab.previous", second),
-        ("tab.select.1", home),
+        ("tab.select.1", kept),
         ("tab.select.last", second),
     ] {
         shell.handle(Command::Run(command.into()));

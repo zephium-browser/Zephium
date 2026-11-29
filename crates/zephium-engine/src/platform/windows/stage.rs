@@ -137,6 +137,24 @@ struct HostView {
 
 type PlacementFailureCallback = Rc<dyn Fn(ItemId, Arc<AtomicBool>)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SurfaceCut {
+    client: (i32, i32),
+    stage: PhysicalRect,
+    panel: PhysicalRect,
+    card: Option<PhysicalRect>,
+    card_diameter: i32,
+    panel_diameter: i32,
+}
+
+struct Surface {
+    rect: Rect,
+    purpose: zephium_core::ports::engine::ChromePurpose,
+    shield: super::input_shield::Shield,
+    cut: Option<SurfaceCut>,
+    shadows: Option<super::sidebar_card::PanelShadows>,
+}
+
 struct State {
     fullscreen_transition: Option<super::fullscreen_transition::FullscreenTransition>,
     fullscreen_restore: Option<crate::fullscreen::ScreenRect>,
@@ -161,6 +179,8 @@ struct State {
     visibility_uncertain: HashSet<ItemId>,
     revision: u64,
     next_serial: u64,
+    departure: Option<ItemId>,
+    covered_departure: Option<(ItemId, u64, Instant)>,
     layout_timer: Option<usize>,
     indicator: Option<HWND>,
     indicator_size: (i32, i32),
@@ -184,6 +204,7 @@ struct State {
     chrome: Option<HWND>,
     /// Where the hidden sidebar's card stands over the page, while the
     /// chrome is up for it, and what has been cut to for it.
+    surface: Option<Surface>,
     card: Option<Rect>,
     card_clip: Option<(PhysicalRect, i32, Vec<PhysicalRect>)>,
     /// The card on its way in or out, and the timer that steps the cut.
@@ -378,6 +399,25 @@ pub struct Stage {
 }
 
 impl Stage {
+    pub(crate) fn screen_bounds(&self) -> Option<Rect> {
+        let state = self.state.try_borrow().ok()?;
+        if state.hidden {
+            return None;
+        }
+        let mut origin = POINT::default();
+        let scale = scale_of(state.parent);
+        unsafe { ClientToScreen(state.parent, &mut origin) }
+            .as_bool()
+            .then(|| {
+                Rect::new(
+                    f64::from(origin.x) / scale + state.origin.0,
+                    f64::from(origin.y) / scale + state.origin.1 + state.caption_offset,
+                    state.size.0,
+                    state.size.1,
+                )
+            })
+    }
+
     pub(crate) fn parent_window(&self) -> Option<HWND> {
         self.state.try_borrow().ok().map(|state| state.parent)
     }
@@ -410,6 +450,8 @@ impl Stage {
             visibility_uncertain: HashSet::new(),
             revision: 0,
             next_serial: 1,
+            departure: None,
+            covered_departure: None,
             layout_timer: None,
             indicator: None,
             indicator_size: (0, 0),
@@ -425,6 +467,7 @@ impl Stage {
             covers: HashMap::new(),
             fullscreen: None,
             chrome: None,
+            surface: None,
             card: None,
             card_clip: None,
             card_motion: None,
@@ -448,7 +491,11 @@ impl Stage {
     }
 
     pub fn apply(&self, region: Option<Rect>, tree: Option<Pane>, visible: &[ItemId]) -> bool {
-        let hide_now = {
+        hide_covered_departure(&self.state);
+        if region.is_none() {
+            self.release_surface();
+        }
+        let (hide_now, handoff, revision) = {
             let Ok(mut s) = self.state.try_borrow_mut() else {
                 return false;
             };
@@ -519,6 +566,19 @@ impl Stage {
                 .copied()
                 .collect::<Vec<_>>();
             s.dirty.extend(changed);
+            let handoff = s.departure.take().and_then(|old| {
+                let [next] = visible else { return None };
+                (hide_now.as_slice() == [old]
+                    && s.visible.len() == 1
+                    && s.ready.contains(next)
+                    && s.card.is_none()
+                    && s.surface.is_none()
+                    && s.fullscreen.is_none()
+                    && s.slide.is_none()
+                    && region
+                        .is_some_and(|r| s.origin == (r.x, r.y) && s.size == (r.width, r.height)))
+                .then_some((old, *next))
+            });
             // Geometry/DPI/parent-position changes only affect the currently
             // visible split leaves, never every tab accumulated in the host.
             s.dirty.extend(next_visible.iter().copied());
@@ -530,16 +590,72 @@ impl Stage {
             s.tree = tree;
             s.visible = next_visible;
             s.revision = s.revision.wrapping_add(1);
-            hide_now
+            if let Some((old, _)) = handoff {
+                s.dirty.remove(&old);
+            }
+            (hide_now, handoff, s.revision)
         };
-        // Preserve the old no-flash invariant: obsolete panes are hidden in
-        // this call; positioning/showing the latest panes is coalesced.
-        hide_views(&self.state, &hide_now);
+        if let Some((old, next)) = handoff {
+            sync(&self.state);
+            self.finish_preview_handoff(old, next, revision);
+        } else {
+            hide_views(&self.state, &hide_now);
+        }
         if let Some(transition) = self.state.borrow().fullscreen_transition.clone() {
             transition.layout_changed();
         }
         schedule_sync(&self.state);
         true
+    }
+
+    fn finish_preview_handoff(&self, old: ItemId, next: ItemId, revision: u64) {
+        let front = {
+            let state = self.state.borrow();
+            if state.visible.contains(&old) {
+                return;
+            }
+            state
+                .views
+                .get(&next)
+                .filter(|view| {
+                    let applied = view.applied.get();
+                    state.revision == revision
+                        && state.visible.contains(&next)
+                        && view.presentation_permit.load(Ordering::Acquire)
+                        && applied.window_visible == Some(true)
+                        && applied.controller_visible == Some(true)
+                        && applied.container_rect.is_some()
+                        && state.views.get(&old).is_some_and(|v| {
+                            v.applied.get().container_rect == applied.container_rect
+                        })
+                })
+                .map(|v| v.container)
+        };
+        // CapturePreview needs its source mapped through the replacement's first frame.
+        let covered = front.is_some_and(|front| {
+            unsafe {
+                SetWindowPos(
+                    front,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
+                )
+            }
+            .is_ok()
+        });
+        let mut state = self.state.borrow_mut();
+        if state.visible.contains(&old) {
+            return;
+        }
+        if let Some(frame) = composition_frame().filter(|_| covered && state.revision == revision) {
+            state.covered_departure = Some((old, frame, Instant::now()));
+        } else {
+            drop(state);
+            hide_views(&self.state, &[old]);
+        }
     }
 
     pub fn has_view(&self, id: ItemId) -> bool {
@@ -557,6 +673,10 @@ impl Stage {
     /// Marks the page shown fullscreen, which the shell lays over the whole
     /// window: it loses its rounded corners and is raised above siblings.
     pub fn set_fullscreen(&self, id: Option<ItemId>) {
+        hide_covered_departure(&self.state);
+        if id.is_some() {
+            self.release_surface();
+        }
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
@@ -604,7 +724,7 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
-    pub(crate) fn prepare_tab_preview(&self, id: ItemId) -> bool {
+    pub(crate) fn prepare_tab_preview(&self, id: ItemId, departing: bool) -> bool {
         let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
             (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
                 .then(|| (state.revision, state.dirty.contains(&id)))
@@ -614,8 +734,8 @@ impl Stage {
         if needs_placement {
             sync(&self.state);
         }
-        self.state.try_borrow().is_ok_and(|state| {
-            state.revision == revision
+        self.state.try_borrow_mut().is_ok_and(|mut state| {
+            let ready = state.revision == revision
                 && !state.hidden
                 && state.visible.contains(&id)
                 && state.ready.contains(&id)
@@ -626,7 +746,11 @@ impl Stage {
                         && placement.container_rect.is_some()
                         && placement.window_visible == Some(true)
                         && placement.controller_visible == Some(true)
-                })
+                });
+            if ready && departing {
+                state.departure = Some(id);
+            }
+            ready
         })
     }
 
@@ -684,10 +808,14 @@ impl Stage {
     }
 
     pub fn remove_view(&self, id: ItemId) {
+        hide_covered_departure(&self.state);
         // wry owns the container window; dropping the webview destroys it.
         let mut state = self.state.borrow_mut();
         if state.preview.is_some_and(|moving| moving.id == id) {
             state.preview = None;
+        }
+        if state.departure == Some(id) {
+            state.departure = None;
         }
         let container = state.views.remove(&id).map(|view| view.container);
         state.ready.remove(&id);
@@ -695,6 +823,7 @@ impl Stage {
         state.visibility_uncertain.remove(&id);
         state.visible.remove(&id);
         let cover = state.covers.remove(&id);
+        let refit_surface = state.surface.is_some();
         drop(state);
         if let Some(container) = container {
             super::sidebar_card::forget(container);
@@ -702,6 +831,107 @@ impl Stage {
         if let Some((cover, _)) = cover {
             let _ = unsafe { DestroyWindow(cover) };
         }
+        if refit_surface {
+            settle_card(&self.state);
+        }
+    }
+
+    pub(crate) fn raise_surface(
+        &self,
+        rect: Option<Rect>,
+        purpose: zephium_core::ports::engine::ChromePurpose,
+        chrome: HWND,
+        outside: Box<dyn FnOnce()>,
+    ) -> bool {
+        let previous = {
+            let mut state = self.state.borrow_mut();
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(chrome) }.ok()
+                != Some(state.parent)
+            {
+                return false;
+            }
+            state.chrome = Some(chrome);
+            if rect.is_none() && state.surface.as_ref().is_some_and(|s| s.purpose != purpose) {
+                return true;
+            }
+            if rect.is_some() && (state.hidden || state.fullscreen.is_some()) {
+                return false;
+            }
+            state.surface.take()
+        };
+        let surface = if let Some(rect) = rect {
+            let parent = self.state.borrow().parent;
+            let (shield, shadows) = match previous {
+                Some(surface) if surface.purpose == purpose => (surface.shield, surface.shadows),
+                other => {
+                    drop(other);
+                    let Some(shield) = super::input_shield::Shield::new(parent, outside) else {
+                        self.restore_card();
+                        return false;
+                    };
+                    (shield, Some(Default::default()))
+                }
+            };
+            Some(Surface {
+                rect,
+                purpose,
+                shield,
+                cut: None,
+                shadows,
+            })
+        } else {
+            drop(previous);
+            None
+        };
+        self.state.borrow_mut().surface = surface;
+        if rect.is_none() {
+            return self.restore_card();
+        }
+        settle_card(&self.state);
+        let applied = self
+            .state
+            .borrow()
+            .surface
+            .as_ref()
+            .is_some_and(|s| s.cut.is_some());
+        if !applied {
+            let surface = self.state.borrow_mut().surface.take();
+            drop(surface);
+            self.restore_card();
+        }
+        applied
+    }
+
+    fn release_surface(&self) {
+        let surface = self.state.borrow_mut().surface.take();
+        if surface.is_some() {
+            drop(surface);
+            self.restore_card();
+        }
+    }
+
+    fn restore_card(&self) -> bool {
+        let (chrome, card) = {
+            let mut state = self.state.borrow_mut();
+            state.card_clip = None;
+            (
+                state.chrome,
+                state.card.filter(|_| state.fullscreen.is_none()),
+            )
+        };
+        if card.is_some() {
+            settle_card(&self.state);
+            let state = self.state.borrow();
+            if state.card.is_some() {
+                return state.card_clip.is_some()
+                    && chrome.is_some_and(|chrome| {
+                        super::sidebar_card::is_on_top(state.parent, chrome)
+                    });
+            }
+        }
+        let lowered = chrome.is_none_or(|chrome| super::sidebar_card::stack_chrome(chrome, false));
+        super::sidebar_card::lift();
+        lowered
     }
 
     /// Brings the chrome over the pages inside the card of a hidden sidebar,
@@ -858,6 +1088,7 @@ impl Stage {
     /// document can produce pixels, and an old readiness bit must not expose
     /// them under stale chrome.
     pub fn set_pending(&self, id: ItemId) -> bool {
+        hide_covered_departure(&self.state);
         let attached = match self.state.try_borrow_mut() {
             Ok(mut state) => {
                 if !state.views.contains_key(&id) {
@@ -1413,13 +1644,47 @@ unsafe extern "system" fn layout_timer_proc(_: HWND, _: u32, timer: usize, _: u3
         });
         state.layout_timer = None;
     }
+    let waiting = state
+        .borrow()
+        .covered_departure
+        .is_some_and(|(_, frame, since)| {
+            since.elapsed() < Duration::from_millis(50) && composition_frame() == Some(frame)
+        });
+    if !waiting {
+        hide_covered_departure(&state);
+    }
     sync(&state);
+    if waiting {
+        schedule_sync(&state);
+    }
+}
+
+fn composition_frame() -> Option<u64> {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing) }.ok()?;
+    Some(timing.cFrame)
+}
+
+fn hide_covered_departure(state: &Rc<RefCell<State>>) {
+    let old = state.try_borrow_mut().ok().and_then(|mut s| {
+        let (old, _, _) = s.covered_departure.take()?;
+        (!s.visible.contains(&old)).then_some(old)
+    });
+    if let Some(id) = old {
+        hide_views(state, &[id]);
+    }
 }
 
 fn schedule_sync(state: &Rc<RefCell<State>>) {
     {
         let state = state.borrow();
-        if state.layout_timer.is_some() || state.dirty.is_empty() {
+        if state.layout_timer.is_some()
+            || (state.dirty.is_empty() && state.covered_departure.is_none())
+        {
             return;
         }
     }
@@ -1429,6 +1694,7 @@ fn schedule_sync(state: &Rc<RefCell<State>>) {
     let timer = unsafe { SetTimer(None, 0, USER_TIMER_MINIMUM, Some(layout_timer_proc)) };
     if timer == 0 {
         // Queue exhaustion must not strand a pane indefinitely.
+        hide_covered_departure(state);
         sync(state);
         return;
     }
@@ -1882,6 +2148,7 @@ fn sync(state: &Rc<RefCell<State>>) {
 /// the card's shadow on the pages, for as long as the card is out; and puts
 /// it back as it was when it is not. A fullscreen page stays above all.
 fn settle_card(state: &Rc<RefCell<State>>) {
+    let state_ref = state;
     let (parent, card, chrome, clip, pages, away, moving) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
@@ -1899,6 +2166,26 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             }
             None => (0.0, false),
         };
+        if let Some(surface) = &state.surface {
+            let shield = surface.shield.hwnd();
+            drop(state);
+            if !settle_surface(state_ref, away)
+                && state_ref
+                    .borrow()
+                    .surface
+                    .as_ref()
+                    .is_some_and(|s| s.shield.hwnd() == shield)
+            {
+                Stage {
+                    state: state_ref.clone(),
+                }
+                .release_surface();
+            }
+            if moving {
+                step_card(state_ref);
+            }
+            return;
+        }
         let pages: Vec<(HWND, Option<PhysicalRect>)> = state
             .views
             .values()
@@ -1990,6 +2277,130 @@ fn settle_card(state: &Rc<RefCell<State>>) {
         })
         .collect();
     super::sidebar_card::cast(&placements, rect, scale, dark_theme(parent));
+}
+
+fn settle_surface(state: &Rc<RefCell<State>>, away: f64) -> bool {
+    let (parent, chrome, shield, cut, previous) = {
+        let s = state.borrow();
+        let Some(surface) = &s.surface else {
+            return false;
+        };
+        let parent = s.parent;
+        let scale = scale_of(parent);
+        let mut client = RECT::default();
+        if unsafe { GetClientRect(parent, &mut client) }.is_err() {
+            return false;
+        }
+        let client = (client.right, client.bottom);
+        let pixels = |rect| crate::card_geometry::surface_pixels(rect, client, scale);
+        let Some(stage) = pixels(Rect::new(
+            s.origin.0,
+            s.origin.1 + s.caption_offset,
+            s.size.0,
+            s.size.1,
+        )) else {
+            return false;
+        };
+        let Some(panel) = pixels(surface.rect) else {
+            return false;
+        };
+        let card = s.card.and_then(|card| {
+            let (x, y, w, h) = crate::card_geometry::card_pixels(card, client, scale)?;
+            Some((
+                x - ((card.width + CARD_AWAY) * scale * away).round() as i32,
+                y,
+                w,
+                h,
+            ))
+        });
+        let cut = SurfaceCut {
+            client,
+            stage,
+            panel,
+            card,
+            card_diameter: (2.0 * RADIUS * scale).round() as i32,
+            panel_diameter: (44.0 * scale).round() as i32,
+        };
+        let chrome = s.chrome.filter(|w| super::sidebar_card::is_live(*w));
+        (parent, chrome, surface.shield.hwnd(), cut, surface.cut)
+    };
+    let Some(chrome) = chrome else { return false };
+    if previous != Some(cut)
+        && !super::sidebar_card::clip_surface(
+            chrome,
+            cut.client,
+            cut.stage,
+            [
+                (Some(cut.panel), cut.panel_diameter),
+                (cut.card, cut.card_diameter),
+            ],
+        )
+    {
+        return false;
+    }
+    if !super::sidebar_card::is_on_top(parent, chrome)
+        && !super::sidebar_card::stack_chrome(chrome, true)
+    {
+        return false;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT, SWP_SHOWWINDOW};
+    if previous.is_none_or(|p| p.stage != cut.stage)
+        || unsafe { GetWindow(chrome, GW_HWNDNEXT) }.ok() != Some(shield)
+    {
+        let (x, y, w, h) = cut.stage;
+        if unsafe {
+            SetWindowPos(
+                shield,
+                Some(chrome),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+    }
+    let mut shadows = {
+        let mut s = state.borrow_mut();
+        let Some(surface) = s.surface.as_mut().filter(|s| s.shield.hwnd() == shield) else {
+            return true;
+        };
+        surface.cut = Some(cut);
+        let Some(mut shadows) = surface.shadows.take() else {
+            return true;
+        };
+        shadows.pages.clear();
+        shadows.pages.extend(s.visible.iter().filter_map(|id| {
+            let view = s.views.get(id)?;
+            let applied = view.applied.get();
+            (applied.window_visible == Some(true)).then_some(super::sidebar_card::Placement {
+                container: view.container,
+                rect: applied.container_rect?,
+            })
+        }));
+        shadows
+    };
+    let scale = scale_of(parent);
+    let dark = dark_theme(parent);
+    if let Some(card) = cut.card {
+        super::sidebar_card::cast(&shadows.pages, card, scale, dark);
+    } else {
+        super::sidebar_card::lift();
+    }
+    shadows.update(cut.panel, scale, dark);
+    if let Some(surface) = state
+        .borrow_mut()
+        .surface
+        .as_mut()
+        .filter(|s| s.shield.hwnd() == shield)
+    {
+        surface.shadows = Some(shadows);
+    }
+    true
 }
 
 /// Moves the card's cut on by a display frame's worth, on the stage's own

@@ -7,6 +7,21 @@ use zephium_core::geometry::Rect;
 /// `(x, y, width, height)` in physical pixels.
 pub(crate) type PixelRect = (i32, i32, i32, i32);
 
+pub(crate) fn surface_pixels(rect: Rect, client: (i32, i32), scale: f64) -> Option<PixelRect> {
+    if scale <= 0.0
+        || ![scale, rect.x, rect.y, rect.width, rect.height]
+            .iter()
+            .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let edge = |v: f64, limit: i32| ((v * scale).round() as i32).clamp(0, limit.max(0));
+    let (x, y) = (edge(rect.x, client.0), edge(rect.y, client.1));
+    let width = edge(rect.x + rect.width, client.0) - x;
+    let height = edge(rect.y + rect.height, client.1) - y;
+    (width > 0 && height > 0).then_some((x, y, width, height))
+}
+
 /// The card cut to a client area of `client` pixels. Only its width is taken
 /// as given: the window may have been resized since the card was asked for,
 /// so it keeps its top inset at the bottom too.
@@ -36,6 +51,22 @@ pub(crate) fn in_container(card: PixelRect, container: PixelRect) -> ((i32, i32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_uses_both_supplied_edges_at_fractional_dpi() {
+        assert_eq!(
+            surface_pixels(Rect::new(8.0, 12.0, 100.0, 40.0), (120, 140), 1.25),
+            Some((10, 15, 110, 50))
+        );
+        assert_eq!(
+            surface_pixels(Rect::new(100.0, 0.0, 12.0, 12.0), (120, 140), 1.25),
+            None
+        );
+        assert_eq!(
+            surface_pixels(Rect::new(f64::INFINITY, 0.0, 12.0, 12.0), (120, 140), 1.25),
+            None
+        );
+    }
 
     #[test]
     fn the_card_scales_with_the_display_and_keeps_its_insets() {

@@ -28,6 +28,8 @@ mod haptics;
 #[cfg(any(target_os = "windows", test))]
 mod history_list;
 mod host;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use host::{raise_chrome_surface, stage_screen_bounds};
 mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
 mod motion_curve;
@@ -3580,7 +3582,16 @@ impl Engine for WebviewEngine {
             let queued_delivery = self.event_delivery.clone();
             let queued_fatal = self.fatal_security_failure.clone();
             NativeDispatch::from_scheduled(self.run(move || {
-                if !host::try_with(move |host| host.raise_chrome(window, raised, card, slide)) {
+                if !host::try_with(move |host| {
+                    host.raise_chrome(
+                        window,
+                        host::ChromeRaise::Sidebar {
+                            raised,
+                            card,
+                            slide,
+                        },
+                    );
+                }) {
                     fail_native_host_admission(
                         &queued_delivery,
                         &queued_retirement,
@@ -4284,6 +4295,49 @@ mod tests {
             updates.submit_with(1, layout(tree, region), carry_layout_work);
             assert_eq!(drained(&updates), vec![None]);
         }
+    }
+
+    #[test]
+    fn only_the_departing_windows_layout_consumes_its_capture_before_replacement() {
+        let slot = TabPreviewSlot::default();
+        let old = ItemId::from(1);
+        let next = ItemId::from(2);
+        let _request = TabPreviewRequest::schedule(
+            TabPreviewTarget {
+                id: old,
+                window: 7,
+                url: "https://example.test/".into(),
+                navigation: None,
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(|_| {}),
+            &slot,
+        );
+        let mut order = Vec::new();
+        for window in [6, 7, 7] {
+            let layout = PendingLayout {
+                window,
+                tree: Some(Pane::leaf(next)),
+                region: Some(Rect::new(0., 0., 800., 600.)),
+                item_tokens: vec![(next, Arc::new(AtomicBool::new(true)))],
+                tab_preview: slot.clone(),
+                preview_after: None,
+                focus: None,
+            };
+            assert!(layout.apply(
+                &mut order,
+                |order, window, _, _, _| {
+                    order.push((window, next));
+                    true
+                },
+                |request, order| {
+                    let (target, done) = request.take().unwrap();
+                    order.push((target.window, target.id));
+                    done(None);
+                }
+            ));
+        }
+        assert_eq!(order, [(6, next), (7, old), (7, next), (7, next)]);
     }
 
     #[test]
