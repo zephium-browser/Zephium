@@ -1,16 +1,16 @@
 use std::io::Read;
 
-use jiff::civil::Date;
 use serde_json::{json, Value};
 
 use crate::args::{
-    self, AgentCommand, ClientCommand, Command, DeskCommand, DeskThing, NoteCommand, OpenTarget,
-    SpaceCommand, TabCommand, TaskCommand, TaskFilters, Topic,
+    self, AgentCommand, AreaCommand, ClientCommand, Command, DeskCommand, DeskThing, NoteCommand,
+    OpenTarget, ProjectCommand, TabCommand, TaskCommand, TaskFields, TaskFilters, Topic,
 };
 use crate::error::Failure;
 
 const NOTE_LIMIT: usize = 64 * 1024;
 const MESSAGE_LIMIT: usize = 16 * 1024;
+const COMMENT_LIMIT: usize = 4000;
 
 pub enum Request {
     Call(Call),
@@ -40,45 +40,74 @@ impl Call {
 
 pub fn prepare(
     command: Option<Command>,
-    space: Option<String>,
-    today: Date,
+    area: Option<String>,
     stdin: &mut impl Read,
 ) -> Result<Request, Failure> {
     let request = match command {
         None => call("status", json!({})),
         Some(Command::Today) => call("today", json!({})),
+        Some(Command::Add { text }) => {
+            let text = zephium_control::catalog::types::CaptureText::try_from(text.join(" "))
+                .map_err(|_| Failure::usage("Enter a task of 1 to 2,000 bytes."))?;
+            call("tasks.capture", json!({ "text": text }))
+        }
         Some(Command::Tasks { filters, command }) => match command {
-            None => tasks_list(filters, space),
-            Some(TaskCommand::List(filters)) => tasks_list(filters, space),
-            Some(TaskCommand::Add { title, due, next }) => {
-                let due = due.map(|date| parse_date(&date, today)).transpose()?;
-                call(
-                    "tasks.create",
-                    json!({ "title": title, "due": due, "next": next, "space": space }),
-                )
+            None => tasks_list(filters, area),
+            Some(TaskCommand::List(list)) => {
+                let filters = TaskFilters {
+                    view: list.view.or(filters.view),
+                    state: list.state.or(filters.state),
+                    project: list.project.or(filters.project),
+                    mine: list.mine || filters.mine,
+                    agents: list.agents || filters.agents,
+                };
+                if filters.mine && filters.agents {
+                    return Err(Failure::usage("Choose either --mine or --agents."));
+                }
+                tasks_list(filters, area)
+            }
+            Some(TaskCommand::Add { title, fields }) => {
+                let mut params = task_fields(fields, area);
+                params["title"] = json!(title);
+                call("tasks.create", params)
             }
             Some(TaskCommand::Show { task }) => call("tasks.read", json!({ "task": task })),
             Some(TaskCommand::Done { task }) => task_state(task, "done"),
-            Some(TaskCommand::Reopen { task }) => task_state(task, "todo"),
+            Some(TaskCommand::Reopen { task }) => task_state(task, "ready"),
             Some(TaskCommand::Wait { task }) => task_state(task, "waiting"),
+            Some(TaskCommand::Cancel { task }) => task_state(task, "cancelled"),
+            Some(TaskCommand::Link { task, url }) => {
+                let url = zephium_control::catalog::types::LinkUrl::try_from(url)
+                    .map_err(|_| Failure::usage("Enter an HTTP or HTTPS link."))?;
+                call("tasks.link", json!({ "task": task, "url": url }))
+            }
+            Some(TaskCommand::Comment { task, text }) => {
+                let text = read_text(text, stdin, COMMENT_LIMIT)?;
+                let text = zephium_control::catalog::types::CommentText::try_from(text)
+                    .map_err(|_| Failure::usage("Enter a comment of 1 to 4,000 bytes."))?;
+                call("tasks.comment", json!({ "task": task, "text": text }))
+            }
             Some(TaskCommand::Edit {
                 task,
                 title,
-                due,
+                fields,
                 no_due,
-                next,
+                state,
             }) => {
-                if title.is_none() && due.is_none() && !no_due && next.is_none() {
-                    return Err(Failure::usage(
-                        "To edit a task, pass --title, --due, --no-due or --next.",
-                    ));
+                let mut params = task_fields(fields, area);
+                if let Some(title) = title {
+                    params["title"] = json!(title);
                 }
-                let due = due.map(|date| parse_date(&date, today)).transpose()?;
-                let mut params =
-                    omit_absent(json!({ "task": task, "title": title, "next": next, "due": due }));
+                if let Some(state) = state {
+                    params["state"] = json!(args::value(state));
+                }
                 if no_due {
                     params["due"] = Value::Null;
                 }
+                if params.as_object().is_some_and(|fields| fields.is_empty()) {
+                    return Err(Failure::usage("Pass at least one task field to edit."));
+                }
+                params["task"] = json!(task);
                 Request::Call(Call {
                     action: "tasks.update",
                     params,
@@ -101,7 +130,7 @@ pub fn prepare(
             Some(NoteCommand::Rm { note }) => call("notes.delete", json!({ "note": note })),
         },
         Some(Command::Desk { command }) => match command {
-            None | Some(DeskCommand::Show) => call("desk.read", json!({ "space": space })),
+            None | Some(DeskCommand::Show) => call("desk.read", json!({ "space": area })),
             Some(DeskCommand::Focus { task }) => call("desk.focus", json!({ "task": task })),
             Some(DeskCommand::Add {
                 thing: DeskThing::Page { url, filter },
@@ -120,7 +149,7 @@ pub fn prepare(
             }
         },
         Some(Command::Tabs { command }) => match command {
-            None | Some(TabCommand::List) => call("tabs.list", json!({ "space": space })),
+            None | Some(TabCommand::List) => call("tabs.list", json!({ "space": area })),
             Some(TabCommand::Open { url, front, filter }) => call(
                 "tabs.open",
                 json!({ "url": url, "background": !front, "task": filter.task }),
@@ -144,7 +173,7 @@ pub fn prepare(
                 ));
             }
             if web {
-                call("search.web", json!({ "query": query, "space": space }))
+                call("search.web", json!({ "query": query, "space": area }))
             } else {
                 let kinds = (!kinds.is_empty())
                     .then(|| kinds.into_iter().map(args::value).collect::<Vec<_>>());
@@ -155,10 +184,45 @@ pub fn prepare(
             }
         }
         Some(Command::Time { range }) => call("time.read", json!({ "range": args::value(range) })),
-        Some(Command::Spaces { command }) => match command {
-            None | Some(SpaceCommand::List) => call("spaces.list", json!({})),
-            Some(SpaceCommand::Switch { space }) => {
-                call("spaces.switch", json!({ "space": space }))
+        Some(Command::Areas { command }) => match command {
+            None | Some(AreaCommand::List) => call("areas.list", json!({})),
+            Some(AreaCommand::Switch { area }) => call("areas.switch", json!({ "area": area })),
+        },
+        Some(Command::Projects { command }) => match command {
+            None | Some(ProjectCommand::List) => call("projects.list", json!({ "area": area })),
+            Some(ProjectCommand::Add {
+                title,
+                goal,
+                target,
+            }) => call(
+                "projects.create",
+                json!({ "title": title, "area": area, "goal": goal, "target": target }),
+            ),
+            Some(ProjectCommand::Edit {
+                project,
+                title,
+                goal,
+                state,
+                start,
+                target,
+                expect_revision,
+            }) => {
+                if title.is_none()
+                    && goal.is_none()
+                    && state.is_none()
+                    && start.is_none()
+                    && target.is_none()
+                {
+                    return Err(Failure::usage("Pass at least one project field to edit."));
+                }
+                call(
+                    "projects.update",
+                    json!({
+                        "project": project, "title": title, "goal": goal,
+                        "state": state.map(args::value), "start": start, "target": target,
+                        "expect_revision": expect_revision,
+                    }),
+                )
             }
         },
         Some(Command::Agents { filter, command }) => match command {
@@ -206,6 +270,10 @@ pub fn prepare(
                 )
             }
         },
+        Some(Command::Inbox { kind }) => call(
+            "inbox.list",
+            json!({ "kind": kind.map(args::InboxKind::wire) }),
+        ),
         Some(Command::Needs) => call("needs.list", json!({})),
         Some(Command::Watch { topics }) => {
             Request::Watch(topics.into_iter().map(args::value).collect())
@@ -215,7 +283,7 @@ pub fn prepare(
             Some(OpenTarget::Task { task }) => json!({ "task": task }),
             Some(OpenTarget::Tab { tab }) => json!({ "tab": tab }),
             Some(OpenTarget::Session { session }) => json!({ "session": session }),
-            Some(OpenTarget::Needs) => json!({ "needs": true }),
+            Some(OpenTarget::Inbox) => json!({ "inbox": true }),
         }),
         Some(Command::Clients { command }) => match command {
             None | Some(ClientCommand::List) => call("clients.list", json!({})),
@@ -232,7 +300,7 @@ pub fn follow_topics() -> Vec<String> {
     vec![args::value(Topic::Agents)]
 }
 
-fn tasks_list(filters: TaskFilters, space: Option<String>) -> Request {
+fn tasks_list(filters: TaskFilters, area: Option<String>) -> Request {
     let owner = if filters.mine {
         Some("you")
     } else if filters.agents {
@@ -242,7 +310,10 @@ fn tasks_list(filters: TaskFilters, space: Option<String>) -> Request {
     };
     call(
         "tasks.list",
-        json!({ "state": filters.state.map(args::value), "owner": owner, "space": space }),
+        json!({
+            "state": filters.state.map(args::value), "owner": owner, "area": area,
+            "project": filters.project, "view": filters.view.map(args::value),
+        }),
     )
 }
 
@@ -265,12 +336,12 @@ fn omit_absent(mut params: Value) -> Value {
     params
 }
 
-fn parse_date(input: &str, today: Date) -> Result<String, Failure> {
-    crate::dates::parse(input, today)
-        .map(|date| date.to_string())
-        .ok_or_else(|| {
-            Failure::usage("Use a due date like today, tomorrow, Fri, +3d or YYYY-MM-DD.")
-        })
+fn task_fields(fields: TaskFields, area: Option<String>) -> Value {
+    omit_absent(json!({
+        "area": area, "project": fields.project, "due": fields.due, "time": fields.time,
+        "repeat": fields.repeat, "owner": fields.owner.map(args::value), "agent": fields.agent,
+        "priority": fields.priority.map(args::value), "next": fields.next,
+    }))
 }
 
 fn read_text(text: String, stdin: &mut impl Read, limit: usize) -> Result<String, Failure> {
@@ -284,8 +355,7 @@ fn read_text(text: String, stdin: &mut impl Read, limit: usize) -> Result<String
             })?;
         if bytes.len() > limit {
             return Err(Failure::usage(format!(
-                "Text is too long. Use at most {} KiB.",
-                limit / 1024
+                "Text is too long. Use at most {limit} bytes."
             )));
         }
         String::from_utf8(bytes).map_err(|_| Failure::usage("Pipe UTF-8 text to stdin."))?
@@ -294,8 +364,7 @@ fn read_text(text: String, stdin: &mut impl Read, limit: usize) -> Result<String
     };
     if text.len() > limit {
         return Err(Failure::usage(format!(
-            "Text is too long. Use at most {} KiB.",
-            limit / 1024
+            "Text is too long. Use at most {limit} bytes."
         )));
     }
     Ok(text)
@@ -309,12 +378,7 @@ mod tests {
     fn parse(args: &[&str], mut stdin: &[u8]) -> Result<Request, Failure> {
         let cli = args::Cli::try_parse_from(std::iter::once("zephium").chain(args.iter().copied()))
             .unwrap();
-        prepare(
-            cli.command,
-            cli.selected_space,
-            "2025-12-03".parse().unwrap(),
-            &mut stdin,
-        )
+        prepare(cli.command, cli.selected_area, &mut stdin)
     }
 
     fn assert_call(args: &[&str], action: &str, params: Value) {
@@ -331,7 +395,7 @@ mod tests {
         assert_call(
             &["tasks", "--state", "needs_you", "--mine", "--space", "Work"],
             "tasks.list",
-            json!({"state":"needs_you","owner":"you","space":"Work"}),
+            json!({"state":"needs_you","owner":"you","area":"Work"}),
         );
         assert_call(
             &["tasks", "list", "--agents"],
@@ -351,7 +415,7 @@ mod tests {
         assert_call(
             &["tasks", "add", "Draft", "--due", "fri"],
             "tasks.create",
-            json!({"title":"Draft","due":"2025-12-05"}),
+            json!({"title":"Draft","due":"fri"}),
         );
         assert_call(
             &["notes", "list", "--task", "7K2Q"],
@@ -398,7 +462,6 @@ mod tests {
         )
         .is_err());
         assert!(parse(&["tasks", "edit", "7K2Q"], b"").is_err());
-        assert!(parse(&["tasks", "add", "Draft", "--due", "2025-02-29"], b"").is_err());
     }
 
     #[test]
@@ -419,5 +482,185 @@ mod tests {
             )
             .is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use clap::Parser;
+    use zephium_control::catalog::Name;
+
+    fn prepare_args(args: &[&str], mut stdin: &[u8]) -> Result<Request, Failure> {
+        let cli = args::Cli::try_parse_from(std::iter::once("zephium").chain(args.iter().copied()))
+            .unwrap();
+        prepare(cli.command, cli.selected_area, &mut stdin)
+    }
+
+    #[test]
+    fn stage_three_commands_match_catalog_and_preserve_date_text() {
+        for (args, name, expected) in [
+            (
+                &["add", "Reply to the sponsor", "tomorrow", "#youtube"][..],
+                Name::TasksCapture,
+                json!({"text":"Reply to the sponsor tomorrow #youtube"}),
+            ),
+            (
+                &[
+                    "tasks",
+                    "--view",
+                    "upcoming",
+                    "--area",
+                    "My area",
+                    "--project",
+                    "Release",
+                    "--state",
+                    "todo",
+                ],
+                Name::TasksList,
+                json!({"view":"upcoming","area":"My area","project":"Release","state":"ready"}),
+            ),
+            (
+                &[
+                    "tasks",
+                    "add",
+                    "Draft",
+                    "--area",
+                    "Work",
+                    "--due",
+                    "fri",
+                    "--time",
+                    "9 am",
+                    "--repeat",
+                    "every monday",
+                    "--owner",
+                    "both",
+                    "--agent",
+                    "acp:local",
+                    "--priority",
+                    "urgent",
+                    "--next",
+                    "Read the notes",
+                ],
+                Name::TasksCreate,
+                json!({"title":"Draft","area":"Work","due":"fri","time":"9 am","repeat":"every monday",
+                    "owner":"both","agent":"acp:local","priority":"urgent","next":"Read the notes"}),
+            ),
+            (
+                &["tasks", "edit", "7K2Q", "--area", "Work", "--state", "todo"],
+                Name::TasksUpdate,
+                json!({"task":"7K2Q","area":"Work","state":"ready"}),
+            ),
+            (
+                &["tasks", "cancel", "7K2Q"],
+                Name::TasksUpdate,
+                json!({"task":"7K2Q","state":"cancelled"}),
+            ),
+            (
+                &["tasks", "comment", "7K2Q", "-"],
+                Name::TasksComment,
+                json!({"task":"7K2Q","text":"From stdin\n"}),
+            ),
+            (
+                &["tasks", "link", "7K2Q", "https://example.org/"],
+                Name::TasksLink,
+                json!({"task":"7K2Q","url":"https://example.org/"}),
+            ),
+            (
+                &[
+                    "projects",
+                    "add",
+                    "Release",
+                    "--area",
+                    "Work",
+                    "--target",
+                    "next monday",
+                ],
+                Name::ProjectsCreate,
+                json!({"title":"Release","area":"Work","target":"next monday"}),
+            ),
+            (
+                &[
+                    "projects",
+                    "edit",
+                    "Release",
+                    "--state",
+                    "paused",
+                    "--start",
+                    "today",
+                    "--expect-revision",
+                    "2",
+                ],
+                Name::ProjectsUpdate,
+                json!({"project":"Release","state":"paused","start":"today","expect_revision":2}),
+            ),
+            (
+                &["spaces", "switch", "My area"],
+                Name::AreasSwitch,
+                json!({"area":"My area"}),
+            ),
+            (
+                &["inbox", "--kind", "results"],
+                Name::InboxList,
+                json!({"kind":"result"}),
+            ),
+        ] {
+            let Request::Call(call) = prepare_args(args, b"From stdin\n").unwrap() else {
+                panic!("expected a call");
+            };
+            assert_eq!(call.action, name.wire());
+            assert_eq!(call.params, expected);
+            assert!(name.parse(call.params).is_ok());
+        }
+        for target in ["inbox", "needs"] {
+            assert!(matches!(
+                prepare_args(&["open", target], b"").unwrap(),
+                Request::Open(target) if target == json!({"inbox":true})
+            ));
+        }
+        assert!(matches!(
+            prepare_args(&["watch","--topics","tasks,inbox"], b"").unwrap(),
+            Request::Watch(topics) if topics == ["tasks", "inbox"]
+        ));
+    }
+
+    #[test]
+    fn stage_three_parse_errors_precede_connection() {
+        for (args, message) in [
+            (
+                &["tasks", "edit", "7K2Q", "--state", "running"][..],
+                "Zephium sets that state itself",
+            ),
+            (
+                &["tasks", "edit", "7K2Q", "--state", "needs_you"],
+                "Zephium sets that state itself",
+            ),
+            (
+                &["tasks", "add", "Draft", "--agent", "acp:a/b"],
+                "choose codex",
+            ),
+            (&["inbox", "answer"], "unexpected argument"),
+        ] {
+            let error =
+                args::Cli::try_parse_from(std::iter::once("zephium").chain(args.iter().copied()))
+                    .err()
+                    .unwrap();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        for (args, stdin) in [
+            (
+                &["tasks", "link", "7K2Q", "javascript:alert(1)"][..],
+                &b""[..],
+            ),
+            (&["tasks", "comment", "7K2Q", "-"], &b"\xff"[..]),
+            (
+                &["tasks", "comment", "7K2Q", "-"],
+                &vec![b'x'; COMMENT_LIMIT + 1],
+            ),
+            (&["projects", "edit", "Release"], &b""[..]),
+        ] {
+            assert!(prepare_args(args, stdin).is_err());
+        }
+        assert!(prepare_args(&["add", &"é".repeat(1001)], b"").is_err());
     }
 }

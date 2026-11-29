@@ -86,12 +86,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
 
     let now = Timestamp::now();
     let today = Zoned::new(now, jiff::tz::TimeZone::system()).date();
-    let request = request::prepare(
-        cli.command,
-        cli.selected_space,
-        today,
-        &mut io::stdin().lock(),
-    )?;
+    let request = request::prepare(cli.command, cli.selected_area, &mut io::stdin().lock())?;
     let output = Output {
         json: cli.json,
         quiet: cli.quiet,

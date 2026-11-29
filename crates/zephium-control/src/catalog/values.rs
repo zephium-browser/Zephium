@@ -43,7 +43,46 @@ string_type!(
         && (s.len() < 26 || s.as_bytes()[0] <= b'7')
 );
 string_type!(Title, 1, 200, "^[\\s\\S]*$", any);
-string_type!(Next, 0, 500, "^[\\s\\S]*$", any);
+string_type!(Next, 0, 280, "^[^\\r\\n]*$", trimmed_line);
+string_type!(TaskTitle, 1, 1024, "^[\\s\\S]+$", |s: &str| s.len() <= 1024
+    && !s.trim().is_empty()
+    && !s.contains('\0'));
+string_type!(HomeName, 1, 1024, "^[^\\r\\n]+$", |s: &str| s.len() <= 1024
+    && trimmed_line(s));
+string_type!(ProjectGoal, 0, 1024, "^[^\\r\\n]*$", |s: &str| s.len()
+    <= 1024
+    && !s.chars().any(char::is_control));
+string_type!(ScheduleText, 1, 128, "^[^\\r\\n]+$", |s: &str| s.len()
+    <= 128
+    && trimmed_line(s));
+string_type!(CaptureText, 1, 2000, "^[\\s\\S]+$", |s: &str| s.len()
+    <= 2000
+    && !s.contains('\0')
+    && s.lines().next().is_some_and(|line| !line.trim().is_empty()));
+string_type!(TaskNotes, 0, 16384, "^[\\s\\S]*$", |s: &str| s.len()
+    <= 16384
+    && !s.contains('\0'));
+string_type!(CommentText, 1, 4000, "^[\\s\\S]+$", |s: &str| s.len()
+    <= 4000
+    && !s.contains('\0')
+    && !s.trim().is_empty());
+string_type!(LinkUrl, 1, 4096, "^[Hh][Tt][Tt][Pp][Ss]?://", |s: &str| {
+    s.len() <= 4096
+        && trimmed_line(s)
+        && s.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
+        && url::Url::parse(s).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+});
+
+fn trimmed_line(s: &str) -> bool {
+    s.trim() == s && !s.chars().any(char::is_control)
+}
 string_type!(Cursor, 1, 1024, "^[\\s\\S]*$", any);
 string_type!(NoteText, 0, 65536, "^[\\s\\S]*$", |s: &str| s.len()
     <= 65536);
@@ -109,7 +148,7 @@ impl<const M: u32, const D: u32> JsonSchema for Count<M, D> {
 pub enum DueChange {
     #[default]
     Unchanged,
-    Set(Option<Date>),
+    Set(Option<ScheduleText>),
 }
 impl DueChange {
     pub fn unchanged(&self) -> bool {
@@ -118,7 +157,7 @@ impl DueChange {
 }
 impl<'de> Deserialize<'de> for DueChange {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Option::<Date>::deserialize(d).map(Self::Set)
+        Option::<ScheduleText>::deserialize(d).map(Self::Set)
     }
 }
 

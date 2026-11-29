@@ -108,11 +108,11 @@ impl ScopeSet {
         }
     }
 
-    pub fn agent_session(task: Option<&str>) -> Self {
+    pub fn agent_session(home_task: Option<&str>) -> Self {
         use Scope::*;
         Self {
             global: BTreeSet::from([DeskRead, TasksRead, NotesRead, AgentsHandoff]),
-            bound: task.filter(|id| !id.is_empty()).map(|id| {
+            bound: home_task.filter(|id| !id.is_empty()).map(|id| {
                 (
                     id.to_owned(),
                     BTreeSet::from([TasksWrite, NotesWrite, DeskWrite, AgentsRead]),

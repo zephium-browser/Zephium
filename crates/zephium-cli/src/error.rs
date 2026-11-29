@@ -82,7 +82,9 @@ impl Failure {
     }
 
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        writeln!(out, "{}", self.message)?;
+        if !self.message.is_empty() {
+            writeln!(out, "{}", self.message)?;
+        }
         for candidate in &self.candidates {
             writeln!(out, "  {candidate}")?;
         }

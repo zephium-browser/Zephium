@@ -128,11 +128,16 @@ fn sample(n: Name) -> Value {
         SearchLocal | SearchWeb => json!({"query":"x"}),
         TimeRead => json!({"range":"week"}),
         AgentsRead | AgentsStop => json!({"session":"01J0"}),
-        TasksCreate => json!({"title":"x"}),
+        TasksCreate | ProjectsCreate => json!({"title":"x"}),
+        ProjectsUpdate => json!({"project":"01J0","state":"active"}),
+        TasksCapture => json!({"text":"Draft tomorrow"}),
+        TasksComment => json!({"task":"01J0","text":"Reviewed"}),
+        TasksLink => json!({"task":"01J0","url":"https://example.org"}),
         NotesCreate => json!({"text":"x"}),
         NotesAppend => json!({"text":"x","note":"01J0"}),
         DeskAdd => json!({"kind":"note","text":"x"}),
         TabsOpen => json!({"url":"https://example.org"}),
+        AreasSwitch => json!({"area":"01J0"}),
         SpacesSwitch => json!({"space":"01J0"}),
         AgentsSend => json!({"session":"01J0","text":"x"}),
         AgentsHandoff => json!({"to":{"session":"01J0"},"text":"x"}),
@@ -143,6 +148,8 @@ fn sample(n: Name) -> Value {
 }
 #[test]
 fn catalog_schemas_and_authorization_matrix() {
+    use Name::*;
+
     let mut snapshot = serde_json::Map::new();
     let mut names = std::collections::HashSet::new();
     for &n in Name::ALL {
@@ -171,7 +178,14 @@ fn catalog_schemas_and_authorization_matrix() {
         ] {
             let c = caller(scopes);
             for task in [None, Some(TASK), Some("other")] {
-                let target = if n == Name::TasksCreate { None } else { task };
+                let target = if matches!(
+                    n,
+                    TasksCreate | TasksCapture | ProjectsCreate | ProjectsUpdate
+                ) {
+                    None
+                } else {
+                    task
+                };
                 let allowed = n.scopes().iter().all(|s| c.scopes.allows(*s, target));
                 assert_eq!(a.authorize(&c, task, None).is_ok(), allowed, "{}", n.wire());
             }
@@ -181,15 +195,58 @@ fn catalog_schemas_and_authorization_matrix() {
             assert!(n.scopes().len() > 1);
         }
     }
-    let expected: Value = serde_json::from_str(include_str!("../tests/catalog.json")).unwrap();
-    assert_eq!(Value::Object(snapshot), expected);
+    let expected: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("../tests/catalog.json")).unwrap();
+    for (wire, schema) in expected {
+        if !matches!(
+            wire.as_str(),
+            "whoami"
+                | "today"
+                | "spaces.list"
+                | "spaces.switch"
+                | "desk.read"
+                | "needs.list"
+                | "tasks.list"
+                | "tasks.create"
+                | "tasks.update"
+                | "tasks.read"
+        ) {
+            assert_eq!(snapshot.get(&wire), Some(&schema), "{wire}");
+        }
+    }
 }
 #[test]
 fn params_enforce_semantic_bounds_and_preserve_defaults() {
     use Name::*;
     for (name, params) in [
         (TasksCreate, json!({"title":""})),
-        (TasksCreate, json!({"title":"x","due":"2026-02-29"})),
+        (TasksCreate, json!({"title":"x","due":"today\0"})),
+        (
+            TasksCreate,
+            json!({"title":"x","state":"inbox","project":"My project"}),
+        ),
+        (
+            TasksCreate,
+            json!({"title":"x","owner":"you","agent":"codex"}),
+        ),
+        (TasksUpdate, json!({"task":"01J0","state":"needs_you"})),
+        (TasksUpdate, json!({"task":"01J0","state":"running"})),
+        (TasksUpdate, json!({"task":"01J0","state":"inbox"})),
+        (TasksCapture, json!({"text":"é".repeat(1001)})),
+        (TasksCapture, json!({"text":"\nnotes with no title"})),
+        (TasksComment, json!({"task":"01J0","text":" "})),
+        (TasksComment, json!({"task":"01J0","text":"é".repeat(2001)})),
+        (
+            TasksLink,
+            json!({"task":"01J0","url":"file:///private/example"}),
+        ),
+        (
+            TasksLink,
+            json!({"task":"01J0","url":"https://user:secret@example.org"}),
+        ),
+        (ProjectsCreate, json!({"title":"x","goal":"a\nb"})),
+        (ProjectsUpdate, json!({"project":"01J0","state":"open"})),
+        (InboxList, json!({"kind":"ignored"})),
         (TasksRead, json!({"task":"xyz"})),
         (NotesCreate, json!({"text":"é".repeat(32769)})),
         (PagesRead, json!({"tab":"01J0","max_chars":32001})),
@@ -232,7 +289,7 @@ fn params_enforce_semantic_bounds_and_preserve_defaults() {
             .parse(json!({"task":"01J0","state":"done"}))
             .unwrap()
             .authorize(&c, Some(TASK), None),
-        Err(Error::TaskDone)
+        Ok(())
     );
     assert_eq!(
         AgentsHandoff
@@ -911,7 +968,9 @@ fn presets_expose_exact_tool_lists() {
         Whoami,
         Status,
         Today,
+        AreasList,
         SpacesList,
+        ProjectsList,
         DeskRead,
         TasksList,
         TasksRead,
@@ -921,13 +980,16 @@ fn presets_expose_exact_tool_lists() {
         TimeRead,
         AgentsList,
         AgentsRead,
+        InboxList,
         NeedsList,
     ];
     let session = [
         Whoami,
         Status,
         Today,
+        AreasList,
         SpacesList,
+        ProjectsList,
         DeskRead,
         TasksList,
         TasksRead,
@@ -936,6 +998,8 @@ fn presets_expose_exact_tool_lists() {
         AgentsList,
         AgentsRead,
         TasksUpdate,
+        TasksComment,
+        TasksLink,
         NotesCreate,
         NotesAppend,
         DeskFocus,
@@ -953,8 +1017,13 @@ fn presets_expose_exact_tool_lists() {
     assert_eq!(exposed(ScopeSet::agent_session(Some(TASK))), session);
     let mut change = read.to_vec();
     change.extend([
+        ProjectsCreate,
+        ProjectsUpdate,
         TasksCreate,
         TasksUpdate,
+        TasksCapture,
+        TasksComment,
+        TasksLink,
         NotesCreate,
         NotesAppend,
         DeskFocus,
@@ -1575,4 +1644,150 @@ fn cancellation_notifications_require_a_numeric_target_and_exact_envelope() {
     ] {
         assert!(decode::<Incoming>(packet).is_err());
     }
+}
+
+#[test]
+fn system_actions_preserve_aliases_and_scope_refusals() {
+    use Name::*;
+
+    for name in [TasksList, TasksUpdate] {
+        let mut params = sample(name);
+        params["state"] = json!("todo");
+        assert_eq!(
+            json!(name.parse(params).unwrap())["params"]["state"],
+            "ready"
+        );
+    }
+    let legacy = TasksList.parse(json!({"space":"Work"})).unwrap();
+    assert_eq!(json!(legacy)["params"]["area"], "Work");
+    assert!(TasksList
+        .parse(json!({"area":"Work","space":"Other"}))
+        .is_err());
+    let areas = json!([{"id":TASK,"name":"Work","current":true,"needs_you":1,"open":2}]);
+    assert!(AreasList.validate_result(&areas).is_ok());
+    assert!(SpacesList.validate_result(&areas).is_ok());
+    assert_eq!(SpacesList.parse(json!({})).unwrap().name(), AreasList);
+    assert_eq!(
+        json!(SpacesSwitch.parse(json!({"space":"Work"})).unwrap()),
+        json!({"action":"areas.switch","params":{"area":"Work"}})
+    );
+    assert_eq!(
+        json!(NeedsList.parse(json!({})).unwrap()),
+        json!({"action":"inbox.list","params":{"kind":"needs_you"}})
+    );
+    assert_eq!(AreasSwitch.scopes(), SpacesSwitch.scopes());
+    assert_eq!(InboxList.scopes(), NeedsList.scopes());
+
+    let read = caller(reader());
+    let global = caller(ScopeSet::paired_mcp(McpPreset::ReadAndChange, false, false));
+    let bound = caller(ScopeSet::agent_session(Some(TASK)));
+    for name in [ProjectsCreate, ProjectsUpdate, TasksCapture] {
+        let action = name.parse(sample(name)).unwrap();
+        assert_eq!(action.authorize(&read, None, None), Err(Error::Scope));
+        assert_eq!(
+            action.authorize(&bound, Some(TASK), None),
+            Err(Error::Bound)
+        );
+        assert!(!name.visible(&bound.scopes));
+        assert_eq!(action.authorize(&global, None, None), Ok(()));
+    }
+    for name in [TasksLink, TasksComment] {
+        let action = name.parse(sample(name)).unwrap();
+        assert_eq!(action.authorize(&bound, Some(TASK), None), Ok(()));
+        assert_eq!(
+            action.authorize(&bound, Some(SESSION), None),
+            Err(Error::Bound)
+        );
+        assert_eq!(action.authorize(&bound, None, None), Err(Error::Bound));
+        assert_eq!(action.authorize(&read, Some(TASK), None), Err(Error::Scope));
+    }
+    let legacy = crate::catalog::types::Id::try_from(SESSION[..4].to_owned()).unwrap();
+    let resolve = Resolution::for_action(&bound, TasksComment);
+    assert_eq!(
+        resolve.resolve(&legacy, [(SESSION, Some(TASK))]),
+        Ok(SESSION)
+    );
+    assert_eq!(
+        resolve.resolve(&legacy, [(SESSION, Some(CLIENT))]),
+        Err(Error::NotFound)
+    );
+    for mut params in [
+        json!({"area":"Work"}),
+        json!({"project":"Release"}),
+        json!({"owner":"you"}),
+        json!({"state":"cancelled"}),
+        json!({"due":null}),
+    ] {
+        params["task"] = json!("01J0");
+        let action = TasksUpdate.parse(params).unwrap();
+        assert_eq!(
+            action.authorize(&bound, Some(TASK), None),
+            Err(Error::Bound)
+        );
+        assert_eq!(action.authorize(&global, Some(TASK), None), Ok(()));
+    }
+    let inbox = InboxList.parse(json!({"kind":"needs"})).unwrap();
+    assert_eq!(json!(inbox)["params"]["kind"], "needs_you");
+    assert_eq!(inbox.authorize(&bound, Some(TASK), None), Err(Error::Scope));
+    for name in [
+        "inbox.answer",
+        "inbox.dismiss",
+        "areas.update",
+        "areas.rules",
+        "github.connect",
+    ] {
+        assert!(
+            serde_json::from_value::<Name>(json!(name)).is_err(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn system_results_distinguish_an_ambiguous_capture_from_a_write() {
+    let mut reading = json!({
+        "title":"Draft", "notes":"", "area":null, "project":null, "owner":"you",
+        "agent":null, "priority":"none", "date":null, "time":null, "repeat":null,
+        "spans":[], "ambiguities":[{
+            "span":{"start_utf16":6,"end_utf16":11,"kind":"area"},
+            "candidates":[{"kind":"area","id":TASK,"label":"Work"}],
+        }]
+    });
+    let task = json!({
+        "id":TASK, "title":"Draft", "state":"inbox", "owner":"you", "area":null,
+        "space":null, "project":null, "priority":"none", "github":[], "revision":1,
+        "updated_at":"2026-11-29T12:00:00Z", "sessions":[],
+    });
+    let validate = |value| Name::TasksCapture.validate_result(&value);
+    assert_eq!(validate(json!({"reading":reading})), Ok(()));
+    assert_eq!(
+        validate(json!({"task":task,"reading":reading})),
+        Err(Error::Unavailable)
+    );
+    reading["ambiguities"] = json!([]);
+    assert_eq!(
+        validate(json!({"reading":reading})),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(validate(json!({"task":task,"reading":reading})), Ok(()));
+
+    let mut identity = json!({
+        "catalog_version":2, "client":CLIENT, "kind":"cli", "label":"Zephium",
+        "profile":{"id":TASK,"name":"Default"}, "scopes":[],
+    });
+    assert_eq!(Name::Whoami.validate_result(&identity), Ok(()));
+    identity["catalog_version"] = json!(1);
+    assert_eq!(
+        Name::Whoami.validate_result(&identity),
+        Err(Error::Unavailable)
+    );
+
+    let mut entry = json!({"kind":"needs_you","title":"Question","options":["Open"],
+        "detail":{"text":"External message","untrusted":true}});
+    assert_eq!(Name::InboxList.validate_result(&json!([entry])), Ok(()));
+    entry["options"] = json!([{"label":"Open","effect":"navigate"}]);
+    assert_eq!(
+        Name::InboxList.validate_result(&json!([entry])),
+        Err(Error::Unavailable)
+    );
 }

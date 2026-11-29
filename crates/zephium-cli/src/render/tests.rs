@@ -6,7 +6,7 @@ fn task_output_at_80_and_120_columns() {
     let result = json!({"tasks":[
         {"id":"7K2Q1234","state":"running","title":"Fix login redirect","owner":"agent","due":"2025-12-03"},
         {"id":"9D1M1234","state":"needs_you","title":"Review the pricing page copy before sending the final changes to the launch team","owner":"agent"},
-        {"id":"3FA01234","state":"todo","title":"Book flights 東京","owner":"you","due":"2025-12-05"}
+        {"id":"3FA01234","state":"ready","title":"Book flights 東京","owner":"you","due":"2025-12-05"}
     ]});
     for (width, expected) in [
         (80, include_str!("tasks-80.txt")),
@@ -51,4 +51,43 @@ fn ids_remain_distinct_for_ulids_created_at_the_same_time() {
     assert_eq!(list_id(&result[0], &result), "01J0123456X");
     assert_eq!(list_id(&result[1], &result), "01J0123456A");
     assert_eq!(list_id(&result[2], &result), "01J1");
+}
+
+#[test]
+fn renders_today_in_rust_section_order_and_inbox_as_read_only() {
+    let human = Human {
+        width: 100,
+        color: false,
+        today: "2026-11-29".parse().unwrap(),
+        now: "2026-11-29T12:00:00Z".parse().unwrap(),
+    };
+    let today = json!({"needs_you":1,"sections":[
+        {"key":"overdue","total":1,"rows":[{"id":"1111","title":"Call","state":"ready","owner":"you"}]},
+        {"key":"today","total":1,"rows":[{"id":"7K2Q1234","title":"Draft","state":"ready","owner":"both"}]},
+        {"key":"finished","total":3,"rows":[{"id":"9D1M1234","title":"Review","state":"done","owner":"agent"}]},
+        {"key":"ready","total":1,"rows":[{"id":"2222","title":"Send","state":"ready","owner":"you"}]},
+    ]});
+    for width in [40, 120] {
+        let mut out = Vec::new();
+        Human { width, ..human }
+            .render("today", &today, &mut out)
+            .unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(rendered.starts_with("Sunday 29 November\n1 decision in Inbox\nOverdue\n"));
+        assert!(rendered.find("Draft").unwrap() < rendered.find("Finished for you").unwrap());
+        assert!(rendered.contains("2 more\nReady\n"));
+        assert!(rendered.lines().all(|line| line.width() <= width));
+        if width == 120 {
+            assert!(rendered.contains("you + agent"));
+        }
+    }
+
+    let inbox = json!([{"kind":"needs_you","title":"Review","detail":{
+        "text":"From GitHub\u{1b}[2J","untrusted":true},"options":["Open","Dismiss"]}]);
+    let mut out = Vec::new();
+    human.render("inbox.list", &inbox, &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Needs you · Review\n  Untrusted text · From GitHub�[2J\n  Open · Dismiss\nAnswer in Zephium\n"
+    );
 }

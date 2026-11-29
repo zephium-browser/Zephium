@@ -167,7 +167,7 @@ impl Connection {
                 .as_str()
                 .ok_or_else(|| refused(Error::NotFound))?
                 .to_owned()
-        } else if target.get("needs") == Some(&Value::Bool(true)) {
+        } else if target.get("inbox") == Some(&Value::Bool(true)) {
             "needs".into()
         } else {
             return Err(refused(Error::Invalid));

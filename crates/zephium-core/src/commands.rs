@@ -459,6 +459,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Window,
     ),
     command(
+        "tool.inbox",
+        "Inbox",
+        split("CmdOrCtrl+Shift+I", "Ctrl+Shift+X"),
+        Group::Window,
+    ),
+    command(
         "tool.time",
         "Time",
         split("CmdOrCtrl+Shift+U", "Ctrl+Shift+F"),
@@ -650,6 +656,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::Global,
     ),
     command(
+        "capture.task",
+        "Capture a task from anywhere",
+        Keys::NONE,
+        Group::Global,
+    ),
+    command(
         "theme.system",
         "Appearance: System",
         Keys::NONE,
@@ -702,7 +714,7 @@ pub fn feature_of(id: &str) -> Option<&'static str> {
         "work.dictate" | "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
         "desk.agent.start" => Some("ai"),
-        "tool.tasks" | "browser.tasks" => Some("tasks"),
+        "tool.tasks" | "browser.tasks" | "tool.inbox" | "capture.task" => Some("tasks"),
         "tool.time" | "browser.time" | "settings.focus" => Some("time"),
         id if id.starts_with("focus.") => Some("time"),
         _ => None,
@@ -1114,7 +1126,7 @@ mod tests {
         for id in ["tool.notes", "browser.notes", "note.new"] {
             assert_eq!(feature_of(id), Some("notes"));
         }
-        for id in ["tool.tasks", "browser.tasks"] {
+        for id in ["tool.tasks", "browser.tasks", "tool.inbox", "capture.task"] {
             assert_eq!(feature_of(id), Some("tasks"));
         }
         for id in ["tool.time", "browser.time"] {
@@ -1122,5 +1134,15 @@ mod tests {
         }
         assert_eq!(feature_of("tab.new"), None);
         assert_eq!(feature_of("tool.bookmarks"), None);
+    }
+
+    #[test]
+    fn inbox_has_platform_keys_and_global_capture_is_unbound() {
+        let inbox = get("tool.inbox").unwrap();
+        assert_eq!(inbox.keys.on(Platform::Mac), Some("CmdOrCtrl+Shift+I"));
+        assert_eq!(inbox.keys.on(Platform::Other), Some("Ctrl+Shift+X"));
+        let capture = get("capture.task").unwrap();
+        assert_eq!(capture.group, Group::Global);
+        assert_eq!(capture.keys, Keys::NONE);
     }
 }

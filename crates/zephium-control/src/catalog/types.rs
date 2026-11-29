@@ -11,25 +11,75 @@ macro_rules! record {
     }
 }
 macro_rules! choices {
-    ($name:ident { $($variant:ident),* }) => {
+    ($name:ident { $($(#[$attr:meta])* $variant:ident),* }) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(rename_all="snake_case")]
-        pub enum $name { $($variant),* }
+        pub enum $name { $($(#[$attr])* $variant),* }
     }
 }
 choices!(TaskState {
-    Todo,
+    Inbox,
+    #[serde(alias = "todo")]
+    Ready,
     Running,
-    NeedsYou,
     Waiting,
-    Done
+    NeedsYou,
+    Done,
+    Cancelled
 });
 choices!(EditableState {
-    Todo,
+    #[serde(alias = "todo")]
+    Ready,
     Waiting,
+    Done,
+    Cancelled
+});
+choices!(InitialTaskState {
+    Inbox,
+    #[serde(alias = "todo")]
+    Ready
+});
+choices!(Owner { You, Agent, Both });
+choices!(Priority {
+    None,
+    Low,
+    Medium,
+    High,
+    Urgent
+});
+choices!(TaskView {
+    Today,
+    Upcoming,
+    Inbox,
+    Agents
+});
+choices!(ProjectState {
+    Planned,
+    Active,
+    Paused,
     Done
 });
-choices!(Owner { You, Agent });
+choices!(GithubState {
+    Open,
+    Closed,
+    Merged
+});
+choices!(InboxKind {
+    #[serde(alias = "needs")]
+    NeedsYou,
+    #[serde(alias = "results")]
+    Result,
+    #[serde(alias = "updates")]
+    Update,
+    #[serde(alias = "captures")]
+    Capture
+});
+choices!(TodayKey {
+    Overdue,
+    Today,
+    Finished,
+    Ready
+});
 choices!(SearchKind {
     Task,
     Note,
@@ -68,7 +118,13 @@ record!(Task {
     title: String,
     state: TaskState,
     owner: Owner,
-    space: String,
+    area: Option<String>,
+    space: Option<String>,
+    project: Option<String>,
+    priority: Priority,
+    #[serde(skip_serializing_if = "Option::is_none")] time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] repeat: Option<String>,
+    github: Vec<GithubLink>,
     #[serde(skip_serializing_if = "Option::is_none")] due: Option<Date>,
     #[serde(skip_serializing_if = "Option::is_none")] next: Option<String>,
     revision: u64,
@@ -80,7 +136,13 @@ record!(TaskDetail {
     title: String,
     state: TaskState,
     owner: Owner,
-    space: String,
+    area: Option<String>,
+    space: Option<String>,
+    project: Option<String>,
+    priority: Priority,
+    #[serde(skip_serializing_if = "Option::is_none")] time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] repeat: Option<String>,
+    github: Vec<GithubLink>,
     #[serde(skip_serializing_if = "Option::is_none")] due: Option<Date>,
     #[serde(skip_serializing_if = "Option::is_none")] next: Option<String>,
     revision: u64,
@@ -90,6 +152,10 @@ record!(TaskDetail {
     notes: Vec<Note>,
     pages: Vec<Page>,
     sessions: Vec<Session>,
+});
+record!(GithubLink {
+    url: LinkUrl,
+    state: Option<GithubState>,
 });
 record!(Step {
     title: String,
@@ -164,6 +230,7 @@ record!(Profile {
     name: String,
 });
 record!(Identity {
+    #[schemars(range(min = 2, max = 2))] catalog_version: u32,
     client: String,
     kind: ClientKind,
     label: String,
@@ -181,23 +248,42 @@ record!(Status {
     due_today: u32,
 });
 record!(Today {
-    running: Vec<Task>,
-    needs_you: Vec<Need>,
-    due: Vec<Task>,
-    finished: Vec<Task>,
-    #[serde(skip_serializing_if = "Option::is_none")] time: Option<Time>,
+    sections: Vec<TodaySection>,
+    needs_you: u32,
 });
-record!(Need {
-    id: String,
-    kind: String,
-    summary: String,
+record!(TodaySection {
+    key: TodayKey,
+    total: u32,
+    rows: Vec<Task>,
+});
+record!(InboxEntry {
+    kind: InboxKind,
+    title: String,
+    detail: InboxDetail,
     #[serde(skip_serializing_if = "Option::is_none")] task: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] area: Option<String>,
+    options: Vec<String>,
 });
-record!(Space {
+record!(InboxDetail {
+    text: String,
+    untrusted: bool,
+});
+record!(Area {
     id: String,
     name: String,
     current: bool,
+    needs_you: u32,
+    open: u32,
+});
+record!(Project {
+    id: String,
+    area: String,
+    title: String,
+    goal: String,
+    state: ProjectState,
+    #[serde(skip_serializing_if = "Option::is_none")] start: Option<Date>,
+    #[serde(skip_serializing_if = "Option::is_none")] target: Option<Date>,
+    revision: u64,
 });
 record!(Time {
     range: TimeRange,
@@ -257,7 +343,9 @@ record!(SelectSpace {
     #[serde(skip_serializing_if = "Option::is_none")] space: Option<Id>,
 });
 record!(ListTasks {
-    #[serde(skip_serializing_if = "Option::is_none")] space: Option<Id>,
+    #[serde(alias = "space", skip_serializing_if = "Option::is_none")] area: Option<HomeName>,
+    #[serde(skip_serializing_if = "Option::is_none")] project: Option<HomeName>,
+    #[serde(skip_serializing_if = "Option::is_none")] view: Option<TaskView>,
     #[serde(skip_serializing_if = "Option::is_none")] state: Option<TaskState>,
     #[serde(skip_serializing_if = "Option::is_none")] owner: Option<Owner>,
     #[serde(default)] limit: Count<100,50>,
@@ -290,19 +378,145 @@ record!(ReadAgent {
     #[serde(default)] last: Count<50,20>,
 });
 record!(CreateTask {
-    title: Title,
-    #[serde(skip_serializing_if = "Option::is_none")] space: Option<Id>,
+    title: TaskTitle,
+    #[serde(alias = "space", skip_serializing_if = "Option::is_none")] area: Option<HomeName>,
+    #[serde(skip_serializing_if = "Option::is_none")] project: Option<HomeName>,
     #[serde(skip_serializing_if = "Option::is_none")] next: Option<Next>,
-    #[serde(skip_serializing_if = "Option::is_none")] due: Option<Date>,
+    #[serde(skip_serializing_if = "Option::is_none")] time: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] repeat: Option<ScheduleText>,
     #[serde(skip_serializing_if = "Option::is_none")] owner: Option<Owner>,
+    #[serde(skip_serializing_if = "Option::is_none")] agent: Option<Provider>,
+    #[serde(skip_serializing_if = "Option::is_none")] priority: Option<Priority>,
+    #[serde(skip_serializing_if = "Option::is_none")] notes: Option<TaskNotes>,
+    #[serde(skip_serializing_if = "Option::is_none")] due: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] state: Option<InitialTaskState>,
 });
 record!(UpdateTask {
     task: Id,
-    #[serde(skip_serializing_if = "Option::is_none")] title: Option<Title>,
+    #[serde(skip_serializing_if = "Option::is_none")] title: Option<TaskTitle>,
+    #[serde(alias = "space", skip_serializing_if = "Option::is_none")] area: Option<HomeName>,
+    #[serde(skip_serializing_if = "Option::is_none")] project: Option<HomeName>,
     #[serde(skip_serializing_if = "Option::is_none")] next: Option<Next>,
-    #[serde(default, skip_serializing_if = "DueChange::unchanged")] #[schemars(with = "Option<Date>")] due: DueChange,
+    #[serde(skip_serializing_if = "Option::is_none")] time: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] repeat: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] owner: Option<Owner>,
+    #[serde(skip_serializing_if = "Option::is_none")] agent: Option<Provider>,
+    #[serde(skip_serializing_if = "Option::is_none")] priority: Option<Priority>,
+    #[serde(skip_serializing_if = "Option::is_none")] notes: Option<TaskNotes>,
+    #[serde(default, skip_serializing_if = "DueChange::unchanged")] #[schemars(with = "Option<ScheduleText>")] due: DueChange,
     #[serde(skip_serializing_if = "Option::is_none")] state: Option<EditableState>,
     #[serde(skip_serializing_if = "Option::is_none")] expect_revision: Option<u64>,
+});
+record!(CaptureTask { text: CaptureText });
+record!(CommentTask {
+    task: Id,
+    text: CommentText
+});
+record!(LinkTask {
+    task: Id,
+    url: LinkUrl
+});
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CaptureResult {
+    Applied { task: Box<Task>, reading: Reading },
+    Ambiguous { reading: Reading },
+}
+record!(Reading {
+    title: String,
+    notes: String,
+    area: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] area_name: Option<String>,
+    project: Option<String>,
+    owner: Owner,
+    agent: Option<CaptureAgent>,
+    priority: Priority,
+    date: Option<Date>,
+    time: Option<String>,
+    repeat: Option<CaptureRepeat>,
+    spans: Vec<CaptureSpan>,
+    ambiguities: Vec<CaptureAmbiguity>,
+});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureAgent {
+    Selected(CaptureAgentSelection),
+    NeedsAgent,
+}
+record!(CaptureAgentSelection {
+    provider: AgentProvider,
+    acp_agent: Option<String>,
+    model: Option<String>,
+    folder: Option<String>,
+});
+record!(CaptureRepeat {
+    every: u16,
+    unit: RepeatUnit,
+    weekdays: u8,
+    month_day: Option<u8>,
+    from: RepeatFrom,
+    until: Option<Date>,
+});
+choices!(RepeatUnit {
+    Day,
+    Week,
+    Month,
+    Year
+});
+choices!(RepeatFrom { Due, Completion });
+choices!(SpanKind {
+    Area,
+    Project,
+    Owner,
+    Priority,
+    Date,
+    Time,
+    Repeat
+});
+record!(CaptureSpan {
+    start_utf16: u16,
+    end_utf16: u16,
+    kind: SpanKind,
+});
+record!(CaptureAmbiguity {
+    span: CaptureSpan,
+    candidates: Vec<HomeCandidate>,
+});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HomeCandidate {
+    Area {
+        id: String,
+        label: String,
+    },
+    Project {
+        id: String,
+        area: String,
+        label: String,
+    },
+}
+
+record!(ListProjects {
+    #[serde(skip_serializing_if = "Option::is_none")] area: Option<HomeName>,
+});
+record!(CreateProject {
+    title: TaskTitle,
+    #[serde(skip_serializing_if = "Option::is_none")] area: Option<HomeName>,
+    #[serde(skip_serializing_if = "Option::is_none")] goal: Option<ProjectGoal>,
+    #[serde(skip_serializing_if = "Option::is_none")] target: Option<ScheduleText>,
+});
+record!(UpdateProject {
+    project: HomeName,
+    #[serde(skip_serializing_if = "Option::is_none")] title: Option<TaskTitle>,
+    #[serde(skip_serializing_if = "Option::is_none")] goal: Option<ProjectGoal>,
+    #[serde(skip_serializing_if = "Option::is_none")] state: Option<ProjectState>,
+    #[serde(skip_serializing_if = "Option::is_none")] start: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] target: Option<ScheduleText>,
+    #[serde(skip_serializing_if = "Option::is_none")] expect_revision: Option<u64>,
+});
+record!(ListInbox {
+    #[serde(skip_serializing_if = "Option::is_none")] kind: Option<InboxKind>,
 });
 record!(CreateNote {
     text: NoteText,
@@ -324,7 +538,11 @@ record!(OpenTab {
     #[serde(default = "background_default")] background: bool,
     #[serde(skip_serializing_if = "Option::is_none")] task: Option<Id>,
 });
-record!(SwitchSpace { space: Id });
+record!(SwitchArea {
+    #[serde(alias = "space")]
+    area: HomeName
+});
+record!(SwitchSpace { space: HomeName });
 record!(SearchWeb {
     query: Title,
     #[serde(skip_serializing_if = "Option::is_none")] space: Option<Id>,
