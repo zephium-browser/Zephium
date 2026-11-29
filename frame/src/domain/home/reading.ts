@@ -1,5 +1,5 @@
 import { addressShaped, fitDate } from "./admit-map";
-import { clean, MAX_LABEL, MAX_TEXT } from "./model";
+import { clean, fitPicture, MAX_LABEL, MAX_TEXT, type Picture } from "./model";
 import type { MapBlock, MapReading, MapRun } from "$shared/ipc/bindings";
 
 export type Run = {
@@ -171,4 +171,29 @@ function admitBlock(
     default:
       return null;
   }
+}
+
+const READING_IMAGE =
+  /^(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/reading\/([0-9a-f]{16})\/([0-9a-f]{16})\/(0|[1-9]\d?)$/u;
+
+/**
+ * The address native serves a reading's picture at, admitted only as the
+ * very one asked for: the same search, destination and canonical index,
+ * with no query. Any other address native names is a picture it holds.
+ */
+export function admitReadingImage(
+  value: unknown,
+  search: string,
+  id: string,
+  index: number,
+): Picture | null {
+  if (typeof value !== "string" || value.length > 160) return fitPicture(value);
+  const parts = READING_IMAGE.exec(value);
+  if (!parts) return fitPicture(value);
+  return parts[1] === search &&
+    parts[2] === id &&
+    Number(parts[3]) === index &&
+    index < READING.images
+    ? value
+    : null;
 }
