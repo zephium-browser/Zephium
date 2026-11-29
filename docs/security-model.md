@@ -2191,6 +2191,10 @@ updates mitigate some of these risks but do not remove them.
 - [ ] This document is updated when a guarantee or accepted platform limitation
       changes.
 
+### Person-started desk agent sessions
+
+The main frame admits a session for the active regular profile and Space, a linked task area, and a trusted local folder. The installed provider runs with the operating-system user’s authority, including project hooks. Full access requires explicit confirmation. Each session grant scopes task writes to its linked area. Browser access starts off and the person can revoke it while the session runs. Control requests to start or stop a session and proposed handoffs wait for the person’s decision. Stop, profile deletion and shutdown revoke the session grant.
+
 ### Work Computer capability gate
 
 Bounded file text, tool arguments, copied review inputs and command output are also checked for recognized credential and private-key shapes before model disclosure or evidence persistence. Matching content is withheld with a fixed refusal; matching names are excluded from listings and searches. This heuristic does not identify arbitrary secrets.

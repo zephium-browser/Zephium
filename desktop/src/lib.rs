@@ -1175,7 +1175,9 @@ impl ShutdownCoordinator {
             let operations = work.operations.clone();
             let coordinator = self.clone();
             tauri::async_runtime::spawn(async move {
-                if !operations.shutdown().await {
+                let (work_clean, agents_clean) =
+                    tokio::join!(operations.shutdown(), agent_sessions::shutdown(&app));
+                if !work_clean || !agents_clean {
                     coordinator.terminal_failure.store(true, Ordering::Release);
                     diagnostic!("shutdown: Work operation cleanup was not proven");
                 }
@@ -1183,7 +1185,13 @@ impl ShutdownCoordinator {
             });
             return;
         }
-        self.request_after_work(app, shell, deadline);
+        let coordinator = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if !agent_sessions::shutdown(&app).await {
+                coordinator.terminal_failure.store(true, Ordering::Release);
+            }
+            coordinator.request_after_work(app, shell, deadline);
+        });
     }
 
     fn request_after_work(
@@ -1987,6 +1995,33 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     let builder = agent_sessions::register_types(tauri_specta::Builder::<tauri::Wry>::new());
     control::register_types(builder)
         .commands(collect_commands![
+            agent_sessions::agents_providers,
+            agent_sessions::agents_pick_folder,
+            agent_sessions::agents_trust_folder,
+            agent_sessions::agents_sessions,
+            agent_sessions::agents_needs,
+            agent_sessions::agents_start,
+            agent_sessions::agents_send,
+            agent_sessions::agents_discover,
+            agent_sessions::agents_preview,
+            agent_sessions::agents_continue,
+            agent_sessions::agents_interrupt,
+            agent_sessions::agents_stop,
+            agent_sessions::agents_restart,
+            agent_sessions::agents_answer,
+            agent_sessions::agents_configure,
+            agent_sessions::agents_browser_access,
+            agent_sessions::agents_rename,
+            agent_sessions::agents_items,
+            agent_sessions::agents_resolve_handoff,
+            agent_sessions::agents_pairs,
+            agent_sessions::agents_pair_save,
+            agent_sessions::agents_pair_start,
+            agent_sessions::agents_pair_pause,
+            agent_sessions::agents_pair_resume,
+            agent_sessions::agents_acp_add,
+            agent_sessions::agents_acp_remove,
+            agent_sessions::agents_focus,
             work_product::work_call,
             work_product::work_save_calendar,
             work_product::work_edit_draft,
@@ -2276,6 +2311,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             mini::mini_space_menu
         ])
         .events(collect_events![
+            agent_sessions::SessionListChanged,
+            agent_sessions::SessionTilesChanged,
+            agent_sessions::SessionNeedsChanged,
             keymap::KeymapChanged,
             browser_import::ImportJobView,
             WorkEnvironmentChanged,
@@ -8032,6 +8070,9 @@ fn finish_browser_setup(
     });
     let cleanup_app = app.clone();
     let profile_cleanup = zephium_app::profile_cleanup::CleanupWorker::start(move |profile| {
+        if !agent_sessions::retire(&cleanup_app, profile) {
+            return false;
+        }
         #[cfg(feature = "work-product")]
         {
             let Some(connections) = zephium_app::work_connections::store::shared() else {
@@ -8106,6 +8147,7 @@ fn finish_browser_setup(
         );
         return Err(error.into());
     }
+    agent_sessions::install(app, store.clone(), &data_dir, &shell);
     let public_routes = {
         let routes = zephium_public_fetch::RouteSource::new(tauri::async_runtime::handle().inner());
         let reported = routes.clone();
