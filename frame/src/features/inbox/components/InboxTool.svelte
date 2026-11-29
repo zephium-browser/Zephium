@@ -20,16 +20,17 @@
   import InboxGroup from "./InboxGroup.svelte";
   import InboxItem from "./InboxItem.svelte";
 
-  let { session, profile }: { session: InboxSession; profile: string } = $props();
+  let {
+    session,
+    profile,
+    onopentask,
+  }: { session: InboxSession; profile: string; onopentask?: (task: string) => void } = $props();
 
   const triage = untrack(
     () =>
       new InboxTriage(session, new LazyTaskWrites(profile), {
         openTask(task) {
-          // The Tasks panel opens on the task; its model loads with it.
-          void import("$domain/tasks")
-            .then(({ taskSession }) => taskSession(profile, "sidebar").load(task))
-            .catch(() => {});
+          onopentask?.(task);
           tools.open("tasks");
         },
         openPage(url) {

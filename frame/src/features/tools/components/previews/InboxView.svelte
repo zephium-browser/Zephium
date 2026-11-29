@@ -3,6 +3,7 @@
   import { InboxSession } from "$domain/inbox";
   import { tabs } from "$domain/tabs";
   import { loadInboxTool } from "$features/inbox";
+  import { revealTask } from "$features/tasks";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
   import type { PanelHostProps } from "../tool-views";
@@ -44,6 +45,7 @@
       >{#snippet children(Inbox)}<Inbox
           session={current}
           profile={props.profile}
+          onopentask={(task: string) => revealTask(props.profile, task)}
         />{/snippet}</LazyView
     >{:else}<p class="private" role="status" tabindex="-1" data-tool-focus>
       {m.inbox_private()}
