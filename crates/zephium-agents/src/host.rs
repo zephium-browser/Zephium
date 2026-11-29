@@ -122,13 +122,23 @@ impl Drop for Output {
 
 #[derive(Clone)]
 pub struct AgentHost {
+    archive: Option<Arc<dyn ItemArchive>>,
     sessions: Arc<Mutex<Sessions>>,
     output: Option<Arc<Output>>,
+    native: Option<Arc<runtime::Runtime>>,
 }
 
 impl AgentHost {
     pub fn new(config: HostConfig, events: mpsc::Sender<HostEvent>) -> Self {
         let sessions: Arc<Mutex<Sessions>> = Arc::default();
+        let native = if let HostConfig::Native(settings) = &config {
+            Some(Arc::new(runtime::Runtime::new(
+                settings.clone(),
+                events.clone(),
+            )))
+        } else {
+            None
+        };
         let output = (config == HostConfig::Fake).then(|| {
             let (tx, mut rx) = mpsc::channel::<Batch>(LIVE_LIMIT);
             let state = Arc::clone(&sessions);
@@ -162,10 +172,40 @@ impl AgentHost {
                 worker: worker.abort_handle(),
             })
         });
-        Self { sessions, output }
+        Self {
+            archive: None,
+            sessions,
+            output,
+            native,
+        }
+    }
+
+    pub fn with_archive(mut self, archive: Arc<dyn ItemArchive>) -> Self {
+        self.archive = Some(archive);
+        self
+    }
+    pub fn session_for_native(&self, provider: &Provider, native: &NativeId) -> Option<SessionId> {
+        self.native.as_ref()?.session_for_native(provider, native)
+    }
+    pub async fn sign_in(
+        &self,
+        provider: Provider,
+        auth_url: tokio::sync::oneshot::Sender<String>,
+    ) -> Result<(), Failure> {
+        self.native
+            .as_ref()
+            .ok_or(Failure::NotInstalled)?
+            .sign_in(provider, auth_url)
+            .await
+    }
+    pub fn diagnostics(&self, id: &SessionId) -> Option<SessionDiagnostics> {
+        self.native.as_ref()?.diagnostics(id)
     }
 
     pub async fn providers(&self, _refresh: bool) -> Vec<ProviderStatus> {
+        if let Some(rt) = &self.native {
+            return rt.providers(_refresh).await;
+        }
         if self.output.is_none() {
             return Vec::new();
         }
@@ -190,6 +230,14 @@ impl AgentHost {
     }
 
     pub async fn start(&self, spec: StartSpec) -> Result<(), StartRefusal> {
+        if let Some(rt) = &self.native {
+            let last = self
+                .archive
+                .as_ref()
+                .and_then(|a| a.page(&spec.id, None, 1).pop())
+                .map_or(0, |i| i.seq);
+            return rt.start(spec, last).await;
+        }
         let output = self.output.as_ref().ok_or(StartRefusal::Unavailable)?;
         let Launch::New { prompt } = spec.launch else {
             return Err(StartRefusal::Unavailable);
@@ -237,6 +285,9 @@ impl AgentHost {
         id: &SessionId,
         input: TurnInput,
     ) -> Result<SendDisposition, SessionRefusal> {
+        if let Some(rt) = &self.native {
+            return rt.send(id, input);
+        }
         let mut state = self.sessions.lock().expect("session lock");
         let focused = state.focus.as_ref() == Some(id);
         let session = state.live.get_mut(id).ok_or(SessionRefusal::NotFound)?;
@@ -272,6 +323,9 @@ impl AgentHost {
     }
 
     pub fn interrupt(&self, id: &SessionId) -> Result<(), SessionRefusal> {
+        if let Some(rt) = &self.native {
+            return rt.interrupt(id);
+        }
         self.unsupported(id)
     }
 
@@ -281,14 +335,23 @@ impl AgentHost {
         _request: &RequestId,
         _answer: Answer,
     ) -> Result<(), SessionRefusal> {
+        if let Some(rt) = &self.native {
+            return rt.answer(id, _request, _answer);
+        }
         self.unsupported(id)
     }
 
     pub fn configure(&self, id: &SessionId, _change: ConfigChange) -> Result<(), SessionRefusal> {
+        if let Some(rt) = &self.native {
+            return rt.configure(id, _change);
+        }
         self.unsupported(id)
     }
 
     pub async fn stop(&self, id: &SessionId) {
+        if let Some(rt) = &self.native {
+            return rt.stop(id).await;
+        }
         let Some(output) = &self.output else { return };
         let permit = output.tx.reserve().await.ok();
         let mut state = self.sessions.lock().expect("session lock");
@@ -306,6 +369,9 @@ impl AgentHost {
     }
 
     pub async fn shutdown(&self, deadline: Duration) {
+        if let Some(rt) = &self.native {
+            return rt.shutdown(deadline, StopReason::AppClosed).await;
+        }
         let ids = {
             let mut state = self.sessions.lock().expect("session lock");
             if state.closed {
@@ -342,15 +408,57 @@ impl AgentHost {
         }
     }
 
+    pub async fn shutdown_profile(&self, deadline: Duration) {
+        if let Some(rt) = &self.native {
+            rt.shutdown(deadline, StopReason::ProfileDeleted).await
+        } else {
+            self.shutdown(deadline).await
+        }
+    }
     pub async fn discover(&self, _query: DiscoverQuery) -> DiscoverPage {
+        if let Some(rt) = &self.native {
+            return rt.discovery.list(rt, _query).await;
+        }
         DiscoverPage::default()
     }
 
     pub async fn preview(&self, _provider: Provider, _native: &NativeId) -> Preview {
+        if let Some(rt) = &self.native {
+            return rt.discovery.preview(rt, _provider, _native).await;
+        }
         Vec::new()
     }
 
     pub fn items(&self, id: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item> {
+        if let Some(rt) = &self.native {
+            let limit = limit.min(100);
+            let live = rt.items(id, before, limit);
+            let contiguous = live
+                .windows(2)
+                .all(|w| w[0].seq.checked_add(1) == Some(w[1].seq));
+            if limit == 0
+                || contiguous && (live.len() == limit || live.first().is_some_and(|i| i.seq == 1))
+            {
+                return live;
+            }
+            let Some(archive) = &self.archive else {
+                return live;
+            };
+            let mut page = std::collections::BTreeMap::new();
+            for item in archive
+                .page(id, before, limit)
+                .into_iter()
+                .take(limit)
+                .chain(live)
+            {
+                if before.is_none_or(|b| item.seq < b) {
+                    page.insert(item.seq, item);
+                }
+            }
+            let mut items: Vec<_> = page.into_values().rev().take(limit).collect();
+            items.reverse();
+            return items;
+        }
         let state = self.sessions.lock().expect("session lock");
         let Some(session) = state.live.get(id) else {
             return Vec::new();
@@ -368,6 +476,9 @@ impl AgentHost {
     }
 
     pub fn focus(&self, id: Option<&SessionId>) {
+        if let Some(rt) = &self.native {
+            return rt.focus(id);
+        }
         self.sessions.lock().expect("session lock").focus = id.cloned();
     }
 }

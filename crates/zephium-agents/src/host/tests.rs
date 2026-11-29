@@ -148,3 +148,36 @@ fn fake_history_evicts_at_the_item_and_byte_limits() {
     assert!(largest <= HISTORY_BYTES);
     assert!(session.items.len() < ITEM_LIMIT);
 }
+
+#[test]
+fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
+    let mut spec = spec(1);
+    spec.launch = Launch::New {
+        prompt: Some(text("person prompt")),
+    };
+    spec.mcp = Some(zephium_control::grants::ScopedMcpEndpoint {
+        grant: zephium_control::grants::GrantId("g".into()),
+        program: "/test/a b".into(),
+        args: vec!["quote\"slash\\".into()],
+        env: vec![("ZEPHIUM_GRANT".into(), "grant with space".into())],
+    });
+    let args = crate::codex::args(&spec).unwrap();
+    assert_eq!(args.last().unwrap(), "app-server");
+    assert!(!args.iter().any(|a| a.contains("person prompt")));
+    let parsed: toml::Table = toml::from_str(
+        &args[..args.len() - 1]
+            .chunks_exact(2)
+            .map(|p| p[1].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed["mcp_servers"]["zephium"]["args"][0].as_str(),
+        Some("quote\"slash\\")
+    );
+    assert_eq!(
+        parsed["mcp_servers"]["zephium"]["env"]["ZEPHIUM_GRANT"].as_str(),
+        Some("grant with space")
+    );
+}

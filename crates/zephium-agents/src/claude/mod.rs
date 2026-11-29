@@ -1,0 +1,486 @@
+use crate::{bounds::*, protocol::*, *};
+use serde_json::{json, Value as V};
+
+pub(crate) fn rejects_stdio(stderr: &str) -> bool {
+    stderr.contains("permission-prompt-tool")
+        && ["unknown", "unrecognized", "invalid", "unsupported"]
+            .iter()
+            .any(|s| stderr.contains(s))
+}
+pub(crate) fn permission_mode(mode: &ModeId) -> Result<&'static str, Failure> {
+    match mode.0.as_str() {
+        "ask" | "default" | "manual" => Ok("default"),
+        "edits" | "acceptEdits" => Ok("acceptEdits"),
+        "plan" => Ok("plan"),
+        "auto" => Ok("auto"),
+        "full_access" | "bypassPermissions" => Ok("bypassPermissions"),
+        _ => Err(Failure::Protocol),
+    }
+}
+pub(crate) fn args(
+    spec: &StartSpec,
+    native: &NativeId,
+    fallback: bool,
+) -> Result<Vec<String>, Failure> {
+    let tool = if fallback {
+        "mcp__zephium__permission"
+    } else {
+        "stdio"
+    };
+    let mut args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        tool,
+        "--permission-mode",
+        permission_mode(&spec.mode)?,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mcp = if spec.mcp.is_some() {
+        json!({"zephium":endpoint(spec)})
+    } else {
+        json!({})
+    };
+    args.extend(["--mcp-config".into(), json!({"mcpServers":mcp}).to_string()]);
+    match &spec.launch {
+        Launch::New { .. } => args.extend(["--session-id".into(), native.0.clone()]),
+        Launch::Continue(id) | Launch::Fork(id) => {
+            args.extend(["--resume".into(), id.0.clone()]);
+            if matches!(spec.launch, Launch::Fork(_)) {
+                args.push("--fork-session".into())
+            }
+        }
+    }
+    for (flag, v) in [("--model", &spec.model), ("--effort", &spec.effort)] {
+        if let Some(v) = v {
+            args.extend([flag.into(), v.clone()])
+        }
+    }
+    Ok(args)
+}
+pub(crate) async fn control(link: &mut Link, request: V) -> Result<(), Failure> {
+    let id = format!("z{}", link.id());
+    link.write(&json!({"type":"control_request","request_id":id,"request":request}))
+        .await
+}
+pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
+    control(link, json!({"subtype":"initialize"})).await?;
+    loop {
+        let v = link.lines.next().await?.ok_or(Failure::Protocol)?;
+        if v["type"] == "control_response" && v["response"]["request_id"] == "z1" {
+            if v["response"]["subtype"] != "success" {
+                return Err(Failure::Protocol);
+            }
+            if let Some(id) = v["session_id"].as_str() {
+                d.native = NativeId(ident(&json!(id))?)
+            }
+            let r = &v["response"]["response"];
+            d.caps = Capabilities {
+                fork: true,
+                images: true,
+                plan_mode: true,
+                resume_after_restart: true,
+                modes: vec![
+                    mode("ask", "Ask"),
+                    mode("edits", "Edits"),
+                    mode("plan", "Plan"),
+                    mode("auto", "Auto"),
+                    mode("full_access", "Full access"),
+                ],
+                models: arr(&r["models"])
+                    .take(100)
+                    .map(|m| ModelChoice {
+                        id: field(&m["value"], 512),
+                        label: field(&m["displayName"], 512),
+                    })
+                    .collect(),
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..Default::default()
+            };
+            if d.caps.models.is_empty() {
+                d.caps.models.push(ModelChoice {
+                    id: "default".into(),
+                    label: "Default".into(),
+                })
+            }
+            return Ok(());
+        }
+        if d.backlog.len() >= 64 || v.to_string().len() > TEXT {
+            return Err(Failure::Overloaded);
+        }
+        d.backlog.push(v)
+    }
+}
+fn tool(name: &str, input: &V, parent: Option<ItemId>) -> ItemBody {
+    match name {
+        "Bash" => ItemBody::Command {
+            command: field(&input["command"], TEXT),
+            cwd: field(&input["cwd"], 4096),
+            output_tail: String::new(),
+            exit_code: None,
+            duration_ms: None,
+        },
+        "Edit" | "MultiEdit" | "Write" => {
+            let diff = if name == "Write" {
+                replacement("", s(input, "content"))
+            } else if name == "MultiEdit" {
+                let mut out = String::new();
+                for e in arr(&input["edits"]).take(FILES) {
+                    out.push_str(&replacement(s(e, "old_string"), s(e, "new_string")));
+                    if out.len() >= TEXT {
+                        break;
+                    }
+                }
+                out
+            } else {
+                replacement(s(input, "old_string"), s(input, "new_string"))
+            };
+            ItemBody::FileChange {
+                files: vec![file(
+                    s(input, "file_path"),
+                    if name == "Write" {
+                        FileChangeKind::Add
+                    } else {
+                        FileChangeKind::Update
+                    },
+                    diff,
+                )],
+            }
+        }
+        "TodoWrite" => plan(&input["todos"], "content"),
+        "Agent" | "Task" => ItemBody::Subagent {
+            label: field(&input["description"], 512),
+            parent,
+        },
+        "Glob" | "Grep" | "WebSearch" => ItemBody::Search {
+            query: field(input.get("pattern").unwrap_or(&input["query"]), TOOL_INPUT),
+        },
+        _ => ItemBody::Tool {
+            server: None,
+            name: cap(name, 256),
+            input: field(input, TOOL_INPUT),
+            result: String::new(),
+            error: false,
+        },
+    }
+}
+pub(crate) fn assistant_items(turn: &TurnId, v: &V) -> Result<Vec<Item>, Failure> {
+    let m = &v["message"];
+    let msg = ident(&m["id"])?;
+    let parent = v["parent_tool_use_id"]
+        .as_str()
+        .map(|s| ItemId(cap(s, 512)));
+    let mut events = vec![];
+    for (n, b) in arr(&m["content"]).take(256).enumerate() {
+        let mut id = ItemId(format!("{msg}/{n}"));
+        let mut status = ItemStatus::Done;
+        let body = match s(b, "type") {
+            "text" => ItemBody::Agent {
+                markdown: field(&b["text"], TEXT),
+            },
+            "thinking" => ItemBody::Reasoning {
+                summary: field(&b["thinking"], TEXT),
+            },
+            "tool_use" => {
+                id = ItemId(ident(&b["id"])?);
+                status = ItemStatus::Running;
+                tool(s(b, "name"), &b["input"], parent.clone())
+            }
+            _ => continue,
+        };
+        events.push(Item {
+            id,
+            turn: turn.clone(),
+            seq: 0,
+            rev: 0,
+            body,
+            status,
+        })
+    }
+    Ok(events)
+}
+pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failure> {
+    let event = match s(v, "type") {
+        "system" if v["subtype"] == "init" => {
+            d.native = NativeId(ident(&v["session_id"])?);
+            d.model = v["model"].as_str().map(|s| cap(s, 512));
+            let mut events = vec![d.started()];
+            if arr(&v["mcp_servers"]).any(|m| m["name"] == "zephium" && m["status"] == "failed") {
+                events.push(d.item(
+                    ItemId("zephium-mcp".into()),
+                    ItemBody::Notice {
+                        level: Level::Warning,
+                        text: "Zephium tools unavailable".into(),
+                    },
+                    ItemStatus::Done,
+                ))
+            }
+            return Ok(events);
+        }
+        "stream_event" => {
+            let e = &v["event"];
+            let parent = s(v, "parent_tool_use_id");
+            if parent.len() > 512 {
+                return Err(Failure::Protocol);
+            }
+            let n = e["index"].as_u64().unwrap_or(0);
+            match s(e, "type") {
+                "message_start" => {
+                    if d.messages.len() >= 64 && !d.messages.contains_key(parent) {
+                        return Err(Failure::Overloaded);
+                    }
+                    d.messages
+                        .insert(parent.into(), ident(&e["message"]["id"])?);
+                    return Ok(vec![]);
+                }
+                "message_stop" => {
+                    d.messages.remove(parent);
+                    return Ok(vec![]);
+                }
+                "content_block_start" => {
+                    let b = &e["content_block"];
+                    let body = match s(b, "type") {
+                        "thinking" => ItemBody::Reasoning {
+                            summary: field(&b["thinking"], TEXT),
+                        },
+                        "text" => ItemBody::Agent {
+                            markdown: field(&b["text"], TEXT),
+                        },
+                        _ => return Ok(vec![]),
+                    };
+                    d.item(
+                        ItemId(format!(
+                            "{}/{n}",
+                            d.messages.get(parent).ok_or(Failure::Protocol)?
+                        )),
+                        body,
+                        ItemStatus::Running,
+                    )
+                }
+                "content_block_delta" => {
+                    let delta = &e["delta"];
+                    let text = match s(delta, "type") {
+                        "text_delta" => s(delta, "text"),
+                        "thinking_delta" => s(delta, "thinking"),
+                        _ => return Ok(vec![]),
+                    };
+                    SessionEvent::Delta {
+                        item: ItemId(format!(
+                            "{}/{n}",
+                            d.messages.get(parent).ok_or(Failure::Protocol)?
+                        )),
+                        append: cap(text, TEXT),
+                    }
+                }
+                _ => return Ok(vec![]),
+            }
+        }
+        "assistant" => {
+            let turn = d.turn.clone().unwrap_or_else(|| TurnId("history".into()));
+            return Ok(assistant_items(&turn, v)?
+                .into_iter()
+                .map(SessionEvent::Item)
+                .collect());
+        }
+        "user" => {
+            let mut out = vec![];
+            for b in arr(&v["message"]["content"])
+                .filter(|b| b["type"] == "tool_result")
+                .take(256)
+            {
+                let failed = b["is_error"] == true;
+                out.push(d.item(
+                    ItemId(ident(&b["tool_use_id"])?),
+                    ItemBody::Tool {
+                        server: None,
+                        name: String::new(),
+                        input: String::new(),
+                        result: result_text(&b["content"]),
+                        error: failed,
+                    },
+                    if failed {
+                        ItemStatus::Failed
+                    } else {
+                        ItemStatus::Done
+                    },
+                ))
+            }
+            return Ok(out);
+        }
+        "result" => {
+            let u = &v["usage"];
+            let mut out = vec![usage(
+                u["input_tokens"].as_u64().unwrap_or(0),
+                u["output_tokens"].as_u64().unwrap_or(0),
+                None,
+                v["total_cost_usd"].as_f64(),
+            )];
+            let outcome = if d.interrupted {
+                TurnOutcome::Interrupted
+            } else if v["subtype"] == "success" && v["is_error"] != true {
+                TurnOutcome::Completed
+            } else {
+                let errors = format!(
+                    "{} {} {}",
+                    field(&v["result"], 2048),
+                    field(&v["errors"], 2048),
+                    s(v, "subtype")
+                )
+                .to_lowercase();
+                TurnOutcome::Failed(
+                    if errors.contains("rate_limit") || errors.contains("usage limit") {
+                        Failure::UsageLimit { resets_at: None }
+                    } else if errors.contains("authentication") || errors.contains("not logged in")
+                    {
+                        Failure::SignedOut
+                    } else {
+                        Failure::Protocol
+                    },
+                )
+            };
+            out.extend(d.end(outcome));
+            if let Some(turn) = d.queued.pop_front() {
+                out.push(d.begin(turn))
+            }
+            return Ok(out);
+        }
+        "rate_limit_event" if v["rate_limit_info"]["status"] == "rejected" => {
+            return Ok(d.end(TurnOutcome::Failed(Failure::UsageLimit {
+                resets_at: v["rate_limit_info"]["resetsAt"]
+                    .as_i64()
+                    .map(|n| n.to_string()),
+            })))
+        }
+        "system" if v["subtype"] == "api_retry" => d.item(
+            ItemId(ulid::Ulid::new().to_string()),
+            ItemBody::Notice {
+                level: Level::Warning,
+                text: "Retrying provider request".into(),
+            },
+            ItemStatus::Done,
+        ),
+        "control_request" => {
+            let p = &v["request"];
+            if p["subtype"] != "can_use_tool" {
+                return Err(Failure::Protocol);
+            }
+            let input = &p["input"];
+            let name = s(p, "tool_name");
+            let kind = match name {
+                "AskUserQuestion" => RequestKind::Question {
+                    questions: questions(&input["questions"], true)?,
+                },
+                "ExitPlanMode" => RequestKind::Plan {
+                    markdown: field(&input["plan"], TEXT),
+                },
+                _ => RequestKind::Tool {
+                    name: cap(name, 256),
+                    title: cap(
+                        &[
+                            s(p, "title"),
+                            s(p, "description"),
+                            s(p, "decision_reason"),
+                            s(p, "blocked_path"),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                        2048,
+                    ),
+                    input: field(input, TOOL_INPUT),
+                },
+            };
+            let mut opts = vec![];
+            if name != "AskUserQuestion" {
+                opts.push(option("allow", "Allow once", OptionKind::AllowOnce));
+                if arr(&p["permission_suggestions"]).next().is_some() {
+                    opts.push(option(
+                        "allowForSession",
+                        "Allow for session",
+                        OptionKind::AllowSession,
+                    ))
+                }
+            }
+            opts.extend([
+                option("deny", "Deny", OptionKind::Deny),
+                option("denyAndStop", "Deny and stop", OptionKind::DenyAndStop),
+            ]);
+            return d.request(
+                &v["request_id"],
+                p,
+                kind,
+                opts,
+                p["tool_use_id"].as_str().map(|s| ItemId(cap(s, 512))),
+            );
+        }
+        "control_cancel_request" => {
+            let id = RequestId(format!("s:{}", ident(&v["request_id"])?));
+            if d.requests.remove(&id).is_none() {
+                return Ok(vec![]);
+            }
+            SessionEvent::RequestSettled {
+                id,
+                outcome: RequestOutcome::Cancelled,
+            }
+        }
+        "control_response" if v["response"]["subtype"] == "error" => return Err(Failure::Protocol),
+        _ => {
+            d.unknown += 1;
+            return Ok(vec![]);
+        }
+    };
+    Ok(vec![event])
+}
+pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
+    if !valid_answer(&p.request, a) {
+        return Err(Failure::Protocol);
+    }
+    let mut input = p.params["input"].clone();
+    let r = match a {
+        Answer::Answers(rows) => {
+            let RequestKind::Question { questions } = &p.request.kind else {
+                return Err(Failure::Protocol);
+            };
+            input["answers"] = json!(questions
+                .iter()
+                .zip(rows)
+                .map(|(q, row)| (q.id.clone(), row.join(", ")))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            json!({"behavior":"allow","updatedInput":input})
+        }
+        Answer::Option(id) if id == "allowForSession" => {
+            json!({"behavior":"allow","updatedInput":input,"updatedPermissions":p.params["permission_suggestions"]})
+        }
+        Answer::Option(id) if id == "allow" => json!({"behavior":"allow","updatedInput":input}),
+        Answer::Option(id) if id == "denyAndStop" => {
+            json!({"behavior":"deny","message":"Declined in Zephium","interrupt":true})
+        }
+        _ => json!({"behavior":"deny","message":"Declined in Zephium"}),
+    };
+    Ok(
+        json!({"type":"control_response","response":{"subtype":"success","request_id":p.wire_id,"response":r}}),
+    )
+}
+
+pub(crate) fn result_text(content: &V) -> String {
+    if let Some(text) = content.as_str() {
+        return tail(text, TEXT);
+    }
+    let mut result = String::new();
+    for block in arr(content) {
+        if let Some(text) = block["text"].as_str() {
+            if !result.is_empty() {
+                result.push('\n')
+            }
+            result.push_str(text);
+        }
+    }
+    tail(&result, TEXT)
+}

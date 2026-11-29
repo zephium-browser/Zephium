@@ -1,16 +1,35 @@
+pub mod bounds;
+mod locate;
+mod login;
+mod process;
+pub use locate::{AcpProgram, NativeConfig};
+#[cfg(target_os = "macos")]
+pub use process::responsibility_disclaimed;
+mod acp;
+mod attachments;
+pub use attachments::save_image;
+mod claude;
+mod codex;
+mod discovery;
+mod history;
 mod host;
 pub mod model;
+mod protocol;
+#[cfg(all(feature = "record", debug_assertions))]
+mod record;
+mod runtime;
 
 pub use host::AgentHost;
 pub use model::*;
 use std::path::PathBuf;
 use zephium_control::grants::ScopedMcpEndpoint;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum HostConfig {
     #[default]
     Unavailable,
     Fake,
+    Native(NativeConfig),
 }
 
 pub struct StartSpec {
@@ -24,6 +43,16 @@ pub struct StartSpec {
     pub mcp: Option<ScopedMcpEndpoint>,
     pub attachments_dir: PathBuf,
     pub env_extra: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SessionDiagnostics {
+    pub program: Option<PathBuf>,
+    pub version: Option<String>,
+    pub permission_fallback: bool,
+    pub malformed_lines: u64,
+    pub unknown_events: u64,
+    pub failure_details: Option<String>,
 }
 
 pub enum Launch {
@@ -43,6 +72,7 @@ pub enum StartRefusal {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionRefusal {
+    Full,
     Unavailable,
     NotFound,
     Invalid,
@@ -89,6 +119,10 @@ pub struct DiscoverPage {
 }
 
 pub type Preview = Vec<Item>;
+
+pub trait ItemArchive: Send + Sync {
+    fn page(&self, id: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item>;
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {

@@ -1,0 +1,263 @@
+use crate::Failure;
+use ::windows::{
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{
+            SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+        },
+        Security::SECURITY_ATTRIBUTES,
+        System::{
+            JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            },
+            Pipes::CreatePipe,
+            Threading::*,
+        },
+    },
+};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    mem::{size_of, size_of_val},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::ExitStatusExt,
+    },
+    process::ExitStatus,
+};
+
+fn handle(h: &OwnedHandle) -> HANDLE {
+    HANDLE(h.as_raw_handle())
+}
+fn wide(value: &OsStr) -> Result<Vec<u16>, Failure> {
+    let mut result: Vec<_> = value.encode_wide().collect();
+    if result.contains(&0) {
+        return Err(Failure::Spawn);
+    }
+    result.push(0);
+    Ok(result)
+}
+
+fn pipe() -> Result<(OwnedHandle, OwnedHandle), Failure> {
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        bInheritHandle: true.into(),
+        ..Default::default()
+    };
+    let mut read = HANDLE::default();
+    let mut write = HANDLE::default();
+    // SAFETY: pointers refer to live output handles and attributes.
+    unsafe {
+        CreatePipe(&mut read, &mut write, Some(&attributes), 8192).map_err(|_| Failure::Spawn)?;
+        Ok((
+            OwnedHandle::from_raw_handle(read.0),
+            OwnedHandle::from_raw_handle(write.0),
+        ))
+    }
+}
+
+struct Attributes {
+    _storage: Vec<usize>,
+    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+impl Attributes {
+    fn new(count: u32) -> Result<Self, Failure> {
+        let mut bytes = 0;
+        // SAFETY: the first call asks only for the required allocation size.
+        unsafe {
+            let _ = InitializeProcThreadAttributeList(None, count, None, &mut bytes);
+        }
+        if bytes == 0 || bytes > 64 * 1024 {
+            return Err(Failure::Spawn);
+        }
+        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
+        // SAFETY: stable, aligned backing allocation is at least `bytes` long.
+        unsafe { InitializeProcThreadAttributeList(Some(list), count, None, &mut bytes) }
+            .map_err(|_| Failure::Spawn)?;
+        Ok(Self {
+            _storage: storage,
+            list,
+        })
+    }
+}
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: initialized list remains backed by `_storage` until after drop.
+        unsafe {
+            DeleteProcThreadAttributeList(self.list);
+        }
+    }
+}
+
+fn command_line(program: &OsStr, arguments: &[OsString]) -> Result<Vec<u16>, Failure> {
+    let mut line = Vec::new();
+    for value in std::iter::once(program).chain(arguments.iter().map(OsString::as_os_str)) {
+        if !line.is_empty() {
+            line.push(b' ' as u16);
+        }
+        line.push(b'"' as u16);
+        let mut slashes = 0;
+        for unit in value.encode_wide() {
+            if unit == 0 {
+                return Err(Failure::Spawn);
+            }
+            if unit == b'\\' as u16 {
+                slashes += 1;
+                continue;
+            }
+            line.extend(std::iter::repeat_n(
+                b'\\' as u16,
+                if unit == b'"' as u16 {
+                    slashes * 2 + 1
+                } else {
+                    slashes
+                },
+            ));
+            slashes = 0;
+            line.push(unit);
+        }
+        line.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+        line.push(b'"' as u16);
+    }
+    if line.len() >= 32767 {
+        return Err(Failure::Spawn);
+    }
+    line.push(0);
+    Ok(line)
+}
+pub(super) struct Tree {
+    job: OwnedHandle,
+    exit: tokio::sync::oneshot::Receiver<Result<ExitStatus, Failure>>,
+}
+impl Tree {
+    pub(super) async fn exited(&mut self) -> Result<ExitStatus, Failure> {
+        (&mut self.exit).await.map_err(|_| Failure::Spawn)?
+    }
+    pub(super) async fn stop(mut self) {
+        tokio::time::sleep(super::GRACE).await;
+        unsafe {
+            let _ = TerminateJobObject(handle(&self.job), 1);
+        }
+        let _ = self.exited().await;
+    }
+}
+pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
+    use std::path::{Component, Prefix};
+    let cwd = spec
+        .cwd
+        .canonicalize()
+        .map_err(|_| Failure::FolderMissing)?;
+    if !matches!(cwd.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))
+        || !super::exe(&spec.program)
+    {
+        return Err(Failure::Spawn);
+    }
+    let cwd = wide(cwd.as_os_str())?;
+    let program = wide(spec.program.as_os_str())?;
+    let mut line = command_line(spec.program.as_os_str(), &spec.args)?;
+    let mut environment = vec![];
+    let mut pairs = spec.env.clone();
+    pairs.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
+    for (mut key, value) in pairs {
+        key.push("=");
+        key.push(value);
+        environment.extend(wide(&key)?);
+    }
+    environment.push(0u16);
+    let raw_job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|_| Failure::Spawn)?;
+    let job = unsafe { OwnedHandle::from_raw_handle(raw_job.0) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        SetInformationJobObject(
+            raw_job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        )
+    }
+    .map_err(|_| Failure::Spawn)?;
+    let (stdin, input) = pipe()?;
+    let (out, stdout) = pipe()?;
+    let (err, stderr) = pipe()?;
+    for h in [&input, &out, &err] {
+        unsafe { SetHandleInformation(handle(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
+            .map_err(|_| Failure::Spawn)?;
+    }
+    let attrs = Attributes::new(2)?;
+    let inherited = [handle(&stdin), handle(&stdout), handle(&stderr)];
+    let assigned = [raw_job];
+    for (key, values) in [
+        (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.as_slice()),
+        (PROC_THREAD_ATTRIBUTE_JOB_LIST, assigned.as_slice()),
+    ] {
+        unsafe {
+            UpdateProcThreadAttribute(
+                attrs.list,
+                0,
+                key as usize,
+                Some(values.as_ptr().cast()),
+                size_of_val(values),
+                None,
+                None,
+            )
+        }
+        .map_err(|_| Failure::Spawn)?;
+    }
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = inherited[0];
+    startup.StartupInfo.hStdOutput = inherited[1];
+    startup.StartupInfo.hStdError = inherited[2];
+    startup.lpAttributeList = attrs.list;
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR(program.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT,
+            Some(environment.as_ptr().cast()),
+            PCWSTR(cwd.as_ptr()),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    }
+    .map_err(|_| Failure::Spawn)?;
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread.0) };
+    if unsafe { ResumeThread(handle(&thread)) } != 1 {
+        return Err(Failure::Spawn);
+    }
+    let (tx, exit) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("agent-exit".into())
+        .spawn(move || {
+            let mut code = 0;
+            let res = unsafe { WaitForSingleObject(handle(&process), INFINITE) } == WAIT_OBJECT_0
+                && unsafe { GetExitCodeProcess(handle(&process), &mut code) }.is_ok();
+            let _ = tx.send(if res {
+                Ok(ExitStatus::from_raw(code))
+            } else {
+                Err(Failure::Spawn)
+            });
+        })
+        .map_err(|_| Failure::Spawn)?;
+    let pipe = |h| tokio::fs::File::from_std(File::from(h));
+    Ok(super::Pipes {
+        tree: Tree { job, exit },
+        input: Box::new(pipe(input)),
+        output: Box::new(pipe(out)),
+        error: Box::new(pipe(err)),
+    })
+}

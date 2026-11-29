@@ -1,0 +1,264 @@
+use crate::Failure;
+use std::{
+    ffi::{CString, OsStr, OsString},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, process::ExitStatusExt},
+    },
+    path::Path,
+    process::ExitStatus,
+};
+use tokio::net::unix::pipe::{Receiver, Sender};
+
+unsafe extern "C" {
+    fn posix_spawn_file_actions_addchdir_np(
+        actions: *mut libc::posix_spawn_file_actions_t,
+        path: *const libc::c_char,
+    ) -> libc::c_int;
+}
+struct Attributes(libc::posix_spawnattr_t);
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        unsafe {
+            libc::posix_spawnattr_destroy(&mut self.0);
+        }
+    }
+}
+struct Actions(libc::posix_spawn_file_actions_t);
+impl Drop for Actions {
+    fn drop(&mut self) {
+        unsafe {
+            libc::posix_spawn_file_actions_destroy(&mut self.0);
+        }
+    }
+}
+fn checked(code: i32) -> Result<(), Failure> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(Failure::Spawn)
+    }
+}
+fn string(value: &OsStr) -> Result<CString, Failure> {
+    CString::new(value.as_bytes()).map_err(|_| Failure::Spawn)
+}
+fn above_stdio(fd: impl AsRawFd) -> Result<OwnedFd, Failure> {
+    let copy = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(Failure::Spawn);
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+fn pipe() -> Result<(Receiver, OwnedFd), Failure> {
+    let (read, write) = io::pipe().map_err(|_| Failure::Spawn)?;
+    let writer = above_stdio(write)?;
+    let reader = unsafe { OwnedFd::from_raw_fd(read.into_raw_fd()) };
+    Ok((
+        Receiver::from_owned_fd(reader).map_err(|_| Failure::Spawn)?,
+        writer,
+    ))
+}
+
+type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, u32) -> i32;
+fn disclaim() -> Option<Disclaim> {
+    let ptr = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_spawnattrs_setdisclaim".as_ptr(),
+        )
+    };
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { std::mem::transmute::<*mut libc::c_void, Disclaim>(ptr) })
+    }
+}
+pub fn responsibility_disclaimed() -> bool {
+    disclaim().is_some()
+}
+
+pub(super) struct Tree {
+    pid: i32,
+    release: Option<std::sync::mpsc::Sender<()>>,
+    reaped: tokio::sync::oneshot::Receiver<()>,
+    exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
+}
+impl Tree {
+    fn new(pid: i32) -> Result<Self, Failure> {
+        let (tx, exited) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let (done, reaped) = tokio::sync::oneshot::channel();
+        // WNOWAIT pins the process group identity through final escalation.
+        let worker = std::thread::Builder::new()
+            .name("agent-exit".into())
+            .spawn(move || {
+                let result = loop {
+                    let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+                    if unsafe {
+                        libc::waitid(
+                            libc::P_PID,
+                            pid as _,
+                            &mut info,
+                            libc::WEXITED | libc::WNOWAIT,
+                        )
+                    } == 0
+                    {
+                        let status = unsafe { info.si_status() };
+                        break Ok(ExitStatus::from_raw(if info.si_code == libc::CLD_EXITED {
+                            status << 8
+                        } else {
+                            status
+                        }));
+                    }
+                    let error = io::Error::last_os_error();
+                    if error.kind() != io::ErrorKind::Interrupted {
+                        break Err(error);
+                    }
+                };
+                let _ = tx.send(result);
+                let _ = released.recv();
+                reap(pid);
+                let _ = done.send(());
+            });
+        if worker.is_err() {
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            reap(pid);
+            return Err(Failure::Spawn);
+        }
+        Ok(Self {
+            pid,
+            exited,
+            release: Some(release),
+            reaped,
+        })
+    }
+    pub(super) async fn exited(&mut self) -> Result<ExitStatus, Failure> {
+        (&mut self.exited)
+            .await
+            .map_err(|_| Failure::Spawn)?
+            .map_err(|_| Failure::Spawn)
+    }
+    pub(super) async fn stop(mut self) {
+        tokio::time::sleep(super::GRACE).await;
+        unsafe { libc::kill(-self.pid, libc::SIGTERM) };
+        tokio::time::sleep(super::GRACE).await;
+        self.kill_group();
+        let _ = (&mut self.reaped).await;
+    }
+    fn kill_group(&mut self) {
+        if let Some(release) = self.release.take() {
+            unsafe { libc::kill(-self.pid, libc::SIGKILL) };
+            drop(release);
+        }
+    }
+}
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.kill_group()
+    }
+}
+fn reap(pid: i32) {
+    while unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) } < 0
+        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+    {}
+}
+pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
+    spawn_program(&spec.cwd, &spec.program, &spec.args, &spec.env)
+}
+pub(super) fn spawn_program(
+    cwd: &Path,
+    program: &Path,
+    arguments: &[OsString],
+    environment: &[(OsString, OsString)],
+) -> Result<super::Pipes, Failure> {
+    let executable = string(program.as_os_str())?;
+    let cwd = string(cwd.as_os_str())?;
+    let argv: Vec<CString> = std::iter::once(Ok(executable.clone()))
+        .chain(arguments.iter().map(|arg| string(arg)))
+        .collect::<Result<_, _>>()?;
+    let environment: Vec<CString> = environment
+        .iter()
+        .map(|(name, value)| {
+            let mut pair = name.clone();
+            pair.push("=");
+            pair.push(value);
+            string(&pair)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut argv: Vec<_> = argv.iter().map(|arg| arg.as_ptr().cast_mut()).collect();
+    argv.push(std::ptr::null_mut());
+    let mut envp: Vec<_> = environment
+        .iter()
+        .map(|value| value.as_ptr().cast_mut())
+        .collect();
+    envp.push(std::ptr::null_mut());
+    let (stdout, out) = pipe()?;
+    let (stderr, err) = pipe()?;
+    let (read, write) = io::pipe().map_err(|_| Failure::Spawn)?;
+    let input = above_stdio(read)?;
+    let stdin = Sender::from_owned_fd(write.into()).map_err(|_| Failure::Spawn)?;
+    let mut raw = std::ptr::null_mut();
+    checked(unsafe { libc::posix_spawnattr_init(&mut raw) })?;
+    let mut attributes = Attributes(raw);
+    if let Some(set) = disclaim() {
+        checked(unsafe { set(&mut attributes.0, 1) })?;
+    }
+    let mut raw = std::ptr::null_mut();
+    checked(unsafe { libc::posix_spawn_file_actions_init(&mut raw) })?;
+    let mut actions = Actions(raw);
+    let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+        | libc::POSIX_SPAWN_SETPGROUP
+        | libc::POSIX_SPAWN_SETSIGMASK
+        | libc::POSIX_SPAWN_SETSIGDEF;
+    checked(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as i16) })?;
+    checked(unsafe { libc::posix_spawnattr_setpgroup(&mut attributes.0, 0) })?;
+    let mut empty = unsafe { std::mem::zeroed::<libc::sigset_t>() };
+    checked(unsafe { libc::sigemptyset(&mut empty) })?;
+    checked(unsafe { libc::posix_spawnattr_setsigmask(&mut attributes.0, &empty) })?;
+    for signal in [
+        libc::SIGPIPE,
+        libc::SIGINT,
+        libc::SIGTERM,
+        libc::SIGHUP,
+        libc::SIGQUIT,
+        libc::SIGCHLD,
+    ] {
+        checked(unsafe { libc::sigaddset(&mut empty, signal) })?;
+    }
+    checked(unsafe { libc::posix_spawnattr_setsigdefault(&mut attributes.0, &empty) })?;
+    for (source, target) in [
+        (input.as_raw_fd(), 0),
+        (out.as_raw_fd(), 1),
+        (err.as_raw_fd(), 2),
+    ] {
+        checked(unsafe { libc::posix_spawn_file_actions_adddup2(&mut actions.0, source, target) })?;
+    }
+    for descriptor in [input.as_raw_fd(), out.as_raw_fd(), err.as_raw_fd()] {
+        checked(unsafe { libc::posix_spawn_file_actions_addclose(&mut actions.0, descriptor) })?;
+    }
+    checked(unsafe { posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
+    let mut pid = 0;
+    // Input buffers live through the synchronous call. CLOEXEC_DEFAULT is a
+    // required Darwin primitive, never replaced by racy parent-FD enumeration.
+    checked(unsafe {
+        libc::posix_spawn(
+            &mut pid,
+            executable.as_ptr(),
+            &actions.0,
+            &attributes.0,
+            argv.as_ptr(),
+            envp.as_ptr(),
+        )
+    })?;
+    if pid <= 0 {
+        return Err(Failure::Spawn);
+    }
+    let tree = Tree::new(pid)?;
+    Ok(super::Pipes {
+        tree,
+        input: Box::new(stdin),
+        output: Box::new(stdout),
+        error: Box::new(stderr),
+    })
+}
