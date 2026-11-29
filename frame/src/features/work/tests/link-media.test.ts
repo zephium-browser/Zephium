@@ -92,9 +92,8 @@ test("a pasted video's card says the video's name when one is known, never the b
   });
   const video = (title: string) => {
     const [item] = environmentItems(snapshot(title), [], [], new Map());
-    return item?.object?.view.kind === "media" ? item.object.view : undefined;
+    return item?.video ? item : undefined;
   };
-  expect(video("youtube.com")?.title).toBeUndefined();
-  expect(video("www.youtube.com")?.title).toBeUndefined();
+  expect(video("youtube.com")?.detail).toContain("youtube.com");
   expect(video("A talk on canvases")?.title).toBe("A talk on canvases");
 });

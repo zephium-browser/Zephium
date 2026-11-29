@@ -77,6 +77,6 @@ test("a card the person moved is not put back when a late save of an older place
   // is given is the newest arrangement, so the first save's landing changes nothing.
   const dropped = [{ ...first[0]!, position: { x: 800, y: 0 } }];
   const view = { note: { x: 800, y: 0 } };
-  const after = reconcileNodes(dropped, [item], view, {}, [], {}, view);
+  const after = reconcileNodes(dropped, [item], view, {}, view);
   expect(after[0]!.position).toEqual({ x: 800, y: 0 });
 });

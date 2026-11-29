@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, onMount, setContext } from "svelte";
+  import { tick, untrack, onMount, setContext } from "svelte";
   import type { CanvasKeyboard } from "$shared/canvas/host";
   import type { CanvasSearchGroup, Rect, Viewport } from "$shared/canvas";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
@@ -14,7 +14,21 @@
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
-  import { setPointerTool } from "../lib/pointer-tool.svelte";
+  import { desks } from "$domain/desks";
+  import { watchStill } from "$shared/lib/still";
+  import { stage as deskStage } from "$domain/work-environment";
+  import { deskTasks, type DeskTask } from "$domain/desk-tasks";
+  import { sessions, type SessionAgent, type SessionStartProps } from "$domain/sessions";
+  import { registerCloseTask } from "$shared/lib/close";
+  import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  import { trunkPath } from "$shared/canvas";
+  import { stageSnapshot, taskLanes, placeStage } from "../lib/workspace/stage";
+  import Capsule, { type BlockKind } from "./stage/Capsule.svelte";
+  import TaskHead from "./stage/TaskHead.svelte";
+  import LaneChip from "./stage/LaneChip.svelte";
+  import SessionTile from "./session/SessionTile.svelte";
+  import SessionMark from "./session/SessionMark.svelte";
+  import { sessionLabels } from "./session/state";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
@@ -42,14 +56,7 @@
     GlobalIcon,
     Image01Icon,
     Pdf01Icon,
-    PlusSignIcon,
-    ShapeCollectionIcon,
-    Cursor01Icon,
-    Mic01Icon,
-    CheckListIcon,
   } from "../lib/icons";
-  import Island from "./bar/Island.svelte";
-  import AgentFaces from "./bar/AgentFaces.svelte";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
   import {
@@ -60,18 +67,14 @@
     openAsks,
     registrableSite,
   } from "./asks/asks";
-  import BarTool from "./bar/BarTool.svelte";
-  import { preferences } from "$domain/preferences";
   import NotePanel from "./bar/NotePanel.svelte";
-  import TasksPanel from "./bar/TasksPanel.svelte";
-  import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import { mediaSize, mediaUrl, pageFrameUrl } from "$domain/resources";
   import BrowserPane from "./pane/BrowserPane.svelte";
   import Lift from "./Lift.svelte";
   import LiftHeader from "./LiftHeader.svelte";
@@ -87,7 +90,7 @@
     requestTextSize,
   } from "../lib/project-environment-board";
   import type { BoardActions, DraftEdit } from "../lib/canvas-context";
-  import { OwnedObjects, blankObject } from "$domain/resources";
+  import { OwnedObjects, blankObject, emptyObject } from "$domain/resources";
   import { ownedView } from "../lib/board/objects";
   import { ownedObjectSize } from "../lib/card-size";
   import { deskView, searchGroupId } from "../lib/project-desk-view";
@@ -100,13 +103,12 @@
   import { stepPlan, WorkTasks, workTasksKey, type StepPlan } from "../lib/work-tasks";
   import { documentMarkdown, resultKey, WorkNotes } from "../lib/work-notes";
   import type { LiftAction } from "./LiftHeader.svelte";
-  import { isAgentExecution, isLive } from "../lib/agent-steps";
+  import { isAgentExecution, isLive, endingNote, endingFault } from "../lib/agent-steps";
   import { draftSend } from "../lib/draft-send";
   import {
     environmentAgents,
     environmentBoards,
     environmentItems,
-    environmentLinks,
     environmentInputs,
     environmentSources,
     environmentParts,
@@ -143,7 +145,10 @@
     currentTabId = null,
     aiEnabled = true,
     agentEnabled = true,
-    groups = [],
+    groups: allGroups = [],
+    homeModel,
+    onfield,
+    onfold,
     keyboard,
     firstSearch = null,
     revealSearch = null,
@@ -166,10 +171,13 @@
     currentTabId?: string | null;
     aiEnabled?: boolean;
     agentEnabled?: boolean;
+    onfield?: () => void;
+    onfold?: (area: string, headRect: DOMRect) => void;
+    homeModel?: import("$domain/home").HomeModel;
     groups?: readonly CanvasSearchGroup[];
     keyboard?: CanvasKeyboard;
     firstSearch?: string | null;
-    revealSearch?: { search: string; serial: number } | null;
+    revealSearch?: { search: string; serial: number; fresh?: boolean } | null;
     insetTop?: number;
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
@@ -248,22 +256,24 @@
       height: number;
       ids: string[];
     } | null;
-    placeArea: (
-      area: string,
-      rect: { x: number; y: number; width: number; height: number },
-    ) => void;
+    resetZoom: () => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
     settle: (id: string, span?: number, request?: string) => void;
     followAgent: () => boolean;
   }>();
+  const hidden = new SvelteSet<string>();
+  let folding = $state<string | null>(null);
+  let foldAnimation: Animation | null = null;
+  const focus = $derived(folding ? { kind: "task" as const, area: folding } : deskStage.focus);
+  const area = $derived(focus?.kind === "task" ? focus.area : null);
+  const snapshot = $derived(session.snapshot && stageSnapshot(session.snapshot, focus, hidden));
   let selectedIds = $state.raw<string[]>([]);
-  let canvasSelection = $state.raw<string[]>([]);
   /** The person's consent to list their open tabs, for the next request only. */
   let openTabs = $state(false);
   const contextSel = $derived(
     contextSelection(
-      session.snapshot,
+      snapshot,
       selectedIds,
       tabs,
       {
@@ -296,8 +306,29 @@
     };
   });
   function openLift(id: string) {
+    if (id.startsWith("session:")) {
+      sessions.source?.seen(id.slice(8));
+      lift(id);
+      return;
+    }
+    if (id.startsWith("chip:")) {
+      opened.add(id.slice(5));
+      return;
+    }
+    if (id === "task-head") {
+      cardHost
+        ?.querySelector<HTMLElement>("[data-task-head] .title")
+        ?.dispatchEvent(new MouseEvent("dblclick"));
+      return;
+    }
+
     const item = items.find((item) => item.id === id);
     if (!item) return;
+    const referencePage = snapshot?.elements.find((e) => e.id === id)?.reference;
+    if (referencePage?.kind === "desk_page") {
+      void write(async () => (await desks.openPage(session.snapshot!.id, referencePage.page)).ok);
+      return;
+    }
     // A block opens where it stands; its board makes room.
     if (item.type === "block" || item.type === "object") {
       // A reviewed plan's result keeps its review: it opens in the lift, on its run.
@@ -388,7 +419,7 @@
     );
   }
   function lift(id: string) {
-    panel = null;
+    addOpen = false;
     inspected = null;
     liftRecord = null;
     lifted = { id, origin: canvasRef?.screenRect(id) ?? null };
@@ -441,7 +472,7 @@
   });
   function openPane(target: WorkPaneTarget, originId: string | null, account?: string) {
     if (cardHost) cardBounds = cardHost.getBoundingClientRect();
-    panel = null;
+    addOpen = false;
     lifted = null;
     endTakeover(true);
     const restore =
@@ -730,7 +761,7 @@
     if (!state || state.phase !== "waiting_for_human") return;
     const work = heldWork(state);
     if (!work) return;
-    panel = null;
+    addOpen = false;
     lifted = null;
     inspected = null;
     closePane();
@@ -834,11 +865,9 @@
       }
     }
   }
-  /** The bar's one open panel: a tool's, or the field's own attach. */
-  let panel = $state<"tabs" | "media" | "attach" | "tasks" | "blocks" | null>(null);
-  /** The blocks panel opens on the kinds of block, or on the person's notes (N). */
-  let blocksView = $state<"blocks" | "notes">("blocks");
-  setContext(canvasOpenTasks, () => openPanel("tasks", true));
+
+  let addOpen = $state(false);
+  setContext(canvasOpenTasks, () => toolHost.open("tasks"));
   let attachKind = $state<AttachKind>("tabs");
   let objectivePending = $state(false);
   let sending = $state(false);
@@ -858,22 +887,23 @@
       return !snapshot || !aiEnabled || !agentEnabled;
     },
     get placeholder() {
-      return composerObjective &&
-        objectiveSession?.projection?.work.id === composerObjective &&
-        activeExecution
-        ? m.work_composer_steer()
-        : composerObjective
-          ? m.work_composer_continue()
-          : m.work_composer_start();
+      return composerObjective
+        ? m.desk_ask_more()
+        : task
+          ? m.desk_ask_in({ title: clipText(task.title, 32) })
+          : m.desk_ask_new();
     },
     get continuing() {
       return !!composerObjective;
     },
-    get lead() {
-      return agentLead;
+    get chips() {
+      return composerChips;
     },
-    get trail() {
-      return agentTrail;
+    get attach() {
+      return composerAttach;
+    },
+    get model() {
+      return composerModel;
     },
     change: (text) => {
       if (inScope()) session.composer = text;
@@ -900,12 +930,15 @@
     const current = snapshot;
     const draft = session.viewDraft;
     const view = draft && draft.id === current?.id ? draft.view : current?.view;
+    if (area && !canvasRef) return { x: 280, y: 160 };
     const viewport = view && validViewport({ x: view.x, y: view.y, zoom: view.zoom_milli / 1000 });
     return toCanvas({ x, y }, { x: rect.left, y: rect.top }, viewport ?? { x: 0, y: 0, zoom: 1 });
   }
   const placing = new CanvasPlacing({
     session: () => session,
     busy: () => busy,
+    area: () => ensureArea(),
+    currentArea: () => (deskStage.focus?.kind === "task" ? deskStage.focus.area : null),
     spot: (at, size, id) => {
       if (!at) return clearSpot(id, size);
       // Something new dropped on anything already there slides to the nearest free room.
@@ -930,7 +963,138 @@
       return "";
     }
   }
-  const snapshot = $derived(session.snapshot);
+  const task = $derived.by((): DeskTask | null => {
+    if (!area) return null;
+    const row = deskTasks.rows.find((row) => row.area === area);
+    if (row) return row;
+    const record = session.snapshot?.areas.find((record) => record.id === area);
+    return record
+      ? {
+          area,
+          task: null,
+          title: record.title,
+          state: "todo",
+          finished: false,
+          due: null,
+          agents: [],
+          line: null,
+          ask: null,
+          picture: null,
+          activity: 0,
+          completedAt: null,
+        }
+      : null;
+  });
+  const groupIds = $derived(
+    new Set(
+      snapshot?.elements.flatMap((e) =>
+        e.reference.kind === "search" ? [searchGroupId(e.reference.search)] : [],
+      ) ?? [],
+    ),
+  );
+  const groups = $derived(
+    allGroups.filter(
+      (g) =>
+        groupIds.has(g.id) || (focus?.kind === "search" && g.id === searchGroupId(focus.element)),
+    ),
+  );
+  const tiles = $derived(
+    area && session.snapshot
+      ? sessions.tiles(session.profile, session.snapshot.id).filter((tile) => tile.area === area)
+      : [],
+  );
+  const cameras = new SvelteMap<string, Viewport>();
+  const opened = new SvelteSet<string>();
+  let highlighted = $state<string | null>(null);
+  let startSheet = $state.raw<Pick<SessionStartProps, "agent" | "mode"> | null>(null);
+  let pendingSession = $state<string | null>(null);
+  $effect(() => {
+    if (!pendingSession || !session.snapshot) return;
+    const tile = sessions
+      .tiles(session.profile, session.snapshot.id)
+      .find((t) => t.id === pendingSession);
+    if (tile) {
+      pendingSession = null;
+      deskStage.focusTask(tile.area);
+    }
+  });
+  let opening: Promise<string | null> | undefined;
+  async function newTask(title: string) {
+    const created = await deskTasks.create({ title: clipText(title, 120), select: false });
+    if (!created || !inScope()) {
+      if (inScope())
+        failed(() => newTask(title).then(Boolean), (session.snapshot?.areas.length ?? 0) >= 64);
+      return null;
+    }
+    deskStage.focusTask(created.area);
+    return created.area;
+  }
+  async function ensureArea(title: string = m.desk_task_untitled()) {
+    if (deskStage.focus?.kind === "task") return deskStage.focus.area;
+    opening ??= newTask(title).finally(() => (opening = undefined));
+    return opening;
+  }
+  function startAgent(agent: SessionAgent | null) {
+    addOpen = false;
+    if (agent === "zephium") {
+      focusAgent();
+      return;
+    }
+    if (!sessions.source) {
+      void write(async () => (await commands.runCommand("settings.ai")).accepted);
+      return;
+    }
+    lifted = null;
+    startSheet = { ...(agent ? { agent } : {}), mode: agent ? "new" : "continue" };
+  }
+  const liftedTile = $derived(tiles.find((tile) => "session:" + tile.id === lifted?.id));
+  onMount(() =>
+    deskStage.onfold((old) => {
+      if (
+        document.activeElement instanceof HTMLElement &&
+        cardHost?.contains(document.activeElement)
+      )
+        document.activeElement.blur();
+      const shown = cardHost?.querySelector<HTMLElement>("[data-task-head]")?.dataset.taskHead;
+      const canvas = cardHost?.querySelector<HTMLElement>(".work-canvas");
+      const rect = shown === old ? canvasRef?.screenRect("task-head") : null;
+      if (rect) onfold?.(old, rect);
+      if (camera && shown === old) cameras.set(old, { ...camera });
+      foldAnimation?.cancel();
+      folding = null;
+      if (shown === old && canvas && !reducedMotion()) {
+        folding = old;
+        const move = canvas.animate(
+          [
+            { opacity: 1, transform: "scale(1)" },
+            { opacity: 0, transform: "scale(.98)" },
+          ],
+          { duration: duration("base"), easing: easing("exit"), fill: "forwards" },
+        );
+        foldAnimation = move;
+        void move.finished
+          .catch(() => {})
+          .finally(() => {
+            if (foldAnimation !== move) return;
+            folding = null;
+            foldAnimation = null;
+          });
+      }
+      void cleanFold(old);
+      closePane();
+      endTakeover(true);
+      lifted = null;
+      startSheet = null;
+      canvasRef = undefined;
+      inspected = null;
+      selectedIds = [];
+      openBlock = null;
+    }),
+  );
+  $effect(() => {
+    if (area) deskTasks.seen(area);
+  });
+
   provideLeadLook(() => session.snapshot?.id);
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
@@ -964,11 +1128,72 @@
       ? new Map([...context.objectives, [live.work.id, live]])
       : context.objectives;
   });
-  const baseItems = $derived(
-    snapshot
-      ? environmentItems(snapshot, tabs, context.notes, projections, context.media, owned)
-      : [],
-  );
+  const baseItems = $derived.by(() => {
+    if (!snapshot) return [];
+    const full = session.snapshot!;
+    const pictures = elementPictures(full, context.media);
+    let base = environmentItems(
+      snapshot,
+      tabs,
+      context.notes,
+      projections,
+      context.media,
+      owned,
+    ).map((item) => (pictures.has(item.id) ? { ...item, image: pictures.get(item.id) } : item));
+    const entries = homeModel
+      ? [homeModel.today, ...homeModel.earlier].flatMap((day) => day.entries)
+      : [];
+    const pages = new SvelteMap<
+      string,
+      Pick<import("$domain/home").Opened, "title" | "host" | "picture" | "icon">
+    >();
+    for (const entry of entries) {
+      if (entry.kind === "address") {
+        if (entry.page) pages.set(entry.page, entry);
+      } else for (const page of entry.pages) pages.set(page.id, page);
+    }
+    const tabPictures = new SvelteMap<string, string>();
+    for (const entry of entries) {
+      for (const page of entry.kind === "address" ? [entry] : entry.pages)
+        if (page.tab && page.picture && !tabPictures.has(page.tab))
+          tabPictures.set(page.tab, page.picture);
+    }
+    const frames = new SvelteMap<string, string>();
+    for (const element of snapshot.elements) {
+      if (element.reference.kind !== "objective") continue;
+      for (const page of recordedPages(element.reference.objective)) {
+        const url = page.frame && pageFrameUrl(page.attempt, page.step, page.frame.generation);
+        if (url) frames.set(page.url, url);
+      }
+    }
+    const elements = new Map(snapshot.elements.map((e) => [e.id, e.reference]));
+    base = base.map((item) => {
+      const ref = elements.get(item.id);
+      if (ref?.kind !== "link" && ref?.kind !== "browser") return item;
+      const url = ref.kind === "link" ? ref.url : tabs.find((tab) => tab.id === ref.tab)?.url;
+      if (!url) return item;
+      const frame = (ref.kind === "browser" && tabPictures.get(ref.tab)) || frames.get(url);
+      if (!frame) return item;
+      return { ...item, page: { url, host: host(url), frame, live: false } };
+    });
+    for (const element of snapshot.elements) {
+      if (element.reference.kind !== "desk_page") continue;
+      const page = pages.get(element.reference.page);
+      base.push({
+        id: element.id,
+        title: page?.title || page?.host || m.work_env_open_page(),
+        type: "page",
+        kind: m.work_env_open_page(),
+        detail: page?.host ?? "",
+        status: "",
+        unavailable: !page,
+        icon: page?.icon,
+        preview: page?.picture,
+        image: pictures.get(element.id),
+      });
+    }
+    return base;
+  });
   let planGeometry = $state.raw<CanvasView>({
     positions: {},
     sizes: {},
@@ -1033,7 +1258,7 @@
     if (!snapshot) return undefined;
     const saved =
       session.viewDraft?.id === snapshot.id
-        ? { ...snapshot, view: session.viewDraft.view }
+        ? stageSnapshot({ ...session.snapshot!, view: session.viewDraft.view }, focus, hidden)
         : snapshot;
     const view = environmentView(saved);
     if (!session.desk) return view;
@@ -1056,39 +1281,12 @@
       ]),
     ),
   );
-  /** What the person placed and the canvas draws, as the runs must leave it: their cards and areas. */
-  let ownRectsKey = "";
-  let ownRectsLast: Record<string, CanvasPosition & { width: number; height: number }> = {};
-  const ownRects = $derived.by(() => {
-    const next = ownView
-      ? {
-          ...Object.fromEntries(
-            results.items.flatMap((item) => {
-              const at = ownView.positions[item.id];
-              if (!at || item.type === "request") return [];
-              if (item.type === "objective" && !session.desk) return [];
-              return [[item.id, { ...at, ...(ownView.sizes?.[item.id] ?? defaultSize(item)) }]];
-            }),
-          ),
-          ...Object.fromEntries(
-            Object.entries(ownView.areas ?? {}).map(([id, rect]) => [`area:${id}`, rect]),
-          ),
-        }
-      : {};
-    // A live run re-derives its items many times a second; the runs re-lay only when these move.
-    const key = JSON.stringify(next);
-    if (key !== ownRectsKey) {
-      ownRectsKey = key;
-      ownRectsLast = next;
-    }
-    return ownRectsLast;
-  });
   /** Every request of the canvas as a band: its words, its branches, its result. */
-  const stages = $derived(
+  const rawStages = $derived(
     snapshot
       ? environmentStages(snapshot, projections, {
-          around: { ...ownRects, ...searchRects },
-          ...(session.desk && ownView ? { deskPositions: ownView.positions } : {}),
+          around: {},
+          deskPositions: {},
           recorded: recordedPages,
           pictures: elementPictures(snapshot, context.media),
           fetched: fetchedPictures(snapshot, context.media),
@@ -1106,6 +1304,127 @@
         })
       : [],
   );
+  const lanes = $derived(taskLanes(rawStages, tiles, groups, projections, opened));
+  const stages = $derived(
+    lanes.flatMap((lane) =>
+      lane.content.kind === "run" && !lane.folded ? [placeStage(lane.content.run, lane.top)] : [],
+    ),
+  );
+  const laneById = $derived(new Map(lanes.map((lane) => [lane.id, lane])));
+  const points = $derived(lanes.map((lane) => ({ x: 48, y: lane.top + 12 })));
+  const trunk = $derived(trunkPath({ x: 12, y: 64 }, points, 12));
+  const synthetic = $derived.by(() => {
+    const items: CanvasItem[] = [],
+      positions: Record<string, CanvasPosition> = {};
+    function add(
+      id: string,
+      title: string,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      face = stageFace,
+    ) {
+      items.push({
+        id,
+        title,
+        type: "request",
+        detail: "",
+        kind: "",
+        status: "",
+        size: { width, height },
+        face,
+        fixed: true,
+      });
+      positions[id] = { x, y };
+    }
+    if (task) add("task-head", task.title, 0, 0, 560, 80);
+    for (const lane of lanes) {
+      if (!area) continue;
+      if (lane.folded) add("chip:" + lane.id, lane.text, 48, lane.top, 560, 40);
+      else {
+        const content = lane.content;
+        if (content.kind === "session") {
+          add(lane.id, lane.text, 48, lane.top, 320, 80);
+          add("session:" + content.tile.id, content.tile.title, 464, lane.top, 336, 216);
+        }
+        if (content.kind === "search")
+          positions[lane.id] = {
+            x: 48 + content.group.box.x - content.group.head.x,
+            y: lane.top + content.group.box.y - content.group.head.y,
+          };
+        if (lane.foldable) add("fold:" + lane.id, m.desk_fold(), 376, lane.top + 22, 64, 24);
+        if (content.kind === "run") {
+          if (lane.failed) {
+            const placed = stages.find((run) => run.card === lane.id)!;
+            add(
+              "failure:" + lane.id,
+              m.desk_run_failed(),
+              placed.lane.corner.x,
+              placed.lane.corner.y,
+              320,
+              120,
+            );
+          }
+        }
+      }
+    }
+    if (noteDraft && noteDraft.area === area)
+      add("draft-note", m.work_block_note(), noteDraft.at.x, noteDraft.at.y, 360, 240);
+    return { items, positions };
+  });
+  const stagePOI = $derived.by(() => {
+    const askingTile = tiles.find((tile) => tile.ask);
+    const liveTile = tiles.find((tile) => tile.state === "working" || tile.state === "starting");
+    const ask =
+      parts.find((part) => part.part?.ask || part.part?.state === "waiting")?.id ??
+      (askingTile && "session:" + askingTile.id);
+    const live =
+      parts.find((part) => part.part?.state === "running")?.id ??
+      (liveTile && "session:" + liveTile.id);
+    const newestResult = lanes.findLast(
+      (l) =>
+        !l.folded &&
+        (l.content.kind === "run"
+          ? !!l.content.run.column.head || l.failed
+          : l.content.kind === "session"
+            ? ["done", "failed"].includes(l.content.tile.state)
+            : l.settled),
+    );
+    let result: string | undefined;
+    if (newestResult) {
+      const content = newestResult.content;
+      result =
+        content.kind === "session"
+          ? "session:" + content.tile.id
+          : content.kind === "search"
+            ? newestResult.id
+            : newestResult.failed
+              ? "failure:" + newestResult.id
+              : content.run.column.head;
+    }
+    const id = ask ?? live ?? result ?? lanes.at(-1)?.id;
+    const at = id && canvasView?.positions[id],
+      item = id && items.find((i) => i.id === id);
+    const head = area ? { x: 0, y: 0, width: 560, height: 80 } : null;
+    const point =
+      !area && groups[0]
+        ? {
+            ...groups[0].head,
+            x:
+              (canvasView?.positions[groups[0].id]?.x ?? groups[0].box.x) +
+              groups[0].head.x -
+              groups[0].box.x,
+            y:
+              (canvasView?.positions[groups[0].id]?.y ?? groups[0].box.y) +
+              groups[0].head.y -
+              groups[0].box.y,
+          }
+        : at && item
+          ? { ...at, ...defaultSize(item) }
+          : head;
+    return point ? { point, head } : undefined;
+  });
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   /** When each band's request was asked: its first run carries the time in its id. */
   const askedAt = $derived(
@@ -1165,10 +1484,6 @@
   const resultSpan = (stage: (typeof stages)[number]) =>
     stage.lane.box.x + stage.lane.box.width - stage.lane.corner.x;
   /** A work opened with no camera of its own opens on its newest run. */
-  const home = $derived.by(() => {
-    const box = stages.at(-1)?.lane.box ?? groups[0]?.head;
-    return box ? { x: box.x, y: box.y, width: box.width } : undefined;
-  });
   // A run that ends while the person follows it shows them its result's top if it is out of view.
   let wasLive = new Set<string>();
   let sentFromDesk = $state<string | null>(null);
@@ -1210,6 +1525,7 @@
   const named: Record<string, true> = {};
   $effect(() => {
     const current = snapshot;
+    if (session.desk) return;
     const first = stages[0];
     const title = first
       ? firstRunName(context.objectives.get(first.objective), first.request, first.live)
@@ -1241,7 +1557,12 @@
       ),
     ),
   );
-  const boards = $derived(environmentBoards(stages, blockArtifact));
+  const boards = $derived(
+    environmentBoards(
+      stages.filter((run) => !laneById.get(run.card)?.failed),
+      blockArtifact,
+    ),
+  );
   /** The page this canvas's run is held on, so the line can point at its card. */
   const agentWaiting = $derived.by(() => {
     const work = objectiveSession?.projection?.work.id;
@@ -1326,21 +1647,40 @@
     ),
   );
   const claimedFolders = $derived(runFolders(stages));
+  const related = $derived(
+    new Map(
+      rawStages.map((run) => [
+        run.card,
+        snapshot?.relations
+          .filter((r) => r.kind === "uses" && r.from === run.element)
+          .map((r) => r.to) ?? [],
+      ]),
+    ),
+  );
   const items = $derived([
-    ...searchItems,
+    ...synthetic.items,
+    ...searchItems.filter((i) => !area || !laneById.get(i.id)?.folded),
     ...[
-      ...results.items.filter((item) => !(item.type === "folder" && claimedFolders.has(item.id))),
+      ...results.items.filter(
+        (item) =>
+          !laneById.get(item.id)?.folded &&
+          !(item.type === "folder" && claimedFolders.has(item.id)),
+      ),
       ...requests.items,
     ].map((item) =>
       item.type === "objective" || item.type === "request"
         ? {
             ...item,
+            beneath: requestExtras,
+            fixed: true,
             expanded: openRequests.has(item.id),
             ...(askedAt.get(item.id) ? { when: askedAt.get(item.id) } : {}),
             ...(remembering.get(item.id) ? { remember: remembering.get(item.id) } : {}),
             ...dressOf.get(item.id),
           }
-        : item,
+        : highlighted && related.get(highlighted)?.includes(item.id)
+          ? { ...item, highlighted: true }
+          : item,
     ),
     ...boards,
     ...parts,
@@ -1348,7 +1688,7 @@
     ...environmentSources(stages),
     ...agents.items,
   ]);
-  const links = $derived([...(snapshot ? environmentLinks(snapshot) : []), ...requests.links]);
+  const links = $derived(requests.links.filter((link) => link.kind === "flow"));
   const organizing = new SvelteSet<string>();
   /** A run whose placing was refused, by the revision it was refused at: tried again only after a change. */
   const stalled: Record<string, string> = {};
@@ -1417,7 +1757,17 @@
     };
     for (const add of plan.adds) {
       if (session.snapshot && elementFor(session.snapshot, add.reference)) continue;
-      if (!(await session.edit({ kind: "add", reference: add.reference, area: null })))
+      if (
+        !(await session.edit({
+          kind: "add",
+          reference: add.reference,
+          area:
+            session.snapshot?.elements.find(
+              (e) =>
+                e.reference.kind === "objective" && e.reference.objective === projection.work.id,
+            )?.area ?? null,
+        }))
+      )
         return false;
     }
     const latest = session.snapshot;
@@ -1479,6 +1829,7 @@
     media: () => context.media,
     objectives: () => context.objectives,
     near: () => nearElements,
+    snapshot: () => snapshot,
   });
   $effect(() => {
     const current = snapshot;
@@ -1541,7 +1892,7 @@
   });
   /** A step's task opens in the sidebar's Tasks, listed whatever its day. */
   function openTask(id: string) {
-    panel = null;
+    addOpen = false;
     lifted = null;
     editTool(toolSession(session.profile, "tasks"), { filter: "all" });
     const tasks = taskSession(session.profile, "sidebar");
@@ -1560,7 +1911,7 @@
   }
   /** A kept note opens in the sidebar's Notes, beside the canvas. */
   function openNote(id: string) {
-    panel = null;
+    addOpen = false;
     lifted = null;
     toolHost.open("notes");
     void noteSession(session.profile, "sidebar")?.requestOpen(id);
@@ -1787,7 +2138,7 @@
     },
     entity: (element) => lift(element),
     command(record) {
-      panel = null;
+      addOpen = false;
       liftFile = null;
       liftRecord = record;
       lifted = { id: "", origin: null };
@@ -1795,7 +2146,7 @@
     page: (url) => openCitation(url),
     note: (id) => noteAction(id),
     compare(id) {
-      panel = null;
+      addOpen = false;
       inspected = null;
       lifted = { id, origin: canvasRef?.screenRect(id) ?? null, compare: true };
     },
@@ -1957,6 +2308,7 @@
         ),
         ...requests.positions,
         ...agents.positions,
+        ...synthetic.positions,
       },
       sizes: {
         ...plannedGeometry.sizes,
@@ -1966,26 +2318,12 @@
       },
     };
   });
-  const remoteView = $derived(
-    session.remoteView
-      ? {
-          sequence: session.remoteView.sequence,
-          view: session.desk
-            ? {
-                ...environmentView({ ...snapshot!, view: session.remoteView.view }),
-                positions: {},
-                sizes: {},
-              }
-            : environmentView({ ...snapshot!, view: session.remoteView.view }),
-        }
-      : undefined,
-  );
   async function saveResult(id: string) {
     const reference = results.references.get(id);
     const position = planGeometry.positions[id];
     const size = planGeometry.sizes?.[id];
     if (!reference || !(await session.flushView())) return;
-    if (!(await session.edit({ kind: "add", reference, area: null }))) return;
+    if (!(await session.edit({ kind: "add", reference, area }))) return;
     const current = session.snapshot;
     const element = current?.elements.find(
       (element) =>
@@ -2036,7 +2374,7 @@
   const loadReviewAsk = () => import("./asks/RunAsks.svelte");
   const loadTakeover = () => import("./pane/TakeoverPane.svelte");
   $effect(() => {
-    const current = snapshot;
+    const current = session.snapshot;
     const focused = inspected;
     if (current) untrack(() => context.update(current, focused ?? undefined));
   });
@@ -2082,12 +2420,13 @@
     const linked = session.desk
       ? deskObjective.current(session.profile, session.space, session.desk)
       : null;
-    if (objectiveSession && !linked) return;
+
     const target = review?.desk === current.id ? review.target : null;
     const objectives = current.elements.flatMap((element) =>
       element.reference.kind === "objective" ? [element.reference.objective] : [],
     );
-    if (!objectives.length) return;
+    if (!objectives.length || (!linked && objectives.includes(objectiveSession?.selected ?? "")))
+      return;
     untrack(() => {
       let resumed;
       try {
@@ -2135,60 +2474,126 @@
       ),
   );
   async function attach(ids: string[]) {
-    for (const tab of ids) {
-      if (!tabs.some((candidate) => candidate.id === tab)) continue;
-      if (!(await session.edit({ kind: "add", reference: { kind: "browser", tab }, area: null })))
-        break;
-    }
+    const area = await ensureArea();
+    if (!area) return;
+    const confirmed = ids.filter((id) => tabs.some((tab) => tab.id === id));
+    await write(async () => {
+      for (const tab of confirmed)
+        if (!(await placing.place({ kind: "browser", tab }, "tab", null, undefined, area)))
+          return false;
+      addOpen = false;
+      return true;
+    });
   }
   async function attachResources(ids: string[]) {
-    for (const resource of ids) {
-      if (
-        snapshot?.elements.some(
-          (e) => e.reference.kind === "resource" && e.reference.resource === resource,
-        )
-      )
-        continue;
-      if (
-        !(await session.edit({
-          kind: "add",
-          reference: { kind: "resource", resource },
-          area: null,
-        }))
-      )
-        break;
-    }
-    panel = null;
+    const area = await ensureArea();
+    if (!area) return;
+    await write(async () => {
+      for (const resource of ids)
+        if (!(await placing.place({ kind: "resource", resource }, "media", null, undefined, area)))
+          return false;
+      addOpen = false;
+      return true;
+    });
   }
-  /** A new note joins the canvas and opens over it, ready to write in. */
+  const NOTE_SIZE = { width: 360, height: 240 };
+  let noteDraft = $state.raw<{ area: string; at: CanvasPosition } | null>(null);
+  let noteText = $state("");
+  let savingNote: Promise<boolean> | null = null;
+  let draftResource: string | null = null;
   async function createNote() {
-    const current = notes;
-    const environment = session.snapshot?.id;
-    if (!current || busy) return;
-    await current.start();
-    // A note has no file, and so no identity to attach, until it has text.
-    await current.create(`# ${m.note_untitled()}\n`);
-    const id = current.note?.id;
-    if (!id || !(await current.flush()) || environment !== session.snapshot?.id) return;
-    const reference = { kind: "resource" as const, resource: id };
-    if (!(await placing.place(reference, "note", clearSpot(null, NOTE_SIZE)))) return;
-    const element = session.snapshot ? elementFor(session.snapshot, reference) : undefined;
-    if (element) lift(element.id);
+    const area = await ensureArea();
+    if (!area) return;
+    if (noteDraft && !(await finishNote())) return;
+    const centre = clearSpot(null, NOTE_SIZE) ?? { x: 240, y: 200 };
+    draftResource = null;
+    noteText = "";
+    noteDraft = { area, at: { x: centre.x - 180, y: centre.y - 120 } };
+    focusArrival("draft-note", "textarea");
   }
-  const NOTE_SIZE = { width: 360, height: 304 } as const;
-  /** A block the person puts down: an empty table, checklist or calendar of their own, ready to fill. */
+  function finishNote(): Promise<boolean> {
+    if (savingNote) return savingNote;
+    const draft = noteDraft;
+    if (!draft) return Promise.resolve(true);
+    savingNote = write(async () => {
+      const editor = notes;
+      if (!noteText.trim()) {
+        await fadeBlock("draft-note");
+        noteDraft = null;
+        return true;
+      }
+      if (!editor) return false;
+      if (!draftResource && noteText.trim()) {
+        if (!(await editor.create(noteText)) || !(await editor.flush())) return false;
+        draftResource = editor.note?.id ?? null;
+      }
+      if (
+        draftResource &&
+        !(await placing.place(
+          { kind: "resource", resource: draftResource },
+          "note",
+          { x: draft.at.x + 180, y: draft.at.y + 120 },
+          NOTE_SIZE,
+          draft.area,
+        ))
+      )
+        return false;
+      noteDraft = null;
+      return true;
+    }).finally(() => (savingNote = null));
+    return savingNote;
+  }
+  const fresh = new SvelteMap<string, { resource: string; area: string }>();
+  let focusObserver: MutationObserver | undefined;
+  function focusArrival(id: string, selector: string) {
+    focusObserver?.disconnect();
+    const root = cardHost;
+    if (!root) return;
+    const focus = () => {
+      const field = root.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] ${selector}`);
+      if (!field) return;
+      const surface = field.closest<HTMLElement>(".node-root") ?? field;
+      surface.animate(
+        [{ opacity: 0, ...(reducedMotion() ? {} : { transform: "scale(.96)" }) }, { opacity: 1 }],
+        { duration: duration(reducedMotion() ? "fast" : "base"), easing: easing("emphasized") },
+      );
+      focusObserver?.disconnect();
+      field.focus({ preventScroll: true });
+    };
+    focusObserver = new MutationObserver(focus);
+    focusObserver.observe(root, { childList: true, subtree: true });
+    void tick().then(() => {
+      canvasRef?.center(id);
+      focus();
+    });
+  }
   async function createBlock(kind: BlockKind) {
-    panel = null;
-    if (kind === "note") return void createNote();
-    if (busy || !session.snapshot) return;
-    const environment = session.snapshot.id;
+    if (kind === "note") return createNote();
+    const area = await ensureArea();
+    if (!area || busy) return;
     const { title, data } = blankObject(kind);
-    const id = await owned.create(title, data);
-    if (!id || environment !== session.snapshot?.id) return;
-    const view = ownedView(id, title, data);
-    const { width, height } = view ? ownedObjectSize(view) : { width: 400, height: 240 };
-    const size = { width, height };
-    await placing.place({ kind: "resource", resource: id }, "object", clearSpot(null, size), size);
+    const resource = await owned.create(title, data);
+    if (!resource) {
+      failed(() => createBlock(kind).then(() => true));
+      return;
+    }
+    const view = ownedView(resource, title, data);
+    const size = view ? ownedObjectSize(view) : { width: 400, height: 240 };
+    const ref = { kind: "resource" as const, resource };
+    async function placeBlock() {
+      if (!(await placing.place(ref, "object", clearSpot(null, size), size, area!))) return false;
+      const element = session.snapshot && elementFor(session.snapshot, ref);
+      if (!element) return false;
+      fresh.set(element.id, { resource: resource!, area: area! });
+      if (deskStage.focus?.kind !== "task" || deskStage.focus.area !== area)
+        return cleanEmpty(element.id);
+      focusArrival(
+        element.id,
+        kind === "calendar" ? ".today" : kind === "table" ? "input.cell" : "input",
+      );
+      return true;
+    }
+    await write(placeBlock);
   }
   /** What stands on the canvas now, one thing left out: the runs and every placed item. */
   function taken(except: string | null, includeLanes = true) {
@@ -2217,10 +2622,7 @@
     const current = snapshot;
     const element = id ? current?.elements.find((entry) => entry.id === id) : undefined;
     if (!current || (id && (!element || laneElement(current, element)))) return null;
-    const spot = dropSpot(rect, [
-      ...stages.flatMap((stage) => Object.values(stage.lane.rects)),
-      ...Object.values(searchRects),
-    ]);
+    const spot = dropSpot(rect, taken(id, false));
     if (!spot) return null;
     putClear = true;
     clearTimeout(putClearTimer);
@@ -2255,30 +2657,56 @@
       ),
     });
   }
-  /** The bar's keys: V and H pick the pointer, N and A open their panels, / goes to the ask. */
-  function toolKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable], [role='dialog']")) return;
-    if (!snapshot || pane || lifted || takeover) return;
-    const key = event.key.toLowerCase();
-    if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
-    else if (key === "n" && preferences.enabled("notes")) {
-      blocksView = "notes";
-      openPanel("blocks", true);
-    } else if (key === "a") openPanel("media", true);
-    else if (key === "b") {
-      blocksView = "blocks";
-      openPanel("blocks", true);
-    } else if (key === "t" && preferences.enabled("tasks")) openPanel("tasks", true);
-    else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
-    else return;
+  function paste(event: ClipboardEvent) {
+    if (
+      event.defaultPrevented ||
+      lifted ||
+      pane ||
+      startSheet ||
+      addOpen ||
+      !inScope() ||
+      (event.target instanceof Element &&
+        event.target.closest("input,textarea,select,[contenteditable],[role=dialog]"))
+    )
+      return;
+    const url = event.clipboardData?.getData("text/plain")?.trim();
+    if (!url || url.length > 8192 || !/^https?:\/\/[^\s]+$/iu.test(url)) return;
     event.preventDefault();
+    void write(() => placing.addLink(url));
+  }
+  function fieldKey(event: KeyboardEvent) {
+    if (
+      event.key !== "/" ||
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      lifted ||
+      startSheet ||
+      pane ||
+      takeover ||
+      addOpen
+    )
+      return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("input,textarea,select,[contenteditable],[role=dialog]")
+    )
+      return;
+    event.preventDefault();
+    (onfield ?? focusAgent)();
   }
   /** One of the person's own notes, placed on the canvas as it is. */
   async function placeNote(id: string) {
     const reference = { kind: "resource" as const, resource: id };
-    if (await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) panel = null;
+    const area = await ensureArea();
+    if (
+      area &&
+      (await write(() =>
+        placing.place(reference, "note", clearSpot(null, NOTE_SIZE), NOTE_SIZE, area),
+      ))
+    )
+      addOpen = false;
   }
   /** The work this canvas is already talking to, if its request card is here. */
   const runningObjective = $derived(
@@ -2289,30 +2717,18 @@
           element.reference.objective === objectiveSession?.selected,
       ),
   );
-  /** The island has folded the finished run's line away; Zephium's face brings it back. */
-  let lineResting = $state(false);
+
   function showAnswer() {
     const stage = stages.findLast((entry) => entry.objective === objectiveSession?.selected);
     if (!stage) return;
-    panel = null;
+    addOpen = false;
     void canvasRef?.focusCard(
       stage.reply?.id ?? stage.objects.find((object) => stage.targets[object.id])?.id ?? stage.card,
     );
   }
-  function objectiveForCard(id: string | null) {
-    if (!id) return null;
-    const stage = stages.find((stage) => stage.card === id || stage.reply?.id === id);
-    const reference = snapshot?.elements.find((element) => element.id === id)?.reference;
-    return stage?.objective ?? (reference?.kind === "objective" ? reference.objective : null);
-  }
   const composerObjective = $derived(
-    session.desk
-      ? canvasSelection.length < 2
-        ? objectiveForCard(canvasSelection[0] ?? inspected)
-        : null
-      : runningObjective
-        ? (objectiveSession?.selected ?? null)
-        : null,
+    stages.findLast((run) => run.live)?.objective ??
+      (!session.desk && runningObjective ? objectiveSession?.selected : null),
   );
   let blockSaveFailed = $state(false);
   async function send() {
@@ -2320,23 +2736,31 @@
     const text = session.composer.trim();
     if (!text || busy || sending || !inScope()) return null;
     if (!snapshot) return m.desk_agent_refused_busy();
+    const requestedFocus = deskStage.focus;
     const target = session.objectiveSubmission ? null : composerObjective;
     const near = session.desk ? placingCentre() : null;
     sending = true;
     try {
       blockSaveFailed = !(await owned.flushAll());
-      if (blockSaveFailed || !inScope()) return m.desk_agent_refused_busy();
+      if (blockSaveFailed || !inScope() || requestedFocus !== deskStage.focus)
+        return m.desk_agent_refused_busy();
+      const selectedContext = contextSel;
       if (target) {
         const current = workSession(session.profile);
         objectiveSession = current;
-        const context = contextSel;
+        const context = selectedContext;
         const submitted = await session.prepareComposer();
         if (!submitted || !inScope() || submitted.text.trim() !== text)
           return m.desk_agent_refused_busy();
         await current.start();
         if (current.projection?.work.id !== target && !(await current.open(target)))
           return m.work_request_failed();
-        if (!inScope() || current.projection?.work.id !== target) return m.work_request_failed();
+        if (
+          !inScope() ||
+          requestedFocus !== deskStage.focus ||
+          current.projection?.work.id !== target
+        )
+          return m.work_request_failed();
         openTabs = false;
         const accepted = activeExecution
           ? await current.steer(text)
@@ -2345,12 +2769,18 @@
         if (inScope()) await session.clearComposer(submitted);
         return null;
       }
-      return (await createObjective(near)) ? null : m.work_request_failed();
+      const area = await ensureArea(text);
+      if (!area) return m.desk_save_failed();
+      return (await createObjective(near, area, selectedContext)) ? null : m.work_request_failed();
     } finally {
       sending = false;
     }
   }
-  async function createObjective(near: CanvasPosition | null): Promise<boolean> {
+  async function createObjective(
+    near: CanvasPosition | null,
+    area: string,
+    selectedContext: typeof contextSel,
+  ): Promise<boolean> {
     if (!session.composer.trim() || objectivePending || busy || !inScope()) return false;
     const current = workSession(session.profile);
     if (!current) return false;
@@ -2361,7 +2791,7 @@
       composer,
       command: commandId(),
       attached: false,
-      context: contextSel,
+      context: selectedContext,
     };
     session.objectiveSubmission = submission;
     objectivePending = true;
@@ -2406,7 +2836,7 @@
           !(await session.edit({
             kind: "add",
             reference: { kind: "objective", objective: objectiveId },
-            area: null,
+            area,
           }))
         )
           return false;
@@ -2439,6 +2869,10 @@
       const basis = current.projection?.work;
       if (current.selected !== objectiveId || basis?.id !== objectiveId) return false;
       if (session.desk) sentFromDesk = objectiveId;
+      current.folders =
+        session.snapshot?.elements.flatMap((e) =>
+          e.area === area && e.reference.kind === "folder" ? [e.reference.path] : [],
+        ) ?? [];
       const accepted = await current.run(submission.context, { desk: session.desk });
       session.objectiveToAttach = null;
       session.objectiveSubmission = null;
@@ -2456,7 +2890,7 @@
   function checkpoint(view: CanvasView) {
     camera = view.viewport ?? camera;
     onviewport?.(view.viewport);
-    if (!snapshot || session.loading) return;
+    if (!snapshot || session.loading || folding) return;
     const ids = Object.keys(view.positions).filter(
       (id) => results.references.has(id) && !snapshot.elements.some((element) => element.id === id),
     );
@@ -2477,33 +2911,24 @@
       JSON.stringify(sizes) !== JSON.stringify(planGeometry.sizes)
     )
       planGeometry = { ...view, positions, sizes };
+    const previous = session.viewDraft?.view ?? session.snapshot!.view;
+    const placements = viewPlacements(snapshot, view, stages, moved, groups).filter((place) => {
+      const element = snapshot.elements.find((e) => e.id === place.element);
+      return (
+        element &&
+        !["objective", "search"].includes(element.reference.kind) &&
+        !!view.positions[element.id]
+      );
+    });
+    const changed = new Set(placements.map((p) => p.element));
     const next = {
-      revision: snapshot.view.revision,
+      ...previous,
       x: Math.round(view.viewport.x),
       y: Math.round(view.viewport.y),
       zoom_milli: Math.round(view.viewport.zoom * 1000),
-      areas: snapshot.areas.flatMap((area) => {
-        const place = view.areas?.[area.id];
-        const previous = snapshot.view.areas?.find((entry) => entry.area === area.id);
-        const source = place ?? previous;
-        return source
-          ? [
-              {
-                area: area.id,
-                x: Math.round(source.x),
-                y: Math.round(source.y),
-                width: Math.round(source.width),
-                height: Math.round(source.height),
-              },
-            ]
-          : [];
-      }),
-      placements: viewPlacements(snapshot, view, stages, moved, session.desk ? groups : undefined),
+      placements: [...previous.placements.filter((p) => !changed.has(p.element)), ...placements],
     };
-    if (
-      JSON.stringify({ ...next, revision: "" }) !==
-      JSON.stringify({ ...(session.viewDraft?.view ?? snapshot.view), revision: "" })
-    )
+    if (JSON.stringify({ ...next, revision: "" }) !== JSON.stringify({ ...previous, revision: "" }))
       session.checkpoint(next);
   }
   const activeExecution = $derived.by(() => {
@@ -2520,52 +2945,40 @@
     });
   });
 
-  /** One click makes an Area: around the selection when there is one. */
-  const ownedElements = (ids: readonly string[]) =>
-    ids.filter((id) => snapshot?.elements.some((element) => element.id === id));
-  /** A new area around the person's selected elements; the canvas places it before they move in. */
-  async function groupSelection(title: string, ids: readonly string[] = selectedIds) {
-    const bounds = canvasRef?.selectionBounds(ownedElements(ids));
-    const current = snapshot;
-    if (!bounds || !current || !title.trim()) return false;
-    if (!(await session.flushView())) return false;
-    if (!(await session.edit({ kind: "create_area", title: title.trim() }))) return false;
-    const created = session.snapshot?.areas.find(
-      (area) => !current.areas.some((known) => known.id === area.id),
-    );
-    if (!created) return false;
-    const { ids: members, ...rect } = bounds;
-    canvasRef?.placeArea(created.id, rect);
-    for (const id of members)
-      if (!(await session.edit({ kind: "assign_area", element: id, area: created.id })))
-        return false;
-    panel = null;
-    return true;
-  }
-  async function selectionAction(action: "area" | "ask" | "remove", ids: string[]) {
-    const owned = ownedElements(ids);
+  async function selectionAction(action: "task" | "ask" | "remove", ids: string[]) {
+    const members = ids.flatMap((id) => {
+      const element = snapshot?.elements.find(
+        (e) =>
+          e.id === id ||
+          (e.reference.kind === "search" && searchGroupId(e.reference.search) === id),
+      );
+      return element ? [element.id] : [];
+    });
     if (action === "ask") {
       focusAgent();
       return;
     }
-    if (action === "area") {
-      const first = items.find((item) => item.id === owned[0])?.title.trim();
-      await groupSelection(first ? clipText(first, 24).trimEnd() : m.work_env_area(), owned);
+    if (!members.length) return;
+    if (action === "remove") {
+      await removeItems(members);
       return;
     }
-    for (const id of owned) {
-      if (!(await session.edit({ kind: "remove", element: id }))) return;
-      if (inspected === id) inspected = null;
-    }
-  }
-  /** Opens one of the bar's panels; the tab and media tools open the attach panel on their kind. */
-  function openPanel(next: typeof panel, open: boolean) {
-    if (!open) {
-      if (panel === next) panel = null;
+    const created = await deskTasks.create({
+      title: clipText(items.find((i) => i.id === ids[0])?.title || m.desk_task_untitled(), 80),
+      select: false,
+    });
+    if (!created) {
+      failed(() => selectionAction(action, ids).then(() => true));
       return;
     }
-    if (next === "tabs") attachKind = "tabs";
-    panel = next;
+    async function assign() {
+      for (const element of members)
+        if (!(await session.edit({ kind: "assign_area", element, area: created!.area })))
+          return false;
+      deskStage.focusTask(created!.area);
+      return true;
+    }
+    await write(assign);
   }
   // Saving is silent; only a write that did not land says so.
   const troubled = $derived(
@@ -2593,67 +3006,418 @@
     if (!canvas) return;
     onfocusstop?.(canvas.focusStop);
     oncanvasready?.(() => {
-      if (firstSearch) canvas.focusStop(firstSearch);
+      if (task) canvas.focusStop("task-head");
+      else if (firstSearch) canvas.focusStop(firstSearch);
       else if (items[0]) canvas.focusCard(items[0].id);
     });
   });
   $effect(() => {
-    const box = bounds([
-      ...Object.values(searchRects),
-      ...stages.map((stage) => stage.lane.box),
-      ...Object.values(ownRects),
-    ]);
+    const box = bounds(taken(null));
     onwork?.(box);
   });
-  let searchSelection = $state<string[]>([]);
   async function placeSearch(id: string, position: CanvasPosition) {
-    const group = groups.find((entry) => entry.id === id);
-    if (!group || !(await session.flushView()) || !inScope()) return;
-    await group.place(position.x, position.y);
-    if (inScope()) await session.refresh();
-  }
-  async function tidySearch() {
-    if (!(await session.flushView()) || !inScope()) return;
-    for (const group of groups) {
-      if (searchSelection.includes(group.id)) await group.tidy();
-    }
-    if (inScope()) await session.refresh();
+    if (area) return;
+    const group = groups.find((g) => g.id === id);
+    if (group)
+      await write(
+        async () => (await session.flushView()) && (await group.place(position.x, position.y)),
+      );
   }
   // A different project on the canvas starts with nothing lifted or open over it.
+  let revealSerial = -1;
+  $effect(() => {
+    const next = revealSearch;
+    const current = session.snapshot;
+    if (!next || !current || next.serial === revealSerial) return;
+    const element = current.elements.find(
+      (e) => e.reference.kind === "search" && e.reference.search === next.search,
+    );
+    revealSerial = next.serial;
+    const dest = untrack(() => area);
+    if (!element) {
+      if (next.fresh)
+        void write(async () => {
+          if (
+            !(await session.edit({
+              kind: "add",
+              reference: { kind: "search", search: next.search },
+              area: dest,
+            }))
+          )
+            return false;
+          if (!dest && !deskStage.focus) deskStage.focusSearch(next.search);
+          return true;
+        });
+      else deskStage.focusSearch(next.search);
+      return;
+    }
+    if (next.fresh && dest && !element.area)
+      void write(() => session.edit({ kind: "assign_area", element: element.id, area: dest }));
+    else if (element.area) deskStage.focusTask(element.area);
+    else deskStage.focusSearch(element.id);
+  });
   let shownProject: string | undefined;
   $effect(() => {
     const id = snapshot?.id;
     untrack(() => {
       if (shownProject !== undefined && id !== shownProject) {
         inspected = null;
-        canvasSelection = [];
         requestPlacement = undefined;
         sentFromDesk = null;
         lifted = null;
-        panel = null;
+        addOpen = false;
       }
       shownProject = id;
     });
   });
+  let notice = $state.raw<{ text: string; label: string; action: () => void } | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  function failed(retry: () => Promise<boolean>, full = false) {
+    clearTimeout(noticeTimer);
+    notice = {
+      text: full ? m.desk_full() : m.desk_save_failed(),
+      label: m.surface_retry(),
+      action: () => void write(retry),
+    };
+    noticeTimer = setTimeout(() => (notice = null), 6000);
+  }
+  async function write(operation: () => Promise<boolean>) {
+    const previous = notice;
+    try {
+      if (await operation()) {
+        if (notice === previous && notice?.label === m.surface_retry()) notice = null;
+        return true;
+      }
+    } catch {
+      /* Native refusal and transport loss have the same recovery. */
+    }
+    failed(operation);
+    return false;
+  }
+  $effect(() => {
+    if (troubled || blockSaveFailed || owned.failed)
+      untrack(() =>
+        failed(async () => {
+          if (session.delivery === "unknown") return session.retry();
+          blockSaveFailed = !(await owned.flushAll());
+          return (await session.refresh()) && !blockSaveFailed && !owned.failed;
+        }),
+      );
+  });
+  let pendingRemoval: { ids: string[]; name: string } | null = null;
+  let removalTimer: ReturnType<typeof setTimeout> | undefined;
+  let committing: Promise<boolean> | null = null;
+  async function commitRemoval() {
+    if (committing) return committing;
+    const pending = pendingRemoval;
+    if (!pending) return true;
+    clearTimeout(removalTimer);
+    pendingRemoval = null;
+    notice = null;
+    committing = (async () => {
+      for (const [index, id] of pending.ids.entries()) {
+        if (
+          session.snapshot?.elements.some((e) => e.id === id) &&
+          !(await session.edit({ kind: "remove", element: id }))
+        ) {
+          for (const left of pending.ids.slice(index)) hidden.delete(left);
+          failed(() => removeNow(pending.ids.slice(index)));
+          return false;
+        }
+        hidden.delete(id);
+      }
+      return true;
+    })();
+    try {
+      return await committing;
+    } finally {
+      committing = null;
+    }
+  }
+  async function removeNow(ids: string[]) {
+    for (const element of ids)
+      if (
+        session.snapshot?.elements.some((e) => e.id === element) &&
+        !(await session.edit({ kind: "remove", element }))
+      )
+        return false;
+    return true;
+  }
+  let removalQueue = Promise.resolve();
+  function removeItems(ids: string[]) {
+    removalQueue = removalQueue.then(() => offerRemoval(ids));
+    return removalQueue;
+  }
+  async function offerRemoval(ids: string[]) {
+    if (!(await commitRemoval())) return;
+    const name = items.find((i) => i.id === ids[0])?.kind ?? m.desk_add_blocks();
+    pendingRemoval = { ids, name };
+    for (const id of ids) hidden.add(id);
+    clearTimeout(noticeTimer);
+    notice = {
+      text: m.desk_removed({ name }),
+      label: m.desk_undo(),
+      action: () => {
+        clearTimeout(removalTimer);
+        pendingRemoval = null;
+        for (const id of ids) hidden.delete(id);
+        notice = null;
+      },
+    };
+    removalTimer = setTimeout(() => void commitRemoval(), 6000);
+  }
+  const cleaning = new SvelteMap<string, Promise<boolean>>();
+  function cleanEmpty(id: string) {
+    const pending = cleaning.get(id);
+    if (pending) return pending;
+    const next = discardEmpty(id).finally(() => cleaning.delete(id));
+    cleaning.set(id, next);
+    return next;
+  }
+  async function fadeBlock(id: string) {
+    const node =
+      cardHost?.querySelector<HTMLElement>(
+        `[data-id="${CSS.escape(id)}"] > :first-child:not(.svelte-flow__handle)`,
+      ) ?? cardHost?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] .node-root`);
+    if (!node) return;
+    const animation = node.animate(
+      [{ opacity: 1 }, { opacity: 0, ...(reducedMotion() ? {} : { transform: "scale(.98)" }) }],
+      { duration: duration("fast"), easing: easing("exit") },
+    );
+    await animation.finished.catch(() => {});
+  }
+  async function discardEmpty(id: string) {
+    const entry = fresh.get(id);
+    if (!entry) return true;
+    const record = owned.get(entry.resource);
+    if (!record || !emptyObject(record.data)) {
+      fresh.delete(id);
+      return true;
+    }
+    await fadeBlock(id);
+    await owned.flush(entry.resource);
+    if (owned.failed) {
+      fresh.set(id, entry);
+      failed(() => cleanEmpty(id));
+      return false;
+    }
+    const latest = owned.get(entry.resource);
+    if (!latest || !emptyObject(latest.data)) {
+      fresh.delete(id);
+      return true;
+    }
+    const element = session.snapshot?.elements.find((e) => e.id === id);
+    if (element && !(await session.edit({ kind: "remove", element: id }))) {
+      fresh.set(id, entry);
+      failed(() => cleanEmpty(id));
+      return false;
+    }
+    fresh.delete(id);
+    const command = {
+      version: 1,
+      request_id: crypto.randomUUID(),
+      intent: { kind: "trash" as const, id: latest.id, expected_revision: latest.revision },
+    };
+    return write(async () => {
+      const reply = await commands.resourceCall(session.profile, { kind: "mutate", command });
+      if (
+        reply.profile !== session.profile ||
+        reply.response.kind !== "applied" ||
+        reply.response.request_id !== command.request_id
+      )
+        return false;
+      await commands.resourceCall(session.profile, {
+        kind: "acknowledge",
+        request_id: command.request_id,
+      });
+      return true;
+    });
+  }
+  function leaveBlock(e: FocusEvent) {
+    const node = e.target instanceof Element && e.target.closest<HTMLElement>("[data-id]");
+    const id = node && node.dataset.id;
+    if (
+      !id ||
+      !fresh.has(id) ||
+      (e.relatedTarget instanceof Node && node.contains(e.relatedTarget))
+    )
+      return;
+    queueMicrotask(() => {
+      if (!node.contains(document.activeElement)) void cleanEmpty(id);
+    });
+  }
+  async function cleanFold(old: string) {
+    const draft = noteDraft;
+    if (draft?.area === old && !(await finishNote())) return;
+    for (const [id, entry] of fresh) if (entry.area === old && !(await cleanEmpty(id))) return;
+    const full = session.snapshot;
+    if (
+      full?.areas.find((a) => a.id === old)?.title === m.desk_task_untitled() &&
+      !full.elements.some((e) => e.area === old) &&
+      !sessions.tiles(session.profile, full.id).some((t) => t.area === old)
+    )
+      await write(() => deskTasks.remove(old));
+  }
+  onMount(() => {
+    const close = registerCloseTask(async () => {
+      await removalQueue;
+      return (await finishNote()) && (await commitRemoval());
+    });
+    return () => {
+      close();
+      foldAnimation?.cancel();
+      focusObserver?.disconnect();
+      clearTimeout(noticeTimer);
+      clearTimeout(removalTimer);
+      void commitRemoval();
+    };
+  });
+  function pauseOffscreen(line: SVGPathElement) {
+    const stop = watchStill(line, (still) => {
+      line.style.animationPlayState = still ? "paused" : "running";
+    });
+    return { destroy: stop };
+  }
+  function stageEnter(el: HTMLElement) {
+    void tick().then(() => enterHead(el));
+  }
+  function enterHead(el: HTMLElement) {
+    if (!el.isConnected) return;
+    if (!task || reducedMotion()) return;
+    const selector =
+      '[data-task-row="' +
+      CSS.escape(task.area) +
+      '"],[data-task-card="' +
+      CSS.escape(task.area) +
+      '"]';
+    const row = document.activeElement?.closest(selector) ?? document.querySelector(selector);
+    const from = row?.getBoundingClientRect(),
+      to = el.getBoundingClientRect();
+    if (!from || !to.width || !from.width) return;
+    el.animate(
+      [
+        {
+          transformOrigin: "top left",
+          transform: `translate(${from.x - to.x}px,${from.y - to.y}px) scale(${from.width / to.width},${from.height / to.height})`,
+          opacity: 0.4,
+        },
+        { transformOrigin: "top left", transform: "none", opacity: 1 },
+      ],
+      { duration: duration("slow"), easing: easing("emphasized") },
+    );
+  }
+  async function retryLane(run: (typeof stages)[number]) {
+    const scope = workSession(session.profile);
+    await scope.start();
+    if (!(await scope.open(run.objective)) || !inScope()) return false;
+    return scope.continueWith(run.request, undefined, { desk: session.desk });
+  }
 </script>
 
-{#snippet attachPanel()}<AttachPanel
+{#snippet requestExtras(id: string)}
+  {#if related.get(id)?.length}<button
+      class="uses nodrag"
+      onpointerenter={() => (highlighted = id)}
+      onpointerleave={() => (highlighted = null)}
+      onfocus={() => (highlighted = id)}
+      onblur={() => (highlighted = null)}>{m.desk_uses({ count: related.get(id)!.length })}</button
+    >{/if}
+  {#if objectiveSession && stages.findLast((run) => run.objective === objectiveSession?.selected)?.card === id && activeExecution}<div
+      class="inline-line nodrag nopan"
+    >
+      {@render agentLine()}
+    </div>{/if}
+{/snippet}
+{#snippet stageFace(id: string)}
+  {#if id === "task-head" && task}<div use:stageEnter>
+      <TaskHead {task} ondue={openTask} onwrite={(op) => void write(op)} />
+    </div>
+    {#if points.length}<svg class="trunk" aria-hidden="true"
+        ><path d={trunk} />{#each lanes.filter((l) => l.live) as lane (lane.id)}<svg
+            x={12}
+            y={lane.top + 10}
+            width={30}
+            height={4}><path use:pauseOffscreen class="live-branch" d="M -12,2 h54" /></svg
+          >{/each}</svg
+      >{/if}
+  {:else if id === "draft-note"}<textarea
+      class="draft-note nodrag nopan"
+      aria-label={m.work_block_note()}
+      bind:value={noteText}
+      onblur={() => void finishNote()}></textarea>
+  {:else if id.startsWith("chip:")}{@const lane = laneById.get(id.slice(5))}{#if lane}<LaneChip
+        {id}
+        text={lane.text}
+        at={lane.at}
+        agent={lane.content.kind === "session"
+          ? lane.content.tile.agent
+          : lane.content.kind === "run"
+            ? "zephium"
+            : null}
+        summary={lane.content.kind === "search"
+          ? m.work_part_results({ count: lane.content.group.results ?? 0 })
+          : lane.content.kind === "run"
+            ? (stageMade(lane.content.run)[0]?.title ?? "")
+            : (lane.content.tile.tail.at(-1)?.text ?? "")}
+        expand={() => opened.add(lane.id)}
+      />{/if}
+  {:else if id.startsWith("fold:")}<button
+      class="fold nodrag"
+      onclick={() => opened.delete(id.slice(5))}>{m.desk_fold()}</button
+    >
+  {:else if id.startsWith("failure:")}{@const lane = laneById.get(
+      id.slice(8),
+    )}{#if lane?.content.kind === "run"}{@const run = lane.content.run}{@const last = projections
+        .get(run.objective)
+        ?.executions.find((e) => e.id === run.executions.at(-1))}
+      <section class="failure">
+        <strong>{m.desk_run_failed()}</strong>{#if last}<p>
+            {clipText(
+              endingNote(last) ??
+                endingFault(last)?.replaceAll("_", " ") ??
+                m.work_request_failed(),
+              60,
+            )}
+          </p>{/if}<Button size="compact" onclick={() => void write(() => retryLane(run))}
+          >{m.surface_retry()}</Button
+        ><Button size="compact" onclick={() => lift(run.card)}>{m.work_board_details()}</Button>
+      </section>{/if}
+  {:else if id.startsWith("session:")}{@const tile = tiles.find(
+      (t) => "session:" + t.id === id,
+    )}{#if tile}<div data-card-id={id}>
+        <SessionTile {tile} onopen={() => lift(id)} onfailure={failed} />
+      </div>{/if}
+  {:else}{@const lane = laneById.get(id)}{#if lane?.content.kind === "session"}<div
+        class="session-request"
+        data-canvas-stop={id}
+        tabindex="-1"
+      >
+        {lane.text}
+      </div>
+      <svg class="trunk" aria-hidden="true"><path d="M 326,12 H 410" /></svg>{/if}{/if}
+{/snippet}
+
+{#snippet attachPanel(
+  close = () => {
+    addOpen = false;
+  },
+)}<AttachPanel
     bind:kind={attachKind}
     {busy}
     folderPending={placing.folderPending}
     onaddlink={(raw: string) =>
       placing.addLink(raw).then((placed) => {
-        if (placed) panel = null;
+        if (placed) close();
         return placed;
       })}
     onaddfolder={(path: string) =>
       placing.addFolder(path).then((placed) => {
-        if (placed) panel = null;
+        if (placed) close();
         return placed;
       })}
     onchoosefolder={() =>
       void placing.chooseFolder().then((placed) => {
-        if (placed) panel = null;
+        if (placed) close();
       })}
     >{#snippet picker()}<WorkTabPicker
         {tabs}
@@ -2663,7 +3427,7 @@
         {currentTabId}
         attachedTabIds={attachedTabs}
         pending={objectivePending || session.pending?.kind === "command"}
-        onattach={(ids) => void attach(ids)}
+        onattach={(ids) => void attach(ids).then(close)}
         onopen={(id) => openPane({ kind: "tab", id }, null)}
         {onnewtab}
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
@@ -2673,7 +3437,7 @@
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids)}
+        onattach={(ids) => void attachResources(ids).then(close)}
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}<NotePanel
@@ -2683,74 +3447,12 @@
       ) ?? []}
       {busy}
       oncreate={() => {
-        panel = null;
+        addOpen = false;
         void createNote();
       }}
       onpick={(id) => void placeNote(id)}
       onback={back}
     />{/if}{/snippet}
-{#snippet barTools()}
-  <BarTool
-    icon={Cursor01Icon}
-    label={m.work_tool_pointer()}
-    pressed
-    onclick={() => {
-      panel = null;
-      setPointerTool("hand");
-    }}
-  />
-  <span class="tool-rule" aria-hidden="true"></span>
-  {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
-      >{m.desk_tool_tidy()}</Button
-    >{/if}
-  <BarTool
-    icon={ShapeCollectionIcon}
-    label={m.work_tool_blocks()}
-    keys={["B"]}
-    disabled={!snapshot}
-    open={panel === "blocks"}
-    onopenchange={(open) => {
-      if (open && panel !== "blocks") blocksView = "blocks";
-      openPanel("blocks", open);
-    }}
-    >{#snippet content()}<BlocksPanel
-        {busy}
-        bind:view={blocksView}
-        notes={preferences.enabled("notes") && notes ? notesList : undefined}
-        onpick={(kind) => void createBlock(kind)}
-      />{/snippet}</BarTool
-  >
-  {#if preferences.enabled("tasks")}<BarTool
-      icon={CheckListIcon}
-      label={m.panel_tasks()}
-      keys={["T"]}
-      disabled={!snapshot}
-      wide
-      open={panel === "tasks"}
-      onopenchange={(open) => openPanel("tasks", open)}
-      >{#snippet content()}<TasksPanel profile={session.profile} />{/snippet}</BarTool
-    >{/if}
-  <BarTool
-    icon={PlusSignIcon}
-    label={m.work_tool_attach()}
-    keys={["A"]}
-    disabled={!snapshot}
-    wide
-    open={panel === "media"}
-    onopenchange={(open) => openPanel("media", open)}
-    content={attachPanel}
-  />
-{/snippet}
-{#snippet barAttach()}<BarTool
-    icon={PlusSignIcon}
-    label={m.work_tool_attach()}
-    small
-    wide
-    disabled={!snapshot}
-    open={panel === "attach"}
-    onopenchange={(open) => openPanel("attach", open)}
-    content={attachPanel}
-  />{/snippet}
 {#snippet agentLine()}
   <LazyView
     loader={loadAgentLine}
@@ -2766,7 +3468,7 @@
         ended={runEnded}
         draft={session.composer}
         onreview={(step: string) => {
-          panel = null;
+          addOpen = false;
           inspected = null;
           liftFile = null;
           lifted = { id: "", origin: null, proposal: step };
@@ -2782,11 +3484,9 @@
           workNotes.dismiss();
         }}
         {writeup}
-        docked
-        bind:resting={lineResting}
         onshowanswer={showAnswer}
         onwaitingpage={(card: string) => {
-          panel = null;
+          addOpen = false;
           canvasRef?.focusCard(pageEntries.get(card)?.part ?? card);
         }}
         onfocusagent={(id) => canvasRef?.center(id)}
@@ -2801,9 +3501,9 @@
       />{/snippet}</LazyView
   >
 {/snippet}
-{#snippet agentLead()}
+{#snippet composerAttach(close: () => void)}{@render attachPanel(close)}{/snippet}
+{#snippet composerChips()}
   <div class="agent-tools">
-    {@render barAttach()}
     {#if contextSel?.items.length}
       <ContextManifest
         profile={session.profile}
@@ -2818,10 +3518,10 @@
       />{/if}
   </div>
 {/snippet}
-{#snippet agentTrail()}
+{#snippet composerModel()}
   <div class="agent-tools">
     {#await loadModels() then picker}<picker.default profile={session.profile} />{/await}
-    <BarTool icon={Mic01Icon} label={m.voice_start()} onclick={() => composer.dictate()} />
+
     {#if dictating}
       {#await loadVoice() then { default: Voice }}<Voice
           bind:this={voice}
@@ -2835,10 +3535,10 @@
     {/if}
   </div>
 {/snippet}
-<svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
-<div class="environment">
-  <div class="canvas-card" bind:this={cardHost}>
-    {#if snapshot}{#key snapshot.id}
+<svelte:window onpaste={paste} onbeforeunload={abandonTakeover} onkeydown={fieldKey} />
+<div class="environment" onfocusout={leaveBlock}>
+  <div class="canvas-card" bind:this={cardHost} inert={!!folding}>
+    {#if snapshot && focus}{#key area ?? (focus.kind === "search" ? focus.element : snapshot.id)}
         <LazyView
           loader={loadCanvas}
           loadingLabel={m.surface_loading()}
@@ -2847,20 +3547,13 @@
           >{#snippet children(Canvas)}<Canvas
               {items}
               {links}
-              areas={snapshot.areas}
               {pictures}
               initialView={canvasView && {
                 ...canvasView,
-                viewport:
-                  session.desk &&
-                  snapshot.view.revision === "1" &&
-                  snapshot.view.x === 0 &&
-                  snapshot.view.y === 0 &&
-                  snapshot.view.zoom_milli === 1000
-                    ? undefined
-                    : canvasView.viewport,
+                viewport: area ? cameras.get(area) : undefined,
               }}
-              {remoteView}
+              poi={stagePOI}
+              onToday={() => deskStage.showToday()}
               {authoritative}
               deskLayout={!!session.desk}
               expose={(api) => (canvasRef = api)}
@@ -2875,60 +3568,36 @@
               placeDrop={dropPlace}
               onprobe={(origin: string) =>
                 void commands.faviconProbe(session.profile, [origin]).catch(() => false)}
-              fitBottomInset={dockHeight}
+              fitBottomInset={72}
               fitTopInset={insetTop}
               {keyboard}
               onsearchmove={(id: string, position: CanvasPosition) =>
                 void placeSearch(id, position)}
               deskFrame
-              {home}
               still={!!lifted || !!pane || !!takeover}
               oninspect={(id: string) => (inspected = id)}
               onopen={openLift}
               onopenlink={openCitation}
               onselectionchange={(ids: string[]) => {
-                canvasSelection = ids;
                 selectedIds = ids.filter((id) => authoritative.has(id));
-                searchSelection = ids.filter((id) => groups.some((group) => group.id === id));
+
                 if (!ids.length) inspected = null;
               }}
-              onareachange={(id: string, area: string | null) =>
-                void session.edit({ kind: "assign_area", element: id, area })}
-              onselectionaction={(action: "area" | "ask" | "remove", ids: string[]) =>
-                void selectionAction(action, ids)}
-              onareaedit={(
-                area: string,
-                edit: { kind: "rename"; title: string } | { kind: "remove" },
-              ) =>
-                void session.edit(
-                  edit.kind === "rename"
-                    ? { kind: "rename_area", area, title: edit.title }
-                    : { kind: "remove_area", area },
-                )}
+              onselectionaction={(action, ids) => void selectionAction(action, ids)}
               onevidence={(id: string, source: EvidenceReference) => void openResult(id, source)}
               onaction={(id: string, action?: string) => {
                 if (action === "remove") {
-                  const element = snapshot?.elements.find((element) => element.id === id);
-                  if (element)
-                    void session.edit({ kind: "remove", element: element.id }).then((okay) => {
-                      if (okay && inspected === id) inspected = null;
-                    });
+                  void removeItems([id]);
                   return;
                 }
                 if (action === "choose" || action === "unchoose") {
-                  void session.edit(
-                    action === "choose"
-                      ? { kind: "decide", element: id, choice: m.work_env_chosen() }
-                      : { kind: "undecide", element: id },
+                  void write(() =>
+                    session.edit(
+                      action === "choose"
+                        ? { kind: "decide", element: id, choice: m.work_env_chosen() }
+                        : { kind: "undecide", element: id },
+                    ),
                   );
-                  return;
-                }
-                if (action?.startsWith("area:")) {
-                  void session.edit({
-                    kind: "assign_area",
-                    element: id,
-                    area: action.slice(5) || null,
-                  });
                   return;
                 }
                 if (action === "help") {
@@ -2965,34 +3634,8 @@
               onviewchange={checkpoint}
             />{/snippet}</LazyView
         >
-      {/key}{:else}<div class="welcome">
-        <p>{session.loading ? m.surface_loading() : m.work_env_preparing()}</p>
-      </div>{/if}
-    <div class="canvas-top" style:inset-block-start={`${insetTop}px`}>
-      <span class="canvas-top-gap"></span>
-      {#if putClear && !troubled}<div class="status" role="status">
-          <span>{m.work_env_put_clear()}</span>
-        </div>{/if}
-      {#if troubled}<div class="status" role="status">
-          <span
-            >{session.failure
-              ? m.work_request_failed()
-              : placing.folderRefused
-                ? m.work_env_folder_refused()
-                : m.work_env_view_unsaved()}</span
-          >{#if session.delivery === "unknown"}<Button
-              size="compact"
-              onclick={() => void session.retry()}>{m.work_reconcile()}</Button
-            >{:else if session.delivery === "conflict" && session.viewDraft}<Button
-              size="compact"
-              onclick={() => void session.discardView()}>{m.work_env_discard_view()}</Button
-            >{:else if session.failure}<Button size="compact" onclick={() => void session.refresh()}
-              >{m.work_env_reload()}</Button
-            >{/if}
-        </div>{/if}
-      <!-- The zoom level reads in the top-right corner, a quiet counterpart to the work's name. -->
-      <div class="zoom-slot" data-work-zoom-slot></div>
-    </div>
+      {/key}{/if}
+    {#if putClear}<div class="toast" role="status">{m.work_env_put_clear()}</div>{/if}
   </div>
   {#if reviewed && cardBounds && !pane && !takeover}
     <Lift
@@ -3041,6 +3684,68 @@
             : m.agent_ask_review_unavailable()}
         </p>
       {/if}
+    </Lift>
+  {:else if startSheet && sessions.source && cardBounds}
+    <Lift
+      origin={null}
+      bounds={cardBounds}
+      hug={false}
+      title={m.desk_add_agents()}
+      onclose={() => (startSheet = null)}
+    >
+      <LazyView
+        loader={() => sessions.source!.loadStart()}
+        loadingLabel={m.surface_loading()}
+        failureLabel={m.surface_render_failed()}
+        retryLabel={m.surface_retry()}
+        >{#snippet children(Start)}<Start
+            profile={session.profile}
+            space={session.space}
+            {area}
+            {...startSheet!}
+            onclose={() => (startSheet = null)}
+            onstarted={(id) => {
+              startSheet = null;
+              pendingSession = id;
+            }}
+          />{/snippet}</LazyView
+      >
+    </Lift>
+  {:else if liftedTile && lifted && sessions.source && cardBounds}
+    <Lift
+      origin={lifted.origin}
+      source={lifted.id}
+      bounds={cardBounds}
+      preferred={{ width: 1040, height: cardBounds.height - insetTop - 24 }}
+      hug={false}
+      title={liftedTile.title}
+      onclose={() => (lifted = null)}
+    >
+      <LiftHeader
+        title={liftedTile.title}
+        kind={sessionLabels[liftedTile.state]()}
+        meta={[liftedTile.model, liftedTile.folder].filter(Boolean).join(" · ")}
+      >
+        {#snippet leading()}<SessionMark
+            agent={liftedTile.agent}
+          />{/snippet}{#snippet actions()}{#if ["working", "starting", "needs_you", "waiting"].includes(liftedTile.state)}<Button
+              size="compact"
+              onclick={() => void write(() => sessions.source!.stop(liftedTile!.id))}
+              >{m.desk_session_stop()}</Button
+            >{/if}{/snippet}
+      </LiftHeader>
+      <LazyView
+        loader={() => sessions.source!.loadView()}
+        loadingLabel={m.surface_loading()}
+        failureLabel={m.surface_render_failed()}
+        retryLabel={m.surface_retry()}
+        >{#snippet children(View)}<View
+            profile={session.profile}
+            session={liftedTile!.id}
+            {insetTop}
+            onclose={() => (lifted = null)}
+          />{/snippet}</LazyView
+      >
     </Lift>
   {:else if lifted && cardBounds}
     <Lift
@@ -3343,7 +4048,6 @@
     >
   {/if}
   <div class="bar-dock" bind:clientHeight={dockHeight}>
-    {#if blockSaveFailed || owned.failed}<p role="alert">{m.resource_conflict()}</p>{/if}
     {#if session.composerFailure}
       <div role="alert">
         <p>
@@ -3366,19 +4070,122 @@
         {/if}
       </div>
     {/if}
-    <Island tools={barTools}>
-      {#snippet status()}{#if runningObjective && objectiveSession}{@render agentLine()}{/if}{/snippet}
-      {#snippet faces()}<AgentFaces
-          onzephium={() => {
-            if (runningObjective && lineResting) lineResting = false;
-            else focusAgent();
-          }}
-        />{/snippet}
-    </Island>
+    {#if notice}<div role="status" class="toast">
+        {notice.text}<button onclick={notice.action}>{notice.label}</button>
+      </div>{/if}
+    <Capsule
+      today={!focus}
+      zoom={camera?.zoom ?? 1}
+      {busy}
+      bind:open={addOpen}
+      onzoom={() => canvasRef?.resetZoom()}
+      onnew={() => void newTask(m.desk_task_untitled())}
+      onblock={(kind) => void createBlock(kind)}
+      onagent={startAgent}
+      onkind={(kind) => (attachKind = kind)}
+      attach={attachPanel}
+      notes={notesList}
+    />
   </div>
 </div>
 
 <style>
+  .trunk {
+    position: absolute;
+    inset: 0;
+    width: 1px;
+    height: 1px;
+    overflow: visible;
+    pointer-events: none;
+    fill: none;
+    stroke: var(--color-line);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .live-branch {
+    stroke: var(--color-line-live);
+    stroke-dasharray: 4 8;
+    animation: flow var(--motion-slow) linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .live-branch {
+      animation: none;
+    }
+  }
+
+  @keyframes flow {
+    to {
+      transform: translateX(12px);
+    }
+  }
+
+  .session-request,
+  .draft-note,
+  .failure {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 0;
+    border-radius: var(--radius-card);
+    background: var(--color-card);
+    box-shadow: var(--shadow-card);
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+  }
+
+  .session-request {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .draft-note {
+    height: 100%;
+    resize: none;
+    font: inherit;
+  }
+
+  .failure strong {
+    font-size: var(--text-card-title);
+    font-weight: 650;
+  }
+
+  .failure p {
+    color: var(--color-muted);
+  }
+
+  .fold,
+  .uses,
+  .toast button {
+    border: 0;
+    border-radius: var(--radius-row);
+    color: var(--color-muted);
+    background: var(--color-tile);
+    font: inherit;
+    font-size: var(--text-caption);
+  }
+
+  .inline-line {
+    width: 320px;
+  }
+
+  .toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--color-float);
+    color: var(--color-text);
+    border-radius: var(--radius-control);
+    box-shadow: var(--shadow-float);
+  }
+
   .environment {
     position: relative;
     inline-size: 100%;
@@ -3396,40 +4203,10 @@
     isolation: isolate;
   }
 
-  .canvas-top {
-    position: absolute;
-    inset-block-start: 12px;
-    inset-inline: 12px 16px;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    min-inline-size: 0;
-    pointer-events: none;
-  }
-
-  .canvas-top-gap {
-    flex: 1;
-  }
-
-  .tool-rule {
-    flex: none;
-    inline-size: 1px;
-    block-size: 18px;
-    margin-inline: 4px;
-    background: var(--color-border);
-  }
-
   .agent-tools {
     display: flex;
     align-items: center;
     gap: 2px;
-  }
-
-  .zoom-slot {
-    display: flex;
-    flex: none;
-    pointer-events: auto;
   }
 
   .bar-dock {
@@ -3443,28 +4220,6 @@
     gap: 6px;
     padding-block-end: 16px;
     pointer-events: none;
-  }
-
-  .welcome {
-    position: absolute;
-    inset: 36% 24px auto;
-    pointer-events: none;
-    text-align: center;
-  }
-
-  .welcome p {
-    margin: 0;
-    color: var(--color-muted);
-  }
-
-  .status {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-inline-size: 0;
-    color: var(--color-muted);
-    font-size: var(--text-label);
-    pointer-events: auto;
   }
 
   .lift-body {

@@ -1,3 +1,4 @@
+import { inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -60,13 +61,14 @@ test("a run whose placing is refused is not asked again until the work changes",
     ...scene.snapshot,
     elements: scene.snapshot.elements.filter((element) => element.reference.kind === "objective"),
   };
-  native.snapshot = snapshot;
+  native.snapshot = inTask(snapshot);
   native.projection = projection;
   const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  session.snapshot = snapshot;
+  session.snapshot = inTask(snapshot);
   session.selected = snapshot.id;
   const { default: WorkEnvironmentWorkspace } =
     await import("../components/WorkEnvironmentWorkspace.svelte");
+  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session,
     tabs: [],

@@ -5,7 +5,6 @@ import { page, userEvent } from "vitest/browser";
 import type { WorkModelReasoning, WorkModelsReadyV1 } from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
 import ModelPicker from "../components/bar/ModelPicker.svelte";
-import ModelBarStage from "./ModelBarStage.svelte";
 import { PROFILE, entry, models } from "$shared/testing/work-models";
 import { accountFixture } from "$shared/testing/account";
 
@@ -561,58 +560,6 @@ test("the menu says so when no chosen model can search the web", async () => {
   const screen = await render(ModelPicker, { profile: PROFILE });
   await screen.getByRole("button", { name: /Model: DeepSeek V4 Pro/u }).click();
   await expect.element(page.getByText("Web search is off", { exact: false })).toBeVisible();
-});
-
-test("choosing a model leaves the composer open and the cursor in the words", async () => {
-  await page.viewport(1200, 800);
-  native.ready.mockImplementation(ready(true));
-  native.read.mockResolvedValue(view("anthropic/claude-opus-5-5"));
-  native.choose.mockResolvedValue(view("openai/gpt-6-sol", "openai/gpt-6-sol"));
-  const screen = await render(ModelBarStage, { profile: PROFILE });
-  const bar = () => screen.container.querySelector<HTMLElement>(".work-bar")!;
-  const words = screen.getByRole("textbox");
-  await words.click();
-  await words.fill("Plan the trip");
-  await screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u }).click();
-  await page.getByRole("tab", { name: "OpenAI" }).click();
-  await page.getByRole("option", { name: /GPT-6 Sol/u }).click();
-  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
-  await expect.element(words).toHaveFocus();
-  expect(bar().dataset.engaged).toBe("true");
-  expect(bar().dataset.mode).toBe("focus");
-  await expect.element(words).toHaveValue("Plan the trip");
-});
-
-test("closing the menu from the chip leaves an empty composer engaged and focused", async () => {
-  await page.viewport(1200, 800);
-  native.ready.mockImplementation(ready(true));
-  native.read.mockResolvedValue(view("anthropic/claude-opus-5-5"));
-  const screen = await render(ModelBarStage, { profile: PROFILE });
-  const bar = () => screen.container.querySelector<HTMLElement>(".work-bar")!;
-  const words = screen.getByRole("textbox");
-  await words.click();
-  const chip = screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u });
-  await chip.click();
-  await expect.element(page.getByRole("listbox")).toBeVisible();
-  await chip.click();
-  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
-  await expect.element(words).toHaveFocus();
-  await new Promise((done) => setTimeout(done, 100));
-  expect(bar().dataset.mode).toBe("focus");
-});
-
-test("a press on the words while the menu is open closes it and puts the cursor there", async () => {
-  await page.viewport(1200, 800);
-  native.ready.mockImplementation(ready(true));
-  native.read.mockResolvedValue(view("anthropic/claude-opus-5-5"));
-  const screen = await render(ModelBarStage, { profile: PROFILE });
-  const words = screen.getByRole("textbox");
-  await words.click();
-  await screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u }).click();
-  await expect.element(page.getByRole("listbox")).toBeVisible();
-  await words.click();
-  await expect.element(page.getByRole("listbox")).not.toBeInTheDocument();
-  await expect.element(words).toHaveFocus();
 });
 
 test("a hosted model the plan leaves out names the plan that opens it and leads to Account", async () => {

@@ -30,7 +30,6 @@
   import { homeDesk } from "../lib/editing.svelte";
   import { freeze, owners, reconcile, type DeskNode } from "../lib/flow";
   import { deskGesture } from "../lib/gesture";
-  import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
   import { ACROSS, DESK_MIN_ZOOM, EDGE, frameRestoredCards, keepInView, settle } from "../lib/view";
@@ -48,13 +47,10 @@
   import ResultsNode from "./nodes/ResultsNode.svelte";
   import SectionNode from "./nodes/SectionNode.svelte";
   import SiteNode from "./nodes/SiteNode.svelte";
-  import AgentLazy from "./nodes/AgentLazy.svelte";
   import HoverCard from "./HoverCard.svelte";
 
   let {
     home,
-    agents = [],
-    made = null,
     settling = () => false,
     reviewAsk = false,
     open: opened = [],
@@ -134,15 +130,6 @@
     day: DayMark,
     lines: Lines,
     element: ElementNode,
-    // The agent's nodes are fetched only once a request to it is drawn.
-    agent: AgentLazy,
-    part: AgentLazy,
-    visit: AgentLazy,
-    reply: AgentLazy,
-    made: AgentLazy,
-    ask: AgentLazy,
-    way: AgentLazy,
-    agentFolded: AgentLazy,
   };
   const loadDetail = () => import("./DetailCard.svelte");
 
@@ -165,7 +152,7 @@
   let height = $state(0);
   let beside = $derived(agentFit((width - EDGE * 2) / ACROSS));
   let proposed = $derived(
-    layout(deskDays(home, agents), home.today.key, {
+    layout([home.today, ...home.earlier], home.today.key, {
       expanded,
       open: opened,
       lead,
@@ -871,7 +858,7 @@
     mark: (place) => mark(place),
     saved: (search) => saved(search),
     get made() {
-      return made;
+      return null;
     },
     settling: (request) => settling(request),
     get elements() {

@@ -1,3 +1,4 @@
+import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -132,7 +133,12 @@ vi.mock("$shared/ipc/bindings", async () => {
             ...current,
             revision,
             ...(edit.kind === "add"
-              ? { elements: [...current.elements, { id, area: null, reference: edit.reference }] }
+              ? {
+                  elements: [
+                    ...current.elements,
+                    { id, area: fixtureArea, reference: edit.reference },
+                  ],
+                }
               : {
                   relations: [
                     ...(current.relations ?? []),
@@ -258,7 +264,7 @@ function admit(part: Raw, id: string, title: string, touched: number) {
     title,
     lifecycle: "active",
   };
-  native.works.set(id, snapshot);
+  native.works.set(id, inTask(snapshot));
   for (const [objective, projection] of Object.entries(part.objectives))
     native.objectives.set(objective, projection);
   const byObjective = new Map<string, unknown[]>();
@@ -354,7 +360,7 @@ async function buildWorks(): Promise<string[]> {
     lifecycle: "active",
     revision: "1",
     elements: [],
-    areas: [],
+    areas: [{ id: fixtureArea, title: "Research" }],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
   });
   native.summaries.unshift({
@@ -501,6 +507,7 @@ test(
       await import("../components/WorkEnvironmentWorkspace.svelte");
     await measure("before");
     const session = new WorkEnvironmentSession(PROFILE, SPACE);
+    showFixtureTask();
     const screen = await render(WorkEnvironmentWorkspace, {
       session,
       tabs: [],

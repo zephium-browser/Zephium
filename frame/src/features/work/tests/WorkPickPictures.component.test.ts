@@ -1,3 +1,4 @@
+import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -113,17 +114,17 @@ test("each pick with photo candidates is admitted its own photo, and draws it", 
     title: "Trip",
     revision: "1",
     lifecycle: "active",
-    areas: [],
+    areas: [{ id: fixtureArea, title: "Research" }],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
     elements: [
       {
         id: "objective-card",
-        area: null,
+        area: fixtureArea,
         reference: { kind: "objective", objective: "objective" },
       },
       {
         id: "picks",
-        area: null,
+        area: fixtureArea,
         reference: {
           kind: "artifact",
           objective: "objective",
@@ -134,7 +135,7 @@ test("each pick with photo candidates is admitted its own photo, and draws it", 
     ],
   };
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
-  environment.snapshot = snapshot;
+  environment.snapshot = inTask(snapshot);
   environment.selected = snapshot.id;
   /** Each admitted photo's resource, by resource id: the address it was fetched from. */
   const fetched = new Map<string, string>();
@@ -197,7 +198,7 @@ test("each pick with photo candidates is admitted its own photo, and draws it", 
         revision: String(BigInt(current.revision) + 1n),
         elements: [
           ...current.elements,
-          { id: media, area: null, reference: { kind: "resource", resource } },
+          { id: media, area: fixtureArea, reference: { kind: "resource", resource } },
         ],
         relations: [
           ...(current.relations ?? []),
@@ -207,6 +208,7 @@ test("each pick with photo candidates is admitted its own photo, and draws it", 
       return { status: "ok", data: { kind: "admitted", element: media } };
     },
   );
+  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],

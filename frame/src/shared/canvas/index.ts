@@ -6,17 +6,7 @@ export { canvasArrival, canvasFar, canvasSeen, focusStop } from "./context";
 export { arrivals, arrive } from "./arrival";
 export { thumbnail } from "./frame-thumbs";
 export { bounds, digest, overlaps, snap, stack, type Rect } from "./lanes";
-export {
-  branch,
-  curvePath,
-  elbow,
-  merge,
-  roundedPath,
-  routedPoints,
-  tiePath,
-  type Point,
-  type Route,
-  type Side,
-} from "./lines";
+export { branch, elbow, merge, roundedPath, routedPoints, type Point, type Route } from "./lines";
 export { CLEARANCE, dropSpot, freeSpot, touches } from "./free-space";
 export type { CanvasSearchGroup } from "./search-group";
+export { trunkPath } from "./trunk";

@@ -8,7 +8,6 @@ export { default as MadeObject } from "./components/full/Made.svelte";
 export { default as DiagramDrawing } from "./components/diagram/Diagram.svelte";
 export { default as Popover } from "./components/diagram/Popover.svelte";
 export const loadNote = () => import("./components/full/Note.svelte");
-export { default as PlayMark } from "./components/full/PlayMark.svelte";
 export { File01Icon, Folder01Icon } from "./lib/icons";
 export { noteBlocks } from "./lib/markdown";
 export { size } from "./lib/size-text";

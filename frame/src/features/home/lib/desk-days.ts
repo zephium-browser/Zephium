@@ -5,7 +5,7 @@ import type { DeskDay, DeskEntry } from "./layout";
 const pad = (value: number) => String(value).padStart(2, "0");
 
 /** A local date key and the minutes after its midnight, as Home keys its searches. */
-export function localDay(at: number): { key: string; minutes: number } {
+function localDay(at: number): { key: string; minutes: number } {
   const date = new Date(at);
   return {
     key: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,

@@ -1,3 +1,4 @@
+import { inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -62,7 +63,7 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
     return { version: 1, profile: snapshot.profile, reply: { kind: "error", error: "not_found" } };
   });
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  environment.snapshot = structuredClone(snapshot);
+  environment.snapshot = inTask(structuredClone(snapshot));
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile)!;
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -71,6 +72,7 @@ async function workspace(edit?: (state: WorkRuntimeProjection) => void) {
     objective.selected = id;
     return true;
   });
+  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],

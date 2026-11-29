@@ -21,10 +21,14 @@
     if ((object.rows[row]?.cells[column] ?? "") === value) return;
     change((sheet) => ({
       ...sheet,
-      rows: sheet.rows.map((entry, at) =>
-        at === row
-          ? { ...entry, cells: entry.cells.map((cell, index) => (index === column ? value : cell)) }
-          : entry,
+      rows: (sheet.rows.length ? sheet.rows : [{ cells: sheet.columns.map(() => "") }]).map(
+        (entry, at) =>
+          at === row
+            ? {
+                ...entry,
+                cells: entry.cells.map((cell, index) => (index === column ? value : cell)),
+              }
+            : entry,
       ),
     }));
   }
@@ -98,7 +102,10 @@
           onclick={addColumn}><Icon icon={Add01Icon} size={13} /></button
         >{:else}<span></span>{/if}
     </div>
-    {#each object.rows as row, at (at)}<div class="row" role="row">
+    {#each object.rows.length ? object.rows : [{ cells: object.columns.map(() => "") }] as row, at (at)}<div
+        class="row"
+        role="row"
+      >
         {#each object.columns as column, index (index)}<input
             class="cell nodrag nopan"
             role="gridcell"

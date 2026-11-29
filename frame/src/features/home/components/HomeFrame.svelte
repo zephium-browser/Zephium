@@ -16,27 +16,13 @@
   } from "$domain/home";
   import { favicons } from "$domain/favicons";
   import { tabs } from "$domain/tabs";
-  import {
-    desks,
-    deskRefusalText,
-    type DeskElementKind,
-    type DeskRefusal,
-    type DeskThing,
-  } from "$domain/desks";
-  import { deskAgents, type AgentFailure } from "$domain/desk-agents";
+  import { desks, deskRefusalText, type DeskRefusal } from "$domain/desks";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
   import type { HomeIntent } from "../lib/intent";
   import type { ElementView, MadeView } from "../lib/context";
   import type { DeskResources } from "../lib/desk-resources.svelte";
-  import { ELEMENT } from "../lib/elements";
-  import { homeDesk } from "../lib/editing.svelte";
-  import DeskTools from "./DeskTools.svelte";
-  import { visitAt } from "../lib/agent";
-  import { deskDays } from "../lib/desk-days";
-  // Fetched the first time something the agent made is opened.
-  const loadMadeSheet = () => import("./MadeSheet.svelte");
   // Fetched once the desk holds something of the person's, or they put something on it.
   const loadResources = () => import("../lib/desk-resources.svelte");
 
@@ -57,11 +43,7 @@
     onready,
     onviewport,
     onwork,
-    made = null,
-    onsettings,
-    onreview,
     element = null,
-    ontools,
     integrated,
     scope,
   }: {
@@ -111,16 +93,14 @@
   let entries = $derived<readonly Entry[]>(
     [model.today, ...model.earlier].flatMap((day) => day.entries),
   );
-  // The agent keeps nothing in a private window, so nothing of it is drawn there.
-  let agents = $derived((kept && !integrated && deskAgents.current?.requests) || []);
-  let days = $derived(deskDays(model, agents));
+  const days = $derived([model.today, ...model.earlier]);
   let desk = $derived(scope ? scope.desk : home.deskId());
   let placements = $derived(kept && desk ? desks.placements(desk) : null);
   $effect(() => {
     if (kept && desk) return desks.showPlacements(desk);
   });
   let things = $derived(placements?.things ?? []);
-  let searched = $derived(entries.length > 0 || agents.length > 0 || things.length > 0);
+  let searched = $derived(entries.length > 0 || things.length > 0);
   // Said once native has answered, so the welcome does not flash back while Home is read again.
   const front = new Front();
   $effect(() => {
@@ -154,11 +134,10 @@
         reopening = false;
         toolNotice = null;
         resulted.clear();
-        showing = null;
       }
       if (front.follow(newest, held) && newest) {
         fresh = { search: newest, acted: false };
-        if (integrated) front.show(newest);
+        if (integrated) front.show(newest, true);
       }
     });
   });
@@ -204,32 +183,6 @@
   });
 
   let notice = $state<Refused | null>(null);
-  let agentNotice = $state<string | null>(null);
-  let agentAction = 0;
-  const agentController = $derived(kept && !integrated ? deskAgents.current : null);
-  const stale = $derived(!!agentController?.stale);
-  $effect(() => {
-    void desk;
-    untrack(() => {
-      agentAction++;
-      agentNotice = null;
-      showing = null;
-    });
-  });
-  async function settleAgent(
-    action: () => Promise<AgentFailure | { kind: "admitted" | "applied" }>,
-  ) {
-    const owner = agentController;
-    if (!owner) return;
-    const current = owner.watch();
-    const serial = ++agentAction;
-    agentNotice = null;
-    const result = await action();
-    if (!current() || serial !== agentAction) return;
-    if (result.kind === "failed") agentNotice = owner.refusalText("ipc");
-    if (result.kind === "refused" && result.refusal && result.refusal !== "expired")
-      agentNotice = owner.refusalText(result.refusal);
-  }
   let pageRefusal = $state<DeskRefusal | null>(null);
   let reopening = $state(false);
   let reopenSerial = 0;
@@ -242,8 +195,6 @@
   function act(intent: HomeIntent) {
     notice = null;
     pageRefusal = null;
-    agentNotice = null;
-    const agent = agentController;
     switch (intent.kind) {
       case "row":
         return opening(intent.search, { kind: "entry", id: intent.row });
@@ -291,39 +242,6 @@
       }
       case "field":
         return onfield?.();
-      case "visit":
-        return agent && void settleAgent(() => agent.openVisit(intent.request, intent.visit));
-      case "reply":
-      case "made": {
-        const request = agents.find((one) => one.id === intent.request);
-        const thing =
-          intent.kind === "made" ? request?.made.find((one) => one.id === intent.made) : null;
-        if (request && thing !== undefined && made)
-          showing = { request: request.id, made: thing?.id ?? null };
-        return;
-      }
-      case "stop":
-        return agent && void settleAgent(() => agent.stop(intent.request));
-      case "answer":
-        return (
-          agent && void settleAgent(() => agent.answer(intent.request, intent.ask, intent.choice))
-        );
-      case "review": {
-        const ask = agents
-          .find((one) => one.id === intent.request)
-          ?.asks.find((one) => one.id === intent.ask);
-        if (!agent || stale || ask?.state !== "decide_elsewhere" || !ask.elsewhere || !onreview)
-          return;
-        const target = ask.elsewhere;
-        const review = onreview;
-        return void settleAgent(async () => ({
-          kind: (await review(target)) ? "applied" : "failed",
-        }));
-      }
-      case "forgetAgent":
-        return agent && void settleAgent(() => agent.forget(intent.request));
-      case "way":
-        return wayOn(intent.request);
       case "detach":
         return void detach(intent.element);
     }
@@ -331,8 +249,7 @@
 
   // What the person puts on the desk themselves: their notes, and objects of their own.
   const profile = $derived(kept ? (tabs.profile()?.id ?? null) : null);
-  let wanted = $state(false);
-  const needed = $derived(!!profile && (wanted || things.length > 0));
+  const needed = $derived(!!profile && !integrated && things.length > 0);
   let resources = $state.raw<DeskResources | null>(null);
   const activeResources = $derived(resources?.profile === profile ? resources : null);
   let pending: { profile: string; load: Promise<DeskResources | null> } | null = null;
@@ -373,104 +290,13 @@
     const ids = things.flatMap((one) => (one.kind === "note" ? [] : [one.resource]));
     if (store && ids.length) untrack(() => void store.load(ids));
   });
-  let landing = $state<string | null>(null);
-  let freshTimer: ReturnType<typeof setTimeout> | undefined;
-  $effect(() => () => clearTimeout(freshTimer));
-  let toolNotice = $state<"made" | "added" | "removed" | null>(null);
-  let making = $state(false);
-  const tools = $derived(kept && !!placements?.connected);
-
-  async function add(kind: DeskElementKind) {
-    const writer = placements;
-    if (!writer || making || writer.adding) return;
-    const owner = desk;
-    making = true;
-    toolNotice = null;
-    notice = null;
-    try {
-      const at = homeDesk.spot(ELEMENT[kind]) ?? { x: 0, y: 0 };
-      wanted = true;
-      const store = await ensure();
-      const resource = store ? await store.make(kind).catch(() => null) : null;
-      if (owner !== desk) return;
-      if (!resource) {
-        toolNotice = "made";
-        return;
-      }
-      landing = resource;
-      if (await writer.add(kind, resource, at)) settleFresh();
-      else if (owner === desk) toolNotice = "added";
-    } finally {
-      making = false;
-    }
-  }
-  async function retryAdd() {
-    const writer = placements;
-    const again = writer?.unattached;
-    if (!writer || !again) return;
-    toolNotice = null;
-    landing = again.resource;
-    if (await writer.retry()) settleFresh();
-    else toolNotice = "added";
-  }
-  function settleFresh() {
-    clearTimeout(freshTimer);
-    freshTimer = setTimeout(() => (landing = null), 1500);
-  }
+  let toolNotice = $state<"removed" | null>(null);
   async function detach(element: string) {
     const writer = placements;
     if (!writer) return;
     toolNotice = null;
     if (!(await writer.remove(element)) && writer === placements) toolNotice = "removed";
   }
-  const isElement = (thing: DeskThing): thing is { element: string } => thing.element !== undefined;
-  const chosen = $derived(homeDesk.chosen);
-  const removable = $derived(chosen.length > 0 && chosen.every(isElement));
-  const tidyable = $derived(
-    chosen.length
-      ? chosen.some((thing) => placements?.position(thing) !== undefined)
-      : homeDesk.placed,
-  );
-  async function removeChosen() {
-    const elements = chosen.filter(isElement).map((thing) => thing.element);
-    homeDesk.clear();
-    for (const element of elements) await detach(element);
-  }
-  $effect(() => {
-    if (!tools || !ontools) return;
-    const hand = ontools;
-    hand(deskTools);
-    return () => hand(null);
-  });
-  const TOOL_NOTICE = {
-    made: m.desk_thing_not_made,
-    added: m.desk_thing_not_added,
-    removed: m.desk_thing_not_removed,
-  } as const;
-  /** The one way on from how a request ended. */
-  function wayOn(id: string) {
-    const request = agents.find((one) => one.id === id);
-    const end = request?.end;
-    const agent = agentController;
-    if (!request || !agent) return;
-    if (end?.kind === "budget") return void settleAgent(() => agent.keepGoing(id));
-    if (end?.kind === "provider" && end.fix === "settings") return onsettings?.();
-    if (end?.kind === "unknown") {
-      const visit = visitAt(request, end.site);
-      return visit ? void settleAgent(() => agent.openVisit(id, visit.id)) : undefined;
-    }
-    return void settleAgent(() => agent.again(id));
-  }
-  // What the agent made, open full size over the desk, by ids so it follows what native reports.
-  let showing = $state.raw<{ request: string; made: string | null } | null>(null);
-  let shown = $derived.by(() => {
-    if (!showing) return null;
-    const request = agents.find((one) => one.id === showing!.request);
-    if (!request) return null;
-    if (showing.made === null) return request.reply ? { request, made: null } : null;
-    const thing = request.made.find((one) => one.id === showing!.made);
-    return thing ? { request, made: thing } : null;
-  });
   const mark = (place: Place) => favicons.image(place.icon);
   // A page kept from before opens again in its own place on the desk.
   const reopen = (page: string) => {
@@ -545,20 +371,6 @@
   };
 </script>
 
-{#snippet deskTools(onprimarywidth: (width: number, rtl: boolean) => void)}<DeskTools
-    mode={homeDesk.mode}
-    chosen={chosen.length}
-    {removable}
-    {tidyable}
-    busy={making || !!placements?.adding}
-    {onprimarywidth}
-    onmode={(next) => homeDesk.setMode(next)}
-    onadd={(kind) => void add(kind)}
-    ontidy={() => homeDesk.tidy(chosen.length ? "selection" : "all")}
-    onremove={() => void removeChosen()}
-    onclear={() => homeDesk.clear()}
-  />{/snippet}
-
 <div class="home" style:--home-top={`${top}px`} style:--home-foot={`${foot}px`}>
   {#if integrated}
     <div class="integrated">
@@ -590,13 +402,9 @@
                   view: element,
                   owned: activeResources?.owned ?? null,
                   notes: activeResources?.notes ?? null,
-                  fresh: landing,
+                  fresh: null,
                 }
               : null}
-            {agents}
-            {made}
-            reviewAsk={!!onreview}
-            settling={(request) => stale || !!agentController?.pending.has(request)}
             open={front.open}
             lead={front.lead}
             centre={front.centre}
@@ -617,12 +425,6 @@
           />{/key}{/if}
     </div>
   {/if}
-  {#if shown && made}{#await Promise.all( [loadMadeSheet(), made()] ) then [{ default: MadeSheet }, { default: View }]}<MadeSheet
-        request={shown.request}
-        made={shown.made}
-        onclose={() => (showing = null)}
-        ><View request={shown.request} made={shown.made} /></MadeSheet
-      >{:catch}<p class="status" role="status">{m.agent_made_unreadable()}</p>{/await}{/if}
   {#if failed}
     <p class="status" role="status">
       <span>{m.home_canvas_failed()}</span>
@@ -635,26 +437,9 @@
       >
     </p>
   {:else if toolNotice}
-    <p class="status" role="status">
-      <span>{TOOL_NOTICE[toolNotice]()}</span>
-      {#if toolNotice === "added" && placements?.unattached}<button
-          type="button"
-          onclick={() => void retryAdd()}>{m.home_try_again()}</button
-        >{/if}
-    </p>
+    <p class="status" role="status">{m.desk_thing_not_removed()}</p>
   {:else if placements?.failure}
     <p class="status" role="status"><span>{deskRefusalText[placements.failure]()}</span></p>
-  {:else if stale || agentNotice}
-    <p class="status" role="status">
-      {#if agentNotice}<span>{agentNotice}</span>{/if}
-      {#if stale}<span>{m.desk_agent_stale()}</span>
-        <button type="button" onclick={() => void agentController?.refresh()}
-          >{m.home_try_again()}</button
-        >
-      {/if}
-    </p>
-  {:else if agentController?.incomplete}
-    <p class="status" role="status"><span>{m.desk_agent_incomplete()}</span></p>
   {:else if pageRefusal}
     <p class="status" role="status"><span>{deskRefusalText[pageRefusal]()}</span></p>
   {:else if reopening}

@@ -150,15 +150,16 @@ export function environmentRequests(stages: readonly WorkStage[]): {
     links.push(...runLinks(stage));
     links.push(...reviseLinks(stage, stages.slice(0, index)));
     const previous = stages[index - 1];
+    if (stage.card !== stage.element)
+      items.push({
+        id: stage.card,
+        type: "request",
+        kind: m.work_env_request(),
+        title: stage.request,
+        detail: "",
+        status: "",
+      });
     if (!previous || previous.element !== stage.element) continue;
-    items.push({
-      id: stage.card,
-      type: "request",
-      kind: m.work_env_request(),
-      title: stage.request,
-      detail: "",
-      status: "",
-    });
     const above = previous.place;
     const below = stage.place;
     const x = THREAD_X;

@@ -4,19 +4,9 @@
   import { watchStill } from "$shared/lib/still";
   import { canvasArrival } from "../lib/canvas-context";
   import { duration, easing, reducedMotion, type Duration } from "$shared/lib/motion";
-  import { roundedPath, routedPoints, tiePath, type Route, type Side } from "$shared/canvas";
+  import { roundedPath, routedPoints, elbow, type Route } from "$shared/canvas";
   type Tone = "rest" | "thread" | "flow" | "relation";
-  let {
-    source,
-    target,
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-    data,
-  }: EdgeProps = $props();
+  let { source, target, sourceX, sourceY, targetX, targetY, data }: EdgeProps = $props();
   const arrival = getContext<((id: string) => Duration | null) | undefined>(canvasArrival);
   const tone = $derived((data?.tone as Tone | undefined) ?? "relation");
   const route = $derived(data?.route as Route | undefined);
@@ -35,14 +25,7 @@
   const path = $derived(
     points
       ? roundedPath(points)
-      : tiePath(
-          sourceX,
-          sourceY,
-          `${sourcePosition}` as Side,
-          targetX,
-          targetY,
-          `${targetPosition}` as Side,
-        ),
+      : roundedPath(elbow({ x: sourceX, y: sourceY }, { x: targetX, y: targetY })),
   );
   let line = $state<SVGPathElement>();
   /** The stretches: the wrapper has no box, so visibility is read from the first. */
@@ -132,28 +115,15 @@
 
 <style>
   .work-edge-line {
-    stroke: var(--color-border-strong);
-    stroke-width: 1.5;
+    stroke: var(--color-line);
+    stroke-width: 1.25;
     stroke-linecap: round;
     stroke-linejoin: round;
     transition: stroke var(--motion-base) var(--ease-out);
   }
 
-  /* A run's line: one hairline, quieter than anything it joins. */
-  .work-edge-line.flow,
-  .work-edge-line.thread {
-    stroke: var(--color-border-strong);
-    stroke-width: 1;
-    vector-effect: non-scaling-stroke;
-  }
-
-  .work-edge-line.thread {
-    stroke: var(--color-border);
-  }
-
-  /* A line into a part at work is lit, and still: the part itself says what it does. */
-  .work-edge-line.flow.live {
-    stroke: color-mix(in oklab, var(--color-text) 22%, var(--color-border-strong));
+  .work-edge-line.live {
+    stroke: var(--color-line-live);
   }
 
   /* The work a line carries: fine dashes flowing along each straight stretch. */
@@ -180,7 +150,7 @@
     background: repeating-linear-gradient(
       90deg,
       transparent 0,
-      color-mix(in oklab, var(--color-text) 75%, transparent) 2px 4px,
+      var(--color-line-live) 2px 4px,
       transparent 6px var(--period)
     );
     animation: flow 720ms linear infinite;

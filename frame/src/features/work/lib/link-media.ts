@@ -13,16 +13,6 @@ export function splitLinkTitle(stored: string): { title: string; channel?: strin
   return { title: title.trim(), ...(channel ? { channel } : {}) };
 }
 
-/** Whether a link still carries the bare host it was pasted with. */
-export function isBareTitle(stored: string, url: string): boolean {
-  try {
-    const host = new URL(url).hostname.replace(/^www\./u, "");
-    return stored.replace(/^www\./u, "") === host;
-  } catch {
-    return false;
-  }
-}
-
 /** Only addresses actually observed by a source are candidates. */
 export function pickCandidates(item: {
   image_candidates?: readonly string[] | null;

@@ -112,7 +112,7 @@ const SECONDS = new Intl.NumberFormat(undefined, {
 export const duration = (seconds: number) =>
   seconds >= 60 ? MINUTES.format(Math.round(seconds / 60)) : SECONDS.format(seconds);
 
-export function visitAt(request: AgentRequest, host: string) {
+function visitAt(request: AgentRequest, host: string) {
   return [...request.visits, ...request.parts.flatMap((part) => part.visits)].findLast(
     (one) => one.host === host && one.kind === "page",
   );

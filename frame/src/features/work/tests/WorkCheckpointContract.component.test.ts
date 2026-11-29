@@ -1,3 +1,4 @@
+import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -96,7 +97,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   ];
   const artifact = (id: string) => ({
     id: `${id}-card`,
-    area: null,
+    area: fixtureArea,
     reference: {
       kind: "artifact" as const,
       objective: "objective",
@@ -112,12 +113,12 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
     title: "Contract",
     revision: "1",
     lifecycle: "active",
-    areas: [],
+    areas: [{ id: fixtureArea, title: "Research" }],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
     elements: [
       {
         id: "objective-card",
-        area: null,
+        area: fixtureArea,
         reference: { kind: "objective", objective: "objective" },
       },
       artifact("diagram"),
@@ -125,7 +126,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
       artifact("listings"),
       {
         id: "subject-card",
-        area: null,
+        area: fixtureArea,
         reference: {
           kind: "subject",
           objective: "objective",
@@ -138,7 +139,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   };
   const elements = new Set(initial.elements.map((element) => element.id));
   const environment = new WorkEnvironmentSession(profile, initial.space);
-  environment.snapshot = initial;
+  environment.snapshot = inTask(initial);
   environment.selected = initial.id;
   const views: WorkEnvironmentView[] = [];
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -172,6 +173,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
       reply: { kind: "environment", reply: { kind: "snapshot", snapshot: environment.snapshot! } },
     };
   });
+  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
