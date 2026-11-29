@@ -26,6 +26,14 @@
   });
 
   const TOOLS = ["gh", "git", "codex", "claude"] as const;
+  const visibleTools = $derived(
+    TOOLS.filter(
+      (id) =>
+        id === "gh" ||
+        id === "git" ||
+        session?.clis?.some((row) => row.id === id && row.status !== "missing"),
+    ),
+  );
   const servers = $derived(session?.servers ?? []);
   const taken = $derived(servers.map((row) => row.server.id));
   let adding = $state(false);
@@ -41,7 +49,7 @@
   <p class="connections-note" role="alert">{m.connections_unavailable()}</p>
 {:else}
   <SettingsGroup title={m.connections_mac_group()} description={m.connections_mac_note()}>
-    {#each TOOLS as id (id)}<CliRow
+    {#each visibleTools as id (id)}<CliRow
         {id}
         cli={session?.clis?.find((row) => row.id === id) ?? null}
       />{/each}

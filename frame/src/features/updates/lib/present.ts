@@ -2,7 +2,6 @@ import type { IconSvgElement } from "@hugeicons/svelte";
 import {
   Alert02Icon,
   Bug01Icon,
-  DashboardSquare01Icon,
   News01Icon,
   RefreshIcon,
   Shield01Icon,
@@ -15,7 +14,6 @@ import { IS_MAC } from "$shared/platform";
 import type { SidebarCardAction } from "$shared/ui/SidebarCard";
 import { releaseNotesUrl, updates } from "$domain/updates";
 import { runtime } from "$domain/runtime";
-import * as intro from "./intro.svelte";
 import * as notices from "./notices.svelte";
 import type { UpdateCard, UpdatePill } from "./select";
 
@@ -52,23 +50,6 @@ export function cardView(card: UpdateCard): CardView {
       icon: Shield01Icon,
       actions: [],
       dismiss: notices.dismissCleanup,
-    };
-  }
-  if (card.kind === "desk") {
-    return {
-      key: "desk",
-      title: m.update_desk_title(),
-      detail: card.plain ? m.update_desk_detail_plain() : m.update_desk_detail(),
-      items: intro.offerFailed() ? [m.intro_failed()] : undefined,
-      icon: DashboardSquare01Icon,
-      actions: [
-        {
-          label: card.plain ? m.update_desk_try() : m.update_desk_show(),
-          icon: DashboardSquare01Icon,
-          onclick: () => void intro.open(card.plain),
-        },
-      ],
-      dismiss: intro.dismiss,
     };
   }
   if (card.kind === "updated") {

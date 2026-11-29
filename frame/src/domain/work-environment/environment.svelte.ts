@@ -7,7 +7,6 @@ import type {
   WorkEnvironmentSnapshot,
   WorkEnvironmentSummary,
   WorkEnvironmentView,
-  WorkStageFocus,
   WorkReplyV1,
 } from "$shared/ipc/bindings";
 import { commandId, validRevision } from "$domain/work";
@@ -16,7 +15,7 @@ import { observe } from "$shared/lib/observe";
 import { registerCloseTask } from "$shared/lib/close";
 import { onDraftsForgotten } from "$shared/lib/drafts";
 import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteMap } from "svelte/reactivity";
 
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
@@ -55,8 +54,6 @@ export class WorkEnvironmentSession {
   /** Where the person is looking, kept here until the next write or until the Work is left. */
   private camera: { id: string; x: number; y: number; zoom_milli: number } | null = null;
   private active = false;
-  private mounted = false;
-  private readonly readers = new SvelteSet<(snapshot: WorkEnvironmentSnapshot) => void>();
   private retired = false;
   private launched = false;
   private generation = 0;
@@ -109,7 +106,6 @@ export class WorkEnvironmentSession {
     if (this.retired) return;
     this.retired = true;
     this.words.forget();
-    this.readers.clear();
     this.stopObserving();
     this.pending = null;
     this.viewDraft = null;
@@ -140,23 +136,7 @@ export class WorkEnvironmentSession {
         !this.objectiveToAttach)
     );
   }
-  observeDesk(read: (snapshot: WorkEnvironmentSnapshot) => void) {
-    if (!this.desk || this.retired) return () => {};
-    this.readers.add(read);
-    if (this.snapshot) read(this.snapshot);
-    void this.startObserving("").catch(() => {
-      this.failure = "unavailable";
-    });
-    return () => {
-      this.readers.delete(read);
-      if (!this.readers.size && !this.mounted) this.endObservation();
-    };
-  }
-  start(defaultTitle: string) {
-    this.mounted = true;
-    return this.startObserving(defaultTitle);
-  }
-  private async startObserving(defaultTitle: string) {
+  async start(defaultTitle: string) {
     if (this.retired || this.active) return;
     this.active = true;
     if (this.desk) this.loading = true;
@@ -170,20 +150,10 @@ export class WorkEnvironmentSession {
         }
       }, 80);
     };
-    let stop: () => void;
-    try {
-      stop = await events.workEnvironmentChanged.listen(({ payload }) => {
-        if (payload.profile === this.profile && (!this.desk || payload.environment === this.desk))
-          refresh();
-      });
-    } catch {
-      if (generation === this.generation) {
-        this.active = false;
-        this.loading = false;
-        this.failure = "unavailable";
-      }
-      return;
-    }
+    const stop = await events.workEnvironmentChanged.listen(({ payload }) => {
+      if (payload.profile === this.profile && (!this.desk || payload.environment === this.desk))
+        refresh();
+    });
     if (!this.active || generation !== this.generation) {
       stop();
       return;
@@ -230,10 +200,6 @@ export class WorkEnvironmentSession {
     if (this.active) void this.open(id);
   }
   stopObserving() {
-    this.mounted = false;
-    if (!this.readers.size) this.endObservation();
-  }
-  private endObservation() {
     this.active = false;
     ++this.generation;
     ++this.reads;
@@ -310,10 +276,7 @@ export class WorkEnvironmentSession {
       !this.pending
     )
       this.publishRemoteView(snapshot.view);
-    if (!this.desk || this.active) {
-      this.snapshot = snapshot;
-      for (const read of this.readers) read(snapshot);
-    }
+    if (!this.desk || this.active) this.snapshot = snapshot;
     this.selected = snapshot.id;
     if (this.desk) return true;
     const known = this.works.find((work) => work.id === snapshot.id);
@@ -453,9 +416,8 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
-  async edit(edit: WorkEnvironmentEdit, expected?: string) {
+  async edit(edit: WorkEnvironmentEdit) {
     if (!(await this.flushView()) || !this.snapshot || (this.desk && !this.observing)) return false;
-    if (expected !== undefined && this.snapshot.revision !== expected) return false;
     return this.mutate({
       kind: "edit",
       id: this.snapshot.id,
@@ -592,18 +554,6 @@ export class WorkEnvironmentSession {
    * the Work is left, so panning never writes.
    */
   checkpoint(view: WorkEnvironmentView) {
-    this.stageView({ ...view, focus: (this.viewDraft?.view ?? this.snapshot?.view)?.focus });
-  }
-  checkpointFocus(focus: WorkStageFocus | null) {
-    const current = this.viewDraft?.view ?? this.snapshot?.view;
-    if (!current) return;
-    const camera = this.camera;
-    const view = camera
-      ? { ...current, x: camera.x, y: camera.y, zoom_milli: camera.zoom_milli }
-      : current;
-    this.stageView({ ...view, focus: focus ?? undefined });
-  }
-  private stageView(view: WorkEnvironmentView) {
     if (this.retired) return;
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.lifecycle !== "active") return;
@@ -658,8 +608,8 @@ export class WorkEnvironmentSession {
 }
 function arranged(before: WorkEnvironmentView, after: WorkEnvironmentView) {
   return (
-    JSON.stringify([before.placements, before.areas ?? [], before.focus]) !==
-    JSON.stringify([after.placements, after.areas ?? [], after.focus])
+    JSON.stringify([before.placements, before.areas ?? []]) !==
+    JSON.stringify([after.placements, after.areas ?? []])
   );
 }
 const composers = new SvelteMap<string, { profile: string; space: string; words: WorkComposer }>();

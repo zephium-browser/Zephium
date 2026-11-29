@@ -1,4 +1,3 @@
-import { inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -15,7 +14,7 @@ test("the lift grows from the card it was opened on, even with another card on t
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  environment.snapshot = inTask(structuredClone(snapshot));
+  environment.snapshot = structuredClone(snapshot);
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile)!;
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -28,7 +27,6 @@ test("the lift grows from the card it was opened on, even with another card on t
     profile: snapshot.profile,
     reply: { kind: "error", error: "not_found" },
   });
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],

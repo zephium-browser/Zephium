@@ -2,14 +2,10 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import HomeEntry from "./HomeEntry.svelte";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
-  import {
-    Add01Icon,
-    Calendar03Icon,
-    Cancel01Icon,
-    GridViewIcon,
-  } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
@@ -36,8 +32,9 @@
     switcher,
     spaces = true,
     roomy = false,
-    ontoday,
-    today = false,
+    deskRequest,
+    onDeskClose,
+    onDeskSelect,
   }: {
     entries: TabView[];
     /** Tabs the expanded list shows a close button for. */
@@ -50,8 +47,9 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
-    ontoday?: () => void;
-    today?: boolean;
+    deskRequest?: { serial: number; create?: () => boolean } | null;
+    onDeskClose?: (opened?: boolean) => void;
+    onDeskSelect?: (id: string) => void;
   } = $props();
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {
@@ -116,7 +114,7 @@
   // Making or editing a space from a menu opens the column in place for it.
   $effect(() => {
     const command = ui.uiCommand();
-    if (!spaces || (command.id !== "space.new" && command.id !== "space.edit")) return;
+    if (command.id !== "space.new" && command.id !== "space.edit") return;
     untrack(() => {
       if (!requests.claim(command.seq) || space === undefined) return;
       requests.openInColumn(command.id === "space.new" ? "new" : "edit");
@@ -143,20 +141,6 @@
   $effect(() => () => drag.abandon());
 </script>
 
-{#snippet todayButton()}
-  <button
-    type="button"
-    class="rail-item"
-    data-today-row
-    title={m.desk_today()}
-    aria-label={m.desk_today()}
-    aria-current={today ? "page" : undefined}
-    onclick={ontoday}
-  >
-    <Icon icon={Calendar03Icon} size={16} />
-  </button>
-{/snippet}
-
 <!--
   The rail starts with the spaces and ends with the row that opens a new tab.
   `title` gives a real OS tooltip, which is the only label that can appear
@@ -178,8 +162,13 @@
     data-zephium-projection-revision={tab.projection_revision}
     data-audio-host
   >
-    {#if home && ontoday}
-      {@render todayButton()}
+    {#if home}
+      <HomeEntry
+        rail
+        onSelect={onDeskSelect ?? onSelect}
+        request={deskRequest}
+        onclose={onDeskClose}
+      />
     {:else}
       <button
         type="button"
@@ -262,7 +251,14 @@
         role="list"
         aria-label={m.open_tabs()}
       >
-        {#if detachedDesk && ontoday}<li>{@render todayButton()}</li>{/if}
+        {#if detachedDesk}<li>
+            <HomeEntry
+              rail
+              onSelect={onDeskSelect ?? onSelect}
+              request={deskRequest}
+              onclose={onDeskClose}
+            />
+          </li>{/if}
         {#each shown as tab (tab.id)}{@render row(tab)}
         {/each}
         <li data-cascade style:--cascade={shown.length + 1}>

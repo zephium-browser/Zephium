@@ -6,7 +6,7 @@ import { elementFor } from "../organize";
 /** Only an explicit https or http address; anything else is not a link. */
 function linkUrl(raw: string): string | null {
   const text = raw.trim();
-  if (!text || text.length > 8192 || /\s/u.test(text)) return null;
+  if (!text) return null;
   try {
     const url = new URL(/^[a-z][a-z0-9+.-]*:/iu.test(text) ? text : `https://${text}`);
     return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
@@ -27,8 +27,6 @@ type Deps = {
   session: () => WorkEnvironmentSession;
   /** Something else is in flight: nothing new is placed meanwhile. */
   busy: () => boolean;
-  area?: () => Promise<string | null>;
-  currentArea?: () => string | null;
   /**
    * Where the new element `id`, of `size`, stands, by its centre: where it
    * was dropped unless that is on a run, else free room in the middle of the view.
@@ -66,21 +64,16 @@ export class CanvasPlacing {
     at: CanvasPosition | null,
     /** Its own size when it knows it; else its kind's. */
     sized?: { width: number; height: number },
-    targetArea?: string,
   ): Promise<boolean> {
     const session = this.#deps.session();
-    const area = targetArea ?? (await this.#deps.area?.());
-    if (this.#deps.area && !area) return false;
-    const existing = session.snapshot && elementFor(session.snapshot, reference);
-    if (existing) return existing.area === (area ?? null);
+    if (session.snapshot && elementFor(session.snapshot, reference)) return true;
     if (!(await session.flushView())) return false;
-    if (!(await session.edit({ kind: "add", reference, area: area ?? null }))) return false;
+    if (!(await session.edit({ kind: "add", reference, area: null }))) return false;
     const current = session.snapshot;
     const element = current ? elementFor(current, reference) : undefined;
     if (!current || !element) return true;
     const size =
       sized ?? defaultSize({ id: element.id, title: "", kind: "", detail: "", status: "", type });
-    if (this.#deps.currentArea && this.#deps.currentArea() !== area) return true;
     const point = this.#deps.spot(at, size, element.id);
     if (!point) return true;
     session.checkpoint({
@@ -89,7 +82,6 @@ export class CanvasPlacing {
         ...current.view.placements.filter((place) => place.element !== element.id),
         {
           element: element.id,
-          revision: 4,
           x: Math.round(point.x - size.width / 2),
           y: Math.round(point.y - size.height / 2),
           ...size,
@@ -113,7 +105,6 @@ export class CanvasPlacing {
   async addFolder(path: string, at?: CanvasPosition | null, dropped = false): Promise<boolean> {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
-    const target = this.#deps.currentArea?.();
     try {
       const profile = this.#deps.session().profile;
       const admitted = await commands.workAdmitFolder(profile, path).catch(() => null);
@@ -126,32 +117,20 @@ export class CanvasPlacing {
         else this.#refuse();
         return false;
       }
-      return await this.#placeFolder(admitted.data, at ?? null, target);
+      return await this.#placeFolder(admitted.data, at ?? null);
     } finally {
       this.folderPending = false;
     }
   }
 
-  #placeFolder(
-    folder: { path: string; name: string },
-    at: CanvasPosition | null,
-    target?: string | null,
-  ) {
-    if (target === null && this.#deps.currentArea?.() !== null) return false;
-    return this.place(
-      { kind: "folder", path: folder.path, name: folder.name },
-      "folder",
-      at,
-      undefined,
-      target ?? undefined,
-    );
+  #placeFolder(folder: { path: string; name: string }, at: CanvasPosition | null) {
+    return this.place({ kind: "folder", path: folder.path, name: folder.name }, "folder", at);
   }
 
   /** The native folder picker; a cancelled choice says nothing. Whether one was placed. */
   async chooseFolder(): Promise<boolean> {
     if (this.folderPending || this.#deps.busy()) return false;
     this.folderPending = true;
-    const target = this.#deps.currentArea?.();
     try {
       const chosen = await commands.workPickFolder(this.#deps.session().profile).catch(() => null);
       if (chosen?.status !== "ok" || !chosen.data) return false;
@@ -159,7 +138,7 @@ export class CanvasPlacing {
         this.#refuse();
         return false;
       }
-      return await this.#placeFolder(chosen.data, null, target);
+      return await this.#placeFolder(chosen.data, null);
     } finally {
       this.folderPending = false;
     }

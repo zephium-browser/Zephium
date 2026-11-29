@@ -1,15 +1,23 @@
 <script lang="ts">
+  import { loadDeskElement } from "$features/objects/desk";
+  const previewViews = import.meta.env.DEV
+    ? {
+        loadMade: () => import("./DeskMade.svelte"),
+        loadElement: loadDeskElement,
+      }
+    : null;
   const loadDeskWorkspace = () => import("./DeskWorkspace.svelte");
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
-  import { controlReveal } from "$session/control-reveal.svelte";
-  import type { ControlNeedsSession } from "$domain/control";
-  const loadControlNeeds = () =>
-    import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
+  import { controlTarget } from "$session/control-reveal.svelte";
+  import { settle } from "$domain/operations";
+  import type { ControlNeedsSession } from "$domain/control";
+  const loadControlNeeds = () =>
+    import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
@@ -20,23 +28,17 @@
   import { DownloadPulse, DownloadStatus } from "$features/downloads";
   import { loadMediaPlayer } from "$features/media";
   import { mediaPlayer } from "$domain/media-player";
-  import { deskIntro, loadDeskIntro, UpdateNotice } from "$features/updates";
+  import { UpdateNotice } from "$features/updates";
   import { EssentialsRail } from "$features/essentials";
   import { chooseFromButtonMenu, ExtensionsSection, PinnedExtensions } from "$features/extensions";
   import { loadWebExtensionManager, StoreInstallRail } from "$features/webext";
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, SpaceChip, loadTaskList } from "$features/tabs";
+  import { TabRail, HomeEntry, loadDeskAgents } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
-  import type { DeskComposer, StageFocus } from "$domain/work-environment";
-  import type { DeskTask } from "$domain/desk-tasks";
-  import { askKey, calendarDay } from "$session/desk-chrome";
-  import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { duration, easing, reducedMotion } from "$shared/lib/motion";
-  import type { DeskScope } from "./desk-chrome-actions";
-  const loadDeskFold = () => import("./DeskFold.svelte");
-  import { loadWakeCover, loadNavigationError, loadTabCapacityState } from "$features/tabs";
+  import type { DeskComposer } from "$domain/work-environment";
+  import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
   import { selectionGlide } from "$features/tabs";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { expanded as sidebarWidth, expandBriefly, isHidden } from "$session/sidebar-mode.svelte";
@@ -63,14 +65,7 @@
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
   import { loadNewTabSearch } from "$features/search";
-  import {
-    loadDesk,
-    loadNewTab,
-    loadToday,
-    loadNeedsYouNotice,
-    type DeskStage,
-    type TodaySearch,
-  } from "$features/newtab";
+  import { loadDesk, loadNewTab, type DeskStage } from "$features/newtab";
   import {
     PrivateBar,
     PrivateReturn,
@@ -82,7 +77,7 @@
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
-  import { desks } from "$domain/desks";
+  import { desks, deskRefusalText } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
   import type { FieldAsk } from "$features/newtab";
   import type { HomeField } from "$domain/home";
@@ -240,11 +235,14 @@
     splitGeneration++;
     releaseSplit?.();
   });
+  // Home heads the column in place of the Browse | Work switch, and the new
+  // tab that is the space's Home draws its searches.
   let homeOn = $derived(tabs.homeOn());
   let controlNeeds = $state.raw<ControlNeedsSession | null>(null);
+  const controlProfile = $derived(tabs.profile()?.kind === "incognito" ? null : tabs.profile()?.id);
   $effect(() => {
-    const profile = tabs.profile();
-    if (!profile || profile.kind === "incognito") {
+    const profile = controlProfile;
+    if (!profile) {
       controlNeeds = null;
       return;
     }
@@ -253,7 +251,7 @@
     controlNeeds = null;
     void import("$domain/control").then(({ ControlNeedsSession }) => {
       if (!active) return;
-      session = new ControlNeedsSession(profile.id);
+      session = new ControlNeedsSession(profile);
       controlNeeds = session;
       void session.start();
     });
@@ -262,133 +260,132 @@
       session?.dispose();
     };
   });
-  const deskProfile = $derived(tabs.profile()?.id ?? null);
   const deskSpace = $derived(
     homeOn && tabs.profile()?.kind !== "incognito" ? tabs.activeSpaceId() : null,
   );
-  const activeDesk = $derived(tabs.selectedDeskId() ?? null);
+  const deskProfile = $derived(tabs.profile()?.id ?? null);
   const deskScope = $derived(
-    deskProfile && deskSpace ? JSON.stringify([deskProfile, deskSpace]) : null,
-  );
-  const scope = $derived<DeskScope | null>(
-    deskProfile && deskSpace && activeDesk
-      ? { profile: deskProfile, space: deskSpace, desk: activeDesk }
-      : null,
+    deskSpace && deskProfile ? JSON.stringify([deskProfile, deskSpace]) : null,
   );
   $effect(() => {
-    const reveal = controlReveal.session();
-    if (reveal && (reveal.profile !== deskProfile || reveal.space !== tabs.activeSpaceId())) {
-      controlReveal.set(null);
-    }
+    const scope = deskScope;
+    const space = deskSpace;
+    untrack(() => {
+      desks.follow(scope, space);
+      closeDeskMenu();
+    });
   });
-  const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
-  const loadDeskDomain = () =>
-    Promise.all([
-      import("$domain/desk-tasks"),
-      import("$domain/work-environment"),
-      import("$domain/home"),
-    ]);
-  let deskDomain = $state.raw<Awaited<ReturnType<typeof loadDeskDomain>> | null>(null);
-  $effect(() => {
-    const current = scope;
-    if (!current) return;
-    let live = true;
-    let stop: (() => void) | undefined;
-    void loadDeskDomain().then(
-      ([tasks, environment, home]) => {
-        if (!live) return;
-        tasks.deskTasks.follow(current);
-        deskDomain = [tasks, environment, home];
-        stop = () => tasks.deskTasks.stop();
+  const deskPreview = $derived(import.meta.env.DEV && (desks.previewing || deskAgents.previewing));
+  const activeDesk = $derived(tabs.selectedDeskId() ?? null);
+  let previewWords = $state("");
+  const previewComposer = $derived.by<DeskComposer | null>(() => {
+    const owner = deskPreview ? deskAgents.current : null;
+    if (!owner) return null;
+    return {
+      get text() {
+        return previewWords;
       },
-      () => showFailure(m.surface_render_failed(), null),
-    );
-    return () => {
-      live = false;
-      stop?.();
-      deskDomain = null;
+      busy: false,
+      disabled: false,
+      placeholder: m.desk_agent_placeholder(),
+      change: (text) => (previewWords = text),
+      dictate: () => {},
+      async submit() {
+        const result = await owner.ask(previewWords.trim());
+        if (result.kind === "refused") return owner.refusalText(result.refusal);
+        if (result.kind === "failed") return owner.refusalText("ipc");
+        if (result.kind === "admitted") previewWords = "";
+        return null;
+      },
     };
   });
-
-  const tasks = $derived(deskDomain?.[0].deskTasks);
-  const stageStore = $derived(deskDomain?.[1].stage);
-  const environment = $derived(
-    scope && deskDomain?.[1].environmentSession(scope.profile, scope.space, scope.desk),
-  );
-  const EMPTY_TASKS: readonly DeskTask[] = [];
-  const rows = $derived(tasks?.rows ?? EMPTY_TASKS);
-  const stageFocus = $derived<StageFocus>(stageStore?.focus ?? null);
-  const taskArea = $derived(stageFocus?.kind === "task" ? stageFocus.area : null);
-  const snapshot = $derived(environment?.snapshot ?? null);
-  let incognito = $derived(tabs.profile()?.kind === "incognito");
-  const showingToday = $derived(stageFocus === null && !incognito);
-  let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
-  let deskShown = $derived(homeShown && browserPage.currentPage() === null);
-  const introPlain = $derived(preferences.value("home.mode") === "classic");
-  const showDeskIntro = $derived(deskShown && showingToday && !introPlain && deskIntro.active());
-  const introNotice = $derived(
-    incognito
-      ? "none"
-      : showDeskIntro
-        ? "showing"
-        : deskIntro.due() && (!deskShown || introPlain)
-          ? "card"
-          : "none",
-  );
-  let afterTaken = false;
+  const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
+  const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
+  let startOnDesk = $state<string | null>(null);
   $effect(() => {
-    if (afterTaken || !deskShown || !showingToday || !stageStore || !scope) return;
-    afterTaken = true;
-    const owner = deskIdentity;
-    const stage = stageStore;
-    void Promise.resolve()
-      .then(() => commands.onboardingAfterTake())
-      .then((after) => {
-        if (
-          after?.kind === "start_agent" &&
-          owner === deskIdentity &&
-          deskShown &&
-          showingToday &&
-          preferences.aiEnabled()
-        )
-          stage.requestAgentStart(after.agent);
-      })
-      .catch(() => {});
+    if (startOnDesk !== deskIdentity || !preferences.aiEnabled() || !deskSpace) startOnDesk = null;
   });
-  let now = $state(new Date());
-  const visited = new SvelteMap<string, number>();
-  const currentDay = $derived(calendarDay(now));
-  const homeModel = $derived.by(() => {
-    const home = deskDomain?.[2].home;
-    return scope && home?.matches(scope.profile, scope.space, scope.desk) ? home.model() : null;
+  let requestedNeeds = $state.raw<ControlNeedsSession | null>(null);
+  $effect(() => {
+    if (!requestedNeeds) return;
+    if (requestedNeeds !== controlNeeds || !requestedNeeds.count) {
+      requestedNeeds = null;
+      return;
+    }
+    return untrack(() => expandBriefly({ fullColumn: true }));
   });
+  async function returnToBrowser(scope: string) {
+    if (browserPage.currentPage() !== null) {
+      await browserPage.open(null);
+      if (browserPage.navigationFailed()) return false;
+    }
+    return scope === deskIdentity;
+  }
+  async function revealTab(id: string | undefined, scope: string) {
+    if (!id || !(await returnToBrowser(scope)) || !tabs.tabs().some((tab) => tab.id === id))
+      return false;
+    if (tabs.activeId() === id) return true;
+    const result = await settle(commands.tabsActivate(id));
+    return scope === deskIdentity && result.outcome !== "failed" && result.outcome !== "rejected";
+  }
+  let agentRequest = 0;
+  async function startAgentSession() {
+    const request = ++agentRequest;
+    const scope = deskIdentity;
+    const opened = await revealTab(tabs.tabs().find((tab) => tab.home)?.id, scope);
+    if (scope !== deskIdentity || request !== agentRequest || !preferences.aiEnabled()) return;
+    if (opened) startOnDesk = scope;
+    else notices.show(m.home_open_failed());
+  }
+  onMount(() => {
+    const reveal = async (event: Event) => {
+      const target = controlTarget(
+        (event as CustomEvent<unknown>).detail,
+        tabs.profile(),
+        tabs.activeSpaceId(),
+      );
+      if (!target) return;
+      const scope = deskIdentity;
+      if (target.kind === "page") {
+        const desk = activeDesk;
+        if (!deskSpace || !desk || !(await returnToBrowser(scope))) return;
+        const result = await desks.openPage(desk, target.id);
+        if (!result.ok && "refusal" in result && scope === deskIdentity)
+          notices.show(deskRefusalText[result.refusal]());
+        return;
+      }
+      if (target.kind !== "tab" && !deskSpace) return;
+      const id = target.kind === "tab" ? target.id : tabs.tabs().find((tab) => tab.home)?.id;
+      if (target.kind === "tab" && !tabs.tabs().some((tab) => tab.id === id)) return;
+      const opened = await revealTab(id, scope);
+      if (scope !== deskIdentity) return;
+      if (!opened) notices.show(m.home_open_failed());
+      else if (target.kind === "needs") requestedNeeds = controlNeeds;
+    };
+    window.addEventListener("zephium:control-reveal", reveal);
+    return () => window.removeEventListener("zephium:control-reveal", reveal);
+  });
+  let canvasContent = $state<string | null>(null);
+  const workOnDesk = $derived(canvasContent === deskIdentity);
   let composer = $state.raw<{ scope: string; value: DeskComposer } | null>(null);
-  const currentComposer = $derived(composer?.scope === deskIdentity ? composer.value : null);
+  const currentComposer = $derived(
+    deskPreview ? previewComposer : composer?.scope === deskIdentity ? composer.value : null,
+  );
 
-  $effect(() => {
-    const value = deskScope;
-    const space = deskSpace;
-    untrack(() => desks.follow(value, space));
-  });
   $effect(() => {
     void preferences.value("ai.enabled");
     void preferences.value("work.enabled");
     untrack(() => void deskAgents.refresh());
   });
   $effect(() => {
-    const value = deskScope;
-    const desk = activeDesk;
-    untrack(() => deskAgents.follow(value, desk));
+    const scope = deskScope;
+    const desk = sidebarDesk;
+    untrack(() => deskAgents.follow(scope, desk));
   });
   onMount(() => {
     void deskAgents.startNative();
     const refreshAgent = () => void deskAgents.refresh();
-    const refreshDate = () => {
-      if (document.visibilityState !== "hidden") now = new Date();
-    };
     window.addEventListener("focus", refreshAgent);
-    window.addEventListener("focus", refreshDate);
-    document.addEventListener("visibilitychange", refreshDate);
     const models = events.workModelsChanged.listen(refreshAgent);
     const stop = events.homeChanged.listen(({ payload }) => {
       if (payload.profile === deskProfile && payload.space === deskSpace && desks.available) {
@@ -396,12 +393,8 @@
         void desks.refresh();
       }
     });
-    const stopDrop = tabDrag.onTaskDrop((tab, area) => void dropTabOnTask(tab, area));
     return () => {
-      stopDrop();
       window.removeEventListener("focus", refreshAgent);
-      window.removeEventListener("focus", refreshDate);
-      document.removeEventListener("visibilitychange", refreshDate);
       for (const listener of [stop, models])
         void listener.then(
           (unlisten) => unlisten(),
@@ -410,372 +403,61 @@
       void deskAgents.stopNative();
       desks.follow(null);
       deskAgents.follow(null, null);
+      closeDeskMenu();
     };
   });
 
-  let failure = $state.raw<{ text: string; retry: (() => void) | null } | null>(null);
-  function showFailure(text: string, retry: (() => void) | null) {
-    failure = { text, retry };
-  }
-  $effect(() => {
-    const item = failure;
-    if (!item) return;
-    const timer = setTimeout(() => {
-      if (failure === item) failure = null;
-    }, 6000);
-    return () => clearTimeout(timer);
-  });
-  $effect(() => {
-    void deskIdentity;
-    untrack(() => (failure = null));
-  });
-  async function write(operation: () => Promise<boolean>, message = m.desk_save_failed()) {
-    const owner = scope;
-    if (!owner) return false;
-    let saved: boolean;
-    try {
-      saved = await operation();
-    } catch {
-      saved = false;
-    }
-    if (scope !== owner) return false;
-    if (!saved) {
-      showFailure(message, () => void write(operation, message));
-    } else if (failure?.text === message) failure = null;
-    return saved;
+  let deskRequest = $state<{ serial: number; create?: () => boolean } | null>(null);
+  let deskMenuSerial = 0;
+  let releaseDeskColumn: (() => void) | undefined;
+  function closeDeskMenu(opened = false) {
+    deskRequest = null;
+    releaseDeskColumn?.();
+    releaseDeskColumn = undefined;
+    if (opened && browserPage.currentPage() !== null) void browserPage.open(null);
   }
 
-  let creating = false;
-  async function newTask() {
-    const owner = tasks;
-    if (!owner || creating) return;
-    if ((snapshot?.areas.length ?? 0) >= 64) {
-      showFailure(m.desk_full(), null);
-      return;
-    }
-    const origin = scope;
-    creating = true;
-    try {
-      await write(async () => {
-        if (!origin || scope !== origin) return false;
-        const created = await owner.create({ title: m.desk_task_untitled(), select: false });
-        if (created && scope === origin) openTask(created.area, undefined, true);
-        return !!created;
-      });
-    } finally {
-      creating = false;
-    }
-  }
-
-  const onStage = $derived(deskShown ? taskArea : null);
-  const dismissed = new SvelteSet<string>();
-  const answered = new SvelteSet<string>();
-  const answering = new SvelteSet<string>();
-  $effect(() => {
-    void deskIdentity;
-    untrack(() => {
-      dismissed.clear();
-      answered.clear();
-      answering.clear();
-    });
-  });
-  $effect(() => {
-    const keys = new Set(rows.filter((row) => row.state === "needs_you").map(askKey));
-    for (const set of [dismissed, answered])
-      for (const key of untrack(() => [...set])) if (!keys.has(key)) set.delete(key);
-  });
-  const waiting = $derived(
-    rows.filter(
-      (row) => row.state === "needs_you" && row.area !== onStage && !answered.has(askKey(row)),
-    ),
-  );
-  const notice = $derived(waiting.find((row) => !dismissed.has(askKey(row))) ?? null);
-  const unanswered = (row: DeskTask) => !answering.has(askKey(row)) && !answered.has(askKey(row));
-
-  async function answer(task: DeskTask, option: string | null) {
-    const ask = task.ask;
-    const owner = scope;
-    const key = askKey(task);
-    const current = () =>
-      scope === owner &&
-      rows.some(
-        (row) => row.area === task.area && row.state === "needs_you" && askKey(row) === key,
-      );
-    if (!ask || !owner || !current() || !unanswered(task)) return;
-    answering.add(key);
-    try {
-      const { answerTaskAsk } = await import("./desk-chrome-actions");
-      if (await answerTaskAsk(owner, ask, option, current)) {
-        if (current()) answered.add(key);
-      } else if (current()) showFailure(m.desk_save_failed(), () => void answer(task, option));
-    } catch {
-      if (current()) showFailure(m.desk_save_failed(), () => void answer(task, option));
-    } finally {
-      if (scope === owner) answering.delete(key);
-    }
-  }
-
-  function taskRow(area: string) {
-    const row = document.querySelector<HTMLElement>(
-      `.browser-sidebar .tab-scroller [data-task-row="${CSS.escape(area)}"]`,
-    );
-    const scroller = row?.closest(".tab-scroller")?.getBoundingClientRect();
-    const rect = row?.getBoundingClientRect();
-    return row &&
-      rect &&
-      scroller &&
-      rect.top >= scroller.top &&
-      rect.bottom <= scroller.bottom &&
-      !isHidden() &&
-      !row.closest("[hidden], [inert]")
-      ? row
-      : null;
-  }
-
-  let plate: Animation | undefined;
-  function pulse(row: HTMLElement | null) {
-    const highlight = row?.querySelector(".task-plate");
-    if (!highlight) return;
-    plate?.cancel();
-    const still = reducedMotion();
-    plate = highlight.animate(
-      still ? [{ opacity: 1 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }],
-      { duration: still ? 600 : 400, easing: easing("out") },
-    );
-  }
-  let folding = $state.raw<{
-    task: DeskTask;
-    from: DOMRect;
-    to: DOMRect;
-    fallback: boolean;
-  } | null>(null);
-  function fold(area: string, from: DOMRect) {
-    const task = rows.find((row) => row.area === area);
-    if (
-      !task ||
-      !Number.isFinite(from.left + from.top + from.width + from.height) ||
-      from.width <= 0 ||
-      from.height <= 0
-    )
-      return;
-    const row = taskRow(area);
-    if (reducedMotion()) return pulse(row);
-    const fallback = !isHidden() && document.querySelector("[data-today-row]");
-    const to =
-      row?.getBoundingClientRect() ??
-      (fallback ? fallback.getBoundingClientRect() : new DOMRect(0, 120, 280, 40));
-    folding = { task, from, to, fallback: !row };
-  }
-  function folded(origin: NonNullable<typeof folding>) {
-    if (folding !== origin) return;
-    folding = null;
-    pulse(taskRow(origin.task.area));
-  }
-  $effect(() => {
-    void deskIdentity;
-    return () => {
-      folding = null;
-      plate?.cancel();
+  async function deskMenu(kind: "show" | "new", serial: number) {
+    const scope = deskScope;
+    if (!scope || !desks.available) return;
+    deskMenuSerial = serial;
+    if (browserPage.currentPage() === "settings") await browserPage.open(null);
+    if (scope !== deskScope || serial !== deskMenuSerial) return;
+    if (isHidden()) releaseDeskColumn ??= expandBriefly();
+    let claimed = false;
+    deskRequest = {
+      serial,
+      create:
+        kind === "new"
+          ? () => {
+              if (claimed || scope !== deskScope || deskRequest?.serial !== serial) return false;
+              claimed = true;
+              return true;
+            }
+          : undefined,
     };
-  });
-
-  const pendingDrops = new SvelteSet<string>();
-  async function dropTabOnTask(tab: string, area: string) {
-    const owner = scope;
-    if (!owner) return;
-    const key = JSON.stringify([owner, tab, area]);
-    const current = () =>
-      scope === owner && tabDrag.keepable(tab) && rows.some((row) => row.area === area);
-    if (!current() || pendingDrops.has(key)) return;
-    pendingDrops.add(key);
-    try {
-      const { placeBrowserTab } = await import("./desk-chrome-actions");
-      const place = placeBrowserTab(owner, area, tab, current);
-      const save = async () => {
-        const saved = await place();
-        if (saved && current()) pulse(taskRow(area));
-        return saved;
-      };
-      await write(save);
-    } catch {
-      if (current()) showFailure(m.desk_save_failed(), () => void dropTabOnTask(tab, area));
-    } finally {
-      pendingDrops.delete(key);
-    }
   }
   function watchDeskResult() {
-    deskIntro.fieldSubmitted();
     const current = desks.watch();
     return (disposition: OperationDisposition | null) =>
       current() && desks.observe(disposition) !== null;
   }
+  let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
+  // The desk is in front: no page, so nothing in the column acts on one.
+  let deskShown = $derived(homeShown && browserPage.currentPage() === null);
+  let homeSearching = $state(false);
+  let homeFresh = $state(false);
   let homeRested = $state(0);
   let homeHeld = $state<HomeField | null>(null);
-  function introHome(): HomeField | null {
-    const target = homeHeld;
-    if (!target) return null;
-    return {
-      suggest: target.suggest,
-      run(suggestion) {
-        deskIntro.fieldSubmitted();
-        target.run(suggestion);
-      },
-    };
-  }
-  const introComposer = $derived.by((): DeskComposer | null => {
-    const target = currentComposer;
-    if (!target) return null;
-    return {
-      get text() {
-        return target.text;
-      },
-      get busy() {
-        return target.busy;
-      },
-      get disabled() {
-        return target.disabled;
-      },
-      get placeholder() {
-        return target.placeholder;
-      },
-      get continuing() {
-        return target.continuing;
-      },
-      get attach() {
-        return target.attach;
-      },
-      get chips() {
-        return target.chips;
-      },
-      get model() {
-        return target.model;
-      },
-      change: target.change,
-      dictate: target.dictate,
-      submit() {
-        deskIntro.fieldSubmitted();
-        return target.submit();
-      },
-    };
-  });
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
-  let homeEnter: { scope: string; enter: () => void } | null = null;
-
-  function setDeskEntry(scope: string, enter: (() => void) | null) {
-    if (enter && scope === deskIdentity) homeEnter = { scope, enter };
-    else if (!enter && homeEnter?.scope === scope) homeEnter = null;
-  }
-  function enterDesk() {
-    if (!showingToday) {
-      if (homeEnter?.scope === deskIdentity) homeEnter.enter();
-      return;
+  let homeEnter: (() => void) | null = null;
+  function selectHome(id: string) {
+    if (tabs.activeId() === id) {
+      homeRested++;
+      homeField?.focus();
     }
-    const first = document.querySelector<HTMLElement>("[data-desk] [data-today-stop]");
-    (first ?? document.querySelector<HTMLElement>("[data-desk] .today"))?.focus();
+    tabs.activate(id);
   }
-
-  function showToday() {
-    entering = null;
-    bringDesk();
-    stageStore?.showToday();
-    homeRested++;
-  }
-
-  onMount(() => {
-    function reveal(event: Event) {
-      const r = (event as CustomEvent).detail;
-      if (!r || incognito || r.profile !== deskProfile || r.space !== tabs.activeSpaceId()) return;
-      if (r.session === "needs") {
-        controlReveal.set(null);
-        showToday();
-      } else if (typeof r.area === "string" && typeof r.session === "string") {
-        controlReveal.set(r);
-        openTask(r.area);
-      }
-    }
-    function replayIntro() {
-      if (incognito || introPlain) return;
-      deskIntro.replay();
-      showToday();
-    }
-    window.addEventListener("zephium:control-reveal", reveal);
-    window.addEventListener("zephium:desk-intro-replay", replayIntro);
-    return () => {
-      window.removeEventListener("zephium:control-reveal", reveal);
-      window.removeEventListener("zephium:desk-intro-replay", replayIntro);
-    };
-  });
-  let entering: { area: string; rect: DOMRect } | null = null;
-  let flight: Animation | undefined;
-  function openTask(area: string, rect?: DOMRect, editTitle = false) {
-    visited.set(deskIdentity, currentDay);
-    entering = rect && area !== taskArea && !reducedMotion() ? { area, rect } : null;
-    bringDesk();
-    stageStore?.focusTask(area, editTitle);
-  }
-
-  $effect(() => {
-    if (deskShown) untrack(() => (now = new Date()));
-  });
-  $effect(() => {
-    if (!deskShown || !stageStore || !snapshot) return;
-    const key = deskIdentity;
-    const day = currentDay;
-    if (visited.get(key) !== day) {
-      visited.set(key, day);
-      untrack(() => stageStore?.showToday());
-    }
-  });
-  $effect(() => {
-    if (deskShown && taskArea && tasks) untrack(() => tasks?.seen(taskArea!));
-  });
-  $effect(() => {
-    const area = taskArea;
-    if (!deskShown || !area) return;
-    const origin = entering;
-    if (!origin || origin.area !== area) return;
-    entering = null;
-    const root = document.querySelector("[data-desk]");
-    if (!root) return;
-    function animate() {
-      const head = root?.querySelector<HTMLElement>("[data-task-head], .task-head");
-      if (!head) return false;
-      const box = head.getBoundingClientRect();
-      if (!box.width || !box.height || head.closest("[inert]")) return false;
-      const from = origin!.rect;
-      const scale = head.offsetWidth > 0 ? box.width / head.offsetWidth : 1;
-      flight?.cancel();
-      flight = head.animate(
-        [
-          {
-            transformOrigin: "top left",
-            transform: `translate(${(from.left - box.left) / scale}px, ${(from.top - box.top) / scale}px) scale(${from.width / box.width}, ${from.height / box.height})`,
-          },
-          { transformOrigin: "top left", transform: "none" },
-        ],
-        { duration: duration("slow"), easing: easing("emphasized") },
-      );
-      return true;
-    }
-    if (animate()) return () => flight?.cancel();
-    const observer = new MutationObserver(() => {
-      if (animate()) observer.disconnect();
-    });
-    observer.observe(root, { childList: true, subtree: true });
-    const expiry = setTimeout(() => observer.disconnect(), 2 * duration("slow"));
-    return () => {
-      clearTimeout(expiry);
-      observer.disconnect();
-      flight?.cancel();
-    };
-  });
-  function openSearch(entry: TodaySearch) {
-    entering = null;
-    visited.set(deskIdentity, currentDay);
-    stageStore?.focusSearch(entry.id);
-  }
-  let spacePanelOpen = $state(false);
-
   // F6 takes the keyboard round the window's regions on the desk: the left
   // side, what is on the desk, the field. Only the chrome hears it, so a page
   // keeps the key.
@@ -783,7 +465,7 @@
   function regions(): Region[] {
     const side = document.querySelector<HTMLElement>(".browser-sidebar");
     const canvas = document.querySelector<HTMLElement>(
-      "[data-desk] [data-today-overview], [data-desk] :is(.work-canvas, .home-canvas):not([inert])",
+      "[data-desk] .work-canvas, [data-desk] .home-canvas",
     );
     const plate = document.querySelector<HTMLElement>("[data-desk] .field");
     const list: Region[] = [];
@@ -795,8 +477,9 @@
             .querySelector<HTMLElement>('[aria-current="page"], button:not(:disabled), input')
             ?.focus(),
       });
+    if (canvas && (homeSearching || currentComposer))
+      list.push({ holds: (at) => canvas.contains(at), enter: () => homeEnter?.() });
     if (plate) list.push({ holds: (at) => plate.contains(at), enter: () => homeField?.focus() });
-    if (canvas) list.push({ holds: (at) => canvas.contains(at), enter: enterDesk });
     return list;
   }
   function cycleRegion(event: KeyboardEvent) {
@@ -819,19 +502,49 @@
   // own head, as Work does.
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
-  let agentRefusal = $derived(incognito || !activeDesk ? m.desk_agent_not_yet() : null);
+  let incognito = $derived(tabs.profile()?.kind === "incognito");
+  let agentRefusal = $derived(
+    incognito || (deskPreview ? !deskAgents.available : !activeDesk)
+      ? m.desk_agent_not_yet()
+      : null,
+  );
   let agentFocus = $state(0);
   let dictation = $state(0);
+  let enterAgent: (() => void) | undefined;
   function focusDeskAgent(stage: DeskStage) {
     stage.enterAgent();
     agentFocus++;
   }
+  // The desk's agents in the left side, while an agent may work on it.
+  const runsShown = $derived(
+    !!deskSpace &&
+      !!deskProfile &&
+      !!activeDesk &&
+      !deskPreview &&
+      preferences.value("ai.enabled") !== "false" &&
+      preferences.enabled("work"),
+  );
   function bringDesk() {
     const home = tabs.tabs().find((tab) => tab.home);
     if (browserPage.currentPage() !== null) void browserPage.open(null);
     if (home && tabs.activeId() !== home.id) tabs.activate(home.id);
-    else if (!home && !incognito) tabs.open();
   }
+  let agentWanted = $state<string | null>(null);
+  function newAgent() {
+    if (deskShown && enterAgent) {
+      enterAgent();
+      return;
+    }
+    agentWanted = deskIdentity;
+    bringDesk();
+  }
+  $effect(() => {
+    if (!agentWanted || !deskShown || !currentComposer) return;
+    untrack(() => {
+      if (agentWanted === deskIdentity) enterAgent?.();
+      agentWanted = null;
+    });
+  });
   $effect(() => {
     const command = ui.uiCommand();
     if (
@@ -840,7 +553,7 @@
       untrack(() => deskShown && !!currentComposer && !currentComposer.disabled)
     ) {
       untrack(() => {
-        homeField?.focus();
+        enterAgent?.();
         dictation++;
       });
     }
@@ -857,19 +570,13 @@
   const TILE_FLOOR = 48;
   const TILE_GAP = 6;
   const SHELF_LEAD = 65;
-  const SPACE_CHIP = 42;
   let sitesWidth = $state(0);
   // Until the row has been measured, the column's own width stands in for
   // it, so the first frame is already split the way the measured one will be.
-  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.listedTabs()));
-  const compactSpace = $derived(
-    tree.favorites.length > 0 &&
-      tree.favorites.length * (TILE_FLOOR + TILE_GAP) + 220 > sidebarWidth(),
-  );
-  let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD - SPACE_CHIP));
+  let besideRoom = $derived(sitesWidth || Math.max(0, sidebarWidth() - SHELF_LEAD));
   let beside = $derived(Math.max(1, Math.floor((besideRoom + TILE_GAP) / (TILE_FLOOR + TILE_GAP))));
   let dockColumns = $derived(
-    Math.max(1, Math.floor((sidebarWidth() - 16 + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
+    Math.max(1, Math.floor((besideRoom + SHELF_LEAD + TILE_GAP) / (TILE_FLOOR + TILE_GAP))),
   );
 
   // The current tab's plate travels to the next current tab. Measured before
@@ -902,23 +609,20 @@
       shownSpace = space;
     });
   });
+  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.listedTabs()));
   const favorites = $derived(tree.favorites);
   const keptBeside = $derived(favorites.slice(0, beside));
   const keptAbove = $derived(favorites.slice(beside));
-  const listedHome = $derived(
-    tree.today.find((entry) => entry.kind === "tab" && entry.tab.home && tabs.isListed(entry.tab)),
-  );
   const hiddenActive = $derived.by(() => {
     const active = tabs.activeTab();
     return active && !tabs.isListed(active) ? active : null;
   });
-  const unavailableTab = $derived.by(() => {
+  const capacityTab = $derived.by(() => {
     const active = tabs.activeTab();
     const availability = active?.availability?.state;
     return active &&
-      (availability === "restoring" ||
-        (tabs.isListed(active) &&
-          (availability === "waiting_for_capacity" || availability === "blocked_by_capacity")))
+      tabs.isListed(active) &&
+      (availability === "waiting_for_capacity" || availability === "blocked_by_capacity")
       ? active
       : null;
   });
@@ -955,12 +659,11 @@
     if (command.seq === 0 || command.seq === handledCommand) return;
     handledCommand = command.seq;
     untrack(() => {
-      if (command.id === "desk.switch" && scope) showToday();
-      if (command.id === "desk.new" && scope) void newTask();
-      if (command.id === "desk.agent.start" && scope && preferences.aiEnabled()) {
-        bringDesk();
-        stageStore?.requestAgentStart();
+      if (command.id === "desk.agent.start" && deskSpace && activeDesk && preferences.aiEnabled()) {
+        void startAgentSession();
       }
+      if (command.id === "desk.switch" || command.id === "desk.new")
+        void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
       if (command.id === "split.choose") chooseSplit();
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
@@ -1060,34 +763,9 @@
     }
     tabs.activate(id);
   }
-  function chromeKeys(event: KeyboardEvent) {
-    cycleRegion(event);
-    if (
-      !deskShown ||
-      event.defaultPrevented ||
-      event.key !== "/" ||
-      event.isComposing ||
-      event.altKey ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      (event.target instanceof Element &&
-        event.target.closest(
-          "input, textarea, select, [contenteditable], [role='dialog'], [role='menu']",
-        ))
-    )
-      return;
-    event.preventDefault();
-    homeField?.focus();
-  }
 </script>
 
-<svelte:window onkeydowncapture={escapeSplit} onkeydown={chromeKeys} />
-{#if folding}{#key folding}{@const origin = folding}
-    {#await loadDeskFold().catch(() => folded(origin)) then module}
-      {#if module}<module.default {...origin} onfinish={() => folded(origin)} />{/if}
-    {/await}
-  {/key}{/if}
+<svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
 
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
@@ -1136,37 +814,27 @@
               {space}
               {desk}
               {search}
+              startAgent={deskShown && startOnDesk === scope}
+              onstarttaken={() => (startOnDesk = null)}
               stage={{
-                get top() {
-                  return stage.top;
+                ...stage,
+                onwork(rect) {
+                  if (scope !== deskIdentity) return;
+                  stage.onwork(rect);
+                  canvasContent = rect ? scope : null;
                 },
-                get foot() {
-                  return stage.foot;
-                },
-                get rest() {
-                  return stage.rest;
-                },
-                enterAgent: stage.enterAgent,
-                onwork: (rect) => {
-                  if (scope === deskIdentity) stage.onwork(rect);
-                },
-                onviewport: (view) => {
-                  if (scope === deskIdentity) stage.onviewport(view);
-                },
-              }}
-              onfold={(area, rect) => {
-                if (scope === deskIdentity) fold(area, rect);
               }}
               oncomposer={(value) => {
                 if (scope === deskIdentity) {
                   composer = value ? { scope, value } : null;
+                  enterAgent = value ? () => focusDeskAgent(stage) : undefined;
                 }
               }}
               onfield={(agent) => {
                 if (agent) focusDeskAgent(stage);
                 else homeField?.focus();
               }}
-              oncanvasready={(enter) => setDeskEntry(scope, enter)}
+              oncanvasready={(enter) => (homeEnter = enter)}
             />{/snippet}
         </LazyView>
       {/if}
@@ -1187,35 +855,21 @@
           onask={(text) => homeField?.ask(text)}
           rest={stage.rest}
           rested={homeRested}
-          onheld={(held) => {
-            if (scope === deskIdentity) homeHeld = held;
+          onsearching={(searching, fresh) => {
+            homeSearching = searching;
+            homeFresh = fresh;
           }}
-          onready={incognito || !desk ? (enter) => setDeskEntry(scope, enter) : undefined}
-          scope={profile && space ? { profile, space, desk } : undefined}
-          integrated={incognito || !activeDesk ? undefined : integrated}
+          onheld={(held) => (homeHeld = held)}
+          onready={(enter) => (homeEnter = enter)}
+          scope={!deskPreview && profile && space ? { profile, space, desk } : undefined}
+          integrated={deskPreview || incognito || !activeDesk ? undefined : integrated}
+          made={deskPreview ? (previewViews?.loadMade ?? null) : null}
+          element={deskPreview ? (previewViews?.loadElement ?? null) : null}
+          ontools={deskPreview ? stage.tools : undefined}
+          onsettings={() => void browserPage.open("settings")}
         />{/snippet}
     </LazyView>
   {/key}
-{/snippet}
-
-{#snippet saveToast(sidebar: boolean)}
-  {#if failure}
-    {@const item = failure}
-    <div class="desk-toast" class:sidebar-toast={sidebar} role="status">
-      <span>{item.text}</span>
-      {#if item.retry}<button type="button" onclick={item.retry}>{m.surface_retry()}</button>{/if}
-    </div>
-  {/if}
-{/snippet}
-
-{#snippet tabPresentation(tab: TabView)}
-  <span
-    hidden
-    data-zephium-tab-id={tab.id}
-    data-zephium-tab-url={tab.url ?? ""}
-    data-zephium-projection-revision={tab.projection_revision}
-    ><span data-zephium-tab-label>{tab.title}</span></span
-  >
 {/snippet}
 
 {#snippet player(
@@ -1234,7 +888,15 @@
   data-zephium-surface={browserPage.currentPage() ?? "browse"}
   data-private={incognito || undefined}
 >
-  {#if hiddenActive}{@render tabPresentation(hiddenActive)}{/if}
+  {#if hiddenActive}
+    <span
+      hidden
+      data-zephium-tab-id={hiddenActive.id}
+      data-zephium-tab-url={hiddenActive.url ?? ""}
+      data-zephium-projection-revision={hiddenActive.projection_revision}
+      ><span data-zephium-tab-label>{hiddenActive.title}</span></span
+    >
+  {/if}
   {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   <Sidebar
     >{#snippet browserBody(compact)}
@@ -1258,9 +920,9 @@
             onSelect={selectTab}
             switcher={besideRail ? openSwitcher : undefined}
             roomy={besideRail}
-            spaces={false}
-            ontoday={homeOn && !incognito ? showToday : undefined}
-            today={deskShown && showingToday}
+            {deskRequest}
+            onDeskClose={closeDeskMenu}
+            onDeskSelect={selectHome}
           />
         {:else}
           <!--
@@ -1283,57 +945,19 @@
             pinned={tree.pinned}
             today={tree.today}
             {splitting}
-            {spacePanelOpen}
             onSelect={selectTab}
           >
             {#snippet extras()}<PinnedExtensions />{/snippet}
-            {#snippet head()}
-              {#if homeOn && listedHome?.kind === "tab"}{@render tabPresentation(
-                  listedHome.tab,
-                )}{/if}
-              {#if homeOn && !incognito}
-                <div class="today-slot">
-                  <button
-                    type="button"
-                    class="today-row"
-                    data-today-row
-                    aria-current={deskShown && showingToday ? "page" : undefined}
-                    onclick={showToday}
-                  >
-                    <span class="date-tile" aria-hidden="true">{now.getDate()}</span>
-                    <span>{m.desk_today()}</span>
-                    {#if (tasks?.needsYou ?? 0) + (controlNeeds?.count ?? 0) > 0}<span
-                        class="needs-count"
-                        title={m.desk_state_needs()}
-                        >{(tasks?.needsYou ?? 0) + (controlNeeds?.count ?? 0)}</span
-                      >{/if}
-                  </button>
+            {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
+                  <HomeEntry onSelect={selectHome} request={deskRequest} onclose={closeDeskMenu} />
                 </div>
-                {#if scope && tasks}
-                  {#key deskIdentity}
-                    <LazyView
-                      loader={loadTaskList}
-                      loadingLabel={m.surface_loading()}
-                      failureLabel={m.surface_render_failed()}
-                      retryLabel={m.surface_retry()}
-                    >
-                      {#snippet children(TaskList)}<TaskList
-                          {rows}
-                          {now}
-                          current={onStage}
-                          onopen={openTask}
-                          onnew={() => void newTask()}
-                          onrename={(area, title) => void write(() => tasks!.rename(area, title))}
-                          oncomplete={(area, done) => void write(() => tasks!.complete(area, done))}
-                          onwaiting={(area, pending) =>
-                            void write(() => tasks!.waiting(area, pending))}
-                          onremove={(area) => void write(() => tasks!.remove(area))}
-                        />{/snippet}
-                    </LazyView>
-                  {/key}
-                {/if}
-              {/if}
-            {/snippet}
+                {#if runsShown && deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
+                      profile={deskProfile}
+                      space={deskSpace}
+                      desk={activeDesk}
+                      onbring={bringDesk}
+                      onnew={newAgent}
+                    />{/await}{/if}{/if}{/snippet}
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
@@ -1349,34 +973,11 @@
                   />{/if}{/snippet}
             </LazyView>
           {/if}
-          {#if !deskShown}{@render saveToast(true)}{/if}
-          {#if notice}
-            <LazyView
-              loader={loadNeedsYouNotice}
-              loadingLabel={m.surface_loading()}
-              failureLabel={m.surface_render_failed()}
-              retryLabel={m.surface_retry()}
-            >
-              {#snippet children(Notice)}
-                {#if notice}{@const task = notice}<Notice
-                    {task}
-                    more={Math.max(0, waiting.length - 1)}
-                    pending={!unanswered(task)}
-                    onanswer={(row, choice) => void answer(row, choice)}
-                    onopen={openTask}
-                    ontoday={showToday}
-                    ondismiss={() => {
-                      for (const candidate of waiting) dismissed.add(askKey(candidate));
-                    }}
-                  />{/if}
-              {/snippet}
-            </LazyView>
-          {/if}
           {#if tabs.profile()?.id}<DownloadStatus
               profile={tabs.profile()!.id}
               onopen={() => toolHost.open("downloads")}
             />{/if}
-          <UpdateNotice view="cards" intro={introNotice} {introPlain} />
+          <UpdateNotice view="cards" />
           <PrivateReturn />
           {@render player(false)}
         {/if}
@@ -1385,17 +986,10 @@
           compact
         />{:else if compact}{@render player(true)}{#if tabs.profile()?.id}<DownloadPulse
             profile={tabs.profile()?.id ?? ""}
-          />{/if}<PrivateReturn compact /><UpdateNotice
-          view="glyph"
-          onabout={openAbout}
-          intro={introNotice}
-          {introPlain}
-        /><Dock
+          />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
           compact
           roomy={besideRail}
-          showSites={railEssentials.length > 0 || !!tabDrag.draggedId()}
         >
-          {#snippet beside()}{#if tabs.activeSpace()}<SpaceChip compact glyphOnly />{/if}{/snippet}
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
               onSelect={selectTab}
@@ -1403,7 +997,7 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock showSites={favorites.length > 0 || !!tabDrag.draggedId()}>
+        <PrivateBar />{:else}<Dock>
           {#snippet above()}
             <div
               class="dock-sites"
@@ -1422,9 +1016,6 @@
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
-            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-                {m.essential_move_failed()}
-              </p>{/if}
           {/snippet}
           {#snippet sites()}
             <div
@@ -1434,7 +1025,7 @@
               data-over={tabDrag.overEssentials()}
               data-empty={tree.favorites.length === 0}
             >
-              {#if tree.favorites.length === 0 && tabDrag.draggedId()}<span class="dock-sites-hint"
+              {#if tree.favorites.length === 0}<span class="dock-sites-hint"
                   >{m.essential_drop_hint()}</span
                 >{/if}
               <TabList
@@ -1447,12 +1038,9 @@
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
-          {/snippet}
-          {#snippet beside()}
-            {#if tabs.activeSpace()}<SpaceChip
-                glyphOnly={compactSpace}
-                onOpenChange={(open) => (spacePanelOpen = open)}
-              />{/if}
+            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+                {m.essential_move_failed()}
+              </p>{/if}
           {/snippet}
         </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
@@ -1485,16 +1073,14 @@
           >
         </div>
       </main>
-    {:else if unavailableTab && browserPage.currentPage() === null}
+    {:else if capacityTab && browserPage.currentPage() === null}
       <main class="internal-stage">
         <LazyView
-          loader={unavailableTab.availability?.state === "restoring"
-            ? loadWakeCover
-            : loadTabCapacityState}
+          loader={loadTabCapacityState}
           loadingLabel={m.surface_loading()}
           failureLabel={m.surface_render_failed()}
           retryLabel={m.surface_retry()}
-          >{#snippet children(View)}<View tab={unavailableTab} />{/snippet}</LazyView
+          >{#snippet children(View)}<View tab={capacityTab} />{/snippet}</LazyView
         >
       </main>
     {:else if tabs.activeTab() && failedPane(tabs.activeTab()!) && browserPage.currentPage() === null}
@@ -1531,18 +1117,18 @@
                 tabId={tabs.activeId()}
                 {loadMenu}
                 onsettings={openSearchSettings}
-                home={homeShown ? introHome : undefined}
+                home={homeShown ? () => homeHeld : undefined}
                 watchDesk={homeShown ? watchDeskResult : undefined}
-                onleave={homeShown ? enterDesk : undefined}
+                onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                desk={ask ? { ask, composer: introComposer } : null}
+                desk={ask ? { ask, composer: currentComposer } : null}
                 {agentFocus}
                 {dictation}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
         <!-- New Tab paints its own ground, so its dock can open onto the frame. -->
-        <div class="content-pane relative h-full w-full overflow-hidden" data-ground="own">
+        <div class="content-pane h-full w-full overflow-hidden" data-ground="own">
           {#if homeShown}<LazyView
               loader={loadDesk}
               loadingLabel={m.surface_loading()}
@@ -1551,44 +1137,13 @@
               >{#snippet children(Desk)}<Desk
                   search={field}
                   canvas={homeCanvas}
-                  {showingToday}
+                  docked={homeSearching || workOnDesk}
+                  fresh={homeSearching && homeFresh && !workOnDesk}
+                  {incognito}
                   {agentRefusal}
-                  >{#snippet today(top, onfield)}
-                    {#if showDeskIntro}
-                      <LazyView
-                        loader={loadDeskIntro}
-                        loadingLabel={m.surface_loading()}
-                        failureLabel={m.surface_render_failed()}
-                        retryLabel={m.surface_retry()}
-                      >
-                        {#snippet children(Intro)}<Intro {top} />{/snippet}
-                      </LazyView>
-                    {:else}
-                      {#key deskIdentity}<LazyView
-                          loader={loadToday}
-                          loadingLabel={m.surface_loading()}
-                          failureLabel={m.surface_render_failed()}
-                          retryLabel={m.surface_retry()}
-                        >
-                          {#snippet children(Today)}<Today
-                              {rows}
-                              home={homeModel}
-                              {snapshot}
-                              {now}
-                              profile={scope?.profile ?? null}
-                              {top}
-                              {onfield}
-                              onopen={openTask}
-                              onsearch={openSearch}
-                              onputaway={() =>
-                                void write(() => tasks?.putAwayDone() ?? Promise.resolve(false))}
-                              onanswer={(row, choice) => void answer(row, choice)}
-                              {unanswered}
-                            />{/snippet}
-                        </LazyView>{/key}
-                    {/if}
-                  {/snippet}
-                </Desk>{/snippet}</LazyView
+                  ontasks={() => void browserPage.open("tasks")}
+                  ontime={() => void browserPage.open("time")}
+                />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
               loadingLabel={m.surface_loading()}
@@ -1600,7 +1155,6 @@
                   search={field}
                 />{/snippet}</LazyView
             >{/if}
-          {#if homeShown}{@render saveToast(false)}{/if}
         </div>
       </main>
     {/if}
@@ -1696,97 +1250,6 @@
 {#if ClearSiteData}<ClearSiteData />{/if}
 
 <style>
-  .today-slot {
-    padding-inline: var(--sidebar-inset);
-  }
-
-  .today-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    inline-size: 100%;
-    block-size: var(--row-sidebar);
-    padding-inline: 8px;
-    border: 0;
-    border-radius: var(--radius-row);
-    background: transparent;
-    color: var(--color-text);
-    font-size: var(--text-body);
-  }
-
-  .today-row:hover {
-    background: var(--row-hover);
-  }
-
-  .today-row[aria-current] {
-    background: var(--row-active);
-    font-weight: 600;
-  }
-
-  .today-row:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: -2px;
-  }
-
-  .date-tile {
-    display: grid;
-    place-items: center;
-    inline-size: 16px;
-    block-size: 16px;
-    border: 1px solid var(--color-border);
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 650;
-    line-height: 14px;
-  }
-
-  .needs-count {
-    margin-inline-start: auto;
-    padding-inline: 6px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-state-needs-soft);
-    color: var(--color-state-needs);
-    font-size: var(--text-caption);
-    font-weight: 650;
-    line-height: 18px;
-  }
-
-  .desk-toast {
-    position: absolute;
-    z-index: 4;
-    inset-block-end: 72px;
-    inset-inline: 16px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    inline-size: fit-content;
-    max-inline-size: calc(100% - 32px);
-    margin-inline: auto;
-    padding: 8px 12px;
-    border-radius: var(--radius-card);
-    background: var(--color-float);
-    box-shadow: var(--shadow-float);
-    color: var(--color-text);
-    font-size: var(--text-label);
-  }
-
-  .sidebar-toast {
-    position: static;
-    box-shadow: none;
-  }
-
-  .desk-toast button {
-    padding: 4px 8px;
-    border: 0;
-    border-radius: var(--radius-control);
-    background: var(--row-active);
-    color: var(--color-text);
-  }
-
-  .desk-toast button:focus-visible {
-    outline: 2px solid var(--color-ring);
-  }
-
   .stage-column {
     display: flex;
     flex: 1;

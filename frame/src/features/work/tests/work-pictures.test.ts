@@ -74,30 +74,6 @@ describe("PictureQueue", () => {
   });
 });
 
-it("describes a stage link once and leaves a link in another task untouched", async () => {
-  describeLink.mockResolvedValue({ status: "ok", data: true });
-  const snapshot = {
-    id: "desk",
-    elements: ["here", "elsewhere"].map((id) => ({
-      id,
-      area: id,
-      reference: { kind: "link", url: "https://example.com/" + id, title: id },
-    })),
-    relations: [],
-  };
-  const queue = new PictureQueue({
-    session: () => ({ profile: "profile", snapshot }) as never,
-    snapshot: () => ({ ...snapshot, elements: snapshot.elements.slice(0, 1) }) as never,
-    media: () => new Map(),
-    objectives: () => new Map(),
-    near: () => new Set(),
-  });
-  await queue.run();
-  await queue.run();
-  expect(describeLink).toHaveBeenCalledExactlyOnceWith("profile", "desk", "here");
-  queue.dispose();
-});
-
 it("continues after synchronous and asynchronous link preview failures without retrying", async () => {
   describeLink
     .mockReset()

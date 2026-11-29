@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -41,7 +40,7 @@ test("the production manual environment attaches a real tab, opens it in the pan
     lifecycle: "active",
     revision: "1",
     elements: [],
-    areas: [{ id: fixtureArea, title: "Research" }],
+    areas: [],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
   };
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -76,7 +75,7 @@ test("the production manual environment attaches a real tab, opens it in the pan
           elements: [
             {
               id: "00000000000000000000000004",
-              area: fixtureArea,
+              area: null,
               reference: request.intent.edit.reference,
             },
           ],
@@ -101,14 +100,13 @@ test("the production manual environment attaches a real tab, opens it in the pan
     return {
       version: 1,
       profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
     };
   });
   const session = new WorkEnvironmentSession(profile, space);
-  session.snapshot = inTask(snapshot);
+  session.snapshot = snapshot;
   session.selected = id;
   const onopen = vi.fn();
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session,
     tabs: [tabFixture({ id: "retained-tab", title: "Research tab" })],
@@ -120,18 +118,17 @@ test("the production manual environment attaches a real tab, opens it in the pan
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  await screen.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByRole("button", { name: /Open tab/ }).click();
+  await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
   await screen.getByRole("button", { name: "Add to Work (1)" }).click();
   await expect
     .poll(() => session.snapshot?.elements[0]?.reference)
     .toEqual({ kind: "browser", tab: "retained-tab" });
   expect(onopen).not.toHaveBeenCalled();
-  await expect
-    .element(page.getByRole("button", { name: "Open Research tab here", exact: true }))
-    .not.toBeInTheDocument();
-  await screen.getByText("Research tab", { exact: true }).dblClick();
+  await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+  await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
+  await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
+  await screen.getByRole("button", { name: "Open", exact: true }).click();
   await expect.poll(() => native.paneShow.mock.calls.length).toBe(1);
   expect(native.paneShow.mock.lastCall?.slice(0, 2)).toEqual([
     id,
@@ -157,7 +154,9 @@ test("the production manual environment attaches a real tab, opens it in the pan
   await expect
     .element(screen.getByRole("region", { name: "Browser pane", exact: true }))
     .not.toBeInTheDocument();
-  expect(native.call.mock.calls.every(([, call]) => call.kind === "environment")).toBe(true);
+  await expect
+    .element(screen.getByRole("textbox", { name: "What do you want to do?" }))
+    .not.toBeInTheDocument();
   await screen.unmount();
   session.dispose();
 });
@@ -166,7 +165,7 @@ test("opening an objective lifts it over the canvas and returns on close", async
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  environment.snapshot = inTask(structuredClone(snapshot));
+  environment.snapshot = structuredClone(snapshot);
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile)!;
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -179,7 +178,6 @@ test("opening an objective lifts it over the canvas and returns on close", async
     profile: snapshot.profile,
     reply: { kind: "error", error: "not_found" },
   });
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
@@ -206,7 +204,7 @@ test("opening an objective lifts it over the canvas and returns on close", async
   objective.dispose();
 });
 
-test("desk composer submits a scoped Work run and shows clarification in its request lane", async () => {
+test("desk composer submits a scoped Work run and shows clarification in the bottom bar", async () => {
   await page.viewport(1100, 750);
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
@@ -217,7 +215,7 @@ test("desk composer submits a scoped Work run and shows clarification in its req
     revision: "1",
     generation: 1,
   }));
-  environment.snapshot = inTask({ ...snapshot, profile: "interaction-profile", elements: [] });
+  environment.snapshot = { ...snapshot, profile: "interaction-profile", elements: [] };
   const objective = workSession("interaction-profile")!;
   vi.spyOn(objective, "start").mockResolvedValue();
   vi.spyOn(objective, "open").mockResolvedValue(true);
@@ -247,7 +245,7 @@ test("desk composer submits a scoped Work run and shows clarification in its req
       kind: "add",
       reference: { kind: "objective", objective: "objective" },
     });
-    environment.snapshot = inTask({ ...environment.snapshot!, elements: [snapshot.elements[0]!] });
+    environment.snapshot = { ...environment.snapshot!, elements: [snapshot.elements[0]!] };
     return true;
   });
   native.call.mockResolvedValue({
@@ -256,7 +254,6 @@ test("desk composer submits a scoped Work run and shows clarification in its req
     reply: { kind: "error", error: "not_found" },
   });
   let composer: DeskComposer | null = null;
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
@@ -270,7 +267,7 @@ test("desk composer submits a scoped Work run and shows clarification in its req
   root.style.height = "600px";
   root.style.width = "1100px";
   await expect.poll(() => composer).not.toBeNull();
-  await expect.element(screen.getByRole("button", { name: /^\d+%$/ })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Fit view", exact: true })).toBeVisible();
   const longObjective =
     "Find a keyboard with quiet switches and compare available options, delivery dates, prices, and compatibility for my workspace.";
   const field = () => composer!;
@@ -321,15 +318,15 @@ test("desk composer submits a scoped Work run and shows clarification in its req
     },
   ];
   objective.projection = { ...objective.projection!, executions: [asking] };
-  const lane = screen.getByRole("region", { name: "Agent", exact: true });
-  const choice = lane.getByRole("button", { name: "Under 150", exact: true });
-  await expect.element(choice).toBeVisible();
-  await expect.poll(() => composer?.placeholder).toBe("Tell the agent more…");
-  expect(screen.container.querySelector(".work-canvas .inline-line .ask")).not.toBeNull();
-  expect(screen.container.querySelector(".bar-dock .agent-line")).toBeNull();
+  // The question stands in the island as its card, above the bar.
+  await expect
+    .element(screen.getByRole("button", { name: "Under 150", exact: true }))
+    .toBeVisible();
+  await expect.poll(() => composer?.placeholder).toBe("What do you want to do?");
+  expect(screen.container.querySelector(".bar-dock .agent-line .ask")).not.toBeNull();
   expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
-  await choice.click();
+  await screen.getByRole("button", { name: "Under 150", exact: true }).click();
   await expect.poll(() => answerStep.mock.calls.length).toBe(1);
   expect(answerStep).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "Under 150");
   expect(planning).toHaveBeenCalledTimes(1);
@@ -368,9 +365,9 @@ test("desk composer submits a scoped Work run and shows clarification in its req
     },
   });
   // The zoom reads at the canvas's bottom edge; the canvas draws no top toolbar.
-  expect(screen.container.querySelector(".capsule .zoom")).not.toBeNull();
+  expect(screen.container.querySelector("[data-work-zoom-slot] [role='group']")).not.toBeNull();
   expect(screen.container.querySelector("[data-zephium-work-chrome]")).toBeNull();
-  await screen.getByRole("button", { name: /^\d+%$/ }).click();
+  await screen.getByRole("button", { name: "Fit view", exact: true }).click();
   await expect.element(screen.getByText("Reviewed findings", { exact: true })).toBeVisible();
   expect(screen.container.querySelector(".detail")).toBeNull();
   // The card carries the answer; its citations live in the lift, named by kind, never numbered.
@@ -388,12 +385,16 @@ test("desk composer submits a scoped Work run and shows clarification in its req
     .not.toBeInTheDocument();
   expect(screen.container.querySelector(".detail")).toBeNull();
   await screen.getByRole("button", { name: "Back to canvas", exact: true }).click();
-  await expect.element(choice).not.toBeInTheDocument();
-  await expect.element(screen.getByText("Reviewed findings", { exact: true })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Add", exact: true })).toBeVisible();
-  expect(screen.container.querySelector(".bar-dock .agent-line")).toBeNull();
+  await expect
+    .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
+    .toBe(true);
+  // The settled line is one cell of the single island, beside its tools.
+  expect(screen.container.querySelectorAll("[data-island]")).toHaveLength(1);
+  await expect
+    .poll(() => screen.container.querySelector("[data-island]")!.getBoundingClientRect().height)
+    .toBeLessThan(60);
   expect(editEnvironment.mock.calls).toEqual([
-    [{ kind: "add", reference: { kind: "objective", objective: "objective" }, area: fixtureArea }],
+    [{ kind: "add", reference: { kind: "objective", objective: "objective" }, area: null }],
     [
       {
         kind: "add",
@@ -403,7 +404,7 @@ test("desk composer submits a scoped Work run and shows clarification in its req
           execution: "execution",
           artifact: "artifact",
         },
-        area: fixtureArea,
+        area: null,
       },
     ],
   ]);
@@ -418,7 +419,7 @@ test("a desk review opens only the requested approval on the Work surface", asyn
   const { projection, snapshot } = await import("./environment-fixtures");
   const profile = "desk-approval-profile";
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
-  environment.snapshot = inTask({ ...snapshot, profile });
+  environment.snapshot = { ...snapshot, profile };
   environment.selected = snapshot.id;
   const objective = workSession(profile);
   const base = structuredClone(projection.executions[0]!);
@@ -447,7 +448,6 @@ test("a desk review opens only the requested approval on the Work surface", asyn
   vi.spyOn(objective, "start").mockResolvedValue();
   const open = vi.spyOn(objective, "open").mockImplementation(async (work) => {
     expect(work).toBe(projection.work.id);
-    objective.selected = work;
     objective.projection = {
       ...projection,
       work: { ...projection.work, profile },
@@ -461,7 +461,6 @@ test("a desk review opens only the requested approval on the Work surface", asyn
     profile,
     reply: { kind: "error", error: "not_found" },
   });
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],

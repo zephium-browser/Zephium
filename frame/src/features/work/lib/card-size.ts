@@ -271,16 +271,8 @@ export function defaultSize(item: CanvasItem): CanvasSize {
   if (item.artifact) return resultSize(item.title, item.artifact, !!item.actionLabel);
   switch (item.type) {
     case "tab":
-    case "page":
-      return {
-        width: 320,
-        height: (item.page?.frame || item.preview || item.image ? 193 : 96) + 66,
-      };
     case "link":
-      return {
-        width: 320,
-        height: (item.image || item.preview ? (item.video ? 173 : 161) : 96) + 72,
-      };
+      return { width: 280, height: 96 };
     case "subject":
       return subjectSize(
         item.title,
@@ -297,6 +289,8 @@ export function defaultSize(item: CanvasItem): CanvasSize {
     case "objective":
     case "request":
       return requestSize(item.title, !!item.actionLabel);
+    case "page":
+      return { width: 248, height: 168 };
     case "agent":
       return { width: 24, height: 24 };
     case "object": {

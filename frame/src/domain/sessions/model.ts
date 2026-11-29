@@ -10,7 +10,7 @@ type SessionEntry = {
   meta?: string | null;
   at: number;
 };
-export type SessionAsk = {
+type SessionAsk = {
   id: string;
   kind: "approval" | "question";
   text: string;

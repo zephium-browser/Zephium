@@ -4,9 +4,6 @@ import type { Rect } from "./lanes";
 export type CanvasSearchGroup = {
   id: string;
   label: string;
-  settled?: boolean;
-  startedAt?: number;
-  results?: number;
   box: Rect;
   head: Rect;
   stops: readonly string[];

@@ -1,7 +1,9 @@
 <script lang="ts">
+  import EngineMark from "$shared/ui/EngineMark";
   import { Globe02Icon, Tick02Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { browserImport, type ImportKind } from "$domain/browser-import";
+  import { preferences } from "$domain/preferences";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import { BROWSERS } from "../../lib/catalog";
@@ -47,6 +49,34 @@
       known.reduce((sum, entry) => sum + entry.done, 0) /
       known.reduce((sum, entry) => sum + (entry.total ?? 0), 0)
     );
+  });
+
+  // The engines a search can go to without a URL of one's own; a custom
+  // engine stays in Settings.
+  const ENGINES = [
+    ["google", "Google"],
+    ["duckduckgo", "DuckDuckGo"],
+    ["bing", "Bing"],
+    ["brave", "Brave"],
+  ] as const;
+  let engine = $derived(preferences.value("search.engine"));
+  let at = $derived(ENGINES.findIndex(([id]) => id === engine));
+  // Each place is as wide as its name; the thumb takes the chosen one's
+  // measure, read again whenever the track's size changes.
+  let track = $state<HTMLElement>();
+  let places = $state<HTMLButtonElement[]>([]);
+  let thumb = $state<{ x: number; w: number } | null>(null);
+  $effect(() => {
+    const chosen = places[at];
+    if (!track || !chosen) {
+      thumb = null;
+      return;
+    }
+    const measure = () => (thumb = { x: chosen.offsetLeft, w: chosen.offsetWidth });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(track);
+    return () => observer.disconnect();
   });
 
   // Why the chosen browser cannot be read yet, if it cannot.
@@ -171,6 +201,29 @@
   {#if refused && (job || source?.id === refused.id)}
     <p class="note start-error" role="alert">{m.import_start_failed({ browser: refused.name })}</p>
   {/if}
+
+  <div class="search">
+    <p class="label" aria-hidden="true">{m.onb_search_with()}</p>
+    <div class="engines" role="radiogroup" aria-label={m.onb_search_with()} bind:this={track}>
+      {#if thumb}<span
+          class="thumb"
+          aria-hidden="true"
+          style:width={`${thumb.w}px`}
+          style:transform={`translateX(${thumb.x}px)`}
+        ></span>{/if}
+      {#each ENGINES as [id, label], index (id)}
+        <button
+          bind:this={places[index]}
+          type="button"
+          role="radio"
+          aria-checked={engine === id}
+          disabled={preferences.saving()}
+          onclick={() => void preferences.set("search.engine", id)}
+          ><EngineMark engine={id} size={14} />{label}</button
+        >
+      {/each}
+    </div>
+  </div>
 </div>
 
 <style>
@@ -186,6 +239,92 @@
     color: var(--color-faint);
     font-size: 12.5px;
     font-weight: 500;
+  }
+
+  .search {
+    display: grid;
+    gap: 14px;
+    inline-size: 100%;
+    margin-block-start: 14px;
+    animation: lift 640ms var(--ease-emphasized) 420ms backwards;
+  }
+
+  .search .label {
+    margin: 0;
+  }
+
+  /* One control, four places, and a raised thumb that slides between
+     them. */
+  .engines {
+    position: relative;
+    display: flex;
+    padding: 3px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-fill);
+  }
+
+  /* Placed from the track's left edge in its own pixels, which do not
+     mirror. */
+  .thumb {
+    position: absolute;
+    inset-block: 3px;
+    left: 0;
+    border-radius: var(--radius-capsule);
+    background: var(--color-raise-active);
+    box-shadow: var(--shadow-raise);
+    transition:
+      transform var(--motion-slow) var(--ease-emphasized),
+      width var(--motion-slow) var(--ease-emphasized);
+  }
+
+  .engines button {
+    position: relative;
+    display: inline-flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    block-size: 30px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    background: none;
+    color: var(--color-faint);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: default;
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+
+  .engines button:hover {
+    color: var(--color-muted);
+  }
+
+  .engines button[aria-checked="true"] {
+    color: var(--color-text);
+  }
+
+  /* The chosen engine's mark is in colour; the others wait in grey. */
+  .engines button :global(.engine-mark) {
+    transition:
+      filter var(--motion-fast) var(--ease-out),
+      opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .engines button:not([aria-checked="true"]) :global(.engine-mark) {
+    opacity: 0.6;
+    filter: grayscale(1);
+  }
+
+  .engines button:not([aria-checked="true"]):hover :global(.engine-mark) {
+    opacity: 0.85;
+  }
+
+  .engines button:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 1px;
   }
 
   .browsers {
@@ -349,13 +488,14 @@
     }
   }
 
-  :global([data-reduce-motion="true"]) .browser {
-    animation: none;
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .browser {
+    .browser,
+    .search {
       animation: none;
+    }
+
+    .thumb {
+      transition: none;
     }
   }
 </style>

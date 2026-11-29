@@ -17,7 +17,7 @@
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import { greetingFor } from "../lib/greeting";
-  import { clockFace, clockFormat, dayKey, focusSpan, untilNextMinute } from "../lib/clock";
+  import { clockFace, clockFormat, dayKey, focusSpan, observeClock } from "../lib/clock";
   import { readSystemClock, systemHour24 } from "../lib/system-clock.svelte";
   import { focus, localDay } from "$domain/time";
   import { groundPath, notchShape, notchWidth } from "../lib/ground";
@@ -310,26 +310,9 @@
     return () => accountSession.release();
   });
 
-  onMount(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // One redraw per minute, on the turn, and none while the page is hidden.
-    function update() {
-      now = new Date();
-      clearTimeout(timer);
-      if (document.visibilityState === "visible")
-        timer = setTimeout(update, untilNextMinute(Date.now()));
-    }
-    function visibility() {
-      clearTimeout(timer);
-      if (document.visibilityState === "visible") update();
-    }
-    update();
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  });
+  $effect(() =>
+    observeClock(showClock || (showFocus && running?.phase === "focus"), (value) => (now = value)),
+  );
 </script>
 
 <!--

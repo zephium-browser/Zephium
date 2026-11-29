@@ -6,21 +6,6 @@ let over = $state(false);
 let failed = $state(false);
 let pending = false;
 let gesture = 0;
-let taskDrop: ((tab: string, area: string) => void) | null = null;
-
-export function onTaskDrop(handler: NonNullable<typeof taskDrop>) {
-  taskDrop = handler;
-  return () => {
-    if (taskDrop === handler) taskDrop = null;
-  };
-}
-
-export function dropOnTask(target: Element | null, tab: string) {
-  const area = target?.closest<HTMLElement>("[data-task-row]")?.dataset.taskRow;
-  if (!area) return false;
-  if (keepable(tab)) taskDrop?.(tab, area);
-  return true;
-}
 export const draggedId = () => id;
 export const overEssentials = () => over;
 export const moveFailed = () => failed;

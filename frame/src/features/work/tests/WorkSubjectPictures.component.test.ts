@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -97,17 +96,17 @@ test("seven subjects with picture candidates all end up with a picture", async (
     title: "Trip",
     revision: "1",
     lifecycle: "active",
-    areas: [{ id: fixtureArea, title: "Research" }],
+    areas: [],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
     elements: [
       {
         id: "objective-card",
-        area: fixtureArea,
+        area: null,
         reference: { kind: "objective", objective: "objective" },
       },
       ...names.map((_, index) => ({
         id: `subject-${index}`,
-        area: fixtureArea,
+        area: null,
         reference: {
           kind: "subject" as const,
           objective: "objective",
@@ -119,7 +118,7 @@ test("seven subjects with picture candidates all end up with a picture", async (
     ],
   };
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
-  environment.snapshot = inTask(snapshot);
+  environment.snapshot = snapshot;
   environment.selected = snapshot.id;
   native.resource.mockResolvedValue({ profile, response: { kind: "error", error: "not_found" } });
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -170,7 +169,7 @@ test("seven subjects with picture candidates all end up with a picture", async (
           ...current.elements,
           {
             id: media,
-            area: fixtureArea,
+            area: null,
             reference: { kind: "resource", resource: `resource-${element}` },
           },
         ],
@@ -188,7 +187,6 @@ test("seven subjects with picture candidates all end up with a picture", async (
       return { status: "ok", data: { kind: "admitted", element: media } };
     },
   );
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],

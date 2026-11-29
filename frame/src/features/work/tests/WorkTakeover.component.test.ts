@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -85,11 +84,7 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
   const snapshot: WorkEnvironmentSnapshot = {
     ...structuredClone(scene),
     elements: [
-      {
-        id: "objective-card",
-        area: fixtureArea,
-        reference: { kind: "objective", objective: WORK },
-      },
+      { id: "objective-card", area: null, reference: { kind: "objective", objective: WORK } },
     ],
   };
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -103,7 +98,7 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
       return {
         version: 1,
         profile: PROFILE,
-        reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
+        reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
       };
     return { version: 1, profile: PROFILE, reply: { kind: "error", error: "not_found" } };
   });
@@ -137,9 +132,8 @@ test("a page waiting for a person is taken over in the pane, handed back, and re
   native.continue.mockImplementation(async () => answer());
   native.release.mockImplementation(async () => answer());
   const session = new WorkEnvironmentSession(PROFILE, scene.space);
-  session.snapshot = inTask(snapshot);
+  session.snapshot = snapshot;
   session.selected = scene.id;
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session,
     tabs: [],

@@ -137,6 +137,8 @@
     icon: (ref) => favicons.image(ref),
     mark: (place) => stage.mark?.(place) ?? null,
     saved: (search) => stage.saved?.(search) ?? null,
+    made: null,
+    settling: () => false,
     elements: null,
     measure: () => {},
   };
@@ -153,9 +155,6 @@
           {
             id: idFor(entry.id),
             label: entry.kind === "address" ? entry.title || entry.host : entry.text,
-            settled: entry.kind === "address" || entry.results.state !== "reading",
-            results: entry.kind === "address" ? 0 : entry.results.organic,
-            startedAt: new Date(day.key + "T00:00:00").getTime() + entry.at * 60000,
             box,
             head: lane.head,
             stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),

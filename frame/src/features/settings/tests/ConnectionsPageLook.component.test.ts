@@ -109,6 +109,13 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
+test("shows installed coding providers even when signed out and hides missing ones", async () => {
+  const screen = await render(ConnectionsStage);
+  await expect.element(screen.getByText("Codex", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Claude Code", { exact: true })).not.toBeInTheDocument();
+  await screen.unmount();
+});
+
 const shots = "../../../../../target/work-connections";
 const settle = () => new Promise((done) => setTimeout(done, 400));
 

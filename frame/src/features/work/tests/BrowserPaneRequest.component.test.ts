@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -34,7 +33,7 @@ const snapshot: WorkEnvironmentSnapshot = {
   lifecycle: "active",
   revision: "1",
   elements: [],
-  areas: [{ id: fixtureArea, title: "Research" }],
+  areas: [],
   view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
 };
 
@@ -46,14 +45,13 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     native.call.mockResolvedValue({
       version: 1,
       profile: snapshot.profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
     });
     native.paneShow.mockResolvedValue({ accepted: true, operation_id: "0000000000000001" });
     native.settle.mockResolvedValue({ outcome, disposition: null });
     const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-    session.snapshot = inTask(snapshot);
+    session.snapshot = snapshot;
     session.selected = snapshot.id;
-    showFixtureTask();
     const screen = await render(WorkEnvironmentWorkspace, {
       session,
       tabs: [tabFixture({ id: "space-tab", title: "Research tab" })],
@@ -65,9 +63,8 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     const root = screen.container.querySelector(".environment") as HTMLElement;
     root.style.height = "720px";
     root.style.width = "1100px";
-    await screen.getByRole("button", { name: "Add", exact: true }).click();
-    await page.getByRole("button", { name: "Open tab…", exact: true }).click();
-    await page.getByRole("button", { name: "Open Research tab here", exact: true }).click();
+    await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+    await screen.getByRole("button", { name: "Open Research tab here", exact: true }).click();
     await expect.poll(() => native.settle.mock.calls.length).toBe(1);
     expect(native.paneShow.mock.lastCall?.slice(0, 2)).toEqual([
       snapshot.id,
@@ -76,15 +73,13 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     const pane = screen.getByRole("region", { name: "Browser pane", exact: true });
     if (outcome === "rejected" || outcome === "failed") {
       await expect.element(screen.getByText("This page could not be opened here.")).toBeVisible();
-      await expect.element(pane, { timeout: 3000 }).not.toBeInTheDocument();
+      await expect.element(pane).not.toBeInTheDocument();
       expect(native.paneHide).not.toHaveBeenCalled();
     } else {
       await expect.element(pane).toBeVisible();
       expect(screen.container.textContent).not.toContain("could not be opened");
       await expect.element(screen.getByText("Opening…")).toBeVisible();
     }
-    expect(session.snapshot?.elements).toEqual([]);
-    expect(native.settle).toHaveBeenCalledTimes(1);
     await screen.unmount();
     session.dispose();
   },

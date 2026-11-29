@@ -152,30 +152,81 @@ async function open(
 
 const one = (selector: string) => document.querySelectorAll(selector);
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`);
-const todayRow = () => document.querySelector<HTMLElement>(".browser-sidebar [data-today-row]");
-const spaceChip = () => document.querySelector<HTMLElement>(".browser-sidebar .space-chip");
+const spaceBar = () => document.querySelector<HTMLElement>(".browser-sidebar .space-bar");
 const newTabPlus = () =>
-  document.querySelector(".browser-sidebar .tab-add, .browser-sidebar .new-tab-slot .new-tab");
+  document.querySelector(
+    ".browser-sidebar .space-new-tab, .browser-sidebar .new-tab-slot .new-tab",
+  );
 const heads = () =>
   [...document.querySelectorAll<HTMLElement>(".search-head button")].map(
     (head) => head.textContent,
   );
-test("Today leads the scroller, Tabs has a plus, and the Space chip is in the dock", async () => {
+const canvasDrawn = () =>
+  expect
+    .poll(() => one(".home-canvas .svelte-flow__node").length, { timeout: 10_000 })
+    .toBeGreaterThan(2);
+
+test("the left side puts the space name before the desk and the desk before the pages", async () => {
   await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
   await open({ tabs: TABS.filter(({ id }) => id !== "tab-g2") });
-  await expect.poll(todayRow).not.toBeNull();
-  expect(todayRow()?.closest(".tab-scroller")).not.toBeNull();
-  expect(todayRow()?.getAttribute("aria-current")).toBe("page");
-  expect(
-    todayRow()!.compareDocumentPosition(newTabPlus()!) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(spaceChip()?.closest("footer")).not.toBeNull();
-  expect(spaceChip()?.textContent).toContain("Personal");
-  expect(heads()).toEqual(["stripe pricing"]);
-  expect(row("tab-results")).toBeNull();
-  expect(one("[data-zephium-new-tab]")).toHaveLength(1);
+  await expect.poll(() => row("home")).not.toBeNull();
   expect(one('[data-zephium-tab-id="home"]')).toHaveLength(1);
-  expect(row("home")?.querySelector("[data-zephium-tab-label]")?.textContent).toBe("New Tab");
+  const home = row("home")!;
+  expect(spaceBar()?.textContent).toContain("Personal");
+  expect(spaceBar()!.compareDocumentPosition(home) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(
+    home.compareDocumentPosition(row("wiki")!) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(newTabPlus()).toBeNull();
+  expect(home.closest(".sidebar-head")).not.toBeNull();
+  expect(home.querySelector("[data-zephium-tab-label]")!.textContent).toBe("New Tab");
+  expect(home.querySelector('[aria-current="page"]')).not.toBeNull();
+  expect(one("[data-zephium-new-tab]")).toHaveLength(1);
+  expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
+
+  expect(heads()).toEqual(["stripe pricing"]);
+  for (const head of document.querySelectorAll(".search-head")) {
+    expect(head.querySelector("[aria-expanded], [draggable='true']")).toBeNull();
+  }
+  const list = [
+    ...document.querySelectorAll<HTMLElement>("nav [data-zephium-tab-id], .search-head"),
+  ];
+  expect(
+    list.map((element) => element.dataset.zephiumTabId ?? `head:${element.textContent?.trim()}`),
+  ).toEqual(["wiki", "head:stripe pricing", "tab-pricing", "tab-docs", "tab-g1"]);
+  // The outline is a tree: a search's pages hang one step under it.
+  expect(row("tab-pricing")!.classList).toContain("tree-leaf");
+  expect(row("wiki")!.classList).not.toContain("tree-leaf");
+  expect(row("tab-g1")!.classList).not.toContain("tree-leaf");
+  // The results page is listed only while it is the page in front.
+  expect(row("tab-results")).toBeNull();
+  await canvasDrawn();
+  expect(document.querySelector('[aria-label="Work"]')).toBeNull();
+  // The open search takes the place of the day's words.
+  await expect.poll(() => document.querySelector(".desk .day-words")).toBeNull();
+  expect(document.querySelector(".desk .figures")).toBeNull();
+});
+
+test("asking for the desk while it is in front folds an opened earlier search and restores the day's words", async () => {
+  await page.viewport(1440, 900);
+  native.searches = fixture.earlierWire();
+  await open();
+  const folded = () => document.querySelector<HTMLElement>('[data-canvas-stop="s:q-compare"]');
+  const words = () => document.querySelector<HTMLElement>(".desk .day-words");
+  await expect.poll(() => folded()?.getAttribute("aria-expanded")).toBe("false");
+  await expect.poll(() => words()?.style.opacity).toBe("1");
+
+  folded()!.click();
+  await expect
+    .poll(() => document.querySelector('[data-canvas-stop="p:q-compare/0"]'))
+    .not.toBeNull();
+  await expect.poll(words).toBeNull();
+
+  row("home")!.querySelector<HTMLElement>(".tab-open")!.click();
+  await expect.poll(() => folded()?.getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector('[data-canvas-stop="p:q-compare/0"]')).toBeNull();
+  await expect.poll(() => words()?.style.opacity).toBe("1");
 });
 
 test("with the desk in front the column has no page controls; a page brings them back", async () => {
@@ -205,12 +256,38 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("an empty desk shows a wordmark without the day figures", async () => {
+test("the field stays in the top notch when the desk fills and its figures disappear", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
-  await expect.element(screen.getByRole("img", { name: "Zephium" })).toBeVisible();
-  expect(document.querySelector(".desk [data-today-overview]")).toBeNull();
-  await expect.element(screen.getByRole("button", { name: "Attach" })).toBeVisible();
+  const desk = () => document.querySelector<HTMLElement>(".desk")!;
+  const field = () => desk().querySelector<HTMLElement>(".field")!;
+  await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
+  expect(desk().querySelector(".day-words .figures")?.textContent).toContain(
+    "Ads & trackers blocked",
+  );
+  expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
+  const position = () => {
+    const box = field().getBoundingClientRect();
+    const sheet = desk().getBoundingClientRect();
+    return { top: box.top - sheet.top, center: box.left + box.width / 2 - sheet.left };
+  };
+  const empty = position();
+  expect(empty.top).toBeCloseTo(0);
+  expect(empty.center).toBeCloseTo(desk().getBoundingClientRect().width / 2);
+  expect(desk().dataset.docked).toBe("false");
+  screen.unmount();
+  tabs.dispose();
+  surface.dispose();
+
+  native.searches = fixture.todayWire();
+  await open();
+  await canvasDrawn();
+  await expect.poll(() => desk()?.dataset.docked).toBe("true");
+  expect(position()).toEqual(empty);
+  expect(desk().querySelector(".day-words")).toBeNull();
+  expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
+  const canvas = desk().querySelector(".canvas")!;
+  expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+30px.+78px\)/u);
 });
 
 test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {
@@ -231,6 +308,8 @@ test.each([false, true])(
     await page.viewport(1440, 900);
     if (withWork) native.searches = fixture.todayWire();
     const screen = await open({ kept: ["wiki"] });
+    if (withWork) await canvasDrawn();
+    else await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
     const kept = () => row("wiki")?.closest(".browser-sidebar footer.dock");
     await expect.poll(kept).not.toBeNull();
     await expect
@@ -245,20 +324,30 @@ test.each([false, true])(
   },
 );
 
-test("Open Location and slash focus the field, and F6 reaches the left side", async () => {
+test("Open Location puts the keyboard in the field on the desk, and F6 goes round the regions", async () => {
   await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
   await open();
-  await expect.poll(() => document.querySelector(".desk textarea")).not.toBeNull();
+  await canvasDrawn();
   const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   input.blur();
   emitNativeEvent("uiCommand", "url.focus");
   await expect.poll(() => document.activeElement).toBe(input);
+
   await userEvent.keyboard("{F6}");
   await expect
     .poll(() => document.querySelector(".browser-sidebar")!.contains(document.activeElement))
     .toBe(true);
-  await userEvent.keyboard("/");
+  await userEvent.keyboard("{F6}");
+  await expect
+    .poll(() => document.querySelector(".home-canvas")!.contains(document.activeElement))
+    .toBe(true);
+  await userEvent.keyboard("{F6}");
   await expect.poll(() => document.activeElement).toBe(input);
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  await expect
+    .poll(() => document.querySelector(".home-canvas")!.contains(document.activeElement))
+    .toBe(true);
 });
 
 test("icons only is a width the person keeps, with a way back to the full side", async () => {
@@ -277,13 +366,13 @@ test("a group's header shows Home at its search, and asking for the desk from a 
   native.searches = fixture.todayWire();
   await open({ active: "tab-results" });
   await expect.poll(() => row("tab-results")).not.toBeNull();
-  expect(todayRow()?.getAttribute("aria-current")).toBeNull();
+  expect(row("home")!.querySelector('[aria-current="page"]')).toBeNull();
   expect(one("[data-zephium-new-tab]")).toHaveLength(0);
 
   document.querySelector<HTMLElement>('[aria-label="Pages from stripe pricing"]')!.click();
   await expect.poll(() => native.calls).toContainEqual(["focus", "q-payments"]);
   native.calls = [];
-  todayRow()!.click();
+  row("home")!.querySelector<HTMLElement>(".tab-open")!.click();
   await expect.poll(() => native.calls).toEqual([["activate", "home"]]);
   expect(document.querySelector(".desk")).toBeNull();
 });
@@ -312,7 +401,8 @@ test("classic mode draws today's new tab without a mode switch", async () => {
   await open({ home: false, tabs: classic });
   expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
   expect(document.querySelector(".search-head")).toBeNull();
-  expect(todayRow()).toBeNull();
+  expect(document.querySelector(".desk-head")).toBeNull();
+  expect(spaceBar()?.querySelector(".space-new-tab")).toBe(newTabPlus());
   expect(newTabPlus()).not.toBeNull();
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
   await new Promise((done) => setTimeout(done, 500));
@@ -328,5 +418,118 @@ test("a private window draws Home with a quiet line that nothing is remembered",
     .toContain("Nothing you search in a private window is remembered.");
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
   expect(document.querySelector(".desk .day-words, .desk .line")).toBeNull();
-  expect(todayRow()).toBeNull();
+  expect(newTabPlus()).toBeNull();
 });
+
+test("the keyboard goes from the field down into the searches and back", async () => {
+  await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
+  await open();
+  await canvasDrawn();
+  const field = document.querySelector<HTMLTextAreaElement>("[data-zephium-new-tab] textarea")!;
+  const stop = () => document.activeElement?.getAttribute("data-canvas-stop");
+  field.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(stop).toBe("p:q-payments/0/pricing");
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.poll(stop).toMatch(/^[pa]:q-payments\/0\/(?!pricing$)/u);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.activeElement).toBe(field);
+  // Nothing still on its way into the canvas takes the keyboard back.
+  await new Promise((done) => setTimeout(done, 600));
+  expect(document.activeElement).toBe(field);
+});
+
+test("a search native showed is not shown again when Home is drawn anew", async () => {
+  await page.viewport(1440, 900);
+  native.searches = fixture.todayWire();
+  const screen = await open();
+  await canvasDrawn();
+  const marked = () =>
+    document
+      .querySelector('[data-canvas-stop="p:q-raycast/0/teams"]')
+      ?.getAttribute("aria-current");
+  emitNativeEvent("homeShow", { search: "q-raycast", slot: 0, entry: "teams" });
+  await expect.poll(marked).toBe("true");
+  screen.unmount();
+  tabs.dispose();
+  surface.dispose();
+
+  await open();
+  await canvasDrawn();
+  await new Promise((done) => setTimeout(done, 300));
+  expect(marked()).not.toBe("true");
+});
+
+const shots = "../../../../../target/home-app-look";
+const SIZES = [
+  [1440, 900],
+  [1100, 700],
+] as const;
+
+async function picture(name: string, theme: string, width: number, height: number) {
+  await new Promise((done) => setTimeout(done, 800));
+  await page.screenshot({ path: `${shots}/${name}-${theme}-${width}.png` });
+  void height;
+}
+
+for (const theme of ["light", "dark"])
+  for (const [width, height] of SIZES) {
+    test(`Home pictures, ${theme}, ${width}`, async () => {
+      document.documentElement.dataset.theme = theme;
+      await page.viewport(width, height);
+
+      let screen = await open({ tabs: [TABS[0]!, TABS[1]!] });
+      await expect.poll(() => row("home")).not.toBeNull();
+      await picture("rest", theme, width, height);
+      screen.unmount();
+      tabs.dispose();
+      surface.dispose();
+
+      native.searches = fixture.earlierWire();
+      screen = await open();
+      await expect
+        .poll(() => document.querySelector<HTMLElement>(".desk .day-words")?.style.opacity)
+        .toBe("1");
+      await expect
+        .poll(() =>
+          document.querySelector('[data-canvas-stop="s:q-compare"]')?.getAttribute("aria-expanded"),
+        )
+        .toBe("false");
+      await picture("resting-trail", theme, width, height);
+      screen.unmount();
+      tabs.dispose();
+      surface.dispose();
+
+      native.searches = fixture.todayWire();
+      screen = await open();
+      await canvasDrawn();
+      await picture("place-search", theme, width, height);
+
+      emitNativeEvent("homeShow", { search: "q-raycast", slot: 0, entry: "teams" });
+      await expect
+        .poll(() =>
+          document
+            .querySelector('[data-canvas-stop="p:q-raycast/0/teams"]')
+            ?.getAttribute("aria-current"),
+        )
+        .toBe("true");
+      await picture("return", theme, width, height);
+      screen.unmount();
+      tabs.dispose();
+      surface.dispose();
+
+      screen = await open({ active: "tab-results" });
+      await expect.poll(() => row("tab-results")).not.toBeNull();
+      await picture("two-groups", theme, width, height);
+      screen.unmount();
+      tabs.dispose();
+      surface.dispose();
+
+      await open({ home: false, tabs: TABS.map((tab) => ({ ...tab, home: false })) });
+      await expect
+        .poll(() => document.querySelector('[aria-label="Switch between Browse and Work"]'))
+        .not.toBeNull();
+      await picture("classic", theme, width, height);
+    }, 60_000);
+  }

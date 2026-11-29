@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -35,7 +34,7 @@ function work(elements: WorkEnvironmentSnapshot["elements"]): WorkEnvironmentSna
     lifecycle: "active",
     revision: "1",
     elements,
-    areas: [{ id: fixtureArea, title: "Research" }],
+    areas: [],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
   };
 }
@@ -47,7 +46,7 @@ test.each([
     work(
       Array.from({ length: 12 }, (_, index) => ({
         id: `0000000000000000000000001${index.toString(16)}`,
-        area: fixtureArea,
+        area: null,
         reference: { kind: "browser" as const, tab: `tab-${index}` },
       })),
     ),
@@ -59,13 +58,12 @@ test.each([
     return {
       version: 1,
       profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
     };
   });
   const session = new WorkEnvironmentSession(profile, space);
-  session.snapshot = inTask(snapshot);
+  session.snapshot = snapshot;
   session.selected = snapshot.id;
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session,
     tabs: Array.from({ length: 12 }, (_, index) =>

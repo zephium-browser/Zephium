@@ -228,12 +228,6 @@ export const fields = {
       { value: "classic", label: m.ntp_home_mode_classic },
     ],
   },
-  "ntp.intro": {
-    section: "newtab",
-    label: m.ntp_intro_title,
-    description: m.ntp_intro_action,
-    initial: "",
-  },
   "ntp.background": {
     section: "newtab",
     label: m.ntp_background,

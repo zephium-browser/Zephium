@@ -1,4 +1,5 @@
-import type { IconRef } from "$shared/ipc/bindings";
+import type { FaviconEntry, HomeMarkV1, IconRef } from "$shared/ipc/bindings";
+import type { Wire } from "./home-wire";
 
 /**
  * Pictures and icons for the desk's looks, drawn here as native would hand
@@ -166,4 +167,64 @@ export function resultsPicture(
   const url = canvas.toDataURL("image/jpeg", 0.86);
   pictures.set(`results|${key}`, url);
   return url;
+}
+/** An icon's pixels as native sends them on the favicon event. */
+function rgbaOf(image: ImageData): string {
+  let binary = "";
+  for (const byte of image.data) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+const markOf = (host: string): IconRef => ({ origin: `https://${host}`, revision: "1" });
+
+/**
+ * Searches as native holds them once their pictures and icons are in: the
+ * results page, each place, each result's icon and every page opened. Also
+ * the icons' pixels, to hand over on the favicon event.
+ */
+export function picturedWire(wires: readonly Wire[]): { wires: Wire[]; icons: FaviconEntry[] } {
+  const hosts = new Set<string>();
+  const mark = (host: string): HomeMarkV1["icon"] => {
+    hosts.add(host);
+    return markOf(host);
+  };
+  const out = wires.map((wire): Wire => {
+    const changes = wire.map?.changes ?? [];
+    const firstLayer = changes.find((change) => change.type === "first_layer");
+    const places: HomeMarkV1[] = [];
+    for (const change of changes)
+      if (change.type === "place")
+        places[change.slot] = {
+          icon: mark(change.place.host),
+          picture: sitePicture(change.place.host, change.place.title),
+        };
+    const also =
+      firstLayer?.type === "first_layer"
+        ? firstLayer.also.map((one) => ({ icon: mark(one.host) }))
+        : [];
+    const hits = [
+      ...places.flatMap((_, slot) => {
+        const placed = changes.find((change) => change.type === "place" && change.slot === slot);
+        return placed?.type === "place"
+          ? [{ title: placed.place.title, host: placed.place.host }]
+          : [];
+      }),
+      ...(firstLayer?.type === "first_layer" ? firstLayer.also : []),
+    ];
+    return {
+      ...wire,
+      results_picture: firstLayer ? resultsPicture(wire.id, wire.text, hits) : null,
+      places: places.length ? Array.from(places, (one) => one ?? {}) : null,
+      also: also.length ? also : null,
+      pages: wire.pages.map((one) => ({ ...one, picture: sitePicture(one.host, one.title) })),
+    };
+  });
+  return {
+    wires: out,
+    icons: [...hosts].map((host) => ({
+      origin: markOf(host).origin,
+      revision: "1",
+      rgba: rgbaOf(iconImage(markOf(host))),
+    })),
+  };
 }

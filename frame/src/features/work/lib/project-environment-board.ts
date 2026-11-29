@@ -733,14 +733,12 @@ export function ownPlaces(
   /** The person's things with no place yet. */
   loose: readonly string[] = [],
   near?: CanvasPosition | null,
-  reserved: readonly Box[] = [],
 ): Record<string, CanvasPosition> {
   const placed: Record<string, CanvasPosition> = { ...positions };
   const unplaced = loose.filter((id) => !positions[id]);
   if (!unplaced.length) return placed;
   const sizeOf = (id: string) => sizes[id] ?? { width: 280, height: 160 };
   const taken: Box[] = [
-    ...reserved,
     ...stages.map((stage) => stage.lane.box),
     ...Object.entries(positions).map(([id, at]) => ({ ...at, ...sizeOf(id) })),
   ];

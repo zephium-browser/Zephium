@@ -54,17 +54,17 @@ describe("frontend architecture enforcement", () => {
       ),
     ).not.toContain("boundaries/dependencies");
   });
-  it("allows session installation through the public agents API", async () => {
+  it("allows the desk object entry from composition without exposing its components", async () => {
     expect(
       await violations(
         "src/app/browser/Probe.svelte",
-        '<script>import { installAgentSessions } from "$features/agents";</script>',
+        '<script>import { loadDeskFace } from "$features/objects/desk";</script>',
       ),
     ).not.toContain("boundaries/dependencies");
     expect(
       await violations(
-        "src/app/browser/Probe.svelte",
-        '<script>import { installSessionSource } from "$features/agents/components/session-source";</script>',
+        "src/features/work/lib/probe.ts",
+        'export { loadDeskFace } from "$features/objects/desk";',
       ),
     ).toContain("boundaries/dependencies");
   });

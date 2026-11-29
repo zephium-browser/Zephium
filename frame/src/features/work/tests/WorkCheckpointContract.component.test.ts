@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -43,7 +42,7 @@ function faults(view: WorkEnvironmentView, elements: ReadonlySet<string>): strin
     if (!coordinate(place.x) || !coordinate(place.y)) found.push(`coordinate ${name}`);
     if (!within(place.width, 120, 4096) || !within(place.height, 80, 4096))
       found.push(`size ${name}`);
-    if (![undefined, 0, 2, WORK_PLACEMENT_PIN, 4].includes(place.revision ?? undefined))
+    if (![undefined, 0, 2, WORK_PLACEMENT_PIN].includes(place.revision ?? undefined))
       found.push(`revision ${name}`);
   }
   for (const area of view.areas ?? [])
@@ -97,7 +96,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   ];
   const artifact = (id: string) => ({
     id: `${id}-card`,
-    area: fixtureArea,
+    area: null,
     reference: {
       kind: "artifact" as const,
       objective: "objective",
@@ -113,25 +112,20 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
     title: "Contract",
     revision: "1",
     lifecycle: "active",
-    areas: [{ id: fixtureArea, title: "Research" }],
+    areas: [],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
     elements: [
       {
         id: "objective-card",
-        area: fixtureArea,
+        area: null,
         reference: { kind: "objective", objective: "objective" },
       },
       artifact("diagram"),
       artifact("steps"),
       artifact("listings"),
       {
-        id: "link-card",
-        area: fixtureArea,
-        reference: { kind: "link", url: "https://example.com/", title: "Saved link" },
-      },
-      {
         id: "subject-card",
-        area: fixtureArea,
+        area: null,
         reference: {
           kind: "subject",
           objective: "objective",
@@ -144,7 +138,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   };
   const elements = new Set(initial.elements.map((element) => element.id));
   const environment = new WorkEnvironmentSession(profile, initial.space);
-  environment.snapshot = inTask(initial);
+  environment.snapshot = initial;
   environment.selected = initial.id;
   const views: WorkEnvironmentView[] = [];
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -178,7 +172,6 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
       reply: { kind: "environment", reply: { kind: "snapshot", snapshot: environment.snapshot! } },
     };
   });
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
@@ -195,13 +188,7 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   await environment.flushView();
   await expect.poll(() => views.length).toBeGreaterThan(0);
   const published = views.at(-1)!;
-  expect(published.placements.map((place) => place.element).sort()).toEqual([
-    "diagram-card",
-    "link-card",
-    "steps-card",
-    "subject-card",
-  ]);
-  expect(published.placements.find((place) => place.element === "link-card")?.revision).toBe(4);
+  expect(published.placements.map((place) => place.element).sort()).toEqual([...elements].sort());
   for (const view of views) expect(faults(view, elements)).toEqual([]);
   await screen.unmount();
   environment.dispose();

@@ -3,22 +3,11 @@
   loads only once there is one.
 -->
 <script lang="ts">
-  import type { NoticeFacts } from "../lib/select";
   import * as notices from "../lib/notices.svelte";
 
-  let {
-    view,
-    onabout = () => {},
-    intro = "none",
-    introPlain = false,
-  }: {
-    view: "cards" | "glyph";
-    onabout?: () => void;
-    intro?: NoticeFacts["intro"];
-    introPlain?: boolean;
-  } = $props();
+  let { view, onabout = () => {} }: { view: "cards" | "glyph"; onabout?: () => void } = $props();
 
-  let current = $derived(notices.current({ intro, introPlain }));
+  let current = $derived(notices.current());
   let shown = $derived(current.card !== null || current.pill !== null);
   let Cards = $state.raw<typeof import("./UpdateCards.svelte").default | null>(null);
   let Glyph = $state.raw<typeof import("./UpdateGlyph.svelte").default | null>(null);
@@ -40,7 +29,7 @@
 </script>
 
 {#if shown && view === "cards" && Cards}
-  <Cards {current} />
+  <Cards />
 {:else if shown && view === "glyph" && Glyph}
-  <Glyph {onabout} {current} />
+  <Glyph {onabout} />
 {/if}

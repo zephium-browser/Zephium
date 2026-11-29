@@ -16,17 +16,8 @@ import type {
   DeskAgentsChanged,
   WorkArtifactDataV1_Serialize,
 } from "$shared/ipc/bindings";
-import { resultsPicture, sitePicture } from "./home-pictures";
 
 const MINUTE = 60_000;
-
-/**
- * Every page the fixture's agent goes through has a picture, named as native
- * names one so the controller admits it. The dev look draws each name as
- * the home scenes draw theirs; a page the agent is on draws anew each step.
- */
-const PICTURE = /^zephium-media:\/\/localhost\/desk\/fixture\/([\w-]+)\/([\w-]+)\?v=(\d+)$/u;
-const seen = new Map<string, { visit: AgentVisit; found: string | null; text: string }>();
 
 function pictured(r: AgentRequest, revisions: Map<string, number>): AgentRequest {
   return {
@@ -36,8 +27,6 @@ function pictured(r: AgentRequest, revisions: Map<string, number>): AgentRequest
       visits: one.visits.map((visit) => {
         if (visit.picture) return visit;
         const key = `${r.id}/${visit.id}`;
-        const found = one.found.find((item) => item.visit === visit.id)?.text ?? null;
-        seen.set(key, { visit, found, text: r.text });
         return {
           ...visit,
           picture: `zephium-media://localhost/desk/fixture/${key}?v=${revisions.get(key) ?? 1}`,
@@ -45,24 +34,6 @@ function pictured(r: AgentRequest, revisions: Map<string, number>): AgentRequest
       }),
     })),
   };
-}
-
-/** A fixture picture's name as an image a test page can show, or null for any other address. */
-export function agentPicture(url: string): string | null {
-  const match = PICTURE.exec(url);
-  const held = match && seen.get(`${match[1]}/${match[2]}`);
-  if (!match || !held) return null;
-  const { visit, found } = held;
-  const revision = Number(match[3]);
-  if (visit.kind === "search")
-    return resultsPicture(`agent|${match[1]}/${match[2]}`, visit.title, [
-      { title: `${visit.title} — the best of it`, host: "timeout.com" },
-      { title: `${visit.title}, a guide`, host: "lonelyplanet.com" },
-      { title: `Reddit: ${visit.title}`, host: "reddit.com" },
-    ]);
-  // Read further, the page shows what was found on it, or more of itself.
-  const words = revision <= 1 ? visit.title : (found ?? `${visit.title} · ${revision}`);
-  return sitePicture(visit.host, words);
 }
 
 const page = (

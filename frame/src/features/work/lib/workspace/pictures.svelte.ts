@@ -30,7 +30,6 @@ type Deps = {
   media: () => ReadonlyMap<string, MediaAssetV1>;
   objectives: () => ReadonlyMap<string, WorkRuntimeProjection>;
   /** Elements in or near the view: their pictures are admitted first. */
-  snapshot?: () => WorkEnvironmentSnapshot | null | undefined;
   near?: () => ReadonlySet<string>;
 };
 
@@ -193,20 +192,14 @@ export class PictureQueue {
       do {
         this.#again = false;
         const session = this.#deps.session();
-        const current = this.#deps.snapshot ? this.#deps.snapshot() : session.snapshot;
+        const current = session.snapshot;
         if (!current) break;
         this.#describe(current);
         let retry = Infinity;
         for (const { element, key: owed, candidates, done } of this.#unpictured(current)) {
           for (const candidate of candidates) {
             const latest = session.snapshot ?? current;
-            if (
-              (this.#deps.snapshot &&
-                !this.#deps.snapshot()?.elements.some((entry) => entry.id === element)) ||
-              latest.id !== current.id ||
-              done(latest)
-            )
-              break;
+            if (latest.id !== current.id || done(latest)) break;
             const address = canonical(candidate);
             const known = this.#placed(latest, address);
             if (known) {

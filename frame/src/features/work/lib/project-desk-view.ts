@@ -39,7 +39,6 @@ export function deskView(
   request: { id: string; at: Rect } | undefined,
   /** How tall each of the person's blocks measured itself, by element. */
   measured?: (id: string) => number | undefined,
-  reserved: readonly Rect[] = [],
 ): CanvasView {
   const ids = new Map(
     snapshot.elements.map(({ id, reference }) => [
@@ -60,11 +59,6 @@ export function deskView(
       sizes[item.id] = ownedSize(item.object.view, place, measured?.(item.id));
     } else {
       const size = requested ?? defaultSize(item);
-      if (kind === "link" || kind === "browser" || kind === "desk_page") {
-        sizes[item.id] = size;
-        wanted.set(item.id, place);
-        continue;
-      }
       const grow = kind === "desk_resource";
       sizes[item.id] = {
         width: place && !grow ? place.width : Math.max(place?.width ?? 0, size.width),
@@ -98,8 +92,7 @@ export function deskView(
     }
     const rect = { ...point, ...sizes[id]! };
     // Keep every existing free place before assigning space to overlapping ones.
-    if (saved.get(id)?.revision !== DESK_ABSOLUTE && taken.some((other) => overlaps(rect, other)))
-      collisions.push([id, rect]);
+    if (taken.some((other) => overlaps(rect, other))) collisions.push([id, rect]);
     else {
       positions[id] = { x: point.x, y: point.y };
       taken.push(rect);
@@ -110,5 +103,5 @@ export function deskView(
     positions[id] = { x: point.x, y: point.y };
     taken.push({ ...rect, ...point });
   }
-  return { ...view, positions: ownPlaces(positions, sizes, [], loose, null, reserved), sizes };
+  return { ...view, positions: ownPlaces(positions, sizes, [], loose), sizes };
 }

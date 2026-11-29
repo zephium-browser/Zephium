@@ -7,7 +7,7 @@ export type HomeSearchStage = {
   placements: DeskPlacements | null;
   open: readonly string[];
   lead: string | null;
-  centre: { search: string; serial: number; fresh?: boolean } | null;
+  centre: { search: string; serial: number } | null;
   marked: { search: string; entry: string } | null;
   onopen: (search: string) => void;
   onintent: (intent: HomeIntent) => void;

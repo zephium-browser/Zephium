@@ -193,14 +193,14 @@ pub const REGISTRY: &[CommandSpec] = &[
         mac_only("CmdOrCtrl+Alt+N"),
         Group::File,
     ),
-    command("desk.new", "New Task", Keys::NONE, Group::File),
+    command("desk.new", "New desk", Keys::NONE, Group::File),
     command(
         "desk.agent.start",
         "New Agent Session…",
         Keys::same("CmdOrCtrl+Shift+A"),
         Group::File,
     ),
-    command("desk.switch", "Today", Keys::NONE, Group::View),
+    command("desk.switch", "Desks", Keys::NONE, Group::File),
     command("split.choose", "Split View…", Keys::NONE, Group::File),
     command(
         "page.save",

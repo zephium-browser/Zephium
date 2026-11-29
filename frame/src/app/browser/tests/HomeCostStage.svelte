@@ -21,7 +21,7 @@
 {#if home}{#await loadDesk() then { default: Desk }}<Desk
       {search}
       {canvas}
-      showingToday={false}
+      docked
     />{/await}{:else}{#await loadNewTab() then { default: NewTab }}<NewTab
       {search}
       oncustomize={() => {}}

@@ -1,32 +1,28 @@
-const WITHOUT_AGENTS = ["welcome", "import", "essentials", "basics", "desk", "ready"] as const;
-const WITH_AGENTS = [
+export type Step = "welcome" | "import" | "essentials" | "launcher" | "work" | "ai" | "ready";
+
+export const STEPS: readonly Step[] = [
   "welcome",
   "import",
   "essentials",
-  "basics",
-  "desk",
-  "agents",
+  "launcher",
+  "work",
+  "ai",
   "ready",
-] as const;
+];
 
-export type Step = (typeof WITH_AGENTS)[number];
+/** The steps a run walks: Work and its models only while Work and AI are on. */
+export const stepsFor = (ai: boolean): readonly Step[] =>
+  ai ? STEPS : STEPS.filter((step) => step !== "work" && step !== "ai");
 
-export function stepsFor(agents: boolean): readonly Step[] {
-  return agents ? WITH_AGENTS : WITHOUT_AGENTS;
+/** Where a step stands among the ones that count, welcome being the door
+ *  rather than a step: 1-based, with the total. */
+export function position(step: Step, ai = true): { at: number; of: number } {
+  const counted: Step[] = stepsFor(ai).filter((candidate) => candidate !== "welcome");
+  return { at: counted.indexOf(step) + 1, of: counted.length };
 }
 
-export function countedSteps(agents: boolean): readonly Step[] {
-  return stepsFor(agents).filter((step) => step !== "welcome" && step !== "essentials");
-}
-
-export function position(step: Step, agents: boolean) {
-  const counted = countedSteps(agents);
-  return { at: counted.indexOf(step === "essentials" ? "import" : step) + 1, of: counted.length };
-}
-
-export function neighbour(step: Step, by: 1 | -1, agents: boolean): Step | undefined {
-  if (by === -1 && step === "basics") return "import";
-  const steps = stepsFor(agents);
+export function neighbour(step: Step, by: 1 | -1, ai = true): Step | undefined {
+  const steps = stepsFor(ai);
   const next = steps[steps.indexOf(step) + by];
   return next === "welcome" ? undefined : next;
 }

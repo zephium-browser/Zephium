@@ -1,8 +1,9 @@
 import { align, bounds, column, grid, pack, row, type Placement, type Point } from "./arrange";
-import { absolutePosition, isItemNode, type WorkNode } from "./canvas-model";
+import { absolutePosition, isItemNode, nodesBounds, type WorkNode } from "./canvas-model";
 
 export type Arrangement = "grid" | "row" | "stack" | "tidy";
 export type Alignment = "left" | "top" | "center";
+export type PointerTool = "select" | "hand";
 const GAP = 20;
 
 type Placed = Placement & { id: string };
@@ -62,4 +63,29 @@ export function moveTo(nodes: WorkNode[], to: ReadonlyMap<string, Point>): WorkN
     return { ...node, position };
   });
   return changed ? next : nodes;
+}
+
+/** Shrinks an area around its members, 32 px out; the members stay where they stand. */
+export function fitArea(nodes: WorkNode[], areaId: string): WorkNode[] {
+  const area = nodes.find((node) => node.id === areaId);
+  const members = nodes.filter((node) => node.parentId === areaId && isItemNode(node));
+  const box = nodesBounds(
+    members.map((node) => node.id),
+    nodes,
+  );
+  if (!area || !box) return nodes;
+  const same =
+    area.position.x === box.x &&
+    area.position.y === box.y &&
+    area.width === box.width &&
+    area.height === box.height;
+  if (same) return nodes;
+  const dx = area.position.x - box.x;
+  const dy = area.position.y - box.y;
+  return nodes.map((node): WorkNode => {
+    if (node === area)
+      return { ...node, position: { x: box.x, y: box.y }, width: box.width, height: box.height };
+    if (node.parentId !== areaId) return node;
+    return { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } };
+  });
 }

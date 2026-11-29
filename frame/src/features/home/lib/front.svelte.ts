@@ -9,7 +9,7 @@ export class Front {
   /** The search the person opened, or native showed. */
   manual = $state<string | null>(null);
   /** The search the view last went to, counted so the same one can be asked for again. */
-  centre = $state.raw<{ search: string; serial: number; fresh?: boolean } | null>(null);
+  centre = $state.raw<{ search: string; serial: number } | null>(null);
   /** Counted each time the person asks for the desk as it rests. */
   rested = $state(0);
   private newest: string | null | undefined = undefined;
@@ -56,8 +56,8 @@ export class Front {
   }
 
   /** Native asked for a search to be shown: open it and go to it. */
-  show(search: string, fresh = false) {
+  show(search: string) {
     this.choose(search);
-    this.centre = { search, serial: ++this.serial, ...(fresh ? { fresh } : {}) };
+    this.centre = { search, serial: ++this.serial };
   }
 }

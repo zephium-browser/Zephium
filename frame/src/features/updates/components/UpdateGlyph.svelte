@@ -5,13 +5,11 @@
 <script lang="ts">
   import Icon from "$shared/ui/Icon";
   import * as notices from "../lib/notices.svelte";
-  import type { Notices } from "../lib/select";
-  import * as intro from "../lib/intro.svelte";
   import { PILL_ICON, activatePill, cardView, pillBusy, pillLabel } from "../lib/present";
 
-  let { onabout, current }: { onabout: () => void; current?: Notices } = $props();
+  let { onabout }: { onabout: () => void } = $props();
 
-  let selected = $derived(current ?? notices.current());
+  let selected = $derived(notices.current());
   let card = $derived(selected.card ? cardView(selected.card) : null);
   let pill = $derived(selected.pill);
   let label = $derived(pill ? pillLabel(pill) : (card?.title ?? ""));
@@ -19,10 +17,6 @@
   function open() {
     if (pill) {
       activatePill(pill);
-      return;
-    }
-    if (selected.card?.kind === "desk") {
-      void intro.open(selected.card.plain);
       return;
     }
     card?.dismiss();
@@ -37,7 +31,7 @@
     data-kind={pill ? "pill" : "card"}
     title={label}
     aria-label={label}
-    disabled={pill ? pillBusy(pill) : selected.card?.kind === "desk" && intro.offerBusy()}
+    disabled={pill ? pillBusy(pill) : false}
     aria-busy={(pill && pillBusy(pill)) || undefined}
     onclick={open}
   >

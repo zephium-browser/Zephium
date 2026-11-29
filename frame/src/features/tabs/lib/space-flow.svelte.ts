@@ -28,7 +28,7 @@ export class SpaceFlow {
   #release: (() => void) | null = null;
   #closed: (restore: boolean) => void;
 
-  constructor(closed: (restore: boolean) => void = () => {}, acceptsRequests = () => true) {
+  constructor(closed: (restore: boolean) => void = () => {}) {
     this.#closed = closed;
 
     $effect(() => {
@@ -53,7 +53,7 @@ export class SpaceFlow {
     // A menu asked for this before there was room for it.
     $effect(() => {
       const request = requests.pending();
-      if (!request || !this.active || !acceptsRequests()) return;
+      if (!request || !this.active) return;
       untrack(() => {
         requests.take();
         this.#release = request.release;

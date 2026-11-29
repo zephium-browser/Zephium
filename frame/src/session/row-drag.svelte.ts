@@ -224,11 +224,6 @@ export class RowDrag {
     if (!dragged) return;
     this.#swallow = true;
 
-    if (tabDrag.dropOnTask(over, id)) {
-      reorder?.release();
-      return;
-    }
-
     const placed = reorder?.target();
     if (reorder && placed?.changed) {
       this.#landing?.clear();

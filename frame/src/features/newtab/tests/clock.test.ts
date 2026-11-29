@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { clockFace, clockFormat, dayKey, focusSpan, untilNextMinute } from "../lib/clock";
+import { describe, expect, it, vi } from "vitest";
+import {
+  clockFace,
+  clockFormat,
+  dayKey,
+  focusSpan,
+  observeClock,
+  untilNextMinute,
+} from "../lib/clock";
 
 const evening = new Date(2026, 8, 28, 21, 7);
 const morning = new Date(2026, 8, 28, 9, 41);
@@ -90,4 +97,35 @@ describe("focusSpan", () => {
     expect(focusSpan(45)).toBe("45m");
     expect(focusSpan(240)).toBe("4h");
   });
+});
+
+it("wakes an idle desk on focus and ticks only while a clock is visible", () => {
+  vi.useFakeTimers();
+  const browser = new EventTarget();
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("window", browser);
+  vi.stubGlobal("document", document);
+  try {
+    const change = vi.fn();
+    const idle = observeClock(false, change);
+    expect(vi.getTimerCount()).toBe(0);
+    browser.dispatchEvent(new Event("focus"));
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    idle();
+    const stop = observeClock(true, change);
+    expect(vi.getTimerCount()).toBe(1);
+    document.visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    document.visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(1);
+    stop();
+    browser.dispatchEvent(new Event("focus"));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

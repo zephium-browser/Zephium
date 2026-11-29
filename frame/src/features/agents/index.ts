@@ -20,17 +20,8 @@ export function installAgentSessions(client?: AgentTransport, areas?: AgentDeskA
 export function installNativeAgentSessions() {
   let live = true;
   let dispose: (() => void) | undefined;
-  void Promise.all([
-    import("./components/native-sessions"),
-    import("$domain/work-environment"),
-  ]).then(([{ nativeTransport }, { environmentSession }]) => {
-    if (live)
-      dispose = installAgentSessions(nativeTransport, ({ profile, space }, desk) => {
-        const snapshot = environmentSession(profile, space, desk)?.snapshot;
-        return snapshot?.id === desk
-          ? snapshot.areas.map((a) => ({ area: a.id, task: a.task ?? null }))
-          : [];
-      });
+  void import("./components/native-sessions").then(({ nativeTransport }) => {
+    if (live) dispose = installAgentSessions(nativeTransport);
   });
   return () => {
     live = false;

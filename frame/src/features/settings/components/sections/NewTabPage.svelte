@@ -109,13 +109,6 @@
       ]}
     />
   </SettingsRow>
-  {#if preferences.value("home.mode") !== "classic"}
-    <SettingsRow settingId="ntp.intro" title={m.ntp_intro_title()}>
-      <Button onclick={() => window.dispatchEvent(new Event("zephium:desk-intro-replay"))}>
-        {m.ntp_intro_action()}
-      </Button>
-    </SettingsRow>
-  {/if}
   {#key destinationReset}<NewTabPageRow {resetting} />{/key}
 </SettingsGroup>
 

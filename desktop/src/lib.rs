@@ -6630,6 +6630,7 @@ fn build_menu(
         .item(&item("window.newPrivate")?)
         .item(&item("window.newMini")?)
         .item(&item("note.new")?)
+        .item(&item("desk.switch")?)
         .item(&item("desk.new")?)
         .item(&item("desk.agent.start")?)
         .item(&item("split.choose")?)
@@ -6665,9 +6666,6 @@ fn build_menu(
         .item(&item("theme.dark")?)
         .build()?;
     let view = SubmenuBuilder::new(handle, menu_text::label("View"))
-        .item(&item("desk.switch")?)
-        .item(&item("tool.tasks")?)
-        .separator()
         .item(&item("nav.reload")?)
         .item(&item("nav.hardReload")?)
         .item(&item("nav.stop")?)
@@ -6725,6 +6723,7 @@ fn build_menu(
         .item(&item("tab.above")?)
         .separator()
         .item(&item("tool.notes")?)
+        .item(&item("tool.tasks")?)
         .item(&item("tool.time")?)
         .item(&item("tool.history")?)
         .item(&item("tool.downloads")?)
@@ -7189,9 +7188,8 @@ fn build_profile_menu(
         MenuItemBuilder::with_id("settings.account", menu_text::label("Account…")).build(handle)?;
     let first = PredefinedMenuItem::separator(handle)?;
     let new_tab = item("tab.new")?;
-    let today = item("desk.switch")?;
-    let new_task = item("desk.new")?;
-    let new_agent = item("desk.agent.start")?;
+    let desks = item("desk.switch")?;
+    let new_desk = item("desk.new")?;
     let new_private = item("window.newPrivate")?;
     let sides = private_window::items(handle, &resolved)?;
     let split =
@@ -7214,9 +7212,8 @@ fn build_profile_menu(
         &first,
         &new_tab,
         &new_private,
-        &today,
-        &new_task,
-        &new_agent,
+        &desks,
+        &new_desk,
     ];
     items.extend(private_window::refs(&sides));
     items.extend([
@@ -9519,22 +9516,16 @@ mod tests {
     }
 
     #[test]
-    fn desk_commands_use_the_shared_file_and_view_menus() {
-        let source = include_str!("lib.rs");
-        for (menu, ids) in [
-            ("file", ["desk.new", "desk.agent.start"]),
-            ("view", ["desk.switch", "tool.tasks"]),
-        ] {
-            let body = source
-                .split_once(&format!("let {menu} = SubmenuBuilder::new"))
-                .unwrap()
-                .1
-                .split_once(".build()?")
-                .unwrap()
-                .0;
-            for id in ids {
-                assert!(body.contains(&format!("item(\"{id}\")")));
-            }
+    fn file_menu_offers_desks_and_coding_sessions() {
+        let file = include_str!("lib.rs")
+            .split_once("let file = SubmenuBuilder::new")
+            .unwrap()
+            .1
+            .split_once(".build()?")
+            .unwrap()
+            .0;
+        for id in ["desk.switch", "desk.new", "desk.agent.start"] {
+            assert!(file.contains(&format!("item(\"{id}\")")));
         }
     }
 

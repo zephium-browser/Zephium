@@ -1,15 +1,12 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import "$shared/ui/Shine/shine.css";
-  import {
-    Add01Icon,
-    Tick02Icon,
-    Layers01Icon,
-    PencilEdit02Icon,
-  } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Globe02Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
   import type { SpaceView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { favicons } from "$domain/favicons";
   import Icon from "$shared/ui/Icon";
+  import FavIcon from "$shared/ui/FavIcon";
   import SpaceGlyph from "./SpaceGlyph.svelte";
   import { spaceKeys } from "../lib/space-keys";
 
@@ -35,34 +32,42 @@
     onnew: () => void;
   } = $props();
 
-  const activeSpace = $derived(spaces.find((space) => space.id === active));
   let list = $state<HTMLElement>();
-  $effect(() => {
-    if (open && list) list.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-  });
   let held = $state<{ id: string; pointerId: number; from: number; y: number; to: number } | null>(
     null,
   );
   let moved = $state(false);
 
+  // Holding Control names the key of every row, as a menu's alternates appear.
+  let ctrl = $state(false);
   $effect(() => {
     if (!open) {
+      ctrl = false;
       held = null;
       moved = false;
       return;
     }
+    const read = (event: KeyboardEvent) => (ctrl = event.ctrlKey);
     const lost = () => {
+      ctrl = false;
       held = null;
     };
+    window.addEventListener("keydown", read, true);
+    window.addEventListener("keyup", read, true);
     window.addEventListener("blur", lost);
+    // Before a row captures the pointer it may be released anywhere in the window.
     window.addEventListener("pointerup", cancel);
     window.addEventListener("pointercancel", cancel);
     return () => {
+      window.removeEventListener("keydown", read, true);
+      window.removeEventListener("keyup", read, true);
       window.removeEventListener("blur", lost);
       window.removeEventListener("pointerup", cancel);
       window.removeEventListener("pointercancel", cancel);
+      ctrl = false;
     };
   });
+
   // Rows reorder by dragging them, or with Option and the arrows.
   function down(event: PointerEvent, id: string, from: number) {
     if (event.button !== 0 || (held && held.pointerId !== event.pointerId)) return;
@@ -109,23 +114,27 @@
   }
 
   function keydown(event: KeyboardEvent, index: number) {
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
     event.preventDefault();
     event.stopPropagation();
     const id = spaces[index]!.id;
-    const step = event.key === "ArrowUp" ? -1 : 1;
-    if (event.altKey) {
-      if (step === -1 && index > 0) void tabs.reorderSpace(id, spaces[index - 1]!.id);
-      if (step === 1 && index < spaces.length - 1)
-        void tabs.reorderSpace(id, spaces[index + 2]?.id ?? null);
-    } else list?.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[index + step]?.focus();
+    if (event.key === "ArrowUp" && index > 0) void tabs.reorderSpace(id, spaces[index - 1]!.id);
+    if (event.key === "ArrowDown" && index < spaces.length - 1)
+      void tabs.reorderSpace(id, spaces[index + 2]?.id ?? null);
   }
 </script>
 
-<div class="switcher" role="menu" aria-label={m.space_switcher()} bind:this={list}>
+<div
+  class="switcher"
+  role="menu"
+  aria-label={m.space_switcher()}
+  bind:this={list}
+  data-keys={ctrl || undefined}
+>
   {#each spaces as space, index (space.id)}
     {@const current = space.id === active}
     {@const keys = spaceKeys(index)}
+    {@const shown = Math.min(space.tabs, 3)}
     <div
       role="presentation"
       class="switch-row"
@@ -155,13 +164,32 @@
         onkeydown={(event) => keydown(event, index)}
         onclick={(event) => choose(event, space.id)}
       >
-        {#if space.icon}<SpaceGlyph icon={space.icon} color={space.color} size={18} />{:else}<Icon
-            icon={Layers01Icon}
-            size={18}
-          />{/if}
+        <SpaceGlyph icon={space.icon} color={space.color} size={16} />
         <span class="switch-name">{space.name}</span>
-        {#if current}<Icon icon={Tick02Icon} size={14} />{/if}
+        <span class="switch-tail">
+          {#if shown > 0}<span class="switch-stack" aria-hidden="true"
+              >{#each { length: shown }, at (at)}{@const ref = space.previews[at] ?? null}<span
+                  class="switch-fav"
+                  style:--at={at}
+                  ><FavIcon
+                    image={favicons.image(ref)}
+                    tone={favicons.tone(ref)}
+                    size={16}
+                    fallback={Globe02Icon}
+                  /></span
+                >{/each}{#if space.tabs > 3}<span class="switch-more">+{space.tabs - 3}</span
+                >{/if}</span
+            >{/if}
+          {#if keys}<span class="switch-keys" aria-hidden="true">{keys}</span>{/if}
+        </span>
       </button>
+      <button
+        type="button"
+        class="switch-edit"
+        title={m.space_edit_label({ name: space.name })}
+        aria-label={m.space_edit_label({ name: space.name })}
+        onclick={() => onedit(space)}><Icon icon={PencilEdit02Icon} size={13} /></button
+      >
     </div>
   {/each}
   <div class="switch-rule" role="separator"></div>
@@ -175,15 +203,6 @@
     <Icon icon={Add01Icon} size={16} strokeWidth={1.8} />
     <span class="switch-name">{m.space_new()}</span>
   </button>
-  {#if activeSpace}<button
-      type="button"
-      role="menuitem"
-      class="ui-menu-item switch-new"
-      onclick={() => onedit(activeSpace)}
-    >
-      <Icon icon={PencilEdit02Icon} size={16} />
-      <span class="switch-name">{m.desk_space_edit()}</span>
-    </button>{/if}
   {#if failed}<p class="switch-error" role="alert">{m.space_new_failed()}</p>{/if}
 </div>
 
@@ -214,7 +233,7 @@
     flex: 1;
     min-width: 0;
     width: 100%;
-    min-height: 36px;
+    min-height: 34px;
     padding: 5px 10px;
     border: 0;
     background: transparent;
@@ -258,6 +277,106 @@
     line-height: 18px;
   }
 
+  /* The stack and the keys share one place; holding Control swaps them. */
+  .switch-tail {
+    display: grid;
+    flex: none;
+    place-items: center end;
+  }
+
+  .switch-tail > * {
+    grid-area: 1 / 1;
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+
+  .switch-stack {
+    display: flex;
+    align-items: center;
+  }
+
+  /* Each icon sits over the one after it, ringed in the panel's own ground. */
+  .switch-fav {
+    display: grid;
+    border-radius: 5px;
+    background: var(--color-float);
+    box-shadow: 0 0 0 1.5px var(--color-float);
+    z-index: calc(4 - var(--at));
+  }
+
+  .switch-fav + .switch-fav {
+    margin-inline-start: -6px;
+  }
+
+  .switch-more {
+    margin-inline-start: 5px;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .switch-keys {
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    opacity: 0;
+  }
+
+  .switcher[data-keys] .switch-keys {
+    opacity: 1;
+  }
+
+  .switcher[data-keys] .switch-stack {
+    opacity: 0;
+  }
+
+  /* The pencil takes the stack's place on approach: the stack fades out as it
+     fades in, so a row at rest has no hole. */
+  .switch-edit {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 4px;
+    display: grid;
+    width: 24px;
+    height: 24px;
+    margin-block: auto;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: transparent;
+    color: var(--color-muted);
+    opacity: 0;
+    place-items: center;
+    pointer-events: none;
+    transition:
+      opacity var(--motion-fast) var(--ease-out),
+      background-color var(--motion-instant) var(--ease-out),
+      color var(--motion-instant) var(--ease-out);
+  }
+
+  .switch-edit:hover,
+  .switch-edit:focus-visible {
+    outline: none;
+    background: var(--row-pressed);
+    color: var(--color-text);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .switch-row:is(:hover, :focus-within) .switch-edit {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .switch-row:is(:hover, :focus-within) .switch-stack {
+    opacity: 0;
+  }
+
+  .switcher[data-keys] .switch-edit {
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .switch-row[data-held] {
     opacity: 0.55;
   }
@@ -294,7 +413,9 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .switch-row {
+    .switch-edit,
+    .switch-row,
+    .switch-tail > * {
       transition: none;
     }
   }

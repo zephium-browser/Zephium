@@ -273,22 +273,3 @@ test("the Desk's open Tools menu updates in place while the search field loads",
     releaseField();
   }
 });
-
-test("the expanded Space dock omits the empty kept-sites capsule", async () => {
-  await surface.init();
-  await tabs.init();
-  const space = spaceFixture("empty-dock", "Space");
-  emitNativeEvent("itemsChanged", {
-    projection_revision: revision(810),
-    profile: null,
-    spaces: [space],
-    active_space_id: space.id,
-    nodes: [],
-    tabs: [],
-    active: null,
-    split_group: null,
-  });
-  const screen = await render(Shell);
-  await expect.poll(() => screen.container.querySelector(".dock-base")).toBeTruthy();
-  expect(screen.container.querySelector(".dock-sites-slot, .dock-rule")).toBeNull();
-});

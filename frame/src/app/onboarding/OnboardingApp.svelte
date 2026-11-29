@@ -3,7 +3,7 @@
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import "$styles/global.css";
   import { onMount, tick } from "svelte";
-  import { commands, type OnboardingAfterV1 } from "$shared/ipc/bindings";
+  import { commands } from "$shared/ipc/bindings";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { theme } from "$domain/appearance";
   import { operations } from "$domain/operations";
@@ -14,9 +14,7 @@
   import { Onboarding } from "$features/onboarding";
   import WindowControls from "$shared/ui/WindowControls";
   import { applyLanguage } from "$shared/lib/locale.svelte";
-  import { observe } from "$shared/lib/observe";
-  import { keymap } from "$domain/keymap";
-  import { blocker } from "$domain/blocker";
+  import { prepareSky, scene } from "$shared/sky";
 
   $effect(() => void applyLanguage(preferences.value("ui.language")));
 
@@ -46,13 +44,8 @@
   // stays running while its page is replaced.
   let finished = $state(false);
 
-  let paint: () => void;
-  const painted = new Promise<void>((resolve) => {
-    paint = resolve;
-  });
-
-  async function finish(after: OnboardingAfterV1 | null): Promise<boolean> {
-    const opened = await commands.onboardingFinish(after).catch(() => false);
+  async function finish(): Promise<boolean> {
+    const opened = await commands.onboardingFinish(null).catch(() => false);
     if (opened) {
       finished = true;
       await tick();
@@ -67,7 +60,8 @@
     const themeReady = theme.init();
     const preferencesReady = preferences.init();
     void operations.init();
-    void keymap.init().catch(() => {});
+    // Bootstraps the shell behind this page, so a kept site or a name lands
+    // in the session the browser opens with.
     const tabsReady = tabs.init();
     // An embedder (a test) may have provided its own port already.
     const ownsImport = !browserImport.available();
@@ -76,6 +70,11 @@
     void (async () => {
       try {
         await Promise.all([themeReady, preferencesReady, tabsReady]);
+        // Welcome opens on the sky, so the window is shown with it whole.
+        await Promise.race([
+          prepareSky(scene()).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
         if (disposed) return;
         ready = true;
         await tick();
@@ -83,8 +82,6 @@
         // Resolve style/layout synchronously before admitting native reveal.
         void document.documentElement.getBoundingClientRect();
         void getComputedStyle(document.body).backgroundColor;
-        await observe(painted, 1500);
-        if (disposed) return;
         if (!(await commands.uiReady())) {
           throw new Error("native startup gate rejected UI");
         }
@@ -101,15 +98,13 @@
       preferences.dispose();
       operations.dispose();
       tabs.dispose();
-      keymap.dispose();
-      blocker.dispose();
       if (ownsImport) browserImport.provide(null);
     };
   });
 </script>
 
 {#if ready && !finished}
-  <Onboarding onfinish={finish} onpaint={() => paint()}
+  <Onboarding onfinish={finish}
     >{#snippet windowControls()}{#if !IS_MAC && !IS_WINDOWS}<WindowControls
         />{/if}{/snippet}</Onboarding
   >

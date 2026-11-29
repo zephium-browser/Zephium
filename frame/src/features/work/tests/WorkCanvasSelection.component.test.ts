@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import WorkCanvas from "../components/WorkCanvas.svelte";
+import { setPointerTool } from "../lib/pointer-tool.svelte";
 import type { CanvasItem, CanvasView } from "../lib/canvas-model";
 import { marquee } from "./marquee";
 
@@ -22,6 +23,8 @@ async function canvas(
   extra: Record<string, unknown> = {},
 ) {
   await page.viewport(1200, 800);
+  // The pointer is shared by the canvas and the bar; another test may have left it on Select.
+  setPointerTool("hand");
   const screen = await render(WorkCanvas, {
     items,
     links: [],
@@ -92,5 +95,27 @@ test("Grid arranges three cards into two columns and publishes the placements", 
       b: { x: 360, y: 100 },
       c: { x: 40, y: 320 },
     });
+  await screen.unmount();
+});
+
+test("double-clicking an area's title renames it in place on Enter", async () => {
+  const onareaedit = vi.fn();
+  const screen = await canvas(
+    [note("a", "Alpha", "g")],
+    { a: { x: 200, y: 200 } },
+    {
+      areas: [{ id: "g", title: "Group" }],
+      onareaedit,
+    },
+  );
+  const title = screen.container.querySelector<HTMLElement>(".area-title")!;
+  await expect.poll(() => title.textContent).toContain("Group");
+  title.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  const input = screen.getByRole("textbox", { name: "Area title" });
+  await expect.element(input).toHaveFocus();
+  await input.fill("Shortlist");
+  await userEvent.keyboard("{Enter}");
+  expect(onareaedit.mock.calls).toEqual([["g", { kind: "rename", title: "Shortlist" }]]);
+  await expect.element(input).not.toBeInTheDocument();
   await screen.unmount();
 });

@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { selectNotices, type NoticeFacts } from "../lib/select";
 
 const facts = (overrides: Partial<NoticeFacts> = {}): NoticeFacts => ({
-  intro: "none",
-  introPlain: false,
   status: { state: "upToDate" },
   relaunching: false,
   version: "1.0.1",
@@ -144,38 +142,4 @@ describe("update notices", () => {
     });
     expect(selectNotices(facts({ advisories: cleanup, cleanupDismissed: true })).card).toBeNull();
   });
-});
-
-it("puts the desk offer after session recovery and cleanup, even in a development build", () => {
-  const pending = { intro: "card", introPlain: true, seen: "1.0.0" } as const;
-  expect(selectNotices(facts({ ...pending, advisories: behind })).card).toEqual({
-    kind: "desk",
-    plain: true,
-  });
-  expect(selectNotices(facts({ ...pending, status: { state: "unavailable" } })).card).toEqual({
-    kind: "desk",
-    plain: true,
-  });
-  expect(selectNotices(facts({ ...pending, sessionSetAside: true })).card).toEqual({
-    kind: "session",
-  });
-  expect(
-    selectNotices(
-      facts({
-        ...pending,
-        advisories: [{ kind: "cleanup_overdue", update_target: "operating_system" }],
-      }),
-    ).card,
-  ).toEqual({ kind: "cleanup" });
-});
-
-it("suppresses the version card while the desk intro is offered or shown", () => {
-  expect(selectNotices(facts({ intro: "card", seen: "1.0.0" })).card).toEqual({
-    kind: "desk",
-    plain: false,
-  });
-  expect(selectNotices(facts({ intro: "showing", seen: "1.0.0" })).card).toBeNull();
-  expect(
-    selectNotices(facts({ intro: "showing", seen: "1.0.0", advisories: behind })).card,
-  ).toEqual({ kind: "security", target: "operating_system" });
 });

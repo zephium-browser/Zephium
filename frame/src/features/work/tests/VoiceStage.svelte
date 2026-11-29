@@ -1,31 +1,38 @@
 <script lang="ts">
-  import { untrack, tick } from "svelte";
-  import { uiCommands } from "$domain/ui-commands";
-  import VoiceView from "../components/bar/VoiceView.svelte";
+  import WorkBar from "../components/bar/WorkBar.svelte";
+
   let { value = $bindable("") }: { value?: string } = $props();
-  let open = $state(false),
-    voice = $state<VoiceView>(),
-    field: HTMLTextAreaElement;
-  function dictate() {
-    if (open) voice?.toggle();
-    else open = true;
-  }
-  let seq = untrack(() => uiCommands.uiCommand().seq);
-  $effect(() => {
-    const cmd = uiCommands.uiCommand();
-    if (cmd.seq !== seq && cmd.id === "work.dictate") untrack(dictate);
-    seq = cmd.seq;
-  });
 </script>
 
-<div class="work-bar">
-  <textarea bind:this={field} bind:value></textarea>{#if open}<VoiceView
-      bind:this={voice}
-      oncommit={(text) => {
-        value = [value.trimEnd(), text].filter(Boolean).join(" ");
-        open = false;
-        void tick().then(() => field.focus());
-      }}
-      onclose={() => (open = false)}
-    />{:else}<button onclick={dictate}>Dictate</button>{/if}
+<!-- The ask bar on the canvas's bottom edge, as the Work screen docks it. -->
+<div class="stage">
+  <div class="canvas">
+    <div class="dock">
+      <WorkBar bind:value placeholder="Ask for anything" onsubmit={() => {}} />
+    </div>
+  </div>
 </div>
+
+<style>
+  .stage {
+    position: fixed;
+    inset: 0;
+    padding: 8px 8px 0;
+    background: var(--color-chrome);
+  }
+
+  .canvas {
+    position: relative;
+    block-size: 100%;
+    overflow: hidden;
+    border-radius: var(--content-radius) var(--content-radius) 0 0;
+    background: var(--color-canvas);
+  }
+
+  .dock {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    justify-content: center;
+  }
+</style>

@@ -1,4 +1,3 @@
-import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -33,7 +32,7 @@ const PIXEL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 vi.mock("$domain/resources", async (original) => ({
   ...(await original<typeof import("$domain/resources")>()),
-  pictureUrl: ({ digest }: { digest: string }) => `${PIXEL}#${digest}`,
+  mediaUrl: (_profile: string, digest: string) => `${PIXEL}#${digest}`,
 }));
 
 const profile = "00000000000000000000000001";
@@ -82,7 +81,7 @@ async function workspace(pictured: boolean) {
     title: "Videos",
     revision: "1",
     lifecycle: "active",
-    areas: [{ id: fixtureArea, title: "Research" }],
+    areas: [],
     view: {
       revision: "1",
       x: 0,
@@ -91,16 +90,12 @@ async function workspace(pictured: boolean) {
       placements: [{ element: "link", x: 80, y: 80, width: 248, height: 120 }],
     },
     elements: [
-      {
-        id: "link",
-        area: fixtureArea,
-        reference: { kind: "link", url: video, title: "youtube.com" },
-      },
+      { id: "link", area: null, reference: { kind: "link", url: video, title: "youtube.com" } },
       ...(pictured
         ? [
             {
               id: "picture",
-              area: fixtureArea,
+              area: null,
               reference: { kind: "resource" as const, resource: "thumbnail" },
             },
           ]
@@ -121,7 +116,7 @@ async function workspace(pictured: boolean) {
       : {}),
   };
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
-  environment.snapshot = inTask(snapshot);
+  environment.snapshot = snapshot;
   environment.selected = snapshot.id;
   native.call.mockImplementation(async (_profile: string, _call: WorkCallV1) => ({
     version: 1,
@@ -140,11 +135,7 @@ async function workspace(pictured: boolean) {
         revision: String(BigInt(current.revision) + 1n),
         elements: [
           ...current.elements,
-          {
-            id: "picture",
-            area: fixtureArea,
-            reference: { kind: "resource", resource: "thumbnail" },
-          },
+          { id: "picture", area: null, reference: { kind: "resource", resource: "thumbnail" } },
         ],
         relations: [
           { id: "uses", from: element, to: "picture", kind: "uses", origin: { kind: "user" } },
@@ -155,7 +146,6 @@ async function workspace(pictured: boolean) {
   );
   native.paneShow.mockResolvedValue({ accepted: true, operation_id: "0000000000000001" });
   native.settle.mockResolvedValue({ outcome: "applied", disposition: null });
-  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [],
@@ -173,7 +163,7 @@ async function workspace(pictured: boolean) {
 // The thumbnail is the video's poster, never a media card of its own.
 // The picture waits on a notes lookup before its media read.
 const posterOf = (container: HTMLElement) =>
-  container.querySelector<HTMLImageElement>(".picture.video img")?.getAttribute("src") ?? "";
+  container.querySelector<HTMLImageElement>(".media.video img")?.getAttribute("src") ?? "";
 
 test("a video link draws its admitted thumbnail as its poster and opens its page", async () => {
   native.admit.mockClear();
@@ -185,7 +175,7 @@ test("a video link draws its admitted thumbnail as its poster and opens its page
   // One picture is enough: a pictured link asks for nothing more.
   expect(native.admit).not.toHaveBeenCalled();
   // A click opens its page like any link: nothing plays in the canvas.
-  (screen.container.querySelector(".picture.video button") as HTMLElement).click();
+  (screen.container.querySelector(".media.video button") as HTMLElement).click();
   await expect.poll(() => native.paneShow.mock.calls.length).toBeGreaterThan(0);
   expect(screen.container.querySelector("iframe")).toBeNull();
   await screen.unmount();
@@ -205,7 +195,9 @@ test("a pasted video link asks for the poster its video host serves, once, and d
     .poll(() => posterOf(screen.container), { timeout: 5000 })
     .toBe(`${PIXEL}#${"e".repeat(64)}`);
   // A pasted link is stored with its host for a name: the card says what it is instead.
-  expect(screen.container.querySelector(".site.link .title")?.textContent).toContain("youtube.com");
+  expect(screen.container.querySelector(".media.video figcaption")?.textContent).toContain(
+    "YouTube video",
+  );
   await new Promise((settled) => setTimeout(settled, 300));
   expect(native.admit).toHaveBeenCalledTimes(1);
   await screen.unmount();

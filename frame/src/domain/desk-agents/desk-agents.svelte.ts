@@ -24,7 +24,7 @@ export const native: AgentPort = {
     }),
 };
 
-type AgentFailure =
+export type AgentFailure =
   { kind: "refused"; refusal: AskRefusal } | { kind: "failed" } | { kind: "ignored" };
 const failed: AgentFailure = { kind: "failed" };
 const ignored: AgentFailure = { kind: "ignored" };

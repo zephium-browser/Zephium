@@ -1,8 +1,8 @@
-import { stage } from "$domain/work-environment";
-import { deskTasks } from "$domain/desk-tasks";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
+import { installNativeAgentSessions } from "$features/agents";
+import { agentSession } from "$shared/testing/agent-sessions";
 import { surface } from "$domain/surface";
 import { workSession } from "$domain/work";
 import { emitNativeEvent } from "$shared/testing/native-events";
@@ -27,6 +27,7 @@ import { mockDeskEnvironment } from "./desk-workspace-mocks";
 const profile = "profile-a";
 const space = "space-a";
 const native = vi.hoisted(() => ({
+  start: vi.fn<typeof commands.agentsStart>(),
   call: vi.fn<typeof commands.workCall>(),
   home: null as HomeDeskV1 | null,
   searches: [] as Wire[],
@@ -39,19 +40,28 @@ const native = vi.hoisted(() => ({
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockDeskBindings } = await import("./desk-workspace-mocks");
   const { snapshot } = await import("$shared/testing/home-wire");
+  const { codexProvider, agentCapabilities } = await import("$shared/testing/agent-sessions");
   return mockDeskBindings({
+    agentsProviders: async () => ({ status: "ok", data: [codexProvider] }),
+    agentsLaunchOptions: async () => ({ status: "ok", data: agentCapabilities }),
+    agentsDefaultFolder: async () => ({ status: "ok", data: null }),
+    agentsSessions: async () => ({ status: "ok", data: [] }),
+    agentsNeeds: async () => ({ status: "ok", data: [] }),
+    agentsFocus: async () => ({ status: "ok", data: { items: [], cursor: null } }),
+    agentsStart: native.start,
+    chromeModal: async () => {},
     homeSnapshot: async () => ({ ...snapshot(native.searches), desk: native.home }),
     deskAgentCall: native.deskAgent,
     workCall: native.call,
   });
 });
 afterEach(() => {
-  stage.showToday();
   disposeDeskShell();
   native.home = null;
   native.searches = [];
   vi.restoreAllMocks();
   native.call.mockReset();
+  native.start.mockReset();
   native.deskAgent.mockClear();
 });
 
@@ -64,11 +74,11 @@ function deskWithLink(id: string, title: string): WorkEnvironmentSnapshot {
     title,
     lifecycle: "active",
     revision: "1",
-    areas: [{ id: id + "-area", title: "Task" }],
+    areas: [],
     elements: [
       {
         id: `${id}-link`,
-        area: id + "-area",
+        area: null,
         reference: { kind: "link", url: "https://example.com/", title },
       },
     ],
@@ -125,22 +135,26 @@ test("the confirmed desk fills the canvas slot, switches without stale cards, an
   };
   projectDesk(801, "first", profile, space);
   const screen = await render(Shell);
-  const openTask = async (desk: string) => {
-    const row = () => screen.container.querySelector(`[data-task-row="${desk}-area"]`);
-    await expect.poll(row).not.toBeNull();
-    await page.elementLocator(row()!).click();
-  };
-  await openTask("first");
   await expect.element(screen.getByText("First desk card", { exact: true }).first()).toBeVisible();
   expect(readSelected.mock.calls[0]).toEqual([profile, { kind: "read_selected", id: "first" }]);
-  expect(screen.container.querySelector(".work-canvas .search-node")).toBeNull();
+  await expect
+    .poll(() => screen.container.querySelector(".work-canvas .search-node"))
+    .not.toBeNull();
+  for (const width of [780, 1440]) {
+    await page.viewport(width, 900);
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      await page.screenshot({
+        path: `../../../../../target/desk-look/one-desk-${theme}-${width}.png`,
+      });
+    }
+  }
   projectDesk(802, "second", profile, space);
   await expect.poll(() => finish).toBeDefined();
   await expect
     .element(screen.getByText("First desk card", { exact: true }))
     .not.toBeInTheDocument();
   projectDesk(803, "third", profile, space);
-  await openTask("third");
   await expect.element(screen.getByText("Third desk card", { exact: true }).first()).toBeVisible();
   finish?.({
     version: 1,
@@ -193,12 +207,9 @@ test("the top Agent field attaches its objective and starts Work on the selected
     mockDeskEnvironment({ ...deskSnapshot("", undefined, owner), id: desk }, (edit) => {
       expect(edit).toMatchObject({ kind: "add", reference: { kind: "objective", objective } });
       if (edit.kind !== "add") throw new Error("Expected the objective to be attached");
-      return {
-        elements: [{ id: "objective-card", area: edit.area ?? null, reference: edit.reference }],
-      };
+      return { elements: [{ id: "objective-card", area: null, reference: edit.reference }] };
     }),
   );
-  vi.spyOn(deskTasks, "create").mockResolvedValue({ area: desk + "-area", task: "task" });
   projectDesk(804, desk, owner, space);
   const screen = await render(Shell);
   const field = await switchToAgent(screen);
@@ -218,4 +229,43 @@ test("the top Agent field attaches its objective and starts Work on the selected
   expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   await screen.unmount();
   task.dispose();
+});
+
+test("New Agent Session keeps the desk and opens the admitted session in its Lift", async () => {
+  await initDeskShell();
+  const desk = deskSnapshot("My desk");
+  native.call.mockImplementation(mockDeskEnvironment(desk));
+  projectDesk(905, desk.id, profile, space);
+  const uninstall = installNativeAgentSessions();
+  const screen = await render(Shell);
+  try {
+    emitNativeEvent("uiCommand", "desk.agent.start");
+    const sheet = screen.getByRole("dialog", { name: "New agent session" });
+    await expect.element(sheet).toBeVisible();
+    native.start.mockResolvedValueOnce({ status: "error", error: "unavailable" });
+    const start = sheet.getByRole("button", { name: "Start session" });
+    await start.click();
+    await expect.element(sheet.getByRole("alert")).toBeVisible();
+    native.start.mockResolvedValueOnce({ status: "ok", data: { session: agentSession.session } });
+    await start.click();
+    await expect.element(screen.getByRole("dialog", { name: "Agent session" })).toBeVisible();
+    expect(native.start).toHaveBeenLastCalledWith(expect.objectContaining({ space, task: null }));
+    window.dispatchEvent(
+      new CustomEvent("zephium:agent-sessions-changed", {
+        detail: { space, sessions: [agentSession] },
+      }),
+    );
+    await expect
+      .element(screen.getByText(agentSession.title, { exact: true }).first())
+      .toBeVisible();
+    await expect.element(sheet).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("dialog", { name: "Agent session" }))
+      .not.toBeInTheDocument();
+    expect(surface.currentPage()).toBeNull();
+  } finally {
+    await screen.unmount();
+    uninstall();
+  }
 });

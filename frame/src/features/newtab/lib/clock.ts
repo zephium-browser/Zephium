@@ -84,3 +84,22 @@ export function focusSpan(minutes: number): string {
   if (hours === 0) return `${rest}m`;
   return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 }
+
+export function observeClock(ticking: boolean, change: (now: Date) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function update() {
+    clearTimeout(timer);
+    if (document.visibilityState !== "visible") return;
+    const now = new Date();
+    change(now);
+    if (ticking) timer = setTimeout(update, untilNextMinute(now.getTime()));
+  }
+  if (ticking) update();
+  window.addEventListener("focus", update);
+  document.addEventListener("visibilitychange", update);
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener("focus", update);
+    document.removeEventListener("visibilitychange", update);
+  };
+}

@@ -1,10 +1,19 @@
 import type { Component } from "svelte";
 import type { IconRef } from "$shared/ipc/bindings";
+import type { AgentMade, AgentRequest } from "$domain/desk-agents";
 import type { Place } from "$domain/home";
 import type { DeskElement, SearchMark } from "$domain/desks";
 import type { NoteSession } from "$domain/notes";
 import type { OwnedObjects } from "$domain/resources";
 import type { HomeIntent } from "./intent";
+
+/**
+ * What the agent made, as drawn by what owns its kinds: its face on the desk,
+ * or full size when the request is given (the reply when nothing is made).
+ */
+export type MadeView = () => Promise<{
+  default: Component<{ made: AgentMade | null; request?: AgentRequest | null }>;
+}>;
 
 /** Draws what a thing the person put on the desk holds, by what owns its kind. */
 export type ElementView = () => Promise<{
@@ -49,6 +58,10 @@ export type HomeTop = {
   mark(place: Place): ImageData | null;
   /** A search drawn but not yet saved, or saved and no longer readable. */
   saved(search: string): SearchMark | null;
+  /** Draws a made thing's face; absent, its kind's word stands. */
+  made: MadeView | null;
+  /** A stop or an answer was sent for this request and native has not yet settled it. */
+  settling(request: string): boolean;
   /** What the person put on the desk is drawn from; absent, only its head stands. */
   elements: ElementSources | null;
   /** How tall a thing put on the desk drew itself. */

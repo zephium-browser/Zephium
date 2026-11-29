@@ -58,6 +58,8 @@ test("a card follows its lane place when that place moves, and only then", () =>
     [item],
     { card: { x: 100, y: 0 } },
     {},
+    [],
+    {},
     {
       card: { x: 100, y: 0 },
     },
@@ -68,6 +70,8 @@ test("a card follows its lane place when that place moves, and only then", () =>
     still,
     [item],
     { card: { x: 400, y: 0 } },
+    {},
+    [],
     {},
     {
       card: { x: 100, y: 0 },
