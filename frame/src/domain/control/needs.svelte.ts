@@ -48,11 +48,8 @@ export class ControlNeedsSession {
         signal,
       );
       if (signal.aborted) return;
-      if (result.state === "received" && result.value.status === "ok") {
-        this.snapshot = result.value.data;
-      } else {
-        this.snapshot = null;
-      }
+      const reply = result.state === "received" ? result.value : null;
+      this.snapshot = reply?.status === "ok" ? (reply.data ?? null) : null;
     } while (this.refreshQueued);
     this.loading = false;
   }
@@ -65,7 +62,7 @@ export class ControlNeedsSession {
       const reply = await submit();
       if (this.lifetime.signal.aborted) return "unavailable";
       void this.refresh();
-      return reply.status === "ok" ? null : reply.error;
+      return reply?.status === "ok" ? null : (reply?.error ?? "unavailable");
     } catch {
       return "unavailable";
     }
@@ -83,7 +80,7 @@ export class ControlNeedsSession {
     const result = await observe(Promise.resolve().then(request), WAIT, signal);
     if (signal.aborted) return "unavailable";
     void this.refresh();
-    if (result.state !== "received") return "unavailable";
-    return result.value.status === "ok" ? null : result.value.error;
+    const reply = result.state === "received" ? result.value : null;
+    return reply?.status === "ok" ? null : (reply?.error ?? "unavailable");
   }
 }

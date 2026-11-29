@@ -113,6 +113,46 @@ test("Needs you changes are profile scoped and the settled source has no timer",
   expect(native.needs).toHaveBeenCalledTimes(2);
 });
 
+test.each([
+  { source: "reply", value: null },
+  { source: "payload", value: { status: "ok", data: null } },
+])("a null Needs you $source clears the snapshot and allows a later refresh", async ({ value }) => {
+  const snapshot = { confirms: [], pairs: [] };
+  const ok = { status: "ok", data: snapshot };
+  native.needs.mockResolvedValueOnce(ok).mockResolvedValueOnce(value).mockResolvedValueOnce(ok);
+  const owner = new ControlNeedsSession("profile");
+  await owner.start();
+  expect(owner.snapshot).toEqual(snapshot);
+
+  await owner.refresh();
+  expect(owner.snapshot).toBeNull();
+
+  await owner.refresh();
+  expect(owner.snapshot).toEqual(snapshot);
+  expect(vi.getTimerCount()).toBe(0);
+  owner.dispose();
+});
+
+test.each(["confirm", "proposal:folder"])(
+  "a null %s answer settles as unavailable and preserves native refusals on retry",
+  async (id) => {
+    native.needs.mockResolvedValue({ status: "ok", data: { confirms: [], pairs: [] } });
+    native.confirm
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ status: "error", error: "profile_closed" });
+    const owner = new ControlNeedsSession("profile");
+    expect(await owner.answerConfirm(id, true)).toBe("unavailable");
+    expect(await owner.answerConfirm(id, true)).toBe("profile_closed");
+    expect(native.confirm.mock.calls).toEqual([
+      ["profile", id, true],
+      ["profile", id, true],
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    owner.dispose();
+  },
+);
+
 test("a handoff can wait for a person's folder selection without timing out", async () => {
   const { commands } = await import("$shared/ipc/bindings");
   let finish!: () => void;
