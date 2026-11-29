@@ -2326,6 +2326,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             home::desk_call,
             desk_agent::desk_agent_call,
             home::home_open_target,
+            home::home_open_target_behind,
+            home::home_keep_destination,
+            home::reading::home_map_read,
+            home::reading::home_map_reading_image,
+            home::reading::home_map_reading_link,
             home::home_open_inside,
             home::home_open_results,
             home::home_focus_search,
@@ -2364,6 +2369,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             DownloadsChanged,
             NoteOpenRequested,
             home::HomeMapChangedV1,
+            home::HomeReadingV1,
             home::HomeChangedV1,
             home::HomeShowV1,
             TabChanged,
@@ -2997,6 +3003,10 @@ fn search_action_in_bounds(action: &zephium_ipc::SearchAction) -> bool {
     use zephium_ipc::SearchAction;
 
     match action {
+        SearchAction::OpenDesk { .. } => true,
+        SearchAction::FocusDeskSearch { id, .. } => {
+            zephium_core::home::SearchId::parse(id).is_some()
+        }
         SearchAction::OpenNote { id } => zephium_core::resources::valid_id(id),
         SearchAction::ActivateTab { id } => bounded(id, MAX_ITEM_ID_BYTES),
         SearchAction::OpenUrl { url } => bounded(url, MAX_NAVIGATION_INPUT_BYTES),
@@ -11900,6 +11910,24 @@ mod tests {
         assert!(!super::setting_value_allowed("appearance", "sepia"));
         assert!(!super::setting_value_allowed("keymap", "dark"));
 
+        let desk = zephium_core::work::WorkEnvironmentId::generate();
+        assert!(super::search_action_in_bounds(&SearchAction::OpenDesk {
+            id: desk
+        }));
+        for (value, valid) in [
+            ("000000000000001f", true),
+            ("0000000000000000", false),
+            ("000000000000001F", false),
+            ("short", false),
+        ] {
+            assert_eq!(
+                super::search_action_in_bounds(&SearchAction::FocusDeskSearch {
+                    desk,
+                    id: value.into()
+                }),
+                valid
+            );
+        }
         assert!(super::search_action_in_bounds(&SearchAction::ActivateTab {
             id: "a".repeat(super::MAX_ITEM_ID_BYTES),
         }));

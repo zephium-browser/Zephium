@@ -187,15 +187,15 @@ fn a_search_asks_each_host_once_and_no_more_than_its_bound() {
         .collect();
     assert_eq!(nodes.len(), MAX_ICON_HOSTS_PER_SEARCH);
     for (host, node) in nodes.iter().enumerate() {
-        assert_eq!(plan.icon(&ask(*node, host)), Ok(fresh));
+        assert_eq!(plan.icon(&mut ask(*node, host)), Ok(fresh));
     }
     assert_eq!(plan.hosts(), MAX_ICON_HOSTS_PER_SEARCH);
     assert_eq!(
-        plan.icon(&ask(HomeNode::Place(0), 0)),
+        plan.icon(&mut ask(HomeNode::Place(0), 0)),
         Ok(Planned::default())
     );
     assert_eq!(
-        plan.icon(&ask(HomeNode::Place(0), 3)),
+        plan.icon(&mut ask(HomeNode::Place(0), 3)),
         Ok(Planned {
             bind: true,
             fetch: false
@@ -203,16 +203,16 @@ fn a_search_asks_each_host_once_and_no_more_than_its_bound() {
         "a known host on a new node is bound, not read again"
     );
     assert_eq!(
-        plan.icon(&ask(HomeNode::Place(1), MAX_ICON_HOSTS_PER_SEARCH)),
+        plan.icon(&mut ask(HomeNode::Place(1), MAX_ICON_HOSTS_PER_SEARCH)),
         Err(MediaRefusal::Bound),
         "a place read anew from another site past the bound reads no icon"
     );
     assert_eq!(plan.hosts(), MAX_ICON_HOSTS_PER_SEARCH);
-    let empty = IconAsk {
+    let mut empty = IconAsk {
         candidates: Vec::new(),
         ..ask(HomeNode::Place(1), 1)
     };
-    assert_eq!(plan.icon(&empty), Err(MediaRefusal::NotPublic));
+    assert_eq!(plan.icon(&mut empty), Err(MediaRefusal::NotPublic));
 }
 
 #[test]

@@ -181,6 +181,7 @@ impl ShellResults {
     }
 
     async fn read(&self, url: tauri::Url, started: Instant) -> Result<ResultsPage, Failure> {
+        let continuation = self.engine.is_next_results(&self.query, &url);
         let first = self.first_reply(url.clone(), false).await;
         self.stats().load_ms = spent(started);
         let mut answer = first?;
@@ -201,6 +202,9 @@ impl ShellResults {
             let page = self.decode_answer(
                 response.map_err(|_| self.dropped("read_timeout", Failure::Timeout))?,
             )?;
+            if continuation && page.url != url {
+                return Err(self.dropped("redirected", Failure::Consent));
+            }
             let engine = self.engine;
             let query = self.query.clone();
             let (page, inspection) = time::timeout_at(

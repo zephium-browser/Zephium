@@ -35,6 +35,8 @@
   import { homeDesk } from "../lib/editing.svelte";
   const loadDeskTools = () => import("./DeskTools.svelte");
   import { MADE_WORD, visitAt } from "../lib/agent";
+  import type { MapHost } from "../lib/map/host.svelte";
+  import { loadMapKit } from "../lib/map/kit";
   import { deskDays } from "../lib/desk-days";
   // Fetched the first time something the agent made is opened.
   const loadFocus = () => import("$shared/ui/Focus");
@@ -65,6 +67,7 @@
     ontools,
     integrated,
     scope,
+    onattach,
   }: {
     /** How much of the top the field's band covers. */
     top?: number;
@@ -102,6 +105,8 @@
     element?: ElementView | null;
     /** Hands the desk's tools up to the window that stands them in its foot. */
     ontools?: (tools: Snippet<[(width: number, rtl: boolean) => void]> | null) => void;
+    /** Attaches destinations of a map to the field, to ask the agent about; absent while agents are off. */
+    onattach?: (attach: { kind: "destination"; search: string; ids: readonly string[] }) => void;
   } = $props();
 
   onMount(() => home.retain());
@@ -112,6 +117,50 @@
   let entries = $derived<readonly Entry[]>(
     [model.today, ...model.earlier].flatMap((day) => day.entries),
   );
+  // When each entry was asked, from its day and its minutes into it.
+  let started = $derived(
+    new Map(
+      [model.today, ...model.earlier].flatMap((day) => {
+        const [year, month, date] = day.key.split("-").map(Number);
+        return day.entries.map(
+          (entry) => [entry.id, new Date(year!, month! - 1, date!, 0, entry.at).getTime()] as const,
+        );
+      }),
+    ),
+  );
+  let deskWidth = $state(0);
+  // Maps, their card and their quick look are fetched the first time native names destinations.
+  const loadMapLayer = () => import("./map/MapLayer.svelte");
+  let maps = $state.raw<MapHost | null>(null);
+  let kit: Promise<void> | null = null;
+  $effect(() => {
+    if (maps || kit || !home.wantsMaps()) return;
+    kit = loadMapKit().then(
+      ({ domain, MapHost }) => {
+        maps = new MapHost({
+          entries: () => entries,
+          intent: (intent) => {
+            if (scoped) act(intent);
+          },
+          width: () => deskWidth || window.innerWidth,
+          canAsk: () => !!onattach,
+          domain,
+        });
+        domain.start();
+      },
+      () => {
+        kit = null;
+      },
+    );
+  });
+  onMount(() => () => maps?.dispose());
+  $effect(() => {
+    const host = maps;
+    if (!host) return;
+    void [entries, host.pointer, host.look, host.shown(), tabs.activeId()];
+    const front = tabs.activeId();
+    untrack(() => host.sweep((entry) => started.get(entry.id) ?? 0, front));
+  });
   // The agent keeps nothing in a private window, so nothing of it is drawn there.
   let agents = $derived((kept && !integrated && deskAgents.current?.requests) || []);
   let days = $derived(deskDays(model, agents));
@@ -193,6 +242,21 @@
 
   // Native shows a search after a page of it closes or its group title is clicked.
   let marked = $state.raw<{ search: string; entry: string } | null>(null);
+  $effect(() => {
+    if (maps) maps.marked = marked;
+  });
+  // Maps stand open by their own rule; any other search by which one is in front.
+  let open = $derived(
+    entries.flatMap((entry) =>
+      entry.kind === "map"
+        ? (maps?.isOpen(entry.id) ?? true)
+          ? [entry.id]
+          : []
+        : front.open.includes(entry.id)
+          ? [entry.id]
+          : [],
+    ),
+  );
   $effect(() => {
     const shown = shownByNative();
     if (!shown || !home.ready()) return;
@@ -327,8 +391,32 @@
         return wayOn(intent.request);
       case "detach":
         return void detach(intent.element);
+      case "destination": {
+        const tab = destinationOf(intent.search, intent.id)?.opened?.tab ?? null;
+        return void maps?.domain
+          .openDestination(intent.search, intent.id, tab, intent.background)
+          .then(said);
+      }
+      case "sub": {
+        const tab = destinationOf(intent.search, intent.id)?.subs.get(intent.sub) ?? null;
+        return void maps?.domain
+          .openSub(intent.search, intent.id, intent.sub, tab, intent.background)
+          .then(said);
+      }
+      case "keep":
+        return void maps?.domain.keepDestination(intent.search, intent.id).then(said);
+      case "ask":
+        return onattach?.({ kind: "destination", search: intent.search, ids: intent.ids });
+      case "unfold":
+        return maps?.unfold(intent.search);
+      case "mapCard":
+        return maps?.show(intent.search, intent.id);
     }
   }
+  const destinationOf = (search: string, id: string) => {
+    const entry = find(search);
+    return entry?.kind === "map" ? entry.destinations.find((one) => one.id === id) : undefined;
+  };
 
   // What the person puts on the desk themselves: their notes, and objects of their own.
   const profile = $derived(kept ? (tabs.profile()?.id ?? null) : null);
@@ -475,8 +563,9 @@
   // It opens in the centre of what is visible of the desk, under the field's band.
   let homeElement = $state<HTMLElement>();
   let canvasElement = $state<HTMLElement>();
+  let integratedElement = $state<HTMLElement>();
   let homeRect = $state.raw<DOMRect | null>(null);
-  const opened = $derived(!!shown);
+  const opened = $derived(!!shown || !!maps?.look || (!!maps && maps.card.mode !== "idle"));
   $effect(() => {
     const element = homeElement;
     if (!element || !opened) return;
@@ -592,15 +681,17 @@
 <div
   class="home"
   bind:this={homeElement}
+  bind:clientWidth={deskWidth}
   style:--home-top={`${top}px`}
   style:--home-foot={`${foot}px`}
 >
   {#if integrated}
-    <div class="integrated">
+    <div class="integrated" bind:this={integratedElement}>
       {@render integrated({
         home: model,
         placements,
-        open: front.open,
+        open,
+        map: maps,
         lead: front.lead,
         centre: front.centre,
         marked,
@@ -632,7 +723,8 @@
             {made}
             reviewAsk={!!onreview}
             settling={(request) => stale || !!agentController?.pending.has(request)}
-            open={front.open}
+            {open}
+            map={maps}
             lead={front.lead}
             centre={front.centre}
             {marked}
@@ -651,6 +743,18 @@
             {onwork}
           />{/key}{/if}
     </div>
+  {/if}
+  {#if maps}
+    {@const host = maps}
+    {#await loadMapLayer() then { default: MapLayer }}
+      <MapLayer
+        {host}
+        layer={homeElement ?? null}
+        bounds={focusBounds}
+        behind={(integrated ? integratedElement : canvasElement) ?? null}
+        icon={(ref) => favicons.image(ref)}
+      />
+    {/await}
   {/if}
   {#if shown && made && focusBounds}
     {@const kind = shown.made ? MADE_WORD[shown.made.kind]() : m.agent_hover_reply()}

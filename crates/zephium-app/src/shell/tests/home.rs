@@ -77,7 +77,7 @@ fn home_shell_with_store(
     let maps = Arc::new(FakeMaps::default());
     *maps.answer.lock().unwrap() = Some(answer);
     shell.handle(Command::Home(Box::new(HomeCommand::Attach(
-        HomeMapsAttachment(maps.clone()),
+        HomeMapsAttachment::new(maps.clone()),
     ))));
     (shell, engine, maps, seen)
 }
@@ -220,6 +220,7 @@ fn answered(shell: &mut Shell, tab: ItemId, read: DocumentReadId, url: &str, htm
 
 fn open_page(shell: &mut Shell, search: SearchId, entry: &str) -> ItemId {
     let opened = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+        background: false,
         search,
         slot: 0,
         entry: entry.into(),
@@ -274,6 +275,31 @@ fn search_of(shell: &Shell, text: &str) -> zephium_core::home::Search {
         .into_iter()
         .find(|search| search.text == text)
         .expect("the search is kept")
+}
+
+#[test]
+fn a_destination_opened_behind_keeps_home_in_front_and_its_row_on_the_page() {
+    let (_dir, mut shell, _, _, _) = durable_home_shell(Ok(MapKind::Destinations));
+    let home = front(&shell);
+    assert_eq!(
+        run_from_home(&mut shell, "typography books", "search", false).reason,
+        OperationReason::HomeMapStarted
+    );
+    let search = only_search(&shell);
+    assert_eq!(search.kind, SearchKind::Other);
+    let row = "123456789abcdef0";
+    let opened = shell.home_intent(HomeCommand::OpenPage {
+        background: true,
+        search: search.id,
+        entry: row.into(),
+        slot: 0,
+        url: Some(url::Url::parse("https://books.example.com/").unwrap()),
+    });
+    assert_eq!(opened.outcome, OperationOutcome::Applied);
+    assert_eq!(front(&shell), home);
+    let page = only_search(&shell).pages.pop().unwrap();
+    assert_eq!(page.row.unwrap().entry, row);
+    assert!(shell.desk_current_binding(page.tab).is_some());
 }
 
 #[test]
@@ -549,6 +575,7 @@ fn a_page_opened_from_a_map_returns_to_home_when_closed() {
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
     let opened = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+        background: false,
         search,
         slot: 0,
         entry: "a1".into(),
@@ -576,6 +603,7 @@ fn a_page_opened_from_a_map_returns_to_home_when_closed() {
         (SearchId(search.0 + 7), "https://cafe.example/"),
     ] {
         let refused = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+            background: false,
             search,
             slot: 0,
             entry: "a1".into(),
@@ -617,6 +645,7 @@ fn forgetting_a_search_ends_its_map_and_leaves_its_tabs_open() {
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell);
     let _ = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+        background: false,
         search: search.id,
         slot: 0,
         entry: "a1".into(),
@@ -657,6 +686,7 @@ fn a_row_dragged_away_from_its_search_no_longer_names_it() {
     let mut pages = Vec::new();
     for entry in ["a1", "a2"] {
         let _ = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+            background: false,
             search,
             slot: 0,
             entry: entry.into(),
@@ -709,6 +739,7 @@ fn a_page_the_map_offers_no_address_for_opens_nothing() {
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
     let refused = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+        background: false,
         search,
         slot: 0,
         entry: "a1".into(),
@@ -1257,6 +1288,45 @@ fn a_results_tab_showing_another_page_is_never_read() {
 }
 
 #[test]
+fn a_second_results_page_must_return_the_requested_continuation() {
+    let (_directory, mut shell, engine, _maps, _seen) =
+        durable_home_shell(Ok(MapKind::Destinations));
+    let query = "coffee near shibuya";
+    run_from_home(&mut shell, query, "search", false);
+    let search = only_search(&shell);
+    let map = search.map.unwrap();
+    let next = search.engine.next_results(query, Some(10)).unwrap();
+    let answers = |shell: &mut Shell| {
+        read(shell, |done| HomeCommand::ReadResults {
+            map,
+            ready: Reply::new(|_| {}),
+            url: next.clone(),
+            done,
+        })
+    };
+    let refused = answers(&mut shell);
+    let tab = only_search(&shell).results.unwrap();
+    loaded(&mut shell, tab, next.as_str());
+    answered(
+        &mut shell,
+        tab,
+        read_id(&engine, 0),
+        engine_url(query).as_str(),
+        "<main>one</main>",
+    );
+    assert_eq!(refused.try_recv().unwrap(), Err(ResultsRefusal::Redirected));
+    let accepted = answers(&mut shell);
+    answered(
+        &mut shell,
+        tab,
+        read_id(&engine, 1),
+        next.as_str(),
+        "<main>two</main>",
+    );
+    assert_eq!(accepted.try_recv().unwrap().unwrap().url, next);
+}
+
+#[test]
 fn view_source_still_works_while_home_reads_a_results_page() {
     let (_directory, mut shell, engine, _maps, _seen) = durable_home_shell(Ok(MapKind::Place));
     let home = front(&shell);
@@ -1381,6 +1451,7 @@ fn home_is_shown_at_the_row_a_closed_page_was_opened_from() {
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
     let search = only_search(&shell).id;
     let opened = shell.handle_operation(Command::Home(Box::new(HomeCommand::OpenPage {
+        background: false,
         search,
         slot: 1,
         entry: "0123456789abcdef".into(),
@@ -1659,7 +1730,7 @@ fn one_home_is_left_per_space_when_home_turns_on_or_after_restore() {
     ]);
     let attach = |shell: &mut Shell| {
         shell.handle(Command::Home(Box::new(HomeCommand::Attach(
-            HomeMapsAttachment(Arc::new(FakeMaps::default())),
+            HomeMapsAttachment::new(Arc::new(FakeMaps::default())),
         ))));
     };
     let (mut classic, _engine, _screen) = setup_with(store.clone());
@@ -2115,6 +2186,7 @@ fn durable_desk_restart_rebuilds_origins_keeps_closed_pages_and_checks_picture_s
         assert_eq!(
             shell
                 .home_intent(HomeCommand::OpenPage {
+                    background: false,
                     search,
                     slot: 0,
                     entry: label,
@@ -2582,6 +2654,7 @@ fn review_open_search_page(
     address: &str,
 ) -> OperationDisposition {
     shell.home_intent(HomeCommand::OpenPage {
+        background: false,
         search,
         slot: 0,
         entry: "site".into(),
@@ -3667,7 +3740,7 @@ fn bootstrap_prepares_a_desk_when_home_is_already_attached() {
     );
     shell.handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
     shell.handle(Command::Home(Box::new(HomeCommand::Attach(
-        HomeMapsAttachment(Arc::new(FakeMaps::default())),
+        HomeMapsAttachment::new(Arc::new(FakeMaps::default())),
     ))));
     shell.handle(Command::Bootstrap);
 
@@ -5543,6 +5616,7 @@ fn an_unsaved_parent_leaves_every_opened_child_ordinary() {
     for (command, address) in [
         (
             HomeCommand::OpenPage {
+                background: false,
                 search: parent.id,
                 slot: 0,
                 entry: "site".into(),

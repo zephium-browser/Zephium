@@ -6,7 +6,7 @@
 use super::*;
 
 use crate::home::{
-    HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapRefusal,
+    HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapServices,
     MapStart, MarkRequests, PictureKey, PictureRef, Reply, ResultsDocument, ResultsRefusal,
     ResultsReply,
 };
@@ -15,6 +15,7 @@ use zephium_core::home::{
     HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_PAGE_HOST_BYTES, MAX_PAGE_TITLE_BYTES,
     MAX_SEARCH_TEXT_BYTES,
 };
+use zephium_core::search::SearchEngine;
 use zephium_core::work::{desk::TabDesk, WorkError};
 use zephium_ipc::{DeskSaveRefusal, IconSurface};
 
@@ -37,7 +38,7 @@ pub(super) const MAX_MARK_ORIGIN_BYTES: usize = "https://".len() + MAX_PAGE_HOST
 #[derive(Default)]
 pub(super) struct HomeState {
     pub(super) maps: Option<Arc<dyn HomeMaps>>,
-    pub(super) services: Option<MapServices>,
+    pub(super) services: Option<Arc<MapServices>>,
     pub(super) searches: zephium_core::home::Searches,
     pub(super) origins: std::collections::HashMap<ItemId, Origin>,
     pub(super) desks: super::desk::Desks,
@@ -53,64 +54,12 @@ pub(super) struct HomeState {
 pub(super) struct PendingRead {
     search: SearchId,
     from_map: bool,
+    continuation: Option<url::Url>,
     tab: ItemId,
     /// Set once the document is asked for; until then the page loads.
     read: Option<DocumentReadId>,
     ready: Option<Reply<()>>,
     done: ResultsReply,
-}
-
-type MapStartFn = dyn Fn(MapStart) -> Result<SearchKind, MapRefusal> + Send + Sync;
-type ResolveDestination =
-    dyn Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)> + Send + Sync;
-type HeldIcon = dyn Fn(MapId, &str, &[u8]) + Send + Sync;
-pub(super) struct MapServices {
-    held_icon: Box<HeldIcon>,
-    pub(super) store: std::sync::Weak<zephium_store::SqliteStore>,
-    start: Box<MapStartFn>,
-    pub(super) destination: Box<ResolveDestination>,
-}
-type CacheAttachment = (std::sync::Weak<dyn HomeMaps>, MapServices);
-// One-shot handoff while the shared HomeMapsAttachment has its original single field.
-static CACHE_ATTACHMENTS: std::sync::Mutex<Vec<CacheAttachment>> =
-    std::sync::Mutex::new(Vec::new());
-impl crate::home::HomeMapsAttachment {
-    pub fn with_cache(
-        maps: Arc<dyn HomeMaps>,
-        held_icon: impl Fn(MapId, &str, &[u8]) + Send + Sync + 'static,
-        cache: &Arc<zephium_store::SqliteStore>,
-        start: impl Fn(MapStart) -> Result<SearchKind, MapRefusal> + Send + Sync + 'static,
-        destination: impl Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)>
-            + Send
-            + Sync
-            + 'static,
-    ) -> Self {
-        let mut slots = CACHE_ATTACHMENTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.retain(|(m, _)| m.strong_count() != 0);
-        slots.push((
-            Arc::downgrade(&maps),
-            MapServices {
-                held_icon: Box::new(held_icon),
-                store: Arc::downgrade(cache),
-                start: Box::new(start),
-                destination: Box::new(destination),
-            },
-        ));
-        Self(maps)
-    }
-    fn take_services(&self, store: &SharedStore) -> Option<MapServices> {
-        let mut slots = CACHE_ATTACHMENTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let at = slots
-            .iter()
-            .position(|(maps, _)| maps.ptr_eq(&Arc::downgrade(&self.0)))?;
-        let services = slots.swap_remove(at).1;
-        let cache = services.store.upgrade()?;
-        Arc::ptr_eq(store, &(cache as SharedStore)).then_some(services)
-    }
 }
 
 impl HomeState {
@@ -275,10 +224,14 @@ impl Shell {
     pub(super) fn home_command(&mut self, command: HomeCommand) {
         match command {
             HomeCommand::Attach(attachment) => {
-                self.home.services = attachment.take_services(&self.store);
+                self.home.services = attachment.services.filter(|s| {
+                    s.store
+                        .upgrade()
+                        .is_some_and(|cache| Arc::ptr_eq(&self.store, &(cache as SharedStore)))
+                });
                 self.tab_previews.store =
                     self.home.services.as_ref().and_then(|s| s.store.upgrade());
-                self.home.maps = Some(attachment.0);
+                self.home.maps = Some(attachment.maps);
                 self.home_keep_one_per_space();
                 self.desk_hydrate();
                 self.project_items();
@@ -444,11 +397,12 @@ impl Shell {
         }
         match command {
             HomeCommand::OpenPage {
+                background,
                 search,
                 slot,
                 entry,
                 url,
-            } => self.home_open_page(search, slot, entry, url),
+            } => self.home_open_page(search, slot, entry, url, background),
             HomeCommand::OpenResults { search } => self.home_open_results(search),
             HomeCommand::FocusSearch { search } => self.home_focus_search(search),
             HomeCommand::ForgetSearch { search } => {
@@ -825,7 +779,7 @@ impl Shell {
         if query.is_empty()
             || query.len() > MAX_SEARCH_TEXT_BYTES
             || engine
-                .search(query)
+                .configured_search(query, &self.search.custom_url)
                 .is_none_or(|plain| plain.as_str() != url)
         {
             return None;
@@ -869,6 +823,7 @@ impl Shell {
         let search = self.home_record(profile, space, query, SearchKind::Other);
         let map = MapId(self.home.next());
         let request = MapStart {
+            custom_template: self.search.custom_url.clone(),
             map,
             search,
             window: window_id,
@@ -877,14 +832,11 @@ impl Shell {
             engine,
             query: query.to_owned(),
         };
-        let started = match &self.home.services {
-            Some(services) => (services.start)(request),
-            None => maps.start(request).map(|kind| match kind {
-                MapKind::Place => SearchKind::Place,
-                MapKind::Compare => SearchKind::Compare,
-            }),
+        let kind = match maps.start(request).ok()? {
+            MapKind::Place => SearchKind::Place,
+            MapKind::Compare => SearchKind::Compare,
+            MapKind::Destinations => SearchKind::Other,
         };
-        let kind = started.ok()?;
         let gone = self.home.searches.get_mut(search).and_then(|record| {
             record.kind = kind;
             record.map.replace(map)
@@ -1516,12 +1468,13 @@ impl Shell {
         slot: u8,
         entry: String,
         url: Option<url::Url>,
+        background: bool,
     ) -> OperationDisposition {
         if entry.is_empty() || entry.len() > MAX_ENTRY_BYTES {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
         let Some((url, tab)) = url.and_then(|url| {
-            let tab = self.home_open_tab(search, &url, !entry.starts_with("reading-bg-"))?;
+            let tab = self.home_open_tab(search, &url, !background)?;
             Some((url, tab))
         }) else {
             return operation_result(
@@ -1654,10 +1607,23 @@ impl Shell {
     /// The page `tab` shows is the results page of the search `map` belongs
     /// to: its engine's results address, asking that search's words.
     fn home_shows_results(&self, id: SearchId, url: &url::Url) -> bool {
-        self.home
-            .searches
-            .get(id)
-            .is_some_and(|search| search.engine.shows_results_for(url, &search.text))
+        self.home.searches.get(id).is_some_and(|search| {
+            search.engine.shows_results_for(url, &search.text)
+                || search.engine.is_next_results(&search.text, url)
+                || (search.engine == SearchEngine::Custom
+                    && search
+                        .engine
+                        .configured_search(&search.text, &self.search.custom_url)
+                        .as_ref()
+                        == Some(url))
+        })
+    }
+
+    fn home_matches_read(&self, pending: &PendingRead, url: &url::Url) -> bool {
+        match &pending.continuation {
+            Some(expected) => expected == url,
+            None => self.home_shows_results(pending.search, url),
+        }
     }
 
     fn home_read_results(
@@ -1671,10 +1637,13 @@ impl Shell {
         let Some(search) = self.home.searches.get(id) else {
             return done.finish(Err(ResultsRefusal::Unknown));
         };
-        if search
-            .engine
-            .search(&search.text)
-            .is_none_or(|expected| expected != url)
+        let next = search.engine.is_next_results(&search.text, &url);
+        if !next
+            && search
+                .engine
+                .configured_search(&search.text, &self.search.custom_url)
+                .as_ref()
+                != Some(&url)
         {
             return done.finish(Err(ResultsRefusal::Unknown));
         }
@@ -1692,12 +1661,19 @@ impl Shell {
         let open = results.filter(|tab| self.items.tab(*tab).is_some());
         let tab = match open {
             Some(tab) => {
+                if next && self.home_in_front(tab) {
+                    return done.finish(Err(ResultsRefusal::Unavailable));
+                }
                 let showing = self.items.tab(tab).is_some_and(|state| {
                     state.has_view()
-                        && state
-                            .url
-                            .as_ref()
-                            .is_some_and(|shown| self.home_shows_results(id, shown))
+                        && state.url.as_ref().is_some_and(|shown| {
+                            if next {
+                                shown == &url
+                            } else {
+                                self.home_shows_results(id, shown)
+                                    && !search.engine.is_next_results(&search.text, shown)
+                            }
+                        })
                 });
                 if !showing {
                     let effects = self.items.navigate(tab, url.as_str());
@@ -1730,6 +1706,7 @@ impl Shell {
             PendingRead {
                 search: id,
                 from_map: self.home.searches.by_map(map).is_some(),
+                continuation: next.then_some(url),
                 tab,
                 read: None,
                 ready: Some(ready),
@@ -1765,6 +1742,7 @@ impl Shell {
             PendingRead {
                 search: id,
                 from_map: self.home.searches.by_map(map).is_some(),
+                continuation: None,
                 tab,
                 read: None,
                 ready: None,
@@ -1777,16 +1755,12 @@ impl Shell {
     /// Asks the engine for the document only while the tab shows this
     /// search's results; a consent, sign-in or other page is never read.
     fn home_read_document(&mut self, map: MapId) {
-        let Some((tab, search)) = self
-            .home
-            .reads
-            .get(&map)
-            .map(|pending| (pending.tab, pending.search))
-        else {
+        let Some(pending) = self.home.reads.get(&map) else {
             return;
         };
-        let shown = self.items.tab(tab).and_then(|state| state.url.clone());
-        if !shown.is_some_and(|shown| self.home_shows_results(search, &shown)) {
+        let tab = pending.tab;
+        let shown = self.items.tab(tab).and_then(|state| state.url.as_ref());
+        if !shown.is_some_and(|url| self.home_matches_read(pending, url)) {
             if let Some(pending) = self.home.reads.remove(&map) {
                 pending.done.finish(Err(ResultsRefusal::Redirected));
             }
@@ -1867,7 +1841,7 @@ impl Shell {
             .map_err(ResultsRefusal::Document)
             .and_then(|document| {
                 let url = url::Url::parse(&document.url).map_err(|_| ResultsRefusal::Redirected)?;
-                if !self.home_shows_results(pending.search, &url) {
+                if !self.home_matches_read(&pending, &url) {
                     return Err(ResultsRefusal::Redirected);
                 }
                 Ok(ResultsDocument {

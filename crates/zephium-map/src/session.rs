@@ -722,22 +722,15 @@ impl Session {
         Ok(())
     }
     fn next_results(&self, doc: &Doc) -> Option<Url> {
-        let mut url = self.results_url.clone()?;
-        let (key, value) = match self.cfg.engine {
-            SearchEngine::Google => ("start", 10),
-            SearchEngine::Bing => ("first", 11),
-            SearchEngine::Brave => ("offset", 1),
-            SearchEngine::DuckDuckGo => {
-                let offset = doc.next_offset?;
-                let query = url.query()?.to_owned();
-                url = Url::parse("https://html.duckduckgo.com/html/").ok()?;
-                url.set_query(Some(&query));
-                ("s", offset)
-            }
-            SearchEngine::Custom => return None,
-        };
-        url.query_pairs_mut().append_pair(key, &value.to_string());
-        Some(url)
+        let query = self
+            .results_url
+            .as_ref()?
+            .query_pairs()
+            .find(|(key, _)| key == "q")?
+            .1;
+        self.cfg
+            .engine
+            .next_results(&query, doc.next_offset.and_then(|n| n.try_into().ok()))
     }
 
     fn publish_destinations(&mut self, start: usize, more: bool, out: &mut Vec<Effect>) {

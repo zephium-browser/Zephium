@@ -816,7 +816,13 @@ impl Shell {
         } else {
             tab.can_go_back
         };
-        if !available || !tab.has_view() {
+        let has_view = tab.has_view();
+        if !forward && !available {
+            if let Some(returned) = self.back_to_desk_at_history_start(id) {
+                return returned;
+            }
+        }
+        if !available || !has_view {
             return operation_result(OperationOutcome::NoOp, OperationReason::HistoryUnavailable);
         }
         if self.recreate_after_inflight_discard(id) {

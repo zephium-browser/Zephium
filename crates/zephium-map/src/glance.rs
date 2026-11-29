@@ -88,6 +88,7 @@ pub struct Glance {
     pub kind: Option<Kind>,
     pub facts: Vec<Fact>,
     pub picture: Option<Url>,
+    pub icon: Option<Box<Url>>,
     pub readable: bool,
 }
 
@@ -438,6 +439,12 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
         author: None,
         kind: None,
         facts: Vec::new(),
+        icon: head
+            .icon
+            .as_ref()
+            .filter(|url| target_key(url).is_some())
+            .cloned()
+            .map(Box::new),
         picture: head
             .image
             .as_ref()

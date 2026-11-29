@@ -2284,13 +2284,28 @@ fn reconcile_tab_claims(
         .values()
         .map(|binding| (binding.space, binding.desk))
         .collect();
+    let mut names = Vec::new();
     let listed = desks
         .into_iter()
-        .filter(|(space, desk)| {
-            read_desk(tx, profile, *desk).is_ok_and(|snapshot| snapshot.space == *space)
+        .filter_map(|(space, desk)| {
+            let snapshot = read_desk(tx, profile, desk)
+                .ok()
+                .filter(|s| s.space == space)?;
+            let name = if snapshot.title.is_empty() {
+                summary(tx, snapshot)
+                    .ok()
+                    .and_then(|s| s.display_name().map(str::to_owned))
+            } else {
+                Some(snapshot.title)
+            };
+            if let Some(name) = name {
+                names.push((desk, name));
+            }
+            Some((space, desk))
         })
         .collect();
     Ok(DeskTabClaims {
+        names,
         agreements: matched.into_iter().collect(),
         listed,
     })

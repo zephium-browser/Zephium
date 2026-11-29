@@ -49,6 +49,7 @@ vi.mock("$domain/tabs", () => ({
   tabs: {
     profile: () => ({ id: "profile-a" }),
     activeSpaceId: () => "space-a",
+    activeId: () => null,
     tabs: () => [],
     activate: (id: string) => harness.calls.push(["activate", id]),
   },

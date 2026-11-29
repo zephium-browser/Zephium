@@ -131,7 +131,11 @@ export function reconcile(
       : undefined;
     const lane = picked ? groups.get(item.id) : undefined;
     const style =
-      item.kind === "lines" ? "pointer-events: none" : lane ? plate(lane.box, item.box) : undefined;
+      item.kind === "lines" || item.kind === "map"
+        ? "pointer-events: none"
+        : lane
+          ? plate(lane.box, item.box)
+          : undefined;
     const { width, height } = item.box;
     if (
       old &&

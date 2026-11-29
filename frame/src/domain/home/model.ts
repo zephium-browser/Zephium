@@ -5,6 +5,9 @@ import type {
   MapNetwork,
   SearchEngine,
 } from "$shared/ipc/bindings";
+import type { MapFailureV2, MapKind } from "./wire";
+
+export type { MapKind };
 
 /**
  * A picture of a page: a media address native serves to this frame and to
@@ -26,7 +29,7 @@ export type Section = { id: string; label: string };
  * reason, or "gone" when the search's map has ended and it has to be asked
  * again, or "busy" when too many reads already wait.
  */
-export type Refusal = MapFailure | "gone" | "busy";
+export type Refusal = MapFailureV2 | "gone" | "busy";
 
 /** A row's inside: being read, read, or refused. Absent until the person opens it. */
 export type Inside =
@@ -87,7 +90,8 @@ export type Origin =
   | { kind: "row"; place: string; row: string }
   | { kind: "site"; place: string }
   | { kind: "social"; place: string; network: MapNetwork }
-  | { kind: "result"; result: string };
+  | { kind: "result"; result: string }
+  | { kind: "destination"; id: string; sub: string | null };
 
 /** A page opened from a search; `tab` names it while it is open. */
 export type Opened = {
@@ -116,6 +120,53 @@ export type ResultsPage = {
 
 type Pair = { left: string | null; right: string | null };
 
+export type Fact =
+  | { kind: "price"; amount: string; currency: string }
+  | { kind: "price_range"; low: string; high: string; currency: string }
+  | { kind: "rating"; tenths: number; count: number | null }
+  | { kind: "duration"; seconds: number }
+  | { kind: "date"; which: "published" | "starts" | "updated"; date: string }
+  | { kind: "location" | "author" | "version"; text: string }
+  | { kind: "in_stock"; value: boolean };
+
+/** What a destination's own page said of itself, read cookieless; never generated. */
+export type Glance = {
+  title: string | null;
+  site: string | null;
+  text: string | null;
+  source: "description" | "lead";
+  /** YYYY-MM-DD. */
+  published: string | null;
+  author: string | null;
+  kind: MapKind | null;
+  facts: readonly Fact[];
+  picture: boolean;
+  readable: boolean;
+};
+
+export type Destination = {
+  id: string;
+  rank: number;
+  kind: MapKind;
+  title: string;
+  host: string;
+  site: string;
+  official: boolean;
+  /** The engine's words for it, shown only when its own page could not be read. */
+  snippet: string | null;
+  subpages: readonly Section[];
+  glance: Glance | "reading" | { failed: Refusal };
+  icon: IconRef | null;
+  /** The icon's dominant colour, `#rrggbb`, for the composed plate. */
+  colour: string | null;
+  picture: Picture | null;
+  card: Picture | null;
+  /** Opened from the map; `tab` names its page while it is open. */
+  opened: { tab: string | null } | null;
+  /** Opened subpages, by id, with their page while it is open. */
+  subs: ReadonlyMap<string, string | null>;
+};
+
 type Asked = {
   id: string;
   text: string;
@@ -128,7 +179,21 @@ type Asked = {
   pages: readonly Opened[];
 };
 
+export type MapSearch = Asked & {
+  kind: "map";
+  destinations: readonly Destination[];
+  /** The destination drawn large, when the query names its site. */
+  lead: string | null;
+  /** The lead's own place, read deeper, whose sections are its subpages. */
+  place: Place | null;
+  state: "reading" | "arriving" | "settled" | "failed";
+  failure: Refusal | null;
+  /** More destinations are being read from a second results page. */
+  more: boolean;
+};
+
 export type Search =
+  | MapSearch
   | (Asked & { kind: "place"; place: Place })
   | (Asked & { kind: "compare"; places: readonly [Place, Place]; pairs: readonly Pair[] })
   | (Asked & { kind: "pages" });
@@ -163,6 +228,9 @@ export const MAX_ALSO = 8;
 export const MAX_SOCIAL = 10;
 export const MAX_PAGES = 24;
 export const MAX_KNOWN = 8;
+export const MAX_DESTINATIONS = 20;
+export const MAX_SUBPAGES = 8;
+export const MAX_FACTS = 6;
 /** Text past this is cut; a row's label is cut shorter still. */
 export const MAX_TEXT = 300;
 export const MAX_LABEL = 120;

@@ -24,6 +24,13 @@ pub struct Reading {
     images: Vec<Url>,
 }
 impl Reading {
+    pub fn take_targets(&mut self) -> (Vec<Url>, Vec<Url>) {
+        (
+            std::mem::take(&mut self.links),
+            std::mem::take(&mut self.images),
+        )
+    }
+
     pub fn link(&self, index: u16) -> Option<&Url> {
         self.links.get(usize::from(index))
     }

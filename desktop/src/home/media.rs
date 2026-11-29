@@ -23,7 +23,7 @@ use super::{results::ReadStats, Dispatch, Host, RECORDS_TIMEOUT};
 use crate::Command;
 
 /// Icon and picture reads in flight across every map at once.
-pub(crate) const MAX_MEDIA_READS: usize = 6;
+pub(crate) use zephium_map_driver::media::MAX_MEDIA_READS;
 
 pub(crate) type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -98,16 +98,6 @@ impl MediaJob {
 
 /// What a folded change asks for: the icon of each listed result, or the
 /// icon and picture of a place that was read.
-trait DestinationMedia {
-    fn destination_media(&self, id: &str) -> Option<zephium_map_driver::media::PlaceMedia>;
-}
-// A1 supplies the inherent method on Driver at integration.
-impl DestinationMedia for Driver {
-    fn destination_media(&self, _: &str) -> Option<zephium_map_driver::media::PlaceMedia> {
-        None
-    }
-}
-
 pub(crate) fn plan(
     media: &MapMedia,
     driver: &Driver,
@@ -125,9 +115,7 @@ pub(crate) fn plan(
                 let target = super::MapTarget::Destination {
                     id: dest.id.clone(),
                 };
-                let Some(page) =
-                    super::wire::driver_target(&target).and_then(|t| driver.target(0, &t))
-                else {
+                let Some(page) = driver.target(0, &target) else {
                     continue;
                 };
                 if let Some(origin) = icon_origin(&page) {
@@ -162,7 +150,7 @@ pub(crate) fn plan(
                     .plan
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .picture(rank + super::SLOTS, &url)
+                    .node_picture(node, &url)
                 {
                     Ok(true) if media.reads => job.picture = Some((node, url)),
                     Ok(true) => ledger.picture_outcome(MarkClass::Private),
@@ -214,15 +202,15 @@ pub(crate) fn plan(
         _ => return None,
     }
     let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
-    for ask in asks {
-        let planned = match plan.icon(&ask) {
+    for mut ask in asks {
+        let planned = match plan.icon(&mut ask) {
             Ok(planned) => planned,
             Err(reason) => {
                 ledger.icon_outcome(reason.into());
                 continue;
             }
         };
-        if planned.bind {
+        if planned.bind || planned.fetch {
             media
                 .origins
                 .lock()

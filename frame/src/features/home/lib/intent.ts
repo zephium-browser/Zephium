@@ -23,4 +23,10 @@ export type HomeIntent =
   | { kind: "review"; request: string; ask: string }
   | { kind: "way"; request: string }
   | { kind: "forgetAgent"; request: string }
-  | { kind: "detach"; element: string };
+  | { kind: "detach"; element: string }
+  | { kind: "destination"; search: string; id: string; background?: boolean }
+  | { kind: "sub"; search: string; id: string; sub: string; background?: boolean }
+  | { kind: "keep"; search: string; id: string }
+  | { kind: "ask"; search: string; ids: readonly string[] }
+  | { kind: "unfold"; search: string }
+  | { kind: "mapCard"; search: string; id: string };

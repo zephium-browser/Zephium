@@ -49,6 +49,11 @@ macro_rules! mirror {
         pub enum $name {
             $($variant),+
         }
+        impl From<$name> for $engine {
+            fn from(value: $name) -> Self {
+                match value { $( $name::$variant => Self::$variant ),+ }
+            }
+        }
         impl From<$engine> for $name {
             fn from(value: $engine) -> Self {
                 match value {

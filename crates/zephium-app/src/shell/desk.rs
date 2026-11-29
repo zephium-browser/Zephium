@@ -34,6 +34,7 @@ const PENDING_MAP_BODY: &str = r#"{"v":1,"pending":true}"#;
 
 #[derive(Default, PartialEq, Eq)]
 struct VerifiedDesks {
+    names: HashMap<WorkEnvironmentId, String>,
     tabs: HashMap<ItemId, TabDesk>,
     listed: HashSet<(SpaceId, WorkEnvironmentId)>,
 }
@@ -277,14 +278,26 @@ impl Shell {
         after: Option<WorkEnvironmentId>,
         limit: u16,
     ) -> Result<WorkEnvironmentReply, WorkError> {
-        self.desk_environment(
+        let reply = self.desk_environment(
             profile,
             WorkEnvironmentCall::List {
                 space,
                 after,
                 limit,
             },
-        )
+        )?;
+        if let (Some(roster), WorkEnvironmentReply::Page { works, .. }) =
+            (self.home.desks.verified.get_mut(&profile), &reply)
+        {
+            for desk in works {
+                if let Some(name) = desk.display_name() {
+                    roster.names.insert(desk.id, name.to_owned());
+                } else {
+                    roster.names.remove(&desk.id);
+                }
+            }
+        }
+        Ok(reply)
     }
 
     pub(super) fn desk_select(
@@ -518,6 +531,17 @@ impl Shell {
             .then_some(binding)
     }
 
+    pub(super) fn switcher_desk_name(&self, tab: ItemId) -> Option<String> {
+        let binding = self.desk_current_binding(tab)?;
+        self.home
+            .desks
+            .verified
+            .get(&binding.profile)?
+            .names
+            .get(&binding.desk)
+            .cloned()
+    }
+
     pub(super) fn desk_sidebar_membership(
         &self,
         window: &Window,
@@ -606,6 +630,7 @@ impl Shell {
             return;
         };
         let roster = VerifiedDesks {
+            names: claims.names.into_iter().collect(),
             tabs: claims.agreements.into_iter().collect(),
             listed: claims.listed.into_iter().collect(),
         };
@@ -1060,6 +1085,7 @@ impl Shell {
                     WorkEnvironmentReply::Applied {
                         applied_revision, ..
                     } => {
+                        self.desk_reconcile(profile);
                         self.home_changed(profile, space);
                         Ok(Response::Renamed {
                             id,
@@ -2321,7 +2347,6 @@ mod visibility_tests {
             maps,
             |_, _, _| {},
             &store,
-            |_| Ok(SearchKind::Other),
             move |s, d| {
                 (s == search && d == id)
                     .then(|| (target.clone(), "Guide".into(), "example.org".into(), 1))
@@ -2369,7 +2394,15 @@ mod visibility_tests {
         shell.desk_open_page(profile, space, desk, page.id).unwrap();
         let tab = shell.windows.focused().unwrap().active.unwrap();
         assert_ne!(tab, home);
-        assert!(shell.back_to_desk_at_history_start(tab).is_some());
+        assert_eq!(shell.switcher_desk_name(tab).as_deref(), Some("Reading"));
+        assert_eq!(
+            shell.operation_history(tab, true).reason,
+            OperationReason::HistoryUnavailable
+        );
+        assert_eq!(
+            shell.operation_history(tab, false).reason,
+            OperationReason::NativeWorkPending
+        );
         assert_eq!(shell.windows.focused().unwrap().active, Some(home));
         assert!(shell.items.tab(tab).is_some());
     }

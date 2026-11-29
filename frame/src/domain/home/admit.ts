@@ -12,6 +12,7 @@ import type {
   TabView,
 } from "$shared/ipc/bindings";
 import { replay, type MapState } from "./fold";
+import type { HomeSearchV2 } from "./wire";
 import {
   clean,
   fitIcon,
@@ -29,6 +30,7 @@ import {
   MAX_SEARCHES,
   MAX_SOCIAL,
   type Address,
+  type MapSearch,
   type Day,
   type Entry,
   type HomeModel,
@@ -222,6 +224,10 @@ const network = (name: string): name is MapNetwork => Object.hasOwn(NETWORKS, na
 function origin(entry: HomePageV1): Origin | null {
   const from = entry.entry === null ? null : fitId(entry.entry);
   if (from === null) return null;
+  if (entry.slot === null) {
+    const target = /^([\w.-]+)(?::([\w.-]+))?$/u.exec(from);
+    if (target) return { kind: "destination", id: target[1]!, sub: target[2] ?? null };
+  }
   const also = /^also-(\d{1,2})$/u.exec(from);
   if (also) return Number(also[1]) < MAX_ALSO ? { kind: "result", result: also[1]! } : null;
   const slot = entry.slot;
@@ -306,6 +312,32 @@ function icon(pages: readonly HomePageV1[], tabs: ReadonlyMap<string, TabView>):
 
 export const MAX_KEPT_PAGES = 256;
 
+/**
+ * A search is drawn as a map once its destinations are named. Native that
+ * names destinations says so by carrying their marks' field, and its searches
+ * are maps from the start; a named site's place stands alone only when the
+ * map ended without destinations. Older native keeps its place and compare trees.
+ */
+function drawsMap(search: HomeSearchV2, map: MapState) {
+  if (map.destinations !== null) return true;
+  if (!("destinations" in search)) return false;
+  if (search.kind !== "place" && search.kind !== "compare") return true;
+  return map.live || map.places[0]?.kind !== "place";
+}
+
+/** How a search's map is admitted, once its code is fetched: v2's destinations, glances and lead. */
+export type MapAdmission = (
+  asked: Omit<MapSearch, "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more">,
+  search: HomeSearchV2,
+  map: MapState,
+  placeOf: (slot: 0 | 1) => Place,
+) => MapSearch;
+let mapAdmission: MapAdmission | null = null;
+export const admitMapsWith = (admission: MapAdmission) => {
+  mapAdmission = admission;
+};
+export const admitsMaps = () => mapAdmission !== null;
+
 export const rootPage = (page: HomeDeskPageV1) => page.parent === null && page.entry === null;
 
 function keptPages(desk: HomeDeskV1 | null | undefined) {
@@ -387,6 +419,10 @@ function entry(
     pages: shown,
   };
   if (!asked.text) return null;
+  if (map && drawsMap(search, map))
+    return (
+      mapAdmission?.(asked, search, map, (slot) => place(search, map, slot, local, pages)) ?? null
+    );
   if (search.kind === "place" && map)
     return { ...asked, kind: "place", place: place(search, map, 0, local, pages) };
   if (search.kind === "compare" && map) {
