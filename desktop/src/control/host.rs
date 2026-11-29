@@ -131,71 +131,11 @@ impl ports::ActionHost for Host {
         }
     }
     async fn confirm(&self, c: &Caller, a: &Action, t: &Target) -> Result<(), Error> {
-        let detail = match a {
-            Action::AgentsStart(p) => format!(
-                "{} · {}\n{}",
-                p.provider.as_str(),
-                p.folder.as_str(),
-                p.text.as_str()
-            ),
-            Action::TabsNavigate(p) => format!(
-                "{} → {}",
-                t.label.as_deref().ok_or(Error::NotFound)?,
-                p.url.as_str()
-            ),
-            _ => t.label.clone().ok_or(Error::NotFound)?,
-        };
-        let card = ControlConfirmV1 {
-            id: zephium_app::agent_sessions::new_id(),
-            client_label: c.label.clone(),
-            action_label: match a {
-                Action::TasksDelete(_) => {
-                    crate::menu_text::message("control_delete_task", "Delete task")
-                }
-                Action::NotesDelete(_) => {
-                    crate::menu_text::message("control_delete_note", "Delete note")
-                }
-                Action::TabsClose(_) => crate::menu_text::message("close_tab", "Close tab"),
-                Action::TabsNavigate(_) => {
-                    crate::menu_text::message("control_navigate_tab", "Navigate tab")
-                }
-                Action::AgentsStart(_) => {
-                    crate::menu_text::message("control_start_agent", "Start agent")
-                }
-                Action::AgentsStop(_) => {
-                    crate::menu_text::message("control_stop_agent", "Stop agent")
-                }
-                _ => return Err(Error::Invalid),
-            },
-            detail: detail
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .take(512)
-                .collect(),
-            danger: matches!(
-                a,
-                Action::TasksDelete(_) | Action::NotesDelete(_) | Action::TabsClose(_)
-            ),
-            created_at: registry::now_ms().to_string(),
-        };
-        self.services
-            .needs
-            .confirm_for_task(
-                ProfileId::parse(&c.profile.id).ok_or(Error::Invalid)?,
-                c.client.clone(),
-                card,
-                c.space
-                    .as_deref()
-                    .and_then(zephium_core::ids::SpaceId::parse)
-                    .zip(
-                        c.task
-                            .as_deref()
-                            .and_then(zephium_core::ids::ResourceId::parse),
-                    ),
-            )
-            .map_err(refusal)?
-            .await
-            .map_err(refusal)
+        if rule_candidate(c, a) {
+            // These decisions travel with the execution so the actor can recheck its authority.
+            return Ok(());
+        }
+        self.confirm_person(c, a, t).await
     }
     async fn execute(
         &self,
@@ -203,6 +143,32 @@ impl ports::ActionHost for Host {
         a: Action,
         t: Target,
     ) -> Result<serde_json::Value, Error> {
+        let caller = e.caller()?;
+        let mut services = self.services.clone();
+        if rule_candidate(&caller, &a) {
+            let profile = ProfileId::parse(&caller.profile.id).ok_or(Error::Invalid)?;
+            let store: zephium_app::SharedStore = self.store.clone();
+            let (c, action, target) = (caller.clone(), a.clone(), t.clone());
+            let allowed = tauri::async_runtime::spawn_blocking(move || {
+                zephium_app::system::ProfileSystem {
+                    profile,
+                    store: &store,
+                }
+                .allows_control(&c, &action, &target)
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?;
+            if allowed {
+                services.confirmation = zephium_app::control::Confirmation::AreaRule;
+            } else {
+                tokio::time::timeout(
+                    zephium_app::control::CONTROL_REQUEST_TIMEOUT,
+                    self.confirm_person(&caller, &a, &t),
+                )
+                .await
+                .map_err(|_| Error::ConfirmTimeout)??;
+            }
+        }
         if matches!(
             a,
             Action::AgentsStart(_) | Action::AgentsSend(_) | Action::AgentsStop(_)
@@ -212,16 +178,15 @@ impl ports::ActionHost for Host {
                 action: a,
                 target: t,
                 shell: self.shell.clone(),
-                services: self.services.clone(),
+                services,
             };
             return tauri::async_runtime::spawn(self.agents.clone().execute_control(gate))
                 .await
                 .map_err(|_| Error::Unavailable)?;
         }
-        let caller = e.caller()?;
         let value = match ControlCommand::submit(
             &self.shell,
-            &self.services,
+            &services,
             Operation::Execute(e.clone(), t.clone()),
             a.clone(),
         )
@@ -334,7 +299,85 @@ impl ports::ActionHost for Host {
     }
 }
 
+fn rule_candidate(caller: &Caller, action: &Action) -> bool {
+    caller.kind == ports::ClientKind::Session
+        && (matches!(
+            action,
+            Action::TabsNavigate(_) | Action::TabsClose(_) | Action::AgentsStart(_)
+        ) || matches!(action,Action::TabsOpen(p) if !p.background))
+}
+
 impl Host {
+    async fn confirm_person(&self, c: &Caller, a: &Action, t: &Target) -> Result<(), Error> {
+        let detail = match a {
+            Action::AgentsStart(p) => format!(
+                "{} · {}\n{}",
+                p.provider.as_str(),
+                p.folder.as_str(),
+                p.text.as_str()
+            ),
+            Action::TabsOpen(p) => p.url.as_str().to_owned(),
+            Action::TabsNavigate(p) => format!(
+                "{} → {}",
+                t.label.as_deref().ok_or(Error::NotFound)?,
+                p.url.as_str()
+            ),
+            _ => t.label.clone().ok_or(Error::NotFound)?,
+        };
+        let card = ControlConfirmV1 {
+            id: zephium_app::agent_sessions::new_id(),
+            client_label: c.label.clone(),
+            action_label: match a {
+                Action::TasksDelete(_) => {
+                    crate::menu_text::message("control_delete_task", "Delete task")
+                }
+                Action::NotesDelete(_) => {
+                    crate::menu_text::message("control_delete_note", "Delete note")
+                }
+                Action::TabsOpen(_) => crate::menu_text::message("new_tab", "New tab"),
+                Action::TabsClose(_) => crate::menu_text::message("close_tab", "Close tab"),
+                Action::TabsNavigate(_) => {
+                    crate::menu_text::message("control_navigate_tab", "Navigate tab")
+                }
+                Action::AgentsStart(_) => {
+                    crate::menu_text::message("control_start_agent", "Start agent")
+                }
+                Action::AgentsStop(_) => {
+                    crate::menu_text::message("control_stop_agent", "Stop agent")
+                }
+                _ => return Err(Error::Invalid),
+            },
+            detail: detail
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(512)
+                .collect(),
+            danger: matches!(
+                a,
+                Action::TasksDelete(_) | Action::NotesDelete(_) | Action::TabsClose(_)
+            ),
+            created_at: registry::now_ms().to_string(),
+        };
+        self.services
+            .needs
+            .confirm_for_task(
+                ProfileId::parse(&c.profile.id).ok_or(Error::Invalid)?,
+                c.client.clone(),
+                card,
+                c.space
+                    .as_deref()
+                    .and_then(zephium_core::ids::SpaceId::parse)
+                    .zip(
+                        c.task
+                            .as_deref()
+                            .and_then(zephium_core::ids::ResourceId::parse),
+                    ),
+            )
+            .map_err(refusal)?
+            .await
+            .map_err(refusal)
+    }
+
     #[cfg(feature = "work-product")]
     async fn page(
         &self,

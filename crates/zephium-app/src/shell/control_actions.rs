@@ -36,6 +36,12 @@ impl Shell {
                     if ctx.resolve(&req.action)? != *target {
                         return Err(Error::Conflict);
                     }
+                    req.services.confirmation.recheck(
+                        &ctx.system(),
+                        caller,
+                        &req.action,
+                        target,
+                    )?;
                     if ctx.shell.browser_after_return.is_some() {
                         return Err(Error::Busy);
                     }
@@ -136,6 +142,9 @@ impl Shell {
                 .map(ResultValue::Started);
         }
         exec.commit(&req.action, target, |live| {
+            req.services
+                .confirmation
+                .recheck(&ctx.system(), live, &req.action, target)?;
             if live.scopes != caller.scopes {
                 return Err(Error::Scope);
             }
@@ -169,6 +178,8 @@ impl<'a> Context<'a> {
             admit(
                 area,
                 app::StartPermit {
+                    confirmation: self.services.confirmation,
+                    system: self.system(),
                     home: match &target.task {
                         Some(id) => {
                             zephium_core::ids::ResourceId::parse(id).ok_or(Error::Invalid)?
@@ -660,6 +671,7 @@ mod tests {
                 permission_tool: false,
             },
             Services {
+                confirmation: app::Confirmation::Standard,
                 agents: Arc::new(app::Unavailable),
                 visits: Default::default(),
                 resource_changed: Arc::new(|_, _| {}),
@@ -775,6 +787,7 @@ mod tests {
         let mut shell = super::super::tests::control_shell();
         let profile = shell.windows.focused().unwrap().profile;
         let services = Services {
+            confirmation: app::Confirmation::Standard,
             agents: Arc::new(app::Unavailable),
             visits: Default::default(),
             resource_changed: Arc::new(|_, _| {}),

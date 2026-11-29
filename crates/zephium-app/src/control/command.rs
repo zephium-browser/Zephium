@@ -73,8 +73,30 @@ impl DeskVisits {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    Standard,
+    AreaRule,
+}
+
+impl Confirmation {
+    pub(crate) fn recheck(
+        self,
+        system: &crate::system::ProfileSystem<'_>,
+        caller: &Caller,
+        action: &Action,
+        target: &Target,
+    ) -> Result<(), Error> {
+        if self == Self::AreaRule && !system.allows_control(caller, action, target) {
+            return Err(Error::ConfirmDeclined);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Services {
+    pub confirmation: Confirmation,
     pub agents: Arc<dyn AgentActions>,
     pub visits: Arc<DeskVisits>,
     pub resource_changed: Arc<ResourceNotice>,
@@ -84,6 +106,8 @@ pub struct Services {
 
 pub type Mutation = Box<dyn FnOnce() -> Result<Value, Error> + Send>;
 pub struct StartPermit<'a> {
+    pub(crate) confirmation: Confirmation,
+    pub(crate) system: crate::system::ProfileSystem<'a>,
     pub(crate) home: zephium_core::ids::ResourceId,
     pub(crate) execution: &'a Execution,
     pub(crate) action: &'a Action,
@@ -91,8 +115,11 @@ pub struct StartPermit<'a> {
 }
 impl StartPermit<'_> {
     pub(crate) fn admit<T>(&self, start: impl FnOnce() -> T) -> Result<T, Error> {
-        self.execution
-            .commit(self.action, self.target, |_| Ok(start()))
+        self.execution.commit(self.action, self.target, |caller| {
+            self.confirmation
+                .recheck(&self.system, caller, self.action, self.target)?;
+            Ok(start())
+        })
     }
 }
 pub type StartMutation = Box<
