@@ -83,7 +83,7 @@ struct Published {
     slots: [Option<PublishedPlace>; SLOTS],
     also: Vec<Url>,
     destinations: Vec<zephium_map::destinations::Destination>,
-    pictures: BTreeMap<String, Url>,
+    destination_media: BTreeMap<String, (Option<Url>, Option<Url>)>,
     result_delivery: wire::ResultDelivery,
     quality: Option<zephium_map::session::DestinationStats>,
 }
@@ -106,7 +106,7 @@ enum Publication {
     PlaceFailed(usize),
     Also(Vec<Url>, wire::ResultDelivery),
     Destinations(Vec<zephium_map::destinations::Destination>),
-    Picture(String, Option<Url>),
+    DestinationMedia(String, Option<Url>, Option<Url>),
     Quality(zephium_map::session::DestinationStats),
 }
 
@@ -289,9 +289,15 @@ impl Driver {
             .destinations
             .iter()
             .find(|d| d.id.as_str() == id)?;
+        let (icon, picture) = published
+            .destination_media
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
         Some(PlaceMedia {
             entry: Some(item.url.clone()),
-            picture: published.pictures.get(id).cloned(),
+            icon,
+            picture,
             ..Default::default()
         })
     }
@@ -650,8 +656,9 @@ impl Run {
                     Some(Publication::Place(index, place)) => published.slots[index] = Some(*place),
                     Some(Publication::PlaceFailed(index)) => published.slots[index] = None,
                     Some(Publication::Destinations(list)) => published.destinations = list,
-                    Some(Publication::Picture(id, Some(url))) => { published.pictures.insert(id, url); }
-                    Some(Publication::Picture(id, None)) => { published.pictures.remove(&id); }
+                    Some(Publication::DestinationMedia(id, icon, picture)) => {
+                        published.destination_media.insert(id, (icon, picture));
+                    }
                     Some(Publication::Quality(stats)) => published.quality = Some(stats),
                     Some(Publication::Also(targets, delivery)) => {
                         published.also = targets;
@@ -868,7 +875,11 @@ impl Run {
                 if self.private {
                     projected.picture = false;
                 } else {
-                    self.unsent = Some(Publication::Picture(id.clone(), glance.picture));
+                    self.unsent = Some(Publication::DestinationMedia(
+                        id.clone(),
+                        glance.icon.map(|icon| *icon),
+                        glance.picture,
+                    ));
                 }
                 Change::Glance {
                     seq: self.next_seq(),

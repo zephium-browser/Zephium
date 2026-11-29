@@ -4,7 +4,7 @@
 //! and is bounded per search; what fails is simply absent.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -104,33 +104,40 @@ pub struct Planned {
     pub fetch: bool,
 }
 
-/// What a search has already asked for, so each host and place is asked
-/// once and never past the bounds.
+/// Bounds host, candidate and picture reads across a search.
 #[derive(Default)]
 pub struct MediaPlan {
-    hosts: BTreeSet<String>,
+    hosts: BTreeMap<String, Vec<Url>>,
     nodes: BTreeMap<HomeNode, String>,
     pictures: BTreeMap<HomeNode, Url>,
     picture_reads: usize,
 }
 
 impl MediaPlan {
-    /// Whether `ask`'s node is bound to its host anew and whether that host
-    /// is read: each host once, at most [`MAX_ICON_HOSTS_PER_SEARCH`].
-    pub fn icon(&mut self, ask: &IconAsk) -> Result<Planned, MediaRefusal> {
+    /// Binds the node to its host and leaves only previously untried candidates.
+    pub fn icon(&mut self, ask: &mut IconAsk) -> Result<Planned, MediaRefusal> {
         if ask.candidates.is_empty() {
             return Err(MediaRefusal::NotPublic);
         }
-        if self.nodes.get(&ask.node) == Some(&ask.origin) {
-            return Ok(Planned::default());
-        }
-        let fetch = !self.hosts.contains(&ask.origin);
-        if fetch && self.hosts.len() >= MAX_ICON_HOSTS_PER_SEARCH {
+        if !self.hosts.contains_key(&ask.origin) && self.hosts.len() >= MAX_ICON_HOSTS_PER_SEARCH {
             return Err(MediaRefusal::Bound);
         }
-        self.hosts.insert(ask.origin.clone());
-        self.nodes.insert(ask.node, ask.origin.clone());
-        Ok(Planned { bind: true, fetch })
+        let tried = self.hosts.entry(ask.origin.clone()).or_default();
+        ask.candidates.retain(|url| {
+            if tried.len() == MAX_ICON_CANDIDATES || tried.contains(url) {
+                return false;
+            }
+            tried.push(url.clone());
+            true
+        });
+        let bind = self.nodes.get(&ask.node) != Some(&ask.origin);
+        if bind {
+            self.nodes.insert(ask.node, ask.origin.clone());
+        }
+        Ok(Planned {
+            bind,
+            fetch: !ask.candidates.is_empty(),
+        })
     }
 
     /// The picture a place names, once per place and address.

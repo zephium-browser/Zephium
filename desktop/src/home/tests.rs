@@ -285,6 +285,7 @@ fn all_searches_except_instant_answers_are_maps() {
     }
     let host = idle_host();
     let start = MapStart {
+        custom_template: String::new(),
         map: MapId(1),
         search: SearchId(1),
         window: 1,
@@ -620,15 +621,20 @@ fn only_the_main_window_may_ask_for_home() {
         assert!(!caller_allowed(HOME_POLICY, label), "{label:?}");
     }
     let source = include_str!("../home.rs");
-    let commands: Vec<&str> = source.split("#[tauri::command]").skip(1).collect();
-    assert_eq!(commands.len(), 7);
-    for command in commands {
-        let body = &command[..command.find("\n}\n").unwrap()];
-        assert!(
-            body.contains("authorize(&caller, HOME_POLICY,") || body.contains("home_intent("),
-            "{body}"
-        );
+    for (module, expected) in [(source, 9), (include_str!("reading.rs"), 3)] {
+        let commands: Vec<&str> = module.split("#[tauri::command]").skip(1).collect();
+        assert_eq!(commands.len(), expected);
+        for command in commands {
+            let body = &command[..command.find("\n}\n").unwrap()];
+            assert!(
+                body.contains("authorize(&caller, HOME_POLICY,")
+                    || body.contains("home_intent(")
+                    || body.contains("open_target(&caller, &app, &shell,"),
+                "{body}"
+            );
+        }
     }
+    assert!(source.contains("if !authorize(caller, HOME_POLICY, \"home_open_target\") {"));
     assert!(source.contains("if !authorize(caller, HOME_POLICY, name) {"));
     assert_eq!(source.matches("CallerPolicy::").count(), 1);
 }
@@ -732,6 +738,7 @@ fn a_malformed_request_names_no_search_and_no_entry() {
 fn a_private_search_asks_the_driver_for_a_private_map() {
     for private in [false, true] {
         let request = map_request(&MapStart {
+            custom_template: String::new(),
             map: MapId(7),
             search: SearchId(9),
             window: 1,
@@ -1266,4 +1273,57 @@ fn colour_ignores_transparent_pixels_and_blends_the_dominant_bin() {
         Some("#2a5279")
     );
     assert!(crate::raster::dominant_colour(&rgba[..4]).is_none());
+}
+
+#[test]
+fn profile_cache_replays_the_original_glance_until_its_profile_is_retired() {
+    use zephium_core::{
+        ports::store::Store,
+        profiles::ProfileKind,
+        session::{PersistedProfile, SessionState},
+    };
+    use zephium_map::{destinations::DestinationId, glance::glance, Doc, DocLimits, PageKey};
+    use zephium_map_driver::Memo;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(zephium_store::SqliteStore::open(dir.path()).unwrap());
+    let profile = ProfileId::from(1);
+    store.save_session(SessionState {
+        profiles: vec![PersistedProfile {
+            id: profile,
+            kind: ProfileKind::Default,
+            name: "Test".into(),
+        }],
+        ..Default::default()
+    });
+    assert!(store.flush());
+    let host = idle_host();
+    let memo = ProfileMemo {
+        profile,
+        store: store.clone(),
+        memory: host.memo(profile),
+        host: Arc::downgrade(&host),
+    };
+    assert!(memo
+        .destination_cache(&ProfileId::from(2).to_string())
+        .is_none());
+    let cache = memo.destination_cache(&profile.to_string()).unwrap();
+    let url = tauri::Url::parse("https://example.org/article?private=query").unwrap();
+    let id = DestinationId::from_key(&PageKey::from_url(&url).unwrap());
+    let doc = Doc::from_html(&url, b"<title>Example</title><meta name='description' content='First edition'><meta property='og:image' content='/private.jpg'>", None, DocLimits::GLANCE).unwrap();
+    cache.remember_glance(&id, 0, &glance(&doc));
+    assert!(store.flush());
+    let (at, read) = cache.glance(&id).unwrap();
+    assert_eq!(read.text.as_deref(), Some("First edition"));
+    assert!(read.picture.is_none());
+    assert_eq!(cache.glance(&id).unwrap().0, at);
+    let bytes = store
+        .map_glance(
+            profile,
+            u64::from_str_radix(id.as_str(), 16).unwrap().to_be_bytes(),
+        )
+        .unwrap()
+        .glance;
+    assert!(!String::from_utf8(bytes).unwrap().contains("private"));
+    HostPort(host.clone()).forget_profile(profile);
+    assert!(cache.glance(&id).is_none());
 }

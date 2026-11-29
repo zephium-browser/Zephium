@@ -10,9 +10,10 @@ use zephium_core::ids::{ProfileId, SpaceId, WindowId};
 use zephium_core::ports::engine::PageHtml;
 use zephium_core::search::SearchEngine;
 
-/// A search whose words read as a map at high confidence.
+/// The map drawn for a search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapKind {
+    Destinations,
     Place,
     Compare,
 }
@@ -28,6 +29,7 @@ pub enum MapRefusal {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapStart {
+    pub custom_template: String,
     pub map: MapId,
     pub search: SearchId,
     pub window: WindowId,
@@ -58,8 +60,47 @@ pub trait HomeMaps: Send + Sync {
     fn forget_profile(&self, profile: ProfileId);
 }
 
+type ResolveDestination =
+    dyn Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)> + Send + Sync;
+type HeldIcon = dyn Fn(MapId, &str, &[u8]) + Send + Sync;
+pub(crate) struct MapServices {
+    pub(crate) held_icon: Box<HeldIcon>,
+    pub(crate) store: std::sync::Weak<zephium_store::SqliteStore>,
+    pub(crate) destination: Box<ResolveDestination>,
+}
 #[derive(Clone)]
-pub struct HomeMapsAttachment(pub Arc<dyn HomeMaps>);
+pub struct HomeMapsAttachment {
+    pub(crate) maps: Arc<dyn HomeMaps>,
+    pub(crate) services: Option<Arc<MapServices>>,
+}
+
+impl HomeMapsAttachment {
+    pub fn new(maps: Arc<dyn HomeMaps>) -> Self {
+        Self {
+            maps,
+            services: None,
+        }
+    }
+    pub fn with_cache(
+        maps: Arc<dyn HomeMaps>,
+        held_icon: impl Fn(MapId, &str, &[u8]) + Send + Sync + 'static,
+        cache: &Arc<zephium_store::SqliteStore>,
+        destination: impl Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        Self {
+            maps,
+            services: Some(Arc::new(MapServices {
+                held_icon: Box::new(held_icon),
+                store: Arc::downgrade(cache),
+                destination: Box::new(destination),
+            })),
+        }
+    }
+}
+
 impl fmt::Debug for HomeMapsAttachment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("HomeMapsAttachment")
@@ -337,6 +378,7 @@ pub enum HomeCommand {
     /// A page the map offers, at the address the host resolved for it;
     /// none when the map offers no page there.
     OpenPage {
+        background: bool,
         search: SearchId,
         slot: u8,
         entry: String,

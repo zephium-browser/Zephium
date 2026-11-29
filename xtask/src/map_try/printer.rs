@@ -55,6 +55,17 @@ impl Printer {
         counts: Counts,
     ) -> Vec<String> {
         match change {
+            Change::Destinations {
+                destinations, more, ..
+            } => vec![format!("Destinations  {}  more={more}", destinations.len())],
+            Change::Glance { glance, .. } => vec![format!(
+                "Glance  facts={}  readable={}",
+                glance.facts.len(),
+                glance.readable
+            )],
+            Change::GlanceFailed { failure, .. } => {
+                vec![format!("Glance failed  {}", failure_text(*failure))]
+            }
             Change::FirstLayer {
                 official,
                 social,
@@ -169,6 +180,7 @@ pub(super) fn refusal(reason: StartRefusal) -> &'static str {
 
 pub(super) fn failure_text(failure: Failure) -> &'static str {
     match failure {
+        Failure::Offline => "offline",
         Failure::Cancelled => "cancelled",
         Failure::Blocked => "access blocked",
         Failure::Challenge => "site requires a challenge",

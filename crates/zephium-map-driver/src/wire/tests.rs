@@ -546,6 +546,7 @@ fn cached_glance_fields_and_facts_are_checked_at_projection() {
             Fact::Duration { seconds: u32::MAX },
             Fact::InStock(true),
         ],
+        icon: None,
         picture: Some(Url::parse("https://user:secret@example.com/photo").unwrap()),
         readable: true,
     });
@@ -553,4 +554,28 @@ fn cached_glance_fields_and_facts_are_checked_at_projection() {
     assert!(!projected.picture);
     assert_eq!(projected.author.unwrap().len(), 80);
     assert_eq!(projected.facts, [MapFact::InStock { value: true }]);
+}
+
+#[test]
+fn cached_glance_replays_metadata_without_restoring_a_network_target() {
+    let doc = Doc::from_html(&Url::parse("https://acme.com/shop").unwrap(),
+        br#"<title>Book</title><meta name="description" content="A field guide"><meta property="og:image" content="/cover.jpg"><script type="application/ld+json">{"@type":"Product","offers":{"price":"12.50","priceCurrency":"USD"}}</script>"#,
+        None, DocLimits::GLANCE).unwrap();
+    let mut wire = MapGlance::from(&zephium_map::glance::glance(&doc));
+    assert!(wire.picture);
+    assert!(matches!(wire.facts.first(), Some(MapFact::Price { .. })));
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    assert!(bytes.len() <= 4096 && !bytes.windows(3).any(|w| w == b"://"));
+    let cached = serde_json::from_slice::<MapGlance>(&bytes)
+        .unwrap()
+        .cached(1_800_000_000)
+        .unwrap();
+    assert!(cached.picture.is_none());
+    wire.picture = false;
+    assert_eq!(MapGlance::from(&cached), wire);
+    wire.facts.push(MapFact::Rating {
+        tenths: 51,
+        count: None,
+    });
+    assert!(wire.cached(1_800_000_000).is_none());
 }

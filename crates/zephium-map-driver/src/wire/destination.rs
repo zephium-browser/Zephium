@@ -177,3 +177,69 @@ impl From<&Glance> for MapGlance {
         }
     }
 }
+
+impl MapGlance {
+    pub fn cached(self, at: u64) -> Option<Glance> {
+        use zephium_map::glance::{Currency, Date, Decimal};
+        if self.facts.len() > 6 {
+            return None;
+        }
+        let facts = self
+            .facts
+            .into_iter()
+            .map(|fact| {
+                Some(match fact {
+                    MapFact::Price { amount, currency } => Fact::Price {
+                        amount: Decimal::parse(&amount)?,
+                        currency: Currency::parse(&currency)?,
+                    },
+                    MapFact::PriceRange {
+                        low,
+                        high,
+                        currency,
+                    } if low.parse::<f64>().ok()? <= high.parse::<f64>().ok()? => {
+                        Fact::PriceRange {
+                            low: Decimal::parse(&low)?,
+                            high: Decimal::parse(&high)?,
+                            currency: Currency::parse(&currency)?,
+                        }
+                    }
+                    MapFact::Rating { tenths, count } if tenths <= 50 => {
+                        Fact::Rating { tenths, count }
+                    }
+                    MapFact::Duration { seconds } if (1..=48 * 3600).contains(&seconds) => {
+                        Fact::Duration { seconds }
+                    }
+                    MapFact::Date { which, date } => Fact::Date {
+                        which: which.into(),
+                        date: Date::parse(&date, which.into(), at)?,
+                    },
+                    MapFact::Location { value } => Fact::Location(zephium_map::shown(&value, 80)?),
+                    MapFact::Author { value } => Fact::Author(zephium_map::shown(&value, 80)?),
+                    MapFact::Version { value } => Fact::Version(zephium_map::shown(&value, 80)?),
+                    MapFact::InStock { value } => Fact::InStock(value),
+                    _ => return None,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Glance {
+            title: self.title.as_deref().and_then(shown),
+            site: self.site.as_deref().and_then(shown),
+            text: self.text.as_deref().and_then(shown),
+            text_source: self.text_source.into(),
+            published: match self.published {
+                Some(date) => Some(Date::parse(&date, DateFact::Published, at)?),
+                None => None,
+            },
+            author: self
+                .author
+                .as_deref()
+                .and_then(|name| zephium_map::shown(name, 80)),
+            kind: self.kind.map(Into::into),
+            facts,
+            icon: None,
+            picture: None,
+            readable: self.readable,
+        })
+    }
+}

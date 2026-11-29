@@ -66,6 +66,36 @@ impl SearchEngine {
         navigation::is_allowed(&url).then_some(url)
     }
 
+    pub fn next_results(self, query: &str, duck_offset: Option<u8>) -> Option<Url> {
+        let mut url = self.search(query)?;
+        let (key, value) = match self {
+            Self::Google => ("start", 10),
+            Self::Bing => ("first", 11),
+            Self::Brave => ("offset", 1),
+            Self::DuckDuckGo => {
+                let offset = duck_offset.filter(|offset| (1..=100).contains(offset))?;
+                let mut html = Url::parse("https://html.duckduckgo.com/html/").ok()?;
+                html.set_query(url.query());
+                url = html;
+                ("s", offset)
+            }
+            Self::Custom => return None,
+        };
+        url.query_pairs_mut().append_pair(key, &value.to_string());
+        Some(url)
+    }
+
+    pub fn is_next_results(self, query: &str, url: &Url) -> bool {
+        let offset = if self == Self::DuckDuckGo {
+            url.query_pairs()
+                .find(|(k, _)| k == "s")
+                .and_then(|(_, v)| v.parse().ok())
+        } else {
+            None
+        };
+        self.next_results(query, offset).as_ref() == Some(url)
+    }
+
     /// The built-in engine whose results page `url` is, judged by host and
     /// path: a consent, sign-in or regional host is no engine's results.
     pub fn of_results_url(url: &Url) -> Option<Self> {
@@ -352,6 +382,28 @@ pub fn interleave_bookmarks<T>(mut bookmarks: Vec<(u16, T)>, pages: Vec<(u16, T)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_engine_continuation_is_admitted() {
+        for engine in [
+            SearchEngine::Google,
+            SearchEngine::Brave,
+            SearchEngine::Bing,
+            SearchEngine::DuckDuckGo,
+        ] {
+            let mut next = engine.next_results("c++ guide", Some(15)).unwrap();
+            assert!(engine.is_next_results("c++ guide", &next));
+            assert!(!engine.is_next_results("other", &next));
+            next.query_pairs_mut().append_pair("redirect", "elsewhere");
+            assert!(!engine.is_next_results("c++ guide", &next));
+        }
+        assert!(SearchEngine::DuckDuckGo
+            .next_results("guide", Some(101))
+            .is_none());
+        assert!(SearchEngine::Custom
+            .next_results("guide", Some(10))
+            .is_none());
+    }
 
     #[test]
     fn a_results_page_is_for_a_search_only_when_it_asks_the_same_words() {
