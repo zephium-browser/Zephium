@@ -317,12 +317,6 @@ impl Shell {
         };
         call.validate()?;
         self.publish_current_session();
-        if !self
-            .store
-            .flush_until(std::time::Instant::now() + DESK_STORE_TIMEOUT)
-        {
-            return Err(WorkError::Unavailable);
-        }
         let WorkEnvironmentReply::Applied { snapshot, .. } =
             self.desk_environment(profile, call)?
         else {

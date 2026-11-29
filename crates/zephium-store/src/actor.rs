@@ -2534,18 +2534,26 @@ fn actor(
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
                 use zephium_core::work::environment::WorkEnvironmentCall;
                 use zephium_core::work::port::WorkRequest;
-                let composer_space = match request.as_ref() {
+                let required_space = match request.as_ref() {
                     WorkRequest::Environment {
                         call:
                             WorkEnvironmentCall::ComposerRead { space }
-                            | WorkEnvironmentCall::ComposerSave { space, .. },
+                            | WorkEnvironmentCall::ComposerSave { space, .. }
+                            | WorkEnvironmentCall::Command {
+                                intent:
+                                    zephium_core::work::environment::WorkEnvironmentIntent::Create {
+                                        space,
+                                        ..
+                                    },
+                                ..
+                            },
                         space_available,
                         ..
                     } => Some((*space, *space_available)),
                     _ => None,
                 };
-                // The session mailbox can already attest a newly created composer scope.
-                let pending_composer_owner = composer_space.is_some_and(|(space, available)| {
+                // A new desk or composer may belong to a scope in the session mailbox.
+                let pending_scope_owner = required_space.is_some_and(|(space, available)| {
                     available
                         && pending.as_ref().is_some_and(|save| {
                             save.state.profiles.iter().any(|owner| owner.id == profile)
@@ -2558,7 +2566,7 @@ fn actor(
                 });
                 // Startup tidying judges Spaces by the session, so it must
                 // see the latest one.
-                let session_bound = composer_space.is_some()
+                let session_bound = required_space.is_some()
                     || matches!(
                         request.as_ref(),
                         zephium_core::work::port::WorkRequest::Desk {
@@ -2570,7 +2578,7 @@ fn actor(
                             ..
                         }
                     );
-                let result = if !hub.knows(profile) && !pending_composer_owner {
+                let result = if !hub.knows(profile) && !pending_scope_owner {
                     Err(zephium_core::work::WorkError::ProfileUnavailable)
                 } else if session_bound && !flush(&mut hub, &mut pending) {
                     Err(zephium_core::work::WorkError::Unavailable)

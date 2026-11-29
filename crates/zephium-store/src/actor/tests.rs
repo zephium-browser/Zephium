@@ -5185,6 +5185,27 @@ fn unknown_profile_composer_cannot_flush_a_pending_space_owned_by_another_profil
     });
 }
 
+#[test]
+fn desk_create_cannot_flush_a_pending_space_owned_by_another_profile() {
+    use zephium_core::work::{
+        environment::{WorkEnvironmentCall, WorkEnvironmentIntent},
+        port::WorkRequest,
+        WorkCommandId,
+    };
+    unknown_profile_leaves_pending_session_unflushed(|space| WorkRequest::Environment {
+        call: WorkEnvironmentCall::Command {
+            command: WorkCommandId::generate(),
+            intent: WorkEnvironmentIntent::Create {
+                space,
+                title: "Foreign".into(),
+            },
+        },
+        space_available: true,
+        browser_available: false,
+        note_available: false,
+    });
+}
+
 fn unknown_profile_leaves_pending_session_unflushed(
     request: impl FnOnce(SpaceId) -> zephium_core::work::port::WorkRequest,
 ) {

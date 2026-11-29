@@ -3618,7 +3618,10 @@ fn showing_home_creates_and_projects_one_desk_for_the_space() {
         port::{WorkReply, WorkRequest},
     };
 
-    let (_directory, mut shell, _, _, seen) = durable_home_shell(Ok(MapKind::Place));
+    let (mut shell, _, _, seen) = home_shell_with_store(
+        Ok(MapKind::Place),
+        Arc::new(zephium_store::SqliteStore::in_memory().unwrap()),
+    );
     let first_space = shell.windows.focused().unwrap().space;
     let first_desk = shell.items_snapshot().unwrap().selected_desk_id.unwrap();
     let set_home = |mode: HomeMode| Command::SetAppSetting {

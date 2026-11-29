@@ -53,8 +53,7 @@ fn time_counts_while_zephium_is_in_front_and_reaches_the_store_on_the_tick() {
 
 #[test]
 fn sleep_stops_the_clock_and_work_counts_apart_from_sites() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(super::work_pane::desk_store(&directory));
+    let store = Arc::new(super::work_pane::desk_store());
     let (mut shell, _engine, screen) = setup_with(store.clone());
     shell.handle(Command::Bootstrap);
     let id = active_id(&screen);

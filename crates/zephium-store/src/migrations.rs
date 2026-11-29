@@ -54,12 +54,14 @@ pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Resul
         integrate_legacy_profile_v14(conn)?;
         return apply(conn, migrations);
     }
+    let mut reference = None;
     for m in migrations.iter().filter(|m| m.version > current) {
         let tx = conn.transaction()?;
         (m.up)(&tx)?;
         tx.pragma_update(None, "user_version", m.version)?;
         tx.commit()?;
-        validate_manifest(conn, migrations, m.version)?;
+        let expected = expected_prefix(migrations, m.version, &mut reference)?;
+        verify_schema(conn, expected)?;
     }
     Ok(())
 }
@@ -203,9 +205,11 @@ fn validate_manifest(
     migrations: &[Migration],
     version: i64,
 ) -> rusqlite::Result<()> {
-    let actual = schema_manifest(conn)?;
-    let expected = expected_manifest(migrations, version)?;
-    if actual != expected {
+    verify_schema(conn, expected_manifest(migrations, version)?)
+}
+
+fn verify_schema(conn: &Connection, expected: Vec<SchemaObject>) -> rusqlite::Result<()> {
+    if schema_manifest(conn)? != expected {
         return Err(invalid_schema(
             "database sqlite_schema does not match the claimed migration version",
         ));
@@ -216,6 +220,14 @@ fn validate_manifest(
 fn expected_manifest(
     migrations: &[Migration],
     version: i64,
+) -> rusqlite::Result<Vec<SchemaObject>> {
+    expected_prefix(migrations, version, &mut None)
+}
+
+fn expected_prefix(
+    migrations: &[Migration],
+    version: i64,
+    cursor: &mut Option<(Connection, i64)>,
 ) -> rusqlite::Result<Vec<SchemaObject>> {
     let family = if std::ptr::eq(migrations.as_ptr(), META.as_ptr()) {
         1
@@ -236,17 +248,21 @@ fn expected_manifest(
         return Ok(manifest);
     }
 
-    let mut reference = Connection::open_in_memory()?;
+    if cursor.is_none() {
+        *cursor = Some((Connection::open_in_memory()?, 0));
+    }
+    let (reference, previous) = cursor.as_mut().expect("reference initialized");
     for migration in migrations
         .iter()
-        .filter(|migration| migration.version <= version)
+        .filter(|migration| migration.version > *previous && migration.version <= version)
     {
         let tx = reference.transaction()?;
         (migration.up)(&tx)?;
         tx.pragma_update(None, "user_version", migration.version)?;
         tx.commit()?;
     }
-    let manifest = schema_manifest(&reference)?;
+    *previous = version;
+    let manifest = schema_manifest(reference)?;
     cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

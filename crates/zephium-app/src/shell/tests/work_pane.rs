@@ -4,19 +4,15 @@ use zephium_ipc::WorkPaneLayout;
 
 type LayoutSink = Arc<Mutex<Option<LayoutState>>>;
 
-pub(super) fn desk_store(directory: &tempfile::TempDir) -> FakeStore {
+pub(super) fn desk_store() -> FakeStore {
     FakeStore {
         desk_delegate_session: true,
-        desk_delegate: Some(Arc::new(
-            zephium_store::SqliteStore::open(directory.path()).unwrap(),
-        )),
+        desk_delegate: Some(Arc::new(zephium_store::SqliteStore::in_memory().unwrap())),
         ..Default::default()
     }
 }
 
-fn setup_with_layout_sink(
-    directory: &tempfile::TempDir,
-) -> (Shell, Arc<FakeEngine>, Screen, LayoutSink) {
+fn setup_with_layout_sink() -> (Shell, Arc<FakeEngine>, Screen, LayoutSink) {
     let engine = Arc::new(FakeEngine::default());
     let layouts: LayoutSink = Arc::new(Mutex::new(None));
     let screen: Screen = Arc::new(Mutex::new(ItemsState {
@@ -34,7 +30,7 @@ fn setup_with_layout_sink(
     let (sink, layout_sink) = (screen.clone(), layouts.clone());
     let mut shell = Shell::new(
         engine.clone(),
-        Arc::new(desk_store(directory)),
+        Arc::new(desk_store()),
         Arc::new(FakeChrome),
         Box::new(move |p| match p {
             Projection::Layout(l) => *layout_sink.lock().unwrap() = Some(l),
@@ -86,9 +82,25 @@ fn rect() -> Rect {
 }
 
 #[test]
+fn creating_a_desk_does_not_depend_on_unrelated_flushes() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let (mut shell, _, _) = setup();
+    let store = Arc::new(desk_store());
+    shell.store = store.clone();
+    shell.handle(Command::Bootstrap);
+    enter_desk(&mut shell);
+    *store.flush_result.lock().unwrap() = Some(false);
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::Create {
+            title: "Desk".into()
+        }),
+        DeskResponseV1::Selected { .. }
+    ));
+}
+
+#[test]
 fn a_space_tab_floats_in_the_pane_above_full_window_work_chrome() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -155,8 +167,7 @@ fn a_space_tab_floats_in_the_pane_above_full_window_work_chrome() {
 
 #[test]
 fn a_url_target_opens_an_unfocused_space_tab_in_the_pane() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -198,8 +209,7 @@ fn a_url_target_opens_an_unfocused_space_tab_in_the_pane() {
 
 #[test]
 fn hiding_the_pane_closes_a_page_it_opened_but_keeps_a_space_tab() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, _engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, _engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -238,8 +248,7 @@ fn hiding_the_pane_closes_a_page_it_opened_but_keeps_a_space_tab() {
 
 #[test]
 fn the_pane_is_cleared_by_return_page_switch_and_tab_close() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -300,8 +309,7 @@ fn the_pane_is_cleared_by_return_page_switch_and_tab_close() {
 
 #[test]
 fn work_shortcuts_address_the_pane_tab_instead_of_the_hidden_browse_tab() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -364,8 +372,7 @@ fn work_shortcuts_address_the_pane_tab_instead_of_the_hidden_browse_tab() {
 
 #[test]
 fn a_modal_prompt_removes_the_pane_page_from_the_stage_but_keeps_the_pane() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, engine, screen, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let first = active_id(&screen);
     navigate_and_commit(&mut shell, first, "example.com");
@@ -394,8 +401,7 @@ fn a_modal_prompt_removes_the_pane_page_from_the_stage_but_keeps_the_pane() {
 #[test]
 fn a_desk_switch_retires_owned_preview_and_refuses_late_show() {
     use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, _, _, layouts) = setup_with_layout_sink(&directory);
+    let (mut shell, _, _, layouts) = setup_with_layout_sink();
     shell.handle(Command::Bootstrap);
     let prior = enter_desk(&mut shell);
     let target = || WorkPaneTarget::Url("https://example.com/".into());

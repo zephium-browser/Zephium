@@ -1903,9 +1903,7 @@ fn private_notification_grants_survive_unavailable_refresh_and_protect_only_thei
 
 #[test]
 fn minimized_work_pane_keeps_the_presented_native_page_awake() {
-    let directory = tempfile::tempdir().unwrap();
-    let (mut shell, engine, screen) =
-        setup_with(Arc::new(super::work_pane::desk_store(&directory)));
+    let (mut shell, engine, screen) = setup_with(Arc::new(super::work_pane::desk_store()));
     shell.handle(Command::Bootstrap);
     let pane_tab = active_id(&screen);
     navigate_and_commit(&mut shell, pane_tab, "pane.example");
