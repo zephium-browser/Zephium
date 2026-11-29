@@ -1,97 +1,97 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { ToolHostProps } from "$session/tool-drafts.svelte";
-  import { taskSession } from "$domain/tasks";
-  import { surface as browser } from "$domain/surface";
+  import type { PanelHostProps } from "../tool-views";
   import { tabs } from "$domain/tabs";
-  import { loadTasks, setTaskPageView, type TaskScope } from "$features/tasks";
+  import * as tools from "$session/tools.svelte";
+  import { loadTasksHost, loadTasksTool, type TasksModel } from "$features/tasks";
   import LazyView from "$shared/ui/LazyView";
   import Icon from "$shared/ui/Icon";
   import Menu, { type MenuEntry } from "$shared/ui/Menu";
-  import { ArrowDown01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
+  import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import ToolFrame from "../ToolFrame.svelte";
 
-  let props: ToolHostProps = $props();
+  let props: PanelHostProps = $props();
 
-  // The host owns the session's lifetime so the frame's search field, filters
-  // and footer read the same state the list is drawn from.
-  let session = $state.raw(untrack(() => taskSession(props.profile, "sidebar")));
+  // The host owns the model so the frame's title, search and More menu read the
+  // same state the list is drawn from. The place is kept in the tool's filter.
+  type Host = Awaited<ReturnType<typeof loadTasksHost>>;
+  let host = $state.raw<Host | null>(null);
+  let model = $state.raw<TasksModel | null>(null);
   $effect(() => {
     const owner = props.profile;
     return untrack(() => {
-      const current = taskSession(owner, "sidebar");
-      session = current;
-      void current.start(props.state.query);
-      return () => current.stop();
+      let current: TasksModel | null = null;
+      let live = true;
+      void loadTasksHost().then((loaded) => {
+        if (!live) return;
+        host = loaded;
+        current = new loaded.TasksModel(owner, {
+          place: loaded.readPlace(props.state.filter),
+          query: props.state.query,
+          onplace: (place) => props.edit({ filter: loaded.writePlace(place) }),
+        });
+        model = current;
+        void current.start();
+      });
+      return () => {
+        live = false;
+        current?.dispose();
+        model = null;
+      };
     });
   });
 
   $effect(() => {
     const value = props.state.query;
-    untrack(() => {
-      if (value !== session.query) session.search(value);
-    });
+    untrack(() => model?.search(value));
   });
 
-  // The page a task can reopen. Only a committed address is worth keeping; a
-  // blank tab has nothing to return to.
-  let page = $derived(tabs.activeTab());
-  let capturable = $derived(
-    page?.url && /^https?:\/\//iu.test(page.url) ? { url: page.url, title: page.title } : null,
-  );
+  const expanded = $derived(tools.isExpanded());
+  const toggle = () => (expanded ? tools.fold() : tools.expand());
 
-  const SCOPES = ["inbox", "today", "upcoming", "all", "completed"];
-  let scope = $derived(
-    SCOPES.includes(props.state.filter) ? (props.state.filter as TaskScope) : "today",
-  );
+  let places = $derived(host && model ? host.navMenu(model) : []);
+  let more = $derived.by<MenuEntry[]>(() => {
+    if (!model) return [];
+    const entries: MenuEntry[] = [
+      { kind: "item", id: "p:done", label: m.tasks_place_done() },
+      { kind: "item", id: "p:trash", label: m.tasks_place_trash() },
+    ];
+    const kind = model.place.kind;
+    if (expanded && (kind === "project" || kind === "area")) {
+      entries.push({ kind: "separator" });
+      entries.push({ kind: "item", id: "l:list", label: m.tasks_view_list() });
+      entries.push(
+        kind === "project"
+          ? { kind: "item", id: "l:board", label: m.tasks_view_board() }
+          : { kind: "item", id: "l:timeline", label: m.tasks_view_timeline() },
+      );
+    }
+    return entries;
+  });
 
-  const SCOPE_LABEL: Record<TaskScope, () => string> = {
-    inbox: m.task_scope_inbox,
-    today: m.task_scope_today,
-    upcoming: m.task_scope_upcoming,
-    all: m.task_scope_all,
-    completed: m.task_scope_completed,
-  };
-
-  let scopeEntries: MenuEntry[] = $derived(
-    SCOPES.map((value) => ({
-      kind: "item",
-      id: value,
-      label: SCOPE_LABEL[value as TaskScope](),
-      checked: !session.trash && scope === value,
-    })),
-  );
-
-  let overflow: MenuEntry[] = $derived([
-    {
-      kind: "item",
-      id: "trash",
-      label: session.trash ? m.resource_show_active() : m.resource_show_trash(),
-      icon: Delete02Icon,
-    },
-  ]);
-
-  async function expand() {
-    if (!(await session.flush())) return;
-    const destination = taskSession(props.profile, "page");
-    destination.selectedId = session.selectedId;
-    destination.query = props.state.query;
-    destination.captureDraft = session.captureDraft;
-    destination.captureContext = session.captureContext;
-    session.captureDraft = "";
-    session.captureContext = null;
-    setTaskPageView(
-      { scope, list: session.listId, trashed: session.trash, board: false },
-      props.profile,
-    );
-    void browser.open("tasks");
-    // The full page is the same tasks, so the panel does not stay open behind it.
-    props.onclose();
+  function choose(id: string) {
+    if (!host || !model) return;
+    if (id === host.INBOX_ID) {
+      tools.open("inbox");
+      return;
+    }
+    if (props.state.query) props.edit({ query: "" });
+    model.go(host.placeOf(id));
   }
 
   function act(id: string) {
-    if (id === "trash") session.showTrash(!session.trash);
+    if (!model) return;
+    if (id === "p:done") model.go({ kind: "done" });
+    else if (id === "p:trash") model.go({ kind: "trash" });
+    else if (id === "l:list" || id === "l:board" || id === "l:timeline")
+      model.layout = id.slice(2) as TasksModel["layout"];
+  }
+
+  function focusSearch() {
+    document
+      .querySelector<HTMLInputElement>('.shared-tool[data-tool="tasks"] .shared-tool-search input')
+      ?.focus();
   }
 </script>
 
@@ -99,8 +99,9 @@
   {...props}
   caption={false}
   scrolls={false}
-  onexpand={expand}
-  more={overflow}
+  sheet={{ expanded, toggle }}
+  canCompose={!!model}
+  {more}
   moreLabel={m.task_more()}
   onmore={act}
   searchLabel={m.tool_search_tasks()}
@@ -108,46 +109,41 @@
   onsearchdismiss={() => props.edit({ query: "" })}
 >
   {#snippet heading()}
-    <!--
-      The title is the scope. One control instead of a name and a band of
-      segments underneath it, which in this column is most of the chrome.
-    -->
+    <!-- The title is the place: one control instead of a name and a band of tabs under it. -->
     <Menu
-      label={m.task_scope()}
-      entries={scopeEntries}
+      label={m.tasks_view_as()}
+      entries={places}
       side="bottom"
       align="start"
       triggerClass="task-scope"
-      onselect={(id) => {
-        if (session.trash) session.showTrash(false);
-        props.edit({ filter: id });
-      }}
+      onselect={choose}
     >
       {#snippet trigger()}<span
-          >{session.trash ? m.resource_show_trash() : SCOPE_LABEL[scope]()}</span
+          >{host && model ? host.placeTitle(model) : m.tasks_place_today()}</span
         ><Icon icon={ArrowDown01Icon} size={13} />{/snippet}
     </Menu>
   {/snippet}
-  <LazyView
-    loader={loadTasks}
-    loadingLabel={m.panel_loading()}
-    failureLabel={m.panel_load_failed()}
-    retryLabel={m.panel_retry()}
-    >{#snippet children(Tasks)}<Tasks
-        {session}
-        {scope}
-        page={session.trash ? null : capturable}
-        compact
-        query={props.state.query}
-        composing={props.state.composing}
-        oncomposed={() => props.edit({ composing: false })}
-      />{/snippet}</LazyView
-  >
+  {#if model}{@const tool = model}<LazyView
+      loader={loadTasksTool}
+      loadingLabel={m.panel_loading()}
+      failureLabel={m.panel_load_failed()}
+      retryLabel={m.panel_retry()}
+      >{#snippet children(Tasks)}<Tasks
+          model={tool}
+          sheet={expanded}
+          composing={props.state.composing}
+          privateWindow={tabs.profile()?.kind === "incognito"}
+          oncompose={(open: boolean) => props.edit({ composing: open })}
+          onsearch={focusSearch}
+          oninbox={() => tools.open("inbox")}
+          onexpand={() => tools.expand()}
+        />{/snippet}</LazyView
+    >{/if}
 </ToolFrame>
 
 <style>
-  /* One edge runs down the panel: the scope's title, the search glass, the
-     composer's plus and every row's check start at the same inset. */
+  /* One edge runs down the panel: the place's title, the search glass, the
+     composer and every row's check start at the same inset. */
   :global(.shared-tool[data-tool="tasks"] .shared-tool-header) {
     gap: 4px;
     padding-inline: 18px 12px;
@@ -164,8 +160,6 @@
     padding: 0 10px 0 11px;
   }
 
-  /* The tool's name and its scope are one control, as wide as its words: a
-     title rather than a band across the header, with the actions at the end. */
   :global(.task-scope) {
     display: flex;
     align-items: center;

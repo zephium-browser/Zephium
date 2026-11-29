@@ -7,7 +7,7 @@ const handlers = [
   ["bookmarks/components/BookmarksPanel.svelte", "event", "onkeydown", "finishRename"],
   ["work/components/AreaNode.svelte", "event", "onkeydown", "commit()"],
   ["work/components/compare/Compare.svelte", "event", "onkeydown", "commit(cell)"],
-  ["tasks/components/TaskSubtasks.svelte", "event", "onkeydown", "field?.focus"],
+  ["tasks/components/detail/TaskSubtasks.svelte", "event", "onkeydown", "field?.focus"],
 ] as const;
 
 for (const [file, kind, name, contains] of handlers) {

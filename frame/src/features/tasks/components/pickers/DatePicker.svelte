@@ -29,9 +29,9 @@
     shiftMonth,
     weekStart,
     weekdayNames,
-  } from "../lib/task-calendar";
-  import { timeLabel } from "../lib/task-sections";
-  import { parseTime } from "../lib/task-language";
+    parseTime,
+    timeLabel,
+  } from "../../lib/calendar";
 
   let {
     due,
@@ -42,6 +42,7 @@
     clearLabel = m.task_due_clear(),
     trigger,
     onselect,
+    open = $bindable(false),
   }: {
     due: string | null;
     time?: string | null;
@@ -52,9 +53,9 @@
     clearLabel?: string;
     trigger: Snippet<[{ props: Record<string, unknown> }]>;
     onselect: (day: string | null, time: string | null) => void;
+    open?: boolean;
   } = $props();
 
-  let open = $state(false);
   let triggerElement = $state<HTMLButtonElement | null>(null);
   let material = $state<"opaque" | undefined>();
   const starts = weekStart();

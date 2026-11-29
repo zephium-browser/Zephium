@@ -8,6 +8,7 @@
     label,
     size = "regular",
     disabled = false,
+    pending = false,
     tabindex = -1,
     ontoggle,
   }: {
@@ -16,9 +17,12 @@
     /** Already carries the state, so a reader hears what the box means. */
     label: string;
     disabled?: boolean;
+    /** A write is on its way: the box dims until native answers, and never ticks early. */
+    pending?: boolean;
     tabindex?: number;
-    ontoggle: (next: TaskStatus) => void;
+    ontoggle: () => void;
   } = $props();
+  let closed = $derived(status === "done" || status === "cancelled");
 </script>
 
 <!--
@@ -30,16 +34,22 @@
   type="button"
   class="task-check"
   role="checkbox"
-  aria-checked={status === "done"}
+  aria-checked={closed}
   aria-label={label}
   title={label}
   data-status={status}
   data-size={size}
+  data-pending={pending || undefined}
+  aria-busy={pending || undefined}
   {disabled}
   {tabindex}
-  onclick={() => ontoggle(status === "done" ? "ready" : "done")}
+  onclick={() => {
+    if (!pending) ontoggle();
+  }}
 >
-  {#if status === "done"}<span class="mark" aria-hidden="true"
+  {#if status === "cancelled"}<span class="dash" aria-hidden="true"></span>{:else if closed}<span
+      class="mark"
+      aria-hidden="true"
       ><Icon icon={Tick02Icon} size={size === "small" ? 10 : 12} strokeWidth={2.6} /></span
     >{:else if status === "running" || status === "waiting" || status === "needs_you"}<span
       class="state"
@@ -85,6 +95,10 @@
     opacity: 0.5;
   }
 
+  .task-check[data-pending] {
+    opacity: 0.6;
+  }
+
   .task-check:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 3px;
@@ -110,13 +124,37 @@
     border-color: var(--color-lit-hover);
   }
 
-  /* Something is working on it: a filled centre, held still. A list that
-     animates forever is a list nobody can read. */
+  /* An agent is working on it: the ring breathes, slowly enough to read past.
+     A hidden panel draws nothing, so it costs nothing there. */
+  .task-check[data-status="running"] {
+    border-color: var(--color-state-running);
+    animation: task-breathe 2.4s var(--ease-in-out) infinite;
+  }
+
   .task-check[data-status="running"] .state {
-    width: 7px;
-    height: 7px;
-    border-radius: 2px;
-    background: var(--color-on-control-strong);
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-state-running);
+  }
+
+  @keyframes task-breathe {
+    50% {
+      border-color: color-mix(in srgb, var(--color-state-running) 35%, transparent);
+    }
+  }
+
+  .dash {
+    width: 8px;
+    height: 1.5px;
+    border-radius: var(--radius-capsule);
+    background: currentcolor;
+  }
+
+  .task-check[data-status="cancelled"] {
+    background: var(--color-fill-strong);
+    border-color: transparent;
+    color: var(--color-muted);
   }
 
   /* The one place a task list earns colour: it stopped and needs a person. */
@@ -153,7 +191,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .mark {
+    .mark,
+    .task-check[data-status="running"] {
       animation: none;
     }
   }
