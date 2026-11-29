@@ -5,10 +5,12 @@
   import type { SpaceView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
   import { favicons } from "$domain/favicons";
+  import { preferences } from "$domain/preferences";
+  import AreaGlyph from "$shared/ui/AreaGlyph";
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
-  import SpaceGlyph from "./SpaceGlyph.svelte";
-  import { spaceKeys } from "../lib/space-keys";
+  import { useAreas } from "../lib/sessions.svelte";
+  import { TYPE_AHEAD_MS, typeAheadMatch } from "../lib/type-ahead";
 
   let {
     spaces,
@@ -19,6 +21,7 @@
     failed = false,
     onedit,
     onnew,
+    keysOf = () => null,
   }: {
     spaces: SpaceView[];
     active: string | null;
@@ -30,13 +33,23 @@
     onchoose: (id: string) => void;
     onedit: (space: SpaceView, rename?: boolean) => void;
     onnew: () => void;
+    /** The keys that select the area at an index, as the menu bar shows them. */
+    keysOf?: (index: number) => string | null;
   } = $props();
+
+  // With the task layer on, each row says what waits there; off, the counts stay away.
+  const counted = $derived(preferences.enabled("tasks"));
+  const areas = useAreas(() => counted);
+  const countsOf = (id: string) => (counted ? areas.current?.find(id)?.counts : undefined);
+  const openWords = (count: number) =>
+    count === 1 ? m.area_open_tasks_one() : m.area_open_tasks({ count: String(count) });
 
   let list = $state<HTMLElement>();
   let held = $state<{ id: string; pointerId: number; from: number; y: number; to: number } | null>(
     null,
   );
   let moved = $state(false);
+  const here = $derived(spaces.find((space) => space.id === active) ?? null);
 
   // Holding Control names the key of every row, as a menu's alternates appear.
   let ctrl = $state(false);
@@ -113,15 +126,65 @@
     onchoose(id);
   }
 
-  function keydown(event: KeyboardEvent, index: number) {
-    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-    event.preventDefault();
-    event.stopPropagation();
+  // The list is one menu: the arrows, Home and End move along it, letters find a
+  // name, and Option with an arrow carries the row instead.
+  const items = () => [...(list?.querySelectorAll<HTMLElement>("[data-switch-item]") ?? [])];
+  function focusItem(at: number) {
+    const all = items();
+    if (all.length) all[(at + all.length) % all.length]!.focus();
+  }
+
+  let typed = "";
+  let typedAt = 0;
+  function typeAhead(key: string, from: number) {
+    const now = performance.now();
+    typed = now - typedAt > TYPE_AHEAD_MS ? key : typed + key;
+    typedAt = now;
+    const at = typeAheadMatch(
+      spaces.map((space) => space.name),
+      typed,
+      from,
+    );
+    if (at >= 0) focusItem(at);
+  }
+
+  function reorderKey(event: KeyboardEvent, index: number) {
     const id = spaces[index]!.id;
     if (event.key === "ArrowUp" && index > 0) void tabs.reorderSpace(id, spaces[index - 1]!.id);
     if (event.key === "ArrowDown" && index < spaces.length - 1)
       void tabs.reorderSpace(id, spaces[index + 2]?.id ?? null);
   }
+
+  function keydown(event: KeyboardEvent) {
+    const all = items();
+    const at = all.indexOf(event.currentTarget as HTMLElement);
+    if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (at >= 0 && at < spaces.length) reorderKey(event, at);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (step || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusItem(step ? at + step : event.key === "Home" ? 0 : all.length - 1);
+    } else if (event.key.length === 1 && event.key !== " " && !event.isComposing) {
+      event.preventDefault();
+      typeAhead(event.key, Math.min(at, spaces.length - 1));
+    }
+  }
+
+  // Opened, the list starts on the area shown, so the arrows begin from there.
+  $effect(() => {
+    if (!open || !list) return;
+    const target = list.querySelector<HTMLElement>('[data-switch-item][aria-checked="true"]');
+    const frame = requestAnimationFrame(() => {
+      if (!list?.contains(document.activeElement)) target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
 </script>
 
 <div
@@ -133,8 +196,9 @@
 >
   {#each spaces as space, index (space.id)}
     {@const current = space.id === active}
-    {@const keys = spaceKeys(index)}
+    {@const keys = keysOf(index)}
     {@const shown = Math.min(space.tabs, 3)}
+    {@const counts = countsOf(space.id)}
     <div
       role="presentation"
       class="switch-row"
@@ -155,17 +219,23 @@
         type="button"
         role="menuitemradio"
         class="ui-menu-item switch-pick"
+        data-switch-item
         aria-checked={current}
         aria-keyshortcuts={keys ?? undefined}
         onpointerdown={(event) => down(event, space.id, index)}
         onpointermove={move}
         onpointerup={up}
         onlostpointercapture={cancel}
-        onkeydown={(event) => keydown(event, index)}
+        onkeydown={keydown}
         onclick={(event) => choose(event, space.id)}
       >
-        <SpaceGlyph icon={space.icon} color={space.color} size={16} />
+        <AreaGlyph icon={space.icon} color={space.color} size={16} />
         <span class="switch-name">{space.name}</span>
+        {#if counts && counts.needs_you > 0}<span class="switch-needs" aria-hidden="true"
+          ></span><span class="switch-said">{m.area_needs_you()}</span>{/if}
+        {#if counts && counts.open > 0}<span class="switch-open" aria-hidden="true"
+            >{counts.open}</span
+          ><span class="switch-said">{openWords(counts.open)}</span>{/if}
         <span class="switch-tail">
           {#if shown > 0}<span class="switch-stack" aria-hidden="true"
               >{#each { length: shown }, at (at)}{@const ref = space.previews[at] ?? null}<span
@@ -197,12 +267,25 @@
     type="button"
     role="menuitem"
     class="ui-menu-item switch-new"
+    data-switch-item
     aria-disabled={making || undefined}
+    onkeydown={keydown}
     onclick={() => !making && onnew()}
   >
     <Icon icon={Add01Icon} size={16} strokeWidth={1.8} />
     <span class="switch-name">{m.space_new()}</span>
   </button>
+  {#if here}<button
+      type="button"
+      role="menuitem"
+      class="ui-menu-item switch-new"
+      data-switch-item
+      onkeydown={keydown}
+      onclick={() => onedit(here)}
+    >
+      <Icon icon={PencilEdit02Icon} size={15} />
+      <span class="switch-name">{m.area_edit_current({ name: here.name })}</span>
+    </button>{/if}
   {#if failed}<p class="switch-error" role="alert">{m.space_new_failed()}</p>{/if}
 </div>
 
@@ -275,6 +358,34 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     line-height: 18px;
+  }
+
+  /* What waits in the area: a warm point when something needs you, and the
+     count of its open tasks in the quiet ink of the keys. */
+  .switch-needs {
+    flex: none;
+    inline-size: 6px;
+    block-size: 6px;
+    margin-inline-start: -4px;
+    border-radius: 50%;
+    background: var(--color-warning);
+  }
+
+  .switch-open {
+    flex: none;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Said to assistive technology alongside the marks it stands for. */
+  .switch-said {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* The stack and the keys share one place; holding Control swaps them. */

@@ -1,4 +1,4 @@
-/* A space's hue: `--space-hue` fills a point of it, `--space-ink` draws a
+/* An area's hue: `--space-hue` fills a point of it, `--space-ink` draws a
    glyph in it, dark enough to read on light glass and light enough on dark.
    Graphite is no hue at all: its glyphs keep the column's own ink. */
 [data-space-hue] {
