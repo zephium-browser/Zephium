@@ -94,6 +94,7 @@ pub(in crate::hub) fn run(db: &mut Connection, profile: ProfileId, call: Call) -
         }
         Call::Links(task) => Reply::Links(github::links(&tx, &task.to_string())?.into_iter().map(|l| l.item).collect()),
         Call::Receipt(cmd) => receipt(&tx, &cmd)?.unwrap_or(Reply::Applied),
+        Call::CommitGithub(change) => github::commit(&tx, profile, *change)?,
         Call::Commit(commit) => commit_tasks(&tx, profile, *commit)?,
     };
     if !matches!(reply, Reply::Error(_)) {
@@ -159,7 +160,11 @@ fn receipt(tx: &Connection, cmd: &ResourceCommand) -> Sql<Option<Reply>> {
     Ok(Some(Reply::Resource(Box::new(response))))
 }
 
-fn commit_tasks(tx: &Transaction, profile: ProfileId, commit: TaskCommit) -> Sql<Reply> {
+pub(in crate::hub) fn commit_tasks(
+    tx: &Transaction,
+    profile: ProfileId,
+    commit: TaskCommit,
+) -> Sql<Reply> {
     let TaskCommit {
         command,
         writes,

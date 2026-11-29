@@ -266,7 +266,7 @@ pub enum GithubCallV1 {
         flow: ResourceId,
     },
     MarkRead {
-        thread: String,
+        item: ResourceId,
     },
     Merge {
         item: ResourceId,
@@ -302,11 +302,6 @@ impl GithubCallV1 {
                 option,
                 ..
             } => valid_generation(&InboxId::Durable(*item), generation) && valid_key(option, 128),
-            Self::MarkRead { thread } => {
-                !thread.is_empty()
-                    && thread.len() <= 64
-                    && thread.bytes().all(|b| b.is_ascii_digit())
-            }
             _ => true,
         }
     }
@@ -515,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn durable_answers_and_notification_threads_require_valid_identifiers() {
+    fn durable_answers_and_mark_read_require_valid_item_identifiers() {
         for generation in ["", "0", "01", "-1", "1-2", "18446744073709551616"] {
             assert!(!InboxCallV1::Answer {
                 item: InboxId::Durable(1.into()),
@@ -524,14 +519,15 @@ mod tests {
             }
             .validate());
         }
-        for (thread, valid) in [
-            ("1".into(), true),
-            ("9".repeat(64), true),
-            ("9".repeat(65), false),
-            ("1/2".into(), false),
-            (String::new(), false),
+        let id = ResourceId::generate();
+        let call: GithubCallV1 =
+            serde_json::from_value(json!({"kind":"mark_read","item":id})).unwrap();
+        assert_eq!(call, GithubCallV1::MarkRead { item: id });
+        for bad in [
+            json!({"kind":"mark_read","thread":"123"}),
+            json!({"kind":"mark_read","item":"../1"}),
         ] {
-            assert_eq!(GithubCallV1::MarkRead { thread }.validate(), valid);
+            assert!(serde_json::from_value::<GithubCallV1>(bad).is_err());
         }
     }
 

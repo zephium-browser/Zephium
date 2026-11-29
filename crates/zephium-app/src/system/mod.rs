@@ -31,6 +31,10 @@ impl ProfileSystem<'_> {
         if !call.validate() {
             return Err(ResourceError::Invalid);
         }
+        let incoming = matches!(
+            call,
+            SystemStoreCall::Tasks(zephium_core::ports::store::TaskStoreCall::CommitGithub(_))
+        );
         let lost = if matches!(
             call,
             SystemStoreCall::Tasks(zephium_core::ports::store::TaskStoreCall::Commit(_))
@@ -47,7 +51,12 @@ impl ProfileSystem<'_> {
                 let _ = tx.send(value);
             }),
         );
-        match rx.recv_timeout(Duration::from_secs(5)).map_err(|_| lost)? {
+        let reply = if incoming {
+            rx.recv().map_err(|_| ResourceError::Unavailable)?
+        } else {
+            rx.recv_timeout(Duration::from_secs(5)).map_err(|_| lost)?
+        };
+        match reply {
             SystemStoreReply::Error(e) => Err(e),
             v => Ok(v),
         }

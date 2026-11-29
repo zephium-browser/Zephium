@@ -163,7 +163,7 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     let n50 = objects(&db);
     migrations::apply(&mut db, migrations::PROFILE).unwrap();
     let n51 = objects(&db);
-    assert_eq!((n50, n51), (271, 281));
+    assert_eq!((n50, n51), (271, 283));
     assert!(matches!(
         areas::run(
             &mut db,
@@ -449,36 +449,37 @@ fn github_queue_coalesces_fields_and_refuses_stale_settlement() {
         .unwrap();
     let link = github::links(&tx, &task).unwrap().pop().unwrap().id;
     tx.commit().unwrap();
-    let gh = github::Database(&mut db);
-    let update = github::RemoteUpdate {
-        node: Some("issue-node"),
-        title: "Merge",
+    let update = zephium_core::ports::store::GithubSnapshot {
+        node: Some("issue-node".into()),
+        title: "Merge".into(),
         state: GithubState::Closed,
-        state_reason: Some("completed"),
+        state_reason: Some("completed".into()),
         draft: false,
         author: None,
-        remote_updated: "2026-11-29",
-        last_comment: Some("comment-node"),
+        remote_updated: "2026-11-29".into(),
+        last_comment: Some("comment-node".into()),
         synced_ms: 10,
     };
-    assert!(gh.update(&link, &update).unwrap());
+    assert!(github::update(&db, &link, &update).unwrap());
     assert_eq!(
-        gh.sync_state(&link)
+        github::Database(&mut db)
+            .sync_state(&link)
             .unwrap()
             .unwrap()
             .last_comment
             .as_deref(),
         Some("comment-node")
     );
-    assert!(!gh
-        .update(
-            &link,
-            &github::RemoteUpdate {
-                synced_ms: 9,
-                ..update
-            }
-        )
-        .unwrap());
+    assert!(!github::update(
+        &db,
+        &link,
+        &zephium_core::ports::store::GithubSnapshot {
+            synced_ms: 9,
+            ..update
+        }
+    )
+    .unwrap());
+    let gh = github::Database(&mut db);
     assert!(gh.enqueue(&link, GithubField::Title, "first", 5).unwrap());
     let old = gh.pending(5, 1).unwrap().pop().unwrap();
     assert!(gh.enqueue(&link, GithubField::Title, "second", 5).unwrap());
@@ -506,6 +507,216 @@ fn github_queue_coalesces_fields_and_refuses_stale_settlement() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn github_inbound_rolls_back_late_failures_and_deduplicates_after_activity_pruning() {
+    use zephium_core::{
+        github::GithubState,
+        ports::store::{GithubSnapshot, IncomingGithubChange, TaskStoreCall, TaskWrite},
+        tasks::reducer::{Outcome, Settlement, TaskEffect, TaskSnapshot},
+    };
+    let mut db = fixture();
+    seed(&db, 1, "open", true, None, "", false);
+    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    let task = ResourceId::from(1);
+    let url = "https://github.com/owner/repo/issues/2";
+    let tx = db.transaction().unwrap();
+    task_links::add(&tx, &task.to_string(), url, None)
+        .unwrap()
+        .unwrap();
+    tx.commit().unwrap();
+    let link = github::links(&db, &task.to_string()).unwrap().remove(0);
+    let record = get(&db, &task.to_string()).unwrap().unwrap();
+    let original_title = record.draft.title.clone();
+    let mut draft = record.draft;
+    draft.title = "Renamed".into();
+    let actor = ActivityActor::GitHub {
+        login: "mira".into(),
+    };
+    let change = || IncomingGithubChange {
+        task,
+        link: ResourceId::parse(&link.id).unwrap(),
+        expected_updated: None,
+        expected_comment: None,
+        expected_synced: None,
+        snapshot: GithubSnapshot {
+            node: Some("N".into()),
+            title: "Renamed".into(),
+            state: GithubState::Open,
+            state_reason: None,
+            draft: false,
+            author: Some("mira".into()),
+            remote_updated: "2026-11-29T11:00:00Z".into(),
+            last_comment: Some("C".into()),
+            synced_ms: 12,
+        },
+        write: Some(TaskWrite {
+            expected: Some(record.revision.clone()),
+            reminder: None,
+            finished_turn: None,
+            outcome: Outcome {
+                settlement: Settlement::Immediate,
+                next: TaskSnapshot {
+                    id: task,
+                    draft: draft.clone(),
+                    github: vec![link.item.clone()],
+                },
+                effects: vec![TaskEffect::Disarm],
+                activity: vec![ActivityEntry {
+                    actor: actor.clone(),
+                    at: 12,
+                    kind: ActivityKind::GithubEvent {
+                        event: GithubEventKind::Renamed,
+                    },
+                }],
+            },
+        }),
+        comments: vec![(
+            "C".into(),
+            ActivityEntry {
+                actor: actor.clone(),
+                at: 11,
+                kind: ActivityKind::GithubComment {
+                    author: "mira".into(),
+                    body: "body".into(),
+                    url: format!("{url}#issuecomment-1"),
+                },
+            },
+        )],
+    };
+    let mut malformed = change();
+    malformed.comments[0].0 = "invalid/node".into();
+    assert!(!Call::Tasks(TaskStoreCall::CommitGithub(Box::new(malformed))).validate());
+    let mut echo = change();
+    echo.write
+        .as_mut()
+        .unwrap()
+        .outcome
+        .effects
+        .push(TaskEffect::GithubWrite {
+            field: zephium_core::github::GithubField::Title,
+        });
+    assert!(!Call::Tasks(TaskStoreCall::CommitGithub(Box::new(echo))).validate());
+    let run = |db: &mut Connection, change| {
+        coordination::run(db, 1.into(), TaskStoreCall::CommitGithub(Box::new(change)))
+    };
+    db.execute(
+        "UPDATE user_resources SET task_pickup_ms=42 WHERE id=?1",
+        [task.to_string()],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TEMP TRIGGER fail_cursor BEFORE UPDATE ON github_links BEGIN SELECT RAISE(ABORT,'injected'); END").unwrap();
+    assert!(run(&mut db, change()).is_err());
+    let counts = |db: &Connection| {
+        db.query_row("SELECT (SELECT count(*) FROM task_activity WHERE actor='github'), (SELECT count(*) FROM github_seen_comments), task_pickup_ms FROM user_resources",[],|r| Ok((r.get::<_,u32>(0)?,r.get::<_,u32>(1)?,r.get::<_,Option<i64>>(2)?))).unwrap()
+    };
+    let current = get(&db, &task.to_string()).unwrap().unwrap();
+    assert_eq!(
+        (current.revision, current.draft.title),
+        (record.revision.clone(), original_title)
+    );
+    assert_eq!(counts(&db), (0, 0, Some(42)));
+    assert_eq!(
+        github::links(&db, &task.to_string()).unwrap()[0].synced_at,
+        None
+    );
+    db.execute_batch("DROP TRIGGER fail_cursor").unwrap();
+    let mut stale = change();
+    stale.write.as_mut().unwrap().expected = Some("999".into());
+    assert!(matches!(
+        run(&mut db, stale).unwrap(),
+        Reply::Error(ResourceError::Conflict)
+    ));
+    let mut wrong_task = change();
+    wrong_task.task = ResourceId::from(2);
+    assert!(matches!(
+        run(&mut db, wrong_task).unwrap(),
+        Reply::Error(ResourceError::NotFound)
+    ));
+    assert_eq!(counts(&db), (0, 0, Some(42)));
+
+    assert!(matches!(
+        run(&mut db, change()).unwrap(),
+        Reply::Committed(..)
+    ));
+    let applied = get(&db, &task.to_string()).unwrap().unwrap();
+    assert_eq!(
+        applied.revision,
+        (record.revision.parse::<u64>().unwrap() + 1).to_string()
+    );
+    assert_eq!(applied.draft.title, "Renamed");
+    assert_eq!(counts(&db), (2, 1, None));
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM task_activity WHERE actor_ref='mira' AND actor='github'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert!(
+        matches!(run(&mut db,change()).unwrap(),Reply::Resource(r) if matches!(*r, ResourceResponse::Acknowledged))
+    );
+    let mut obsolete = change();
+    obsolete.snapshot.title = "Stale".into();
+    assert!(matches!(
+        run(&mut db, obsolete).unwrap(),
+        Reply::Error(ResourceError::Conflict)
+    ));
+
+    db.execute("DELETE FROM task_activity WHERE kind='github_comment'", [])
+        .unwrap();
+    let mut overlap = change();
+    overlap.expected_updated = Some(overlap.snapshot.remote_updated.clone());
+    overlap.expected_synced = Some(12);
+    overlap.expected_comment = Some("C".into());
+    overlap.snapshot.remote_updated = "2026-11-29T12:00:00Z".into();
+    overlap.snapshot.synced_ms = 13;
+    let write = overlap.write.as_mut().unwrap();
+    write.expected = Some(applied.revision.clone());
+    write.outcome.activity.clear();
+    write.outcome.effects.clear();
+    assert!(matches!(run(&mut db, overlap).unwrap(), Reply::Applied));
+    assert_eq!(
+        get(&db, &task.to_string()).unwrap().unwrap().revision,
+        applied.revision
+    );
+    assert_eq!(counts(&db), (1, 1, None));
+    assert_eq!(
+        github::links(&db, &task.to_string()).unwrap()[0].synced_at,
+        Some(13)
+    );
+    db.execute("DELETE FROM user_resources WHERE id=?1", [task.to_string()])
+        .unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM github_seen_comments", [], |r| r
+            .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn notification_lookup_refuses_unrelated_sources_and_malformed_keys() {
+    let mut db = fixture();
+    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    let item = ResourceId::from(42);
+    for (source, key) in [
+        ("system", "gh:12:2026-11-29T11:00:00Z"),
+        ("github", "gh:../12:2026-11-29T11:00:00Z"),
+        ("github", "gh::2026-11-29T11:00:00Z"),
+        ("github", "gh:12:invalidZ"),
+        ("github", "other:12:2026-11-29T11:00:00Z"),
+    ] {
+        db.execute("INSERT OR REPLACE INTO inbox_items(id,kind,revision,body,dedupe,state,created_ms) VALUES(?1,'update',1,?2,?3,'open',1)",
+            params![item.to_string(),serde_json::json!({"source":{"kind":source}}).to_string(),key]).unwrap();
+        assert_eq!(
+            github::Database(&mut db).notification_thread(item).unwrap(),
+            None
+        );
+    }
 }
 
 #[test]

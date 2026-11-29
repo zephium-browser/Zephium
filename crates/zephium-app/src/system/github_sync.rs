@@ -9,7 +9,9 @@ use zephium_core::{
         AnswerClass, GroupKey, InboxDraft, InboxEffect, InboxKind, InboxOption, InboxSource,
         OptionLabel, Recommendation, RecommendedBy, Tone,
     },
-    ports::store::{SystemStoreCall, SystemStoreReply},
+    ports::store::{
+        GithubSnapshot, IncomingGithubChange, SystemStoreCall, SystemStoreReply, TaskStoreCall,
+    },
     resources::{ResourceContent, TaskField},
     tasks::{
         reducer::{self, Actor, TaskChange, TaskEffect, TaskSnapshot},
@@ -28,7 +30,7 @@ use zephium_ipc::system::{
     GithubPausedReasonV1 as Paused, GithubReplyV1 as Reply, GithubStatusV1 as Status,
 };
 use zephium_store::{
-    github::{Account, AccountState, Database, PendingWrite, RemoteUpdate, SyncState},
+    github::{Account, AccountState, Database, PendingWrite, SyncState},
     SqliteStore,
 };
 
@@ -43,21 +45,6 @@ struct Link {
     task: ResourceId,
     view: GithubLinkView,
     sync: SyncState,
-}
-
-/// The store owner commits this revision, its effects and the link cursor in one transaction.
-pub trait RemoteCommit: Send + Sync {
-    fn commit(&self, profile: ProfileId, change: RemoteTaskChange<'_>) -> Result<(), Error>;
-}
-pub struct RemoteTaskChange<'a> {
-    pub task: TaskSnapshot,
-    pub revision: String,
-    pub effects: Vec<TaskEffect>,
-    pub activity: Vec<ActivityEntry>,
-    pub comments: Vec<(String, ActivityEntry)>,
-    pub link: &'a GithubLinkView,
-    pub expected_updated: Option<&'a str>,
-    pub snapshot: RemoteUpdate<'a>,
 }
 
 pub struct MergeConfirmation {
@@ -79,7 +66,6 @@ impl MergeConfirmation {
 pub struct GithubSync {
     profile: ProfileId,
     store: Arc<SqliteStore>,
-    commit: Arc<dyn RemoteCommit>,
     api: Api,
     auth: Auth,
     client_id: Option<String>,
@@ -94,15 +80,10 @@ pub struct GithubSync {
     etag: Option<String>,
 }
 impl GithubSync {
-    pub fn native(
-        profile: ProfileId,
-        store: Arc<SqliteStore>,
-        commit: Arc<dyn RemoteCommit>,
-    ) -> Result<Self, Error> {
+    pub fn native(profile: ProfileId, store: Arc<SqliteStore>) -> Result<Self, Error> {
         Ok(Self::new(
             profile,
             store,
-            commit,
             Arc::new(zephium_github::transport::Http::new()?),
             Arc::new(zephium_github::auth::NativeVault),
             option_env!("ZEPHIUM_GITHUB_CLIENT_ID").map(str::to_owned),
@@ -112,7 +93,6 @@ impl GithubSync {
     pub fn new(
         profile: ProfileId,
         store: Arc<SqliteStore>,
-        commit: Arc<dyn RemoteCommit>,
         transport: Arc<dyn Transport>,
         vault: Arc<dyn Vault>,
         client_id: Option<String>,
@@ -120,7 +100,6 @@ impl GithubSync {
         Self {
             profile,
             store,
-            commit,
             api: Api::new(transport),
             auth: Auth::new(profile, vault),
             client_id,
@@ -294,7 +273,7 @@ impl GithubSync {
                 }
                 self.cancel_device();
             }
-            Call::MarkRead { thread } => self.mark_read(&thread).await?,
+            Call::MarkRead { item } => self.mark_read(item).await?,
             Call::Merge { .. } => return Err(Error::Forbidden),
             Call::ImportGh => {
                 let expected = self.account().await?.user_id;
@@ -568,7 +547,6 @@ impl GithubSync {
     async fn apply(&self, link: &Link, remote: Remote, policy: TitlePolicy) -> Result<(), Error> {
         let store = self.store.clone();
         let profile = self.profile;
-        let commit = self.commit.clone();
         let (task, view, last, updated, prior_reason) = (
             link.task,
             link.view.clone(),
@@ -576,20 +554,27 @@ impl GithubSync {
             link.sync.remote_updated.clone(),
             link.sync.state_reason.clone(),
         );
-        tokio::task::spawn_blocking(move || {
-            let shared: SharedStore = store.clone();
+        let changed = tokio::task::spawn_blocking(move || {
+            let shared: SharedStore = store;
             let sys = ProfileSystem {
                 store: &shared,
                 profile,
             };
-            let snap = remote_snapshot(&remote, last.as_deref());
+            if let Some(previous) = &updated {
+                let stamp = |v: &str| v.parse::<jiff::Timestamp>().map_err(|_| Error::Invalid);
+                if stamp(&remote.updated)? < stamp(previous)? {
+                    return Err(Error::Invalid);
+                }
+            }
+            let synced_ms = now_ms().max(view.synced_at.unwrap_or_default().saturating_add(1));
             let new_comments = unseen_comments(&remote, last.as_deref());
             let candidate = policy == TitlePolicy::Remote
                 || remote.title != view.title
                 || Some(remote.state) != view.state
                 || remote.reason != prior_reason
                 || !new_comments.is_empty();
-            if candidate {
+            let mut comments = Vec::new();
+            let write = if candidate {
                 let record = sys
                     .record(&task.to_string())
                     .map_err(|_| Error::Unavailable)?;
@@ -599,13 +584,16 @@ impl GithubSync {
                 if record.trashed || !sys.tasks_enabled() {
                     return Err(Error::Forbidden);
                 }
-                let detail = sys
-                    .detail(&task.to_string())
-                    .map_err(|_| Error::Unavailable)?;
+                let SystemStoreReply::Links(github) = sys
+                    .task_store(TaskStoreCall::Links(task))
+                    .map_err(|_| Error::Unavailable)?
+                else {
+                    return Err(Error::Unavailable);
+                };
                 let mut snapshot = TaskSnapshot {
                     id: task,
                     draft: record.draft,
-                    github: detail.github.into_iter().map(|l| l.item).collect(),
+                    github,
                 };
                 if !snapshot.github.contains(&view.item) {
                     return Err(Error::NotFound);
@@ -626,7 +614,7 @@ impl GithubSync {
                 let mut effects = Vec::new();
                 let pending = view.synced_at.is_some() && snapshot.draft.title != view.title;
                 let cx = reducer::Context {
-                    now: snap.synced_ms,
+                    now: synced_ms,
                     today: super::today(),
                     rules: &rules,
                     ai_enabled: zephium_core::preferences::ai_enabled(|k| sys.store.app_setting(k)),
@@ -707,55 +695,75 @@ impl GithubSync {
                     });
                     effects.push(TaskEffect::CreateInbox(Box::new(draft)));
                 }
-                let mut comments = Vec::with_capacity(new_comments.len());
+                comments.reserve(new_comments.len());
                 for c in new_comments {
-                    let author = c.author.as_ref().map_or("ghost", |a| &a.login);
-                    comments.push((
-                        c.id.clone(),
-                        ActivityEntry {
-                            actor: ActivityActor::GitHub {
-                                login: author.into(),
-                            },
-                            at: c
-                                .created_at
-                                .parse::<jiff::Timestamp>()
-                                .map_err(|_| Error::Invalid)?
-                                .as_millisecond(),
-                            kind: ActivityKind::GithubComment {
-                                author: author.into(),
-                                body: c.body_text.clone(),
-                                url: c.url.clone(),
-                            },
-                        },
-                    ));
+                    comments.push((c.id.clone(), comment_activity(c)?));
                 }
-                if !activity.is_empty() || !effects.is_empty() || !comments.is_empty() {
-                    return commit.commit(
-                        profile,
-                        RemoteTaskChange {
-                            task: snapshot,
-                            revision: record.revision,
-                            effects,
-                            activity,
-                            comments,
-                            link: &view,
-                            expected_updated: updated.as_deref(),
-                            snapshot: snap,
-                        },
-                    );
+                Some(super::tasks::task_write(
+                    Some(record.revision),
+                    reducer::Outcome {
+                        next: snapshot,
+                        effects,
+                        activity,
+                        settlement: reducer::Settlement::Immediate,
+                    },
+                ))
+            } else {
+                None
+            };
+            let last_comment = remote
+                .comments
+                .last()
+                .map(|c| c.id.clone())
+                .or_else(|| last.clone());
+            let change = IncomingGithubChange {
+                task,
+                link: ResourceId::parse(&view.id).ok_or(Error::Invalid)?,
+                expected_updated: updated,
+                expected_comment: last,
+                expected_synced: view.synced_at,
+                snapshot: GithubSnapshot {
+                    node: Some(remote.node),
+                    title: remote.title,
+                    state: remote.state,
+                    state_reason: remote.reason,
+                    draft: remote.draft,
+                    author: remote.author,
+                    remote_updated: remote.updated,
+                    last_comment,
+                    synced_ms,
+                },
+                comments,
+                write,
+            };
+            match sys
+                .task_store(TaskStoreCall::CommitGithub(Box::new(change)))
+                .map_err(|e| match e {
+                    zephium_core::resources::ResourceError::NotFound => Error::NotFound,
+                    zephium_core::resources::ResourceError::Invalid => Error::Invalid,
+                    _ => Error::Unavailable,
+                })? {
+                SystemStoreReply::Committed(_, events) => {
+                    for event in events {
+                        EVENTS.publish(profile, event);
+                    }
+                    super::coordinator::wake();
+                    Ok(true)
                 }
+                SystemStoreReply::Applied => Ok(true),
+                SystemStoreReply::Resource(r)
+                    if matches!(*r, zephium_core::resources::ResourceResponse::Acknowledged) =>
+                {
+                    Ok(false)
+                }
+                _ => Err(Error::Unavailable),
             }
-            store
-                .github(profile, move |db| {
-                    db.update(&view.id, &remote_snapshot(&remote, last.as_deref()))
-                })
-                .map_err(|_| Error::Unavailable)?
-                .then_some(())
-                .ok_or(Error::NotFound)
         })
         .await
         .map_err(|_| Error::Unavailable)??;
-        self.changed("synced", Some(&link.view));
+        if changed {
+            self.changed("synced", Some(&link.view));
+        }
         Ok(())
     }
 
@@ -1196,11 +1204,15 @@ impl GithubSync {
         let result = self.refresh(&[link]).await;
         self.observe(result).await
     }
-    pub async fn mark_read(&mut self, thread: &str) -> Result<(), Error> {
+    async fn mark_read(&mut self, item: ResourceId) -> Result<(), Error> {
+        let thread = self
+            .db(move |db| db.notification_thread(item))
+            .await?
+            .ok_or(Error::NotFound)?;
         self.ensure_connected().await?;
         self.wait_for_write().await;
         let token = self.auth.token().await?;
-        let result = self.api.mark_read(&token, thread).await;
+        let result = self.api.mark_read(&token, &thread).await;
         self.next_write = now_ms() + 1000;
         self.observe(result).await
     }
@@ -1316,6 +1328,49 @@ fn remote_state(
     }
     .filter(|s| *s != task)
 }
+fn comment_activity(c: &zephium_github::model::Comment) -> Result<ActivityEntry, Error> {
+    let author = c.author.as_ref().map_or("ghost", |a| &a.login);
+    let mut entry = ActivityEntry {
+        actor: ActivityActor::GitHub {
+            login: author.into(),
+        },
+        at: c
+            .created_at
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| Error::Invalid)?
+            .as_millisecond(),
+        kind: ActivityKind::GithubComment {
+            author: author.into(),
+            body: String::new(),
+            url: c.url.clone(),
+        },
+    };
+    let overhead = serde_json::to_vec(&entry)
+        .map_err(|_| Error::Invalid)?
+        .len();
+    let mut budget = 8192_usize.checked_sub(overhead).ok_or(Error::Invalid)?;
+    let text = &c.body_text[..c.body_text.floor_char_boundary(4096)];
+    let end = text
+        .char_indices()
+        .find_map(|(i, c)| {
+            let escaped = match c {
+                '\n' | '\r' | '\t' | '\x08' | '\x0c' | '"' | '\\' => 2,
+                '\0'..='\x1f' => 6,
+                _ => c.len_utf8(),
+            };
+            if escaped > budget {
+                return Some(i);
+            }
+            budget -= escaped;
+            None
+        })
+        .unwrap_or(text.len());
+    if let ActivityKind::GithubComment { body, .. } = &mut entry.kind {
+        body.push_str(&text[..end]);
+    }
+    Ok(entry)
+}
+
 fn unseen_comments<'a>(
     remote: &'a Remote,
     last: Option<&str>,
@@ -1418,20 +1473,6 @@ fn title_decision(entry: &TitleEntry, remote: &Remote) -> TitleDecision {
         TitleDecision::Conflict
     } else {
         TitleDecision::Write
-    }
-}
-
-fn remote_snapshot<'a>(remote: &'a Remote, last: Option<&'a str>) -> RemoteUpdate<'a> {
-    RemoteUpdate {
-        node: Some(&remote.node),
-        title: &remote.title,
-        state: remote.state,
-        state_reason: remote.reason.as_deref(),
-        draft: remote.draft,
-        author: remote.author.as_deref(),
-        remote_updated: &remote.updated,
-        last_comment: remote.comments.last().map(|c| c.id.as_str()).or(last),
-        synced_ms: now_ms(),
     }
 }
 
@@ -1546,32 +1587,25 @@ mod github_tests {
             }))
         }
     }
-    type Committed = (TaskState, Vec<ActivityEntry>, Vec<TaskEffect>);
-    #[derive(Default)]
-    struct Commits(Mutex<Vec<Committed>>);
-    impl RemoteCommit for Commits {
-        fn commit(&self, _: ProfileId, change: RemoteTaskChange<'_>) -> Result<(), Error> {
-            let ResourceContent::Task { status, .. } = change.task.draft.content else {
-                panic!()
-            };
-            let mut activity = change.activity;
-            activity.extend(change.comments.into_iter().map(|(_, entry)| entry));
-            self.0
-                .lock()
-                .unwrap()
-                .push((status, activity, change.effects));
-            Ok(())
-        }
+    fn fixture(refuse: bool) -> (GithubSync, Arc<Fake>, Arc<Memory>) {
+        store_fixture(SqliteStore::in_memory().unwrap(), refuse)
     }
-    fn fixture(refuse: bool) -> (GithubSync, Arc<Fake>, Arc<Memory>, Arc<Commits>) {
-        let db = Arc::new(SqliteStore::in_memory().unwrap());
+    fn store_fixture(store: SqliteStore, refuse: bool) -> (GithubSync, Arc<Fake>, Arc<Memory>) {
+        let db = Arc::new(store);
         let profile = ProfileId::generate();
         db.save_session(SessionState {
-            profiles: vec![PersistedProfile {
-                id: profile,
-                name: "Test".into(),
-                kind: ProfileKind::Default,
-            }],
+            profiles: vec![
+                PersistedProfile {
+                    id: profile,
+                    name: "Test".into(),
+                    kind: ProfileKind::Default,
+                },
+                PersistedProfile {
+                    id: 2.into(),
+                    name: "Other".into(),
+                    kind: ProfileKind::Named,
+                },
+            ],
             spaces: vec![PersistedSpace {
                 id: 1.into(),
                 profile,
@@ -1594,19 +1628,10 @@ mod github_tests {
             refuse,
         });
         let fake = Arc::new(Fake::default());
-        let commits = Arc::new(Commits::default());
         (
-            GithubSync::new(
-                profile,
-                db,
-                commits.clone(),
-                fake.clone(),
-                vault.clone(),
-                None,
-            ),
+            GithubSync::new(profile, db, fake.clone(), vault.clone(), None),
             fake,
             vault,
-            commits,
         )
     }
     fn link(sync: &GithubSync) -> (ResourceId, ResourceId) {
@@ -1647,7 +1672,7 @@ mod github_tests {
     }
     #[tokio::test]
     async fn person_actions_refuse_unconfigured_stale_or_unconfirmed_requests() {
-        let (mut sync, fake, vault, _) = fixture(false);
+        let (mut sync, fake, vault) = fixture(false);
         assert_eq!(
             sync.person_call(Call::ConnectDevice).await,
             Reply::Error {
@@ -1674,7 +1699,7 @@ mod github_tests {
         ));
         assert!(matches!(
             sync.person_call(Call::MarkRead {
-                thread: "../1".into()
+                item: ResourceId::generate()
             })
             .await,
             Reply::Error { .. }
@@ -1715,8 +1740,88 @@ mod github_tests {
     }
 
     #[tokio::test]
+    async fn mark_read_resolves_only_the_profiles_open_notification_after_restart() {
+        use zephium_core::inbox::InboxId;
+        let dir = tempfile::tempdir().unwrap();
+        let (sync, fake, vault) = store_fixture(SqliteStore::open(dir.path()).unwrap(), false);
+        sync.notification(
+            Notification {
+                thread: "8635".into(),
+                updated: "2026-11-29T11:02:03Z".into(),
+                title: "Review".into(),
+                reason: "mention".into(),
+                item: zephium_core::github::parse("https://github.com/o/r/pull/1").unwrap(),
+            },
+            1.into(),
+            None,
+        )
+        .await
+        .unwrap();
+        let profile = sync.profile;
+        let item = {
+            let shared: SharedStore = sync.store.clone();
+            let sys = ProfileSystem {
+                store: &shared,
+                profile,
+            };
+            let SystemStoreReply::InboxPage { items, .. } = sys
+                .system(SystemStoreCall::InboxPage {
+                    section: Some(InboxKind::Update),
+                    after: None,
+                    limit: 5,
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            let InboxId::Durable(item) = items[0].id else {
+                panic!()
+            };
+            item
+        };
+        drop(sync);
+        let db = Arc::new(SqliteStore::open(dir.path()).unwrap());
+        let mut other = GithubSync::new(2.into(), db.clone(), fake.clone(), vault.clone(), None);
+        assert_eq!(other.mark_read(item).await, Err(Error::NotFound));
+        let mut reopened = GithubSync::new(profile, db, fake.clone(), vault.clone(), None);
+        assert_eq!(
+            reopened.mark_read(ResourceId::generate()).await,
+            Err(Error::NotFound)
+        );
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(vault.read.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            reopened
+                .db(move |db| db.notification_thread(item))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("8635")
+        );
+        fake.push(205, serde_json::Value::Null);
+        assert!(matches!(
+            reopened.person_call(Call::MarkRead { item }).await,
+            Reply::Status { .. }
+        ));
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
+        let shared: SharedStore = reopened.store.clone();
+        let sys = ProfileSystem {
+            store: &shared,
+            profile,
+        };
+        sys.system(SystemStoreCall::CloseInbox {
+            id: item,
+            expected_revision: 1,
+            state: zephium_core::ports::store::InboxClose::Dismissed,
+        })
+        .unwrap();
+        assert_eq!(reopened.mark_read(item).await, Err(Error::NotFound));
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
     async fn idle_has_no_deadline_vault_access_or_transport() {
-        let (mut sync, fake, vault, _) = fixture(false);
+        let (mut sync, fake, vault) = fixture(false);
         assert_eq!(sync.tick(true, false).await, Ok(None));
         assert_eq!(vault.read.load(Ordering::Relaxed), 0);
         assert_eq!(fake.calls.load(Ordering::Relaxed), 0);
@@ -1724,7 +1829,7 @@ mod github_tests {
     #[tokio::test]
     async fn vault_pause_and_401_disarm_until_reconnect() {
         for (refuse, expected) in [(true, Paused::AwaitingApproval), (false, Paused::SignedOut)] {
-            let (mut sync, fake, vault, _) = fixture(refuse);
+            let (mut sync, fake, vault) = fixture(refuse);
             link(&sync);
             fake.push(401, serde_json::Value::Null);
             for _ in 0..3 {
@@ -1740,7 +1845,7 @@ mod github_tests {
     }
     #[tokio::test]
     async fn two_connectivity_failures_park_until_signal() {
-        let (mut sync, fake, _, _) = fixture(false);
+        let (mut sync, fake, _) = fixture(false);
         link(&sync);
         assert!(sync.tick(true, false).await.unwrap().is_some());
         assert_eq!(sync.tick(true, false).await, Ok(None));
@@ -1752,7 +1857,7 @@ mod github_tests {
     }
     #[tokio::test]
     async fn person_outbox_coalesces_titles_keeps_comments_and_expires_old_work() {
-        let (mut sync, fake, _, _) = fixture(false);
+        let (mut sync, fake, _) = fixture(false);
         let (task, id) = link(&sync);
         assert_eq!(
             sync.enqueue(
@@ -1816,9 +1921,30 @@ mod github_tests {
             review_decision: None,
         }
     }
+    #[test]
+    fn github_comments_fit_both_text_and_serialized_activity_limits() {
+        for text in ["a".repeat(8192), "🦊".repeat(2048), "\u{1f}".repeat(8192)] {
+            let c = zephium_github::model::Comment {
+                id: "A".into(),
+                author: None,
+                body_text: text.clone(),
+                created_at: "2026-11-29T11:00:00Z".into(),
+                url: "https://github.com/o/r/issues/1#issuecomment-1".into(),
+            };
+            let entry = comment_activity(&c).unwrap();
+            let ActivityKind::GithubComment { body, .. } = &entry.kind else {
+                panic!()
+            };
+            assert!(text.starts_with(body) && !body.is_empty() && body.len() <= 4096);
+            let size = serde_json::to_vec(&entry).unwrap().len();
+            assert!(size <= 8192);
+            assert!(body.len() == 4096 || size > 8192 - 6);
+        }
+    }
+
     #[tokio::test]
     async fn remote_transitions_comments_and_title_conflicts() {
-        let (sync, _, _, commits) = fixture(false);
+        let (sync, _, _) = fixture(false);
         let (task, _) = link(&sync);
         let mut link = sync.links(Some(task)).await.unwrap().remove(0);
         let mut r = remote();
@@ -1870,16 +1996,41 @@ mod github_tests {
         sync.apply(&link, r, TitlePolicy::IfUnchanged)
             .await
             .unwrap();
-        let changes = commits.0.lock().unwrap();
-        assert!(changes[0]
-            .1
+        let shared: SharedStore = sync.store.clone();
+        let sys = ProfileSystem {
+            store: &shared,
+            profile: sync.profile,
+        };
+        assert!(sys
+            .detail(&task.to_string())
+            .unwrap()
+            .activity
+            .entries
             .iter()
             .any(|a| matches!(a.kind, ActivityKind::GithubComment { .. })));
     }
     #[tokio::test]
+    async fn foreign_profile_cannot_commit_even_a_cursor_only_refresh() {
+        let (sync, fake, vault) = fixture(false);
+        let (task, _) = link(&sync);
+        let link = sync.links(Some(task)).await.unwrap().remove(0);
+        sync.apply(&link, remote(), TitlePolicy::IfUnchanged)
+            .await
+            .unwrap();
+        let synced = sync.links(Some(task)).await.unwrap().remove(0);
+        let other = GithubSync::new(2.into(), sync.store.clone(), fake, vault, None);
+        assert_eq!(
+            other
+                .apply(&synced, remote(), TitlePolicy::IfUnchanged)
+                .await,
+            Err(Error::NotFound)
+        );
+        assert_eq!(sync.links(Some(task)).await.unwrap()[0].view, synced.view);
+    }
+    #[tokio::test]
     async fn running_and_needs_you_get_an_update_instead_of_closing() {
         for state in [TaskState::Running, TaskState::NeedsYou] {
-            let (sync, _, _, commits) = fixture(false);
+            let (sync, _, _) = fixture(false);
             let (task, _) = link(&sync);
             let shared: SharedStore = sync.store.clone();
             let sys = ProfileSystem {
@@ -1909,14 +2060,31 @@ mod github_tests {
             sync.apply(&link, remote(), TitlePolicy::Preserve)
                 .await
                 .unwrap();
-            let calls = commits.0.lock().unwrap();
-            assert_eq!(calls[0].0, state);
-            assert!(calls[0].2.iter().any(|e|matches!(e,TaskEffect::CreateInbox(i) if i.untrusted && i.kind==InboxKind::Update)));
+            assert!(
+                matches!(sys.record(&task.to_string()).unwrap().draft.content, ResourceContent::Task { status, .. } if status == state)
+            );
+            let revision = sys.record(&task.to_string()).unwrap().revision;
+            sync.apply(&link, remote(), TitlePolicy::Preserve)
+                .await
+                .unwrap();
+            assert_eq!(sys.record(&task.to_string()).unwrap().revision, revision);
+            let SystemStoreReply::InboxPage { items, .. } = sys
+                .system(SystemStoreCall::InboxPage {
+                    section: Some(InboxKind::Update),
+                    after: None,
+                    limit: 10,
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(items.len(), 1);
+            assert!(items[0].body.untrusted && items[0].body.task == Some(task));
         }
     }
     #[tokio::test]
     async fn ambiguous_comment_is_held_and_cannot_be_replayed_by_background() {
-        let (mut sync, fake, _, _) = fixture(false);
+        let (mut sync, fake, _) = fixture(false);
         let (task, id) = link(&sync);
         sync.enqueue(&Actor::You, task, id, GithubField::Comment, "comment")
             .await
@@ -1943,7 +2111,7 @@ mod github_tests {
     }
     #[tokio::test]
     async fn refresh_requests_three_batches_for_120_resolved_links() {
-        let (mut sync, fake, vault, _) = fixture(false);
+        let (mut sync, fake, vault) = fixture(false);
         let mut links = Vec::new();
         for n in 1..=120 {
             let id: ResourceId = (n as u128).into();
@@ -1983,27 +2151,19 @@ mod github_tests {
     #[tokio::test]
     async fn title_conflicts_survive_restart_and_both_resolutions_use_fresh_remote() {
         for keep in [Keep::Remote, Keep::Mine] {
-            let (mut sync, fake, _, commits) = fixture(false);
+            let (mut sync, fake, _) = fixture(false);
             let (task, id) = link(&sync);
-            let key = id.to_string();
-            sync.db(move |db| {
-                db.update(
-                    &key,
-                    &RemoteUpdate {
-                        node: Some("N1"),
-                        title: "base",
-                        state: GithubState::Open,
-                        state_reason: None,
-                        draft: false,
-                        author: Some("octo"),
-                        remote_updated: "2026-11-28T00:00:00Z",
-                        last_comment: None,
-                        synced_ms: 1,
-                    },
-                )
-            })
-            .await
-            .unwrap();
+            let initial = sync.links(Some(task)).await.unwrap().remove(0);
+            let base = Remote {
+                title: "base".into(),
+                state: GithubState::Open,
+                reason: None,
+                updated: "2026-11-28T00:00:00Z".into(),
+                ..remote()
+            };
+            sync.apply(&initial, base, TitlePolicy::Preserve)
+                .await
+                .unwrap();
             sync.enqueue(&Actor::You, task, id, GithubField::Title, "mine")
                 .await
                 .unwrap();
@@ -2033,7 +2193,6 @@ mod github_tests {
             let mut reopened = GithubSync::new(
                 sync.profile,
                 sync.store.clone(),
-                commits.clone(),
                 fake.clone(),
                 Arc::new(Memory {
                     read: AtomicUsize::new(0),
@@ -2048,7 +2207,18 @@ mod github_tests {
             match keep {
                 Keep::Remote => {
                     assert!(pending.is_empty());
-                    assert!(!commits.0.lock().unwrap().is_empty());
+                    let shared: SharedStore = reopened.store.clone();
+                    assert_eq!(
+                        ProfileSystem {
+                            store: &shared,
+                            profile: reopened.profile
+                        }
+                        .record(&task.to_string())
+                        .unwrap()
+                        .draft
+                        .title,
+                        "remote"
+                    );
                 }
                 Keep::Mine => {
                     let value = parse_title(&pending[0].value, "", None).unwrap();
