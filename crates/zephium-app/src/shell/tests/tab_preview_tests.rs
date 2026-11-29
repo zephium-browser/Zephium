@@ -44,7 +44,16 @@ fn a_same_url_reload_replaces_a_fresh_frame_and_refuses_the_previous_document() 
     finish(&mut shell, 1, 1);
     assert_eq!(shell.read_tab_preview(window, tab, 1), Some(vec![1]));
 
+    assert_eq!(
+        shell.restore_cover(tab, url).unwrap().preview,
+        Some(vec![1])
+    );
+    assert!(shell
+        .restore_cover(tab, "https://elsewhere.example/")
+        .is_none());
+
     present(&mut shell, 2);
+    assert!(shell.restore_cover(tab, url).unwrap().preview.is_none());
     assert_eq!(engine.tab_preview_completions.lock().unwrap().len(), 1);
     assert!(shell.read_tab_preview(window, tab, 1).is_none());
     present(&mut shell, 3);

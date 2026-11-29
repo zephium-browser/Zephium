@@ -189,6 +189,44 @@ impl TabPreviews {
 }
 
 impl Shell {
+    pub(super) fn restore_cover(
+        &self,
+        id: ItemId,
+        url: &str,
+    ) -> Option<zephium_core::ports::engine::TabRestoreCover> {
+        let tab = self.items.tab(id)?;
+        if tab.url.as_ref()?.as_str() != url || tab.content != zephium_core::item::TabContent::Web {
+            return None;
+        }
+        let profile = self.profile_of_item(id)?;
+        let favicon = self
+            .icon_ref(zephium_ipc::IconSurface::Chrome, tab, Some(profile))
+            .and_then(|key| {
+                let record = self.favicons.icon_values.get(&(profile, key.origin))?;
+                zephium_core::icon::decode_rgba32(&record.encoded)
+            });
+        let navigation = self.tab_preview_navigation(id);
+        let preview = self
+            .windows
+            .focused()
+            .filter(|w| w.profile == profile)
+            .and_then(|w| self.tab_previews.windows.get(&w.id))
+            .and_then(|cache| {
+                cache.0.iter().find(|p| {
+                    p.tab == id
+                        && p.url == url
+                        && navigation.is_none_or(|generation| p.navigation == Some(generation))
+                })
+            })
+            .map(|p| p.bytes.to_vec());
+        Some(zephium_core::ports::engine::TabRestoreCover {
+            url: url.into(),
+            title: zephium_core::item::sanitize_page_title(&tab.title),
+            preview,
+            favicon,
+        })
+    }
+
     pub(super) fn tab_preview_navigation(&self, tab: ItemId) -> Option<NavigationPresentationId> {
         self.presentation
             .pending_presentations

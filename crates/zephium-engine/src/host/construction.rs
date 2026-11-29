@@ -2892,6 +2892,7 @@ impl EngineHost {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             automatic_pip_after_fullscreen: std::cell::RefCell::new(None),
             favicon_watch: Cell::new(0),
+            restore_cover: None,
             #[cfg(target_os = "macos")]
             insecure_autofill: Cell::new(None),
             media_watch: Cell::new((0, false)),

@@ -32,6 +32,7 @@ pub(super) struct PendingPresentation {
 
 #[derive(Default)]
 pub(super) struct PresentationState {
+    pub(super) restoring: std::collections::HashSet<ItemId>,
     pub(super) pending_presentations: std::collections::HashMap<ItemId, PendingPresentation>,
     pub(super) presented_navigations:
         std::collections::HashMap<ItemId, (NavigationPresentationId, String)>,
@@ -105,6 +106,7 @@ impl Shell {
     }
 
     pub(super) fn cancel_pending_presentation(&mut self, id: ItemId) {
+        self.presentation.restoring.remove(&id);
         self.presentation.pending_presentations.remove(&id);
         self.presentation.presented_navigations.remove(&id);
         self.presentation.deferred_first_content_layout.remove(&id);
@@ -464,10 +466,11 @@ impl Shell {
         // content geometry only afterward, on the same ordered native
         // dispatcher used by presentation. Refusal retains the hidden exact
         // obligation and follows the ordinary bounded retry path.
-        if self
-            .presentation
-            .deferred_first_content_layout
-            .contains(&id)
+        if self.presentation.restoring.contains(&id)
+            || self
+                .presentation
+                .deferred_first_content_layout
+                .contains(&id)
         {
             let layout = self.relayout();
             if layout != NativeDispatch::Scheduled {
@@ -489,6 +492,7 @@ impl Shell {
                 self.presentation
                     .presented_navigations
                     .insert(id, (navigation, pending.url.clone()));
+                self.presentation.restoring.remove(&id);
                 self.presentation.deferred_first_content_layout.remove(&id);
                 self.cancel_exact_pending_presentation(id, navigation);
                 self.activate_presented_native_tab(id);

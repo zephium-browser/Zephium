@@ -64,12 +64,16 @@ fn request_key(
     path: &str,
     query: Option<&str>,
 ) -> Option<(WindowId, ItemId, u64)> {
-    if label != super::overlay::PANEL_LABEL
-        || *method != tauri::http::Method::GET
-        || path.len() > MAX_PATH_BYTES
-    {
+    if *method != tauri::http::Method::GET || path.len() > MAX_PATH_BYTES {
         return None;
     }
+    let path = if label == super::MAIN_LABEL {
+        path.strip_prefix("/restore")?
+    } else if label == super::overlay::PANEL_LABEL {
+        path
+    } else {
+        return None;
+    };
     let (window, tab) = path.strip_prefix('/')?.split_once('/')?;
     let window_id = window.parse::<WindowId>().ok()?;
     let tab_id = ItemId::parse(tab)?;
@@ -118,6 +122,7 @@ pub(crate) fn serve(
     };
     let (done, reply) = std::sync::mpsc::sync_channel(1);
     if !shell.dispatch(zephium_app::Command::ReadTabPreview {
+        restoring: context.webview_label() == super::MAIN_LABEL,
         window,
         tab,
         revision,
@@ -177,6 +182,14 @@ mod tests {
             request_key("panel", &tauri::http::Method::GET, &path, Some("v=3")),
             Some((window, tab, 3))
         );
+        let restore = format!("/restore{path}");
+        assert_eq!(
+            request_key("main", &tauri::http::Method::GET, &restore, Some("v=3")),
+            Some((window, tab, 3))
+        );
+        for label in ["content", "panel", "main-other"] {
+            assert!(request_key(label, &tauri::http::Method::GET, &restore, Some("v=3")).is_none());
+        }
         for label in ["main", "content", "panel-other", ""] {
             assert!(request_key(label, &tauri::http::Method::GET, &path, Some("v=3")).is_none());
         }

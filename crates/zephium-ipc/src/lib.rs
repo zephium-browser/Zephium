@@ -280,6 +280,7 @@ pub enum TabBlockReason {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum TabAvailability {
     Sleeping,
+    Restoring { preview: Option<String> },
     WaitingForCapacity { url: String },
     BlockedByCapacity { url: String },
 }

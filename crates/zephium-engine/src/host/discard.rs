@@ -650,13 +650,14 @@ impl EngineHost {
     }
 
     pub(crate) fn forget_discarded_state(&mut self, profile: ProfileId, item: Option<ItemId>) {
-        for (id, view) in &self.views {
+        for (id, view) in &mut self.views {
             if self
                 .partitions
                 .get(id)
                 .is_some_and(|partition| partition.profile() == profile)
                 && item.is_none_or(|item| item == *id)
             {
+                view.restore_cover = None;
                 view.replay_safety.taint();
                 #[cfg(target_os = "windows")]
                 if let Some(witness) = &view.request_witness {

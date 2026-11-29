@@ -1437,6 +1437,22 @@ fn acknowledged_discard_preserves_url_and_activation_recreates_lazily() {
     );
     shell.handle(Command::Activate(sleeping));
     assert!(shell.items.tab(sleeping).unwrap().has_view());
+    let view = shell.generic_tab_view(
+        sleeping,
+        shell.items.tab(sleeping).unwrap(),
+        shell.profile_of_item(sleeping),
+    );
+    assert!(matches!(
+        view.availability,
+        Some(zephium_ipc::TabAvailability::Restoring { preview: None })
+    ));
+    let navigation = NavigationPresentationId::from_raw(31);
+    shell.handle(Command::Engine(presentation_pending(
+        sleeping,
+        navigation,
+        "https://sleeping.example/path",
+    )));
+    assert!(!shell.presentation.restoring.contains(&sleeping));
     assert_eq!(
         engine
             .calls()

@@ -1367,6 +1367,7 @@ impl Shell {
     }
 
     pub(super) fn record_view_retirement(&mut self, id: ItemId) {
+        self.presentation.restoring.remove(&id);
         self.tab_previews.invalidate_capture(id);
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);

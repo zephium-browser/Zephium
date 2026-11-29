@@ -2723,6 +2723,17 @@ impl Engine for WebviewEngine {
     }
 
     fn create_view(&self, id: ItemId, partition: Partition, url: &str, bounds: Rect) -> bool {
+        self.create_view_with_cover(id, partition, url, bounds, None)
+    }
+
+    fn create_view_with_cover(
+        &self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        cover: Option<zephium_core::ports::engine::TabRestoreCover>,
+    ) -> bool {
         let profile = partition.profile();
         let Some(active) = lock_retirement_gate(&self.retirement).reserve_item(id, profile) else {
             return false;
@@ -2740,7 +2751,10 @@ impl Engine for WebviewEngine {
                 return;
             }
             let failure_token = queued_active.clone();
-            if !host::try_with(move |h| h.create_view(id, partition, &url, bounds, queued_active)) {
+            if !host::try_with(move |h| {
+                h.create_view(id, partition, &url, bounds, queued_active.clone());
+                h.install_restore_cover(id, &queued_active, cover);
+            }) {
                 queued_sink(EngineEventIngress::for_item(
                     EngineEvent::ViewCreationFailed { id },
                     failure_token,

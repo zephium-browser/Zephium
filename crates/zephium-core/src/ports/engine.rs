@@ -201,6 +201,13 @@ impl NavigationPresentationId {
     }
 }
 
+pub struct TabRestoreCover {
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
+}
+
 pub struct TabPreviewTarget {
     pub window: WindowId,
     pub id: ItemId,
@@ -910,6 +917,16 @@ pub trait Engine {
     /// Schedules creation on the native UI thread. `false` means the request
     /// was not admitted at all, so the shell must roll back its live-view bit.
     fn create_view(&self, id: ItemId, partition: Partition, url: &str, bounds: Rect) -> bool;
+    fn create_view_with_cover(
+        &self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        _cover: Option<TabRestoreCover>,
+    ) -> bool {
+        self.create_view(id, partition, url, bounds)
+    }
     /// Schedules a navigation on the native UI thread. `false` means the
     /// request was not admitted. An admitted request can still fail before
     /// its identity-bearing native commit, synchronously or asynchronously;

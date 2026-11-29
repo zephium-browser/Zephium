@@ -4615,7 +4615,7 @@ export type TabAudioView = {
 	can_mute: boolean,
 };
 
-export type TabAvailability = { state: "sleeping" } | { state: "waiting_for_capacity"; url: string } | { state: "blocked_by_capacity"; url: string };
+export type TabAvailability = { state: "sleeping" } | { state: "restoring"; preview: string | null } | { state: "waiting_for_capacity"; url: string } | { state: "blocked_by_capacity"; url: string };
 
 export type TabBlockReason =
 /**  A known scam or malware site, from uBlock Origin's badware list. */

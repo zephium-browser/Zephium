@@ -473,6 +473,25 @@ impl Shell {
         profile: Option<ProfileId>,
     ) -> TabView {
         let mut view = self.presentation_tab_view(id, tab, self.tab_icon(id, tab, profile));
+        if self.presentation.restoring.contains(&id)
+            && view.availability.is_none()
+            && view.failure.is_none()
+        {
+            let preview = self
+                .windows
+                .focused()
+                .filter(|w| w.active == Some(id) && Some(w.profile) == profile)
+                .and_then(|w| {
+                    self.tab_previews.url(
+                        w.id,
+                        id,
+                        view.url.as_deref(),
+                        self.tab_preview_navigation(id),
+                    )
+                })
+                .map(|url| url.replacen("localhost/", "localhost/restore/", 1));
+            view.availability = Some(zephium_ipc::TabAvailability::Restoring { preview });
+        }
         if self
             .presentation
             .deferred_first_content_layout

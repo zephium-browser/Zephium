@@ -146,7 +146,7 @@ impl Shell {
                                 || tab.content == zephium_core::item::TabContent::ExtensionOwned)
                             // Verified, the layout that admits the page is
                             // the one that makes room for it.
-                            && (!self.presentation.deferred_first_content_layout.contains(id)
+                            && ((!self.presentation.deferred_first_content_layout.contains(id) && !self.presentation.restoring.contains(id))
                                 || self
                                     .presentation
                                     .pending_presentations

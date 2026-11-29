@@ -178,10 +178,15 @@ impl Shell {
                     }
                     self.clear_capacity_status(id);
                     let url = self.https_first(id, &url).unwrap_or(url);
-                    if !self
-                        .engine
-                        .create_view(id, self.partition_of(id), &url, bounds)
-                    {
+                    let cover = self.restore_cover(id, &url);
+                    let restoring = cover.is_some();
+                    if !self.engine.create_view_with_cover(
+                        id,
+                        self.partition_of(id),
+                        &url,
+                        bounds,
+                        cover,
+                    ) {
                         crate::diagnostic!("view-create: native dispatch refused");
                         // Dispatch rejection is synchronous and must not rely
                         // on a callback entering an already-overloaded queue.
@@ -190,6 +195,9 @@ impl Shell {
                         rejected_creates.insert(id);
                         native.rejected = true;
                         continue;
+                    }
+                    if restoring {
+                        self.presentation.restoring.insert(id);
                     }
                     self.record_view_creation(id);
                     self.restore_tab_mute(id);

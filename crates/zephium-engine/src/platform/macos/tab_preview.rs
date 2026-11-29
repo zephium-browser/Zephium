@@ -7,7 +7,7 @@ use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull};
 use wry::WebViewExtMacOS;
 
 const LIMIT: usize = 80 * 1024;
-const MAX_SIDE: usize = 480;
+pub(super) const MAX_SIDE: usize = 480;
 
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -100,6 +100,23 @@ fn encode_at_quality(cg: &CGImage, quality: f64) -> Option<Vec<u8>> {
     (finalized && !bytes.is_empty()).then_some(bytes)
 }
 
+pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Option<f64> {
+    if ![size.width, size.height, scale]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+    {
+        return None;
+    }
+    // WebKit rounds the snapshot's dimensions to backing pixels.
+    let side = (MAX_SIDE - 2) as f64;
+    let fit = (side / (size.width.max(size.height) * scale)).min(1.0);
+    let pixels = (size.width * scale * fit).floor();
+    if pixels < 1.0 {
+        return None;
+    }
+    Some(pixels / scale)
+}
+
 pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
     let Some(mtm) = MainThreadMarker::new() else {
         done(None);
@@ -115,22 +132,11 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
         .window()
         .map(|window| window.backingScaleFactor())
         .unwrap_or(1.0);
-    if ![bounds.size.width, bounds.size.height, scale]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
+    let Some(width) = snapshot_width(bounds.size, scale) else {
         done(None);
         return;
-    }
-    // WebKit rounds the snapshot's dimensions to backing pixels.
-    let side = (MAX_SIDE - 2) as f64;
-    let fit = (side / (bounds.size.width.max(bounds.size.height) * scale)).min(1.0);
-    let pixels = (bounds.size.width * scale * fit).floor();
-    if pixels < 1.0 {
-        done(None);
-        return;
-    }
-    let width = NSNumber::new_f64(pixels / scale);
+    };
+    let width = NSNumber::new_f64(width);
     let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
     unsafe {
         configuration.setRect(bounds);
