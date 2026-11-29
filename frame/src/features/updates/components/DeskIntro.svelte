@@ -252,11 +252,14 @@
 
   .column {
     max-inline-size: 560px;
+    block-size: 100%;
     margin-inline: auto;
   }
 
   .moments {
     display: grid;
+    block-size: clamp(160px, calc(100% - 72px), 360px);
+    overflow: auto;
   }
 
   .moment {

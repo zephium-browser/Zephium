@@ -88,6 +88,25 @@ test("uses the agents found by the time the second moment opens", async () => {
     .toBeVisible();
 });
 
+test("the controls stay at the same height through all moments and Back", async () => {
+  native.find.mockResolvedValue(["claude_code", "codex", "gemini"]);
+  intro.replay();
+  const screen = await render(DeskIntro, { props: { top: 60 } });
+  const next = screen.getByRole("button", { name: /Next/ });
+  const skip = screen.getByRole("button", { name: "Skip", exact: true });
+  await expect.element(next).toHaveFocus();
+  const top = skip.element().getBoundingClientRect().top;
+  await next.click();
+  await expect.element(screen.getByText(/can work here/)).toBeVisible();
+  expect(skip.element().getBoundingClientRect().top).toBe(top);
+  await next.click();
+  await expect.element(screen.getByRole("button", { name: /Done/ })).toBeVisible();
+  expect(skip.element().getBoundingClientRect().top).toBe(top);
+  await screen.getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(next).toBeVisible();
+  expect(skip.element().getBoundingClientRect().top).toBe(top);
+});
+
 test("does not add the agent line to a moment already on screen", async () => {
   let found!: (agents: InstalledAgentV1[]) => void;
   native.find.mockImplementation(() => new Promise((resolve) => (found = resolve)));
