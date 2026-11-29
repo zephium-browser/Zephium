@@ -219,6 +219,8 @@ test("Escape closes an open tool, after first leaving a field typed in", async (
   await expect.element(screen.getByRole("textbox", { name: "Tool field" })).toBeVisible();
   const field = aside.querySelector<HTMLInputElement>('input[aria-label="Tool field"]')!;
   field.focus();
+  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }));
+  expect(document.activeElement).toBe(field);
   await userEvent.keyboard("{Escape}");
   expect(document.activeElement).not.toBe(field);
   expect(tools.activeTool()).toBe("notes");

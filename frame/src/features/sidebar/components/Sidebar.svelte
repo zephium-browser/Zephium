@@ -70,6 +70,7 @@
       event.key !== "Escape" ||
       event.defaultPrevented ||
       event.isComposing ||
+      event.keyCode === 229 ||
       fullColumnShown() ||
       tool === null
     )
