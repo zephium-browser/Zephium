@@ -640,3 +640,41 @@ test("without a desk the field keeps one line and its engine at the start", asyn
     .element(screen.getByRole("button", { name: "Search engine and shortcuts" }))
     .toBeVisible();
 });
+
+test("a search completion leaves a newly focused message field alone", async () => {
+  const screen = await mount({ tabId: "tab" });
+  const field = screen.getByRole("combobox");
+  await field.click();
+  await userEvent.keyboard("rust");
+  const editor = document.createElement("textarea");
+  screen.container.append(editor);
+  editor.focus();
+  await userEvent.keyboard("Review these");
+  await reply("rust", [tab("Rust")], "rust-lang.org");
+  await userEvent.keyboard(" parser changes");
+  expect(document.activeElement).toBe(editor);
+  expect(editor.value).toBe("Review these parser changes");
+  await expect.element(field).toHaveValue("rust");
+  await field.click();
+  await field.fill("");
+  await userEvent.keyboard("rust documentation and examples");
+  await expect.element(field).toHaveValue("rust documentation and examples");
+  await expect.element(field).toHaveFocus();
+  await screen.unmount();
+});
+
+test("mounting desk search during a typing burst preserves the active editor", async () => {
+  const editor = document.createElement("textarea");
+  document.body.append(editor);
+  try {
+    editor.focus();
+    await userEvent.keyboard("Start typing");
+    const ui = await mount({ tabId: "tab" });
+    await userEvent.keyboard(" before search loads");
+    expect(editor.value).toBe("Start typing before search loads");
+    expect(document.activeElement).toBe(editor);
+    await ui.unmount();
+  } finally {
+    editor.remove();
+  }
+});

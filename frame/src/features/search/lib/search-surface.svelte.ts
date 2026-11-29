@@ -487,7 +487,15 @@ export function createSearchSurface(options: {
    *  keystroke replaces it. Never fights the typist: not while composing, not
    *  after a deletion, and not when the caret sits inside the text. */
   function applyCompletion(input: HTMLInputElement | HTMLTextAreaElement | undefined) {
-    if (!input || deleting || composing || !completion) return;
+    if (
+      !input ||
+      input !== document.activeElement ||
+      deleting ||
+      composing ||
+      !completion ||
+      answered !== query
+    )
+      return;
     const suffix = completionSuffix(query, completion);
     if (!suffix) return;
     if (input.value !== query) return;

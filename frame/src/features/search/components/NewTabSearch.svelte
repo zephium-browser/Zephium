@@ -277,8 +277,7 @@
   $effect(() => () => untrack(() => onactive)?.(false));
   $effect(() => {
     // Reading the completion is what makes this run on each settled answer.
-    void surface.query;
-    surface.applyCompletion(input);
+    if (focused && !asking) surface.applyCompletion(input);
   });
   $effect(() => {
     const element = content;
@@ -407,13 +406,7 @@
     };
     document.addEventListener("focusin", engage);
     document.addEventListener("pointerdown", leave, true);
-    // The lazy field can arrive after the person has already opened a menu.
-    if (
-      !document.activeElement?.closest(
-        '[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]',
-      )
-    )
-      input?.focus();
+    if (document.activeElement === document.body) input?.focus();
     onready?.({
       focus: () => input?.focus(),
       ask: (text) => {
