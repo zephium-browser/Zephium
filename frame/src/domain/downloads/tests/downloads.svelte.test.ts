@@ -356,6 +356,36 @@ test("retrying a live update failure removes deleted downloads from loaded histo
   session.stop();
 });
 
+test("stopping downloads discards a recovery queued behind a history read", async () => {
+  const cleanup = { running: false, error: null };
+  const first = {
+    kind: "page",
+    entries: [entry],
+    next: entry.id,
+    supported: true,
+    cleanup,
+  } as const;
+  const pending = deferred();
+  host.call.mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise);
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  await session.start();
+  const loading = session.reload(true);
+
+  host.call.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  await session.refresh();
+  await session.retry();
+  session.stop();
+  pending.resolve({ ...first, entries: [], next: null });
+  await loading;
+
+  host.call.mockResolvedValueOnce(first);
+  await session.start();
+  expect(host.call).toHaveBeenCalledTimes(4);
+  expect(session.entries).toEqual([entry]);
+  session.stop();
+});
+
 test("live reads cannot replace or dismiss a failed download action", async () => {
   const { DownloadSession } = await import("../downloads.svelte");
   const session = new DownloadSession(profile);

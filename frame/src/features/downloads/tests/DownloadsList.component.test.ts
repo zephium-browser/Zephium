@@ -1,7 +1,12 @@
 import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { DownloadCall, DownloadError, DownloadView } from "$shared/ipc/bindings";
+import type {
+  DownloadCall,
+  DownloadError,
+  DownloadResponse,
+  DownloadView,
+} from "$shared/ipc/bindings";
 import DownloadsList from "../components/DownloadsList.svelte";
 
 const native = vi.hoisted(() => ({
@@ -75,7 +80,7 @@ vi.mock("$shared/ipc/native-events", () => ({
   },
 }));
 
-test("retrying a live download error leaves loaded history visible", async () => {
+test("retrying a live error while loading more reconciles the loaded history", async () => {
   const profile = "00000000000000000000000001";
   const cleanup = { running: false, error: null };
   const history: DownloadView = {
@@ -92,23 +97,32 @@ test("retrying a live download error leaves loaded history visible", async () =>
     insecure: false,
   };
   const latest = { ...history, id: "00000000000000000000000003", filename: "latest.zip" };
+  const olderPage: DownloadResponse = {
+    kind: "page",
+    entries: [history],
+    next: null,
+    supported: true,
+    cleanup,
+  };
+  let finishPage!: (response: DownloadResponse) => void;
+  const loadingPage = new Promise<DownloadResponse>((resolve) => {
+    finishPage = resolve;
+  });
+  let firstOlderPage = true;
   let failUpdates = true;
   native.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
     if (call.kind === "list") {
-      return {
-        kind: "page",
-        entries: call.before ? [history] : [latest],
-        next: call.before ? null : latest.id,
-        supported: true,
-        cleanup,
-      };
+      if (!call.before)
+        return { kind: "page", entries: [latest], next: latest.id, supported: true, cleanup };
+      if (!firstOlderPage) return olderPage;
+      firstOlderPage = false;
+      return loadingPage;
     }
     if (failUpdates) throw new Error("native call failed");
     return { kind: "updates", entries: [], removed: [], cleanup };
   });
   const screen = await render(DownloadsList, { profile });
   await screen.getByRole("button", { name: "Load more", exact: true }).click();
-  await expect.element(screen.getByText(history.filename, { exact: true })).toBeVisible();
 
   native.listener?.({ payload: { profile } });
   await expect
@@ -116,9 +130,10 @@ test("retrying a live download error leaves loaded history visible", async () =>
     .toHaveTextContent("Downloads are temporarily unavailable.");
   failUpdates = false;
   await screen.getByRole("button", { name: "Try again", exact: true }).click();
+  finishPage(olderPage);
 
-  expect(native.call).toHaveBeenLastCalledWith(profile, { kind: "updates" });
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  expect(native.call).toHaveBeenLastCalledWith(profile, { kind: "updates" });
   await expect.element(screen.getByText(history.filename, { exact: true })).toBeVisible();
   await screen.unmount();
 });

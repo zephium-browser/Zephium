@@ -34,6 +34,7 @@ export class DownloadSession {
   private active = false;
   private stopListening: (() => void) | null = null;
   private refreshAgain = false;
+  private reconcileAgain = false;
   private updating = false;
   private updateAgain = false;
   private removedDuringLoad = new SvelteSet<string>();
@@ -98,6 +99,7 @@ export class DownloadSession {
     this.next = null;
     this.loading = false;
     this.refreshAgain = false;
+    this.reconcileAgain = false;
     this.updating = false;
     this.updateAgain = false;
     this.busy = false;
@@ -146,8 +148,26 @@ export class DownloadSession {
     }
   }
 
+  private finishHistoryLoad() {
+    this.loading = false;
+    this.removedDuringLoad.clear();
+    this.updatedDuringLoad.clear();
+    this.cleanupUpdatedDuringLoad = false;
+    if (!this.active) return;
+    if (this.refreshAgain) {
+      this.refreshAgain = false;
+      void this.reload();
+    } else if (this.reconcileAgain) {
+      this.reconcileAgain = false;
+      void this.reconcileHistory();
+    }
+  }
+
   private async reconcileHistory() {
-    if (this.loading) return;
+    if (this.loading) {
+      this.reconcileAgain = true;
+      return;
+    }
     const generation = this.generation;
     const oldest = this.entries.at(-1)?.id;
     const loaded = new Set(this.entries.map((entry) => entry.id));
@@ -183,23 +203,16 @@ export class DownloadSession {
       this.entries = merged.slice(0, MAX_HISTORY_ENTRIES);
       const oldestRetained = this.entries.at(-1)?.id;
       this.next =
-        merged.length > MAX_HISTORY_ENTRIES && oldestRetained && (!before || oldestRetained > before)
+        merged.length > MAX_HISTORY_ENTRIES &&
+        oldestRetained &&
+        (!before || oldestRetained > before)
           ? oldestRetained
           : before;
       await this.refresh();
     } catch {
       if (generation === this.generation) this.updateError = "unavailable";
     } finally {
-      if (generation === this.generation) {
-        this.loading = false;
-        this.removedDuringLoad.clear();
-        this.updatedDuringLoad.clear();
-        this.cleanupUpdatedDuringLoad = false;
-        if (this.refreshAgain && this.active) {
-          this.refreshAgain = false;
-          void this.reload();
-        }
-      }
+      if (generation === this.generation) this.finishHistoryLoad();
     }
   }
 
@@ -260,16 +273,7 @@ export class DownloadSession {
     } catch {
       if (generation === this.generation) this.requestError = "unavailable";
     } finally {
-      if (generation === this.generation) {
-        this.loading = false;
-        this.removedDuringLoad.clear();
-        this.updatedDuringLoad.clear();
-        this.cleanupUpdatedDuringLoad = false;
-        if (this.refreshAgain && this.active) {
-          this.refreshAgain = false;
-          void this.reload();
-        }
-      }
+      if (generation === this.generation) this.finishHistoryLoad();
     }
   }
 
