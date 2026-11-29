@@ -97,7 +97,7 @@ pub use api::{
     WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
-pub use onboarding::{finish_onboarding, onboarding_due};
+pub use onboarding::{decide_desk_intro, finish_onboarding, onboarding_due};
 #[cfg(feature = "work-planning")]
 pub mod work_context;
 pub use shell::{

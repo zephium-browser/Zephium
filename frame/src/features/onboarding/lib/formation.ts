@@ -26,8 +26,8 @@ const HOLD = 220;
 const DISSOLVE = 700;
 
 /**
- * The name drawn out of the sky's own halftone: dots rise from the screen
- * below the horizon, drift up on the air and settle on a screen of the
+ * The name gathered from the desk's dots: dots rise from the screen
+ * through the air and settle on a screen of the
  * letters, then give way to the solid name. It runs once, a few seconds,
  * and then nothing of it is left running: the loop ends and the canvas is
  * cleared.
@@ -61,7 +61,7 @@ export function formName(
 
   // Each dot starts in the band under the name, from roughly below where it
   // lands, so the screen seems to give the letters up rather than fling
-  // dots across the sky.
+  // dots across the ground.
   const floor = Math.min(stage.height, box.y + box.h + 60);
   const dots: Dot[] = screen(options).map(([tx, ty, r]) => {
     const along = (tx - box.x) / box.w;
@@ -82,7 +82,8 @@ export function formName(
 
   const [r, g, b] = rgb(options.color);
   const shades = [0.25, 0.5, 0.75, 1];
-  const paths = shades.map(() => new Path2D());
+  const colors = shades.map((shade) => `rgba(${r},${g},${b},${shade.toFixed(2)})`);
+  const points = new Float32Array(dots.length * 4);
   let started = 0;
   let formedAt = 0;
   let frame = 0;
@@ -93,9 +94,10 @@ export function formName(
     if (!started) started = now;
     const age = now - started;
     const fade = formedAt ? Math.max(0, 1 - (now - formedAt) / DISSOLVE) : 1;
-    for (let index = 0; index < paths.length; index++) paths[index] = new Path2D();
-
-    for (const dot of dots) {
+    for (let index = 0; index < dots.length; index++) {
+      const dot = dots[index]!;
+      const at = index * 4;
+      points[at] = -1;
       const t = Math.min(1, Math.max(0, (age - dot.delay) / dot.span));
       if (t <= 0) continue;
       const e = t * t * t * (t * (t * 6 - 15) + 10);
@@ -106,14 +108,25 @@ export function formName(
       const shade = Math.min(1, t * 3) * (0.45 + 0.55 * e) * fade;
       const bucket = Math.min(shades.length - 1, Math.floor(shade * shades.length));
       if (shade <= 0.02 || radius <= 0.1) continue;
-      paths[bucket]!.moveTo(x + radius, y);
-      paths[bucket]!.arc(x, y, radius, 0, Math.PI * 2);
+      points[at] = bucket;
+      points[at + 1] = x;
+      points[at + 2] = y;
+      points[at + 3] = radius;
     }
 
     context!.clearRect(0, 0, stage.width, stage.height);
-    for (let index = 0; index < paths.length; index++) {
-      context!.fillStyle = `rgba(${r},${g},${b},${shades[index]!.toFixed(2)})`;
-      context!.fill(paths[index]!);
+    for (let shade = 0; shade < colors.length; shade++) {
+      context!.fillStyle = colors[shade]!;
+      context!.beginPath();
+      for (let at = 0; at < points.length; at += 4) {
+        if (points[at] !== shade) continue;
+        const x = points[at + 1]!;
+        const y = points[at + 2]!;
+        const radius = points[at + 3]!;
+        context!.moveTo(x + radius, y);
+        context!.arc(x, y, radius, 0, Math.PI * 2);
+      }
+      context!.fill();
     }
 
     if (!formedAt && age >= landed + HOLD) {
@@ -180,6 +193,8 @@ function screen(options: {
         PITCH * REACH * Math.sqrt(share),
       ]);
     }
+  off.width = 0;
+  off.height = 0;
   return dots;
 }
 

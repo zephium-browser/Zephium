@@ -1035,6 +1035,8 @@
     opening ??= newTask(title).finally(() => (opening = undefined));
     return opening;
   }
+  onMount(() => deskStage.onagentstart(startAgent));
+
   function startAgent(agent: SessionAgent | null) {
     addOpen = false;
     if (agent === "zephium") {

@@ -40,6 +40,7 @@ use zephium_agents::{
 use zephium_app::agent_sessions::{self as sessions, admission, AgentSessions, Scope};
 use zephium_control::grants::GrantIssuer;
 use zephium_ipc::agent_session::AgentRefusalV1 as R;
+use zephium_ipc::onboarding::InstalledAgentV1;
 type Reply<T> = Result<T, R>;
 
 #[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
@@ -201,7 +202,7 @@ pub(super) fn install(
     let (tx, rx) = tokio::sync::mpsc::channel(512);
     let rt = tauri::async_runtime::handle();
     let _enter = rt.inner().enter();
-    let host = AgentHost::new(HostConfig::Native(Default::default()), tx.clone());
+    let host = AgentHost::new(HostConfig::Native(native_config()), tx.clone());
     let sessions = Arc::new(
         AgentSessions::new(
             host,
@@ -468,6 +469,30 @@ async fn observe(
     }
     let _ = done.send(sessions.flush_items().is_ok());
 }
+pub(crate) fn native_config() -> host::NativeConfig {
+    host::NativeConfig::default()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_installed(caller: WebviewWindow) -> Vec<InstalledAgentV1> {
+    if context(&caller, "agents_installed").await.is_err() {
+        return Vec::new();
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        host::installed(&native_config())
+            .into_iter()
+            .map(|provider| match provider {
+                host::Provider::Claude => InstalledAgentV1::ClaudeCode,
+                host::Provider::Codex => InstalledAgentV1::Codex,
+                host::Provider::Acp { .. } => InstalledAgentV1::Gemini,
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn active(app: &AppHandle) -> Reply<Scope> {
     let shell = app
         .try_state::<zephium_app::Handle>()

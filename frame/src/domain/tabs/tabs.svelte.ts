@@ -151,7 +151,6 @@ export const keepSite = (site: string) => settle(commands.essentialsKeep(site));
 /** Lets go of a site kept and never opened; closing an Essential keeps it. */
 export const releaseSite = (site: string) => settle(commands.essentialsRelease(site));
 /** Names the focused profile, which is who the browser greets. */
-export const renameProfile = (name: string) => settle(commands.profileRename(name));
 
 /** A tab pairs with the active one, so it must exist and not already be it. */
 export const canSplitWith = (id: string) =>

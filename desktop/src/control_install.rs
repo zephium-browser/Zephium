@@ -21,6 +21,7 @@ pub(crate) struct CliPathStatus {
 
 #[derive(Serialize, specta::Type)]
 pub(crate) struct CliShellSetup {
+    pub shell: Option<String>,
     pub bash: String,
     pub zsh: String,
     pub fish: String,

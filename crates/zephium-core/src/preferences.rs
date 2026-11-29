@@ -52,6 +52,7 @@ pub const KEYS: &[&str] = &[
     "performance.memory",
     "performance.exceptions",
     "updates.auto-check",
+    "notice.desk-intro",
     "notice.seen-version",
     "notice.security-dismissed",
     "ui.theme",
@@ -316,6 +317,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
             value == percent.to_string() && crate::zoom::DEFAULTS.contains(&percent)
         }),
         // The Zephium version a notice was last acknowledged at.
+        "notice.desk-intro" => value == "done",
         "notice.seen-version" | "notice.security-dismissed" => {
             !value.is_empty()
                 && value.len() <= 64
@@ -356,6 +358,16 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_native_can_mark_desk_intro_pending() {
+        let key = "notice.desk-intro";
+        assert!(KEYS.contains(&key));
+        assert!(value_allowed(key, "done"));
+        for value in ["pending", "", "unknown"] {
+            assert!(!value_allowed(key, value));
+        }
+    }
+
     use super::*;
     #[test]
     fn newtab_customization_accepts_only_local_images_and_closed_choices() {

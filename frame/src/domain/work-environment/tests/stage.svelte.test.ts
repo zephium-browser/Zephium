@@ -83,3 +83,17 @@ test("restores native focus and preserves both camera and focus through later ca
     env.retire();
   }
 });
+
+test("delivers the pending onboarding request once and routes later requests to the live listener", () => {
+  const first = vi.fn();
+  const next = vi.fn();
+  stage.requestAgentStart("claude_code");
+  const off = stage.onagentstart(first);
+  expect(first.mock.calls).toEqual([["claude_code"]]);
+  off();
+  const stop = stage.onagentstart(next);
+  expect(next).not.toHaveBeenCalled();
+  stage.requestAgentStart("gemini");
+  expect(next.mock.calls).toEqual([["gemini"]]);
+  stop();
+});

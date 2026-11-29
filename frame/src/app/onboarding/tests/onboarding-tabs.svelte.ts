@@ -64,6 +64,7 @@ export const fakeTabs = {
   activeTab: () => active,
   open() {
     opened++;
+    active = open[0];
   },
   opened: () => opened,
   showPage(url: string) {
@@ -95,10 +96,6 @@ export const fakeTabs = {
     const url = URLS[site];
     if (!url) return { outcome: "rejected" as const, disposition: null };
     kept = kept.filter((tab) => tab.url !== url);
-    return { outcome: "applied" as const, disposition: null };
-  },
-  async renameProfile(next: string) {
-    name = next;
     return { outcome: "applied" as const, disposition: null };
   },
   openTabMenu() {},

@@ -264,28 +264,6 @@ fn chrome_and_native_catalogs_agree() {
 }
 
 #[test]
-fn the_focused_profile_takes_the_name_it_is_given() {
-    let store = Arc::new(FakeStore::default());
-    let (mut shell, _engine, screen) = setup_with(store.clone());
-    shell.handle(Command::Bootstrap);
-
-    let named = shell.handle_operation(Command::RenameFocusedProfile("  Alex Rivera ".into()));
-    assert_eq!(named.outcome, OperationOutcome::Applied);
-    assert_eq!(last(&screen).profile.unwrap().name, "Alex Rivera");
-
-    let cleared = shell.handle_operation(Command::RenameFocusedProfile("   ".into()));
-    assert_eq!(cleared.outcome, OperationOutcome::Rejected);
-    assert_eq!(last(&screen).profile.unwrap().name, "Alex Rivera");
-
-    shell.persist();
-    let saved = store.saved.lock().unwrap().clone().unwrap();
-    assert!(saved
-        .profiles
-        .iter()
-        .any(|profile| profile.name == "Alex Rivera"));
-}
-
-#[test]
 fn essentials_from_another_browser_join_the_kept_sites_once_each_unloaded() {
     let (mut shell, _engine, screen) = setup();
     shell.handle(Command::Bootstrap);
@@ -495,4 +473,46 @@ fn all_queued_import_kinds_and_icons_keep_one_destination_after_focus_moves() {
     assert!(store
         .favicon_raster_with_age(other, "https://import.example")
         .is_none());
+}
+
+#[test]
+fn desk_intro_is_recorded_only_when_startup_has_decided_how_to_open() {
+    const INTRO: &str = "notice.desk-intro";
+    let fresh = FakeStore::default();
+    let onboarding_first = crate::onboarding_due(&fresh);
+    crate::decide_desk_intro(&fresh, onboarding_first, false);
+    assert_eq!(fresh.app_setting(INTRO).as_deref(), Some("done"));
+    assert!(crate::finish_onboarding(&fresh));
+    crate::decide_desk_intro(&fresh, false, false);
+    assert_eq!(fresh.app_setting(INTRO).as_deref(), Some("done"));
+
+    let existing = Arc::new(FakeStore::default());
+    let (mut shell, _, _) = setup_with(existing.clone());
+    shell.handle(Command::Bootstrap);
+    shell.handle(Command::Persist);
+    let onboarding_first = crate::onboarding_due(existing.as_ref());
+    assert!(!onboarding_first);
+    crate::decide_desk_intro(existing.as_ref(), false, false);
+    assert_eq!(existing.app_setting(INTRO).as_deref(), Some("pending"));
+    crate::decide_desk_intro(existing.as_ref(), true, false);
+    assert_eq!(existing.app_setting(INTRO).as_deref(), Some("pending"));
+
+    let prior = FakeStore::default();
+    assert!(crate::finish_onboarding(&prior));
+    crate::decide_desk_intro(&prior, true, true);
+    assert_eq!(prior.app_setting(INTRO), None);
+    crate::decide_desk_intro(&prior, false, false);
+    assert_eq!(prior.app_setting(INTRO).as_deref(), Some("pending"));
+
+    let incomplete = FakeStore::default();
+    assert!(incomplete.set_app_setting("onboarding".into(), "pending".into()));
+    crate::decide_desk_intro(&incomplete, false, false);
+    assert_eq!(incomplete.app_setting(INTRO), None);
+    crate::decide_desk_intro(&incomplete, crate::onboarding_due(&incomplete), false);
+    assert_eq!(incomplete.app_setting(INTRO).as_deref(), Some("done"));
+
+    let failed = FakeStore::default();
+    *failed.load_failed.lock().unwrap() = true;
+    crate::decide_desk_intro(&failed, crate::onboarding_due(&failed), false);
+    assert_eq!(failed.app_setting(INTRO), None);
 }

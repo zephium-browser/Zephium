@@ -165,8 +165,47 @@ fn shim(name: &str, dirs: &[PathBuf], npm: &Path) -> Option<(PathBuf, Vec<OsStri
     (name == "claude" && js.is_file())
         .then(|| Some((search("node", dirs)?, vec![js.into_os_string()])))?
 }
+/// Finds built-in agents with filesystem lookups only. Never spawns a process.
+pub fn installed(config: &NativeConfig) -> Vec<Provider> {
+    installed_in(config, &folders(), npm_folder().as_deref())
+}
+
+fn installed_in(config: &NativeConfig, dirs: &[PathBuf], npm: Option<&Path>) -> Vec<Provider> {
+    [
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Acp {
+            preset_or_custom: crate::acp::presets::GEMINI.into(),
+        },
+    ]
+    .into_iter()
+    .filter(|provider| resolve_in(config, provider, dirs, npm).is_some())
+    .collect()
+}
+
+fn npm_folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        Some(PathBuf::from(env::var_os("APPDATA")?).join("npm"))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub(crate) fn resolve(config: &NativeConfig, provider: &Provider) -> Option<Located> {
-    let dirs = folders();
+    resolve_in(config, provider, &folders(), npm_folder().as_deref())
+}
+
+fn resolve_in(
+    config: &NativeConfig,
+    provider: &Provider,
+    dirs: &[PathBuf],
+    npm: Option<&Path>,
+) -> Option<Located> {
+    #[cfg(not(windows))]
+    let _ = npm;
     let (name, over, args) = match provider {
         Provider::Codex => ("codex", config.codex.as_ref(), vec![]),
         Provider::Claude => ("claude", config.claude.as_ref(), vec![]),
@@ -194,21 +233,15 @@ pub(crate) fn resolve(config: &NativeConfig, provider: &Provider) -> Option<Loca
     let (program, args) = if let Some(p) = over {
         (executable(p)?, args)
     } else {
-        let result = search(name, &dirs).map(|p| (p, args));
+        let result = search(name, dirs).map(|p| (p, args));
         #[cfg(windows)]
-        let result = result.or_else(|| {
-            shim(
-                name,
-                &dirs,
-                &PathBuf::from(env::var_os("APPDATA")?).join("npm"),
-            )
-        });
+        let result = result.or_else(|| shim(name, dirs, npm?));
         result?
     };
     let mut unique = vec![program.parent()?.to_owned()];
     for dir in dirs {
-        if !unique.contains(&dir) {
-            unique.push(dir)
+        if !unique.contains(dir) {
+            unique.push(dir.clone())
         }
     }
     Some(Located {
@@ -320,6 +353,80 @@ pub(crate) async fn inspect(config: &NativeConfig, p: &Provider) -> Option<Locat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_finds_overrides_and_path_in_provider_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = [temp.path().to_path_buf()];
+        let config = NativeConfig::default();
+        assert!(installed_in(&config, &dirs, None).is_empty());
+        for name in ["claude", "codex", "gemini"] {
+            let program = temp
+                .path()
+                .join(format!("{name}{}", env::consts::EXE_SUFFIX));
+            std::fs::write(&program, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        assert_eq!(
+            installed_in(&config, &dirs, None),
+            [
+                Provider::Claude,
+                Provider::Codex,
+                Provider::Acp {
+                    preset_or_custom: crate::acp::presets::GEMINI.into()
+                },
+            ],
+        );
+        let config = NativeConfig {
+            claude: Some(
+                temp.path()
+                    .join(format!("claude{}", env::consts::EXE_SUFFIX)),
+            ),
+            codex: Some(PathBuf::from("not-absolute")),
+            ..config
+        };
+        assert_eq!(installed_in(&config, &[], None), [Provider::Claude]);
+        assert!(!installed_in(&config, &dirs, None).contains(&Provider::Codex));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_never_runs_the_program_it_finds() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("codex");
+        let marker = temp.path().join("launched");
+        std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'", marker.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = NativeConfig {
+            codex: Some(program),
+            ..Default::default()
+        };
+        assert_eq!(installed_in(&config, &[], None), [Provider::Codex]);
+        assert!(!marker.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installed_refuses_orphaned_npm_shims() {
+        let temp = tempfile::tempdir().unwrap();
+        let npm = temp.path();
+        let dirs = [npm.to_path_buf()];
+        for program in ["claude.cmd", "gemini.cmd", "node.exe"] {
+            std::fs::write(npm.join(program), "").unwrap();
+        }
+        let config = NativeConfig::default();
+        assert!(installed_in(&config, &dirs, Some(npm)).is_empty());
+        let file = npm.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+        assert_eq!(installed_in(&config, &dirs, Some(npm)), [Provider::Claude]);
+    }
+
     #[test]
     fn environment_filters_reserved_names_and_preserves_unrelated() {
         for k in [
