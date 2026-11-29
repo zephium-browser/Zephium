@@ -827,6 +827,15 @@ pub struct WorkEnvironmentSummary {
     pub empty: bool,
 }
 
+impl WorkEnvironmentSummary {
+    pub fn display_name(&self) -> Option<&str> {
+        Some(self.title.trim())
+            .filter(|title| !title.is_empty())
+            .or(self.name.as_deref())
+            .or_else(|| self.requests.first().map(String::as_str))
+    }
+}
+
 /// Requests a summary carries, and the characters of each.
 pub const MAX_SUMMARY_REQUESTS: usize = 16;
 pub const MAX_SUMMARY_REQUEST_CHARS: usize = 160;

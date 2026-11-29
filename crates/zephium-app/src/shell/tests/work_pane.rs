@@ -54,7 +54,7 @@ pub(super) fn enter_desk(shell: &mut Shell) -> zephium_core::work::WorkEnvironme
     if !shell.home_on() {
         shell.tab_preferences.home_mode = zephium_core::home::HomeMode::Home;
         shell.handle(Command::Home(Box::new(crate::home::HomeCommand::Attach(
-            crate::home::HomeMapsAttachment(Arc::new(super::home::FakeMaps::default())),
+            crate::home::HomeMapsAttachment::new(Arc::new(super::home::FakeMaps::default())),
         ))));
     }
     if shell.active_browser_page().is_some() {

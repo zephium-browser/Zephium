@@ -698,10 +698,25 @@ pub struct ItemsState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type")]
 pub enum SearchAction {
-    OpenNote { id: String },
-    ActivateTab { id: String },
-    OpenUrl { url: String },
-    RunCommand { id: String },
+    OpenDesk {
+        id: zephium_core::work::WorkEnvironmentId,
+    },
+    FocusDeskSearch {
+        desk: zephium_core::work::WorkEnvironmentId,
+        id: String,
+    },
+    OpenNote {
+        id: String,
+    },
+    ActivateTab {
+        id: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    RunCommand {
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -833,6 +848,8 @@ pub enum TabSwitcherAction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TabSwitcherEntry {
+    #[serde(default)]
+    pub desk_name: Option<String>,
     pub tab_id: String,
     pub title: String,
     pub url_host: String,
