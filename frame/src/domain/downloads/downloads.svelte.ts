@@ -170,8 +170,8 @@ export class DownloadSession {
     }
     const generation = this.generation;
     const oldest = this.entries.at(-1)?.id;
-    const loaded = new Set(this.entries.map((entry) => entry.id));
-    const records = new Map<string, DownloadView>();
+    const loaded = new SvelteSet(this.entries.map((entry) => entry.id));
+    const records = new SvelteMap<string, DownloadView>();
     let before: string | null = null;
     this.loading = true;
     try {
