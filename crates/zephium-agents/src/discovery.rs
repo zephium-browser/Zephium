@@ -122,7 +122,7 @@ impl Server {
                             .unwrap_or("Untitled"),
                         512,
                     ),
-                    folder_exists: folder.is_dir(),
+                    folder_exists: folder_exists(&folder),
                     folder,
                     branch: r["gitInfo"]["branch"].as_str().map(|s| cap(s, 256)),
                     updated_at: updated,
@@ -132,6 +132,7 @@ impl Server {
             .collect();
         Ok(DiscoverPage {
             rows,
+            truncated: false,
             cursor: v["nextCursor"].as_str().map(|s| cap(s, 4096)),
         })
     }
@@ -139,39 +140,7 @@ impl Server {
         if self.provider != Provider::Codex {
             return Ok(vec![]);
         }
-        let v = self
-            .link
-            .call(
-                "thread/read",
-                json!({"threadId":n,"includeTurns":true}),
-                &mut vec![],
-            )
-            .await?;
-        let mut items = vec![];
-        let mut bytes = 0;
-        for turn in arr(&v["thread"]["turns"]) {
-            for i in arr(&turn["items"]) {
-                let item = Item {
-                    id: ItemId(ident(&i["id"])?),
-                    turn: TurnId(ident(&turn["id"])?),
-                    seq: items.len() as u64 + 1,
-                    rev: 1,
-                    status: ItemStatus::Done,
-                    body: codex::body(i),
-                };
-                bytes += serde_json::to_vec(&item)
-                    .map_err(|_| Failure::Protocol)?
-                    .len();
-                if bytes > HISTORY {
-                    return Ok(items);
-                }
-                items.push(item);
-                if items.len() == PREVIEW {
-                    return Ok(items);
-                }
-            }
-        }
-        Ok(items)
+        codex::history(&mut self.link, n, &mut vec![], PREVIEW, false).await
     }
 }
 async fn serve(mut rx: mpsc::Receiver<Query>) {
@@ -236,6 +205,9 @@ impl Discovery {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return DiscoverPage::default();
         }
+        if q.provider == Provider::Claude && !configured_root_allowed() {
+            return DiscoverPage::default();
+        }
         let loc = rt.located(&q.provider, false).await;
         if q.provider != Provider::Claude {
             let Some(loc) = loc else {
@@ -250,6 +222,10 @@ impl Discovery {
         }
         let mut index = self.claude.lock().await;
         if q.cursor.is_none() || index.is_none() {
+            let Some(root) = config_root(loc.as_ref()).filter(|r| folder_exists(r)) else {
+                *index = None;
+                return DiscoverPage::default();
+            };
             let active = if let Some(loc) = &loc {
                 locate::probe(loc, &["agents", "--json"])
                     .await
@@ -269,11 +245,9 @@ impl Discovery {
             } else {
                 HashSet::new()
             };
-            let root = config_root(loc.as_ref());
-            *index = tokio::task::spawn_blocking(move || root.map(|r| Index::scan(&r, active)))
+            *index = tokio::task::spawn_blocking(move || Index::scan(&root, active))
                 .await
                 .ok()
-                .flatten()
         }
         let Some(index) = index.as_ref() else {
             return DiscoverPage::default();
@@ -291,15 +265,9 @@ impl Discovery {
                 .into_iter()
                 .map(|(f, active)| f.summary(active))
                 .filter(|row| {
-                    q.folder.as_ref().is_none_or(|folder| {
-                        folder == &row.folder
-                            || (row.folder_exists
-                                && folder
-                                    .canonicalize()
-                                    .ok()
-                                    .zip(row.folder.canonicalize().ok())
-                                    .is_some_and(|(a, b)| a == b))
-                    })
+                    q.folder
+                        .as_ref()
+                        .is_none_or(|folder| same_folder(folder, &row.folder))
                 })
                 .collect()
         })
@@ -307,6 +275,7 @@ impl Discovery {
         .unwrap_or_default();
         DiscoverPage {
             rows,
+            truncated: index.truncated,
             cursor: more.then(|| (start + PAGE).to_string()),
         }
     }
@@ -318,6 +287,9 @@ impl Discovery {
             return vec![];
         }
         if p == Provider::Claude {
+            if !configured_root_allowed() {
+                return vec![];
+            }
             let cached = {
                 self.claude
                     .lock()
@@ -357,6 +329,16 @@ impl Discovery {
         rx.await.unwrap_or_default()
     }
 }
+fn configured_root_allowed() -> bool {
+    #[cfg(windows)]
+    {
+        std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|dir| folder_exists(Path::new(&dir)))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 fn config_root(loc: Option<&Located>) -> Option<PathBuf> {
     loc.and_then(|l| l.config_dir.clone())
         .or_else(|| {
@@ -379,6 +361,134 @@ fn epoch(t: SystemTime) -> i64 {
 fn recent(secs: i64) -> bool {
     epoch(SystemTime::now()).saturating_sub(secs) < 120
 }
+#[cfg(windows)]
+fn pin_directory(path: &Path) -> Option<Vec<File>> {
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::QueryDosDeviceW};
+    pin_local_directory(path, |drive| {
+        let name = [u16::from(drive), u16::from(b':'), 0];
+        let mut target = [0u16; 512];
+        let n = unsafe { QueryDosDeviceW(PCWSTR(name.as_ptr()), Some(&mut target)) } as usize;
+        let Some(end) = target[..n].iter().position(|&u| u == 0) else {
+            return false;
+        };
+        String::from_utf16(&target[..end]).is_ok_and(|device| local_volume(&device))
+    })
+}
+#[cfg(windows)]
+fn local_volume(device: &str) -> bool {
+    // Query the DOS mapping before any filesystem call, including opening a mapped drive root.
+    [
+        r"\Device\HarddiskVolume",
+        r"\Device\CdRom",
+        r"\Device\Floppy",
+        r"\Device\Ramdisk",
+    ]
+    .iter()
+    .any(|prefix| {
+        device
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            && device
+                .get(prefix.len()..)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+#[cfg(windows)]
+fn disk_component(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    !name.ends_with(['.', ' '])
+        && !name.contains([':', '/', '\\'])
+        && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+            .iter()
+            .any(|s| stem.eq_ignore_ascii_case(s))
+        && !stem.get(..3).is_some_and(|prefix| {
+            (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+                && matches!(
+                    &stem[3..],
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+        })
+}
+#[cfg(windows)]
+fn pin_local_directory(path: &Path, local: impl FnOnce(u8) -> bool) -> Option<Vec<File>> {
+    use std::{
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+        path::{Component, Prefix},
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    };
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return None;
+    };
+    let Prefix::Disk(drive) = prefix.kind() else {
+        return None;
+    };
+    if parts.next() != Some(Component::RootDir)
+        || !parts
+            .clone()
+            .enumerate()
+            .all(|(i, part)| i < 255 && matches!(part, Component::Normal(n) if disk_component(n)))
+        || !local(drive)
+    {
+        return None;
+    }
+    let mut current = PathBuf::from(format!(r"\\?\{}:\", char::from(drive)));
+    let mut guards = Vec::new();
+    loop {
+        // Hold each ancestor against replacement and reparse-point changes during the lookup.
+        let handle = File::options()
+            .access_mode((FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY).0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(&current)
+            .ok()?;
+        let meta = handle.metadata().ok()?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return None;
+        }
+        guards.push(handle);
+        let Some(part) = parts.next() else {
+            return Some(guards);
+        };
+        let Component::Normal(name) = part else {
+            return None;
+        };
+        current.push(name);
+    }
+}
+fn folder_exists(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        pin_directory(path).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute() && path.is_dir()
+    }
+}
+fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    let (Some(_a), Some(_b)) = (pin_directory(a), pin_directory(b)) else {
+        return false;
+    };
+    a.canonicalize()
+        .ok()
+        .zip(b.canonicalize().ok())
+        .is_some_and(|(a, b)| a == b)
+}
 fn plain(path: &Path, dir: bool) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| {
         #[cfg(windows)]
@@ -399,51 +509,102 @@ fn plain(path: &Path, dir: bool) -> bool {
 struct Transcript {
     id: NativeId,
     path: PathBuf,
-    mtime: i64,
+    mtime: SystemTime,
 }
 struct Index {
+    truncated: bool,
     files: Vec<Transcript>,
     active: HashSet<String>,
 }
 impl Index {
     fn scan(root: &Path, active: HashSet<String>) -> Self {
-        let mut files = vec![];
+        Self::scan_with_limits(root, active, 8000, 4000)
+    }
+    fn scan_with_limits(root: &Path, active: HashSet<String>, budget: usize, keep: usize) -> Self {
+        let mut newest = std::collections::BTreeSet::new();
+        let mut remaining = budget;
+        let mut truncated = false;
         let projects = root.join("projects");
-        if plain(root, true) && plain(&projects, true) {
-            if let Ok(dirs) = projects.read_dir() {
-                'dirs: for dir in dirs.flatten().take(4000) {
-                    if !plain(&dir.path(), true) {
+        #[cfg(windows)]
+        let guards = pin_directory(&projects);
+        #[cfg(windows)]
+        let safe = guards.is_some();
+        #[cfg(not(windows))]
+        let safe = plain(root, true) && plain(&projects, true);
+        if safe {
+            if let Ok(mut dirs) = projects.read_dir() {
+                'dirs: loop {
+                    if remaining == 0 {
+                        truncated = true;
+                        break;
+                    }
+                    let Some(dir) = dirs.next() else { break };
+                    remaining -= 1;
+                    let Ok(dir) = dir else { continue };
+                    let path = dir.path();
+                    #[cfg(windows)]
+                    let Some(_dir) = pin_directory(&path) else {
+                        continue;
+                    };
+                    if !plain(&path, true) {
                         continue;
                     }
-                    if let Ok(entries) = dir.path().read_dir() {
-                        for e in entries.flatten().take(8000) {
-                            let p = e.path();
-                            if p.extension().is_none_or(|ext| ext != "jsonl") || !plain(&p, false) {
+                    if let Ok(mut entries) = path.read_dir() {
+                        loop {
+                            if remaining == 0 {
+                                truncated = true;
+                                break 'dirs;
+                            }
+                            let Some(entry) = entries.next() else { break };
+                            remaining -= 1;
+                            let Ok(e) = entry else { continue };
+                            #[cfg(windows)]
+                            if !disk_component(&e.file_name()) {
                                 continue;
                             }
-                            let Some(id) = p.file_stem().and_then(|n| n.to_str()) else {
+                            let path = e.path();
+                            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                                continue;
+                            }
+                            let Ok(meta) = fs::symlink_metadata(&path) else {
                                 continue;
                             };
-                            let mtime = e
-                                .metadata()
-                                .and_then(|m| m.modified())
-                                .map(epoch)
-                                .unwrap_or(0);
-                            files.push(Transcript {
-                                id: NativeId(id.into()),
-                                path: p,
-                                mtime,
-                            });
-                            if files.len() == 4000 {
-                                break 'dirs;
+                            #[cfg(windows)]
+                            if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400
+                                != 0
+                            {
+                                continue;
+                            }
+                            if !meta.is_file() {
+                                continue;
+                            }
+                            let Some(id) = path.file_stem().and_then(|n| n.to_str()) else {
+                                continue;
+                            };
+                            let mtime = std::cmp::Reverse(meta.modified().unwrap_or(UNIX_EPOCH));
+                            newest.insert((mtime, id.to_owned(), path));
+                            if newest.len() > keep {
+                                newest.pop_last();
+                                truncated = true;
                             }
                         }
                     }
                 }
             }
         }
-        files.sort_by(|a, b| b.mtime.cmp(&a.mtime).then(a.id.0.cmp(&b.id.0)));
-        Self { files, active }
+        let files = newest
+            .into_iter()
+            .map(|(mtime, id, path)| Transcript {
+                mtime: mtime.0,
+                id: NativeId(id),
+                path,
+            })
+            .collect();
+        Self {
+            files,
+            active,
+            truncated,
+        }
     }
     fn page(&self, folder: Option<&Path>, start: usize) -> (Vec<(Transcript, bool)>, bool) {
         let encoded = folder.map(|f| {
@@ -487,6 +648,13 @@ impl Index {
 }
 impl Transcript {
     fn open(&self) -> Option<File> {
+        #[cfg(windows)]
+        let _guards = {
+            if !disk_component(self.path.file_name()?) {
+                return None;
+            }
+            pin_directory(self.path.parent()?)?
+        };
         for p in self.path.ancestors().skip(1).take(3) {
             if !plain(p, true) {
                 return None;
@@ -508,7 +676,12 @@ impl Transcript {
             opts.custom_flags(0x00200000);
         }
         let f = opts.open(&self.path).ok()?;
-        f.metadata().ok()?.is_file().then_some(f)
+        let meta = f.metadata().ok()?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return None;
+        }
+        meta.is_file().then_some(f)
     }
     fn edges(&self) -> Vec<u8> {
         let mut out = vec![];
@@ -554,18 +727,18 @@ impl Transcript {
                 _ => {}
             }
         }
-        let updated_at = stamp(self.mtime);
+        let updated_at = stamp(epoch(self.mtime));
         FoundSession {
             provider: Provider::Claude,
             native: self.id.clone(),
             title: title
                 .or(first)
                 .unwrap_or_else(|| format!("Untitled · {}", updated_at.get(..10).unwrap_or(""))),
-            folder_exists: folder.is_absolute() && folder.is_dir(),
+            folder_exists: folder_exists(&folder),
             folder,
             branch,
             updated_at,
-            running_elsewhere: active || recent(self.mtime),
+            running_elsewhere: active || recent(epoch(self.mtime)),
         }
     }
     fn preview(&self) -> Preview {
@@ -719,5 +892,121 @@ mod tests {
         assert_eq!(rows.len(), 50);
         assert!(rows[0].0.summary(false).title.starts_with("Untitled · "));
         assert!(!recent(epoch(SystemTime::now()) - 120));
+    }
+}
+
+#[cfg(test)]
+mod scan_regressions {
+    use super::*;
+    #[test]
+    fn irrelevant_files_consume_the_same_work_budget_across_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in 0..4 {
+            let dir = tmp.path().join(format!("projects/p{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            for i in 0..20 {
+                File::create(dir.join(format!("{i}.txt"))).unwrap();
+            }
+        }
+        let scan = Index::scan_with_limits(tmp.path(), HashSet::new(), 40, 20);
+        assert!(scan.truncated);
+        assert!(scan.files.is_empty());
+        let scan = Index::scan_with_limits(tmp.path(), HashSet::new(), 85, 20);
+        assert!(!scan.truncated);
+    }
+    #[test]
+    fn newest_transcript_survives_when_encountered_after_the_retention_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("projects/p");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..8 {
+            File::create(dir.join(format!("{i}.jsonl")))
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(100))
+                .unwrap();
+        }
+        let last = dir.read_dir().unwrap().last().unwrap().unwrap().path();
+        File::options()
+            .write(true)
+            .open(&last)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(101))
+            .unwrap();
+        let index = Index::scan_with_limits(tmp.path(), HashSet::new(), 20, 3);
+        assert!(index.truncated);
+        assert_eq!(index.files.len(), 3);
+        assert_eq!(index.files[0].path, last);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn rejects_remote_device_and_mapped_paths_before_lookup() {
+        assert!(local_volume(r"\Device\HarddiskVolume5"));
+        for target in [
+            r"\Device\Mup\server\share",
+            r"\Device\LanmanRedirector\;Z:123\share",
+            r"\??\C:\junction",
+            r"\Device\HarddiskVolume3\remote",
+        ] {
+            assert!(!local_volume(target));
+        }
+        for path in [
+            r"\\example.invalid\share\dir",
+            r"\\?\UNC\example.invalid\share",
+            r"\\.\C:\dir",
+            r"\\?\C:\dir",
+            r"relative",
+            r"C:\NUL.txt",
+            r"C:\test\LPT1",
+        ] {
+            assert!(pin_local_directory(Path::new(path), |_| panic!(
+                "should reject namespace first"
+            ))
+            .is_none());
+        }
+        assert!(pin_local_directory(Path::new(r"Z:\saved"), |_| false).is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn ancestor_junction_is_refused_for_transcript_root_and_cwd() {
+        use std::os::windows::process::CommandExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let link = tmp.path().join("junction");
+        fs::create_dir_all(target.join("config/projects/p")).unwrap();
+        fs::write(target.join("config/projects/p/session.jsonl"), b"{}").unwrap();
+        assert!(std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .creation_flags(0x08000000)
+            .status()
+            .unwrap()
+            .success());
+        assert!(folder_exists(&target.join("config")));
+        assert!(!folder_exists(&link.join("config")));
+        assert_eq!(
+            Index::scan(&target.join("config"), HashSet::new())
+                .files
+                .len(),
+            1
+        );
+        assert!(Index::scan(&link.join("config"), HashSet::new())
+            .files
+            .is_empty());
+        let f = Transcript {
+            id: NativeId("session".into()),
+            path: link.join("config/projects/p/session.jsonl"),
+            mtime: UNIX_EPOCH,
+        };
+        assert!(f.open().is_none());
+        let safe = target.join("config/projects/p/session.jsonl");
+        fs::write(
+            &safe,
+            json!({"type":"user","cwd":link.join("config"),"message":{"content":"hello"}})
+                .to_string(),
+        )
+        .unwrap();
+        let transcript = Transcript { path: safe, ..f };
+        assert!(!transcript.summary(false).folder_exists);
     }
 }

@@ -129,6 +129,68 @@ fn command_line(program: &OsStr, arguments: &[OsString]) -> Result<Vec<u16>, Fai
     line.push(0);
     Ok(line)
 }
+struct Input(tokio::net::windows::named_pipe::NamedPipeClient);
+fn stdin_pipe() -> Result<(OwnedHandle, Input), Failure> {
+    use ::windows::Win32::{
+        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND},
+        System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
+    };
+    let name = format!(r"\\.\pipe\zephium-stdin-{}", uuid::Uuid::new_v4());
+    let wide_name = wide(OsStr::new(&name))?;
+    let server = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(wide_name.as_ptr()),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            0,
+            8192,
+            0,
+            None,
+        )
+    };
+    if server.is_invalid() {
+        return Err(Failure::Spawn);
+    }
+    let stdin = unsafe { OwnedHandle::from_raw_handle(server.0) };
+    let input = tokio::net::windows::named_pipe::ClientOptions::new()
+        .read(false)
+        .write(true)
+        .open(name)
+        .map_err(|_| Failure::Spawn)?;
+    unsafe { SetHandleInformation(server, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+        .map_err(|_| Failure::Spawn)?;
+    Ok((stdin, Input(input)))
+}
+impl tokio::io::AsyncWrite for Input {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, &bytes[..bytes.len().min(16 * 1024)])
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        // Mio otherwise keeps an outstanding overlapped write alive after drop.
+        unsafe {
+            let _ = ::windows::Win32::System::IO::CancelIoEx(HANDLE(self.0.as_raw_handle()), None);
+        }
+    }
+}
 pub(super) struct Tree {
     job: OwnedHandle,
     exit: tokio::sync::oneshot::Receiver<Result<ExitStatus, Failure>>,
@@ -181,10 +243,10 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
         )
     }
     .map_err(|_| Failure::Spawn)?;
-    let (stdin, input) = pipe()?;
+    let (stdin, input) = stdin_pipe()?;
     let (out, stdout) = pipe()?;
     let (err, stderr) = pipe()?;
-    for h in [&input, &out, &err] {
+    for h in [&out, &err] {
         unsafe { SetHandleInformation(handle(h), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) }
             .map_err(|_| Failure::Spawn)?;
     }
@@ -256,7 +318,7 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
     let pipe = |h| tokio::fs::File::from_std(File::from(h));
     Ok(super::Pipes {
         tree: Tree { job, exit },
-        input: Box::new(pipe(input)),
+        input: Box::new(input),
         output: Box::new(pipe(out)),
         error: Box::new(pipe(err)),
     })

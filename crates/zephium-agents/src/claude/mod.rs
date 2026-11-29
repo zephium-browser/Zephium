@@ -72,7 +72,7 @@ pub(crate) async fn control(link: &mut Link, request: V) -> Result<(), Failure> 
 pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
     control(link, json!({"subtype":"initialize"})).await?;
     loop {
-        let v = link.lines.next().await?.ok_or(Failure::Protocol)?;
+        let v = link.next().await?.ok_or(Failure::Protocol)?;
         if v["type"] == "control_response" && v["response"]["request_id"] == "z1" {
             if v["response"]["subtype"] != "success" {
                 return Err(Failure::Protocol);
@@ -400,7 +400,7 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
             let mut opts = vec![];
             if name != "AskUserQuestion" {
                 opts.push(option("allow", "Allow once", OptionKind::AllowOnce));
-                if arr(&p["permission_suggestions"]).next().is_some() {
+                if session_suggestions(p).is_some() {
                     opts.push(option(
                         "allowForSession",
                         "Allow for session",
@@ -438,6 +438,15 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
     };
     Ok(vec![event])
 }
+fn session_suggestions(params: &V) -> Option<&Vec<V>> {
+    let rules = params["permission_suggestions"].as_array()?;
+    (params
+        .get("suppress_always_allow_rule")
+        .is_none_or(|v| v == false)
+        && !rules.is_empty()
+        && rules.iter().all(|r| r["destination"] == "session"))
+    .then_some(rules)
+}
 pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
     if !valid_answer(&p.request, a) {
         return Err(Failure::Protocol);
@@ -456,7 +465,7 @@ pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
             json!({"behavior":"allow","updatedInput":input})
         }
         Answer::Option(id) if id == "allowForSession" => {
-            json!({"behavior":"allow","updatedInput":input,"updatedPermissions":p.params["permission_suggestions"]})
+            json!({"behavior":"allow","updatedInput":input,"updatedPermissions":session_suggestions(&p.params).ok_or(Failure::Protocol)?})
         }
         Answer::Option(id) if id == "allow" => json!({"behavior":"allow","updatedInput":input}),
         Answer::Option(id) if id == "denyAndStop" => {

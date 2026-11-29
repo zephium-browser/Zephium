@@ -258,12 +258,16 @@ async fn stop_during_initialization_settles_start() {
 }
 #[tokio::test]
 async fn sleeping_process_releases_slot_and_resumes_native_id() {
-    let mut f = Fixture::new(Provider::Codex, &codex_init());
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"native","item":{"id":"archived","type":"agentMessage","text":"saved message"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
     f.start().await;
-    while !matches!(
-        f.next().await,
-        SessionEvent::State(State::Ready { awake: true })
-    ) {}
+    while !matches!(f.next().await, SessionEvent::Item(_)) {}
+    let old = f.host.items(&f.id, None, 1).pop().unwrap();
+    assert_eq!(old.seq, 1);
     tokio::time::pause();
     tokio::time::advance(bounds::IDLE + Duration::from_secs(1)).await;
     // The idle and termination deadlines are driven by the paused clock.
@@ -277,10 +281,41 @@ async fn sleeping_process_releases_slot_and_resumes_native_id() {
         }
     }
     tokio::time::resume();
-    let script = CODEX.replace(
-        "\"/method\":\"thread/start\"",
-        "\"/method\":\"thread/resume\",\"/params/threadId\":\"native\"",
-    );
+    assert!(f.host.items(&f.id, None, 100).is_empty());
+    struct Archived(Item);
+    impl ItemArchive for Archived {
+        fn page(&self, _: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item> {
+            if limit > 0 && before.is_none_or(|b| self.0.seq < b) {
+                vec![self.0.clone()]
+            } else {
+                vec![]
+            }
+        }
+    }
+    f.host = f
+        .host
+        .clone()
+        .with_archive(std::sync::Arc::new(Archived(old.clone())));
+    assert_eq!(f.host.items(&f.id, None, 1), vec![old]);
+    let mut history = fs::File::create(f.program.with_extension("history")).unwrap();
+    {
+        use std::io::Write;
+        history.write_all(br#"[{"id":"old","items":["#).unwrap();
+        for i in 0..65 {
+            if i > 0 {
+                history.write_all(b",").unwrap()
+            }
+            serde_json::to_writer(&mut history,&serde_json::json!({"id":i.to_string(),"type":"agentMessage","text":"x".repeat(bounds::TEXT)})).unwrap();
+        }
+        history.write_all(b"]}]").unwrap();
+    }
+    let length = history.metadata().unwrap().len();
+    assert!(length > bounds::LINE as u64);
+    eprintln!("Saved turn history {length} bytes");
+    drop(history);
+    let script = CODEX.lines().map(|line|if line.contains("/method\":\"thread/start") {
+        r#"{"read":{"/method":"thread/resume","/params/threadId":"native"},"saved_thread":true}"#
+    } else {line}).collect::<Vec<_>>().join("\n");
     fs::write(f.program.with_extension("jsonl"), script).unwrap();
     f.send();
     loop {
@@ -301,6 +336,11 @@ async fn sleeping_process_releases_slot_and_resumes_native_id() {
             _ => {}
         }
     }
+    assert!(f
+        .host
+        .items(&f.id, None, 100)
+        .iter()
+        .any(|i| i.id.0 == "reply" && i.seq > 1));
     f.host.stop(&f.id).await;
 }
 #[tokio::test]
@@ -411,7 +451,8 @@ async fn discovery_reuses_server_and_pages_by_opaque_cursor() {
         "{head}\n{}",
         r#"{"read":{"/method":"thread/list","/params/limit":50,"/params/sortKey":"updated_at"},"reply":{"data":[{"id":"saved","name":"Saved","cwd":"/fixture","updatedAt":1}],"nextCursor":"opaque"}}
 {"read":{"/method":"thread/list","/params/cursor":"opaque"},"reply":{"data":[]}}
-{"read":{"/method":"thread/read","/params/threadId":"saved","/params/includeTurns":true},"reply":{"thread":{"turns":[{"id":"turn","items":[{"id":"message","type":"agentMessage","text":"history"}]}]}}}"#
+{"read":{"/method":"thread/items/list","/params/threadId":"saved","/params/limit":1},"reply":{"data":[{"turnId":"turn","item":{"id":"message","type":"agentMessage","text":"history"}}],"nextCursor":"page2"}}
+{"read":{"/method":"thread/items/list","/params/cursor":"page2"},"reply":{"data":[]}}"#
     );
     let f = Fixture::new(Provider::Codex, &script);
     let query = |cursor| DiscoverQuery {
@@ -561,4 +602,393 @@ async fn overlong_output_fails_session_without_an_item() {
         }
     }
     assert!(f.host.items(&f.id, None, 100).is_empty());
+}
+
+#[tokio::test]
+async fn claude_session_rule_never_writes_persistent_settings() {
+    use serde_json::{json, Value};
+    let request: Value =
+        serde_json::from_str(include_str!("../fixtures/claude/persistent-rule.jsonl")).unwrap();
+    let mut script = CLAUDE.lines().take(2).collect::<Vec<_>>().join("\n");
+    for case in 0..4 {
+        let mut value = request.clone();
+        value["request_id"] = json!(case.to_string());
+        let rules = &mut value["request"]["permission_suggestions"];
+        match case {
+            1 => rules
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"destination":"session"})),
+            2 => {
+                rules[0]["destination"] = json!("session");
+                value["request"]["suppress_always_allow_rule"] = json!(true);
+            }
+            3 => {
+                rules[0].as_object_mut().unwrap().remove("destination");
+            }
+            _ => {}
+        }
+        script.push_str(&format!("\n{}\n{}",json!({"emit":value}),json!({"read":{"/response/response":{"behavior":"allow","updatedInput":{"file_path":"example"}}}})));
+    }
+    let mut f = Fixture::new(Provider::Claude, &script);
+    f.start().await;
+    f.send();
+    for _ in 0..4 {
+        let req = loop {
+            if let SessionEvent::RequestOpened(req) = f.next().await {
+                break req;
+            }
+        };
+        assert!(!req
+            .options
+            .iter()
+            .any(|o| o.kind == OptionKind::AllowSession));
+        assert_eq!(
+            f.host
+                .answer(&f.id, &req.id, Answer::Option("allowForSession".into())),
+            Err(SessionRefusal::Invalid)
+        );
+        f.host
+            .answer(&f.id, &req.id, Answer::Option("allow".into()))
+            .unwrap();
+    }
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn codex_approval_joins_only_the_matching_live_edit() {
+    use serde_json::json;
+    let mut script = CODEX.lines().take(7).collect::<Vec<_>>().join("\n");
+    let item = json!({"id":"edit","type":"fileChange","status":"inProgress","changes":[{"path":"before","kind":{"type":"update","move_path":"after"},"diff":"-old\n+new"}]});
+    script.push_str(&format!("\n{}",json!({"emit":{"method":"item/started","params":{"threadId":"native","turnId":"turn","item":item}}})));
+    for (id, turn, item, root, decision) in [
+        (71, "turn", "edit", "/workspace", "acceptForSession"),
+        (72, "turn", "missing", "/workspace", "decline"),
+        (73, "stale", "edit", "/workspace", "decline"),
+        (74, "turn", "edit", "bad\nroot", "decline"),
+    ] {
+        let params = json!({"threadId":"native","turnId":turn,"itemId":item,"startedAtMs":42,"grantRoot":root,"reason":"Worktree access"});
+        script.push_str(&format!("\n{}\n{}",json!({"emit":{"jsonrpc":"2.0","id":id,"method":"item/fileChange/requestApproval","params":params}}),json!({"read":{"/id":id,"/result/decision":decision}})));
+    }
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    for n in 0..4 {
+        let r = loop {
+            if let SessionEvent::RequestOpened(r) = f.next().await {
+                break r;
+            }
+        };
+        if n == 0 {
+            assert!(
+                matches!(&r.kind,RequestKind::Edit {files,diff:Some(diff),reason:Some(reason)} if files == &["before","after"] && diff.contains("+new") && reason.contains("/workspace"))
+            );
+            f.host
+                .answer(&f.id, &r.id, Answer::Option("acceptForSession".into()))
+                .unwrap()
+        } else {
+            assert!(r
+                .options
+                .iter()
+                .all(|o| matches!(o.kind, OptionKind::Deny | OptionKind::Cancel)));
+            assert_eq!(
+                f.host.answer(&f.id, &r.id, Answer::Option("accept".into())),
+                Err(SessionRefusal::Invalid)
+            );
+            f.host
+                .answer(&f.id, &r.id, Answer::Option("decline".into()))
+                .unwrap()
+        }
+    }
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
+    let script = format!(
+        "{}\n{}",
+        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        r#"{"read":{"/method":"turn/steer","/params/expectedTurnId":"turn"}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}
+{"error":{"code":-32602,"message":"Turn already completed"}}
+{"read":{"/method":"turn/start"},"reply":{}}
+{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"next"}}}}
+{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"next","status":"completed"}}}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    while !matches!(f.next().await, SessionEvent::TurnStarted { .. }) {}
+    let steer = TurnInput {
+        text: "steered message".into(),
+        ..Default::default()
+    };
+    assert_eq!(f.host.send(&f.id, steer), Ok(SendDisposition::Steered));
+    loop {
+        if let SessionEvent::Item(i) = f.next().await {
+            assert_eq!(i.status, ItemStatus::Declined);
+            assert_eq!(i.turn.0, "turn");
+            assert!(matches!(i.body,ItemBody::User{text,..} if text=="steered message"));
+            break;
+        }
+    }
+    f.send();
+    while !matches!(f.next().await,SessionEvent::TurnEnded{turn,outcome:TurnOutcome::Completed} if turn.0=="next")
+    {
+    }
+    f.host.stop(&f.id).await;
+}
+
+async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
+    use serde_json::json;
+    let script = format!(
+        "{}\n{{\"stderr\":\"pressure fixture\"}}\n{}\n{ending}",
+        CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
+        json!({"emit":{"method":"thread/tokenUsage/updated","params":{"threadId":"native","turnId":"turn","tokenUsage":{}}},"repeat":repeat})
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.send();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while f.events.len() < f.events.max_capacity() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    if matches!(expected, State::Failed(_)) {
+        // Wait for actual teardown before consuming a single event.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while f
+                .host
+                .diagnostics(&f.id)
+                .is_none_or(|d| d.failure_details.as_deref() != Some("pressure fixture"))
+            {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(6), f.host.stop(&f.id))
+        .await
+        .unwrap();
+    let mut usage = 0;
+    loop {
+        match f.next().await {
+            SessionEvent::Usage { .. } => usage += 1,
+            SessionEvent::State(state @ (State::Failed(_) | State::Stopped(_))) => {
+                assert_eq!(state, expected);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if expected == State::Failed(Failure::Overloaded) {
+        assert!(usage < repeat)
+    } else if matches!(expected, State::Failed(_)) {
+        assert_eq!(usage, repeat)
+    }
+}
+#[tokio::test]
+async fn full_reliable_channel_allows_stop() {
+    reliable_pressure(r#"{"sleep":true}"#, 64, State::Stopped(StopReason::Person)).await;
+}
+#[tokio::test]
+async fn full_reliable_channel_allows_crash_detection() {
+    reliable_pressure(
+        r#"{"exit":23}"#,
+        64,
+        State::Failed(Failure::Exited {
+            code: Some(23),
+            signal: None,
+        }),
+    )
+    .await;
+}
+#[tokio::test]
+async fn reliable_staging_overflow_is_terminal() {
+    reliable_pressure(
+        r#"{"sleep":true}"#,
+        2048,
+        State::Failed(Failure::Overloaded),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn large_prompt_drains_stdout_and_services_interrupt() {
+    let script = format!(
+        "{}\n{}",
+        CLAUDE.lines().next().unwrap(),
+        r#"{"read_prefix":true}
+{"raw":"{\"type\":\"unknown\",\"padding\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}","repeat":4096}
+{"read":{"/type":"user"}}
+{"read":{"/request/subtype":"interrupt"}}
+{"emit":{"type":"result","subtype":"success"}}"#
+    );
+    let mut f = Fixture::new(Provider::Claude, &script);
+    f.start().await;
+    f.host
+        .send(
+            &f.id,
+            TurnInput {
+                text: "x".repeat(bounds::TEXT),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.host.interrupt(&f.id).unwrap();
+    while !matches!(
+        f.next().await,
+        SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Interrupted,
+            ..
+        }
+    ) {}
+    f.host.stop(&f.id).await;
+}
+
+async fn settle_claude_sends(stop: bool) {
+    let script = format!(
+        "{}\n{}",
+        CLAUDE.lines().next().unwrap(),
+        if stop {
+            r#"{"sleep":true}"#
+        } else {
+            r#"{"read":{"/type":"user"},"close_input":true,"delay_ms":150,"exit":23}"#
+        }
+    );
+    let mut f = Fixture::new(Provider::Claude, &script);
+    f.start().await;
+    for n in 0..4 {
+        let text = format!("{n}{}", "p".repeat(bounds::TEXT - 1));
+        assert_eq!(
+            f.host.send(
+                &f.id,
+                TurnInput {
+                    text,
+                    ..Default::default()
+                }
+            ),
+            Ok(if n == 0 {
+                SendDisposition::Started
+            } else {
+                SendDisposition::Queued
+            })
+        );
+    }
+    if stop {
+        while !matches!(f.next().await, SessionEvent::Item(_)) {}
+        tokio::time::timeout(Duration::from_secs(6), f.host.stop(&f.id))
+            .await
+            .unwrap();
+    }
+    let mut messages = std::collections::HashMap::new();
+    let mut ended = std::collections::HashSet::new();
+    loop {
+        match f.next().await {
+            SessionEvent::Item(Item {
+                turn,
+                body: ItemBody::User { text, .. },
+                status,
+                ..
+            }) if matches!(status, ItemStatus::Failed | ItemStatus::Interrupted) => {
+                assert_eq!(
+                    status,
+                    if stop {
+                        ItemStatus::Interrupted
+                    } else {
+                        ItemStatus::Failed
+                    }
+                );
+                messages.insert(turn, text.as_bytes()[0]);
+            }
+            SessionEvent::TurnEnded { turn, outcome } => {
+                assert!(if stop {
+                    outcome == TurnOutcome::Interrupted
+                } else {
+                    matches!(outcome, TurnOutcome::Failed(_))
+                });
+                assert!(ended.insert(turn));
+            }
+            SessionEvent::State(State::Failed(_) | State::Stopped(_)) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(ended.len(), 4);
+    let mut ordinals: Vec<_> = ended.iter().map(|turn| messages[turn]).collect();
+    ordinals.sort();
+    assert_eq!(ordinals, b"0123");
+}
+#[tokio::test]
+async fn stop_settles_queued_and_writing_claude_messages() {
+    settle_claude_sends(true).await
+}
+#[tokio::test]
+async fn broken_pipe_settles_all_accepted_claude_messages() {
+    settle_claude_sends(false).await
+}
+
+#[tokio::test]
+async fn stop_closes_a_blocked_prompt_before_the_eof_grace_expires() {
+    let script = format!(
+        "{}\n{}",
+        CLAUDE.lines().next().unwrap(),
+        r#"{"read_prefix":true,"emit":{"type":"system","subtype":"api_retry"},"delay_ms":600}
+{"expect_eof":true}"#
+    );
+    let mut f = Fixture::new(Provider::Claude, &script);
+    f.start().await;
+    f.host
+        .send(
+            &f.id,
+            TurnInput {
+                text: "x".repeat(bounds::TEXT),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    while !matches!(
+        f.next().await,
+        SessionEvent::Item(Item {
+            body: ItemBody::Notice { .. },
+            ..
+        })
+    ) {}
+    f.host.stop(&f.id).await;
+    let partial = fs::read_to_string(f.program.with_extension("eof"))
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    assert!(
+        partial < bounds::TEXT / 2,
+        "{partial} prompt bytes survived cancellation"
+    );
+}
+
+#[tokio::test]
+async fn resume_and_fork_import_the_latest_items_in_chronological_order() {
+    for (launch, method) in [
+        (Launch::Continue(NativeId("prior".into())), "thread/resume"),
+        (Launch::Fork(NativeId("prior".into())), "thread/fork"),
+    ] {
+        let mut script = CODEX.lines().take(4).collect::<Vec<_>>().join("\n");
+        script.push_str(&format!("\n{}",serde_json::json!({"read":{"/method":method,"/params/threadId":"prior","/params/excludeTurns":true},"reply":{"thread":{"id":"native","turns":[]}}})));
+        script.push_str(r#"
+{"read":{"/method":"thread/items/list","/params/threadId":"native","/params/limit":1,"/params/sortDirection":"desc"},"reply":{"data":[{"turnId":"turn2","item":{"id":"new","type":"agentMessage","text":"second"}}],"nextCursor":"older"}}
+{"read":{"/method":"thread/items/list","/params/cursor":"older"},"reply":{"data":[{"turnId":"turn1","item":{"id":"old","type":"agentMessage","text":"first"}}]}}"#);
+        let f = Fixture::new(Provider::Codex, &script);
+        let mut spec = f.spec();
+        spec.launch = launch;
+        f.host.start(spec).await.unwrap();
+        let rows = f.host.items(&f.id, None, 10);
+        assert_eq!(
+            rows.iter()
+                .map(|i| (&*i.turn.0, &*i.id.0, i.seq))
+                .collect::<Vec<_>>(),
+            [("turn1", "old", 1), ("turn2", "new", 2)]
+        );
+        f.host.stop(&f.id).await;
+    }
 }

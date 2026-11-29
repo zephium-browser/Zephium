@@ -123,9 +123,122 @@ impl ErrorOutput {
             .collect()
     }
 }
+enum WriteJob {
+    Frame(Vec<u8>, Option<SessionEvent>),
+    Prompt {
+        header: V,
+        params: V,
+        provider: Provider,
+        content: Vec<crate::attachments::Part>,
+    },
+}
+type Writing =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<process::Writer, Failure>> + Send>>;
+pub(crate) struct Writes {
+    writer: Option<process::Writer>,
+    current: Option<Writing>,
+    queue: VecDeque<(WriteJob, usize)>,
+    bytes: usize,
+    current_bytes: usize,
+    writing_prompt: bool,
+    settled: Option<SessionEvent>,
+}
+impl Writes {
+    fn new(writer: process::Writer) -> Self {
+        Self {
+            writer: Some(writer),
+            current: None,
+            queue: VecDeque::new(),
+            bytes: 0,
+            current_bytes: 0,
+            writing_prompt: false,
+            settled: None,
+        }
+    }
+    fn push(&mut self, job: WriteJob, weight: usize) -> Result<(), Failure> {
+        if self.queue.len() >= 32 || self.bytes.saturating_add(weight) > LINE + 1 {
+            return Err(Failure::Overloaded);
+        }
+        self.bytes += weight;
+        self.queue.push_back((job, weight));
+        Ok(())
+    }
+    async fn one(&mut self) -> Result<Option<SessionEvent>, Failure> {
+        if self.current.is_none() {
+            let Some((job, weight)) = self.queue.pop_front() else {
+                return std::future::pending().await;
+            };
+            self.current_bytes = weight;
+            self.writing_prompt = matches!(job, WriteJob::Prompt { .. });
+            let mut writer = self.writer.take().ok_or(Failure::Protocol)?;
+            let mut job = job;
+            if let WriteJob::Frame(_, settled) = &mut job {
+                self.settled = settled.take()
+            }
+            self.current = Some(Box::pin(async move {
+                match job {
+                    WriteJob::Frame(data, _) => {
+                        writer
+                            .write_all(&data)
+                            .await
+                            .map_err(|_| Failure::Protocol)?;
+                        writer.flush().await.map_err(|_| Failure::Protocol)?;
+                    }
+                    WriteJob::Prompt {
+                        header,
+                        params,
+                        provider,
+                        content,
+                    } => {
+                        crate::attachments::write_prompt(
+                            &mut writer,
+                            header,
+                            params,
+                            &provider,
+                            content,
+                        )
+                        .await?
+                    }
+                }
+                Ok(writer)
+            }));
+        }
+        let result = self.current.as_mut().expect("in-flight write").await;
+        self.current = None;
+        self.writing_prompt = false;
+        self.bytes -= self.current_bytes;
+        self.writer = Some(result?);
+        Ok(self.settled.take())
+    }
+    pub fn prepare_stop(&mut self) -> bool {
+        self.queue.retain(|(job, weight)| {
+            if matches!(job, WriteJob::Prompt { .. }) {
+                self.bytes -= weight;
+                false
+            } else {
+                true
+            }
+        });
+        // A partial JSON line can only be cancelled by closing stdin.
+        !self.writing_prompt
+    }
+    pub async fn progress(&mut self) -> Result<SessionEvent, Failure> {
+        loop {
+            if let Some(event) = self.one().await? {
+                return Ok(event);
+            }
+        }
+    }
+    pub async fn flush(&mut self, completed: &mut Vec<SessionEvent>) -> Result<(), Failure> {
+        while self.current.is_some() || !self.queue.is_empty() {
+            completed.extend(self.one().await?);
+        }
+        Ok(())
+    }
+}
 pub(crate) struct Link {
     pub process: process::Process,
-    pub input: process::Writer,
+    pub input: Writes,
     pub lines: process::Lines<process::Reader>,
     pub stderr: ErrorOutput,
     serial: u64,
@@ -169,7 +282,7 @@ impl Link {
         };
         Ok(Self {
             process,
-            input,
+            input: Writes::new(input),
             lines,
             stderr,
             serial: 0,
@@ -185,6 +298,9 @@ impl Link {
         String::from_utf8_lossy(&bytes).to_ascii_lowercase()
     }
     pub async fn write(&mut self, v: &V) -> Result<(), Failure> {
+        self.frame(v, None)
+    }
+    fn frame(&mut self, v: &V, settled: Option<SessionEvent>) -> Result<(), Failure> {
         #[cfg(all(feature = "record", debug_assertions))]
         if let Some(rec) = &mut self.lines.recorder {
             rec.sent(v)?
@@ -194,11 +310,14 @@ impl Link {
             return Err(Failure::Protocol);
         }
         bytes.push(b'\n');
-        self.input
-            .write_all(&bytes)
-            .await
-            .map_err(|_| Failure::Protocol)?;
-        self.input.flush().await.map_err(|_| Failure::Protocol)
+        let weight = bytes.capacity();
+        self.input.push(WriteJob::Frame(bytes, settled), weight)
+    }
+    pub async fn next(&mut self) -> Result<Option<V>, Failure> {
+        tokio::select! {
+            value = self.lines.next() => value,
+            result = self.input.progress() => Err(result.err().unwrap_or(Failure::Protocol)),
+        }
     }
     pub fn id(&mut self) -> u64 {
         self.serial += 1;
@@ -217,14 +336,16 @@ impl Link {
         backlog: &mut Vec<V>,
     ) -> Result<V, Failure> {
         let id = self.rpc(method, params).await?;
-        let mut bytes = 0;
+        let mut bytes = None;
         loop {
-            let v = self.lines.next().await?.ok_or(Failure::Protocol)?;
+            let v = self.next().await?.ok_or(Failure::Protocol)?;
             if v["id"] == id && v.get("method").is_none() {
                 return v.get("result").cloned().ok_or(Failure::Protocol);
             }
-            bytes += v.to_string().len();
-            if backlog.len() >= 256 || bytes > HISTORY {
+            let used = bytes
+                .get_or_insert_with(|| backlog.iter().map(|v| v.to_string().len()).sum::<usize>());
+            *used += v.to_string().len();
+            if backlog.len() >= 256 || *used > HISTORY {
                 return Err(Failure::Overloaded);
             }
             backlog.push(v);
@@ -234,7 +355,21 @@ impl Link {
 pub(crate) struct Pending {
     pub request: Request,
     pub wire_id: V,
+    pub answering: bool,
     pub params: V,
+}
+enum Outstanding {
+    Method(String),
+    Steer {
+        turn: TurnId,
+        client: String,
+        input: TurnInput,
+    },
+}
+impl From<&str> for Outstanding {
+    fn from(method: &str) -> Self {
+        Self::Method(method.into())
+    }
 }
 pub(crate) struct Driver {
     pub provider: Provider,
@@ -247,7 +382,7 @@ pub(crate) struct Driver {
     pub requests: HashMap<RequestId, Pending>,
     pub interrupted: bool,
     pub held_interrupt: bool,
-    pub outstanding: HashMap<u64, String>,
+    outstanding: HashMap<u64, Outstanding>,
     pub backlog: Vec<V>,
     pub history: Vec<Item>,
     pub user_inputs: HashMap<String, TurnInput>,
@@ -256,6 +391,7 @@ pub(crate) struct Driver {
     pub messages: HashMap<String, String>,
     pub chunk: Option<(String, ItemId)>,
     pub queued: VecDeque<TurnId>,
+    pub scoped_edits: std::collections::HashSet<ItemId>,
 }
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
@@ -279,7 +415,11 @@ impl Driver {
             messages: Default::default(),
             chunk: None,
             queued: VecDeque::new(),
+            scoped_edits: Default::default(),
         }
+    }
+    pub fn awaiting_reply(&self) -> bool {
+        !self.outstanding.is_empty()
     }
     pub fn started(&self) -> SessionEvent {
         SessionEvent::Started {
@@ -309,6 +449,7 @@ impl Driver {
     pub fn end(&mut self, outcome: TurnOutcome) -> Vec<SessionEvent> {
         self.interrupted = false;
         self.held_interrupt = false;
+        self.scoped_edits.clear();
         self.messages.clear();
         self.user_inputs.clear();
         self.chunk = None;
@@ -348,6 +489,7 @@ impl Driver {
             Pending {
                 request: request.clone(),
                 wire_id,
+                answering: false,
                 params: p.clone(),
             },
         );
@@ -358,23 +500,24 @@ impl Driver {
         link: &mut Link,
         id: &RequestId,
         answer: &Answer,
-    ) -> Result<SessionEvent, Failure> {
-        let pending = self.requests.get(id).ok_or(Failure::Protocol)?;
+    ) -> Result<(), Failure> {
+        let pending = self.requests.get_mut(id).ok_or(Failure::Protocol)?;
         let response = match self.provider {
             Provider::Codex => codex::answer(pending, answer)?,
             Provider::Claude => claude::answer(pending, answer)?,
             Provider::Acp { .. } => acp::answer(pending, answer)?,
         };
-        link.write(&response).await?;
-        self.requests.remove(id);
-        Ok(SessionEvent::RequestSettled {
+        let event = SessionEvent::RequestSettled {
             id: id.clone(),
             outcome: if matches!(answer, Answer::Cancel) {
                 RequestOutcome::Cancelled
             } else {
                 RequestOutcome::Answered
             },
-        })
+        };
+        link.frame(&response, Some(event))?;
+        pending.answering = true;
+        Ok(())
     }
     pub async fn tracked(
         &mut self,
@@ -395,6 +538,22 @@ impl Driver {
             .filter(|_| v.get("method").is_none())
             .and_then(|id| self.outstanding.remove(&id))
         {
+            let method = match method {
+                Outstanding::Steer {
+                    turn,
+                    client,
+                    input,
+                } => {
+                    if v.get("error").is_some() {
+                        self.user_inputs.remove(&client);
+                        let mut item = input.user_item(turn, ItemStatus::Declined);
+                        item.id = ItemId(client);
+                        return Ok(vec![SessionEvent::Item(item)]);
+                    }
+                    return Ok(vec![]);
+                }
+                Outstanding::Method(method) => method,
+            };
             if v.get("error").is_some() {
                 return Err(Failure::Protocol);
             }
@@ -435,12 +594,21 @@ impl Driver {
         &mut self,
         link: &mut Link,
         spec: &StartSpec,
-        input: TurnInput,
+        input: &TurnInput,
+        admitted: Option<TurnId>,
+        steer: Option<TurnId>,
     ) -> Result<Vec<SessionEvent>, Failure> {
-        let content = crate::attachments::content(spec, &input, self.caps.images).await?;
+        if let Some(turn) = &steer {
+            if self.turn.as_ref() != Some(turn) {
+                let mut item = input.user_item(turn.clone(), ItemStatus::Declined);
+                item.id = ItemId(uuid::Uuid::new_v4().to_string());
+                return Ok(vec![SessionEvent::Item(item)]);
+            }
+        }
+        let content = crate::attachments::content(spec, input, self.caps.images).await?;
         let (method, mut params) = match self.provider {
             Provider::Codex => {
-                if let Some(turn) = &self.turn {
+                if let Some(turn) = &steer {
                     (
                         "turn/steer",
                         json!({"threadId":self.native,"expectedTurnId":turn}),
@@ -462,7 +630,7 @@ impl Driver {
             Provider::Claude => ("", json!({"role":"user"})),
         };
         if self.provider == Provider::Codex
-            && (!input.attachments.is_empty() || input.handoff.is_some())
+            && (steer.is_some() || !input.attachments.is_empty() || input.handoff.is_some())
         {
             if self.user_inputs.len() >= 32 {
                 return Err(Failure::Overloaded);
@@ -478,19 +646,44 @@ impl Driver {
                 return Err(Failure::Overloaded);
             }
             let id = link.id();
-            self.outstanding.insert(id, method.into());
+            let request = if let Some(turn) = steer {
+                Outstanding::Steer {
+                    turn,
+                    client: s(&params, "clientUserMessageId").into(),
+                    input: input.clone(),
+                }
+            } else {
+                Outstanding::from(method)
+            };
+            self.outstanding.insert(id, request);
             json!({"jsonrpc":"2.0","id":id,"method":method})
         };
         #[cfg(all(feature = "record", debug_assertions))]
         if let Some(rec) = &mut link.lines.recorder {
             rec.sent(&header)?
         }
-        crate::attachments::write_prompt(&mut link.input, header, params, &self.provider, content)
-            .await?;
+        let weight = content
+            .iter()
+            .map(|part| match part {
+                crate::attachments::Part::Json(v) => v.to_string().len(),
+                crate::attachments::Part::Image { .. } => size_of::<crate::attachments::Part>(),
+            })
+            .sum::<usize>()
+            + header.to_string().len()
+            + params.to_string().len();
+        link.input.push(
+            WriteJob::Prompt {
+                header,
+                params,
+                provider: self.provider.clone(),
+                content,
+            },
+            weight,
+        )?;
         match self.provider {
             Provider::Codex => Ok(vec![]),
             _ => {
-                let turn = TurnId(ulid::Ulid::new().to_string());
+                let turn = admitted.unwrap_or_else(|| TurnId(ulid::Ulid::new().to_string()));
                 let mut events = vec![];
                 if self.turn.is_none() {
                     events.push(self.begin(turn.clone()))
@@ -500,20 +693,25 @@ impl Driver {
                     }
                     self.queued.push_back(turn.clone());
                 }
-                events.push(SessionEvent::Item(Item {
-                    id: ItemId(turn.0.clone()),
-                    turn,
-                    seq: 0,
-                    rev: 0,
-                    status: ItemStatus::Done,
-                    body: ItemBody::User {
-                        text: input.text,
-                        attachments: input.attachments,
-                        handoff: input.handoff,
-                    },
-                }));
+                events.push(SessionEvent::Item(input.user_item(turn, ItemStatus::Done)));
                 Ok(events)
             }
+        }
+    }
+}
+impl TurnInput {
+    pub(crate) fn user_item(&self, turn: TurnId, status: ItemStatus) -> Item {
+        Item {
+            id: ItemId(turn.0.clone()),
+            turn,
+            seq: 0,
+            rev: 0,
+            status,
+            body: ItemBody::User {
+                text: self.text.clone(),
+                attachments: self.attachments.clone(),
+                handoff: self.handoff.clone(),
+            },
         }
     }
 }
