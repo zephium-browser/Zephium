@@ -163,7 +163,7 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     let n50 = objects(&db);
     migrations::apply(&mut db, migrations::PROFILE).unwrap();
     let n51 = objects(&db);
-    assert_eq!((n50, n51), (267, 277));
+    assert_eq!((n50, n51), (271, 281));
     assert!(matches!(
         areas::run(
             &mut db,
@@ -259,6 +259,23 @@ fn large_profile_migration_and_indexed_pages() {
         },
     )
     .unwrap();
+    for (sql, index) in [
+        (coordination::DUE_PICKUP, "user_tasks_pickup"),
+        (coordination::DUE_REMINDER, "user_tasks_reminder"),
+    ] {
+        let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let steps = plan
+            .query_map([0], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("SEARCH") && s.contains(index)),
+            "{steps:?}"
+        );
+    }
     let open = "kind='task' AND task_unreadable=0 AND trashed=0";
     let manual = "ifnull(sort_key,char(127)),id";
     let day = format!("day_due,ifnull(due_time,'24:00'),priority_rank,{manual}");

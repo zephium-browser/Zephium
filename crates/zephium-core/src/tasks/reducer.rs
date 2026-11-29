@@ -80,6 +80,8 @@ pub enum TaskChange {
     Complete,
     StartAgent,
     StopAgent,
+    Trash,
+    Restore,
     Comment {
         text: String,
         on_github: bool,
@@ -102,6 +104,7 @@ pub enum ResolveReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskEffect {
     ArmPickup { at: Timestamp },
+    ReschedulePickup { at: Timestamp },
     Disarm,
     StopSessions,
     StartSession,
@@ -529,6 +532,15 @@ pub fn apply(
             effects.push(TaskEffect::RemoveLink(link));
             vec![]
         }
+        TaskChange::Restore => {
+            effects.push(TaskEffect::ScheduleReminders);
+            vec![]
+        }
+        TaskChange::Trash => {
+            effects.extend([TaskEffect::StopSessions, TaskEffect::Disarm]);
+            log(ActivityKind::Stopped);
+            vec![]
+        }
         TaskChange::RefreshPickup => vec![],
     };
     for f in &fields {
@@ -699,6 +711,11 @@ pub fn apply(
             field: GithubField::State,
         })
     }
+    if *old == TaskState::NeedsYou && matches!(status, TaskState::Ready | TaskState::Running) {
+        effects.push(TaskEffect::ResolveInbox {
+            reason: ResolveReason::Resumed,
+        });
+    }
     if old != status && status.closed() {
         effects.push(TaskEffect::ResolveInbox {
             reason: ResolveReason::Closed,
@@ -717,6 +734,10 @@ pub fn apply(
         old,
         TaskState::Inbox | TaskState::Waiting | TaskState::Done | TaskState::Cancelled
     ) && old != status;
+    let arm = ready_edge || created || rolled || start || old_owner != owner;
+    let reschedule = fields
+        .iter()
+        .any(|f| matches!(f, TaskField::Schedule { .. }));
     if start && (*owner == TaskOwner::Both || !cx.rules.start_on_ready) {
         effects.insert(0, TaskEffect::StartSession)
     } else if *owner == TaskOwner::Agent
@@ -725,7 +746,7 @@ pub fn apply(
         && cx.ai_enabled
         && !stop
         && (!stopping || rolled)
-        && (ready_edge || created || rolled || start || old_owner != owner)
+        && (arm || reschedule)
     {
         let at = match due_date {
             Some(d) => (cx.local_instant)(
@@ -735,7 +756,12 @@ pub fn apply(
             .ok_or(TaskRefusal::Invalid)?,
             None => cx.now,
         };
-        effects.push(TaskEffect::ArmPickup { at: at.max(cx.now) });
+        let at = at.max(cx.now);
+        effects.push(if arm {
+            TaskEffect::ArmPickup { at }
+        } else {
+            TaskEffect::ReschedulePickup { at }
+        });
     } else if *owner != TaskOwner::Agent
         || *status != TaskState::Ready
         || !cx.ai_enabled

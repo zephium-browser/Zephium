@@ -29,7 +29,7 @@ pub struct Record {
     pub tail: Vec<zephium_ipc::agent_session::AgentTailEntryV1>,
     pub id: String,
     pub space: String,
-    pub desk_area: String,
+    pub desk_area: Option<String>,
     pub home_task: Option<String>,
     pub provider: String,
     pub acp_agent: Option<String>,
@@ -180,14 +180,31 @@ impl Database<'_> {
         self.insert_start(row, None)
     }
 
+    pub fn admits_pickup(
+        &self,
+        row: &Record,
+        revision: &str,
+        rules: u64,
+        claim: Option<zephium_core::ids::ResourceId>,
+    ) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND revision=?2 AND status='ready' AND task_owner IN ('agent','both') AND trashed=0 AND task_area=?3 AND stop_request IS NULL AND (?4 IS NULL OR pickup_claim=?4) AND coalesce((SELECT revision FROM areas WHERE space=?3),0)=?5)",params![row.home_task,revision,row.space,claim.map(|c|c.to_string()),rules],|r|r.get(0))
+    }
     pub fn insert_start(&mut self, row: &Record, draft: Option<&Launch>) -> Result<bool> {
+        if row
+            .desk_area
+            .as_deref()
+            .is_some_and(|id| zephium_core::work::WorkAreaId::parse(id).is_none())
+            || (row.desk_area.is_none() && row.home_task.is_none())
+        {
+            return Ok(false);
+        }
         let draft = draft
             .map(serde_json::to_vec)
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
         if let Some(task) = &row.home_task {
-            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1 AND task_area=?2 AND trashed=0)",params![task,row.space],|r|r.get(0))? { return Ok(false) }
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1 AND task_area=?2 AND trashed=0 AND stop_request IS NULL)",params![task,row.space],|r|r.get(0))? { return Ok(false) }
         }
         if tx.query_row("SELECT count(*) FROM agent_sessions", [], |r| {
             r.get::<_, usize>(0)
@@ -431,7 +448,7 @@ mod tests {
         Record {
             id: id.clone(),
             space: id.clone(),
-            desk_area: id,
+            desk_area: Some(id),
             home_task: None,
             provider: "codex".into(),
             acp_agent: None,

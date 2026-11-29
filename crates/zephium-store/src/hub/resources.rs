@@ -1,3 +1,4 @@
+pub(super) mod coordination;
 use super::*;
 use sha2::{Digest, Sha256};
 mod migration;
@@ -687,22 +688,7 @@ pub(super) fn mutate_before_commit(
             {
                 return Ok(error(ResourceError::Invalid));
             }
-            let source_exists = match source {
-                MakeTasksSource::Checklist { resource } => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND trashed=0)",
-                    [resource.to_string()], |r| r.get(0),
-                )?,
-                MakeTasksSource::Agent { task, session } => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE id=?1 AND home_task=?2)",
-                    params![session, task.to_string()], |r| r.get(0),
-                )?,
-                MakeTasksSource::Result { item: zephium_core::inbox::InboxId::Durable(id), task } => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM inbox_items WHERE id=?1 AND kind='result' AND state='open'
-                     AND task IS ?2 AND (expires_ms IS NULL OR expires_ms>?3))",
-                    params![id.to_string(), task.map(|t| t.to_string()), now_ms()], |r| r.get(0),
-                )?,
-                _ => false,
-            };
+            let source_exists = batch_source(&tx, &source)?;
             if !source_exists {
                 return Ok(error(ResourceError::NotFound));
             }
@@ -716,6 +702,7 @@ pub(super) fn mutate_before_commit(
             let mut records = Vec::with_capacity(drafts.len());
             for draft in drafts {
                 let write = Write {
+                    log_created: true,
                     id: ResourceId::generate().to_string(),
                     draft,
                     revision: 1,
@@ -880,6 +867,7 @@ pub(super) fn mutate_before_commit(
         profile,
         protected,
         Write {
+            log_created: true,
             id,
             draft,
             revision,
@@ -902,6 +890,7 @@ pub(super) fn mutate_before_commit(
 }
 
 struct Write {
+    log_created: bool,
     id: String,
     draft: ResourceDraft,
     revision: i64,
@@ -916,6 +905,7 @@ fn save_record(
     write: Write,
 ) -> rusqlite::Result<Result<ResourceRecord, ResourceError>> {
     let Write {
+        log_created,
         id,
         mut draft,
         revision,
@@ -1018,7 +1008,7 @@ fn save_record(
     {
         tx.execute("UPDATE user_resources SET task_project=?2,task_area=?3,task_priority=?4,task_steps=?5,task_steps_done=?6,task_completed_at=?7,task_deadline=?8,task_duration=?9,task_next=?10,task_repeat=?11,task_done_by=CASE WHEN ?12='done' THEN coalesce(task_done_by,'you') END,task_agent=?13,task_has_reminders=?14 WHERE id=?1",
             params![id,project.map(|p|p.to_string()),area.map(|a|a.to_string()),tag(details.priority)?,details.steps.len(),details.steps.iter().filter(|step|step.completed).count(),details.completed_at,details.deadline,details.duration,next_action,repeat.is_some(),tag(status)?,agent.as_ref().map(json).transpose()?,!reminders.is_empty()])?;
-        if revision == 1 {
+        if revision == 1 && log_created {
             task_activity::created(tx, &id, created, origin)?;
         }
     }
@@ -1039,3 +1029,28 @@ mod tests;
 #[cfg(test)]
 #[path = "resources/system_tests.rs"]
 mod system_tests;
+
+fn batch_source(db: &Connection, source: &MakeTasksSource) -> rusqlite::Result<bool> {
+    Ok(match source {
+        MakeTasksSource::Checklist { resource } => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND trashed=0)",
+            [resource.to_string()],
+            |r| r.get(0),
+        )?,
+        MakeTasksSource::Agent { task, session } => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE id=?1 AND home_task=?2)",
+            params![session, task.to_string()],
+            |r| r.get(0),
+        )?,
+        MakeTasksSource::Result {
+            item: zephium_core::inbox::InboxId::Durable(id),
+            task,
+        } => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox_items WHERE id=?1 AND kind='result' AND state='open'
+                     AND task IS ?2 AND (expires_ms IS NULL OR expires_ms>?3))",
+            params![id.to_string(), task.map(|t| t.to_string()), now_ms()],
+            |r| r.get(0),
+        )?,
+        _ => false,
+    })
+}

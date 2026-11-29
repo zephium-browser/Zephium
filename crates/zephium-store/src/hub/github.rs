@@ -110,6 +110,19 @@ pub struct RemoteUpdate<'a> {
     pub last_comment: Option<&'a str>,
     pub synced_ms: i64,
 }
+pub(super) fn enqueue(
+    db: &Connection,
+    link: &str,
+    field: GithubField,
+    value: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+            "INSERT INTO github_outbox(link,field,value,queued_ms,next_ms) SELECT id,?2,?3,?4,?4 FROM github_links WHERE id=?1
+            ON CONFLICT(link,field) WHERE field!='comment' DO UPDATE SET value=excluded.value,queued_ms=max(queued_ms+1,excluded.queued_ms),next_ms=excluded.next_ms,attempts=0,failure=NULL",
+            params![link, tag(field)?, value, now],
+        )? == 1)
+}
 impl Database<'_> {
     pub fn account(&self) -> rusqlite::Result<Account> {
         self.0.query_row("SELECT state,login,user_id,notifications_modified,poll_s,rate_remaining,rate_reset_ms FROM github_account WHERE id=1", [], |r| {
@@ -178,11 +191,7 @@ impl Database<'_> {
         value: &str,
         now: i64,
     ) -> rusqlite::Result<bool> {
-        Ok(self.0.execute(
-            "INSERT INTO github_outbox(link,field,value,queued_ms,next_ms) SELECT id,?2,?3,?4,?4 FROM github_links WHERE id=?1
-            ON CONFLICT(link,field) WHERE field!='comment' DO UPDATE SET value=excluded.value,queued_ms=max(queued_ms+1,excluded.queued_ms),next_ms=excluded.next_ms,attempts=0,failure=NULL",
-            params![link, tag(field)?, value, now],
-        )? == 1)
+        enqueue(self.0, link, field, value, now)
     }
     pub fn pending(&self, now: i64, limit: u16) -> rusqlite::Result<Vec<PendingWrite>> {
         if !(1..=100).contains(&limit) {

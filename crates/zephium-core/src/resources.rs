@@ -1092,90 +1092,89 @@ impl ResourceCall {
                     && query.limit <= 100
                     && query.after.as_ref().is_none_or(|v| v.len() <= 64)
             }
-            Self::Mutate { command } => {
-                command.version == 1
-                    && valid_request(&command.request_id)
-                    && match &command.intent {
-                        ResourceIntent::CreateProject { draft } => draft.validate(),
-                        ResourceIntent::UpdateProject {
-                            expected_revision,
-                            set,
-                            ..
-                        } => *expected_revision > 0 && ProjectField::valid_set(set),
-                        ResourceIntent::TrashProject {
-                            expected_revision, ..
-                        }
-                        | ResourceIntent::RestoreProject {
-                            expected_revision, ..
-                        } => *expected_revision > 0,
-                        ResourceIntent::CaptureTask { text, context, .. } => {
-                            crate::capture::valid_input(text) && context.validate()
-                        }
-                        ResourceIntent::CreateTasks { drafts, source } => {
-                            source.validate()
-                                && (1..=20).contains(&drafts.len())
-                                && drafts
-                                    .iter()
-                                    .all(|d| d.kind() == ResourceKind::Task && d.validate())
-                        }
-                        ResourceIntent::PromoteStep { task, step } => {
-                            valid_id(task) && valid_request(step)
-                        }
-                        ResourceIntent::CompleteTask {
-                            id,
-                            expect_revision,
-                        } => {
-                            valid_id(id)
-                                && expect_revision
-                                    .as_deref()
-                                    .is_none_or(|r| revision(r).is_some())
-                        }
-                        ResourceIntent::Comment { task, text } => {
-                            valid_id(task) && valid_comment(text)
-                        }
-                        ResourceIntent::Link { task, url, title } => {
-                            valid_id(task)
-                                && (valid_page_link(url) || crate::areas::local_path(url))
-                                && title
-                                    .as_deref()
-                                    .is_none_or(|t| t.len() <= 1024 && !t.contains('\0'))
-                        }
-                        ResourceIntent::StartAgent { task }
-                        | ResourceIntent::StopAgent { task } => valid_id(task),
-                        ResourceIntent::Unlink { task, link } => valid_id(task) && valid_id(link),
-                        ResourceIntent::Create { draft } => {
-                            draft.validate() && draft.caller_owned()
-                        }
-                        ResourceIntent::PreserveArtifact { title, .. } => title
-                            .as_deref()
-                            .is_none_or(|t| !t.trim().is_empty() && t.len() <= 1024),
-                        ResourceIntent::Replace {
-                            id,
-                            expected_revision,
-                            draft,
-                        } => {
-                            valid_id(id)
-                                && revision(expected_revision).is_some()
-                                && draft.validate()
-                                && draft.caller_owned()
-                        }
-                        ResourceIntent::Trash {
-                            id,
-                            expected_revision,
-                        }
-                        | ResourceIntent::Restore {
-                            id,
-                            expected_revision,
-                        } => valid_id(id) && revision(expected_revision).is_some(),
-                        ResourceIntent::UpdateTask { id, set, expect } => {
-                            valid_id(id)
-                                && !set.is_empty()
-                                && TaskField::distinct(set)
-                                && TaskField::distinct(expect)
-                        }
-                    }
-            }
+            Self::Mutate { command } => command.validate(),
         }
+    }
+}
+
+impl ResourceCommand {
+    pub fn validate(&self) -> bool {
+        self.version == 1
+            && valid_request(&self.request_id)
+            && match &self.intent {
+                ResourceIntent::CreateProject { draft } => draft.validate(),
+                ResourceIntent::UpdateProject {
+                    expected_revision,
+                    set,
+                    ..
+                } => *expected_revision > 0 && ProjectField::valid_set(set),
+                ResourceIntent::TrashProject {
+                    expected_revision, ..
+                }
+                | ResourceIntent::RestoreProject {
+                    expected_revision, ..
+                } => *expected_revision > 0,
+                ResourceIntent::CaptureTask { text, context, .. } => {
+                    crate::capture::valid_input(text) && context.validate()
+                }
+                ResourceIntent::CreateTasks { drafts, source } => {
+                    source.validate()
+                        && (1..=20).contains(&drafts.len())
+                        && drafts
+                            .iter()
+                            .all(|d| d.kind() == ResourceKind::Task && d.validate())
+                }
+                ResourceIntent::PromoteStep { task, step } => valid_id(task) && valid_request(step),
+                ResourceIntent::CompleteTask {
+                    id,
+                    expect_revision,
+                } => {
+                    valid_id(id)
+                        && expect_revision
+                            .as_deref()
+                            .is_none_or(|r| revision(r).is_some())
+                }
+                ResourceIntent::Comment { task, text } => valid_id(task) && valid_comment(text),
+                ResourceIntent::Link { task, url, title } => {
+                    valid_id(task)
+                        && (valid_page_link(url) || crate::areas::local_path(url))
+                        && title
+                            .as_deref()
+                            .is_none_or(|t| t.len() <= 1024 && !t.contains('\0'))
+                }
+                ResourceIntent::StartAgent { task } | ResourceIntent::StopAgent { task } => {
+                    valid_id(task)
+                }
+                ResourceIntent::Unlink { task, link } => valid_id(task) && valid_id(link),
+                ResourceIntent::Create { draft } => draft.validate() && draft.caller_owned(),
+                ResourceIntent::PreserveArtifact { title, .. } => title
+                    .as_deref()
+                    .is_none_or(|t| !t.trim().is_empty() && t.len() <= 1024),
+                ResourceIntent::Replace {
+                    id,
+                    expected_revision,
+                    draft,
+                } => {
+                    valid_id(id)
+                        && revision(expected_revision).is_some()
+                        && draft.validate()
+                        && draft.caller_owned()
+                }
+                ResourceIntent::Trash {
+                    id,
+                    expected_revision,
+                }
+                | ResourceIntent::Restore {
+                    id,
+                    expected_revision,
+                } => valid_id(id) && revision(expected_revision).is_some(),
+                ResourceIntent::UpdateTask { id, set, expect } => {
+                    valid_id(id)
+                        && !set.is_empty()
+                        && TaskField::distinct(set)
+                        && TaskField::distinct(expect)
+                }
+            }
     }
 }
 

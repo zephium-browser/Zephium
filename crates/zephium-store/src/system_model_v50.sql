@@ -32,6 +32,23 @@ ALTER TABLE user_resources ADD COLUMN task_area TEXT CHECK(task_area IS NULL OR 
 ALTER TABLE user_resources ADD COLUMN task_next TEXT CHECK(task_next IS NULL OR length(CAST(task_next AS BLOB))<=1200);
 ALTER TABLE user_resources ADD COLUMN task_repeat INTEGER NOT NULL DEFAULT 0 CHECK(task_repeat IN (0,1));
 ALTER TABLE user_resources ADD COLUMN task_pickup_ms INTEGER;
+ALTER TABLE user_resources ADD COLUMN pickup_request TEXT CHECK(pickup_request IS NULL OR length(pickup_request) BETWEEN 16 AND 128);
+ALTER TABLE user_resources ADD COLUMN pickup_resume TEXT CHECK(pickup_resume IS NULL OR length(pickup_resume)=26);
+ALTER TABLE user_resources ADD COLUMN pickup_claim TEXT CHECK(pickup_claim IS NULL OR length(pickup_claim)=26);
+ALTER TABLE user_resources ADD COLUMN pickup_retries INTEGER NOT NULL DEFAULT 0 CHECK(pickup_retries BETWEEN 0 AND 10);
+ALTER TABLE user_resources ADD COLUMN stop_request TEXT CHECK(stop_request IS NULL OR (json_valid(stop_request) AND length(CAST(stop_request AS BLOB))<=524288));
+ALTER TABLE user_resource_receipts ADD COLUMN operation_applied INTEGER CHECK(operation_applied IN (0,1));
+ALTER TABLE user_resource_receipts ADD COLUMN operation_pending INTEGER NOT NULL DEFAULT 0 CHECK(operation_pending IN (0,1));
+CREATE INDEX task_operation_settlements ON user_resource_receipts(request_id) WHERE operation_pending=1;
+CREATE TRIGGER task_pickup_settled AFTER UPDATE OF task_pickup_ms,pickup_claim,pickup_request ON user_resources
+WHEN OLD.pickup_request IS NOT NULL AND (NEW.pickup_request IS NOT OLD.pickup_request OR
+     ((OLD.task_pickup_ms IS NOT NULL OR OLD.pickup_claim IS NOT NULL) AND NEW.task_pickup_ms IS NULL AND NEW.pickup_claim IS NULL))
+BEGIN
+    UPDATE user_resource_receipts SET revision=NEW.revision,operation_pending=1,operation_applied=(NEW.status='running' AND NEW.trashed=0)
+    WHERE request_id=OLD.pickup_request;
+END;
+CREATE INDEX user_tasks_claimed ON user_resources(id) WHERE pickup_claim IS NOT NULL;
+CREATE INDEX user_tasks_stopping ON user_resources(id) WHERE stop_request IS NOT NULL;
 ALTER TABLE user_resources ADD COLUMN task_reminder_ms INTEGER;
 ALTER TABLE user_resources ADD COLUMN task_done_by TEXT CHECK(task_done_by IS NULL OR task_done_by IN ('you','agent','github'));
 UPDATE user_resources SET
@@ -95,6 +112,10 @@ ALTER TABLE agent_sessions ADD COLUMN home_task TEXT CHECK(home_task IS NULL OR 
 UPDATE agent_sessions SET home_task=(SELECT task FROM task_homes_v49
     WHERE space_id=agent_sessions.space AND desk_area=agent_sessions.task ORDER BY desk,position LIMIT 1);
 DROP TABLE temp.task_homes_v49;
+ALTER TABLE agent_sessions ADD COLUMN desk_area TEXT CHECK(desk_area IS NULL OR length(desk_area)=26);
+UPDATE agent_sessions SET desk_area=task;
+ALTER TABLE agent_sessions DROP COLUMN task;
+ALTER TABLE agent_sessions RENAME COLUMN desk_area TO task;
 CREATE INDEX agent_sessions_home ON agent_sessions(home_task) WHERE home_task IS NOT NULL;
 ALTER TABLE work_environments ADD COLUMN project TEXT CHECK(project IS NULL OR length(project)=26);
 

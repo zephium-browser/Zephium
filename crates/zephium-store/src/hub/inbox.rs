@@ -56,7 +56,14 @@ pub(super) fn run(db: &Connection, call: Call) -> rusqlite::Result<Reply> {
                 return Ok(Reply::Error(ResourceError::Invalid));
             }
             let id = ResourceId::generate().to_string();
-            db.execute("INSERT INTO inbox_items(id,revision,kind,area,task,body,group_key,dedupe,state,created_ms,expires_ms) VALUES(?1,1,?2,?3,?4,?5,?6,?7,'open',?8,?9)", params![id, tag(draft.kind)?, draft.area.map(|v| v.to_string()), draft.task.map(|v| v.to_string()), body, group, dedupe, draft.created_at, draft.expires_at])?;
+            let insert=||db.execute("INSERT INTO inbox_items(id,revision,kind,area,task,body,group_key,dedupe,state,created_ms,expires_ms) VALUES(?1,1,?2,?3,?4,?5,?6,?7,'open',?8,?9)", params![id, tag(draft.kind)?, draft.area.map(|v| v.to_string()), draft.task.map(|v| v.to_string()), body, group, dedupe, draft.created_at, draft.expires_at]);
+            match insert() {
+                Err(rusqlite::Error::SqliteFailure(_,Some(ref message))) if message=="inbox capacity" => {
+                    db.execute("UPDATE inbox_items SET state='expired',closed_ms=?1,revision=revision+1 WHERE id=(SELECT id FROM inbox_items WHERE kind='update' AND state='open' ORDER BY created_ms,id LIMIT 1)",[now_ms()])?;
+                    insert()?;
+                }
+                result=>{result?;}
+            }
             get(db, &id)
         }
         Call::CloseInbox { id, expected_revision, state } => {
