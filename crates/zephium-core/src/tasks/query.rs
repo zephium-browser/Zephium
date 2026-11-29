@@ -139,9 +139,10 @@ pub struct TaskRow {
     pub due_date: Option<Date>,
     pub due_time: Option<String>,
     pub deadline: Option<Date>,
-    // The native personal-context tool includes minutes in its task summaries.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TaskContext>,
     pub repeat: bool,
     pub reminder: bool,
     pub next_action: Option<String>,

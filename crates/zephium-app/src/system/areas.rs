@@ -279,6 +279,32 @@ impl ProfileSystem<'_> {
                         )?,
                     })
                 }
+                C::DeskCount { space } | C::Projects { space, .. } => {
+                    if !spaces.iter().any(|s| s.id == space.to_string()) {
+                        return Err(E::NotFound);
+                    }
+                    let query = match call {
+                        C::Projects { after, limit, .. } => {
+                            if !self.tasks_enabled() {
+                                return Ok(R::Projects {
+                                    items: vec![],
+                                    next: None,
+                                });
+                            }
+                            Call::AreaProjects {
+                                space,
+                                after,
+                                limit,
+                            }
+                        }
+                        _ => Call::DeskCount { space },
+                    };
+                    match self.system(query).map_err(error)? {
+                        Reply::DeskCount(count) => Ok(R::DeskCount { count }),
+                        Reply::AreaProjects { items, next } => Ok(R::Projects { items, next }),
+                        _ => Err(E::Unavailable),
+                    }
+                }
                 C::PickFolder { space } => {
                     self.area(space).map_err(error)?;
                     if !spaces.iter().any(|s| s.id == space.to_string()) {

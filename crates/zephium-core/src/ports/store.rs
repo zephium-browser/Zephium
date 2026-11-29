@@ -343,6 +343,8 @@ pub struct TaskAnswer {
     pub item: crate::ids::ResourceId,
     pub generation: u64,
     pub option: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_task: Option<crate::ids::ResourceId>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PendingTaskStop {
@@ -470,6 +472,14 @@ pub enum TaskStoreCall {
 pub enum SystemStoreCall {
     Tasks(TaskStoreCall),
     ListAreas,
+    DeskCount {
+        space: crate::ids::SpaceId,
+    },
+    AreaProjects {
+        space: crate::ids::SpaceId,
+        after: Option<crate::ids::ResourceId>,
+        limit: u16,
+    },
     GetArea {
         space: crate::ids::SpaceId,
     },
@@ -537,6 +547,7 @@ impl SystemStoreCall {
                 }
                 _ => true,
             },
+            Self::AreaProjects { limit, .. } => (1..=100).contains(limit),
             Self::UpdateArea { set, .. } => crate::areas::AreaField::valid_set(set),
             Self::DisposeArea {
                 area,
@@ -589,6 +600,11 @@ pub enum SystemStoreReply {
     Links(Vec<crate::github::GithubItem>),
     Applied,
     Areas(Vec<crate::areas::AreaSettings>),
+    DeskCount(u32),
+    AreaProjects {
+        items: Vec<crate::tasks::ProjectRef>,
+        next: Option<crate::ids::ResourceId>,
+    },
     Area(crate::areas::AreaSettings),
     InboxItem(Box<crate::inbox::InboxItem>),
     InboxPage {

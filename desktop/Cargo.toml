@@ -160,6 +160,7 @@ zephium-webext = { path = "../crates/zephium-webext", version = "=0.1.0" }
 zephium-voice.workspace = true
 
 [dev-dependencies]
+specta-serde = "=0.0.12"
 async-io = "=2.6.0"
 futures-lite = "=2.6.1"
 x11rb = { version = "=0.13.2", features = ["xkb"] }

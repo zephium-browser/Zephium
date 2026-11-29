@@ -151,7 +151,25 @@ impl ProfileSystem<'_> {
             _ => Err(ResourceError::Unavailable),
         }
     }
-    pub fn inbox_counts(&self) -> Result<InboxCounts, ResourceError> {
+    pub fn inbox_counts(
+        &self,
+        controls: &crate::control::ControlNeeds,
+        agents: &crate::agent_sessions::AgentSessions,
+    ) -> Result<InboxCounts, ResourceError> {
+        self.inbox_counts_with_live(
+            controls.inbox(self.profile).len() + agents.inbox(self.profile).len(),
+        )
+    }
+
+    fn inbox_counts_with_live(&self, live: usize) -> Result<InboxCounts, ResourceError> {
+        let mut counts = self.durable_inbox_counts()?;
+        counts.needs_you = counts
+            .needs_you
+            .saturating_add(u32::try_from(live).unwrap_or(u32::MAX));
+        Ok(counts)
+    }
+
+    pub(crate) fn durable_inbox_counts(&self) -> Result<InboxCounts, ResourceError> {
         if !self.tasks_enabled() {
             return Ok(InboxCounts::default());
         }
@@ -200,6 +218,10 @@ impl ProfileSystem<'_> {
                 if !batch =>
             {
                 return Ok(None)
+            }
+            InboxEffect::MakeTaskFromUpdate | InboxEffect::LinkUpdateTo { .. } => {
+                self.apply_update(&item, id, effect, option, None)?;
+                return Ok(None);
             }
             InboxEffect::TaskDone { task }
             | InboxEffect::TaskTakeBack { task }
@@ -296,6 +318,7 @@ impl ProfileSystem<'_> {
                             item: id,
                             generation: generation.parse().map_err(|_| Error::Invalid)?,
                             option: option.into(),
+                            selected_task: None,
                         }),
                     })
                     .map_err(inbox_error)?;
@@ -309,6 +332,154 @@ impl ProfileSystem<'_> {
         };
         self.close_answer(id, generation, option, state)
             .map(|()| None)
+    }
+
+    pub(super) fn link_update_to(
+        &self,
+        id: ResourceId,
+        generation: &str,
+        task: ResourceId,
+    ) -> Result<(), Error> {
+        let item = self.durable_item(id)?;
+        let offered = item
+            .options
+            .iter()
+            .find(|o| o.effect == InboxEffect::MakeTaskFromUpdate)
+            .ok_or(Error::Invalid)?;
+        item.option(generation, &offered.id, now())?;
+        self.apply_update(
+            &item,
+            id,
+            &InboxEffect::LinkUpdateTo { task },
+            &offered.id,
+            Some(task),
+        )
+    }
+
+    fn apply_update(
+        &self,
+        item: &InboxItem,
+        id: ResourceId,
+        effect: &InboxEffect,
+        option: &str,
+        selected_task: Option<ResourceId>,
+    ) -> Result<(), Error> {
+        use zephium_core::{
+            ports::store::{TaskAnswer, TaskCommit},
+            resources::*,
+            tasks::reducer::{TaskChange, TaskEffect},
+        };
+        let InboxSource::GitHub { repo, .. } = &item.source else {
+            return Err(Error::Invalid);
+        };
+        let remote = zephium_core::github::parse(&item.detail).ok_or(Error::Invalid)?;
+        if item.kind != InboxKind::Update
+            || item.task.is_some()
+            || !repo.eq_ignore_ascii_case(&format!("{}/{}", remote.owner, remote.repo))
+        {
+            return Err(Error::Invalid);
+        }
+        let link = TaskLink {
+            id: ResourceId::generate(),
+            kind: LinkKind::Github,
+            target: item.detail.clone(),
+            title: item.title.clone(),
+            created_at: now(),
+        };
+        let (task, expected, outcome) = match effect {
+            InboxEffect::MakeTaskFromUpdate => {
+                let task = ResourceId::generate();
+                let draft = ResourceDraft {
+                    title: item.title.clone(),
+                    pinned: false,
+                    related: vec![],
+                    content: ResourceContent::Task {
+                        details: Default::default(),
+                        description: String::new(),
+                        completed: false,
+                        due_date: None,
+                        due_time: None,
+                        status: if item.area.is_some() {
+                            TaskState::Ready
+                        } else {
+                            TaskState::Inbox
+                        },
+                        owner: TaskOwner::You,
+                        origin: TaskOrigin::GitHub,
+                        area: item.area,
+                        project: None,
+                        agent: None,
+                        next_action: None,
+                        repeat: None,
+                        reminders: vec![],
+                        context: None,
+                        sort_key: None,
+                        work: None,
+                    },
+                };
+                let mut outcome = self
+                    .reduce(
+                        task,
+                        draft,
+                        TaskChange::Created,
+                        super::tasks::Authority::person(),
+                        true,
+                    )
+                    .map_err(inbox_error)?;
+                outcome.activity.push(ActivityEntry {
+                    at: now(),
+                    actor: ActivityActor::You,
+                    kind: ActivityKind::Linked {
+                        link_kind: link.kind,
+                    },
+                });
+                outcome.effects.push(TaskEffect::AddLink(link));
+                (task, None, outcome)
+            }
+            InboxEffect::LinkUpdateTo { task } => {
+                let record = self.record(&task.to_string()).map_err(inbox_error)?;
+                if record.trashed {
+                    return Err(Error::Stale);
+                }
+                let outcome = self
+                    .reduce(
+                        *task,
+                        record.draft,
+                        TaskChange::Link(link),
+                        super::tasks::Authority::person(),
+                        true,
+                    )
+                    .map_err(inbox_error)?;
+                (*task, Some(record.revision), outcome)
+            }
+            _ => return Err(Error::Invalid),
+        };
+        let response = self
+            .commit(TaskCommit {
+                command: None,
+                writes: vec![super::tasks::task_write(expected, outcome)],
+                claim: None,
+                answer: Some(TaskAnswer {
+                    item: id,
+                    generation: item.generation.parse().map_err(|_| Error::Invalid)?,
+                    option: option.into(),
+                    selected_task,
+                }),
+            })
+            .map_err(inbox_error)?;
+        match response {
+            ResourceResponse::Applied { record, .. } if record.id == task.to_string() => {
+                super::events::EVENTS.publish(
+                    self.profile,
+                    SystemEvent::InboxAnswered {
+                        item: InboxId::Durable(id),
+                        option: option.into(),
+                    },
+                );
+                Ok(())
+            }
+            _ => Err(Error::Unavailable),
+        }
     }
 
     pub fn merge_target(
@@ -479,8 +650,9 @@ impl ProfileSystem<'_> {
             InboxKind::Update,
             InboxKind::Capture,
         ];
-        let mut counts = self.inbox_counts().map_err(inbox_error)?;
-        counts.needs_you += live.len() as u32;
+        let counts = self
+            .inbox_counts_with_live(live.len())
+            .map_err(inbox_error)?;
         let (bound, mut index, mut cursor, mut last): Position = match after {
             Some(s) if s.len() <= 1024 => serde_json::from_str(s).map_err(|_| Error::Invalid)?,
             Some(_) => return Err(Error::Invalid),
@@ -577,10 +749,10 @@ impl ProfileSystem<'_> {
             items
         };
         let result = match call {
-            C::Counts => self.inbox_counts().map_err(inbox_error).map(|mut counts| {
-                counts.needs_you += live().len() as u32;
-                R::Counts { counts }
-            }),
+            C::Counts => self
+                .inbox_counts(controls, agents)
+                .map_err(inbox_error)
+                .map(|counts| R::Counts { counts }),
             C::Page {
                 section,
                 after,
@@ -595,6 +767,17 @@ impl ProfileSystem<'_> {
                     .answer_item(&item, &generation, &option, false, controls, agents)
                     .await,
                 item,
+            }),
+            C::LinkUpdateTo {
+                item,
+                generation,
+                task,
+            } => Ok(R::Answered {
+                item: InboxId::Durable(item),
+                outcome: self.link_update_to(item, &generation, task).map_or_else(
+                    |error| zephium_ipc::system::InboxOutcomeV1::Error { error },
+                    |()| zephium_ipc::system::InboxOutcomeV1::Applied,
+                ),
             }),
             C::Preview {
                 line,

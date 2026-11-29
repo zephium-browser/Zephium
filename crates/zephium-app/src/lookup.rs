@@ -298,6 +298,7 @@ pub(crate) fn task_row(id: &str, title: &str, due: Option<&str>, done: bool) -> 
         due_time: None,
         deadline: None,
         duration: None,
+        context: None,
         repeat: false,
         reminder: false,
         steps: (0, 0),

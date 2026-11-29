@@ -474,7 +474,7 @@ impl Context<'_> {
             return Ok(count);
         }
         if self.caller.task.is_none() && self.caller.space.is_none() {
-            return Ok(count + sys.inbox_counts().map_err(err)?.needs_you);
+            return Ok(count + sys.durable_inbox_counts().map_err(err)?.needs_you);
         }
         let mut after = None;
         loop {
