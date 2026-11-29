@@ -81,7 +81,7 @@ fn picture_dimensions(width: u32, height: u32) -> bool {
 /// whose longest side is at most [`PICTURE_SIDE`] and whose bytes are at most
 /// [`MAX_PICTURE_BYTES`]. The size it declares is checked before any pixel
 /// is decoded.
-pub(crate) fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
+fn decode_picture(bytes: &[u8], map: bool) -> Option<image::DynamicImage> {
     let mut reader = reader(
         bytes,
         &[
@@ -101,7 +101,14 @@ pub(crate) fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
     if !picture_dimensions(width, height) || decoder.total_bytes() > MAX_PICTURE_DECODE_ALLOC {
         return None;
     }
-    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    if map && (width < 240 || height < 126 || width * 2 < height || width > height * 3) {
+        return None;
+    }
+    image::DynamicImage::from_decoder(decoder).ok()
+}
+
+pub(crate) fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
+    let decoded = decode_picture(bytes, false)?;
     let small = decoded.thumbnail(PICTURE_SIDE, PICTURE_SIDE).to_rgb8();
     drop(decoded);
     PICTURE_QUALITIES.into_iter().find_map(|quality| {
@@ -115,6 +122,116 @@ pub(crate) fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
             )
             .ok()?;
         (!output.is_empty() && output.len() <= MAX_PICTURE_BYTES).then_some(output)
+    })
+}
+
+pub(crate) fn dominant_colour(rgba: &[u8]) -> Option<String> {
+    let pixels = zephium_core::icon::validated_rgba32(rgba)?;
+    let mut bins = [0u32; 512];
+    let bin = |p: &[u8]| {
+        (usize::from(p[0] >> 5) << 6) | (usize::from(p[1] >> 5) << 3) | usize::from(p[2] >> 5)
+    };
+    for p in pixels.chunks_exact(4) {
+        bins[bin(p)] += u32::from(p[3]);
+    }
+    let (index, weight) = bins.iter().enumerate().max_by_key(|(_, v)| *v)?;
+    if *weight == 0 {
+        return None;
+    }
+    let mut sum = [0u32; 3];
+    for p in pixels.chunks_exact(4).filter(|p| bin(p) == index) {
+        for (sum, channel) in sum.iter_mut().zip(p) {
+            *sum += u32::from(*channel) * u32::from(p[3]);
+        }
+    }
+    let [r, g, b] = sum.map(|s| s / weight);
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+pub(crate) struct MapPictures {
+    pub(crate) node: Vec<u8>,
+    pub(crate) card: Vec<u8>,
+}
+
+pub(crate) fn reading_picture(bytes: &[u8]) -> Option<Vec<u8>> {
+    let source = decode_picture(bytes, false)?;
+    let rgb = source.thumbnail(760, 760).into_rgb8();
+    drop(source);
+    for quality in [80, 65] {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .ok()?;
+        if out.len() <= 120 * 1024 {
+            return Some(out);
+        }
+    }
+    None
+}
+pub(crate) fn map_pictures(bytes: &[u8]) -> Option<MapPictures> {
+    use image::{imageops::FilterType, GenericImageView, Pixel};
+    let source = decode_picture(bytes, true)?;
+    let (w, h) = source.dimensions();
+    let mut sum = 0_u64;
+    let mut squares = 0_u64;
+    for y in 0..32 {
+        for x in 0..32 {
+            let pixel = source.get_pixel((2 * x + 1) * w / 64, (2 * y + 1) * h / 64);
+            let luma = u64::from(pixel.to_luma()[0]) * u64::from(pixel[3]) / 255;
+            sum += luma;
+            squares += luma * luma;
+        }
+    }
+    if squares * 1024 - sum * sum < 36 * 1024 * 1024 {
+        return None;
+    }
+    let card = if w * 10 >= h * 13 {
+        let cw = w.min(h * 16 / 9);
+        let ch = h.min(w * 9 / 16);
+        let crop = source.view((w - cw) / 2, (h - ch) / 2, cw, ch);
+        image::DynamicImage::ImageRgba8(image::imageops::thumbnail(&*crop, 640, 360)).into_rgb8()
+    } else {
+        let mut border = [0_u32; 3];
+        let mut weight = 0;
+        for (x, y) in (0..w)
+            .flat_map(|x| [(x, 0), (x, h - 1)])
+            .chain((1..h - 1).flat_map(|y| [(0, y), (w - 1, y)]))
+        {
+            let pixel = source.get_pixel(x, y);
+            let alpha = u32::from(pixel[3]);
+            weight += alpha;
+            for (sum, channel) in border.iter_mut().zip(pixel.0) {
+                *sum += u32::from(channel) * alpha;
+            }
+        }
+        let fill = border.map(|v| v.checked_div(weight).unwrap_or(255) as u8);
+        let mut canvas = image::RgbaImage::from_pixel(640, 360, image::Rgb(fill).to_rgba());
+        let scaled = image::imageops::thumbnail(&source, ((w * 360 + h / 2) / h).max(1), 360);
+        image::imageops::overlay(&mut canvas, &scaled, i64::from(640 - scaled.width()) / 2, 0);
+        image::DynamicImage::ImageRgba8(canvas).into_rgb8()
+    };
+    drop(source);
+    let node = image::imageops::resize(&card, 384, 216, FilterType::Triangle);
+    fn encode(rgb: &image::RgbImage, quality: u8, limit: usize) -> Option<Vec<u8>> {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .ok()?;
+        (jpeg.len() <= limit).then_some(jpeg)
+    }
+    Some(MapPictures {
+        node: encode(&node, 78, 28 * 1024)?,
+        card: encode(&card, 80, 72 * 1024)?,
     })
 }
 
@@ -158,6 +275,45 @@ mod tests {
         bytes.extend_from_slice(b"IEND");
         bytes.extend_from_slice(&crc32(b"IEND").to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn maps_crop_landscapes_contain_portraits_and_reject_unusable_pictures() {
+        for (width, height) in [(800, 400), (300, 500)] {
+            let source = image::RgbImage::from_fn(width, height, |x, y| {
+                if x < 4 || x + 4 >= width || y < 4 || y + 4 >= height {
+                    image::Rgb([30, 50, 90])
+                } else {
+                    image::Rgb([(x % 256) as u8, (y % 256) as u8, 42])
+                }
+            });
+            let pair = map_pictures(&encoded(&source.into(), ImageFormat::Png)).unwrap();
+            println!(
+                "{width}x{height}: node={} card={}",
+                pair.node.len(),
+                pair.card.len()
+            );
+            for (jpeg, w, h, cap) in [
+                (pair.node, 384, 216, 28 * 1024),
+                (pair.card, 640, 360, 72 * 1024),
+            ] {
+                assert!(jpeg.len() <= cap);
+                let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+                assert_eq!(decoded.dimensions(), (w, h));
+                if width < height {
+                    assert!(decoded
+                        .get_pixel(10, h / 2)
+                        .0
+                        .iter()
+                        .zip([30, 50, 90])
+                        .all(|(x, y)| x.abs_diff(y) < 4));
+                }
+            }
+        }
+        for (w, h) in [(240, 126), (239, 200), (600, 125), (900, 200), (250, 600)] {
+            assert!(map_pictures(&png(w, h)).is_none());
+        }
+        assert!(map_pictures(&declared_png(30000, 30000)).is_none());
     }
 
     fn crc32(bytes: &[u8]) -> u32 {

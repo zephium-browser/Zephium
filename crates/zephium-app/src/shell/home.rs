@@ -28,13 +28,16 @@ pub(super) const MAX_PENDING_READS: usize = 8;
 /// Longest row id of a map page kept with the tab opened from it.
 const MAX_ENTRY_BYTES: usize = 64;
 /// Nodes of one search that wear an icon: its places and listed results.
-pub(super) const MAX_MARKED_NODES: usize = HOME_PLACE_SLOTS as usize + MAX_HOME_ALSO as usize;
+pub(super) const MAX_MARKED_NODES: usize = HOME_PLACE_SLOTS as usize
+    + MAX_HOME_ALSO as usize
+    + zephium_core::home::MAX_HOME_DESTINATIONS as usize;
 /// An icon's origin: `https://` and a host, never a port or a path.
 pub(super) const MAX_MARK_ORIGIN_BYTES: usize = "https://".len() + MAX_PAGE_HOST_BYTES;
 
 #[derive(Default)]
 pub(super) struct HomeState {
     pub(super) maps: Option<Arc<dyn HomeMaps>>,
+    pub(super) services: Option<MapServices>,
     pub(super) searches: zephium_core::home::Searches,
     pub(super) origins: std::collections::HashMap<ItemId, Origin>,
     pub(super) desks: super::desk::Desks,
@@ -57,6 +60,59 @@ pub(super) struct PendingRead {
     done: ResultsReply,
 }
 
+type MapStartFn = dyn Fn(MapStart) -> Result<SearchKind, MapRefusal> + Send + Sync;
+type ResolveDestination =
+    dyn Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)> + Send + Sync;
+type HeldIcon = dyn Fn(MapId, &str, &[u8]) + Send + Sync;
+pub(super) struct MapServices {
+    held_icon: Box<HeldIcon>,
+    pub(super) store: std::sync::Weak<zephium_store::SqliteStore>,
+    start: Box<MapStartFn>,
+    pub(super) destination: Box<ResolveDestination>,
+}
+type CacheAttachment = (std::sync::Weak<dyn HomeMaps>, MapServices);
+// One-shot handoff while the shared HomeMapsAttachment has its original single field.
+static CACHE_ATTACHMENTS: std::sync::Mutex<Vec<CacheAttachment>> =
+    std::sync::Mutex::new(Vec::new());
+impl crate::home::HomeMapsAttachment {
+    pub fn with_cache(
+        maps: Arc<dyn HomeMaps>,
+        held_icon: impl Fn(MapId, &str, &[u8]) + Send + Sync + 'static,
+        cache: &Arc<zephium_store::SqliteStore>,
+        start: impl Fn(MapStart) -> Result<SearchKind, MapRefusal> + Send + Sync + 'static,
+        destination: impl Fn(SearchId, &str) -> Option<(url::Url, String, String, u8)>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        let mut slots = CACHE_ATTACHMENTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots.retain(|(m, _)| m.strong_count() != 0);
+        slots.push((
+            Arc::downgrade(&maps),
+            MapServices {
+                held_icon: Box::new(held_icon),
+                store: Arc::downgrade(cache),
+                start: Box::new(start),
+                destination: Box::new(destination),
+            },
+        ));
+        Self(maps)
+    }
+    fn take_services(&self, store: &SharedStore) -> Option<MapServices> {
+        let mut slots = CACHE_ATTACHMENTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = slots
+            .iter()
+            .position(|(maps, _)| maps.ptr_eq(&Arc::downgrade(&self.0)))?;
+        let services = slots.swap_remove(at).1;
+        let cache = services.store.upgrade()?;
+        Arc::ptr_eq(store, &(cache as SharedStore)).then_some(services)
+    }
+}
+
 impl HomeState {
     pub(super) fn next(&mut self) -> u64 {
         self.next = self.next.wrapping_add(1).max(1);
@@ -75,10 +131,14 @@ impl Shell {
         self.home.maps.is_some() && self.tab_preferences.home_mode == HomeMode::Home
     }
 
+    fn classic_map_field(&self) -> bool {
+        self.home.services.is_some() && self.tab_preferences.home_mode == HomeMode::Classic
+    }
+
     /// The space's Home: an untouched new tab of its open tabs while Home is
     /// on and a new tab shows the built-in page.
     pub(super) fn is_home_tab(&self, id: ItemId) -> bool {
-        self.home_on()
+        (self.home_on() || self.classic_map_field())
             && self.is_untouched_new_tab(id)
             && self.items.get(id).is_some_and(|item| {
                 matches!(
@@ -112,7 +172,9 @@ impl Shell {
     /// Closing Home does nothing while the space has another tab to show.
     pub(super) fn home_stays(&self, id: ItemId) -> bool {
         self.windows.focused().is_some_and(|window| {
-            self.is_home_tab(id) && self.successor_pool(window).iter().any(|other| *other != id)
+            self.home_on()
+                && self.is_home_tab(id)
+                && self.successor_pool(window).iter().any(|other| *other != id)
         })
     }
 
@@ -213,6 +275,9 @@ impl Shell {
     pub(super) fn home_command(&mut self, command: HomeCommand) {
         match command {
             HomeCommand::Attach(attachment) => {
+                self.home.services = attachment.take_services(&self.store);
+                self.tab_previews.store =
+                    self.home.services.as_ref().and_then(|s| s.store.upgrade());
                 self.home.maps = Some(attachment.0);
                 self.home_keep_one_per_space();
                 self.desk_hydrate();
@@ -356,7 +421,7 @@ impl Shell {
     }
 
     pub(super) fn home_intent(&mut self, command: HomeCommand) -> OperationDisposition {
-        if !self.home_on() {
+        if !self.home_on() && !self.classic_map_field() {
             return operation_result(OperationOutcome::Rejected, OperationReason::HomeUnavailable);
         }
         let search = match &command {
@@ -431,13 +496,14 @@ impl Shell {
 
     pub(super) fn home_records(&self) -> Option<HomeRecords> {
         let window = self.windows.focused()?;
-        if !self.home_on() {
+        if !self.home_on() && !self.classic_map_field() {
             return None;
         }
         let searches: Vec<Search> = self
             .home
             .searches
             .in_scope(window.profile, window.space)
+            .filter(|s| self.desk_search_is_selected(s.id))
             .rev()
             .map(|search| {
                 let mut projected = search.clone();
@@ -450,7 +516,9 @@ impl Shell {
         let unsaved = searches
             .iter()
             .filter(|search| {
-                !self.incognito_profile(search.profile) && !self.desk_search_is_durable(search.id)
+                self.home_on()
+                    && !self.incognito_profile(search.profile)
+                    && !self.desk_search_is_durable(search.id)
             })
             .map(|search| search.id)
             .collect();
@@ -521,7 +589,12 @@ impl Shell {
         else {
             return MarkRequests::default();
         };
-        if icons.len() > MAX_MARKED_NODES {
+        if icons.len() > MAX_MARKED_NODES
+            || icons
+                .iter()
+                .enumerate()
+                .any(|(i, (node, _))| icons[..i].iter().any(|(prior, _)| prior == node))
+        {
             return MarkRequests::default();
         }
         let private = self.incognito_profile(profile);
@@ -530,17 +603,19 @@ impl Shell {
             let node_ok = match node {
                 HomeNode::Place(slot) => slot < HOME_PLACE_SLOTS,
                 HomeNode::Also(index) => index < MAX_HOME_ALSO,
-                HomeNode::Results | HomeNode::Page(_) => false,
+                HomeNode::Destination(i) => i < zephium_core::home::MAX_HOME_DESTINATIONS,
+                _ => false,
             };
             if !node_ok || !mark_origin(&origin) {
                 continue;
             }
-            if self
-                .favicons
-                .icon_values
-                .contains_key(&(profile, origin.clone()))
-            {
+            if let Some(icon) = self.favicons.icon_values.get(&(profile, origin.clone())) {
                 if !requests.held.contains(&origin) {
+                    if let Some(services) = &self.home.services {
+                        if let Some(rgba) = zephium_core::icon::decode_rgba32(&icon.encoded) {
+                            (services.held_icon)(map, &origin, &rgba);
+                        }
+                    }
                     requests.held.push(origin.clone());
                 }
             } else if !private && !requests.wanted.contains(&origin) {
@@ -577,7 +652,27 @@ impl Shell {
 
     /// The picture a place of the map names for itself.
     fn home_place_picture(&mut self, map: MapId, node: HomeNode, bytes: Vec<u8>) {
-        if !matches!(node, HomeNode::Place(slot) if slot < HOME_PLACE_SLOTS) {
+        let (slot, entry, card) = match node {
+            HomeNode::Place(i) | HomeNode::PlaceCard(i) if i < HOME_PLACE_SLOTS => {
+                (i, "site".to_owned(), matches!(node, HomeNode::PlaceCard(_)))
+            }
+            HomeNode::Destination(i) | HomeNode::DestinationCard(i)
+                if i < zephium_core::home::MAX_HOME_DESTINATIONS =>
+            {
+                (
+                    0,
+                    format!("destination-{i}"),
+                    matches!(node, HomeNode::DestinationCard(_)),
+                )
+            }
+            _ => return,
+        };
+        let limit = match node {
+            HomeNode::Place(_) => zephium_core::home::MAX_HOME_PICTURE_BYTES,
+            _ if card => 72 * 1024,
+            _ => 28 * 1024,
+        };
+        if bytes.is_empty() || bytes.len() > limit {
             return;
         }
         let Some(search) = self.home.searches.by_map(map) else {
@@ -587,14 +682,13 @@ impl Shell {
         if self.incognito_profile(profile) {
             return;
         }
-        let HomeNode::Place(slot) = node else { return };
-        let kept = if self.desk_search_is_durable(id) {
+        let kept = if !card && self.desk_search_is_durable(id) {
             self.desk_search_picture(
                 id,
                 zephium_core::work::desk::DeskPictureNode::Row {
                     search: id,
                     slot,
-                    entry: "site".into(),
+                    entry,
                 },
                 bytes,
             )
@@ -713,10 +807,16 @@ impl Shell {
         query: &str,
         url: &str,
     ) -> Option<OperationDisposition> {
-        let maps = self.home.maps.clone().filter(|_| self.home_on())?;
-        self.desk_hydrate();
-        if context.plain() {
+        let maps = self
+            .home
+            .maps
+            .clone()
+            .filter(|_| self.home_on() || self.classic_map_field())?;
+        if context.plain() || self.store.app_setting("search.map").as_deref() == Some("off") {
             return None;
+        }
+        if self.home_on() {
+            self.desk_hydrate();
         }
         let window = self.windows.focused()?;
         let (window_id, profile, space) = (window.id, window.profile, window.space);
@@ -751,7 +851,7 @@ impl Shell {
             } else if saved {
                 operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
             } else {
-                let outcome = if self.incognito_profile(profile) {
+                let outcome = if !self.home_on() || self.incognito_profile(profile) {
                     OperationOutcome::Applied
                 } else {
                     OperationOutcome::Deferred
@@ -768,7 +868,7 @@ impl Shell {
         }
         let search = self.home_record(profile, space, query, SearchKind::Other);
         let map = MapId(self.home.next());
-        let started = maps.start(MapStart {
+        let request = MapStart {
             map,
             search,
             window: window_id,
@@ -776,17 +876,24 @@ impl Shell {
             private: self.incognito_profile(profile),
             engine,
             query: query.to_owned(),
-        });
-        let kind = match started {
-            Ok(MapKind::Place) => SearchKind::Place,
-            Ok(MapKind::Compare) => SearchKind::Compare,
-            Err(MapRefusal::NotAMap | MapRefusal::Busy | MapRefusal::Unavailable) => return None,
         };
+        let started = match &self.home.services {
+            Some(services) => (services.start)(request),
+            None => maps.start(request).map(|kind| match kind {
+                MapKind::Place => SearchKind::Place,
+                MapKind::Compare => SearchKind::Compare,
+            }),
+        };
+        let kind = started.ok()?;
         let gone = self.home.searches.get_mut(search).and_then(|record| {
             record.kind = kind;
             record.map.replace(map)
         });
-        let durability = self.desk_save_new_search(search, true);
+        let durability = if self.home_on() {
+            self.desk_save_new_search(search, true)
+        } else {
+            Ok(())
+        };
         if let Err(error) = durability {
             if !self.desk_search_unsaved(search) {
                 self.home_forget(search);
@@ -806,12 +913,14 @@ impl Shell {
         self.home_show(search, None);
         Some(match durability {
             Ok(()) => {
-                let outcome =
-                    if self.incognito_profile(profile) || self.desk_search_is_durable(search) {
-                        OperationOutcome::Applied
-                    } else {
-                        OperationOutcome::Deferred
-                    };
+                let outcome = if !self.home_on()
+                    || self.incognito_profile(profile)
+                    || self.desk_search_is_durable(search)
+                {
+                    OperationOutcome::Applied
+                } else {
+                    OperationOutcome::Deferred
+                };
                 operation_result(outcome, OperationReason::HomeMapStarted)
             }
             Err(error) => operation_result(OperationOutcome::Deferred, desk_refusal(error)),
@@ -1163,7 +1272,9 @@ impl Shell {
         tab: ItemId,
         closed: Option<Origin>,
     ) -> Option<Vec<Effect>> {
-        let origin = closed.filter(|_| self.home_on())?;
+        let Some(origin) = closed.filter(|_| self.home_on()) else {
+            return self.desk_return_after_close(tab);
+        };
         let visible = self.visible_tab_order(self.windows.focused()?);
         if let Some(opener) = origin
             .opener
@@ -1173,11 +1284,15 @@ impl Shell {
             return Some(self.focus_tab(opener));
         }
         let effects = self.show_home()?;
+        self.home_show_return_row(tab, origin);
+        Some(effects)
+    }
+
+    pub(super) fn home_show_return_row(&self, tab: ItemId, origin: Origin) {
         if let Some(search) = self.home.searches.get(origin.search) {
             let row = search.page(tab).and_then(|page| page.row.clone());
             self.home_show(origin.search, row);
         }
-        Some(effects)
     }
 
     pub(super) fn home_origin(&self, id: ItemId) -> Option<Origin> {
@@ -1373,7 +1488,8 @@ impl Shell {
         if !self.items.insert_tab(id, today) {
             return None;
         }
-        if self.incognito_profile(profile) || self.desk_search_is_durable(search) {
+        if !self.home_on() || self.incognito_profile(profile) || self.desk_search_is_durable(search)
+        {
             self.home.origins.insert(id, Origin { search, opener });
             self.home_place_after_run(id, search);
         }
@@ -1405,7 +1521,7 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
         let Some((url, tab)) = url.and_then(|url| {
-            let tab = self.home_open_tab(search, &url, true)?;
+            let tab = self.home_open_tab(search, &url, !entry.starts_with("reading-bg-"))?;
             Some((url, tab))
         }) else {
             return operation_result(

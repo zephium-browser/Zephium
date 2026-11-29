@@ -2,6 +2,7 @@
 pub const KEYS: &[&str] = &[
     "appearance",
     "search.engine",
+    "search.map",
     "search.shortcuts",
     "search.custom-url",
     "search.suggestions",
@@ -325,6 +326,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
         }
+        "search.map" => matches!(value, "on" | "off"),
         "search.suggestions"
         | "ui.reduce-motion"
         | "ui.newtab-greeting"
@@ -403,6 +405,14 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(!value_allowed("ui.newtab-image", value));
+        }
+    }
+
+    #[test]
+    fn maps_accept_only_the_two_search_choices() {
+        assert!(KEYS.contains(&"search.map"));
+        for (value, allowed) in [("on", true), ("off", true), ("true", false), ("", false)] {
+            assert_eq!(value_allowed("search.map", value), allowed);
         }
     }
 
