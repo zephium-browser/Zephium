@@ -360,7 +360,7 @@ test("deleting asks first and says how many tabs will close", async () => {
   await expect.element(screen.getByText("Its 3 tabs will close.")).toBeVisible();
   expect(native.remove).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Delete Space" }).click();
-  expect(native.remove).toHaveBeenCalledWith("studio");
+  expect(native.remove).toHaveBeenCalledWith("studio", { move_to: "home" });
 });
 
 test("New Space makes one at once, with no icon, and opens it to be named", async () => {

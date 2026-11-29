@@ -1,7 +1,13 @@
 import { listenAll } from "$shared/lib/lifecycle";
 import { forgetDrafts } from "$shared/lib/drafts";
 import { flushSync } from "svelte";
-import type { ItemsState, SpaceLookInputV1, TabMenuContext, TabView } from "$shared/ipc/bindings";
+import type {
+  AreaDisposal,
+  ItemsState,
+  SpaceLookInputV1,
+  TabMenuContext,
+  TabView,
+} from "$shared/ipc/bindings";
 import { settle } from "$domain/operations";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
@@ -243,9 +249,10 @@ export const createSpace = (name: string, look: SpaceLookInputV1) =>
   settle(commands.spacesCreate(name, look));
 export const updateSpace = (id: string, name: string, look: SpaceLookInputV1) =>
   settle(commands.spacesUpdate(id, name, look));
-export async function deleteSpace(id: string) {
+/** Deletes a space and its area; its tasks and projects go where `disposal` says. */
+export async function deleteSpace(id: string, disposal: AreaDisposal) {
   const owner = state.profile?.id;
-  const result = await settle(commands.spacesDelete(id));
+  const result = await settle(commands.spacesDelete(id, disposal));
   if (owner && (result.outcome === "applied" || result.outcome === "deferred"))
     forgetDrafts(owner, id);
   return result;

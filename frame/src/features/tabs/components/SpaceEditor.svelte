@@ -108,7 +108,11 @@
     clearTimeout(typing);
     typing = undefined;
     deleting = true;
-    const result = await tabs.deleteSpace(id);
+    // Its tasks move to the space shown, or another, rather than to the trash.
+    const keep =
+      tabs.spaces().find((one) => one.id !== id && one.id === tabs.activeSpaceId()) ??
+      tabs.spaces().find((one) => one.id !== id);
+    const result = await tabs.deleteSpace(id, keep ? { move_to: keep.id } : "trash");
     deleting = false;
     if (result.outcome === "failed" || result.outcome === "rejected") failed = true;
     else onclose(true);
