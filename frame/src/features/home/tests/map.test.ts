@@ -8,6 +8,7 @@ import { FOLD_AFTER_MS, folds } from "../lib/map/fold";
 import { mapKeys } from "../lib/map/keys";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
 import { MAP, PITCH } from "../lib/map/size";
+import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
 
 (await loadMaps()).start();
@@ -55,6 +56,21 @@ describe("map branches", () => {
     });
     const read = map(SHOPPING, { glances: [glanced(7, "crawford", { kind: "product" })] });
     expect(branchOf(read.destinations.find((one) => one.id === "crawford")!)).toBe("pages");
+  });
+
+  it("keeps a publication's page about a price a review; only a shop or a product sells", () => {
+    const of = (title: string, more: Partial<Parameters<typeof dest>[2]> = {}) =>
+      branchOf(map([dest("one", 0, { title, ...more })]).destinations[0]!);
+    expect(
+      of("The tech blogger's portable espresso grinder of choice is on sale", {
+        host: "www.theverge.com",
+      }),
+    ).toBe("reviews");
+    expect(of("Replace your boring desk for 40% off", { host: "www.msn.com" })).toBe("reviews");
+    expect(of("Grinder X200 review", { kind: "product" })).toBe("reviews");
+    expect(of("Grinder X200", { kind: "product" })).toBe("shops");
+    expect(of("Best grinders on sale", { host: "www.amazon.com" })).toBe("shops");
+    expect(of("Espresso Machines | Official Store")).toBe("shops");
   });
 
   it("orders branches by the best rank inside them, each in rank order, lone ones gathered", () => {
@@ -320,5 +336,20 @@ describe("map fold rule", () => {
   it("never folds what is in the person's hand, and stays folded once folded", () => {
     expect(folds({ ...base, newer: 5, held: true })).toBe(false);
     expect(folds({ ...base, folded: true, held: true })).toBe(true);
+  });
+});
+
+describe("a map on the desk", () => {
+  it("takes no room until its host can lay it out, then draws as one node", () => {
+    const search = map(SHOPPING);
+    const day = { key: "2026-11-30", entries: [search] };
+    const view = { expanded: NONE, open: [search.id], lead: null, shown: NONE, marked: null };
+    expect(layout([day], day.key, view).nodes).toEqual([]);
+    const lay = (one: MapSearch) => {
+      const laid = mapLayout(one, BORN, NONE);
+      return { laid, keys: mapKeys(laid) };
+    };
+    const drawn = layout([day], day.key, { ...view, map: { lay } });
+    expect(drawn.nodes.map((node) => node.kind)).toEqual(["map"]);
   });
 });

@@ -19,7 +19,7 @@ export const MAP = {
   label: 22,
   branchGap: 28,
   stub: 120,
-  card: { width: 320, maxHeight: 440, margin: 16, gap: 12 },
+  card: { width: 320, least: 240, maxHeight: 440, margin: 16, gap: 12 },
 } as const;
 
 /** How far one column of each kind reaches, from its spine to the next one's. */

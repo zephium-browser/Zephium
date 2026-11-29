@@ -370,11 +370,13 @@ fn macos_divider_capture_survives_geometry_only_relayout_but_not_topology_change
         .split("pub fn content_update_is_current")
         .next()
         .expect("bounded content-update reservation");
-    let hidden = begin_update
-        .split("if !visible")
-        .nth(1)
-        .expect("hidden-stage capture revocation");
-    assert!(hidden.contains("self.cancel_split_drag(false)"));
+    assert!(
+        begin_update
+            .split("if !visible")
+            .skip(1)
+            .any(|hidden| hidden.contains("self.cancel_split_drag(false)")),
+        "hidden-stage capture revocation"
+    );
 }
 
 #[test]

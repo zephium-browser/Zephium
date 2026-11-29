@@ -309,6 +309,8 @@
       arriving = map.born ? null : id;
       return true;
     }
+    // A chip asked open draws as its map a moment later; it is framed then.
+    arriving = id;
     glide({
       view: centreOn(
         { ...head, x: at.x + head.x - box.x, y: at.y + head.y - box.y },
@@ -317,6 +319,18 @@
       ),
       ms: glideMs(reducedMotion(), duration("page")),
     });
+    return true;
+  }
+  /** Fit frames the selection, else the open map, else everything. */
+  function frameFit(): true | string[] {
+    const chosen = selection.filter((id) =>
+      nodes.some((node) => node.id === id && isItemNode(node)),
+    );
+    if (chosen.length) return chosen;
+    const open = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
+    if (open.length !== 1) return open.map((node) => node.id);
+    homed = false;
+    frameMap(open[0]!, duration("slow"));
     return true;
   }
   setContext(canvasFocusResult, center);
@@ -1073,6 +1087,7 @@
         dock="[data-work-zoom-slot]"
         bottomInset={fitBottomInset}
         onfit={() => (following = true)}
+        frame={frameFit}
       />
       <NodeToolbar
         nodeId={selectedItems}

@@ -1219,7 +1219,7 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     }),
   );
   const groups = days.map((day) =>
-    day.entries.map((entry) => {
+    day.entries.flatMap((entry) => {
       const thing: DeskThing | undefined =
         entry.kind === "agent"
           ? { request: entry.request.id }
@@ -1228,7 +1228,9 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
               ? { page: entry.page }
               : undefined
             : { search: entry.id };
-      return item(entry.id, laidEntry(entry, 0, day.key, view), isFolded(entry, view), thing);
+      const lane = laidEntry(entry, 0, day.key, view);
+      // A map waits for its host before it takes any room.
+      return lane.nodes.length ? [item(entry.id, lane, isFolded(entry, view), thing)] : [];
     }),
   );
   const placed = [own, ...groups].flatMap((items) =>

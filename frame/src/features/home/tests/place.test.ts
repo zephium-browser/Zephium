@@ -39,4 +39,29 @@ describe("hover card placement", () => {
     expect(place.maxHeight).toBe(300 - margin * 2);
     expect(place.y).toBe(margin);
   });
+
+  it("stands clear of the next column instead of over it", () => {
+    const row = (x: number, y: number) => ({ x, y, width: 256, height: 60 });
+    const hovered = row(500, 200);
+    const others = [row(200, 200), row(788, 200), row(788, 268), row(1076, 200)];
+    const place = placeCard(hovered, { x: 0, y: 0, width: 1800, height: 900 }, 300, others);
+    expect(place).toMatchObject({ side: "right", x: 1076 + 256 + gap, width });
+  });
+
+  it("narrows to a free side before it hides a node", () => {
+    const row = (x: number, y: number) => ({ x, y, width: 256, height: 60 });
+    const others = [row(300, 200), row(860, 200)];
+    const place = placeCard(row(580, 200), { x: 0, y: 0, width: 1400, height: 900 }, 300, others);
+    expect(place.side).toBe("right");
+    expect(place.x).toBe(860 + 256 + gap);
+    expect(place.width).toBe(1400 - margin - (860 + 256 + gap));
+    expect(place.width).toBeGreaterThanOrEqual(MAP.card.least);
+  });
+
+  it("takes the side hiding least when none is free", () => {
+    const row = (x: number, y: number) => ({ x, y, width: 256, height: 60 });
+    const others = [row(0, 200), row(560, 200), row(560, 268), row(560, 336)];
+    const place = placeCard(row(280, 200), { x: 0, y: 0, width: 840, height: 900 }, 300, others);
+    expect(place.side).toBe("left");
+  });
 });

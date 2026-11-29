@@ -65,8 +65,10 @@ const DISCUSSIONS = new Set([
 const REFERENCE = new Set(["wikipedia", "britannica", "wiktionary", "merriam-webster"]);
 
 const REVIEW =
-  /\b(?:best|reviews?|reviewed|tested|vs\.?|versus|compared|comparison|guide|picks|ranked|rated|top\s+\d+|how\s+to|buying)\b/iu;
-const SHOP = /\b(?:shop|buy|store|sale|deals?|prices?)\b/iu;
+  /\b(?:best|reviews?|reviewed|tested|vs\.?|versus|compared|comparison|guide|picks|ranked|rated|top\s+\d+|how\s+to|buying|favou?rites?|of\s+choice|worth)\b/iu;
+/** A headline about a price: news of a deal, written by a publication rather than sold by a shop. */
+const DEAL = /\b(?:sales?|deals?|discounts?|prices?|\d+%\s*off)\b/iu;
+const SHOP = /\b(?:shop|store|buy\s+(?:now|online))\b/iu;
 
 /** More branches than this and the lone destinations gather under More pages. */
 const MOST_BRANCHES = 4;
@@ -90,11 +92,13 @@ export function branchOf(destination: Destination): BranchKind {
   if (kind === "event") return "events";
   if (kind === "place") return "places";
   if (kind === "software") return "apps";
-  if (kind === "product" || hosted(host, SHOPS)) return "shops";
+  if (hosted(host, SHOPS)) return "shops";
+  if (REVIEW.test(title)) return "reviews";
+  if (kind === "product") return "shops";
   if (kind === "article") return "reviews";
   if (hosted(host, REFERENCE)) return "reference";
-  if (REVIEW.test(title)) return "reviews";
   if (SHOP.test(title)) return "shops";
+  if (DEAL.test(title)) return "reviews";
   return "pages";
 }
 
