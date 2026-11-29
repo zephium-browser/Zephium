@@ -11,6 +11,7 @@ pub(crate) mod area_stops;
 pub mod areas;
 pub mod coordinator;
 pub mod events;
+pub mod github_sync;
 pub mod inbox;
 pub mod preamble;
 pub mod reminders;
