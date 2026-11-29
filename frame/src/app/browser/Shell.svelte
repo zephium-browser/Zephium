@@ -14,9 +14,6 @@
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { controlTarget } from "$session/control-reveal.svelte";
   import { settle } from "$domain/operations";
-  import type { ControlNeedsSession } from "$domain/control";
-  const loadControlNeeds = () =>
-    import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
@@ -235,28 +232,6 @@
   // Home heads the column in place of the Browse | Work switch, and the new
   // tab that is the space's Home draws its searches.
   let homeOn = $derived(tabs.homeOn());
-  let controlNeeds = $state.raw<ControlNeedsSession | null>(null);
-  const controlProfile = $derived(tabs.profile()?.kind === "incognito" ? null : tabs.profile()?.id);
-  $effect(() => {
-    const profile = controlProfile;
-    if (!profile) {
-      controlNeeds = null;
-      return;
-    }
-    let active = true;
-    let session: ControlNeedsSession | undefined;
-    controlNeeds = null;
-    void import("$domain/control").then(({ ControlNeedsSession }) => {
-      if (!active) return;
-      session = new ControlNeedsSession(profile);
-      controlNeeds = session;
-      void session.start();
-    });
-    return () => {
-      active = false;
-      session?.dispose();
-    };
-  });
   const deskSpace = $derived(
     homeOn && tabs.profile()?.kind !== "incognito" ? tabs.activeSpaceId() : null,
   );
@@ -302,15 +277,6 @@
   $effect(() => {
     if (startOnDesk !== deskIdentity || !preferences.aiEnabled() || !deskSpace) startOnDesk = null;
   });
-  let requestedNeeds = $state.raw<ControlNeedsSession | null>(null);
-  $effect(() => {
-    if (!requestedNeeds) return;
-    if (requestedNeeds !== controlNeeds || !requestedNeeds.count) {
-      requestedNeeds = null;
-      return;
-    }
-    return untrack(() => expandBriefly({ fullColumn: true }));
-  });
   async function returnToBrowser(scope: string) {
     if (browserPage.currentPage() !== null) {
       await browserPage.open(null);
@@ -342,6 +308,11 @@
         tabs.activeSpaceId(),
       );
       if (!target) return;
+      // What waits on the person is answered in the Inbox.
+      if (target.kind === "needs") {
+        toolHost.open("inbox");
+        return;
+      }
       const scope = deskIdentity;
       if (target.kind === "page") {
         const desk = activeDesk;
@@ -357,7 +328,6 @@
       const opened = await revealTab(id, scope);
       if (scope !== deskIdentity) return;
       if (!opened) notices.show(m.home_open_failed());
-      else if (target.kind === "needs") requestedNeeds = controlNeeds;
     };
     window.addEventListener("zephium:control-reveal", reveal);
     return () => window.removeEventListener("zephium:control-reveal", reveal);
@@ -972,18 +942,6 @@
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
-          {#if controlNeeds?.count}
-            <LazyView
-              loader={loadControlNeeds}
-              loadingLabel={m.surface_loading()}
-              failureLabel={m.surface_render_failed()}
-              retryLabel={m.surface_retry()}
-            >
-              {#snippet children(View)}{#if controlNeeds}<View
-                    session={controlNeeds}
-                  />{/if}{/snippet}
-            </LazyView>
-          {/if}
           {#if tabs.profile()?.id}<DownloadStatus
               profile={tabs.profile()!.id}
               onopen={() => toolHost.open("downloads")}

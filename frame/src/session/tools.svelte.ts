@@ -13,6 +13,7 @@ const SHORTCUT_TOOLS: readonly string[] = [
   "history",
   "downloads",
   "bookmarks",
+  "inbox",
 ];
 
 /** What each tool needs to read well; the panel never grows past the main view. */
