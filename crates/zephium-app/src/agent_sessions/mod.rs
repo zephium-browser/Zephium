@@ -115,9 +115,10 @@ struct Live {
     owner: Scope,
     row: Record,
     grant: Option<GrantId>,
+    coordinated: bool,
     caps: Capabilities,
     base: u64,
-    needs: Vec<AgentNeedV1>,
+    needs: Vec<(ResourceId, AgentNeedV1)>,
     line: String,
     plan: Option<AgentPlanProgressV1>,
     files: u32,
@@ -132,6 +133,7 @@ impl Live {
             row,
             base,
             grant,
+            coordinated: false,
             caps: Default::default(),
             needs: vec![],
             line: String::new(),
@@ -170,6 +172,27 @@ pub fn title(text: &str, p: &ProviderSel) -> String {
         .map(|s| s.chars().take(80).collect())
         .unwrap_or_else(|| label(p).label)
 }
+
+use zephium_core::ids::ResourceId;
+
+enum StartSite {
+    Desk(WorkAreaId),
+    Task(ResourceId),
+    Pickup {
+        task: ResourceId,
+        revision: String,
+        rules_revision: u64,
+    },
+    Control,
+}
+impl From<WorkAreaId> for StartSite {
+    fn from(area: WorkAreaId) -> Self {
+        Self::Desk(area)
+    }
+}
+
+// The original session table requires a 26-character desk column. This value cannot parse as a desk id.
+const NO_DESK: &str = "--------------------------";
 
 pub struct Start<A = WorkAreaId> {
     pub owner: Scope,
@@ -220,6 +243,7 @@ struct PreparedStart {
 
 pub type DeskReply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub trait DeskAdmission: Send + Sync {
+    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId>;
     fn active(&self) -> DeskReply<'_, Scope>;
     fn existing_task<'a>(
         &'a self,
@@ -234,6 +258,9 @@ pub trait DeskAdmission: Send + Sync {
     ) -> DeskReply<'a, WorkAreaId>;
 }
 impl DeskAdmission for crate::Handle {
+    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId> {
+        Box::pin(admission::home(self, owner, area))
+    }
     fn active(&self) -> DeskReply<'_, Scope> {
         Box::pin(admission::scope(self))
     }
@@ -536,6 +563,9 @@ impl AgentSessions {
         mode: &str,
         confirm: bool,
     ) -> Result<ProviderStatus> {
+        if self.desk.active().await? != owner {
+            return Err(R::NotFound);
+        }
         self.launch_provider(owner, path, p, mode, confirm)
             .await
             .map(|v| v.0)
@@ -548,9 +578,6 @@ impl AgentSessions {
         mode: &str,
         confirm: bool,
     ) -> Result<(ProviderStatus, AgentHost)> {
-        if self.desk.active().await? != owner {
-            return Err(R::NotFound);
-        }
         if admission::folder(path)? != path {
             return Err(R::Folder);
         }
@@ -666,9 +693,9 @@ impl AgentSessions {
         let _gate = self.lifecycle.lock().await;
         self.launch(s, None, None).await
     }
-    async fn launch(
+    async fn launch<A: Into<StartSite>>(
         &self,
-        s: Start,
+        s: Start<A>,
         restart: Option<Record>,
         pair: Option<(String, &str)>,
     ) -> Result<String> {
@@ -677,7 +704,7 @@ impl AgentSessions {
             .map_err(LaunchFailure::agent)
     }
 
-    async fn launch_checked<A: Into<Option<WorkAreaId>>>(
+    async fn launch_checked<A: Into<StartSite>>(
         &self,
         mut s: Start<A>,
         restart: Option<Record>,
@@ -685,6 +712,10 @@ impl AgentSessions {
         gate: Option<(crate::control::Gate, Arc<Self>)>,
         request: Option<String>,
     ) -> std::result::Result<String, LaunchFailure> {
+        let site = s.area.into();
+        if !matches!(site, StartSite::Pickup { .. }) && self.desk.active().await? != s.owner {
+            return Err(R::NotFound.into());
+        }
         let (status, host) = self
             .launch_provider(
                 s.owner,
@@ -707,10 +738,37 @@ impl AgentSessions {
                 env_extra.push(("ANTHROPIC_API_KEY".into(), key));
             }
         }
-        let area = s.area.into();
-        if let Some(area) = area {
-            self.desk.area(s.owner, Some(&area.to_string()), "").await?;
-        }
+        let (area, home) = match site {
+            StartSite::Desk(area) => (Some(area), Some(self.desk.home(s.owner, area).await?)),
+            StartSite::Task(task) => {
+                self.task_record(s.owner, task)?;
+                (None, Some(task))
+            }
+            StartSite::Pickup {
+                task,
+                revision,
+                rules_revision,
+            } => {
+                use zephium_core::ports::store::Store;
+                let store: crate::SharedStore = self.store.clone();
+                let sys = crate::system::ProfileSystem {
+                    store: &store,
+                    profile: s.owner.profile,
+                };
+                if self.task_record(s.owner, task)?.revision != revision
+                    || sys.area(s.owner.space).map_err(|_| R::NotFound)?.revision != rules_revision
+                    || !zephium_core::preferences::ai_enabled(|k| self.store.app_setting(k))
+                    || self.store.app_setting("tasks.enabled").as_deref() == Some("false")
+                {
+                    return Err(R::Busy.into());
+                }
+                if !self.trusted(s.owner, &s.folder)? {
+                    return Err(R::NeedsTrust.into());
+                }
+                (None, Some(task))
+            }
+            StartSite::Control => (None, None),
+        };
         if self.book().closed {
             return Err(R::Unavailable.into());
         }
@@ -735,7 +793,7 @@ impl AgentSessions {
             id: new_id(),
             space: s.owner.space.to_string(),
             desk_area: String::new(),
-            home_task: None,
+            home_task: home.map(|id| id.to_string()),
             provider: match &s.provider {
                 ProviderSel::Codex => "codex",
                 ProviderSel::Claude => "claude",
@@ -828,28 +886,32 @@ impl AgentSessions {
                 }))
                 .await
                 .map_err(LaunchFailure::Control)?,
-            None => self.admit_start(prepared, area.ok_or(R::Invalid)?, None)?,
+            None => self.admit_start(prepared, area, None)?,
         };
         Ok(id)
     }
     fn admit_start(
         &self,
         mut ready: PreparedStart,
-        area: WorkAreaId,
+        area: Option<WorkAreaId>,
         permit: Option<crate::control::StartPermit<'_>>,
     ) -> std::result::Result<StartReceipt, LaunchFailure> {
         let id = ready.row.id.clone();
-        ready.row.desk_area = area.to_string();
+        ready.row.desk_area = area.map_or_else(|| NO_DESK.into(), |id| id.to_string());
+        if let Some(p) = &permit {
+            ready.row.home_task = Some(p.home.to_string());
+        }
+        let home = ready.row.home_task.as_deref().ok_or(R::NotFound)?;
         admission::still_admitting()?;
         ready.spec.mcp = self
             .issuer
             .issue(SessionGrantRequest {
                 profile: ready.owner.profile.to_string(),
                 space: ready.row.space.clone(),
-                task: Some(ready.row.desk_area.clone()),
+                task: Some(home.into()),
                 session: id.clone(),
                 label: ready.row.title.clone(),
-                scopes: ScopeSet::agent_session(Some(&ready.row.desk_area)),
+                scopes: ScopeSet::agent_session(Some(home)),
                 permission_tool: ready.spec.provider == ProviderSel::Claude,
             })
             .ok();
@@ -945,21 +1007,223 @@ impl AgentSessions {
         host.admit_start_after(spec, images, base, admission::deadline())
             .map_err(start_refusal)
     }
+    fn task_record(
+        &self,
+        owner: Scope,
+        id: ResourceId,
+    ) -> Result<zephium_core::resources::ResourceRecord> {
+        let store: crate::SharedStore = self.store.clone();
+        let row = crate::system::ProfileSystem {
+            store: &store,
+            profile: owner.profile,
+        }
+        .record(&id.to_string())
+        .map_err(|_| R::NotFound)?;
+        if row.trashed
+            || !matches!(&row.draft.content,zephium_core::resources::ResourceContent::Task{area:Some(a),..} if *a==owner.space)
+        {
+            return Err(R::NotFound);
+        }
+        Ok(row)
+    }
+
+    pub async fn start_for_task(
+        &self,
+        owner: Scope,
+        task: ResourceId,
+        area_name: &str,
+        home: Option<PathBuf>,
+    ) -> Result<String> {
+        use zephium_core::ports::store::Store;
+        use zephium_core::{
+            areas::AgentModeRule,
+            resources::ResourceContent,
+            tasks::{AgentProviderKind, TaskOwner, TaskState},
+        };
+        let _gate = self.lifecycle.lock().await;
+        if ["tasks.enabled", "ai.enabled"]
+            .iter()
+            .any(|key| self.store.app_setting(key).as_deref() == Some("false"))
+        {
+            return Err(R::Unavailable);
+        }
+        {
+            let book = self.book();
+            let mut running = book.live.values().filter(|l| {
+                l.coordinated
+                    && l.owner.profile == owner.profile
+                    && !matches!(l.row.state, State::Ready { .. })
+            });
+            if running
+                .clone()
+                .any(|l| l.row.home_task.as_deref().and_then(ResourceId::parse) == Some(task))
+            {
+                return Err(R::Busy);
+            }
+            if running.by_ref().take(3).count() == 3 {
+                return Err(R::Full);
+            }
+        }
+        let row = self.task_record(owner, task)?;
+        let ResourceContent::Task {
+            agent,
+            owner: TaskOwner::Agent | TaskOwner::Both,
+            status: TaskState::Ready,
+            ..
+        } = &row.draft.content
+        else {
+            return Err(R::Invalid);
+        };
+        let store: crate::SharedStore = self.store.clone();
+        let sys = crate::system::ProfileSystem {
+            store: &store,
+            profile: owner.profile,
+        };
+        let settings = sys.area(owner.space).map_err(|_| R::NotFound)?;
+        let agent = agent
+            .as_ref()
+            .or(settings.default_agent.as_ref())
+            .ok_or(R::Provider)?;
+        let provider = match agent.provider {
+            AgentProviderKind::Codex => ProviderSel::Codex,
+            AgentProviderKind::Claude => ProviderSel::Claude,
+            AgentProviderKind::Acp => ProviderSel::Acp {
+                preset_or_custom: agent.acp_agent.clone().ok_or(R::Invalid)?,
+            },
+        };
+        let mode = match (settings.rules.agent_mode, &provider) {
+            (AgentModeRule::Ask, _) | (AgentModeRule::Edits, ProviderSel::Codex) => "ask",
+            (AgentModeRule::ReadOnly, ProviderSel::Claude) => "plan",
+            (AgentModeRule::ReadOnly, _) => "read_only",
+            (AgentModeRule::Edits, _) => "edits",
+        };
+        let folder = match agent.folder {
+            Some(id) => Some(
+                settings
+                    .connections
+                    .folders
+                    .iter()
+                    .find(|f| f.id == id)
+                    .ok_or(R::Folder)?,
+            ),
+            None => settings.connections.folders.first(),
+        };
+        let created = if folder.is_none() {
+            self.available_provider(owner, &provider, mode, false)
+                .await?;
+            Some(
+                admission::new_folder(home.ok_or(R::CreateFolder)?, row.draft.title.clone())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let path = match (folder, &created) {
+            (Some(f), _) => admission::folder(Path::new(&f.path))?,
+            (_, Some(f)) => {
+                self.trust_path(owner, f.path())?;
+                f.path().to_owned()
+            }
+            _ => return Err(R::Folder),
+        };
+        let detail = sys.detail(&task.to_string()).map_err(|_| R::NotFound)?;
+        if detail.row.revision != row.revision {
+            return Err(R::Busy);
+        }
+        let text = crate::system::preamble::build(&detail, area_name, &settings.rules.text);
+        let id = self
+            .launch_checked(
+                Start {
+                    owner,
+                    area: StartSite::Pickup {
+                        task,
+                        revision: row.revision,
+                        rules_revision: settings.revision,
+                    },
+                    folder: path,
+                    provider,
+                    launch: Launch::New {
+                        prompt: Some(TurnInput {
+                            text,
+                            ..Default::default()
+                        }),
+                    },
+                    title: row.draft.title,
+                    model: agent.model.clone(),
+                    effort: None,
+                    mode: mode.into(),
+                    confirm_full_access: false,
+                },
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .map_err(LaunchFailure::agent)?;
+        if let Some(live) = self.book().live.get_mut(&id) {
+            live.coordinated = true;
+        }
+        if let Some(f) = created {
+            f.keep();
+        }
+        Ok(id)
+    }
+
+    async fn validate_home(&self, owner: Scope, row: &Record) -> Result<()> {
+        let home = row
+            .home_task
+            .as_deref()
+            .map(|key| ResourceId::parse(key).ok_or(R::Invalid))
+            .transpose()?;
+        if let Some(id) = home {
+            self.task_record(owner, id)?;
+        }
+        if let Some(area) = WorkAreaId::parse(&row.desk_area) {
+            let desk_home = self.desk.home(owner, area).await?;
+            if home.is_some_and(|id| id != desk_home) {
+                return Err(R::NotFound);
+            }
+        } else if home.is_none() {
+            return Err(R::NotFound);
+        }
+        Ok(())
+    }
+    fn site(&self, row: &Record) -> Result<StartSite> {
+        if let Some(area) = WorkAreaId::parse(&row.desk_area) {
+            Ok(StartSite::Desk(area))
+        } else {
+            row.home_task
+                .as_deref()
+                .and_then(ResourceId::parse)
+                .map(StartSite::Task)
+                .ok_or(R::NotFound)
+        }
+    }
+
     pub async fn copy_session(&self, owner: Scope, id: &str) -> Result<String> {
         let row = self.record(owner, id)?;
-        self.start(Start {
-            owner,
-            area: WorkAreaId::parse(&row.desk_area).ok_or(R::Invalid)?,
-            provider: from_row(&row),
-            folder: row.folder.into(),
-            launch: Launch::Fork(NativeId(row.native.ok_or(R::NotFound)?)),
-            title: row.title,
-            model: row.model,
-            effort: row.effort,
-            mode: "ask".into(),
-            confirm_full_access: false,
-        })
+        let _gate = self.lifecycle.lock().await;
+        self.launch_checked(
+            Start {
+                owner,
+                area: self.site(&row)?,
+                provider: from_row(&row),
+                folder: row.folder.into(),
+                launch: Launch::Fork(NativeId(row.native.ok_or(R::NotFound)?)),
+                title: row.title,
+                model: row.model,
+                effort: row.effort,
+                mode: "ask".into(),
+                confirm_full_access: false,
+            },
+            None,
+            None,
+            None,
+            None,
+        )
         .await
+        .map_err(LaunchFailure::agent)
     }
     pub async fn restart(&self, owner: Scope, id: &str, confirm_full_access: bool) -> Result<()> {
         self.restart_at(owner, id, confirm_full_access, None).await
@@ -981,7 +1245,7 @@ impl AgentSessions {
         }
         let s = Start {
             owner,
-            area: WorkAreaId::parse(&row.desk_area).ok_or(R::Invalid)?,
+            area: self.site(&row)?,
             folder: row.folder.clone().into(),
             provider: from_row(&row),
             launch: match &row.native {
@@ -1001,7 +1265,10 @@ impl AgentSessions {
             mode: row.mode.clone(),
             confirm_full_access,
         };
-        self.launch(s, Some(row), None).await.map(|_| ())
+        self.launch_checked(s, Some(row), None, None, None)
+            .await
+            .map(|_| ())
+            .map_err(LaunchFailure::agent)
     }
     fn send_now(&self, owner: Scope, id: &str, input: TurnInput) -> Result<SendDisposition> {
         self.record(owner, id)?;
@@ -1030,7 +1297,7 @@ impl AgentSessions {
                 confirm_full_access,
             )
             .await?;
-            self.desk.area(owner, Some(&row.desk_area), "").await?;
+            self.validate_home(owner, &row).await?;
             return self
                 .host
                 .send_with_images(&sid, input, images)
@@ -1158,7 +1425,8 @@ impl AgentSessions {
                 .ok_or(R::NotFound)?;
             (
                 l.grant.clone().ok_or(R::Unavailable)?,
-                ScopeSet::agent_session(Some(&l.row.desk_area)).with_browser_access(on),
+                ScopeSet::agent_session(Some(l.row.home_task.as_deref().ok_or(R::NotFound)?))
+                    .with_browser_access(on),
             )
         };
         self.issuer

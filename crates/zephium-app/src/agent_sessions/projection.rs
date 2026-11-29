@@ -136,7 +136,9 @@ fn project(
             request: r.request.clone(),
             tail: r.tail.clone(),
             session: r.id.clone(),
-            task: r.desk_area.clone(),
+            task: WorkAreaId::parse(&r.desk_area)
+                .map(|a| a.to_string())
+                .unwrap_or_default(),
             provider: label(&from_row(r)),
             title: r.title.clone(),
             folder_name: Path::new(&r.folder)
@@ -179,6 +181,14 @@ fn project(
 
 impl AgentSessions {
     pub fn sessions(&self, owner: Scope) -> Result<Vec<AgentSessionV1>> {
+        self.project_sessions(owner, false)
+    }
+
+    pub(super) fn control_sessions(&self, owner: Scope) -> Result<Vec<AgentSessionV1>> {
+        self.project_sessions(owner, true)
+    }
+
+    fn project_sessions(&self, owner: Scope, control: bool) -> Result<Vec<AgentSessionV1>> {
         let rows = self.rows(owner)?;
         let b = self.book();
         let needs = self.pending_needs(&b, owner);
@@ -186,15 +196,51 @@ impl AgentSessions {
             .iter()
             .map(|r| {
                 let l = b.live.get(&r.id);
-                project(
+                let mut s = project(
                     l.map_or(r, |l| &l.row),
                     l,
                     r.pair.as_ref().and_then(|id| b.pairs.get(id)),
                     &needs,
                     &self.host,
-                )
+                );
+                if control {
+                    s.tile.task = r.home_task.clone().unwrap_or_default();
+                }
+                s
             })
             .collect())
+    }
+    pub fn inbox(&self, profile: ProfileId) -> Vec<zephium_core::inbox::InboxItem> {
+        let b = self.book();
+        let mut result = vec![];
+        for live in b.live.values().filter(|l| l.owner.profile == profile) {
+            let p = label(&from_row(&live.row));
+            let provider = zephium_core::tasks::AgentLabel {
+                kind: match p.kind {
+                    AgentProviderKindV1::Codex => zephium_core::tasks::AgentProviderKind::Codex,
+                    AgentProviderKindV1::Claude => zephium_core::tasks::AgentProviderKind::Claude,
+                    AgentProviderKindV1::Acp => zephium_core::tasks::AgentProviderKind::Acp,
+                },
+                label: p.label,
+                acp_agent: p.acp_agent,
+            };
+            let home = live.row.home_task.as_deref().and_then(ResourceId::parse);
+            for (generation, need) in live.needs.iter().map(|(g, n)| (g.to_string(), n)).chain(
+                b.confirms
+                    .values()
+                    .filter(|p| p.owner == live.owner && p.need.session == live.row.id)
+                    .map(|p| (p.need.request.clone(), &p.need)),
+            ) {
+                result.extend(crate::system::inbox::agent_need(
+                    need,
+                    generation,
+                    provider.clone(),
+                    live.owner.space,
+                    home,
+                ));
+            }
+        }
+        result
     }
     pub fn needs(&self, owner: Scope) -> Vec<AgentNeedV1> {
         self.pending_needs(&self.book(), owner)
@@ -203,7 +249,7 @@ impl AgentSessions {
         b.live
             .values()
             .filter(|l| l.owner == owner)
-            .flat_map(|l| l.needs.iter().cloned())
+            .flat_map(|l| l.needs.iter().map(|(_, n)| n.clone()))
             .chain(
                 b.confirms
                     .values()
@@ -328,24 +374,27 @@ impl AgentSessions {
             SessionEvent::RequestOpened(req) => {
                 let summary = request_summary(&req.kind);
                 l.row.attention = Some(AgentAttentionReasonV1::Asked);
-                l.needs.retain(|n| n.request != req.id.0);
+                l.needs.retain(|(_, n)| n.request != req.id.0);
                 if l.needs.len() >= 64 {
                     return Err(R::Full);
                 }
-                l.needs.push(AgentNeedV1 {
-                    session: id.into(),
-                    task: l.row.desk_area.clone(),
-                    request: req.id.0.clone(),
-                    kind: req.kind.clone(),
-                    summary,
-                    options: req.options.clone(),
-                    created_at: now(),
-                });
+                l.needs.push((
+                    ResourceId::generate(),
+                    AgentNeedV1 {
+                        session: id.into(),
+                        task: l.row.home_task.clone().unwrap_or_default(),
+                        request: req.id.0.clone(),
+                        kind: req.kind.clone(),
+                        summary,
+                        options: req.options.clone(),
+                        created_at: now(),
+                    },
+                ));
                 pair_step = Some(pairs::Signal::Pause);
                 Some(AgentStreamV1::Request(AgentRequestV1(req)))
             }
             SessionEvent::RequestSettled { id, .. } => {
-                l.needs.retain(|n| n.request != id.0);
+                l.needs.retain(|(_, n)| n.request != id.0);
                 Some(AgentStreamV1::Settled { request: id.0 })
             }
             SessionEvent::TurnDiff { turn, diff } => {

@@ -393,6 +393,18 @@ async fn desk_snapshot(shell: &crate::Handle, owner: Scope) -> Result<WorkEnviro
     Ok(*snapshot)
 }
 
+pub(super) async fn home(
+    shell: &crate::Handle,
+    owner: Scope,
+    area: WorkAreaId,
+) -> Result<zephium_core::ids::ResourceId> {
+    let desk = desk_snapshot(shell, owner).await?;
+    desk.areas
+        .iter()
+        .find(|a| a.id == area)
+        .and_then(|a| a.task)
+        .ok_or(R::NotFound)
+}
 pub(super) async fn existing_task(
     shell: &crate::Handle,
     owner: Scope,

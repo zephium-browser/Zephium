@@ -7,8 +7,14 @@ use zephium_core::{
     profiles::ProfileKind,
     session::{PersistedProfile, PersistedSpace, SessionState},
 };
-struct Desk(Mutex<Option<Scope>>);
+struct Desk(Mutex<Option<Scope>>, ResourceId);
 impl DeskAdmission for Desk {
+    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId> {
+        Box::pin(async move {
+            self.area(owner, Some(&area.to_string()), "").await?;
+            Ok(self.1)
+        })
+    }
     fn active(&self) -> DeskReply<'_, Scope> {
         Box::pin(std::future::ready(self.0.lock().unwrap().ok_or(R::Private)))
     }
@@ -78,7 +84,42 @@ impl Fixture {
             .expect("registered profile database");
         let (tx, rx) = mpsc::channel(512);
         let dir = tempfile::tempdir().unwrap();
-        let desk = Arc::new(Desk(Mutex::new(Some(owner))));
+        let shared: crate::SharedStore = store.clone();
+        let sys = crate::system::ProfileSystem {
+            profile: owner.profile,
+            store: &shared,
+        };
+        let reading = zephium_core::capture::parse(
+            "Build",
+            crate::system::today(),
+            0,
+            &zephium_core::capture::CaptureContext {
+                area: Some(owner.space),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let draft = crate::system::tasks::capture_draft(&reading, &Default::default()).unwrap();
+        use zephium_core::resources::{ResourceCommand, ResourceIntent, ResourceResponse};
+        let ResourceResponse::Applied { record, .. } = sys
+            .admit(
+                ResourceCommand {
+                    version: 1,
+                    request_id: new_id(),
+                    intent: ResourceIntent::Create { draft },
+                },
+                crate::system::tasks::Authority::person(),
+                &[],
+            )
+            .unwrap()
+        else {
+            panic!("fixture task")
+        };
+        let desk = Arc::new(Desk(
+            Mutex::new(Some(owner)),
+            ResourceId::parse(&record.id).unwrap(),
+        ));
         let s = Arc::new(AgentSessions::new(
             AgentHost::new(HostConfig::Fake, tx),
             store,
@@ -270,9 +311,9 @@ async fn normalized_history_and_handoffs_preserve_task_and_provider() {
         label: "Codex".into(),
         profile: f.owner.profile.to_string(),
         space: Some(f.owner.space.to_string()),
-        task: Some(f.area.to_string()),
+        task: Some(f.desk.1.to_string()),
         session: Some(id.clone()),
-        scopes: ScopeSet::agent_session(Some(&f.area.to_string())),
+        scopes: ScopeSet::agent_session(Some(&f.desk.1.to_string())),
     };
     let proposal =
         f.s.propose_handoff(
@@ -393,6 +434,7 @@ async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths()
     latest.id = new_id();
     latest.native = None;
     latest.space = SpaceId::generate().to_string();
+    latest.home_task = None;
     latest.folder = other_path.clone();
     latest.last_turn_at = Some("2999-01-01T00:00:00Z".into());
     let mut missing = old.clone();
@@ -571,6 +613,40 @@ async fn provider_request_pauses_a_pair_and_keeps_native_option_order() {
         }),
     )
     .unwrap();
+    let first =
+        f.s.inbox(f.owner.profile)
+            .into_iter()
+            .find(|i| i.title == "Run command")
+            .unwrap();
+    f.s.apply(
+        &ids[0],
+        SessionEvent::RequestOpened(Request {
+            id: RequestId("provider-id".into()),
+            item: None,
+            kind: RequestKind::Permission {
+                summary: "Changed command".into(),
+            },
+            options: options.clone(),
+        }),
+    )
+    .unwrap();
+    let replacement =
+        f.s.inbox(f.owner.profile)
+            .into_iter()
+            .find(|i| i.id == first.id)
+            .unwrap();
+    assert_ne!(replacement.generation, first.generation);
+    assert_eq!(
+        f.s.answer_generation(
+            f.owner,
+            &ids[0],
+            "provider-id",
+            Some(&first.generation),
+            Answer::Option(options[0].native.clone())
+        )
+        .await,
+        Err(R::NotFound)
+    );
     let needs = f.s.needs(f.owner);
     assert!(needs.iter().any(|n| n.options == options));
     assert!(needs.iter().any(|n| n.summary == "Pair paused"));
@@ -863,4 +939,75 @@ async fn external_provider_handoff_waits_for_a_person_and_a_trusted_folder() {
         .unwrap();
     assert!(f.s.proposal_cards(f.owner.profile).is_empty());
     assert!(f.s.sessions(f.owner).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn task_start_requires_folder_trust_and_binds_grant_without_opening_a_desk() {
+    use zephium_core::{
+        areas::{AreaConnections, AreaField, FolderConnection},
+        resources::{ResourceCommand, ResourceIntent, TaskField},
+        tasks::{AgentProviderKind, TaskAgent, TaskOwner},
+    };
+    let issuer = Arc::new(Issuer::default());
+    let f = Fixture::with_issuer(issuer.clone());
+    let store: crate::SharedStore = f.s.store.clone();
+    let sys = crate::system::ProfileSystem {
+        profile: f.owner.profile,
+        store: &store,
+    };
+    let home = f.desk.1;
+    let path = f.dir.path().canonicalize().unwrap();
+    let connection = ResourceId::generate();
+    let settings = sys.area(f.owner.space).unwrap();
+    sys.update_area(
+        f.owner.space,
+        settings.revision,
+        vec![AreaField::Connections(AreaConnections {
+            folders: vec![FolderConnection {
+                id: connection,
+                path: path.to_str().unwrap().into(),
+                name: "Workspace".into(),
+            }],
+            repos: vec![],
+        })],
+    )
+    .unwrap();
+    sys.admit(
+        ResourceCommand {
+            version: 1,
+            request_id: new_id(),
+            intent: ResourceIntent::UpdateTask {
+                id: home.to_string(),
+                set: vec![TaskField::Owner {
+                    owner: TaskOwner::Both,
+                    agent: Some(TaskAgent {
+                        provider: AgentProviderKind::Codex,
+                        model: None,
+                        acp_agent: None,
+                        folder: Some(connection),
+                    }),
+                }],
+                expect: vec![],
+            },
+        },
+        crate::system::tasks::Authority::person(),
+        &[],
+    )
+    .unwrap();
+    let start = || f.s.start_for_task(f.owner, home, "Workspace", None);
+    assert_eq!(start().await, Err(R::NeedsTrust));
+    f.trust();
+    *f.desk.0.lock().unwrap() = None;
+    let id = start().await.unwrap();
+    let row = f.s.record(f.owner, &id).unwrap();
+    assert_eq!(row.home_task, Some(home.to_string()));
+    assert!(WorkAreaId::parse(&row.desk_area).is_none());
+    assert_eq!(Path::new(&row.folder), path);
+    let grants = issuer.grants.lock().unwrap();
+    let scopes = &grants[&GrantId(id)];
+    assert!(scopes.allows(zephium_control::Scope::TasksWrite, Some(&home.to_string())));
+    assert!(!scopes.allows(
+        zephium_control::Scope::TasksWrite,
+        Some(&f.area.to_string())
+    ));
 }

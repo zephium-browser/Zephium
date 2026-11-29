@@ -107,16 +107,10 @@ impl AgentSessions {
                 };
                 let folder =
                     admission::folder(Path::new(p.folder.as_str())).map_err(|_| Error::Invalid)?;
-                let area = gate
-                    .target
-                    .task
-                    .as_deref()
-                    .map(|id| WorkAreaId::parse(id).ok_or(Error::Bound))
-                    .transpose()?;
                 let text = p.text.as_str();
                 let start = Start {
                     owner,
-                    area,
+                    area: StartSite::Control,
                     folder,
                     title: title(text, &provider),
                     provider,
@@ -150,8 +144,7 @@ impl AgentSessions {
                     )
                     .await
                     .map_err(|_| Error::Unavailable)?;
-                    self.desk
-                        .area(owner, Some(&row.desk_area), "")
+                    self.validate_home(owner, &row)
                         .await
                         .map_err(|_| Error::Bound)?;
                 }
@@ -386,11 +379,26 @@ impl AgentSessions {
         request: &str,
         answer: Answer,
     ) -> Result<()> {
+        self.answer_generation(owner, id, request, None, answer)
+            .await
+    }
+
+    pub(crate) async fn answer_generation(
+        &self,
+        owner: Scope,
+        id: &str,
+        request: &str,
+        generation: Option<&str>,
+        answer: Answer,
+    ) -> Result<()> {
         self.expire_confirms();
         let pending = {
             let mut b = self.book();
             if let Some(p) = b.confirms.get(request) {
-                if p.owner != owner || p.need.session != id {
+                if p.owner != owner
+                    || p.need.session != id
+                    || generation.is_some_and(|g| g != request)
+                {
                     return Err(R::NotFound);
                 }
                 if matches!(p.action, Action::ChooseFolder(..))
@@ -444,24 +452,36 @@ impl AgentSessions {
                     self.preflight(owner, &start.folder, &start.provider, mode, false)
                         .await?;
                     let title = short(start.text.lines().next().unwrap_or("Session"), 80);
-                    let area = self.desk.area(owner, start.task.as_deref(), &title).await?;
-                    self.start(Start {
-                        owner,
-                        area,
-                        folder: start.folder,
-                        provider: start.provider,
-                        launch: Launch::New {
-                            prompt: Some(TurnInput {
-                                text: start.text,
-                                ..Default::default()
-                            }),
+                    let _gate = self.lifecycle.lock().await;
+                    let area = match start.task.as_deref() {
+                        Some(id) => {
+                            let home = ResourceId::parse(id).ok_or(R::Invalid)?;
+                            self.task_record(owner, home)?;
+                            StartSite::Task(home)
+                        }
+                        None => StartSite::Desk(self.desk.area(owner, None, &title).await?),
+                    };
+                    self.launch(
+                        Start {
+                            owner,
+                            area,
+                            folder: start.folder,
+                            provider: start.provider,
+                            launch: Launch::New {
+                                prompt: Some(TurnInput {
+                                    text: start.text,
+                                    ..Default::default()
+                                }),
+                            },
+                            title,
+                            model: start.model,
+                            effort: None,
+                            mode: mode.into(),
+                            confirm_full_access: false,
                         },
-                        title,
-                        model: start.model,
-                        effort: None,
-                        mode: mode.into(),
-                        confirm_full_access: false,
-                    })
+                        None,
+                        None,
+                    )
                     .await?;
                 }
                 _ => {}
@@ -474,11 +494,14 @@ impl AgentSessions {
             .get_mut(id)
             .filter(|l| l.owner == owner)
             .ok_or(R::NotFound)?;
-        let n = l
+        let (current, n) = l
             .needs
             .iter()
-            .find(|n| n.request == request)
+            .find(|(_, n)| n.request == request)
             .ok_or(R::NotFound)?;
+        if generation.is_some_and(|g| ResourceId::parse(g) != Some(*current)) {
+            return Err(R::NotFound);
+        }
         match &answer {
             Answer::Option(opt) if !n.options.iter().any(|a| a.native == *opt) => {
                 return Err(R::Invalid)
@@ -497,6 +520,20 @@ impl AgentSessions {
     }
 }
 impl AgentActions for AgentSessions {
+    fn inbox(&self, c: &Caller) -> std::result::Result<Vec<zephium_core::inbox::InboxItem>, Deny> {
+        permit(c, Right::NeedsRead, c.task.as_deref())?;
+        let profile = ProfileId::parse(&c.profile).ok_or(Deny::Bound)?;
+        let mut items = self.inbox(profile);
+        items.retain(|i| {
+            c.task
+                .as_deref()
+                .is_none_or(|id| i.task.is_some_and(|t| t.to_string() == id))
+                && c.space
+                    .as_deref()
+                    .is_none_or(|id| i.area.is_some_and(|a| a.to_string() == id))
+        });
+        Ok(items)
+    }
     fn needs(&self, c: &Caller) -> std::result::Result<Vec<AgentNeedV1>, Deny> {
         permit(c, Right::NeedsRead, c.task.as_deref())?;
         Ok(self
@@ -513,7 +550,7 @@ impl AgentActions for AgentSessions {
         let filter = task.or(c.task.as_deref());
         permit(c, Right::AgentsRead, filter)?;
         Ok(self
-            .sessions(self.caller_scope(c)?)
+            .control_sessions(self.caller_scope(c)?)
             .map_err(map)?
             .into_iter()
             .filter(|s| filter.is_none_or(|t| t == s.tile.task))
@@ -531,9 +568,9 @@ impl AgentActions for AgentSessions {
         }
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::AgentsRead, Some(&r.desk_area))?;
+        permit(c, Right::AgentsRead, r.home_task.as_deref())?;
         let s = self
-            .sessions(owner)
+            .control_sessions(owner)
             .map_err(map)?
             .into_iter()
             .find(|s| s.tile.session == id)
@@ -580,7 +617,7 @@ impl AgentActions for AgentSessions {
         }
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::AgentsWrite, Some(&r.desk_area))?;
+        permit(c, Right::AgentsWrite, r.home_task.as_deref())?;
         let input = TurnInput {
             text: text.into(),
             ..Default::default()
@@ -610,7 +647,7 @@ impl AgentActions for AgentSessions {
             .map_err(map)?;
         let task = row
             .as_ref()
-            .map(|r| r.desk_area.as_str())
+            .and_then(|r| r.home_task.as_deref())
             .or(c.task.as_deref());
         permit(c, Right::AgentsHandoff, task)?;
         let mut text = text.to_string();
@@ -627,6 +664,7 @@ impl AgentActions for AgentSessions {
         let (target, folder, action) = match to {
             port::HandoffTarget::Session(id) => {
                 let dest = self.record(owner, &id).map_err(map)?;
+                permit(c, Right::AgentsHandoff, dest.home_task.as_deref())?;
                 (dest.title, dest.folder, Action::Send(id, text.clone()))
             }
             port::HandoffTarget::Provider(provider) => {
@@ -658,7 +696,7 @@ impl AgentActions for AgentSessions {
                         port::StartRequest {
                             provider,
                             folder: row.folder.clone().into(),
-                            task: Some(row.desk_area.clone()),
+                            task: Some(row.home_task.clone().ok_or(Deny::NotFound)?),
                             text: text.clone(),
                             mode: None,
                             model: None,
@@ -713,12 +751,12 @@ impl AgentActions for AgentSessions {
     fn request_stop(&self, c: &Caller, id: &str) -> std::result::Result<port::ConfirmTicket, Deny> {
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
-        permit(c, Right::Act, Some(&r.desk_area))?;
-        permit(c, Right::AgentsLifecycle, Some(&r.desk_area))?;
+        permit(c, Right::Act, r.home_task.as_deref())?;
+        permit(c, Right::AgentsLifecycle, r.home_task.as_deref())?;
         self.confirm(
             owner,
             id.into(),
-            r.desk_area,
+            r.home_task.unwrap_or_default(),
             format!("Stop {}?", r.title),
             "Stop",
             Action::Stop(id.into(), c.client.clone()),
@@ -744,7 +782,11 @@ impl AgentActions for AgentSessions {
                     .values()
                     .find(|l| l.grant.as_ref() == Some(grant) && l.row.provider == "claude")
                     .ok_or(Deny::Unauthorized)?;
-                (l.owner, l.row.id.clone(), l.row.desk_area.clone())
+                (
+                    l.owner,
+                    l.row.id.clone(),
+                    l.row.home_task.clone().unwrap_or_default(),
+                )
             };
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.confirm(
