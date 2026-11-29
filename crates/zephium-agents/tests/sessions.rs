@@ -170,6 +170,105 @@ async fn acp_turn() {
     )
     .await
 }
+async fn first_message_after_supervised_spawn(provider: Provider, script: &str) {
+    let first_read = if provider == Provider::Claude {
+        r#"{"read":{"/type":"user""#
+    } else {
+        r#"{"read":{"/method":"turn/start""#
+    };
+    let delayed = script.replace(first_read, &format!("{{\"delay_ms\":400}}\n{first_read}"));
+    let mut f = Fixture::new(provider, &delayed);
+    let mut spec = f.spec();
+    #[cfg(target_os = "macos")]
+    {
+        spec.group_record = Some(f.dir.path().join("groups").join(f.id.0.to_string()));
+    }
+    spec.launch = Launch::New {
+        prompt: Some(TurnInput {
+            text: "fixture prompt".into(),
+            ..Default::default()
+        }),
+    };
+    drop(f.host.admit_start(spec, vec![]).unwrap());
+    loop {
+        match f.next().await {
+            SessionEvent::RequestOpened(_) => break,
+            SessionEvent::State(State::Failed(reason)) => {
+                panic!("first message failed: {reason:?}")
+            }
+            _ => {}
+        }
+    }
+    f.host.stop(&f.id).await;
+}
+#[tokio::test]
+async fn supervised_codex_first_message() {
+    first_message_after_supervised_spawn(Provider::Codex, CODEX).await
+}
+#[tokio::test]
+async fn supervised_claude_first_message() {
+    first_message_after_supervised_spawn(Provider::Claude, CLAUDE).await
+}
+#[tokio::test]
+async fn first_message_deadline_includes_the_stdin_write() {
+    let script = format!("{}\n{{\"read_prefix\":true,\"sleep\":true}}", codex_init());
+    let mut f = Fixture::new(Provider::Codex, &script);
+    let mut spec = f.spec();
+    spec.launch = Launch::New {
+        prompt: Some(TurnInput {
+            text: "x".repeat(bounds::TEXT),
+            ..Default::default()
+        }),
+    };
+    let receipt = f.host.admit_start(spec, vec![]).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(21), receipt.ready())
+            .await
+            .unwrap(),
+        Err(StartRefusal::SessionEnded)
+    );
+    loop {
+        if let SessionEvent::State(State::Failed(reason)) = f.next().await {
+            assert_eq!(reason, Failure::FirstMessageTimeout);
+            assert_eq!(
+                f.host.diagnostics(&f.id).unwrap().failed_step,
+                Some(SessionStep::FirstMessage)
+            );
+            break;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn supervised_session_reports_actual_signal_after_stop_and_continue() {
+    let mut f = Fixture::new(Provider::Codex, &codex_init());
+    let record = f.dir.path().join("groups").join(f.id.0.to_string());
+    let spec = StartSpec {
+        group_record: Some(record.clone()),
+        ..f.spec()
+    };
+    f.host.start(spec).await.unwrap();
+    let journal: serde_json::Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    let pid: i32 = journal["pid"].as_i64().unwrap().try_into().unwrap();
+    assert!(pid > 1);
+    for signal in [libc::SIGSTOP, libc::SIGCONT, libc::SIGTERM] {
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+    }
+    loop {
+        if let SessionEvent::State(State::Failed(reason)) = f.next().await {
+            assert_eq!(
+                reason,
+                Failure::Exited {
+                    code: None,
+                    signal: Some(libc::SIGTERM)
+                }
+            );
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn crash_settles_item_and_approval() {
     let mut script = CODEX
@@ -418,6 +517,10 @@ async fn admitted_provider_that_never_handshakes_reports_the_startup_step() {
     .await
     .unwrap();
     assert_eq!(failed, Failure::HandshakeTimeout);
+    assert_eq!(
+        f.host.diagnostics(&f.id).unwrap().failed_step,
+        Some(SessionStep::Handshake("initialize"))
+    );
     assert_eq!(receipt.ready().await, Err(StartRefusal::SessionEnded));
 }
 
@@ -795,6 +898,35 @@ async fn mac_responsibility_belongs_to_disclaimed_child() {
     f.host.stop(&f.id).await;
 }
 #[tokio::test]
+async fn rejected_handshake_identifies_the_rpc_and_redacts_the_last_stderr_line() {
+    let script = format!(
+        "{}\n{}",
+        CODEX.lines().take(4).collect::<Vec<_>>().join("\n"),
+        r#"{"read":{"/method":"thread/start"}}
+{"stderr":"private prompt"}
+{"stderr":"permission denied: /Users/A Person/private/key"}
+{"error":{"message":"private provider response"}}"#
+    );
+    let mut f = Fixture::new(Provider::Codex, &script);
+    assert_eq!(
+        f.host.start(f.spec()).await,
+        Err(StartRefusal::SessionEnded)
+    );
+    loop {
+        if let SessionEvent::State(State::Failed(reason)) = f.next().await {
+            assert_eq!(reason, Failure::Protocol);
+            let d = f.host.diagnostics(&f.id).unwrap();
+            assert_eq!(d.failed_step, Some(SessionStep::Handshake("thread/start")));
+            assert_eq!(
+                d.failure_details.as_deref(),
+                Some("permission denied [redacted]")
+            );
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn failure_details_are_redacted_and_bad_lines_counted() {
     let script = format!(
         "{}\n{}",
@@ -816,6 +948,7 @@ async fn failure_details_are_redacted_and_bad_lines_counted() {
     let diag = f.host.diagnostics(&f.id).unwrap();
     assert_eq!(diag.malformed_lines, 100);
     assert_eq!(diag.unknown_events, 1);
+    assert_eq!(diag.failed_step, Some(SessionStep::Session));
     assert_eq!(diag.failure_details.as_deref(), Some("[redacted]"));
 }
 #[tokio::test]
@@ -1013,7 +1146,7 @@ async fn stale_steer_settles_the_refused_input_and_accepts_another_turn() {
 async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
     use serde_json::json;
     let script = format!(
-        "{}\n{{\"stderr\":\"pressure fixture\"}}\n{}\n{ending}",
+        "{}\n{{\"stderr\":\"broken pipe\"}}\n{}\n{ending}",
         CODEX.lines().take(7).collect::<Vec<_>>().join("\n"),
         json!({"emit":{"method":"thread/tokenUsage/updated","params":{"threadId":"native","turnId":"turn","tokenUsage":{}}},"repeat":repeat})
     );
@@ -1033,7 +1166,7 @@ async fn reliable_pressure(ending: &str, repeat: usize, expected: State) {
             while f
                 .host
                 .diagnostics(&f.id)
-                .is_none_or(|d| d.failure_details.as_deref() != Some("pressure fixture"))
+                .is_none_or(|d| d.failure_details.as_deref() != Some("broken pipe"))
             {
                 tokio::task::yield_now().await
             }

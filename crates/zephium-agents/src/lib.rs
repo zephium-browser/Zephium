@@ -13,6 +13,8 @@ mod attachments;
 pub use attachments::{save_image, stage_image, StagedImage, STAGED_IMAGE_BYTES};
 mod claude;
 mod codex;
+mod diagnostics;
+pub use diagnostics::SessionStep;
 mod discovery;
 mod history;
 mod host;
@@ -57,6 +59,7 @@ pub struct SessionDiagnostics {
     pub permission_fallback: bool,
     pub malformed_lines: u64,
     pub unknown_events: u64,
+    pub failed_step: Option<SessionStep>,
     pub failure_details: Option<String>,
 }
 

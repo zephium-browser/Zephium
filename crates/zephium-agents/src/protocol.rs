@@ -163,7 +163,10 @@ impl Writes {
         self.queue.push_back((job, weight));
         Ok(())
     }
-    async fn one(&mut self) -> Result<Option<SessionEvent>, Failure> {
+    pub fn pending(&self) -> bool {
+        self.current.is_some() || !self.queue.is_empty()
+    }
+    pub async fn one(&mut self) -> Result<Option<SessionEvent>, Failure> {
         if self.current.is_none() {
             let Some((job, weight)) = self.queue.pop_front() else {
                 return std::future::pending().await;
@@ -230,13 +233,15 @@ impl Writes {
         }
     }
     pub async fn flush(&mut self, completed: &mut Vec<SessionEvent>) -> Result<(), Failure> {
-        while self.current.is_some() || !self.queue.is_empty() {
+        while self.pending() {
             completed.extend(self.one().await?);
         }
         Ok(())
     }
 }
 pub(crate) struct Link {
+    pub step: SessionStep,
+    pub opened: std::time::Instant,
     pub process: process::Process,
     pub input: Writes,
     pub lines: process::Lines<process::Reader>,
@@ -244,8 +249,14 @@ pub(crate) struct Link {
     serial: u64,
 }
 impl Link {
-    pub async fn open(loc: &Located, spec: &StartSpec, args: Vec<String>) -> Result<Self, Failure> {
+    pub async fn open(
+        loc: &Located,
+        spec: &StartSpec,
+        args: Vec<String>,
+        log: Option<crate::diagnostics::SessionLog>,
+    ) -> Result<Self, Failure> {
         let mut cmd = loc.command(spec.folder.clone());
+        cmd.log = log;
         #[cfg(target_os = "macos")]
         {
             cmd.group_record.clone_from(&spec.group_record);
@@ -285,6 +296,8 @@ impl Link {
             lines
         };
         Ok(Self {
+            opened: std::time::Instant::now(),
+            step: SessionStep::Handshake("initialize"),
             process,
             input: Writes::new(input),
             lines,
@@ -335,10 +348,11 @@ impl Link {
     }
     pub async fn call(
         &mut self,
-        method: &str,
+        method: &'static str,
         params: V,
         backlog: &mut Vec<V>,
     ) -> Result<V, Failure> {
+        self.step = SessionStep::Handshake(method);
         let id = self.rpc(method, params).await?;
         let mut bytes = None;
         loop {

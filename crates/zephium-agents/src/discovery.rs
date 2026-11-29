@@ -62,6 +62,7 @@ impl Server {
             } else {
                 vec![]
             },
+            None,
         )
         .await?;
         let caps = if loc.provider == Provider::Codex {

@@ -48,6 +48,7 @@ impl Located {
         let mut env: Vec<_> = env::vars_os().filter(|(k, _)| allowed_env(k)).collect();
         env.push(("PATH".into(), self.path.clone()));
         Command {
+            log: None,
             #[cfg(target_os = "macos")]
             group_record: None,
             program: self.program.clone(),

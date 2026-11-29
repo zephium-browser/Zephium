@@ -25,7 +25,7 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
     };
     match loc.provider {
         Provider::Codex => {
-            let mut link = Link::open(&loc, &spec, codex::args(&spec)?).await?;
+            let mut link = Link::open(&loc, &spec, codex::args(&spec)?, None).await?;
             let mut backlog = vec![];
             codex::initialize(&mut link, &mut backlog).await?;
             let result = link

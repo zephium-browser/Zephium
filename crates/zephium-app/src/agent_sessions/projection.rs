@@ -85,13 +85,23 @@ fn failure(f: &Failure) -> AgentFailureV1 {
         action: Some(action),
     }
 }
+fn set_failure_details(failure: &mut AgentFailureV1, diagnostics: SessionDiagnostics) {
+    if let Some(step) = diagnostics.failed_step {
+        failure.message = match diagnostics.failure_details {
+            Some(stderr) => format!("{step} · {stderr}"),
+            None => step.to_string(),
+        };
+    }
+}
+
 fn project(
     r: &Record,
     l: Option<&Live>,
     pair: Option<&pairs::Pair>,
     needs: &[AgentNeedV1],
+    host: &AgentHost,
 ) -> AgentSessionV1 {
-    let failure = match &r.state {
+    let mut failure = match &r.state {
         State::Failed(f) => Some(failure(f)),
         _ => None,
     };
@@ -115,6 +125,11 @@ fn project(
     } else {
         l.map_or("", |l| l.line.as_str()).into()
     };
+    if let Some(details) = &mut failure {
+        if let Some(diag) = session_id(&r.id).ok().and_then(|id| host.diagnostics(&id)) {
+            set_failure_details(details, diag);
+        }
+    }
     AgentSessionV1 {
         tile: AgentTileV1 {
             started_at: r.created_at.clone(),
@@ -176,6 +191,7 @@ impl AgentSessions {
                     l,
                     r.pair.as_ref().and_then(|id| b.pairs.get(id)),
                     &needs,
+                    &self.host,
                 )
             })
             .collect())
@@ -513,5 +529,31 @@ impl AgentSessions {
             attachments: attachments.into_iter().map(|a| a.0).collect(),
             handoff,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_show_the_runtime_step_and_safe_stderr_for_a_failed_session() {
+        let mut details = failure(&Failure::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        let mut diagnostics = SessionDiagnostics {
+            failed_step: Some(SessionStep::Handshake("thread/start")),
+            ..Default::default()
+        };
+        set_failure_details(&mut details, diagnostics.clone());
+        assert_eq!(details.message, "thread/start");
+        diagnostics.failure_details = Some("permission denied [redacted]".into());
+        set_failure_details(&mut details, diagnostics);
+        assert_eq!(
+            details.message,
+            "thread/start · permission denied [redacted]"
+        );
+        assert_eq!(details.action, Some(AgentRecoveryV1::Restart));
     }
 }

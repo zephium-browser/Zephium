@@ -1,5 +1,6 @@
 use crate::{
     acp, bounds, claude, codex,
+    diagnostics::{stderr_line, SessionLog},
     discovery::Discovery,
     history::{History, HistoryBudget},
     locate::{self, Located},
@@ -288,6 +289,7 @@ impl Runtime {
         self.events.start();
         let runtime = Arc::downgrade(self);
         let env = SessionEnv {
+            log: SessionLog::new(&spec),
             custom,
             images: Mutex::new(Vec::new()),
             first_images: images,
@@ -598,6 +600,7 @@ impl Delivery {
     }
 }
 struct SessionEnv {
+    log: SessionLog,
     images: Mutex<Vec<(Option<TurnId>, Vec<StagedImage>)>>,
     first_images: Vec<StagedImage>,
     custom: Option<Located>,
@@ -623,6 +626,9 @@ impl SessionEnv {
         }
     }
     async fn emit(&self, event: SessionEvent) -> Result<(), Failure> {
+        if let SessionEvent::State(state) = &event {
+            self.log.state(state);
+        }
         let id = self.entry.id.clone();
         if matches!(event, SessionEvent::Delta { .. }) {
             if self.events.staged.capacity() == bounds::EVENTS
@@ -801,7 +807,7 @@ async fn initialize(
             Provider::Claude => claude::args(spec, native, fallback)?,
             Provider::Acp { .. } => vec![],
         };
-        let link = Link::open(loc, spec, args).await?;
+        let link = Link::open(loc, spec, args, Some(env.log)).await?;
         {
             let mut v = env.entry.view.lock().expect("view");
             v.diagnostics.program = Some(loc.program.clone());
@@ -1102,6 +1108,7 @@ async fn run(
     let mut slot = Some(slot);
     let mut link: Option<Link> = None;
     let mut d = Driver::new(spec);
+    let mut step = SessionStep::Locate;
     let session = async {
         let mut images = std::mem::take(&mut env.first_images);
         let mut prompt = match &mut spec.launch {
@@ -1120,6 +1127,8 @@ async fn run(
             _ => None,
         };
         loop {
+            step = SessionStep::Locate;
+            env.log.write(format_args!("phase={step}"));
             let loc = match &env.custom {
                 Some(loc) => loc.clone(),
                 None => tokio::time::timeout(
@@ -1139,7 +1148,8 @@ async fn run(
                 return Err(Failure::SignedOut);
             }
             d = Driver::new(spec);
-            tokio::time::timeout(
+            step = SessionStep::Spawn;
+            let initialized = tokio::time::timeout(
                 Duration::from_secs(15),
                 initialize(&env, &loc, spec, &mut d, &mut link),
             )
@@ -1150,7 +1160,17 @@ async fn run(
                 } else {
                     Failure::SpawnTimeout
                 }
-            })??;
+            })
+            .and_then(|r| r);
+            if let Some(l) = &link {
+                env.log.write(format_args!(
+                    "handshake_ms={} step={} success={}",
+                    l.opened.elapsed().as_millis(),
+                    l.step,
+                    initialized.is_ok()
+                ));
+            }
+            initialized?;
             let transport = link.as_mut().expect("initialized");
             if let Some(input) = prompt.take() {
                 env.hold_images(&input, std::mem::take(&mut images), d.turn.as_ref());
@@ -1159,14 +1179,27 @@ async fn run(
                     v.busy = true;
                     v.queued = v.queued.max(1)
                 }
-                let ev = tokio::time::timeout(
-                    Duration::from_secs(15),
-                    d.send(transport, spec, &input.input, input.turn, None),
-                )
-                .await
-                .map_err(|_| Failure::FirstMessageTimeout)??;
-                env.apply(&mut d, ev).await?;
+                transport.step = SessionStep::FirstMessage;
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    let events = d.send(transport, spec, &input.input, input.turn, None).await?;
+                    env.apply(&mut d, events).await?;
+                    while transport.input.pending() {
+                        tokio::select! {
+                            biased;
+                            result = transport.input.one() => {
+                                if let Some(event) = result? { env.apply(&mut d, vec![event]).await?; }
+                            }
+                            frame = transport.lines.next() => {
+                                let frame = frame?.ok_or(Failure::Protocol)?;
+                                let events = d.receive(transport, frame).await?;
+                                env.apply(&mut d, events).await?;
+                            }
+                        }
+                    }
+                    Ok::<_, Failure>(())
+                }).await.map_err(|_| Failure::FirstMessageTimeout)??;
             }
+            transport.step = SessionStep::Session;
             if let Some(reply) = ready.take() {
                 let _ = reply.send(Ok(()));
             }
@@ -1214,6 +1247,7 @@ async fn run(
         let _ = env.emit(SessionEvent::State(State::Stopping)).await;
     }
     let mut completed = vec![];
+    let step = link.as_ref().map_or(step, |l| l.step);
     if let Some(mut l) = link {
         if failure.is_none() {
             if l.input.prepare_stop() {
@@ -1246,17 +1280,22 @@ async fn run(
     env.images.lock().expect("turn images").clear();
     env.first_images.clear();
     drop(slot);
+    let stderr = env.entry.view.lock().expect("view").stderr.take();
+    let line = if let Some(mut stderr) = stderr {
+        stderr_line(&stderr.finish().await)
+    } else {
+        None
+    };
     if failure.is_some() {
-        let stderr = env.entry.view.lock().expect("view").stderr.take();
-        if let Some(mut stderr) = stderr {
-            let details = failure_details(&stderr.finish().await);
-            env.entry
-                .view
-                .lock()
-                .expect("view")
-                .diagnostics
-                .failure_details = details;
-        }
+        env.log.write(format_args!(
+            "failed step={step} stderr={}",
+            line.as_deref().unwrap_or("-")
+        ));
+        let mut v = env.entry.view.lock().expect("view");
+        v.diagnostics.failed_step = Some(step);
+        v.diagnostics.failure_details = line;
+    } else if let Some(line) = line {
+        env.log.write(format_args!("stderr={line}"));
     }
     let reason = stop.borrow().clone().unwrap_or(StopReason::AppClosed);
     env.finish = Some(done.clone());
@@ -1322,23 +1361,6 @@ async fn run(
         }
     }
     done.send_replace(true);
-}
-
-fn failure_details(bytes: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(bytes);
-    let text = if bytes.len() == bounds::STDERR {
-        text.split_once('\n').map_or("", |(_, tail)| tail)
-    } else {
-        &text
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        None
-    } else if zephium_agentic::contains_recognized_secret(text) {
-        Some("[redacted]".into())
-    } else {
-        Some(bounds::cap(text, bounds::STDERR))
-    }
 }
 
 #[cfg(test)]
