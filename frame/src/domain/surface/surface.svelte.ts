@@ -8,6 +8,8 @@ export type BrowserPage =
   "settings" | "extensions" | "history" | "downloads" | "tasks" | "notes" | "time" | "source";
 let page = $state<BrowserPage | null>(null);
 let error = $state(false);
+let returning = $state(false);
+let returnFallback: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
 let navigationEpoch = 0;
 let stop: (() => void) | null = null;
@@ -23,11 +25,24 @@ export const toolPage = () =>
   page === "history" ||
   page === "downloads";
 export const navigationFailed = () => error;
+/**
+ * The chrome has taken the page down but native has not yet confirmed it is
+ * gone; until then native still holds the page in front of the window.
+ */
+export const returnPending = () => returning;
+function settleReturn() {
+  clearTimeout(returnFallback);
+  returning = false;
+}
 async function initialize(epoch: number) {
   const listeners = await listenAll([
     events.browserReturn.listen(() => {
       if (epoch !== generation) return;
+      clearTimeout(returnFallback);
+      // Native always confirms; the fallback only keeps a lost confirmation from holding the desk.
+      returnFallback = setTimeout(settleReturn, 5000);
       flushSync(() => {
+        returning = true;
         page = null;
       });
     }),
@@ -35,6 +50,7 @@ async function initialize(epoch: number) {
       if (epoch !== generation) return;
       if (payload === "browser.return-failed") {
         navigationEpoch++;
+        settleReturn();
         error = true;
         return;
       }
@@ -55,6 +71,7 @@ async function initialize(epoch: number) {
       if (confirmed !== undefined) {
         navigationEpoch++;
         flushSync(() => {
+          settleReturn();
           error = false;
           page = confirmed;
         });
@@ -96,6 +113,7 @@ export function dispose() {
   stop = null;
   page = null;
   error = false;
+  settleReturn();
 }
 export async function open(next: BrowserPage | null) {
   const request = ++navigationEpoch;

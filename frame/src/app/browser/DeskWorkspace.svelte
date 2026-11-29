@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { tabs } from "$domain/tabs";
+  import { surface } from "$domain/surface";
   import { preferences } from "$domain/preferences";
   import { environmentSession, type DeskComposer } from "$domain/work-environment";
   import { loadWorkEnvironmentWorkspace } from "$features/work";
@@ -34,9 +35,12 @@
   } = $props();
 
   const session = untrack(() => environmentSession(profile, space, desk));
-  onMount(() => {
-    void session?.start(m.work_env_default_title());
-    return () => session?.stopObserving();
+  // Back from a browser page, the desk is read once native has taken the page
+  // down: before that native keeps the page in front and refuses the desk.
+  $effect(() => {
+    if (!session || surface.returnPending()) return;
+    untrack(() => void session.start(m.work_env_default_title()));
+    return () => session.stopObserving();
   });
   let focus = $state<(id: string) => void>();
 </script>

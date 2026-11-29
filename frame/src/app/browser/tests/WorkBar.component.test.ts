@@ -118,7 +118,7 @@ test("the desk field takes requests while one bottom island keeps tools, agents 
   vi.spyOn(objective, "start").mockResolvedValue();
   const open = vi.spyOn(objective, "open").mockResolvedValue(true);
   const screen = await mountDesk(snapshot, [tab]);
-  const tools = screen.getByRole("toolbar", { name: "Work tools" });
+  const tools = screen.getByRole("toolbar", { name: "Desk tools" });
   for (const name of ["Blocks", "Add to canvas"])
     await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
   await expect

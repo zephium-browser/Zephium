@@ -120,7 +120,7 @@ test("the production manual environment attaches a real tab, opens it in the pan
   root.style.width = "1100px";
   await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
-  await screen.getByRole("button", { name: "Add to Work (1)" }).click();
+  await screen.getByRole("button", { name: "Add to desk (1)" }).click();
   await expect
     .poll(() => session.snapshot?.elements[0]?.reference)
     .toEqual({ kind: "browser", tab: "retained-tab" });
