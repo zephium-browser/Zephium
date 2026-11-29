@@ -3,8 +3,14 @@
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import "$styles/panel.css";
-  import { onMount, flushSync, tick } from "svelte";
-  import type { PanelState, PanelIntent, TabSwitcherState, ToolKind } from "$shared/ipc/bindings";
+  import { onMount, flushSync, tick, untrack } from "svelte";
+  import type {
+    PanelMode,
+    PanelState,
+    PanelIntent,
+    TabSwitcherState,
+    ToolKind,
+  } from "$shared/ipc/bindings";
   import { commands } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
   import { theme } from "$domain/appearance";
@@ -12,7 +18,7 @@
   import { favicons } from "$domain/favicons";
   import { acceptPanelState } from "$features/panel";
   import { loadLauncherPanel } from "$features/search";
-  import { loadCapture } from "$features/tasks";
+  import { loadCapture, type CaptureLine } from "$features/capture";
   import * as m from "$shared/i18n/messages";
   import { applyLanguage } from "$shared/lib/locale.svelte";
 
@@ -20,7 +26,9 @@
   let Launcher = $state<Awaited<ReturnType<typeof loadLauncherPanel>>["default"] | null>(null);
   let Switcher = $state<Awaited<ReturnType<typeof loadLauncherPanel>>["TabSwitcher"] | null>(null);
   let failed = $state(false);
-  let captures = $state(0);
+  let Capture = $state<Awaited<ReturnType<typeof loadCapture>> | null>(null);
+  let line = $state.raw<CaptureLine | null>(null);
+  let captures = $derived(line?.saving ? 1 : 0);
   $effect(() => {
     const state = presentation;
     if (!state || state.visible || captures !== 0) return;
@@ -107,7 +115,11 @@
         // The launcher is loaded while the window is still hidden, and native
         // shows nothing before `panelReady`, so the first frame is never empty.
         // Asset loads and IPC share the WebKitGTK protocol request budget.
-        const [launcher] = await Promise.all([loadLauncherPanel(), faviconsReady]);
+        const [launcher, capture] = await Promise.all([
+          loadLauncherPanel(),
+          loadCapture().catch(() => null),
+          faviconsReady,
+        ]);
         if (disposed) return;
         const [, [motion, language, notesOn, tasksOn, ...look]] = await Promise.all([
           theme.init(),
@@ -122,6 +134,10 @@
         ]);
         if (disposed) return;
         Launcher = launcher.default;
+        if (capture) {
+          Capture = capture;
+          line = new capture.CaptureLine();
+        }
         Switcher = launcher.TabSwitcher;
         theme.customizationKeys.forEach((key, index) => {
           const value = look[index];
@@ -166,24 +182,59 @@
   }
   /** Long enough to read that it landed, short enough not to wait on. */
   const CAPTURED_MS = 700;
-  async function capture(text: string): Promise<string | null> {
-    const profile = presentation?.profile_id;
-    if (!profile) return null;
+  // One line per presentation. A mode switch inside it keeps the words; Task is
+  // always bound to the profile native chose for it, never a private one.
+  let begun: string | null = null;
+  $effect(() => {
+    const state = presentation;
+    const current = line;
+    if (!current || !state) return;
+    untrack(() => {
+      if (!state.visible) {
+        if (begun !== null) current.end();
+        begun = null;
+        return;
+      }
+      const task = state.mode === "task";
+      if (begun !== state.session_id) {
+        begun = state.session_id;
+        current.begin(task ? state.profile_id : null, state.capture_prefill ?? null);
+      } else if (task) current.bind(state.profile_id);
+    });
+  });
+  function setMode(mode: PanelMode) {
     const session = presentation?.session_id;
-    captures += 1;
-    try {
-      const { captureTask } = await loadCapture();
-      const title = await captureTask(profile, text);
-      if (title)
-        setTimeout(() => {
-          if (presentation?.visible && presentation.session_id === session)
-            void intent({ type: "dismiss" });
-        }, CAPTURED_MS);
-      return title;
-    } finally {
-      captures -= 1;
-    }
+    if (session && presentation?.mode !== mode)
+      void intent({ type: "set_mode", session_id: session, mode });
   }
+  let dismissal: ReturnType<typeof setTimeout> | undefined;
+  onMount(() => () => clearTimeout(dismissal));
+  function committed(keep: boolean) {
+    const session = presentation?.session_id;
+    if (keep) return;
+    clearTimeout(dismissal);
+    dismissal = setTimeout(() => {
+      if (presentation?.visible && presentation.session_id === session)
+        void intent({ type: "dismiss" });
+    }, CAPTURED_MS);
+  }
+  const ids = {
+    reading: "capture-reading",
+    list: "capture-places",
+    option: (index: number) => `capture-place-${index}`,
+    notes: "capture-notes",
+  };
+  let task = $derived(
+    Capture && line && !off.includes("tasks")
+      ? {
+          field: taskField,
+          body: taskBody,
+          take: (text: string) => line?.take(text),
+          give: () => line?.text ?? "",
+        }
+      : undefined,
+  );
+  let lineFocus = $state(0);
 </script>
 
 <div
@@ -201,9 +252,26 @@
     {:else if !presentation?.switcher && Launcher}{#key off.join()}<Launcher
           context={presentation}
           onTool={open}
-          onCapture={off.includes("tasks") ? undefined : capture}
+          {task}
+          onMode={setMode}
           hidden={off}
           onDismiss={() => void intent({ type: "dismiss" })}
         />{/key}{/if}
   </RenderBoundary>
 </div>
+
+{#snippet taskField()}{#if Capture && line}<Capture.Field
+      {line}
+      {ids}
+      closes
+      focusKey={`${presentation?.session_id}:${lineFocus}`}
+      onclose={() => void intent({ type: "dismiss" })}
+      oncommitted={committed}
+    />{/if}{/snippet}
+{#snippet taskBody()}{#if Capture && line}<Capture.Reading
+      {line}
+      {ids}
+      onclose={() => void intent({ type: "dismiss" })}
+      oncommitted={committed}
+      onreturn={() => (lineFocus += 1)}
+    />{/if}{/snippet}

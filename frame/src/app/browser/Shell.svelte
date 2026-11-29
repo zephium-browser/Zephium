@@ -57,6 +57,7 @@
   import { loadSourcePage } from "$features/source";
   import { bookmarkReveal } from "$features/bookmarks";
   import { loadTasksPage } from "$features/tasks";
+  import { followReminders } from "./reminders";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
   import { loadNewTabSearch } from "$features/search";
@@ -131,10 +132,12 @@
         await noteSession(profile, page ? "page" : "sidebar")?.requestOpen(id);
       });
     });
+    const reminders = followReminders(() => tabs.profile()?.id);
     return () => {
       disposed = true;
       stop?.();
       void noteListener.then((stop) => stop());
+      void reminders.then((stop) => stop());
     };
   });
   let splitting = $state(false);

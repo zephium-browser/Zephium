@@ -10,7 +10,9 @@
   import SettingsRow from "$shared/ui/SettingsRow";
   import Select from "$shared/ui/Select";
   import Button from "$shared/ui/Button";
+  import { preferences } from "$domain/preferences";
   import ShortcutField from "./ShortcutField.svelte";
+  import CaptureShortcut from "./CaptureShortcut.svelte";
 
   let trigger = $state<LauncherTrigger | null>(null);
   let recording = $state(false);
@@ -171,6 +173,7 @@
       />
     </div>
   </SettingsRow>
+  {#if preferences.enabled("tasks")}<CaptureShortcut {reasons} />{/if}
   {#if trigger?.double_tap_supported}
     <SettingsRow
       title={m.launcher_double_tap()}
