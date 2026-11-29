@@ -16,7 +16,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import HostGlyph from "../cards/HostGlyph.svelte";
-  import LiftHeader from "../LiftHeader.svelte";
+  import { FocusHeader } from "$shared/ui/Focus";
   import LiftRow from "./LiftRow.svelte";
   import LiftSection from "./LiftSection.svelte";
   import { GlobalIcon } from "../../lib/icons";
@@ -42,7 +42,7 @@
 </script>
 
 <div class="sources">
-  <LiftHeader {kind} {title} icon={GlobalIcon} />
+  <FocusHeader {kind} {title} icon={GlobalIcon} />
   <div class="sections">
     {#if notes}<div class="notes">{@render notes()}</div>{/if}
     {#if rows.length}<LiftSection title={m.work_lift_read()} count={rows.length}>

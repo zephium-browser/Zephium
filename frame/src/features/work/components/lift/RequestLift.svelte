@@ -4,7 +4,7 @@
   import Icon from "$shared/ui/Icon";
   import FavIcon from "$shared/ui/FavIcon";
   import HostGlyph from "../cards/HostGlyph.svelte";
-  import LiftHeader from "../LiftHeader.svelte";
+  import { FocusHeader } from "$shared/ui/Focus";
   import LiftRow from "./LiftRow.svelte";
   import LiftSection from "./LiftSection.svelte";
   import { sourceRows, type SourceRow } from "../../lib/project-environment-stage";
@@ -98,7 +98,7 @@
 </script>
 
 <div class="request">
-  <LiftHeader kind={m.work_env_request()} title={request} {meta} icon={UserIcon} whole />
+  <FocusHeader kind={m.work_env_request()} title={request} {meta} icon={UserIcon} whole />
   <div class="sections">
     {#if trail.length}<LiftSection title={m.work_run_did()}>
         {#each trail as line (line.key)}<LiftRow

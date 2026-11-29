@@ -194,7 +194,7 @@ test("opening an objective lifts it over the canvas and returns on close", async
   await screen.getByRole("button", { name: "Open", exact: true }).click();
   const panel = screen.getByRole("dialog", { name: "Request", exact: true });
   await expect.element(panel).toBeVisible();
-  await expect.element(panel).toHaveFocus();
+  await expect.poll(() => panel.element().contains(document.activeElement)).toBe(true);
   expect(screen.container.querySelector(".inspector")).toBeNull();
   await userEvent.keyboard("{Escape}");
   await expect.element(panel).not.toBeInTheDocument();
@@ -384,7 +384,7 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
     .element(screen.getByRole("button", { name: "Edit result", exact: true }))
     .not.toBeInTheDocument();
   expect(screen.container.querySelector(".detail")).toBeNull();
-  await screen.getByRole("button", { name: "Back to canvas", exact: true }).click();
+  await screen.getByRole("button", { name: "Close", exact: true }).click();
   await expect
     .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
     .toBe(true);
