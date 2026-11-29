@@ -9,6 +9,7 @@ import {
   reviewerSession,
 } from "$shared/testing/agent-sessions";
 import { installAgentSessions } from "../index";
+import "../components/session-source";
 import { transportFixture } from "./transport-fixture";
 
 vi.mock("$domain/tabs", () => ({
@@ -35,7 +36,10 @@ test("projects only the selected desk and retains native approval IDs", async ()
   const client = transportFixture({
     subscribe: (scope, handlers) => {
       handlers.sessions({ space: scope.space, sessions: [agentSession, reviewerSession] });
-      handlers.needs({ space: scope.space, items: [agentNeed] });
+      handlers.needs({
+        space: scope.space,
+        items: [{ ...agentNeed, task: "other-task", request: "other-request" }, agentNeed],
+      });
       return () => {};
     },
     answer,
@@ -45,6 +49,8 @@ test("projects only the selected desk and retains native approval IDs", async ()
   });
   const dispose = installAgentSessions(client, () => [{ area: "area-one", task: "task-one" }]);
   try {
+    await vi.dynamicImportSettled();
+    expect(sessions.source).not.toBeNull();
     const source = sessions.source!;
     expect(sessions.tiles("different-profile", agentDesk)).toEqual([]);
     expect(sessions.tiles(agentScope.profile, "different-desk")).toEqual([]);
@@ -53,8 +59,9 @@ test("projects only the selected desk and retains native approval IDs", async ()
       area: "area-one",
       agent: "codex",
       lit: true,
-      state: "waiting",
+      state: "needs_you",
       ask: {
+        id: agentNeed.request,
         options: [
           { id: "cancel", tone: "neutral" },
           { id: "acceptWithExecpolicyAmendment", tone: "primary" },
@@ -62,6 +69,7 @@ test("projects only the selected desk and retains native approval IDs", async ()
         ],
       },
     });
+    expect(await source.answer(agentSession.session, "other-request", "accept")).toBe(false);
     expect(await source.answer(agentSession.session, agentNeed.request, "Allow once")).toBe(false);
     expect(answer).not.toHaveBeenCalled();
     expect(await source.answer(agentSession.session, agentNeed.request, "accept")).toBe(true);
@@ -85,6 +93,20 @@ test("projects only the selected desk and retains native approval IDs", async ()
     });
     expect(send).not.toHaveBeenCalled();
   } finally {
-    dispose();
+    dispose?.();
   }
+});
+
+test("does not expose session actions without an agent transport", () => {
+  expect(installAgentSessions()).toBeUndefined();
+  expect(sessions.source).toBeNull();
+});
+
+test("disposing a pending installation avoids subscribing to the transport", async () => {
+  const subscribe = vi.fn(() => () => {});
+  const dispose = installAgentSessions(transportFixture({ subscribe }));
+  dispose?.();
+  await vi.dynamicImportSettled();
+  expect(subscribe).not.toHaveBeenCalled();
+  expect(sessions.source).toBeNull();
 });

@@ -38,7 +38,7 @@ const base: Omit<SessionSource, keyof SessionViews> = {
       const area = areas.find((entry) => entry.task === row.task)?.area;
       if (!area) return [];
       const tile = agentSessions.tile(row.session) ?? row;
-      const ask = needs.find((need) => need.session === row.session);
+      const ask = needs.find((need) => need.session === row.session && need.task === row.task);
       const updatedAt = Date.parse(tile.updated_at) || 0;
       return [
         {
@@ -51,7 +51,7 @@ const base: Omit<SessionSource, keyof SessionViews> = {
           folder: tile.folder_name || null,
           continuity: tile.origin,
           pair: null,
-          state: tileState(tile.state),
+          state: ask ? "needs_you" : tileState(tile.state),
           reason: tile.line || null,
           tail: tile.last_text
             ? [
@@ -84,7 +84,10 @@ const base: Omit<SessionSource, keyof SessionViews> = {
     });
   },
   async answer(session, ask, option) {
-    const request = agentSessions.requests(session).find((row) => row.request === ask);
+    const task = agentSessions.session(session)?.task;
+    const request = agentSessions
+      .requests(session)
+      .find((row) => row.request === ask && row.task === task);
     if (!request?.options.some((row) => row.native === option)) return false;
     return (
       (
@@ -110,7 +113,7 @@ const base: Omit<SessionSource, keyof SessionViews> = {
 
 export function installAgentSessions(
   views: SessionViews,
-  client?: AgentTransport,
+  client: AgentTransport,
   areas?: AgentDeskAreas,
 ) {
   const dispose = agentSessions.install(

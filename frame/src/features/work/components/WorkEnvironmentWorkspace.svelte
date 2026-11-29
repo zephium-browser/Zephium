@@ -182,7 +182,7 @@
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
     onfocusstop?: (focus: (id: string) => void) => void;
-    oncanvasready?: (enter: () => void) => void;
+    oncanvasready?: (enter: (() => void) | null) => void;
     onviewport?: (view: Viewport) => void;
     onwork?: (rect: Rect | null) => void;
     review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
@@ -897,7 +897,7 @@
       return !!composerObjective;
     },
     get chips() {
-      return composerChips;
+      return contextSel?.items.length || openTabs ? composerChips : undefined;
     },
     get attach() {
       return composerAttach;
@@ -2474,10 +2474,11 @@
       ),
   );
   async function attach(ids: string[]) {
-    const area = await ensureArea();
-    if (!area) return;
     const confirmed = ids.filter((id) => tabs.some((tab) => tab.id === id));
-    await write(async () => {
+    if (!confirmed.length) return false;
+    const area = await ensureArea();
+    if (!area) return false;
+    return write(async () => {
       for (const tab of confirmed)
         if (!(await placing.place({ kind: "browser", tab }, "tab", null, undefined, area)))
           return false;
@@ -2486,9 +2487,10 @@
     });
   }
   async function attachResources(ids: string[]) {
+    if (!ids.length) return false;
     const area = await ensureArea();
-    if (!area) return;
-    await write(async () => {
+    if (!area) return false;
+    return write(async () => {
       for (const resource of ids)
         if (!(await placing.place({ kind: "resource", resource }, "media", null, undefined, area)))
           return false;
@@ -3005,11 +3007,14 @@
     const canvas = canvasRef;
     if (!canvas) return;
     onfocusstop?.(canvas.focusStop);
-    oncanvasready?.(() => {
+    const report = oncanvasready;
+    report?.(() => {
+      if (canvasRef !== canvas) return;
       if (task) canvas.focusStop("task-head");
       else if (firstSearch) canvas.focusStop(firstSearch);
       else if (items[0]) canvas.focusCard(items[0].id);
     });
+    return () => report?.(null);
   });
   $effect(() => {
     const box = bounds(taken(null));
@@ -3427,7 +3432,7 @@
         {currentTabId}
         attachedTabIds={attachedTabs}
         pending={objectivePending || session.pending?.kind === "command"}
-        onattach={(ids) => void attach(ids).then(close)}
+        onattach={(ids) => void attach(ids).then((placed) => placed && close())}
         onopen={(id) => openPane({ kind: "tab", id }, null)}
         {onnewtab}
       />{/snippet}{#snippet media(kind: "document" | "image")}<WorkMediaPicker
@@ -3437,7 +3442,7 @@
           element.reference.kind === "resource" ? [element.reference.resource] : [],
         ) ?? []}
         pending={busy}
-        onattach={(ids) => void attachResources(ids).then(close)}
+        onattach={(ids) => void attachResources(ids).then((placed) => placed && close())}
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet notesList(back: () => void)}{#if notes}<NotePanel

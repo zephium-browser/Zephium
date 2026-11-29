@@ -549,11 +549,15 @@
   let homeRested = $state(0);
   let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
-  let homeEnter: (() => void) | null = null;
+  let homeEnter: { scope: string; enter: () => void } | null = null;
 
+  function setDeskEntry(scope: string, enter: (() => void) | null) {
+    if (enter && scope === deskIdentity) homeEnter = { scope, enter };
+    else if (!enter && homeEnter?.scope === scope) homeEnter = null;
+  }
   function enterDesk() {
     if (!showingToday) {
-      homeEnter?.();
+      if (homeEnter?.scope === deskIdentity) homeEnter.enter();
       return;
     }
     const first = document.querySelector<HTMLElement>("[data-desk] [data-today-stop]");
@@ -1008,10 +1012,8 @@
                   if (scope === deskIdentity) stage.onviewport(view);
                 },
               }}
-              {...{
-                onfold: (area: string, rect: DOMRect) => {
-                  if (scope === deskIdentity) fold(area, rect);
-                },
+              onfold={(area, rect) => {
+                if (scope === deskIdentity) fold(area, rect);
               }}
               oncomposer={(value) => {
                 if (scope === deskIdentity) {
@@ -1022,9 +1024,7 @@
                 if (agent) focusDeskAgent(stage);
                 else homeField?.focus();
               }}
-              oncanvasready={(enter) => {
-                if (scope === deskIdentity) homeEnter = enter;
-              }}
+              oncanvasready={(enter) => setDeskEntry(scope, enter)}
             />{/snippet}
         </LazyView>
       {/if}
@@ -1048,12 +1048,9 @@
           onheld={(held) => {
             if (scope === deskIdentity) homeHeld = held;
           }}
-          onready={(enter) => {
-            if (scope === deskIdentity) homeEnter = enter;
-          }}
+          onready={incognito || !desk ? (enter) => setDeskEntry(scope, enter) : undefined}
           scope={profile && space ? { profile, space, desk } : undefined}
           integrated={incognito || !activeDesk ? undefined : integrated}
-          onsettings={() => void browserPage.open("settings")}
         />{/snippet}
     </LazyView>
   {/key}

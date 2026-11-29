@@ -246,7 +246,8 @@
     pointer-events: none;
   }
 
-  .desk[data-today="true"] .canvas :global(:is(.work-canvas, .home-canvas)) {
+  .desk[data-today="true"] .canvas :global(.home-canvas),
+  .desk[data-today="true"] .canvas :global(.work-canvas:not(.canvas-card[inert] *)) {
     visibility: hidden;
   }
 

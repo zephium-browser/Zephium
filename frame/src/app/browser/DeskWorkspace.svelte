@@ -33,7 +33,7 @@
     onfold?: (area: string, headRect: DOMRect) => void;
     oncomposer: (composer: DeskComposer | null) => void;
     onfield: (agent?: boolean) => void;
-    oncanvasready: (enter: () => void) => void;
+    oncanvasready: (enter: (() => void) | null) => void;
   } = $props();
 
   const session = untrack(() => environmentSession(profile, space, desk));

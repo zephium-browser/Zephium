@@ -263,6 +263,7 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
           owned: { flushAll: async () => true },
           objectiveSession: objective,
           workSession: () => objective,
+          deskStage: { focus: { kind: "task", area: "task-a" } },
           composerObjective: "selected-request",
           contextSel: null,
           openTabs: false,

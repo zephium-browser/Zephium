@@ -188,7 +188,7 @@
 
   function toggleAttach() {
     if (attachOpen) return closeAttach();
-    if (!composer?.attach || composer.disabled) return;
+    if (!docked || !composer?.attach || composer.disabled) return;
     searchVoice.cancel();
     desk?.ask.set("agent");
     attachOpen = true;
@@ -476,7 +476,7 @@
           title={m.desk_attach()}
           aria-haspopup="dialog"
           aria-expanded={attachOpen}
-          aria-disabled={!composer?.attach || composer.disabled}
+          aria-disabled={!docked || !composer?.attach || composer.disabled}
           onclick={toggleAttach}><Icon icon={PlusSignIcon} size={16} /></button
         >
       {:else}

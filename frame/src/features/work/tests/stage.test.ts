@@ -74,6 +74,11 @@ test("folds only older settled lanes and reserves space for expanded work", () =
   }
 });
 
+test("uses the session title when the source has no original request", () => {
+  const tile = { ...sessionTile("session", "working", 1), title: "Review the parser", request: "" };
+  expect(taskLanes([], [tile], [], new Map(), new Set())[0]?.text).toBe(tile.title);
+});
+
 test("camera fits the head and POI only above the legibility floor", () => {
   const room = { width: 1000, height: 800, top: 120, bottom: 72 };
   const head = { x: 0, y: 0, width: 560, height: 80 };

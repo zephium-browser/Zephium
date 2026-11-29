@@ -16,8 +16,8 @@ import {
   codexProvider,
   reviewerSession,
 } from "$shared/testing/agent-sessions";
-import { loadAgentRequestCard, type AgentRequestCardProps } from "../index";
 import { transportFixture } from "./transport-fixture";
+import RequestCard from "../components/RequestCard.svelte";
 import StartSheet from "../components/StartSheet.svelte";
 import WorkingView from "../components/WorkingView.svelte";
 
@@ -270,11 +270,9 @@ test("only offers copy for an active external session and gates a missing folder
   await ui.unmount();
 });
 
-test("the desk can load the same card in list density without auto-answering", async () => {
+test("the request card in list density does not auto-answer", async () => {
   const { answer } = useAgentFixture();
-  const { default: Card } = await loadAgentRequestCard();
-  const props: AgentRequestCardProps = { need: agentNeed, density: "list" };
-  const ui = await render(Card, props);
+  const ui = await render(RequestCard, { need: agentNeed, density: "list" });
   await expect.element(ui.getByRole("region", { name: "Run a command" })).toBeVisible();
   expect(answer).not.toHaveBeenCalled();
   await ui.unmount();

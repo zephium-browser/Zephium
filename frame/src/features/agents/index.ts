@@ -1,15 +1,18 @@
 import type { AgentDeskAreas, AgentTransport } from "$domain/agent-sessions";
-import { installAgentSessions as install } from "./lib/source";
 
-export type { AgentRequestCardProps } from "./lib/request";
-export const loadAgentRequestCard = () => import("./components/RequestCard.svelte");
-
-export const installAgentSessions = (client?: AgentTransport, areas?: AgentDeskAreas) =>
-  install(
-    {
-      loadView: () => import("./components/WorkingView.svelte"),
-      loadStart: () => import("./components/StartSheet.svelte"),
+export function installAgentSessions(client?: AgentTransport, areas?: AgentDeskAreas) {
+  if (!client) return;
+  let live = true;
+  let uninstall: (() => void) | undefined;
+  void import("./components/session-source").then(
+    ({ installSessionSource }) => {
+      if (!live) return;
+      uninstall = installSessionSource(client, areas);
     },
-    client,
-    areas,
+    () => {},
   );
+  return () => {
+    live = false;
+    uninstall?.();
+  };
+}

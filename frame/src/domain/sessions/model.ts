@@ -3,7 +3,7 @@ import type { Component } from "svelte";
 export type SessionAgent = "zephium" | "claude_code" | "codex" | "gemini" | "acp";
 export type SessionState =
   "starting" | "working" | "needs_you" | "waiting" | "done" | "failed" | "stopped";
-export type SessionEntry = {
+type SessionEntry = {
   id: string;
   kind: "message" | "thinking" | "tool" | "command" | "diff" | "plan" | "error";
   text: string;

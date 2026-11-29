@@ -58,17 +58,13 @@
       "js": 15965,
       "css": 4565
     },
-    "lazy:features/home/components/DetailCard.svelte": {
-      "js": 5389,
-      "css": 1612
-    },
     "lazy:features/home/components/HomeCanvas.svelte": {
       "js": 275699,
       "css": 40331
     },
     "lazy:features/home/components/HomeFrame.svelte": {
-      "js": 45659,
-      "css": 4801
+      "js": 23777,
+      "css": 1235
     },
     "lazy:features/home/components/HomeSearchGroup.svelte": {
       "js": 49696,
@@ -77,14 +73,6 @@
     "lazy:features/home/components/HomeSearchGroups.svelte": {
       "js": 30246,
       "css": 0
-    },
-    "lazy:features/home/components/MadeSheet.svelte": {
-      "js": 2922,
-      "css": 2184
-    },
-    "lazy:features/home/components/nodes/agent-nodes.ts": {
-      "js": 23816,
-      "css": 12785
     },
     "lazy:features/home/lib/desk-resources.svelte.ts": {
       "js": 40652,
@@ -103,8 +91,8 @@
       "css": 241
     },
     "lazy:features/newtab/components/Desk.svelte": {
-      "js": 51830,
-      "css": 6034
+      "js": 12424,
+      "css": 4285
     },
     "lazy:features/newtab/components/NewTab.svelte": {
       "js": 54072,
@@ -314,21 +302,9 @@
       "js": 3590,
       "css": 1140
     },
-    "lazy:features/tabs/components/AgentAway.svelte": {
-      "js": 2444,
-      "css": 1367
-    },
     "lazy:features/tabs/components/AgentBadge.svelte": {
       "js": 1004,
       "css": 780
-    },
-    "lazy:features/tabs/components/DeskAgents.svelte": {
-      "js": 75555,
-      "css": 12776
-    },
-    "lazy:features/tabs/components/DeskShelf.svelte": {
-      "js": 19843,
-      "css": 7744
     },
     "lazy:features/tabs/components/NavigationError.svelte": {
       "js": 7866,
@@ -345,6 +321,10 @@
     "lazy:features/tabs/components/TabCapacityState.svelte": {
       "js": 1537,
       "css": 340
+    },
+    "lazy:features/tabs/components/TaskList.svelte": {
+      "js": 133036,
+      "css": 17621
     },
     "lazy:features/tasks/components/TaskBoard.svelte": {
       "js": 10684,
@@ -475,12 +455,12 @@
       "css": 1659
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 392897,
-      "css": 106118
+      "js": 383734,
+      "css": 102366
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
-      "js": 653125,
-      "css": 59911
+      "js": 692118,
+      "css": 66051
     },
     "lazy:features/work/components/WorkFileInspector.svelte": {
       "js": 7266,

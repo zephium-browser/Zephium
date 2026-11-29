@@ -78,7 +78,7 @@ export function taskLanes(
   for (const tile of tiles)
     lanes.push({
       id: `session-request:${tile.id}`,
-      text: tile.request,
+      text: tile.request || tile.title,
       at: tile.startedAt,
       live: tile.state === "working" || tile.state === "starting",
       settled: !tile.ask && (tile.state === "done" || tile.state === "stopped"),

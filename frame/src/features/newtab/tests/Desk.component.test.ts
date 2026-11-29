@@ -169,6 +169,20 @@ test("Today keeps the canvas mounted and makes its controls inert", async () => 
   expect(canvas.inert).toBe(false);
 });
 
+test("the outgoing task stays on stage until its fold finishes and is inert throughout", async () => {
+  const canvas = createRawSnippet((given: () => DeskStage) => ({
+    render: () => '<div class="canvas-card" inert><div class="work-canvas"></div></div>',
+    setup: () => given().onwork({ x: 0, y: 0, width: 340, height: 200 }),
+  }));
+  const screen = await render(Desk, { search, canvas, showingToday: true });
+  const card = screen.container.querySelector<HTMLElement>(".canvas-card")!;
+  const stage = card.querySelector<HTMLElement>(".work-canvas")!;
+  expect(stage.inert).toBe(true);
+  expect(getComputedStyle(stage).visibility).toBe("visible");
+  card.inert = false;
+  expect(getComputedStyle(stage).visibility).toBe("hidden");
+});
+
 test("the ground shows soft pools of same-size dots without a separate radial glow", async () => {
   await page.viewport(1100, 700);
   const arcs = vi.spyOn(CanvasRenderingContext2D.prototype, "arc");

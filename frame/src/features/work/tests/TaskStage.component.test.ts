@@ -5,7 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { OwnedObjects } from "$domain/resources";
 import { commands, type ResourceRecord_Serialize } from "$shared/ipc/bindings";
 import { provideSessionSource } from "$domain/sessions";
-import { stage, WorkEnvironmentSession } from "$domain/work-environment";
+import { stage, WorkEnvironmentSession, type DeskComposer } from "$domain/work-environment";
 import { tabFixture } from "$shared/testing/fixtures";
 import Workspace from "../components/WorkEnvironmentWorkspace.svelte";
 import { fixtureSource, sessionTile } from "./session-fixture";
@@ -54,9 +54,11 @@ async function workspace(tiles = fixtureSource()) {
   };
   session.selected = "d";
   const onfold = vi.fn();
+  const oncomposer = vi.fn<(composer: DeskComposer | null) => void>();
   const screen = await render(Workspace, {
     session,
     onfold,
+    oncomposer,
     tabs: [tabFixture({ id: "a", title: "Page A" }), tabFixture({ id: "b", title: "Page B" })],
     spaceName: "Space",
     aiEnabled: true,
@@ -69,6 +71,7 @@ async function workspace(tiles = fixtureSource()) {
     screen,
     session,
     onfold,
+    oncomposer,
     tiles,
     dispose: async () => {
       await screen.unmount();
@@ -79,9 +82,12 @@ async function workspace(tiles = fixtureSource()) {
 }
 
 test("five session tiles, ask options and a refused answer stay scoped to the displayed task", async () => {
-  const { screen, tiles, onfold, dispose } = await workspace();
+  const { screen, tiles, onfold, oncomposer, dispose } = await workspace();
   try {
     await expect.poll(() => screen.container.querySelectorAll(".tile[data-state]").length).toBe(5);
+    const composer = oncomposer.mock.lastCall?.[0];
+    expect(composer).toBeTruthy();
+    expect(composer?.chips).toBeUndefined();
     expect(screen.container.querySelectorAll(".tile .disc i")).toHaveLength(1);
     await expect.element(screen.getByText("Folder unavailable")).toBeVisible();
     tiles.answer.mockResolvedValueOnce(false);
@@ -99,6 +105,7 @@ test("five session tiles, ask options and a refused answer stay scoped to the di
       )
       .toBe("task-b");
     expect(onfold.mock.calls[0]?.[0]).toBe("task-a");
+    expect(onfold.mock.calls[0]?.[1].width).toBeGreaterThan(0);
     expect(screen.container.querySelectorAll(".tile[data-state], [data-id='tab-a']")).toHaveLength(
       0,
     );
