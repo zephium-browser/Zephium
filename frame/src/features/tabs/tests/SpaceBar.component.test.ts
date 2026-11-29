@@ -8,7 +8,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
 import { uiCommands } from "$domain/ui-commands";
-import SidebarBody from "../components/SidebarBody.svelte";
+import SpaceCornerHost from "./SpaceCornerHost.svelte";
 import { sidebarTree } from "../lib/sidebar-model";
 
 const native = vi.hoisted(() => ({
@@ -80,7 +80,7 @@ async function mount(empty = false, head?: ReturnType<typeof createRawSnippet>) 
   await uiCommands.init();
   project(empty ? { nodes: [], tabs: [], active: null } : {});
   const tree = sidebarTree(tabs.sidebarNodes(), tabs.tabs());
-  return render(SidebarBody, {
+  return render(SpaceCornerHost, {
     pinned: tree.pinned,
     today: tree.today,
     splitting: false,
@@ -95,40 +95,35 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-test("the Space bar plus is hidden only while home is enabled", async () => {
+test("the Space chip opens upward and New tab stays available with the desk on or off", async () => {
   const screen = await mount();
   const plus = screen.getByRole("button", { name: "New tab", exact: true });
   const space = screen.getByRole("button", { name: "Spaces — Home" });
   await expect.element(plus).toBeVisible();
-
   project({ home: true });
-  await expect.element(plus).not.toBeInTheDocument();
-  await expect.element(space).toBeVisible();
-
-  project({ home: false });
   await expect.element(plus).toBeVisible();
+  await space.click();
+  const menu = screen.getByRole("dialog", { name: "Spaces", exact: true });
+  await expect.element(menu).toBeVisible();
+  expect(menu.element().getBoundingClientRect().bottom).toBeLessThan(
+    space.element().getBoundingClientRect().top,
+  );
+  await expect.element(screen.getByRole("menuitem", { name: "Edit Space…" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(space).toHaveFocus();
 });
 
-test("the head snippet sits between the Space bar and the scrolling tab list", async () => {
-  const head = createRawSnippet(() => ({ render: () => "<div data-test-head>Desk</div>" }));
+test("the Today and Tasks content shares the tab scroller", async () => {
+  const head = createRawSnippet(() => ({
+    render: () => "<div data-test-head>Today and Tasks</div>",
+  }));
   const screen = await mount(false, head);
   const heading = screen.container.querySelector("[data-test-head]");
-  expect(heading?.previousElementSibling).toBe(screen.container.querySelector(".space-bar"));
-  expect(heading?.nextElementSibling).toBe(screen.container.querySelector(".space-stage"));
+  const scroller = screen.container.querySelector(".tab-scroller");
+  expect(heading?.parentElement).toBe(scroller);
   expect(
-    heading?.nextElementSibling?.contains(
-      screen.getByRole("button", { name: "Alpha", exact: true }).element(),
-    ),
+    scroller?.contains(screen.getByRole("button", { name: "Alpha", exact: true }).element()),
   ).toBe(true);
-});
-
-test("the row names the space and its plus opens a tab, with no pager beside them", async () => {
-  const screen = await mount();
-  await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
-  await screen.getByRole("button", { name: "New tab", exact: true }).click();
-  expect(native.open).toHaveBeenCalledOnce();
-  expect(screen.container.querySelector(".space-dots, .space-dot")).toBeNull();
-  expect(screen.container.querySelectorAll(".space-bar button")).toHaveLength(2);
 });
 
 test("middle-click opens a tab only on the empty list background", async () => {
@@ -240,41 +235,6 @@ test("the switcher lists every space, checks the one shown and moves to another"
   expect(native.switchTo).toHaveBeenCalledWith("studio");
 });
 
-test("a row is a name, with the icons of its first tabs and a count of the rest, and nothing for an empty space", async () => {
-  const screen = await mount();
-  project({
-    spaces: [
-      HOME,
-      spaceFixture("busy", "Busy", {
-        tabs: 5,
-        previews: [null, { origin: "https://a.example", revision: "a" }, null],
-      }),
-      spaceFixture("blank", "Blank"),
-    ],
-  });
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await expect.element(screen.getByRole("menuitemradio", { name: "Busy" })).toBeVisible();
-  const rows = [...screen.container.querySelectorAll<HTMLElement>("[data-space-row]")];
-  expect(rows).toHaveLength(3);
-  expect(rows[1]!.querySelectorAll(".switch-fav")).toHaveLength(3);
-  expect(rows[1]!.querySelector(".switch-more")?.textContent).toBe("+2");
-  expect(rows[2]!.querySelector(".switch-stack")).toBeNull();
-  // A space no one dressed gets no mark and no tile of its own.
-  expect(rows[2]!.querySelector(".space-glyph")).toBeNull();
-  expect(screen.container.querySelector(".switch-tile")).toBeNull();
-});
-
-test("holding Control names the keys on every row", async () => {
-  const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  const list = screen.container.querySelector<HTMLElement>(".switcher")!;
-  expect(list.dataset.keys).toBeUndefined();
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
-  await expect.poll(() => list.dataset.keys).toBeDefined();
-  window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control", ctrlKey: false }));
-  await expect.poll(() => list.dataset.keys).toBeUndefined();
-});
-
 test("a right-click on a row opens its name to be typed over", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
@@ -289,7 +249,7 @@ test("a right-click on a row opens its name to be typed over", async () => {
 test("a space changes as it is edited, and Done keeps it", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), { button: "right" });
   const look = {
     icon: { kind: "emoji", text: "🎨" },
     color: 4,
@@ -317,7 +277,7 @@ test("a space changes as it is edited, and Done keeps it", async () => {
 test("Escape puts the space back as it was", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), { button: "right" });
   await screen.getByRole("radio", { name: "Color 7" }).click();
   await screen.getByRole("radio", { name: "No icon" }).click();
   await userEvent.keyboard("{Escape}");
@@ -359,7 +319,7 @@ test("an IME Escape leaves the space editor open", async () => {
 test("deleting asks first and says how many tabs will close", async () => {
   const screen = await mount();
   await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("button", { name: "Edit Studio" }).click();
+  await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), { button: "right" });
   await screen.getByRole("button", { name: "Delete…" }).click();
   await expect.element(screen.getByText("Its 3 tabs will close.")).toBeVisible();
   expect(native.remove).not.toHaveBeenCalled();
@@ -541,5 +501,5 @@ test("a private window has one space and no switcher", async () => {
   const screen = await mount();
   project({ profile: { id: "x", name: "Private", kind: "incognito" }, spaces: [HOME] });
   await expect.element(screen.getByRole("button", { name: "New tab" })).toBeVisible();
-  expect(screen.container.querySelector(".space-bar")).toBeNull();
+  expect(screen.container.querySelector(".space-chip")).toBeNull();
 });

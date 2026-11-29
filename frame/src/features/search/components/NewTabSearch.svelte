@@ -4,11 +4,11 @@
   import { reducedMotion } from "$shared/lib/motion";
   import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
-  import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon, Mic01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
-  import AgentMark from "$shared/ui/AgentMark";
+  import { VoiceTake } from "$domain/voice";
   import type { DeskComposer } from "$domain/work-environment";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
@@ -82,6 +82,7 @@
 
   /** The desk offers an agent: the field has its dock, and grows with its lines. */
   let docked = $derived(!!desk?.ask.offered);
+  let onDesk = $derived(!!desk);
   let asking = $derived(docked && !!desk?.ask.agent);
   let composer = $derived(desk?.composer ?? null);
   let said = $derived(composer?.text ?? "");
@@ -105,8 +106,6 @@
   let focusedAgent = untrack(() => agentFocus);
   let dictated = untrack(() => dictation);
   $effect(() => {
-    const owner = composer;
-    if (!owner) return;
     if (agentFocus !== focusedAgent) {
       focusedAgent = agentFocus;
       input?.focus();
@@ -114,7 +113,7 @@
     }
     if (dictation !== dictated) {
       dictated = dictation;
-      owner.dictate();
+      untrack(dictate);
     }
   });
   async function send() {
@@ -164,7 +163,67 @@
   /** In use: the dock is open into its strip until the person goes elsewhere or presses Escape. */
   let engaged = $state(false);
   let folded = $state(false);
-  let strip = $derived(docked && engaged && !folded);
+  let attachOpen = $state(false);
+  let attachTrigger = $state<HTMLButtonElement>();
+  let attachPanel = $state<HTMLElement>();
+  const searchVoice = new VoiceTake((words) => {
+    changed([surface.query.trimEnd(), words].filter(Boolean).join(" ").slice(0, 2048));
+    input?.focus();
+  });
+  const voiceTaking = $derived(searchVoice.phase !== "idle" && searchVoice.phase !== "failed");
+  let strip = $derived(
+    onDesk && (engaged || !!value.trim() || attachOpen || voiceTaking) && !folded,
+  );
+
+  function dictate() {
+    if (asking) composer?.dictate();
+    else if (searchVoice.active) searchVoice.stop();
+    else void searchVoice.start();
+  }
+
+  function closeAttach(restore = true) {
+    attachOpen = false;
+    if (restore) attachTrigger?.focus();
+  }
+
+  function toggleAttach() {
+    if (attachOpen) return closeAttach();
+    if (!composer?.attach || composer.disabled) return;
+    searchVoice.cancel();
+    desk?.ask.set("agent");
+    attachOpen = true;
+    folded = false;
+  }
+
+  $effect(() => {
+    const panel = attachPanel;
+    if (!panel) return;
+    panel.querySelector<HTMLElement>("button:not(:disabled), input, [tabindex='0']")?.focus();
+    const outside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !panel.contains(event.target) &&
+        !attachTrigger?.contains(event.target)
+      )
+        closeAttach(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "Escape" || isComposing(event)) return;
+      event.preventDefault();
+      closeAttach();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape);
+    };
+  });
+
+  $effect(() => {
+    if (!asking || !composer?.attach || composer.disabled) attachOpen = false;
+    if (asking) untrack(() => searchVoice.cancel());
+  });
   $effect(() => {
     const ask = desk?.ask;
     const on = strip;
@@ -180,13 +239,13 @@
     const field = input;
     if (!field) return;
     field.style.blockSize = "auto";
-    const cap = (docked ? LINES : 1) * LINE + PAD * 2;
+    const cap = (onDesk ? LINES : 1) * LINE + PAD * 2;
     field.style.blockSize = `${Math.min(field.scrollHeight, cap)}px`;
     field.style.overflowY = field.scrollHeight > cap ? "auto" : "hidden";
   }
   $effect(() => {
     void value;
-    void docked;
+    void onDesk;
     untrack(fit);
   });
 
@@ -265,11 +324,19 @@
 
   function escape(event: KeyboardEvent) {
     // Only a list or words in the field are put away first; an empty field goes on.
-    if (!asking && (visible || surface.query) && surface.dismiss()) event.preventDefault();
-    else if (strip) {
+    if (attachOpen) {
       event.preventDefault();
+      closeAttach();
+    } else if (searchVoice.phase !== "idle") {
+      event.preventDefault();
+      searchVoice.cancel();
+    } else if (onDesk && value) {
+      event.preventDefault();
+      changed("");
+      if (!asking) surface.dismiss();
+    } else if (!onDesk && (visible || surface.query) && surface.dismiss()) event.preventDefault();
+    else if (onDesk) {
       folded = true;
-    } else if (docked) {
       event.preventDefault();
       // Focus first releases a parked caret, so letting go leaves no caret behind.
       input?.focus();
@@ -284,7 +351,7 @@
     if (event.key === "Enter") {
       if (event.shiftKey && !event.altKey && !primary(event)) {
         // A new line where the field grows; a single-line field keeps one.
-        if (!docked) event.preventDefault();
+        if (!onDesk) event.preventDefault();
         return;
       }
       event.preventDefault();
@@ -367,6 +434,7 @@
       document.removeEventListener("pointerdown", leave, true);
       window.removeEventListener("resize", resized);
       unpark();
+      searchVoice.dispose();
       stop();
     };
   });
@@ -380,13 +448,16 @@
   data-active={active}
   data-open={visible}
   data-opens={opens}
-  data-docked={docked}
+  data-docked={onDesk}
   style:--available={`${available}px`}
   onfocusout={(event) => {
     if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
     surface.blurred();
   }}
 >
+  {#if asking && composer?.chips}
+    <div class="chips">{@render composer.chips()}</div>
+  {/if}
   <div class="bar" role="search" data-glass-text>
     <label class="sr-only" for={uid}
       >{asking
@@ -395,29 +466,36 @@
           ? m.search_shortcut_label({ name: surface.activeShortcut.name })
           : m.search_web()}</label
     >
-    <span class="lead"
-      >{#if asking}<AgentMark size={16} quiet />{:else if docked}<Icon
-          icon={Search01Icon}
-          size={16}
-        />{:else}<EngineMenu
+    <span class="lead">
+      {#if onDesk}
+        <button
+          bind:this={attachTrigger}
+          type="button"
+          class="attach"
+          aria-label={m.desk_attach()}
+          title={m.desk_attach()}
+          aria-haspopup="dialog"
+          aria-expanded={attachOpen}
+          aria-disabled={!composer?.attach || composer.disabled}
+          onclick={toggleAttach}><Icon icon={PlusSignIcon} size={16} /></button
+        >
+      {:else}
+        <EngineMenu
           query={surface.query}
           awake={focused || parked || active}
           {loadMenu}
           {onsettings}
           onpick={picked}
-        />{/if}</span
-    >
+        />
+      {/if}
+    </span>
     <textarea
       id={uid}
       bind:this={input}
       rows="1"
-      wrap={docked ? "soft" : "off"}
+      wrap={onDesk ? "soft" : "off"}
       {value}
-      placeholder={asking
-        ? composer?.continuing
-          ? composer.placeholder
-          : m.desk_field_agent_placeholder()
-        : m.search_web_short()}
+      placeholder={asking ? (composer?.placeholder ?? m.desk_ask_new()) : m.search_web_short()}
       role="combobox"
       aria-controls="newtab-search-results"
       aria-expanded={visible}
@@ -465,7 +543,7 @@
     {/if}
   </div>
 
-  {#if docked}
+  {#if onDesk}
     <div
       class="strip"
       role="group"
@@ -474,21 +552,34 @@
       inert={!strip}
     >
       <div class="side start">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.lead?.()}{/if}{:else}<EngineMenu
-            query={surface.query}
-            awake
-            chip
-            {loadMenu}
-            {onsettings}
-            onpick={picked}
-          />{/if}
+        {#if asking}{@render composer?.model?.()}{:else}
+          <EngineMenu query={surface.query} awake chip {loadMenu} {onsettings} onpick={picked} />
+        {/if}
       </div>
       <div class="side end">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.trail?.()}{/if}{:else}<span
-            class="hint">{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
-          >{/if}
+        <IconButton
+          icon={Mic01Icon}
+          label={!asking && voiceTaking ? m.voice_stop() : m.voice_start()}
+          active={!asking && voiceTaking}
+          disabled={asking && (!composer || composer.disabled)}
+          onclick={dictate}
+        />
       </div>
     </div>
+    {#if attachOpen && composer?.attach}
+      <div bind:this={attachPanel} class="attach-panel" role="dialog" aria-label={m.desk_attach()}>
+        {@render composer.attach(closeAttach)}
+      </div>
+    {/if}
+    {#if !asking && searchVoice.phase !== "idle"}
+      <p class="refusal" role="status">
+        {searchVoice.phase === "failed"
+          ? m.voice_problem_unavailable()
+          : searchVoice.phase === "transcribing"
+            ? m.voice_transcribing()
+            : searchVoice.partial || m.voice_listening()}
+      </p>
+    {/if}
   {/if}
   {#if asking && refusal}
     <p class="refusal" role="status">{refusal}</p>
@@ -540,6 +631,7 @@
 
   /* On the desk the notch follows the field down as it grows. */
   .dock[data-docked="true"] {
+    flex-direction: column;
     align-items: stretch;
     block-size: auto;
     padding-block: 0;
@@ -626,6 +718,7 @@
     align-items: center;
     block-size: var(--dock-height, 40px);
     opacity: 0;
+    pointer-events: none;
     transition: opacity var(--motion-fast) var(--ease-out);
   }
 
@@ -638,6 +731,7 @@
     display: flex;
     align-items: center;
     min-inline-size: 0;
+    pointer-events: auto;
   }
 
   .start {
@@ -652,29 +746,66 @@
     padding-inline-end: 8px;
   }
 
-  .side :global(.agent-tools) {
+  .start :global(.model-trigger) {
     min-inline-size: 0;
-  }
-
-  /* The model sits in the strip at its height, named alone: its effort is
-     one press away in the picker. */
-  .end :global(.model-trigger) {
-    flex-shrink: 1;
-    min-inline-size: 0;
+    max-inline-size: 100%;
     block-size: 28px;
     line-height: 28px;
   }
 
-  .end :global(.trigger-level) {
+  .start :global(.trigger-level) {
     display: none;
   }
 
-  .hint {
-    overflow: hidden;
-    color: var(--color-faint);
-    font-size: var(--text-label);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .attach {
+    display: grid;
+    place-items: center;
+    inline-size: 32px;
+    block-size: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--color-muted);
+  }
+
+  .attach:hover,
+  .attach[aria-expanded="true"] {
+    background: var(--row-hover);
+    color: var(--color-text);
+  }
+
+  .attach[aria-disabled="true"] {
+    opacity: 0.55;
+  }
+
+  .attach:focus-visible {
+    outline: 2px solid var(--color-ring);
+  }
+
+  .chips {
+    display: flex;
+    align-items: center;
+    min-inline-size: 0;
+    padding-inline: 36px 12px;
+  }
+
+  .chips:not(:empty) {
+    block-size: 28px;
+  }
+
+  .attach-panel {
+    position: absolute;
+    z-index: 3;
+    inset-block-start: calc(100% + var(--dock-height, 0px) + 8px);
+    inset-inline-start: 12px;
+    inline-size: min(320px, calc(100% - 24px));
+    max-block-size: var(--available);
+    overflow: auto;
+    padding: var(--menu-pad);
+    border-radius: var(--radius-menu);
+    background: var(--color-menu);
+    box-shadow: var(--shadow-menu);
   }
 
   /* Why the agent did not take the words: one quiet line under the field,
