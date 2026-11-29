@@ -1,0 +1,21 @@
+[package]
+name = "zephium-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zephium-control.workspace = true
+clap = { version = "=4.6.2", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "suggestions"] }
+clap_complete = "=4.5.65"
+jiff = { version = "=0.2.39", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+unicode-width = "=0.1.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", features = ["Win32_Foundation", "Win32_System_Console"] }

@@ -66,6 +66,7 @@
   },
   "bundle": {
     "active": true,
+    "externalBin": ["binaries/zephium-cli"],
     "targets": "all",
     "publisher": "Zephium",
     "copyright": "Copyright © 2026 Zephium",

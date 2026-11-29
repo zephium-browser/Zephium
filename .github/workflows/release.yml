@@ -201,6 +201,9 @@ jobs:
           python3 scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt \
             || python scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt
 
+      - name: Build the macOS command line
+        run: cargo run --locked -p xtask -- bundle-cli --target aarch64-apple-darwin --release
+
       - name: Build, sign and notarize
         working-directory: desktop
         env:
@@ -238,6 +241,9 @@ jobs:
             echo "UPDATER=${bundle}/macos/Zephium.app.tar.gz"
             echo "DMG=${bundle}/dmg/Zephium_${VERSION}_aarch64.dmg"
           } >> "${GITHUB_ENV}"
+
+      - name: Verify the bundled macOS command line
+        run: cargo run --locked -p xtask -- check-cli-bundle "${APP}"
 
       # Tauri notarizes and staples the app, but only signs the DMG.
       - name: Notarize and staple the DMG
@@ -358,6 +364,9 @@ jobs:
           python3 scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt \
             || python scripts/release/third_party_notices.py target/THIRD_PARTY_NOTICES.txt
 
+      - name: Build the Windows command line
+        run: cargo run --locked -p xtask -- bundle-cli --target x86_64-pc-windows-msvc --release
+
       - name: Build
         timeout-minutes: 75
         working-directory: desktop
@@ -413,6 +422,26 @@ jobs:
             throw "Installer publisher, trust chain or timestamp verification failed."
           }
           Copy-Item -LiteralPath $signed -Destination "target/release/bundle/nsis/$name" -Force
+
+      - name: Verify Windows installer command line
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path "target/release/bundle/nsis/Zephium_${env:VERSION}_x64-setup.exe").Path
+          $install = Join-Path $env:RUNNER_TEMP "Zephium CLI smoke"
+          $installer = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "NSIS install returned $($installer.ExitCode)" }
+          try {
+            cargo run --locked -p xtask -- check-cli-bundle "$install"
+            if ($LASTEXITCODE -ne 0) { throw "The installed CLI is missing." }
+            $actual = (Get-FileHash -LiteralPath "$install/bin/zephium.exe").Hash
+            $expected = (Get-FileHash -LiteralPath "$install/zephium-cli.exe").Hash
+            if ($actual -ne $expected) { throw "The installed command differs from its sidecar." }
+          } finally {
+            $uninstaller = Start-Process -FilePath "$install/uninstall.exe" -ArgumentList "/S" -Wait -PassThru
+            if ($uninstaller.ExitCode -ne 0) { throw "NSIS uninstall returned $($uninstaller.ExitCode)" }
+            if (Test-Path -LiteralPath "$install/bin/zephium.exe") { throw "The command survived uninstall." }
+          }
 
       # Authenticode changes bytes, so replace the bundler's updater signature
       # only after verifying and copying the signed setup.

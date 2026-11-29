@@ -1,0 +1,423 @@
+use std::io::Read;
+
+use jiff::civil::Date;
+use serde_json::{json, Value};
+
+use crate::args::{
+    self, AgentCommand, ClientCommand, Command, DeskCommand, DeskThing, NoteCommand, OpenTarget,
+    SpaceCommand, TabCommand, TaskCommand, TaskFilters, Topic,
+};
+use crate::error::Failure;
+
+const NOTE_LIMIT: usize = 64 * 1024;
+const MESSAGE_LIMIT: usize = 16 * 1024;
+
+pub enum Request {
+    Call(Call),
+    Follow(Call),
+    Watch(Vec<String>),
+    Open(Value),
+}
+
+pub struct Call {
+    pub action: &'static str,
+    pub params: Value,
+}
+
+impl Call {
+    pub fn needs_confirmation(&self) -> bool {
+        matches!(
+            self.action,
+            "tasks.delete"
+                | "notes.delete"
+                | "tabs.close"
+                | "tabs.navigate"
+                | "agents.start"
+                | "agents.stop"
+        )
+    }
+}
+
+pub fn prepare(
+    command: Option<Command>,
+    space: Option<String>,
+    today: Date,
+    stdin: &mut impl Read,
+) -> Result<Request, Failure> {
+    let request = match command {
+        None => call("status", json!({})),
+        Some(Command::Today) => call("today", json!({})),
+        Some(Command::Tasks { filters, command }) => match command {
+            None => tasks_list(filters, space),
+            Some(TaskCommand::List(filters)) => tasks_list(filters, space),
+            Some(TaskCommand::Add { title, due, next }) => {
+                let due = due.map(|date| parse_date(&date, today)).transpose()?;
+                call(
+                    "tasks.create",
+                    json!({ "title": title, "due": due, "next": next, "space": space }),
+                )
+            }
+            Some(TaskCommand::Show { task }) => call("tasks.read", json!({ "task": task })),
+            Some(TaskCommand::Done { task }) => task_state(task, "done"),
+            Some(TaskCommand::Reopen { task }) => task_state(task, "todo"),
+            Some(TaskCommand::Wait { task }) => task_state(task, "waiting"),
+            Some(TaskCommand::Edit {
+                task,
+                title,
+                due,
+                no_due,
+                next,
+            }) => {
+                if title.is_none() && due.is_none() && !no_due && next.is_none() {
+                    return Err(Failure::usage(
+                        "To edit a task, pass --title, --due, --no-due or --next.",
+                    ));
+                }
+                let due = due.map(|date| parse_date(&date, today)).transpose()?;
+                let mut params =
+                    omit_absent(json!({ "task": task, "title": title, "next": next, "due": due }));
+                if no_due {
+                    params["due"] = Value::Null;
+                }
+                Request::Call(Call {
+                    action: "tasks.update",
+                    params,
+                })
+            }
+            Some(TaskCommand::Rm { task }) => call("tasks.delete", json!({ "task": task })),
+        },
+        Some(Command::Notes { filter, command }) => match command {
+            None => call("notes.list", json!({ "task": filter.task })),
+            Some(NoteCommand::List(filter)) => call("notes.list", json!({ "task": filter.task })),
+            Some(NoteCommand::Add { filter, text }) => {
+                let text = read_text(text, stdin, NOTE_LIMIT)?;
+                call("notes.create", json!({ "text": text, "task": filter.task }))
+            }
+            Some(NoteCommand::Show { note }) => call("notes.read", json!({ "note": note })),
+            Some(NoteCommand::Append { note, text }) => {
+                let text = read_text(text, stdin, NOTE_LIMIT)?;
+                call("notes.append", json!({ "note": note, "text": text }))
+            }
+            Some(NoteCommand::Rm { note }) => call("notes.delete", json!({ "note": note })),
+        },
+        Some(Command::Desk { command }) => match command {
+            None | Some(DeskCommand::Show) => call("desk.read", json!({ "space": space })),
+            Some(DeskCommand::Focus { task }) => call("desk.focus", json!({ "task": task })),
+            Some(DeskCommand::Add {
+                thing: DeskThing::Page { url, filter },
+            }) => call(
+                "desk.add",
+                json!({ "kind": "page", "url": url, "task": filter.task }),
+            ),
+            Some(DeskCommand::Add {
+                thing: DeskThing::Note { text, filter },
+            }) => {
+                let text = read_text(text, stdin, NOTE_LIMIT)?;
+                call(
+                    "desk.add",
+                    json!({ "kind": "note", "text": text, "task": filter.task }),
+                )
+            }
+        },
+        Some(Command::Tabs { command }) => match command {
+            None | Some(TabCommand::List) => call("tabs.list", json!({ "space": space })),
+            Some(TabCommand::Open { url, front, filter }) => call(
+                "tabs.open",
+                json!({ "url": url, "background": !front, "task": filter.task }),
+            ),
+            Some(TabCommand::Focus { tab }) => call("tabs.focus", json!({ "tab": tab })),
+            Some(TabCommand::Close { tab }) => call("tabs.close", json!({ "tab": tab })),
+            Some(TabCommand::Go { tab, url }) => {
+                call("tabs.navigate", json!({ "tab": tab, "url": url }))
+            }
+            Some(TabCommand::Read { tab }) => call("pages.read", json!({ "tab": tab })),
+        },
+        Some(Command::Search {
+            query,
+            web,
+            kinds,
+            limit,
+        }) => {
+            if query.trim().is_empty() || query.chars().count() > 200 {
+                return Err(Failure::usage(
+                    "Enter a search query of 1 to 200 characters.",
+                ));
+            }
+            if web {
+                call("search.web", json!({ "query": query, "space": space }))
+            } else {
+                let kinds = (!kinds.is_empty())
+                    .then(|| kinds.into_iter().map(args::value).collect::<Vec<_>>());
+                call(
+                    "search.local",
+                    json!({ "query": query, "kinds": kinds, "limit": limit }),
+                )
+            }
+        }
+        Some(Command::Time { range }) => call("time.read", json!({ "range": args::value(range) })),
+        Some(Command::Spaces { command }) => match command {
+            None | Some(SpaceCommand::List) => call("spaces.list", json!({})),
+            Some(SpaceCommand::Switch { space }) => {
+                call("spaces.switch", json!({ "space": space }))
+            }
+        },
+        Some(Command::Agents { filter, command }) => match command {
+            None => call("agents.list", json!({ "task": filter.task })),
+            Some(AgentCommand::List(filter)) => call("agents.list", json!({ "task": filter.task })),
+            Some(AgentCommand::Show { session, follow }) => {
+                let call = Call {
+                    action: "agents.read",
+                    params: json!({ "session": session }),
+                };
+                if follow {
+                    Request::Follow(call)
+                } else {
+                    Request::Call(call)
+                }
+            }
+            Some(AgentCommand::Send { session, text }) => {
+                let text = read_text(text, stdin, MESSAGE_LIMIT)?;
+                call("agents.send", json!({ "session": session, "text": text }))
+            }
+            Some(AgentCommand::Stop { session }) => {
+                call("agents.stop", json!({ "session": session }))
+            }
+            Some(AgentCommand::Start {
+                provider,
+                folder,
+                mode,
+                model,
+                filter,
+                text,
+            }) => {
+                let folder = std::path::absolute(folder).map_err(|_| {
+                    Failure::usage("Pass an accessible working folder with --folder.")
+                })?;
+                let folder = folder
+                    .to_str()
+                    .ok_or_else(|| Failure::usage("Pass a working folder with a UTF-8 path."))?;
+                let text = read_text(text, stdin, MESSAGE_LIMIT)?;
+                call(
+                    "agents.start",
+                    json!({
+                        "provider": provider, "folder": folder, "mode": mode.map(args::value),
+                        "model": model, "task": filter.task, "text": text
+                    }),
+                )
+            }
+        },
+        Some(Command::Needs) => call("needs.list", json!({})),
+        Some(Command::Watch { topics }) => {
+            Request::Watch(topics.into_iter().map(args::value).collect())
+        }
+        Some(Command::Open { target }) => Request::Open(match target {
+            None => json!({}),
+            Some(OpenTarget::Task { task }) => json!({ "task": task }),
+            Some(OpenTarget::Tab { tab }) => json!({ "tab": tab }),
+            Some(OpenTarget::Session { session }) => json!({ "session": session }),
+            Some(OpenTarget::Needs) => json!({ "needs": true }),
+        }),
+        Some(Command::Clients { command }) => match command {
+            None | Some(ClientCommand::List) => call("clients.list", json!({})),
+            Some(ClientCommand::Revoke { client }) => {
+                call("clients.revoke", json!({ "client": client }))
+            }
+        },
+        Some(Command::Mcp { .. } | Command::Completions { .. }) => unreachable!(),
+    };
+    Ok(request)
+}
+
+pub fn follow_topics() -> Vec<String> {
+    vec![args::value(Topic::Agents)]
+}
+
+fn tasks_list(filters: TaskFilters, space: Option<String>) -> Request {
+    let owner = if filters.mine {
+        Some("you")
+    } else if filters.agents {
+        Some("agent")
+    } else {
+        None
+    };
+    call(
+        "tasks.list",
+        json!({ "state": filters.state.map(args::value), "owner": owner, "space": space }),
+    )
+}
+
+fn task_state(task: String, state: &'static str) -> Request {
+    call("tasks.update", json!({ "task": task, "state": state }))
+}
+
+fn call(action: &'static str, params: Value) -> Request {
+    Request::Call(Call {
+        action,
+        params: omit_absent(params),
+    })
+}
+
+fn omit_absent(mut params: Value) -> Value {
+    params
+        .as_object_mut()
+        .expect("action parameters are objects")
+        .retain(|_, value| !value.is_null());
+    params
+}
+
+fn parse_date(input: &str, today: Date) -> Result<String, Failure> {
+    crate::dates::parse(input, today)
+        .map(|date| date.to_string())
+        .ok_or_else(|| {
+            Failure::usage("Use a due date like today, tomorrow, Fri, +3d or YYYY-MM-DD.")
+        })
+}
+
+fn read_text(text: String, stdin: &mut impl Read, limit: usize) -> Result<String, Failure> {
+    let text = if text == "-" {
+        let mut bytes = Vec::new();
+        stdin
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| {
+                Failure::usage("Could not read stdin. Pipe UTF-8 text or pass it as an argument.")
+            })?;
+        if bytes.len() > limit {
+            return Err(Failure::usage(format!(
+                "Text is too long. Use at most {} KiB.",
+                limit / 1024
+            )));
+        }
+        String::from_utf8(bytes).map_err(|_| Failure::usage("Pipe UTF-8 text to stdin."))?
+    } else {
+        text
+    };
+    if text.len() > limit {
+        return Err(Failure::usage(format!(
+            "Text is too long. Use at most {} KiB.",
+            limit / 1024
+        )));
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn parse(args: &[&str], mut stdin: &[u8]) -> Result<Request, Failure> {
+        let cli = args::Cli::try_parse_from(std::iter::once("zephium").chain(args.iter().copied()))
+            .unwrap();
+        prepare(
+            cli.command,
+            cli.selected_space,
+            "2025-12-03".parse().unwrap(),
+            &mut stdin,
+        )
+    }
+
+    fn assert_call(args: &[&str], action: &str, params: Value) {
+        let Request::Call(call) = parse(args, b"").unwrap() else {
+            panic!("expected a call")
+        };
+        assert_eq!(call.action, action);
+        assert_eq!(call.params, params);
+    }
+
+    #[test]
+    fn translates_catalog_parameters_and_default_subcommands() {
+        assert_call(&[], "status", json!({}));
+        assert_call(
+            &["tasks", "--state", "needs_you", "--mine", "--space", "Work"],
+            "tasks.list",
+            json!({"state":"needs_you","owner":"you","space":"Work"}),
+        );
+        assert_call(
+            &["tasks", "list", "--agents"],
+            "tasks.list",
+            json!({"owner":"agent"}),
+        );
+        assert_call(
+            &["tasks", "edit", "7K2Q", "--no-due"],
+            "tasks.update",
+            json!({"task":"7K2Q","due":null}),
+        );
+        assert_call(
+            &["tasks", "edit", "7K2Q", "--title", "Draft"],
+            "tasks.update",
+            json!({"task":"7K2Q","title":"Draft"}),
+        );
+        assert_call(
+            &["tasks", "add", "Draft", "--due", "fri"],
+            "tasks.create",
+            json!({"title":"Draft","due":"2025-12-05"}),
+        );
+        assert_call(
+            &["notes", "list", "--task", "7K2Q"],
+            "notes.list",
+            json!({"task":"7K2Q"}),
+        );
+        assert_call(
+            &["tabs", "open", "https://example.test"],
+            "tabs.open",
+            json!({"url":"https://example.test","background":true}),
+        );
+        assert_call(
+            &["tabs", "open", "about:blank", "--front", "--task", "7K2Q"],
+            "tabs.open",
+            json!({"url":"about:blank","background":false,"task":"7K2Q"}),
+        );
+        assert_call(&["time"], "time.read", json!({"range":"today"}));
+        assert_call(
+            &["search", "draft", "--kinds", "task,note", "--limit", "3"],
+            "search.local",
+            json!({"query":"draft","kinds":["task","note"],"limit":3}),
+        );
+        assert_call(
+            &["clients", "revoke", "7K2Q"],
+            "clients.revoke",
+            json!({"client":"7K2Q"}),
+        );
+    }
+
+    #[test]
+    fn bounds_stdin_and_refuses_invalid_text() {
+        for args in [&["notes", "add"][..], &["notes", "add", "-"][..]] {
+            let Request::Call(call) = parse(args, b"Hello\n").unwrap() else {
+                panic!("expected a call")
+            };
+            assert_eq!(call.params["text"], "Hello\n");
+            assert!(parse(args, &[0xff]).is_err());
+            assert!(parse(args, &vec![b'a'; NOTE_LIMIT + 1]).is_err());
+            assert!(parse(args, &vec![b'a'; NOTE_LIMIT]).is_ok());
+        }
+        assert!(parse(
+            &["agents", "send", "7K2Q", "-"],
+            &vec![b'a'; MESSAGE_LIMIT + 1]
+        )
+        .is_err());
+        assert!(parse(&["tasks", "edit", "7K2Q"], b"").is_err());
+        assert!(parse(&["tasks", "add", "Draft", "--due", "2025-02-29"], b"").is_err());
+    }
+
+    #[test]
+    fn clap_refuses_ambiguous_or_invalid_flags() {
+        use clap::CommandFactory;
+        args::Cli::command().debug_assert();
+        for args in [
+            &["tasks", "--mine", "--agents"][..],
+            &["tasks", "edit", "7K2Q", "--due", "today", "--no-due"],
+            &["search", "draft", "--limit", "51"],
+            &["search", "draft", "--web", "--kinds", "history"],
+            &["agents", "start", "acp:", "draft"],
+            &["agents", "start", "codex", "--mode", "full_access", "draft"],
+            &["needs", "allow"],
+        ] {
+            assert!(args::Cli::try_parse_from(
+                std::iter::once("zephium").chain(args.iter().copied())
+            )
+            .is_err());
+        }
+    }
+}
