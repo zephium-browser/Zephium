@@ -97,16 +97,16 @@ const options = () =>
     row.textContent?.replace(/\s+/gu, " ").trim(),
   );
 
-test("Home's rows stand after open tabs and before the search, which Enter still runs", async () => {
+test("what Home holds stands after open pages, in the earlier searches' place, and Enter runs the search", async () => {
   const screen = await mount();
   await screen.getByRole("combobox").fill("stripe");
   const context = await reply("stripe", [search("stripe"), tab("Stripe dashboard")]);
   await expect.poll(() => options().length).toBe(4);
   const shown = options();
-  expect(shown[0]).toContain("Stripe dashboard");
-  expect(shown[1]).toContain("Pricing");
-  expect(shown[2]).toContain("stripe fees");
-  expect(shown[3]).toContain("stripe");
+  expect(shown[0]).toContain("stripe");
+  expect(shown[1]).toContain("Stripe dashboard");
+  expect(shown[2]).toContain("Pricing");
+  expect(shown[3]).toContain("stripe fees");
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
     expect(native.run).toHaveBeenCalledExactlyOnceWith(search("stripe").action, context),
@@ -120,7 +120,7 @@ test("a Home row opens there by ids and the field is ready for the next search",
   await field.fill("stripe");
   await reply("stripe", [search("stripe")]);
   await expect.poll(() => options().length).toBe(3);
-  document.querySelectorAll<HTMLElement>('[role="option"]')[0]!.click();
+  document.querySelectorAll<HTMLElement>('[role="option"]')[1]!.click();
   await vi.waitFor(() =>
     expect(native.ran).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ kind: "row", search: "q-1", entry: "pricing" }),
@@ -132,7 +132,7 @@ test("a Home row opens there by ids and the field is ready for the next search",
   await field.fill("stripe");
   await reply("stripe", [search("stripe")]);
   await expect.poll(() => options().length).toBe(3);
-  document.querySelectorAll<HTMLElement>('[role="option"]')[1]!.click();
+  document.querySelectorAll<HTMLElement>('[role="option"]')[2]!.click();
   await vi.waitFor(() =>
     expect(native.ran).toHaveBeenLastCalledWith({
       kind: "search",
@@ -142,11 +142,11 @@ test("a Home row opens there by ids and the field is ready for the next search",
   );
 });
 
-test("Command-Enter asks for a plain search, which Home never maps", async () => {
+test("Option-Enter asks for a plain search, which Home never maps", async () => {
   const screen = await mount();
   await screen.getByRole("combobox").fill("stripe");
   const context = await reply("stripe", [search("stripe")]);
-  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
   await vi.waitFor(() =>
     expect(native.run).toHaveBeenCalledExactlyOnceWith(search("stripe").action, {
       ...context,
@@ -163,6 +163,24 @@ test("without Home, Command-Enter is an ordinary search", async () => {
   await vi.waitFor(() =>
     expect(native.run).toHaveBeenCalledExactlyOnceWith(search("stripe").action, context),
   );
+});
+
+test("earlier desk searches from native take the place of Home's own", async () => {
+  const screen = await mount();
+  await screen.getByRole("combobox").fill("stripe");
+  await reply("stripe", [
+    search("stripe"),
+    {
+      kind: "desk_search",
+      title: "stripe pricing",
+      detail: "Search on Lisbon desk · yesterday",
+      icon: null,
+      action: { type: "RunDeskSearch", desk: "d", search: "q-7" } as never,
+    },
+  ]);
+  await expect.poll(() => options().length).toBe(2);
+  expect(options()[1]).toContain("Search on Lisbon desk · yesterday");
+  expect(options().join(" ")).not.toContain("Pricing");
 });
 
 test("a search that became a map on Home clears the field and puts the list away", async () => {
