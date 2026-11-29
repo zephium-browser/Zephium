@@ -97,12 +97,12 @@ const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
     glances: [
       glanced(3, "noaa", { text: "Tide predictions and water levels for every station." }),
       glanced(4, "britannica", {
-        facts: [{ type: "date", which: "published", date: "2026-03-04" }],
+        facts: [{ kind: "date", which: "published", date: "2026-03-04" }],
       }),
       glanceFailed(5, "khan", "unreadable"),
-      glanced(6, "yt1", { picture: true, facts: [{ type: "duration", seconds: 754 }] }),
+      glanced(6, "yt1", { picture: true, facts: [{ kind: "duration", seconds: 754 }] }),
     ],
-    marks: TIDES.map((_, n) => (n === 3 ? { picture: "zephium-image://yt1" } : {})),
+    marks: { yt1: { picture: "zephium-image://yt1" } },
     ...shape,
   });
 

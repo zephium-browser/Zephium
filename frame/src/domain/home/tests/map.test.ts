@@ -90,18 +90,18 @@ describe("map search admission", () => {
 
   it("admits glance facts only in their shapes", () => {
     const facts = [
-      { type: "price", amount: "12.50", currency: "EUR" },
-      { type: "price", amount: "-1", currency: "EUR" },
-      { type: "price", amount: "12", currency: "euro" },
-      { type: "rating", tenths: 46, count: 1200 },
-      { type: "rating", tenths: 90, count: 1 },
-      { type: "duration", seconds: 754 },
-      { type: "date", which: "published", date: "2026-02-30" },
-      { type: "date", which: "starts", date: "2026-12-01" },
-      { type: "author", value: "https://a.example" },
-      { type: "location", value: "Lisbon" },
-      { type: "version", value: "2.1" },
-      { type: "in_stock", value: true },
+      { kind: "price", amount: "12.50", currency: "EUR" },
+      { kind: "price", amount: "-1", currency: "EUR" },
+      { kind: "price", amount: "12", currency: "euro" },
+      { kind: "rating", tenths: 46, count: 1200 },
+      { kind: "rating", tenths: 90, count: 1 },
+      { kind: "duration", seconds: 754 },
+      { kind: "date", which: "published", date: "2026-02-30" },
+      { kind: "date", which: "starts", date: "2026-12-01" },
+      { kind: "author", value: "https://a.example" },
+      { kind: "location", value: "Lisbon" },
+      { kind: "version", value: "2.1" },
+      { kind: "in_stock", value: true },
     ] as never;
     const search = drawn(
       mapSearchWire({
@@ -140,11 +140,11 @@ describe("map search admission", () => {
     expect(one.subs.get("s2")).toBe("t2");
   });
 
-  it("takes marks by rank and only well-formed colours", () => {
-    const marks = [
-      { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
-      { colour: "red" },
-    ];
+  it("takes marks by destination id and only well-formed colours", () => {
+    const marks = {
+      [TIDES[0]!.id]: { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
+      [TIDES[1]!.id]: { colour: "red" },
+    };
     const [first, second] = drawn(mapSearchWire({ list: TIDES.slice(0, 2), marks })).destinations;
     expect(first!.colour).toBe("#1a2b3c");
     expect(second!.colour).toBeNull();
@@ -196,12 +196,12 @@ describe("quick look reading", () => {
   it("keeps links and images as bounded indexes and drops addresses", () => {
     const blocks: MapBlock[] = [
       {
-        type: "paragraph",
+        kind: "paragraph",
         runs: [run("see", { link: 3 }), run("bad", { link: 9999 }), run("https://x.example")],
       },
-      { type: "image", index: 99, alt: null, caption: null, ratio_milli: 1500 },
-      { type: "image", index: 2, alt: "Tide chart", caption: null, ratio_milli: 1500 },
-      { type: "heading", level: 7, text: "Odd" },
+      { kind: "image", index: 99, alt: null, caption: null, ratio_milli: 1500 },
+      { kind: "image", index: 2, alt: "Tide chart", caption: null, ratio_milli: 1500 },
+      { kind: "heading", level: 7, text: "Odd" },
     ];
     const read = admitReading(reading({ blocks }))!;
     const [paragraph, image, heading] = read.blocks;
@@ -213,7 +213,7 @@ describe("quick look reading", () => {
 
   it("cuts a long reading and says so", () => {
     const blocks: MapBlock[] = Array.from({ length: READING.blocks + 40 }, (_, n) => ({
-      type: "paragraph",
+      kind: "paragraph",
       runs: [run(`Paragraph ${n} `.repeat(60))],
     }));
     const read = admitReading(reading({ blocks }))!;
@@ -230,11 +230,11 @@ describe("quick look reading", () => {
       reading({
         blocks: [
           {
-            type: "table",
+            kind: "table",
             header: ["a"],
             rows: Array.from({ length: 50 }, () => Array(20).fill("x".repeat(300))),
           },
-          { type: "code", text: "let a = 1;\r\n".repeat(2000), language: "js" },
+          { kind: "code", text: "let a = 1;\r\n".repeat(2000), language: "js" },
         ],
       }),
     )!;

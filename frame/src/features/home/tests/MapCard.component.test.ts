@@ -29,8 +29,8 @@ const search = fromSnapshot(
           published: "2026-03-04",
           author: "The Editors",
           facts: [
-            { type: "rating", tenths: 46, count: 1200 },
-            { type: "price", amount: "4.99", currency: "USD" },
+            { kind: "rating", tenths: 46, count: 1200 },
+            { kind: "price", amount: "4.99", currency: "USD" },
           ],
         }),
       ],

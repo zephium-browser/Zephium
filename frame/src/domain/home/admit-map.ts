@@ -80,7 +80,7 @@ const count = (value: unknown, most: number) =>
 
 function fact(wire: MapFact): Fact | null {
   if (!wire || typeof wire !== "object") return null;
-  switch (wire.type) {
+  switch (wire.kind) {
     case "price":
       return DECIMAL.test(wire.amount) && CURRENCY.test(wire.currency) && Number(wire.amount) > 0
         ? { kind: "price", amount: wire.amount, currency: wire.currency }
@@ -113,7 +113,7 @@ function fact(wire: MapFact): Fact | null {
     case "author":
     case "version": {
       const text = said(wire.value, 80);
-      return text ? { kind: wire.type, text } : null;
+      return text ? { kind: wire.kind, text } : null;
     }
     case "in_stock":
       return typeof wire.value === "boolean" ? { kind: "in_stock", value: wire.value } : null;
@@ -151,7 +151,7 @@ function destination(
   const id = fitId(wire?.id);
   const host = hostName(wire?.host);
   if (!id || !host) return null;
-  const mark = search.destinations?.[index];
+  const mark = search.destinations?.[id];
   const read = map.glances.get(id);
   const failed = map.glanceFailed.get(id);
   const ended = map.end !== null || !map.live;

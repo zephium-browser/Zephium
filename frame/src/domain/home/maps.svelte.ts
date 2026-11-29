@@ -109,7 +109,7 @@ export async function read(search: string, id: string, prefetch = false): Promis
     if (!answer.accepted && readings.get(key)?.state === "reading")
       readings.set(key, {
         state: "failed",
-        failure: answer.refusal === "map_gone" ? "gone" : "unavailable",
+        failure: answer.refusal === "missing" ? "gone" : (answer.refusal ?? "unavailable"),
       });
   } catch {
     if (readings.get(key)?.state === "reading")
@@ -158,7 +158,14 @@ export function openSub(
 }
 
 /** Keeps a destination on the desk as a page of its own, beside its map. */
-export const keepDestination = (search: string, id: string) => run(mapWire.keep(search, id));
+export async function keepDestination(search: string, id: string): Promise<Refused | null> {
+  try {
+    const reply = await mapWire.keep(search, id);
+    return reply?.kind === "error" ? "failed" : null;
+  } catch {
+    return "failed";
+  }
+}
 
 /** A picture of a reading, by its index: the address native serves it at, or null. */
 export async function readingImage(
