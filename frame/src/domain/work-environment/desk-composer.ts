@@ -7,10 +7,9 @@ export type DeskComposer = {
   readonly placeholder: string;
   /** The words go on with an objective already on the desk, as its placeholder says. */
   readonly continuing?: boolean;
-  /** Attach and the context going with the request, before the field's switch. */
-  readonly lead?: Snippet;
-  /** The model and the voice, after it. */
-  readonly trail?: Snippet;
+  readonly attach?: Snippet<[close: () => void]>;
+  readonly chips?: Snippet;
+  readonly model?: Snippet;
   change: (text: string) => void;
   submit: () => Promise<string | null>;
   dictate: () => void;
