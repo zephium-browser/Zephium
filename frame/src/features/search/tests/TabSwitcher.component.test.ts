@@ -203,3 +203,17 @@ test("the explicit switcher exposes New Tab as the selected keyboard grid option
     ]),
   );
 });
+
+test("a page on a desk names its desk under the title, and a middle click closes it", async () => {
+  const entries = state.entries.map((entry, index) =>
+    index === 2 ? { ...entry, desk_name: "Lisbon in March" } : entry,
+  );
+  const screen = await render(TabSwitcher, { snapshot: { ...state, entries } });
+  const card = screen.getByRole("option", { name: "Tab 2 Lisbon in March" });
+  await expect.element(card).toBeVisible();
+  expect(screen.container.querySelectorAll(".blank")).toHaveLength(12);
+  card.element().dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  await vi.waitFor(() =>
+    expect(native.action.mock.calls).toEqual([["7", { type: "close_tab", tab_id: "2" }]]),
+  );
+});
