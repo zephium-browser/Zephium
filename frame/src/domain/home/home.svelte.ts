@@ -149,6 +149,12 @@ export const matches = (profile: string, space: string, desk: string | null) =>
 export const ready = () => feed.scope !== null && (mapsAdmitted || !wantsMaps());
 
 export const deskId = () => feed.desk?.id ?? null;
+/** Whether Home still shows the scope and desk it showed when asked. */
+export function watchScope(): () => boolean {
+  const scope = feed.scope;
+  const desk = deskId();
+  return () => scope === feed.scope && desk === deskId();
+}
 export const savedRoot = (search: string) =>
   feed.desk?.pages.find((page) => page.search === search && rootPage(page))?.id;
 export const isKeptPage = (search: string, id: string) =>
@@ -238,5 +244,4 @@ export function foldInside(search: string, entry: string) {
 }
 
 export const openResults = (search: string) => run(commands.homeOpenResults(search));
-export const focus = (search: string) => run(commands.homeFocusSearch(search));
 export const forget = (search: string) => run(commands.homeForgetSearch(search));

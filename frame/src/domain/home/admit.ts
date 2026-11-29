@@ -12,7 +12,6 @@ import type {
   TabView,
 } from "$shared/ipc/bindings";
 import { replay, type MapState } from "./fold";
-import type { HomeSearchV2 } from "./wire";
 import {
   clean,
   fitIcon,
@@ -220,13 +219,24 @@ const NETWORKS: Readonly<Record<MapNetwork, true>> = {
 };
 const network = (name: string): name is MapNetwork => Object.hasOwn(NETWORKS, name);
 
-/** Where a page was opened from, as native names its row: an entry, `site`, `social-<network>` or `also-<index>`. */
-function origin(entry: HomePageV1): Origin | null {
+/** The ids of a map's destinations, which name the rows of pages opened from them. */
+const namedOf = (map: MapState | null): ReadonlySet<string> =>
+  new Set((map?.destinations ?? []).map((one) => one.id));
+
+/**
+ * Where a page was opened from, as native names its row: an entry, `site`,
+ * `social-<network>` or `also-<index>`; on a map, a destination's id or
+ * `<id>-<sub>` for one of its subpages.
+ */
+function origin(entry: HomePageV1, named: ReadonlySet<string>): Origin | null {
   const from = entry.entry === null ? null : fitId(entry.entry);
   if (from === null) return null;
-  if (entry.slot === null) {
-    const target = /^([\w.-]+)(?::([\w.-]+))?$/u.exec(from);
-    if (target) return { kind: "destination", id: target[1]!, sub: target[2] ?? null };
+  if (entry.slot === 0 && named.size) {
+    if (named.has(from)) return { kind: "destination", id: from, sub: null };
+    for (let at = from.lastIndexOf("-"); at > 0; at = from.lastIndexOf("-", at - 1)) {
+      const id = from.slice(0, at);
+      if (named.has(id)) return { kind: "destination", id, sub: from.slice(at + 1) || null };
+    }
   }
   const also = /^also-(\d{1,2})$/u.exec(from);
   if (also) return Number(also[1]) < MAX_ALSO ? { kind: "result", result: also[1]! } : null;
@@ -249,6 +259,7 @@ function page(
   id: string,
   tabs: ReadonlyMap<string, TabView>,
   marks: ReadonlyMap<string, IconRef>,
+  named: ReadonlySet<string>,
 ): Opened {
   const tab = entry.tab ? tabs.get(entry.tab) : undefined;
   const host = label(entry.host);
@@ -257,7 +268,7 @@ function page(
     title: clean(entry.open && tab ? tab.title : entry.title) || host,
     host,
     tab: entry.open && tab ? tab.id : null,
-    from: origin(entry),
+    from: origin(entry, named),
     icon: (entry.open ? tab?.icon : null) ?? marks.get(host) ?? null,
     picture: fitPicture(entry.picture),
     preview: fitPreview(entry.preview),
@@ -318,7 +329,7 @@ export const MAX_KEPT_PAGES = 256;
  * are maps from the start; a named site's place stands alone only when the
  * map ended without destinations. Older native keeps its place and compare trees.
  */
-function drawsMap(search: HomeSearchV2, map: MapState) {
+function drawsMap(search: HomeSearchV1_Serialize, map: MapState) {
   if (map.destinations !== null) return true;
   if (!("destinations" in search)) return false;
   if (search.kind !== "place" && search.kind !== "compare") return true;
@@ -328,7 +339,7 @@ function drawsMap(search: HomeSearchV2, map: MapState) {
 /** How a search's map is admitted, once its code is fetched: v2's destinations, glances and lead. */
 export type MapAdmission = (
   asked: Omit<MapSearch, "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more">,
-  search: HomeSearchV2,
+  search: HomeSearchV1_Serialize,
   map: MapState,
   placeOf: (slot: 0 | 1) => Place,
 ) => MapSearch;
@@ -372,8 +383,9 @@ function entry(
   ];
   const mark = icon(pages, local.tabs);
   const marks = marksOf(search, map);
+  const named = namedOf(map);
   const shown = pages.map((one, index) =>
-    page(one, saved[index]?.id ?? String(index), local.tabs, marks),
+    page(one, saved[index]?.id ?? String(index), local.tabs, marks, named),
   );
   if (search.kind === "address") {
     const first = pages[0];
