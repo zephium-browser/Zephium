@@ -135,7 +135,7 @@ test("Enter before any answer arrives runs once, against that exact request", as
   expect(native.run).toHaveBeenCalledTimes(1);
 });
 
-test("ArrowUp from the typed action selects and runs the last suggestion", async () => {
+test("the list does not wrap: ArrowUp stays on the typed action, ArrowDown reaches the bookmark", async () => {
   const bookmark: SearchResult = {
     kind: "bookmark",
     title: "Gmail",
@@ -147,6 +147,10 @@ test("ArrowUp from the typed action selects and runs the last suggestion", async
   await screen.getByRole("combobox").fill("gma");
   const owner = await reply("gma", [search("gma"), bookmark]);
   await userEvent.keyboard("{ArrowUp}");
+  await expect
+    .element(screen.getByRole("option", { name: /^gma/u }))
+    .toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{ArrowDown}");
   await expect
     .element(screen.getByRole("option", { name: /Gmail/u }))
     .toHaveAttribute("aria-selected", "true");
@@ -846,6 +850,8 @@ test("the field names the actions sheet while it is open, and results are announ
 
 test("a list moving under a resting pointer does not move the selection", async () => {
   const screen = await render(LauncherPanel, { props: { context, destinations } });
+  // The real pointer rests clear of the list, so only the moves below reach it.
+  await userEvent.hover(screen.getByRole("combobox"));
   await screen.getByRole("combobox").fill("rust");
   await reply("rust", [
     search("rust"),
@@ -897,4 +903,51 @@ test("launcher exposes the prefix shortcut and clears it with empty Backspace", 
   await userEvent.keyboard("{Backspace}");
   await expect.element(field).toHaveValue("");
   expect(screen.container.querySelector("[data-shortcut]")).toBeNull();
+});
+
+const editing: PanelState = {
+  ...context,
+  seed: "https://example.com/docs",
+  seed_tab: "tab-1",
+};
+
+test("over a page the field is the desk's: its height, its rows and no footer", async () => {
+  document.documentElement.dataset.material = "vibrancy";
+  const screen = await render(LauncherPanel, { props: { context: editing, destinations } });
+  await reply("https://example.com/docs", [
+    search("example"),
+    visit("Docs", "https://example.com/docs/"),
+  ]);
+  await vi.waitFor(() => expect(screen.getByRole("option").elements()).toHaveLength(2));
+  const rows = screen.getByRole("option").elements();
+  expect(rows.map((row) => Math.round(row.getBoundingClientRect().height))).toEqual([36, 36]);
+  expect(screen.container.querySelector("footer")).toBeNull();
+  // Native placed the window at the notch's width plus room for the shadow.
+  await vi.waitFor(() => {
+    const layout = native.layout.mock.calls.at(-1)![0];
+    expect(layout.field).toMatchObject({ x: 40, y: 40, height: 52 });
+  });
+});
+
+test("over a page ⌘Enter hands the words to the agent, ⌥Enter opens a new page, Esc puts it away", async () => {
+  const onAgent = vi.fn();
+  const onDismiss = vi.fn();
+  const screen = await render(LauncherPanel, {
+    props: { context: editing, destinations, onAgent, onDismiss },
+  });
+  await screen.getByRole("combobox").fill("compare pricing");
+  const owner = await reply("compare pricing", [search("compare pricing")]);
+  await userEvent.keyboard(`{${primary}>}{Enter}{/${primary}}`);
+  expect(onAgent).toHaveBeenCalledWith("compare pricing");
+  expect(native.run).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Alt>}{Enter}{/Alt}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(
+      search("compare pricing").action,
+      owner,
+      true,
+    ),
+  );
+  await userEvent.keyboard("{Escape}");
+  expect(onDismiss).toHaveBeenCalledTimes(1);
 });

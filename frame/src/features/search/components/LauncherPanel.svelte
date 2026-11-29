@@ -28,6 +28,7 @@
     onCapture,
     hidden = [],
     destinations = launcherDestinations((kind) => !hidden.includes(kind)),
+    onAgent,
   }: {
     /** The current presentation. The launcher stays mounted while hidden and
      *  binds each new session as it is shown. */
@@ -39,6 +40,9 @@
     /** Destinations whose feature is switched off. */
     hidden?: readonly string[];
     destinations?: Destination[];
+    /** ⌘Enter on a page: the words go to the agent with this page attached.
+     *  Absent, the key does nothing rather than mean something else. */
+    onAgent?: (text: string) => void;
   } = $props();
 
   const MOD = IS_MAC ? "⌘" : "Ctrl";
@@ -60,12 +64,16 @@
 
   // Geometry the native shapes are placed from. Kept as numbers rather than
   // read back from the DOM, so a report never depends on a frame mid-motion.
-  const FIELD = 60;
+  const LAUNCHER_FIELD = 60;
+  /** Over a page the field is the desk's: its notch height and its words. */
+  const PAGE_FIELD = 52;
   const GAP = 10;
   /** The shapes' width. Native widens the window around it to leave room for
    *  their shadow, so the margin is whatever it left. */
   const WIDTH = 680;
-  const FOOTER = 52;
+  /** The room native leaves round its shapes for their shadow. */
+  const SHAPE_INSET = 40;
+  const LAUNCHER_FOOTER = 52;
   /** Mirrors the native ceiling on the launcher window: this, or the work
    *  area less a margin above and below on a display too short for it. */
   const WINDOW_MAX = 600;
@@ -94,7 +102,14 @@
   // Native draws glass or vibrancy as two shapes behind the content. Anything
   // else, including reduced transparency, is one card the page draws itself.
   let detached = $derived(material === "liquid_glass" || material === "vibrancy");
-  let inset = $derived(detached ? Math.max(0, (windowWidth - WIDTH) / 2) : 0);
+  /** Opened over a page to change its address: the one field, placed on the
+   *  main view by native at the notch's width, with the field's rows. */
+  let paged = $derived(!!context?.seed_tab && !context.mini);
+  let FIELD = $derived(paged ? PAGE_FIELD : LAUNCHER_FIELD);
+  let FOOTER = $derived(paged ? 0 : LAUNCHER_FOOTER);
+  let inset = $derived(
+    detached ? (paged ? SHAPE_INSET : Math.max(0, (windowWidth - WIDTH) / 2)) : 0,
+  );
   let gap = $derived(detached ? GAP : 0);
   let nativeClip = $derived(IS_WINDOWS && !detached);
   let ceiling = $derived(Math.max(1, Math.min(WINDOW_MAX, workHeight - 2 * WINDOW_MARGIN)));
@@ -172,10 +187,10 @@
     }
   }
 
+  /** Only an action that failed says so: a search native could not answer
+   *  still offers what was typed, as its own row. */
   function failure() {
-    if (surface.error === "too_long") return m.panel_query_too_long();
     if (context?.error || surface.failed) return m.panel_action_failed();
-    if (surface.error === "failed") return m.launcher_search_failed();
     return null;
   }
 
@@ -291,7 +306,7 @@
     }
     const mod = IS_MAC ? event.metaKey : event.ctrlKey;
     const key = event.key.toLowerCase();
-    if (mod && key === "k") {
+    if (mod && key === "k" && !paged) {
       event.preventDefault();
       menu = !menu && actions.length > 0;
       return;
@@ -315,8 +330,22 @@
     }
     // A focused button activates itself instead of running the field's row.
     if (event.key === "Enter" && event.target instanceof HTMLButtonElement) return;
+    if (paged && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      // ⌘Enter is the agent's, ⌥Enter a results page in a new page, Enter this page.
+      if (mod) {
+        const text = surface.query.trim();
+        if (text && onAgent) onAgent(text);
+      } else surface.submit(event.altKey);
+      return;
+    }
+    if (paged && event.key === "Escape") {
+      event.preventDefault();
+      onDismiss();
+      return;
+    }
     const numbered = mod && !event.shiftKey && !event.altKey ? Number(key) : NaN;
-    if (!context?.mini && numbered >= 1 && numbered <= destinations.length) {
+    if (!paged && !context?.mini && numbered >= 1 && numbered <= destinations.length) {
       event.preventDefault();
       onTool(destinations[numbered - 1]!.kind);
       return;
@@ -387,11 +416,11 @@
   data-native-clip={nativeClip}
   style:--inset={`${inset}px`}
 >
-  <div class="capsule" data-shortcut={surface.activeShortcut?.id}>
+  <div class="capsule" data-shortcut={surface.activeShortcut?.id} data-paged={paged}>
     <span class="lead" aria-hidden="true"
       >{#if lead.image}<FavIcon image={lead.image} tone={lead.tone} size={16} lit />{:else}<Icon
           icon={lead.icon}
-          size={20}
+          size={paged ? 16 : 20}
         />{/if}</span
     ><input
       bind:this={input}
@@ -441,55 +470,57 @@
           query={surface.answered}
           listId="launcher-results"
           busy={surface.pending}
-          variant="launcher"
+          variant={paged ? "field" : "launcher"}
+          dense={paged}
           bind:ref={list}
           onhover={surface.hover}
           onrun={surface.activate}
         />
         {#if surface.empty}<p class="empty">{m.panel_no_results()}</p>{/if}
+        {#if surface.error === "too_long"}<p class="note">{m.field_too_long()}</p>{/if}
       </div>
     </div>
 
-    <footer>
-      <div class="start" aria-live="polite">
-        {#if surface.captured}<span class="status"
-            >{m.launcher_captured({ title: surface.captured })}</span
-          >{:else if surface.notice === "opened"}<span class="status">{m.launcher_opened()}</span
-          >{:else if surface.notice === "copied"}<span class="status">{m.launcher_copied()}</span
-          >{:else if surface.notice === "answer"}<span class="status"
-            >{m.launcher_answer_copied()}</span
-          >{:else if surface.running}<span class="status">{m.panel_opening()}</span
-          >{:else if home && !context?.mini}
-          <div class="destinations" role="group" aria-label={m.launcher_destinations()}>
-            {#each destinations as destination (destination.kind)}
-              <button
+    {#if !paged}<footer>
+        <div class="start" aria-live="polite">
+          {#if surface.captured}<span class="status"
+              >{m.launcher_captured({ title: surface.captured })}</span
+            >{:else if surface.notice === "opened"}<span class="status">{m.launcher_opened()}</span
+            >{:else if surface.notice === "copied"}<span class="status">{m.launcher_copied()}</span
+            >{:else if surface.notice === "answer"}<span class="status"
+              >{m.launcher_answer_copied()}</span
+            >{:else if surface.running}<span class="status">{m.panel_opening()}</span
+            >{:else if home && !context?.mini}
+            <div class="destinations" role="group" aria-label={m.launcher_destinations()}>
+              {#each destinations as destination (destination.kind)}
+                <button
+                  type="button"
+                  class="chip"
+                  aria-keyshortcuts={destination.keys?.join("+")}
+                  onpointerdown={(event) => event.preventDefault()}
+                  onclick={() => onTool(destination.kind)}
+                  ><Icon icon={destination.icon} size={15} /><span>{destination.label}</span
+                  >{#if commandHeld && destination.keys}<kbd>{destination.keys.at(-1)}</kbd
+                    >{/if}</button
+                >
+              {/each}
+            </div>
+          {/if}
+        </div>
+        {#if row}<div class="actions">
+            <span class="primary">{primary}<kbd>↵</kbd></span>
+            {#if actions.length > 1}<span class="rule" aria-hidden="true"></span><button
                 type="button"
-                class="chip"
-                aria-keyshortcuts={destination.keys?.join("+")}
+                class="more"
+                aria-label={m.launcher_actions()}
+                aria-expanded={menu}
+                aria-haspopup="menu"
                 onpointerdown={(event) => event.preventDefault()}
-                onclick={() => onTool(destination.kind)}
-                ><Icon icon={destination.icon} size={15} /><span>{destination.label}</span
-                >{#if commandHeld && destination.keys}<kbd>{destination.keys.at(-1)}</kbd
-                  >{/if}</button
-              >
-            {/each}
-          </div>
-        {/if}
-      </div>
-      {#if row}<div class="actions">
-          <span class="primary">{primary}<kbd>↵</kbd></span>
-          {#if actions.length > 1}<span class="rule" aria-hidden="true"></span><button
-              type="button"
-              class="more"
-              aria-label={m.launcher_actions()}
-              aria-expanded={menu}
-              aria-haspopup="menu"
-              onpointerdown={(event) => event.preventDefault()}
-              onclick={() => (menu = !menu)}
-              >{m.launcher_actions()}<kbd>{MOD}</kbd><kbd>K</kbd></button
-            >{/if}
-        </div>{/if}
-    </footer>
+                onclick={() => (menu = !menu)}
+                >{m.launcher_actions()}<kbd>{MOD}</kbd><kbd>K</kbd></button
+              >{/if}
+          </div>{/if}
+      </footer>{/if}
 
     {#if menu}<LauncherActions
         {actions}
@@ -554,6 +585,13 @@
     color: var(--color-muted);
   }
 
+  .note {
+    margin: 0;
+    padding: 2px 12px 8px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+  }
+
   .lead {
     display: grid;
     place-items: center;
@@ -583,6 +621,18 @@
 
   input::selection {
     background: var(--color-fill-strong);
+  }
+
+  /* Over a page, the field is the desk's notch: its height and its words. */
+  .capsule[data-paged="true"] {
+    gap: 11px;
+    height: 52px;
+    padding: 0 18px;
+  }
+
+  .capsule[data-paged="true"] input {
+    font-size: 15px;
+    letter-spacing: -0.008em;
   }
 
   .sheet {

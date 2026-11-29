@@ -149,9 +149,9 @@
       : null,
   );
 
-  /** ⌘L edits a page's address in the launcher, which has room for what a
-   *  sidebar-wide field cannot show; a click edits it here. False where
-   *  there is no page to edit and the field takes the typing. */
+  /** A page's address is changed in the one field over the page, opened by
+   *  ⌘L or a click here; this field only shows it. False where there is no
+   *  page to edit and the field takes the typing itself. */
   function editInLauncher(): boolean {
     const tab = tabs.activeTab();
     const url = failedUrl ?? tab?.url;
@@ -371,6 +371,11 @@
         }}
         aria-invalid={failed || undefined}
         aria-describedby={failed ? "address-error" : undefined}
+        onmousedown={(event) => {
+          // A press opens the field over the page instead of editing here.
+          if (editing || finding || event.button !== 0) return;
+          if (editInLauncher()) event.preventDefault();
+        }}
         onfocus={beginEditing}
         onblur={endEditing}
         style:text-align={editing ? "start" : "center"}
