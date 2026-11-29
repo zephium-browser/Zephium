@@ -7,45 +7,50 @@ export type Box = { x: number; y: number; w: number; h: number };
 export type Layout = {
   /** The field's notch, narrowed so both top corners stay free. */
   notch: Notch;
-  /** The page's controls, each in its own round pane (a capsule when it
-   *  holds words), in the top corner beside the notch and level with the
-   *  field, the last nearest the corner. */
+  /** The page's controls in the top corner, level with the field, the last nearest the corner. */
   controls: Box[];
-  /** Where the sky meets the page. */
-  horizon: number;
-  /** The name, the sky's one large figure. */
-  mark: Box;
-  /** Where the line with the time and the date stands under the name, or
-   *  null without a clock. */
-  when: number | null;
+  /** The small name beside the notch's leading foot, or null where there is no room. */
+  mark: Box | null;
+  /** Where the time stands and how large, or null without a clock. */
+  time: { y: number; size: number } | null;
+  /** Where the date line stands, or null without one. */
+  line: number | null;
 };
 
-const NOTCH: Notch = { width: 640, height: 50, radius: 18, flare: 14 };
-const CORNER = 110;
-const CONTROL = { size: 32, gap: 6, inset: 14 };
-/** What two round controls take from the corner, which CORNER was set for. */
-const TWO_ROUND = CONTROL.inset + 2 * CONTROL.size + CONTROL.gap;
-/** The date's line, and what stands between the time, the name and it. */
-/** The line with the time and the date, and its distance under the name. */
-const WHEN = { gap: 16, height: 20 };
+const NOTCH: Notch = { width: 560, height: 52, radius: 20, flare: 16 };
+const CORNER = 80;
+const CONTROL = { size: 28, gap: 6, inset: 12 };
+const MARK = { height: 14, gap: 14, margin: 16 };
+const NARROW = 720;
+const LINE = { height: 18, gap: 6 };
 
-/** Everything on the page laid out from its size alone, so the sky that is
- *  cut and the things that stand in the cuts come from the same numbers in
- *  the same frame, and a resize can never draw one ahead of the other. */
+/** Everything on the page laid out from its size alone, so the ground that is
+ *  cut and what stands in the cut come from the same numbers in one frame. */
 export function layout(
   width: number,
   height: number,
   {
     controls,
     clock,
+    line,
     wordmark = true,
-  }: { controls: readonly number[]; clock: boolean; wordmark?: boolean },
+    field = NOTCH.height,
+  }: {
+    controls: readonly number[];
+    clock: boolean;
+    line: boolean;
+    wordmark?: boolean;
+    /** The field's own height: the notch grows down with its lines. */
+    field?: number;
+  },
 ): Layout {
-  // Both top corners stay clear of the notch's flare for the controls in
-  // one of them, so the field stays in the middle however wide they are.
   const reach = controls.reduce((sum, w) => sum + w + CONTROL.gap, CONTROL.inset - CONTROL.gap);
-  const corner = Math.max(CORNER, reach + CORNER - TWO_ROUND);
-  const notch = { ...NOTCH, width: Math.min(NOTCH.width, width - 2 * corner) };
+  const corner = Math.max(CORNER, reach + NOTCH.flare);
+  const notch = {
+    ...NOTCH,
+    width: Math.max(0, Math.min(NOTCH.width, width - 2 * corner)),
+    height: Math.max(NOTCH.height, Math.ceil(field)),
+  };
 
   const buttonY = Math.round((NOTCH.height - CONTROL.size) / 2);
   let right = width - CONTROL.inset;
@@ -58,23 +63,38 @@ export function layout(
     })
     .toReversed();
 
-  // The sky takes the top of the page. The name stands low in the open sky,
-  // where the clouds draw back toward the horizon, and the time and the
-  // date read on one line under it.
-  const horizon = Math.round(height * (height < 600 ? 0.62 : 0.6));
-  const markW = Math.round(Math.min(480, Math.max(260, width * 0.36)));
-  const markH = wordmark ? Math.ceil((markW * WORDMARK.height) / WORDMARK.width) : 0;
-  const clockGap = wordmark ? WHEN.gap : 0;
-  const group = markH + (clock ? clockGap + WHEN.height : 0);
-  const centre = NOTCH.height + (horizon - NOTCH.height) * 0.74;
-  const top = Math.max(NOTCH.height + 32, Math.round(centre - group / 2));
-  const mark = { x: Math.round((width - markW) / 2), y: top, w: markW, h: markH };
+  const markW = Math.round((MARK.height * WORDMARK.width) / WORDMARK.height);
+  const markX = Math.round((width - notch.width) / 2 - notch.flare - MARK.gap - markW);
+  const mark =
+    wordmark && notch.width > 0 && markX >= MARK.margin
+      ? { x: markX, y: Math.round((NOTCH.height - MARK.height) / 2), w: markW, h: MARK.height }
+      : null;
+
+  const size = width < NARROW ? 28 : 36;
+  const timeH = clock ? Math.round(size * 1.2) : 0;
+  const block = timeH + (clock && line ? LINE.gap : 0) + (line ? LINE.height : 0);
+  const top = Math.max(notch.height + 32, Math.round(height * 0.4 - block / 2));
 
   return {
     notch,
     controls: buttons,
-    horizon,
     mark,
-    when: clock ? top + markH + clockGap : null,
+    time: clock ? { y: top, size } : null,
+    line: line ? top + (clock ? timeH + LINE.gap : 0) : null,
+  };
+}
+
+/** One stack on the empty desk: its picture, and the two lines under it. */
+export const STACK = { width: 220, height: 148, step: 6, inset: 8, gap: 24, label: 44 } as const;
+
+/** How many stacks fit across the desk, and the row they stand in, centred at 42 % of its height. */
+export function deskRow(width: number, height: number, count: number) {
+  const fit = Math.floor((width - STACK.gap) / (STACK.width + STACK.gap));
+  const shown = Math.max(0, Math.min(3, count, fit));
+  const w = shown * STACK.width + Math.max(0, shown - 1) * STACK.gap;
+  const h = STACK.height + 2 * STACK.step + STACK.label;
+  return {
+    count: shown,
+    box: { x: Math.round((width - w) / 2), y: Math.round(height * 0.42 - h / 2), w, h },
   };
 }

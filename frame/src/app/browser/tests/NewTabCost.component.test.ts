@@ -1,4 +1,4 @@
-import { afterAll, expect, test, vi } from "vitest";
+import { afterAll, test, vi } from "vitest";
 import { commands, page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { createRawSnippet } from "svelte";
@@ -8,13 +8,11 @@ import { wakeupCounter } from "$shared/testing/idle";
 import { loadNewTab } from "$features/newtab";
 
 /**
- * What the sky costs: the WebKit processes' footprint at rest, frames through
- * a live resize, and what wakes the page at rest. Run once with the sky and
- * once without it, each in a fresh browser, and compare the files it writes
- * to node_modules/.cache:
+ * What the new tab costs: the WebKit processes' footprint at rest, frames
+ * through a live resize, and what wakes the page at rest. Run in a fresh
+ * browser and read the file it writes to node_modules/.cache:
  *
- *   VITE_NEWTAB_COST=sky pnpm vitest run --project component NewTabCost
- *   VITE_NEWTAB_COST=bare pnpm vitest run --project component NewTabCost
+ *   VITE_NEWTAB_COST=plain pnpm vitest run --project component NewTabCost
  */
 declare module "vitest/browser" {
   interface BrowserCommands {
@@ -23,14 +21,6 @@ declare module "vitest/browser" {
 }
 
 const mode = String(import.meta.env.VITE_NEWTAB_COST ?? "");
-vi.mock("$shared/sky", async (original) => {
-  const real = await original<Record<string, unknown>>();
-  if (import.meta.env.VITE_NEWTAB_COST !== "bare") return real;
-  return {
-    ...real,
-    SkyPrint: (await import("./StageStub.svelte")).default,
-  };
-});
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
@@ -67,12 +57,6 @@ test.skipIf(!mode)(
       oncustomize: () => {},
     });
     screen.container.style.cssText = "inline-size:1512px;block-size:945px";
-    if (mode === "sky")
-      await expect
-        .poll(() => screen.container.querySelector('.newtab[data-ready="true"]'), {
-          timeout: 8000,
-        })
-        .toBeTruthy();
     await rest(1500);
 
     // A live resize: a frame for every step of the pane's width.

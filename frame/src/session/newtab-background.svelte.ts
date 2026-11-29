@@ -1,14 +1,12 @@
 import { preferences } from "$domain/preferences";
 import { tabs } from "$domain/tabs";
 
-export type NewTabGround = "sky" | "image" | "plain";
+export type NewTabGround = "image" | "plain";
 
-/** What the new tab is drawn on: the person's choice, else plain under Home and the sky without it. */
+/** What the new tab is drawn on: a picture the person chose, else the plain
+ *  page. The sky it once was reads as plain. */
 export function newTabBackground(): NewTabGround {
-  const stored = preferences.chosen("ui.newtab-background")
-    ? preferences.value("ui.newtab-background")
-    : preferences.backgroundDefault(tabs.homeOn());
-  return stored === "image" || stored === "plain" ? stored : "sky";
+  return preferences.value("ui.newtab-background") === "image" ? "image" : "plain";
 }
 
 // Only a failed local display is session state. The choice stays in Rust.

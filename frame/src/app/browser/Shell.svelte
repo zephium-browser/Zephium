@@ -12,13 +12,11 @@
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
-  import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
   import { controlTarget } from "$session/control-reveal.svelte";
   import { settle } from "$domain/operations";
   import type { ControlNeedsSession } from "$domain/control";
   const loadControlNeeds = () =>
     import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
-  import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
@@ -697,14 +695,10 @@
   let newTabShown = $derived.by(() => {
     const tab = tabs.activeTab();
     if (!tab || tab.url || (tab.content ?? "web") !== "web") return false;
-    // A first load that failed stands in the pane instead, and the sky's
-    // glass over the window would wash it out.
+    // A first load that failed stands in the pane instead.
     if (failedPane(tab)) return false;
     return browserPage.currentPage() === null && (!tab.loading || newTabLoad === tab.id);
   });
-  // Beside a new tab the window, whatever it is made of, takes on the
-  // sky's light; it gives it back as a page arrives.
-  let skyShown = $derived(newTabShown && newTabBackground() === "sky");
 
   $effect(() => {
     const tab = tabs.activeTab();
@@ -897,7 +891,6 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   <Sidebar
     >{#snippet browserBody(compact)}
       {#if compact && besideRail}

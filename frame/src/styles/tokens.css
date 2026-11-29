@@ -69,6 +69,7 @@
   --shadow-card: none;
 
   --newtab-image-dim: rgb(0 0 0 / 35%);
+  --newtab-image-ink: rgb(255 255 255);
   --color-border: rgb(255 255 255 / 0.07);
   --color-border-strong: rgb(255 255 255 / 0.13);
 
