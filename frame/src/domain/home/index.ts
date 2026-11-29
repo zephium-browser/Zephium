@@ -5,7 +5,12 @@ export { fromSnapshot } from "./admit";
 export type {
   Also,
   Day,
+  Destination,
   Entry,
+  Fact,
+  Glance,
+  MapKind,
+  MapSearch,
   HomeModel,
   Inside,
   Opened,
@@ -16,3 +21,9 @@ export type {
   Row,
   Search,
 } from "./model";
+export type { Run } from "./reading";
+export type { MapDestination } from "./wire";
+/** Map code, fetched the first time native names destinations; `start` joins it to Home. */
+export const loadMaps = () => import("./maps.svelte");
+export type HomeMaps = Awaited<ReturnType<typeof loadMaps>>;
+export type { ReadingState } from "./maps.svelte";

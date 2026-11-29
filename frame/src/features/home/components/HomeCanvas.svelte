@@ -50,6 +50,8 @@
   import SiteNode from "./nodes/SiteNode.svelte";
   import AgentLazy from "./nodes/AgentLazy.svelte";
   import HoverCard from "./HoverCard.svelte";
+  import MapLazy from "./map/MapLazy.svelte";
+  import type { MapHost } from "../lib/map/host.svelte";
 
   let {
     home,
@@ -75,11 +77,14 @@
     onready,
     placements = null,
     elements = null,
+    map = null,
   }: {
     home: HomeModel;
     placements?: DeskPlacements | null;
     /** Where what the person put on the desk is read from; absent, only its heads stand. */
     elements?: ElementSources | null;
+    /** Holds what the map searches drawn here show: their card, look and fold. */
+    map?: MapHost | null;
     /** The requests to the agent on this desk, set among the searches by when they were asked. */
     agents?: readonly AgentRequest[];
     reviewAsk?: boolean;
@@ -134,6 +139,8 @@
     day: DayMark,
     lines: Lines,
     element: ElementNode,
+    map: MapLazy,
+    chip: MapLazy,
     // The agent's nodes are fetched only once a request to it is drawn.
     agent: AgentLazy,
     part: AgentLazy,
@@ -176,6 +183,7 @@
       placement: (thing) => placements?.position(thing),
       elements: placements?.things ?? [],
       drawnHeight: (element) => heights.get(element),
+      ...(map ? { map: { birth: map.birth, expanded: map.expanded } } : {}),
     }),
   );
   const geometry = canvasGeometry((kind) =>
@@ -878,8 +886,17 @@
       return elements;
     },
     measure,
+    get map() {
+      return map;
+    },
   };
   setContext(homeTop, top);
+  $effect(() => {
+    const host = map;
+    if (!host) return;
+    host.focusWith((id) => camera?.focus(id));
+    return () => host.focusWith(null);
+  });
 </script>
 
 <svelte:window onkeydowncapture={editKeys} />

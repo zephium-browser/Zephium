@@ -40,6 +40,7 @@
       open: stage.open ?? [],
       lead: stage.lead ?? null,
       marked: stage.marked ?? null,
+      ...(stage.map ? { map: { birth: stage.map.birth, expanded: stage.map.expanded } } : {}),
       placement: (thing) => {
         const key = deskThingKey(thing);
         if (tidying.has(key)) return undefined;
@@ -141,7 +142,16 @@
     settling: () => false,
     elements: null,
     measure: () => {},
+    get map() {
+      return stage.map;
+    },
   };
+  $effect(() => {
+    const host = stage.map;
+    if (!host) return;
+    host.focusWith(focus);
+    return () => host.focusWith(null);
+  });
   const groups = $derived.by(() =>
     [stage.home.today, ...stage.home.earlier].flatMap((day) =>
       day.entries.flatMap((entry): CanvasSearchGroup[] => {

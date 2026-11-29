@@ -11,7 +11,7 @@ import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
 import { tabs } from "$domain/tabs";
 import { desks } from "$domain/desks";
-import { model as project, rootPage, type Local } from "./admit";
+import { admitsMaps, model as project, rootPage, type Local } from "./admit";
 import { HomeFeed, type FeedState } from "./feed";
 import type { HomeModel, Refusal } from "./model";
 
@@ -30,6 +30,9 @@ const waiting = new SvelteSet<string>();
 const refused = new SvelteMap<string, Refusal>();
 let users = 0;
 let stopScope: (() => void) | null = null;
+const releases: (() => void)[] = [];
+/** Lets go of what is held beside the feed once the last host lets Home go. */
+export const whenReleased = (release: () => void) => void releases.push(release);
 
 /** A waiting mark yields to the first change that answers for its entry, or to the map's end. */
 function settleWaits(touched: HomeMapChangedV1_Serialize | null) {
@@ -99,6 +102,7 @@ export function retain(): () => void {
     stopScope?.();
     stopScope = null;
     homeFeed.stop();
+    for (const release of releases) release();
     unfolded.clear();
     waiting.clear();
     refused.clear();
@@ -120,7 +124,19 @@ const local: Local = {
     return tabMap;
   },
 };
-const drawn: HomeModel = $derived(project(feed.searches, feed.maps, local, now, feed.desk));
+// Maps are admitted by code fetched the first time native names destinations.
+let mapsAdmitted = $state(admitsMaps());
+/** The fetched map code is in: maps are drawn from here on. */
+export const mapsArrived = () => {
+  mapsAdmitted = admitsMaps();
+};
+/** Native names destinations, so Home draws maps and needs their code. */
+export const wantsMaps = () =>
+  feed.searches.some((search) => !!search.map && "destinations" in search);
+const drawn: HomeModel = $derived.by(() => {
+  void mapsAdmitted;
+  return project(feed.searches, feed.maps, local, now, feed.desk);
+});
 
 export const model = () => drawn;
 export const emptyModel = (): HomeModel => ({
@@ -130,7 +146,7 @@ export const emptyModel = (): HomeModel => ({
 export const matches = (profile: string, space: string, desk: string | null) =>
   feed.scope?.profile === profile && feed.scope.space === space && (feed.desk?.id ?? null) === desk;
 /** The first answer for this scope has come back. */
-export const ready = () => feed.scope !== null;
+export const ready = () => feed.scope !== null && (mapsAdmitted || !wantsMaps());
 
 export const deskId = () => feed.desk?.id ?? null;
 export const savedRoot = (search: string) =>
@@ -152,7 +168,8 @@ export const searchMark = (search: string) =>
 const reasonOf = (reason: OperationReason | undefined): Refused =>
   reason === "item_limit_reached" ? "busy" : reason === "home_search_unknown" ? "gone" : "failed";
 
-async function run(
+/** Settles a request Home made, as the person is told: null when it went through. */
+export async function run(
   admission: ReturnType<typeof commands.homeOpenResults>,
 ): Promise<Refused | null> {
   const scope = feed.scope;

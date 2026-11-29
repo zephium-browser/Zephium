@@ -1,0 +1,300 @@
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import type { Destination, Entry, HomeMaps, MapSearch } from "$domain/home";
+import type { HomeIntent } from "../intent";
+import { CARD, due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
+import { folds, touch, touchedAt } from "./fold";
+import type { MapBirth, SubItem } from "./layout";
+import { Births } from "./stations";
+
+export type MapHostPorts = {
+  entries: () => readonly Entry[];
+  intent: (intent: HomeIntent) => void;
+  /** The room the desk has across, for a map's rows at birth. */
+  width: () => number;
+  /** The person can ask the agent about what they chose. */
+  canAsk: () => boolean;
+  domain: HomeMaps;
+};
+
+const keyOf = (search: string, id: string) => `${search}/${id}`;
+
+/**
+ * What a desk's maps share with the layer over them: the hover card and its
+ * timing, the quick look, the selection to ask about, which maps are folded,
+ * and the rows each map was born with. One per desk frame.
+ */
+export class MapHost {
+  card = $state.raw<CardState>(IDLE);
+  /** The quick look open, by destination. */
+  look = $state.raw<{ search: string; id: string } | null>(null);
+  readonly selected = new SvelteSet<string>();
+  readonly expanded = new SvelteSet<string>();
+  readonly folded = new SvelteSet<string>();
+  readonly folding = new SvelteSet<string>();
+  readonly unfolding = new SvelteSet<string>();
+  /** The map the pointer is on. */
+  pointer = $state<string | null>(null);
+  /** The destination a page came back from, to mark as it is shown. */
+  marked = $state.raw<{ search: string; entry: string } | null>(null);
+  private readonly births = new Births();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private prefetching: ReturnType<typeof setTimeout> | undefined;
+  private focuser: ((stop: string) => void) | null = null;
+  private readonly opened = Date.now();
+  private readonly settling = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+
+  /** What only maps need of Home: readings and the ways a destination opens. */
+  readonly domain: HomeMaps;
+
+  constructor(private readonly ports: MapHostPorts) {
+    this.domain = ports.domain;
+  }
+
+  /** The rows a map's stations hold, chosen once, when its destinations first arrive. */
+  birth = (search: MapSearch): MapBirth => this.births.of(search, this.ports.width());
+
+  canAsk = () => this.ports.canAsk();
+
+  find(search: string, id: string): { map: MapSearch; destination: Destination } | null {
+    const map = this.ports.entries().find((one) => one.id === search);
+    if (map?.kind !== "map") return null;
+    const destination = map.destinations.find((one) => one.id === id);
+    return destination ? { map, destination } : null;
+  }
+
+  /** The canvas that draws the maps hands over how its keyboard moves to a stop. */
+  focusWith(focus: ((stop: string) => void) | null) {
+    this.focuser = focus;
+  }
+
+  go(stop: string) {
+    this.focuser?.(stop);
+  }
+
+  touch(search: string) {
+    touch(search);
+  }
+
+  private send(event: CardEvent) {
+    const before = shownNode(this.card);
+    this.card = step(this.card, event, performance.now());
+    clearTimeout(this.timer);
+    const wake = due(this.card);
+    if (wake !== null)
+      this.timer = setTimeout(
+        () => this.send({ kind: "tick" }),
+        Math.max(0, wake - performance.now()),
+      );
+    const after = shownNode(this.card);
+    if (after === before) return;
+    clearTimeout(this.prefetching);
+    if (after) {
+      const [search, id] = split(after);
+      this.prefetching = setTimeout(() => void this.domain.read(search, id, true), CARD.prefetch);
+    }
+  }
+
+  enter(search: string, id: string) {
+    this.send({ kind: "enter", node: keyOf(search, id) });
+  }
+
+  /** Shows a destination's card at once: asked for, not rested on. */
+  show(search: string, id: string) {
+    this.send({ kind: "show", node: keyOf(search, id) });
+  }
+
+  leave(search: string, id: string, at?: { x: number; y: number }) {
+    this.send({ kind: "leave", node: keyOf(search, id), ...(at ? { at } : {}) });
+  }
+
+  onCard(inside: boolean) {
+    this.send({ kind: "card", inside });
+  }
+
+  move(at: { x: number; y: number }, card: DOMRect | null) {
+    if (this.card.mode === "leaving") this.send({ kind: "move", at, card });
+  }
+
+  hide() {
+    if (this.card.mode !== "idle") this.send({ kind: "hide" });
+  }
+
+  /** The card on show, by its destination. */
+  shown(): { search: string; id: string } | null {
+    const node = shownNode(this.card);
+    if (!node) return null;
+    const [search, id] = split(node);
+    return { search, id };
+  }
+
+  toggleLook(search: string, id: string) {
+    const open = this.look;
+    if (open?.search === search && open.id === id) return this.closeLook();
+    this.hide();
+    this.touch(search);
+    this.look = { search, id };
+    void this.domain.read(search, id);
+  }
+
+  closeLook() {
+    const open = this.look;
+    if (!open) return;
+    this.look = null;
+    this.domain.letGoReading(open.search, open.id);
+  }
+
+  open(search: string, id: string, background = false) {
+    this.touch(search);
+    this.ports.intent({ kind: "destination", search, id, background });
+  }
+
+  openSub(search: string, sub: SubItem, background = false) {
+    this.touch(search);
+    if (sub.target.kind === "row") this.ports.intent({ kind: "row", search, row: sub.target.row });
+    else
+      this.ports.intent({
+        kind: "sub",
+        search,
+        id: sub.target.id,
+        sub: sub.target.sub,
+        background,
+      });
+  }
+
+  keep(search: string, id: string) {
+    this.touch(search);
+    this.ports.intent({ kind: "keep", search, id });
+  }
+
+  /** Asks about what is chosen on this map, or the one in hand when nothing is. */
+  ask(search: string, id?: string) {
+    if (!this.canAsk()) return;
+    const prefix = `d:${search}/`;
+    const chosen = [...this.selected].filter((stop) => stop.startsWith(prefix));
+    const ids = chosen.length ? chosen.map((stop) => stop.slice(prefix.length)) : id ? [id] : [];
+    this.ports.intent({ kind: "ask", search, ids });
+  }
+
+  /** Adds a destination to what is chosen for Ask; another map's choice is let go. */
+  select(stop: string, search: string) {
+    for (const one of [...this.selected])
+      if (!one.startsWith(`d:${search}/`)) this.selected.delete(one);
+    this.selected.add(stop);
+  }
+
+  /** Esc, one step at a time: the card, then the quick look, then the choice. False when nothing was open. */
+  back(): boolean {
+    if (this.look) {
+      this.closeLook();
+      return true;
+    }
+    if (this.card.mode !== "idle") {
+      this.hide();
+      return true;
+    }
+    if (this.selected.size) {
+      this.selected.clear();
+      return true;
+    }
+    return false;
+  }
+
+  expand(search: string, id: string, open?: boolean) {
+    const key = keyOf(search, id);
+    const want = open ?? !this.expanded.has(key);
+    if (want === this.expanded.has(key)) return false;
+    if (want) this.expanded.add(key);
+    else this.expanded.delete(key);
+    this.touch(search);
+    return true;
+  }
+
+  /** Whether the person has this map in hand, so it must not fold under them. */
+  held(search: string, front: string | null): boolean {
+    if (this.pointer === search || this.look?.search === search) return true;
+    if (this.shown()?.search === search) return true;
+    if (!front) return false;
+    const map = this.ports.entries().find((one) => one.id === search);
+    return map?.kind === "map" && map.pages.some((page) => page.tab === front);
+  }
+
+  /**
+   * Folds every map the fold rule says to, the newest last. `started` gives
+   * when each entry was asked; `front` is the page in front, if any.
+   */
+  sweep(started: (entry: Entry) => number, front: string | null) {
+    const entries = this.ports.entries();
+    let newer: number | null = null;
+    for (const entry of entries) {
+      const at = started(entry);
+      if (entry.kind === "map" && !this.folded.has(entry.id) && !this.folding.has(entry.id)) {
+        const held = touchedAt(entry.id);
+        const touched = Math.max(held ?? 0, at);
+        if (held === undefined) touch(entry.id, touched);
+        if (
+          folds({
+            folded: false,
+            touched,
+            newer,
+            opened: this.opened,
+            held: this.held(entry.id, front),
+          })
+        )
+          this.fold(entry.id);
+      }
+      newer = Math.max(newer ?? -Infinity, at);
+    }
+  }
+
+  /** Folds a map: its nodes contract first, then it stands as a chip. */
+  fold(search: string) {
+    if (this.folded.has(search) || this.folding.has(search)) return;
+    if (this.look?.search === search) this.closeLook();
+    if (this.shown()?.search === search) this.hide();
+    this.unfolding.delete(search);
+    this.folding.add(search);
+    clearTimeout(this.settling.get(search));
+    this.settling.set(
+      search,
+      setTimeout(() => this.settleFold(search), 900),
+    );
+  }
+
+  /** The map's contraction has played; it stands as a chip now. */
+  settleFold(search: string) {
+    clearTimeout(this.settling.get(search));
+    this.settling.delete(search);
+    if (!this.folding.delete(search)) return;
+    this.folded.add(search);
+  }
+
+  unfold(search: string) {
+    this.touch(search);
+    this.folding.delete(search);
+    if (!this.folded.delete(search)) return;
+    this.unfolding.add(search);
+  }
+
+  unfolded(search: string) {
+    this.unfolding.delete(search);
+  }
+
+  /** Whether a map is drawn open: unfolded, or still contracting. */
+  isOpen(search: string) {
+    return !this.folded.has(search);
+  }
+
+  dispose() {
+    clearTimeout(this.timer);
+    clearTimeout(this.prefetching);
+    for (const timer of this.settling.values()) clearTimeout(timer);
+    this.settling.clear();
+    this.card = IDLE;
+    this.look = null;
+  }
+}
+
+function split(key: string): [string, string] {
+  const at = key.indexOf("/");
+  return [key.slice(0, at), key.slice(at + 1)];
+}

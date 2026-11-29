@@ -1,0 +1,218 @@
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-svelte";
+import "$styles/global.css";
+import { init as showing } from "$session/home-show.svelte";
+import { opened } from "$shared/testing/home-wire";
+import {
+  dest,
+  glanced,
+  glanceFailed,
+  mapSearchWire,
+  reading,
+  readingEvent,
+  TIDES,
+} from "$shared/testing/map-wire";
+import HomeFrame from "../components/HomeFrame.svelte";
+
+const harness = vi.hoisted(() => ({
+  searches: [] as unknown[],
+  calls: [] as unknown[][],
+}));
+
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockBindings } = await import("$shared/testing/bindings");
+  const { snapshot } = await import("$shared/testing/home-wire");
+  const call =
+    (name: string, answer: unknown = { accepted: true, refusal: null }) =>
+    async (...args: unknown[]) => {
+      harness.calls.push([name, ...args]);
+      return answer as never;
+    };
+  return mockBindings({
+    workReleaseMemory: async () => true,
+    homeSnapshot: async () => snapshot(harness.searches as never) as never,
+    homeOpenTarget: call("open"),
+    homeOpenResults: call("results"),
+    homeFocusSearch: call("focus"),
+    homeForgetSearch: call("forget"),
+    ...({
+      homeOpenTargetBehind: call("behind"),
+      homeMapRead: call("read"),
+      homeMapReadingImage: call("image", null),
+      homeKeepDestination: call("keep"),
+    } as object),
+  });
+});
+vi.mock("$domain/operations", async (actual) => ({
+  ...(await actual<object>()),
+  settle: vi.fn(async (pending: Promise<unknown>) => {
+    await pending;
+    return { outcome: "applied", disposition: null };
+  }),
+}));
+vi.mock("$domain/tabs", () => ({
+  tabs: {
+    profile: () => ({ id: "profile-a" }),
+    activeSpaceId: () => "space-a",
+    activeId: () => null,
+    tabs: () => [{ id: "t1", title: "NOAA", url: "https://noaa.gov/" }],
+    activate: (id: string) => harness.calls.push(["activate", id]),
+  },
+}));
+
+beforeAll(async () => {
+  await showing();
+});
+beforeEach(() => {
+  harness.searches = [];
+  harness.calls = [];
+});
+afterEach(() => cleanup());
+
+const NOW = Date.now();
+const READING_EVENT = "zephium:home-map-reading";
+const stop = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(id)}"]`);
+const d = (id: string, search = "q-tides") => `d:${search}/${id}`;
+const named = (name: string) => harness.calls.filter((call) => call[0] === name);
+const card = () => document.querySelector<HTMLElement>(".map-layer .card");
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+async function mount(searches: unknown[]) {
+  harness.searches = searches;
+  await page.viewport(1440, 900);
+  const screen = await render(HomeFrame, {});
+  await expect
+    .poll(() => document.querySelector("[data-canvas-stop]"), { timeout: 10_000 })
+    .toBeTruthy();
+  return screen;
+}
+
+const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
+  mapSearchWire({
+    at: NOW,
+    list: TIDES,
+    glances: [
+      glanced(3, "noaa", { text: "Tide predictions and water levels for every station." }),
+      glanced(4, "britannica", {
+        facts: [{ type: "date", which: "published", date: "2026-03-04" }],
+      }),
+      glanceFailed(5, "khan", "unreadable"),
+      glanced(6, "yt1", { picture: true, facts: [{ type: "duration", seconds: 754 }] }),
+    ],
+    marks: TIDES.map((_, n) => (n === 3 ? { picture: "zephium-image://yt1" } : {})),
+    ...shape,
+  });
+
+test("destinations draw their states and screen reader names", async () => {
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  const lead = stop(d("noaa"))!;
+  expect(lead.classList.contains("lead")).toBe(true);
+  expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
+  expect(lead.querySelector(".dot")).not.toBeNull();
+  expect(lead.textContent).toContain("Tide predictions and water levels");
+  expect(stop(d("khan"))!.textContent).toContain("No preview");
+  expect(stop(d("britannica"))!.getAttribute("aria-label")).toBe(
+    "Tide | Definition, causes and types, Britannica, Article",
+  );
+  const columns = [...document.querySelectorAll('[role="group"]')].map((one) =>
+    one.getAttribute("aria-label"),
+  );
+  expect(columns.some((name) => name && /video/iu.test(name))).toBe(true);
+  expect(document.querySelectorAll(".destination")).toHaveLength(TIDES.length);
+});
+
+test("a map still reading says so and a failed one offers its way on", async () => {
+  await mount([mapSearchWire({ at: NOW, reading: true, live: true })]);
+  await expect
+    .poll(() => stop("s:q-tides")?.closest(".map")?.textContent ?? "")
+    .toContain("Reading Google");
+  cleanup();
+  await mount([mapSearchWire({ at: NOW, reading: true, failure: "challenge" })]);
+  const root = stop("s:q-tides")!.closest(".map")!;
+  expect(root.textContent).toContain("wants to check you’re a person");
+  const button = [...root.querySelectorAll("button")].find((one) =>
+    one.textContent?.includes("Open results"),
+  );
+  expect(button).toBeDefined();
+  button!.click();
+  await expect.poll(() => named("results").length).toBe(1);
+});
+
+test("the card waits for the pointer to rest, then follows it across", async () => {
+  await mount([settled()]);
+  await userEvent.hover(stop(d("britannica"))!);
+  await wait(120);
+  expect(card()).toBeNull();
+  await expect.poll(card, { timeout: 1000 }).not.toBeNull();
+  expect(card()!.getAttribute("aria-label")).toBe("About Tide | Definition, causes and types");
+  await userEvent.hover(stop(d("khan"))!);
+  await expect
+    .poll(() => card()?.getAttribute("aria-label"), { timeout: 200 })
+    .toBe("About Tides explained");
+  await userEvent.hover(document.body, { position: { x: 4, y: 880 } });
+  await expect.poll(card, { timeout: 1000 }).toBeNull();
+});
+
+test("Space opens a quick look of the reading and closes it again; Enter opens the page", async () => {
+  await mount([settled()]);
+  const node = stop(d("britannica"))!;
+  node.focus();
+  await userEvent.keyboard(" ");
+  await expect.poll(() => named("read").length).toBe(1);
+  await expect.poll(dialog).not.toBeNull();
+  window.dispatchEvent(
+    new CustomEvent(READING_EVENT, {
+      detail: readingEvent("q-tides", "britannica", reading()),
+    }),
+  );
+  await expect.poll(() => dialog()?.querySelector(".reading h2")?.textContent).toBe("The pull");
+  await userEvent.keyboard(" ");
+  await expect.poll(dialog).toBeNull();
+  stop(d("britannica"))!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => named("open").at(-1))
+    .toEqual(["open", "q-tides", 0, { kind: "destination", id: "britannica" }]);
+});
+
+test("a quick look that cannot be read says so and still opens the page", async () => {
+  await mount([settled()]);
+  stop(d("nasa"))!.focus();
+  await userEvent.keyboard(" ");
+  await expect.poll(dialog).not.toBeNull();
+  window.dispatchEvent(
+    new CustomEvent(READING_EVENT, {
+      detail: readingEvent("q-tides", "nasa", null, "unreadable"),
+    }),
+  );
+  await expect.poll(() => dialog()?.textContent ?? "").toContain("can’t be shown here");
+});
+
+test("an open destination comes to the front instead of opening twice", async () => {
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  stop(d("noaa"))!.click();
+  await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
+  expect(named("open")).toHaveLength(0);
+});
+
+test("an older map folds to a chip under a newer search and unfolds when asked", async () => {
+  // Touches last the document's life, so this map is one no earlier test has touched.
+  const older = settled({ id: "q-old", at: NOW - 60_000 });
+  const newer = mapSearchWire({
+    id: "q-moon",
+    text: "moon phases",
+    at: NOW,
+    list: [dest("moon", 0, { official: true })],
+  });
+  await mount([newer, older]);
+  await expect
+    .poll(() => stop("s:q-old")?.getAttribute("aria-label"), { timeout: 3000 })
+    .toBe("how tides work, folded map. Open to unfold.");
+  const chip = stop("s:q-old")!;
+  expect(stop(d("noaa", "q-old"))).toBeNull();
+  chip.click();
+  await expect.poll(() => stop(d("noaa", "q-old")), { timeout: 3000 }).not.toBeNull();
+});

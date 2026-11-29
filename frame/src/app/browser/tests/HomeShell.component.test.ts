@@ -11,6 +11,7 @@ import { tabs } from "$domain/tabs";
 import { init as showing } from "$session/home-show.svelte";
 import * as sidebar from "$session/sidebar-mode.svelte";
 import * as fixture from "$shared/testing/home-scenes";
+import { glanced, glanceFailed, mapSearchWire, TIDES } from "$shared/testing/map-wire";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
@@ -527,10 +528,39 @@ for (const theme of ["light", "dark"])
       tabs.dispose();
       surface.dispose();
 
-      await open({ home: false, tabs: TABS.map((tab) => ({ ...tab, home: false })) });
+      native.searches = [
+        mapSearchWire({
+          list: TIDES,
+          glances: [
+            glanced(3, "noaa", { text: "Tide predictions and water levels for every station." }),
+            glanced(4, "britannica", {
+              text: "Tide, any of the cyclic deformations of one astronomical body.",
+              facts: [{ type: "date", which: "published", date: "2026-03-04" }],
+            }),
+            glanceFailed(5, "khan", "unreadable"),
+            glanced(6, "yt1", { facts: [{ type: "duration", seconds: 754 }] }),
+          ],
+        }),
+      ];
+      screen = await open();
+      const node = () =>
+        document.querySelector<HTMLElement>('[data-canvas-stop="d:q-tides/britannica"]');
+      await expect.poll(node, { timeout: 10_000 }).not.toBeNull();
+      expect(document.querySelectorAll(".map .destination")).toHaveLength(TIDES.length);
+      await picture("map-search", theme, width, height);
+      await userEvent.hover(node()!);
       await expect
-        .poll(() => document.querySelector('[aria-label="Switch between Browse and Work"]'))
-        .not.toBeNull();
+        .poll(() => document.querySelector(".map-layer .card")?.getAttribute("aria-label"))
+        .toBe("About Tide | Definition, causes and types");
+      await picture("map-card", theme, width, height);
+      screen.unmount();
+      tabs.dispose();
+      surface.dispose();
+
+      // Classic draws today's new tab with no mode switch.
+      await open({ home: false, tabs: TABS.map((tab) => ({ ...tab, home: false })) });
+      await expect.poll(() => one("[data-zephium-new-tab]").length).toBe(1);
+      expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
       await picture("classic", theme, width, height);
     }, 60_000);
   }

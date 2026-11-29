@@ -6,6 +6,7 @@ import type { DeskElement, SearchMark } from "$domain/desks";
 import type { NoteSession } from "$domain/notes";
 import type { OwnedObjects } from "$domain/resources";
 import type { HomeIntent } from "./intent";
+import type { MapHost } from "./map/host.svelte";
 
 /**
  * What the agent made, as drawn by what owns its kinds: its face on the desk,
@@ -66,4 +67,6 @@ export type HomeTop = {
   elements: ElementSources | null;
   /** How tall a thing put on the desk drew itself. */
   measure(element: string, height: number): void;
+  /** What the desk's maps share: their card, quick look, choice and folding. */
+  map?: MapHost | null;
 };

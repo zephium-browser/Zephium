@@ -4,7 +4,17 @@ import { wayOn } from "./agent";
 import { bounds, overlaps, snap, type Direction, type FocusStop, type Point } from "$shared/canvas";
 import { deskThingKey, type DeskElement, type DeskPlacement, type DeskThing } from "$domain/desks";
 import type { MapNetwork } from "$shared/ipc/bindings";
-import type { Also, Entry, Inside, Opened, Place, ResultsPage, Row, Search } from "$domain/home";
+import type {
+  Also,
+  Entry,
+  Inside,
+  MapSearch,
+  Opened,
+  Place,
+  ResultsPage,
+  Row,
+  Search,
+} from "$domain/home";
 import {
   live,
   type AgentAsk,
@@ -17,6 +27,8 @@ import {
 import { ELEMENT } from "./elements";
 import { fan, gather, row, type Kid, type Line, type LineState } from "./fan";
 import type { HomeIntent } from "./intent";
+import { mapKeys } from "./map/keys";
+import { mapLayout, type MapBirth, type MapLaid, type MapPiece } from "./map/layout";
 
 /** Every size a node is drawn at. The nodes read these, so the layout is the drawing. */
 export const SIZE = {
@@ -115,7 +127,9 @@ export type HomeNode =
   | { kind: "ask"; id: string; box: Box; request: AgentRequest; ask: AgentAsk; review: boolean }
   | { kind: "way"; id: string; box: Box; request: AgentRequest }
   | { kind: "agentFolded"; id: string; box: Box; request: AgentRequest; day: string }
-  | { kind: "element"; id: string; box: Box; element: DeskElement };
+  | { kind: "element"; id: string; box: Box; element: DeskElement }
+  | { kind: "map"; id: string; box: Box; search: MapSearch; laid: MapLaid }
+  | { kind: "chip"; id: string; box: Box; search: MapSearch; day: string };
 
 /** A request to the agent as the desk lays it, among the searches. */
 type AgentEntry = { kind: "agent"; id: string; at: number; request: AgentRequest };
@@ -191,6 +205,8 @@ export type View = {
   elements?: readonly DeskElement[];
   /** How tall a thing put on the desk was last drawn, once it has been. */
   drawnHeight?: (element: string) => number | undefined;
+  /** Each map's rows from its birth, and the destinations showing their subpages, by `search/id`. */
+  map?: { birth: (search: MapSearch) => MapBirth; expanded: ReadonlySet<string> };
 };
 
 /** The strip a thing is held by: its kind and its name. */
@@ -1047,8 +1063,90 @@ function laidAgent(entry: AgentEntry, top: number, day: string, view: View): Lan
 const isFolded = (entry: DeskEntry, view: View) =>
   entry.kind === "address" || !view.open.includes(entry.id);
 
+const NO_EXPANDED: ReadonlySet<string> = new Set();
+
+function mapActivate(search: string, piece: MapPiece): Activate {
+  if (piece.kind === "destination")
+    return { kind: "destination", search, id: piece.destination.id };
+  if (piece.kind === "more")
+    return { kind: "mapCard", search, id: piece.parent.slice(piece.parent.indexOf("/") + 1) };
+  const target = piece.sub.target;
+  return target.kind === "row"
+    ? { kind: "row", search, row: target.row }
+    : { kind: "sub", search, id: target.id, sub: target.sub };
+}
+
+/** A search drawn as its map: one node holding the whole drawing, and a stop for each place on it. */
+function mapLane(search: MapSearch, top: number, day: string, view: View): Lane {
+  if (isFolded(search, view)) {
+    const node: HomeNode = {
+      kind: "chip",
+      id: `c:${search.id}`,
+      box: { x: 0, y: top, ...SIZE.folded },
+      search,
+      day,
+    };
+    return single(node, `s:${search.id}`, { kind: "unfold", search: search.id });
+  }
+  const laid = mapLayout(
+    search,
+    view.map?.birth(search) ?? { rows: 3 },
+    view.map?.expanded ?? NO_EXPANDED,
+  );
+  const id = `m:${search.id}`;
+  const box = { x: 0, y: top, width: laid.width, height: laid.height };
+  const at = (rect: Box): Box => ({ ...rect, y: rect.y + top });
+  const keys = mapKeys(laid);
+  const moves = (stop: string): Stop["moves"] => {
+    const { up, down, left, right } = keys.get(stop) ?? {};
+    return {
+      ...(up ? { up } : {}),
+      ...(down ? { down } : {}),
+      ...(left ? { left } : {}),
+      ...(right ? { right } : {}),
+    };
+  };
+  const stops: Stop[] = [
+    {
+      id: laid.head,
+      rect: at(laid.root),
+      node: id,
+      activate: { kind: "results", search: search.id },
+      moves: moves(laid.head),
+    },
+    ...laid.pieces.map((piece) => ({
+      id: piece.stop,
+      rect: at(piece.box),
+      node: id,
+      activate: mapActivate(search.id, piece),
+      moves: moves(piece.stop),
+    })),
+  ];
+  const marked =
+    view.marked?.search === search.id
+      ? laid.pieces.find(
+          (piece) =>
+            (piece.kind === "destination" && piece.destination.id === view.marked!.entry) ||
+            (piece.kind === "sub" &&
+              (piece.sub.target.kind === "row"
+                ? piece.sub.target.row
+                : `${piece.sub.target.id}:${piece.sub.target.sub}`) === view.marked!.entry),
+        )
+      : undefined;
+  return {
+    nodes: [{ kind: "map", id, box, search, laid }],
+    stops,
+    lines: [],
+    parents: [],
+    first: marked?.stop ?? null,
+    head: at(laid.root),
+    reach: box,
+  };
+}
+
 function laidEntry(entry: DeskEntry, top: number, day: string, view: View): Lane {
   if (entry.kind === "agent") return laidAgent(entry, top, day, view);
+  if (entry.kind === "map") return mapLane(entry, top, day, view);
   if (entry.kind === "address") {
     const id = `t:${entry.id}`;
     return single({ kind: "address", id, box: { x: 0, y: top, ...SIZE.address }, entry }, id, {
@@ -1222,6 +1320,11 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     const stop = byId.get(id)!;
     if (index > 0) stop.moves.up ??= roots[index - 1]!;
     if (index < roots.length - 1) stop.moves.down ??= roots[index + 1]!;
+    // A folded map's chip goes on along the trail sideways too.
+    if (stop.activate?.kind === "unfold") {
+      if (index > 0) stop.moves.left ??= roots[index - 1]!;
+      if (index < roots.length - 1) stop.moves.right ??= roots[index + 1]!;
+    }
   });
   // With no lead, the newest is in front.
   if (!view.lead || !lanes[view.lead]) first = Object.values(lanes)[0]?.first ?? null;
