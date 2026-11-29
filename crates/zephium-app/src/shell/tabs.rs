@@ -58,6 +58,26 @@ pub(super) enum ArchiveAfter {
     Week,
 }
 
+impl Shell {
+    pub fn back_to_desk_at_history_start(&mut self, tab: ItemId) -> Option<OperationDisposition> {
+        let window = self.windows.focused()?;
+        if window.active != Some(tab) || !self.home_on() || self.items.tab(tab)?.can_go_back {
+            return None;
+        }
+        let binding = self.desk_current_binding(tab)?;
+        if window.profile != binding.profile || window.space != binding.space {
+            return None;
+        }
+        self.desk_select(binding.profile, binding.space, binding.desk)
+            .ok()?;
+        let effects = self.show_home()?;
+        if let Some(origin) = self.home_origin(tab) {
+            self.home_show_return_row(tab, origin);
+        }
+        Some(mutation_result(self.commit(effects)))
+    }
+}
+
 impl ArchiveAfter {
     pub(super) fn millis(self) -> Option<u64> {
         const HOUR: u64 = 60 * 60 * 1000;

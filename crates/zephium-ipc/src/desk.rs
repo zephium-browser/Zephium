@@ -76,6 +76,10 @@ pub enum DeskIntentV1 {
         command: WorkCommandId,
         element: WorkElementId,
     },
+    KeepDestination {
+        search: String,
+        id: String,
+    },
     OpenPage {
         desk: WorkEnvironmentId,
         page: DeskPageId,
