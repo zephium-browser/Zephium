@@ -65,14 +65,13 @@ fn run(cli: Cli) -> Result<(), Failure> {
         profile: cli.profile,
         grant,
     };
+    if matches!(cli.command, Some(Command::Mcp { .. })) {
+        return connection.mcp();
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| Failure::new(1, "Could not start the command. Try again."))?;
-
-    if matches!(cli.command, Some(Command::Mcp { .. })) {
-        return runtime.block_on(connection.mcp());
-    }
 
     let now = Timestamp::now();
     let today = Zoned::new(now, jiff::tz::TimeZone::system()).date();

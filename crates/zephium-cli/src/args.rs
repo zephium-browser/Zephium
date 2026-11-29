@@ -52,13 +52,6 @@ impl Channel {
             Self::Dev => "zephium-dev",
         }
     }
-
-    pub const fn identifier(self) -> &'static str {
-        match self {
-            Self::Stable => "app.zephium",
-            Self::Dev => "app.zephium.dev",
-        }
-    }
 }
 
 #[derive(Subcommand)]

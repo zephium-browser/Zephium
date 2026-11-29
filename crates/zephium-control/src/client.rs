@@ -74,6 +74,12 @@ struct Reconnect {
 }
 impl Client {
     pub async fn connect(opts: ConnectOptions) -> Result<Self, ConnectError> {
+        Self::connect_with_pairing(opts, || {}).await
+    }
+    pub async fn connect_with_pairing(
+        opts: ConnectOptions,
+        on_pairing: impl FnOnce(),
+    ) -> Result<Self, ConnectError> {
         let files = ControlFiles::open(opts.identity.control_dir()?, false)?;
         let discovery = files.discovery()?;
         if discovery.protocol != PROTOCOL {
@@ -127,7 +133,11 @@ impl Client {
                 &profile.id,
             ))?
         };
-        let pair = || {
+        let mut notify = Some(on_pairing);
+        let mut pair = || {
+            if let Some(notify) = notify.take() {
+                notify();
+            }
             Ok::<_, Error>(Pair {
                 kind: match opts.client.kind {
                     ClientKind::Cli => PairKind::Cli,
