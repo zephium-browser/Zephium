@@ -2,8 +2,8 @@ use crate::{results::Link, FirstLayer, PageKey, SiteKey};
 use std::collections::BTreeSet;
 use url::Url;
 
-pub const MAX_DESTINATIONS: usize = 20;
-pub const TOP_UP_BELOW: usize = 12;
+pub const MAX_DESTINATIONS: usize = 12;
+pub const TOP_UP_BELOW: usize = MAX_DESTINATIONS;
 pub const MAX_SUBLINKS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +52,7 @@ pub struct Destination {
     pub site: String,
     pub snippet: Option<String>,
     pub sublinks: Vec<Link>,
+    ranked_sublinks: usize,
     pub official: bool,
 }
 
@@ -67,25 +68,38 @@ pub(crate) fn target_key(url: &Url) -> Option<PageKey> {
     PageKey::from_url(url).ok()
 }
 
-fn sublink(destination: &mut Destination, url: &Url, title: &str) {
-    if destination.sublinks.len() == MAX_SUBLINKS {
+fn sublink(destination: &mut Destination, url: &Url, title: &str, ranked: bool) {
+    let at = if ranked {
+        destination.ranked_sublinks
+    } else {
+        destination.sublinks.len()
+    };
+    if at == MAX_SUBLINKS || crate::key::same_page(&destination.url, url) {
         return;
     }
-    let Some(key) = target_key(url) else { return };
-    if key.page_match() == destination.key.page_match()
-        || destination
-            .sublinks
-            .iter()
-            .any(|link| crate::key::same_page(&link.url, url))
+    let Some(title) = crate::shown(title, 300) else {
+        return;
+    };
+    if let Some(i) = destination
+        .sublinks
+        .iter()
+        .position(|link| crate::key::same_page(&link.url, url))
     {
-        return;
+        if !ranked || i < at {
+            return;
+        }
+        destination.sublinks.remove(i);
+    } else if destination.sublinks.len() == MAX_SUBLINKS {
+        destination.sublinks.pop();
     }
-    if let Some(title) = crate::shown(title, 300) {
-        destination.sublinks.push(Link {
+    destination.sublinks.insert(
+        at,
+        Link {
             title,
             url: url.clone(),
-        });
-    }
+        },
+    );
+    destination.ranked_sublinks += usize::from(ranked);
 }
 
 pub fn destinations(layer: &FirstLayer, page2: Option<&FirstLayer>) -> Vec<Destination> {
@@ -155,12 +169,9 @@ pub(crate) fn append(list: &mut Vec<Destination>, layer: &FirstLayer) {
         let Some(site) = SiteKey::from_url(url) else {
             continue;
         };
-        let mut same_site = list.iter_mut().filter(|item| item.site == site.as_str());
-        if let Some(first) = same_site.next() {
-            if same_site.next().is_some() {
-                sublink(first, url, title);
-                continue;
-            }
+        if let Some(first) = list.iter_mut().find(|item| item.site == site.as_str()) {
+            sublink(first, url, title, true);
+            continue;
         }
         if list.len() == MAX_DESTINATIONS {
             continue;
@@ -180,9 +191,14 @@ pub(crate) fn append(list: &mut Vec<Destination>, layer: &FirstLayer) {
             snippet: snippet.and_then(|s| crate::shown(s, 300)),
             official: kind == Kind::Official,
             sublinks: Vec::new(),
+            ranked_sublinks: 0,
         };
         for link in links {
-            sublink(&mut item, &link.url, &link.title);
+            if target_key(&link.url).is_some()
+                && SiteKey::from_url(&link.url).as_ref() == Some(&site)
+            {
+                sublink(&mut item, &link.url, &link.title, false);
+            }
         }
         list.push(item);
     }
