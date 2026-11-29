@@ -108,6 +108,7 @@ pub(super) fn mount(
         agents: agents.clone(),
         shell: shell.clone(),
         services: zephium_app::control::Services {
+            confirmation: zephium_app::control::Confirmation::Standard,
             agents: agents.clone(),
             visits: visits.clone(),
             resource_changed: Arc::new(move |profile, record| {
@@ -236,6 +237,7 @@ pub(super) fn event(
     }
 }
 pub(super) fn shutdown(app: &tauri::AppHandle) {
+    super::system::shutdown(app);
     if let Some(state) = app.try_state::<Arc<ControlState>>() {
         state.closing.send_replace(true);
         state.needs.shutdown();

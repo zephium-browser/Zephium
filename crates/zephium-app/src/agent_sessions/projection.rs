@@ -132,6 +132,10 @@ fn project(
     }
     AgentSessionV1 {
         tile: AgentTileV1 {
+            home_task: r
+                .home_task
+                .as_deref()
+                .and_then(zephium_core::ids::ResourceId::parse),
             started_at: r.created_at.clone(),
             request: r.request.clone(),
             tail: r.tail.clone(),

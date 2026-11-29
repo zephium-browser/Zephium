@@ -1104,12 +1104,25 @@ async fn task_worker_picks_up_folds_confirms_and_finishes_once() {
             rx,
             None,
             |_, _, _| panic!("no reminder"),
-            move |_, op| settled.send(op).unwrap(),
+            move |_, op| match op {
+                coordinator::Settlement::Receipt(op) => settled.send(op).unwrap(),
+                coordinator::Settlement::Operation(_) => panic!("unexpected shell operation"),
+            },
         ));
         wait_for_state(&mut events, task, TaskState::Running).await;
         let id = sys.detail(&task.to_string()).unwrap().sessions[0]
             .session
             .clone();
+        assert_eq!(
+            f.s.sessions(f.owner)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.tile.session == id)
+                .unwrap()
+                .tile
+                .home_task,
+            Some(task)
+        );
         let turn = TurnId("first".into());
         f.s.apply(
             &id,
@@ -1437,4 +1450,65 @@ async fn area_trash_waits_for_the_home_session_before_disposing_any_task() {
     drop(profiles);
     worker.await.unwrap().unwrap();
     f.s.shutdown().await;
+}
+
+#[test]
+fn idle_coordinator_parks_until_an_external_wake_and_observes_retirement() {
+    use crate::system::coordinator::{self, Roster, WorkerProfile};
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // An idle coordinator must also work on an executor without a timer driver.
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let f = Fixture::new();
+            let (profiles, rx) = tokio::sync::watch::channel(Arc::from([WorkerProfile {
+                profile: f.owner.profile,
+                areas: vec![(f.owner.space, "Home".into())],
+            }]));
+            let (roster, observed) = Roster::watched(rx);
+            let mut worker = Box::pin(coordinator::run(
+                f.s.store.clone(),
+                f.s.clone(),
+                Arc::new(crate::control::ControlNeeds::new(|_| {})),
+                roster,
+                None,
+                |_, _, _| panic!("unexpected reminder"),
+                |_, _| panic!("unexpected settlement"),
+            ));
+            let wakes = Arc::new(Wakes::default());
+            let waker = Waker::from(wakes.clone());
+            assert!(worker
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(observed.borrow()[0].profile, f.owner.profile);
+            for _ in 0..32 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+            coordinator::wake();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            profiles.send_replace(Arc::from([]));
+            assert!(worker
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert!(observed.borrow().is_empty());
+            drop(profiles);
+            assert!(worker.await.is_ok());
+        });
 }

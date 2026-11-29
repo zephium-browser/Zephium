@@ -95,7 +95,13 @@ impl Shell {
 
     pub(super) fn project_profiles(&self) {
         if let Some(view) = self.profiles_view() {
-            (self.emit)(Projection::Profiles(view));
+            let areas = self
+                .spaces
+                .iter()
+                .filter(|s| self.rostered(s.profile))
+                .map(|s| (s.profile, s.id, s.name.clone()))
+                .collect();
+            (self.emit)(Projection::Profiles(view, areas));
         }
     }
 

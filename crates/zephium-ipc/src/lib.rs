@@ -1977,7 +1977,14 @@ pub enum Projection {
     BlockerStatus(BlockerStatusView),
     Focus(FocusStatus),
     OperationProcessed(OperationDisposition),
-    Profiles(ProfilesView),
+    Profiles(
+        ProfilesView,
+        Vec<(
+            zephium_core::ids::ProfileId,
+            zephium_core::ids::SpaceId,
+            String,
+        )>,
+    ),
     /// The newest tabs the focused profile can reopen by name, for the menus.
     /// Sent only when that list changes; icons are not part of it.
     RecentlyClosed(Vec<ClosedTabView>),

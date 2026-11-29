@@ -17,6 +17,10 @@ const SWITCHED_OUT: u8 = 8;
 static AWAY: AtomicU8 = AtomicU8::new(0);
 
 fn mark(app: &tauri::AppHandle, reason: u8, away: bool) {
+    if reason == ASLEEP && !away {
+        zephium_app::system::coordinator::wake();
+        network_changed(app);
+    }
     let before = if away {
         AWAY.fetch_or(reason, Ordering::AcqRel)
     } else {
@@ -41,8 +45,41 @@ pub fn report_app_active(app: &tauri::AppHandle) {
             .is_some_and(|window| window.is_focused().unwrap_or(false))
     };
     let active = focused(crate::MAIN_LABEL) || focused(crate::overlay::PANEL_LABEL);
+    crate::system::environment(app, |env| env.focused = active);
     if let Some(shell) = app.try_state::<Handle>() {
         let _ = shell.dispatch(Command::SetAppActive(active));
+    }
+}
+
+fn network_changed(app: &tauri::AppHandle) {
+    crate::system::environment(app, |env| {
+        env.network_generation = env.network_generation.wrapping_add(1)
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn monitor_network(app: &tauri::AppHandle) {
+    use block2::RcBlock;
+    use dispatch2::{DispatchQueue, DispatchRetained};
+    use std::ffi::c_void;
+    #[link(name = "Network", kind = "framework")]
+    unsafe extern "C" {
+        fn nw_path_monitor_create() -> *mut c_void;
+        fn nw_path_monitor_set_queue(monitor: *mut c_void, queue: *mut DispatchQueue);
+        fn nw_path_monitor_set_update_handler(monitor: *mut c_void, handler: *mut c_void);
+        fn nw_path_monitor_start(monitor: *mut c_void);
+    }
+    let app = app.clone();
+    let changed = RcBlock::new(move |_: *mut c_void| network_changed(&app));
+    let queue = DispatchQueue::new("app.zephium.network", None);
+    // Network retains the queue and copies the block. The single monitor lives with the app.
+    unsafe {
+        let monitor = nw_path_monitor_create();
+        if !monitor.is_null() {
+            nw_path_monitor_set_queue(monitor, DispatchRetained::as_ptr(&queue).as_ptr());
+            nw_path_monitor_set_update_handler(monitor, RcBlock::as_ptr(&changed).cast());
+            nw_path_monitor_start(monitor);
+        }
     }
 }
 
@@ -74,6 +111,39 @@ pub fn install(app: &tauri::AppHandle, _window: &tauri::WebviewWindow) {
         // Observers live as long as the process does.
         std::mem::forget(token);
     };
+    monitor_network(app);
+    use objc2_foundation::{
+        NSNotificationCenter, NSProcessInfo, NSProcessInfoPowerStateDidChangeNotification,
+        NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification,
+    };
+    let center = NSNotificationCenter::defaultCenter();
+    let power_app = app.clone();
+    let power = move || {
+        let low = NSProcessInfo::processInfo().isLowPowerModeEnabled();
+        crate::system::environment(&power_app, |env| env.low_power = low);
+    };
+    power();
+    let power = RcBlock::new(move |_: NonNull<NSNotification>| power());
+    let clock = RcBlock::new(|_: NonNull<NSNotification>| zephium_app::system::coordinator::wake());
+    unsafe {
+        for name in [
+            NSSystemClockDidChangeNotification,
+            NSSystemTimeZoneDidChangeNotification,
+        ] {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                None,
+                &clock,
+            ));
+        }
+        std::mem::forget(center.addObserverForName_object_queue_usingBlock(
+            Some(NSProcessInfoPowerStateDidChangeNotification),
+            None,
+            None,
+            &power,
+        ));
+    }
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit's notification names are immutable statics.
     unsafe {
@@ -130,7 +200,9 @@ mod windows_presence {
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
-    use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows::Win32::System::SystemServices::{
+        GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
@@ -158,6 +230,10 @@ mod windows_presence {
         _data: usize,
     ) -> LRESULT {
         match message {
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMECHANGE
+            | windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+                zephium_app::system::coordinator::wake()
+            }
             WM_POWERBROADCAST => match u32::try_from(wparam.0).unwrap_or(0) {
                 PBT_APMSUSPEND => away(ASLEEP, true),
                 PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => away(ASLEEP, false),
@@ -165,6 +241,14 @@ mod windows_presence {
                     // SAFETY: for PBT_POWERSETTINGCHANGE the OS passes a live
                     // POWERBROADCAST_SETTING whose Data holds DataLength bytes.
                     let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+                    if setting.PowerSetting == GUID_POWER_SAVING_STATUS && setting.DataLength >= 4 {
+                        let low = unsafe {
+                            std::ptr::read_unaligned(setting.Data.as_ptr().cast::<u32>())
+                        } != 0;
+                        if let Some(app) = APP.get() {
+                            crate::system::environment(app, |env| env.low_power = low);
+                        }
+                    }
                     if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 4
                     {
                         // SAFETY: DataLength was checked to cover a u32.
@@ -198,10 +282,25 @@ mod windows_presence {
         if APP.set(app.clone()).is_err() {
             return;
         }
+        use windows::Networking::Connectivity::{
+            NetworkInformation, NetworkStatusChangedEventHandler,
+        };
+        let handle = app.clone();
+        let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(
+            move |_| {
+                super::network_changed(&handle);
+                Ok(())
+            },
+        ));
         // SAFETY: the main window outlives the process's interest in these
         // notifications; the subclass procedure only reads OS-owned data.
         unsafe {
             let _ = SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0);
+            let _ = RegisterPowerSettingNotification(
+                HANDLE(hwnd.0),
+                &GUID_POWER_SAVING_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             let _ = RegisterPowerSettingNotification(
                 HANDLE(hwnd.0),

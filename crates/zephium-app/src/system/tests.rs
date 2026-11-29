@@ -917,3 +917,93 @@ fn recovery_never_restarts_an_interrupted_task_and_live_asks_fold_across_its_ses
     assert_eq!(sys.record(&task.to_string()).unwrap().revision, revision);
     assert_eq!(sys.inbox_counts().unwrap().results, 1);
 }
+
+#[test]
+fn actor_rechecks_area_allowance_after_admission() {
+    use crate::control::Confirmation;
+    use zephium_control::{
+        catalog::{types::Profile, Name},
+        ports::{Caller, ClientKind, Target},
+        wire::Error,
+    };
+    use zephium_core::areas::{Allowance, AreaField, AreaRules};
+    let (store, profile) = fixture();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let area = 1.into();
+    sys.adopt(vec![area]).unwrap();
+    let ResourceResponse::Applied { record, .. } = sys
+        .admit(
+            ResourceCommand {
+                version: 1,
+                request_id: ResourceId::generate().to_string(),
+                intent: ResourceIntent::CaptureTask {
+                    text: "Review #Home".into(),
+                    today: today(),
+                    now: now(),
+                    context: Default::default(),
+                },
+            },
+            tasks::Authority::person(),
+            &[(area, "Home".into())],
+        )
+        .unwrap()
+    else {
+        panic!("task")
+    };
+    let caller = Caller {
+        client: ResourceId::generate().to_string(),
+        label: "Agent".into(),
+        kind: ClientKind::Session,
+        profile: Profile {
+            id: profile.to_string(),
+            name: "Personal".into(),
+        },
+        scopes: serde_json::from_value(serde_json::json!([
+            format!("act@task:{}", record.id),
+            format!("tabs.write@task:{}", record.id)
+        ]))
+        .unwrap(),
+        task: Some(record.id.clone()),
+        space: Some(area.to_string()),
+        session: Some(ResourceId::generate().to_string()),
+        permission_tool: false,
+    };
+    let target = Target {
+        task: caller.task.clone(),
+        space: caller.space.clone(),
+        ..Default::default()
+    };
+    let action = Name::TabsClose
+        .parse(serde_json::json!({"tab":ResourceId::generate()}))
+        .unwrap();
+    let rules = AreaRules {
+        allow: [Allowance::ClosePages].into(),
+        ..Default::default()
+    };
+    let allowed = sys
+        .update_area(
+            area,
+            sys.area(area).unwrap().revision,
+            vec![AreaField::Rules(rules)],
+        )
+        .unwrap();
+    assert!(Confirmation::AreaRule
+        .recheck(&sys, &caller, &action, &target)
+        .is_ok());
+    sys.update_area(
+        area,
+        allowed.revision,
+        vec![AreaField::Rules(Default::default())],
+    )
+    .unwrap();
+    assert_eq!(
+        Confirmation::AreaRule.recheck(&sys, &caller, &action, &target),
+        Err(Error::ConfirmDeclined)
+    );
+    assert!(Confirmation::Standard
+        .recheck(&sys, &caller, &action, &target)
+        .is_ok());
+}

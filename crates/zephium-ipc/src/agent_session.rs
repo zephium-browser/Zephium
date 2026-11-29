@@ -258,6 +258,8 @@ pub struct AgentTailEntryV1 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTileV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_task: Option<zephium_core::ids::ResourceId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -432,6 +434,7 @@ mod tests {
             "attention_reason":null,"origin":"new","pair_role":"builder","updated_at":"2026-11-29T00:00:00Z"
         });
         let tile: AgentTileV1 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(tile.home_task, None);
         assert_eq!(tile.pair_progress, None);
         assert_eq!(serde_json::to_value(tile).unwrap(), wire);
         wire["pair_progress"] = json!({"round":2,"limit":3});

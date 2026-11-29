@@ -13,7 +13,7 @@ use zephium_ipc::system::SystemTopicV1 as Topic;
 pub static EVENTS: LazyLock<Events> = LazyLock::new(Events::default);
 
 #[derive(Clone)]
-enum Notice {
+pub enum Notice {
     Domain(SystemEvent),
     Tasks,
 }
@@ -69,7 +69,7 @@ impl Subscription {
         }
     }
 
-    async fn notice(&mut self) -> Option<(ProfileId, Notice)> {
+    pub async fn notice(&mut self) -> Option<(ProfileId, Notice)> {
         match self.rx.as_mut()?.recv().await {
             Ok(event) => Some(event),
             Err(broadcast::error::RecvError::Lagged(_)) => {

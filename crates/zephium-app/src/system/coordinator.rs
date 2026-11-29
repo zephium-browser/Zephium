@@ -719,22 +719,62 @@ fn single_line(s: &str, limit: usize) -> String {
         .collect()
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkerProfile {
     pub profile: ProfileId,
     pub areas: Vec<(SpaceId, String)>,
+}
+
+type Profiles = std::sync::Arc<[WorkerProfile]>;
+
+pub struct Roster {
+    profiles: watch::Receiver<Profiles>,
+    observed: Option<watch::Sender<Profiles>>,
+}
+
+impl Roster {
+    pub fn watched(profiles: watch::Receiver<Profiles>) -> (Self, watch::Receiver<Profiles>) {
+        let (observed, progress) = watch::channel(profiles.borrow().clone());
+        (
+            Self {
+                profiles,
+                observed: Some(observed),
+            },
+            progress,
+        )
+    }
+}
+
+impl From<watch::Receiver<Profiles>> for Roster {
+    fn from(profiles: watch::Receiver<Profiles>) -> Self {
+        Self {
+            profiles,
+            observed: None,
+        }
+    }
+}
+
+pub enum Settlement {
+    Operation(zephium_ipc::OperationDisposition),
+    Receipt(zephium_ipc::OperationDisposition),
 }
 
 pub async fn run(
     store: SharedStore,
     agents: std::sync::Arc<AgentSessions>,
     controls: std::sync::Arc<ControlNeeds>,
-    mut profiles: watch::Receiver<std::sync::Arc<[WorkerProfile]>>,
+    roster: impl Into<Roster>,
     home: Option<PathBuf>,
     notify: impl Fn(ProfileId, ResourceId, &str),
-    settled: impl Fn(ProfileId, zephium_ipc::OperationDisposition),
+    settled: impl Fn(ProfileId, Settlement),
 ) -> Result<()> {
+    let Roster {
+        mut profiles,
+        observed,
+    } = roster.into();
     let (_area_sender, mut area_requests) = super::area_stops::register();
     let mut area_stops = Vec::new();
+    let area_settled = |p, op| settled(p, Settlement::Operation(op));
     let mut changes = CHANGES.subscribe();
     let mut restored = HashSet::new();
     let mut prior = HashMap::new();
@@ -743,7 +783,16 @@ pub async fn run(
     loop {
         changes.borrow_and_update();
         let active = profiles.borrow_and_update().clone();
-        super::area_stops::advance(&mut area_stops, &active, &agents, &settled).await;
+        if let Some(seen) = &observed {
+            seen.send_if_modified(|prior| {
+                if std::sync::Arc::ptr_eq(prior, &active) {
+                    return false;
+                }
+                *prior = active.clone();
+                true
+            });
+        }
+        super::area_stops::advance(&mut area_stops, &active, &agents, &area_settled).await;
         dirty.extend(agents.changed_tasks());
         dirty.retain(|(p, _), _| active.iter().any(|a| a.profile == *p));
         failures.retain(|p, _| active.iter().any(|a| a.profile == *p));
@@ -783,11 +832,11 @@ pub async fn run(
                         };
                         settled(
                             profile,
-                            OperationDisposition {
+                            Settlement::Receipt(OperationDisposition {
                                 operation_id,
                                 outcome,
                                 reason,
-                            },
+                            }),
                         );
                     }
                     if !more {
@@ -930,9 +979,9 @@ pub async fn run(
         tokio::select! {
             _ = deadline => {},
             _ = changes.changed() => {},
-            Some(request) = area_requests.recv() => super::area_stops::accept(&mut area_stops, request, &settled),
+            Some(request) = area_requests.recv() => super::area_stops::accept(&mut area_stops, request, &area_settled),
             p = profiles.changed() => if p.is_err() {
-                super::area_stops::shutdown(area_stops, &mut area_requests, &settled);
+                super::area_stops::shutdown(area_stops, &mut area_requests, &area_settled);
                 return Ok(());
             }
         }

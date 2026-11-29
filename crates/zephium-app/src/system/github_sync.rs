@@ -226,6 +226,20 @@ impl GithubSync {
     }
     /// Called only at the authenticated, non-private frame boundary.
     pub async fn person_call(&mut self, call: Call) -> Reply {
+        if !call.validate() {
+            return Reply::Error {
+                error: ReplyError::Github {
+                    error: GithubError::Invalid,
+                },
+            };
+        }
+        if matches!(call, Call::ConnectDevice)
+            && self.client_id.as_deref().is_none_or(str::is_empty)
+        {
+            return Reply::Error {
+                error: ReplyError::NotConfigured,
+            };
+        }
         let result = self.handle(call).await;
         match result {
             Ok(r) => r,
@@ -274,6 +288,14 @@ impl GithubSync {
                     .await?;
                 return self.connected(user).await;
             }
+            Call::CancelDevice { flow } => {
+                if self.flow.as_ref().is_none_or(|(id, _)| *id != flow) {
+                    return Err(Error::Expired);
+                }
+                self.cancel_device();
+            }
+            Call::MarkRead { thread } => self.mark_read(&thread).await?,
+            Call::Merge { .. } => return Err(Error::Forbidden),
             Call::ImportGh => {
                 let expected = self.account().await?.user_id;
                 let path = locate_gh().await.ok_or(Error::Unavailable)?;
@@ -1133,7 +1155,7 @@ impl GithubSync {
             preview: result?,
         })
     }
-    pub async fn merge_confirmed(&mut self, confirmed: MergeConfirmation) -> Result<(), Error> {
+    async fn submit_merge(&mut self, confirmed: MergeConfirmation) -> Result<Link, Error> {
         if confirmed.profile != self.profile {
             return Err(Error::Forbidden);
         }
@@ -1158,6 +1180,19 @@ impl GithubSync {
             .await;
         self.next_write = now_ms() + 1000;
         self.observe(result).await?;
+        self.next_links = 0;
+        Ok(link)
+    }
+
+    pub async fn submit_confirmed_merge(
+        &mut self,
+        confirmed: MergeConfirmation,
+    ) -> Result<(), Error> {
+        self.submit_merge(confirmed).await.map(|_| ())
+    }
+
+    pub async fn merge_confirmed(&mut self, confirmed: MergeConfirmation) -> Result<(), Error> {
+        let link = self.submit_merge(confirmed).await?;
         let result = self.refresh(&[link]).await;
         self.observe(result).await
     }
@@ -1298,7 +1333,7 @@ fn issue_state(value: &str) -> Option<IssueState> {
         _ => None,
     }
 }
-fn github_error(e: Error) -> GithubError {
+pub fn github_error(e: Error) -> GithubError {
     match e {
         Error::Offline | Error::Unavailable => GithubError::Offline,
         Error::SignedOut | Error::Vault(_) => GithubError::Auth,
@@ -1610,6 +1645,75 @@ mod github_tests {
         let link = sys.detail(&record.id).unwrap().github.remove(0);
         (task, ResourceId::parse(&link.id).unwrap())
     }
+    #[tokio::test]
+    async fn person_actions_refuse_unconfigured_stale_or_unconfirmed_requests() {
+        let (mut sync, fake, vault, _) = fixture(false);
+        assert_eq!(
+            sync.person_call(Call::ConnectDevice).await,
+            Reply::Error {
+                error: ReplyError::NotConfigured
+            }
+        );
+        assert!(matches!(
+            sync.person_call(Call::Status).await,
+            Reply::Status { .. }
+        ));
+        assert!(matches!(
+            sync.person_call(Call::Merge {
+                item: 1.into(),
+                generation: "1".into(),
+                option: "merge".into(),
+                method: zephium_ipc::system::GithubMergeMethodV1::Squash
+            })
+            .await,
+            Reply::Error {
+                error: ReplyError::Github {
+                    error: GithubError::Forbidden
+                }
+            }
+        ));
+        assert!(matches!(
+            sync.person_call(Call::MarkRead {
+                thread: "../1".into()
+            })
+            .await,
+            Reply::Error { .. }
+        ));
+        assert_eq!(vault.read.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 0);
+        sync.client_id = Some("configured".into());
+        fake.push(200,serde_json::json!({"verification_uri":VERIFICATION_PAGE,"device_code":"private","user_code":"TEST","expires_in":600,"interval":5}));
+        let Reply::Device { flow, .. } = sync.person_call(Call::ConnectDevice).await else {
+            panic!("expected device flow")
+        };
+        assert_eq!(
+            sync.person_call(Call::CancelDevice {
+                flow: ResourceId::generate()
+            })
+            .await,
+            Reply::Error {
+                error: ReplyError::Expired
+            }
+        );
+        assert_eq!(
+            sync.person_call(Call::PollDevice { flow }).await,
+            Reply::Error {
+                error: ReplyError::Pending
+            }
+        );
+        assert!(matches!(
+            sync.person_call(Call::CancelDevice { flow }).await,
+            Reply::Status { .. }
+        ));
+        assert_eq!(
+            sync.person_call(Call::PollDevice { flow }).await,
+            Reply::Error {
+                error: ReplyError::Expired
+            }
+        );
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
+    }
+
     #[tokio::test]
     async fn idle_has_no_deadline_vault_access_or_transport() {
         let (mut sync, fake, vault, _) = fixture(false);

@@ -307,6 +307,41 @@ impl ProfileSystem<'_> {
             }
             _ => return Err(Error::Unavailable),
         };
+        self.close_answer(id, generation, option, state)
+            .map(|()| None)
+    }
+
+    pub fn merge_target(
+        &self,
+        id: ResourceId,
+        generation: &str,
+        option: &str,
+    ) -> Result<Option<(ResourceId, ResourceId)>, Error> {
+        let item = self.durable_item(id)?;
+        match item.option(generation, option, now())?.effect {
+            InboxEffect::Merge { link } => Ok(Some((item.task.ok_or(Error::Invalid)?, link))),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn settle_confirmed_merge(
+        &self,
+        id: ResourceId,
+        generation: &str,
+        option: &str,
+    ) -> Result<(), Error> {
+        self.merge_target(id, generation, option)?
+            .ok_or(Error::Invalid)?;
+        self.close_answer(id, generation, option, InboxClose::Answered)
+    }
+
+    fn close_answer(
+        &self,
+        id: ResourceId,
+        generation: &str,
+        option: &str,
+        state: InboxClose,
+    ) -> Result<(), Error> {
         match self
             .system(Call::CloseInbox {
                 id,
@@ -323,7 +358,7 @@ impl ProfileSystem<'_> {
                         option: option.to_owned(),
                     },
                 );
-                Ok(None)
+                Ok(())
             }
             _ => Err(Error::Unavailable),
         }
@@ -339,6 +374,10 @@ fn inbox_error(e: ResourceError) -> Error {
 }
 
 impl ProfileSystem<'_> {
+    pub fn durable_item(&self, id: ResourceId) -> Result<InboxItem, Error> {
+        self.lookup_item(&InboxId::Durable(id), &[])
+    }
+
     fn lookup_item(&self, id: &InboxId, live: &[InboxItem]) -> Result<InboxItem, Error> {
         if !matches!(id, InboxId::Live(_)) && !self.tasks_enabled() {
             return Err(Error::NotFound);
