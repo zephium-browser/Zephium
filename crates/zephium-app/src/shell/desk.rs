@@ -2011,6 +2011,15 @@ impl Shell {
         );
         if written {
             self.home_changed(binding.profile, binding.space);
+            if binding.page.agent.is_some() {
+                self.desk_agent_changed(
+                    crate::home::DeskAgentScope {
+                        profile: binding.profile,
+                        space: binding.space,
+                    },
+                    binding.desk,
+                );
+            }
         }
         written
     }
@@ -2035,7 +2044,7 @@ impl Shell {
         self.desk_in_front(profile, desk)
     }
 
-    fn desk_in_front(&self, profile: ProfileId, desk: WorkEnvironmentId) -> bool {
+    pub(super) fn desk_in_front(&self, profile: ProfileId, desk: WorkEnvironmentId) -> bool {
         if !self.desk_is_focused(profile) {
             return false;
         }

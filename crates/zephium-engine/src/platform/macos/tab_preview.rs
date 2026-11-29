@@ -7,6 +7,7 @@ use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull};
 use wry::WebViewExtMacOS;
 
 const LIMIT: usize = 80 * 1024;
+const MAX_SIDE: usize = 480;
 
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -58,10 +59,16 @@ unsafe extern "C-unwind" fn write(
 fn encode(cg: &CGImage) -> Option<Vec<u8>> {
     if CGImage::width(Some(cg)) == 0
         || CGImage::height(Some(cg)) == 0
-        || CGImage::width(Some(cg)).max(CGImage::height(Some(cg))) > 480
+        || CGImage::width(Some(cg)).max(CGImage::height(Some(cg))) > MAX_SIDE
     {
         return None;
     }
+    [0.8, 0.6, 0.35]
+        .into_iter()
+        .find_map(|quality| encode_at_quality(cg, quality))
+}
+
+fn encode_at_quality(cg: &CGImage, quality: f64) -> Option<Vec<u8>> {
     let sink = RefCell::new(Vec::new());
     let callbacks = CGDataConsumerCallbacks {
         putBytes: Some(write),
@@ -73,7 +80,7 @@ fn encode(cg: &CGImage) -> Option<Vec<u8>> {
     let destination = Destination(NonNull::new(unsafe {
         CGImageDestinationCreateWithDataConsumer(Some(&consumer), Some(&kind), 1, std::ptr::null())
     })?);
-    let quality = NSNumber::new_f64(0.8);
+    let quality = NSNumber::new_f64(quality);
     let key = unsafe {
         &*(std::ptr::from_ref(kCGImageDestinationLossyCompressionQuality)
             .cast::<objc2_foundation::NSString>())
@@ -115,7 +122,9 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
         done(None);
         return;
     }
-    let fit = (480.0 / (bounds.size.width.max(bounds.size.height) * scale)).min(1.0);
+    // WebKit rounds the snapshot's dimensions to backing pixels.
+    let side = (MAX_SIDE - 2) as f64;
+    let fit = (side / (bounds.size.width.max(bounds.size.height) * scale)).min(1.0);
     let pixels = (bounds.size.width * scale * fit).floor();
     if pixels < 1.0 {
         done(None);
@@ -126,7 +135,7 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
     unsafe {
         configuration.setRect(bounds);
         configuration.setSnapshotWidth(Some(&width));
-        configuration.setAfterScreenUpdates(false);
+        configuration.setAfterScreenUpdates(true);
     }
     let pending = std::rc::Rc::new(RefCell::new(Some(done)));
     let completed = pending.clone();

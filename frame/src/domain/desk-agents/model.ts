@@ -59,6 +59,11 @@ const ID = /^[\w.:-]{1,64}$/u;
 const PICTURE =
   /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/(?:desk\/[\w-]+\/[\w-]+\/[\w-]+\?v=\d{1,20}|frame\/[\w-]+\/[\w-]+\/\d{1,10})$/u;
 
+const PREVIEW =
+  /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/link\/[\w-]+\/[\w-]+\/[1-9]\d{0,19}$/u;
+const preview = (value: unknown) =>
+  typeof value === "string" && value.length <= MAX_PICTURE && PREVIEW.test(value) ? value : null;
+
 const fitId = (id: unknown): id is string => typeof id === "string" && ID.test(id);
 const picture = (value: string | null) =>
   typeof value === "string" && value.length <= MAX_PICTURE && PICTURE.test(value) ? value : null;
@@ -90,7 +95,14 @@ function visit(one: DeskAgentVisitV1): DeskAgentVisitV1 | null {
   const title = line(one.title, LABEL);
   const host = line(one.host, LABEL);
   return title || host
-    ? { ...one, title, host, picture: picture(one.picture), tab: fitId(one.tab) ? one.tab : null }
+    ? {
+        ...one,
+        title,
+        host,
+        picture: picture(one.picture),
+        ...(one.preview === undefined ? {} : { preview: preview(one.preview) }),
+        tab: fitId(one.tab) ? one.tab : null,
+      }
     : null;
 }
 

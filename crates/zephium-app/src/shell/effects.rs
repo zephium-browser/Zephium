@@ -63,7 +63,9 @@ impl Shell {
         // residency, or split topology. A captured divider path cannot cross
         // that boundary; resize/sidebar geometry updates deliberately bypass
         // `commit` and remain draggable through path-based recomputation.
-        self.capture_departed_tab_preview();
+        if !tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.drop_divider();
         let mut native = self.apply(effects);
         self.schedule_persist();
@@ -71,6 +73,9 @@ impl Shell {
         // suspend request for an already-hidden controller; recording the
         // request first would permanently lose the transition.
         native.record(self.relayout());
+        if tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.maintain_views();
         self.reconcile_recent_tabs();
         self.desk_prepare_home();

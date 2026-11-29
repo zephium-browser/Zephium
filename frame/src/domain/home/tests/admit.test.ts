@@ -23,6 +23,7 @@ import {
   clean,
   fitIcon,
   fitPicture,
+  fitPreview,
   MAX_ACTIONS,
   MAX_ALSO,
   MAX_CHILDREN,
@@ -495,6 +496,26 @@ describe("the pictures and icons native holds", () => {
     const shown = drawn(wire, { tabs });
     expect(shown.pages[0]!.icon).toEqual(icon);
     expect(placeOf(shown).icon).toEqual(ref("https://p.example"));
+  });
+
+  it("projects a local preview and retains the capture for a result or an opened page", () => {
+    const mac = "zephium-media://localhost";
+    const win = "http://zephium-media.localhost";
+    const preview = `${mac}/link/profile/desk/4`;
+    const picture = `${win}/desk/profile/desk/name?v=7`;
+    const wire: Wire = {
+      ...search([], { also: 1 }),
+      also: [{ preview }],
+      pages: [{ ...opened("also-0", "P", "p.example"), picture, preview }],
+    };
+    const shown = drawn(wire);
+    expect(shown.also[0]).toMatchObject({ preview, picture });
+    expect(shown.pages[0]).toMatchObject({ preview, picture });
+    expect(fitPicture(picture.replace(win, mac))).not.toBeNull();
+    expect(fitPreview(preview.replace(mac, win))).not.toBeNull();
+    expect(fitPreview(`${preview}?w=480`)).toBeNull();
+    expect(fitPreview("https://example.com/cover.jpg")).toBeNull();
+    expect(fitPreview(picture)).toBeNull();
   });
 
   it("draws an address's picture", () => {

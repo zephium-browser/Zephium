@@ -11,16 +11,21 @@ const BUDGET = 16 * 1024 * 1024;
 const MEDIA = /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost(?::\d+)?)\//u;
 const FRAME =
   /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost(?::\d+)?)\/frame\//u;
+const FIXED =
+  /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/(?:desk|link)\//u;
+const LINK = /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/link\//u;
+const RETRY = Symbol("link picture retry");
+type Decoded = ImageBitmap | typeof RETRY | null;
 
 /** A picture's address asking for the copy `width` CSS pixels wide, as sharp as the screen shows it. */
 export function thumbSrc(url: string, width: number): string {
-  if (!MEDIA.test(url) || FRAME.test(url)) return url;
+  if (!MEDIA.test(url) || FRAME.test(url) || FIXED.test(url)) return url;
   return `${url}${url.includes("?") ? "&" : "?"}w=${pixelsOf(width)}`;
 }
 const pixelsOf = (width: number) =>
   Math.ceil(width * Math.min(2, globalThis.devicePixelRatio || 1));
 
-type Kept = { bitmap: Promise<ImageBitmap | null>; bytes: number };
+type Kept = { bitmap: Promise<Decoded>; bytes: number };
 const kept = new Map<string, Kept>();
 let held = 0;
 
@@ -37,7 +42,7 @@ function drop(canvas: HTMLCanvasElement) {
   canvas.height = 0;
 }
 
-async function decode(url: string, width: number): Promise<ImageBitmap | null> {
+async function decode(url: string, width: number): Promise<Decoded> {
   const image = new Image();
   image.decoding = "async";
   image.src = thumbSrc(url, width);
@@ -45,6 +50,7 @@ async function decode(url: string, width: number): Promise<ImageBitmap | null> {
   try {
     await image.decode();
     if (!image.naturalWidth) return null;
+    if (LINK.test(url) && image.naturalWidth === 481 && image.naturalHeight === 1) return RETRY;
     // The native frame is already bounded to 640 pixels and 1 MiB. Decode it
     // once per generation, without a second resize or a lossy JPEG round trip.
     if (FRAME.test(url)) return await createImageBitmap(image);
@@ -63,6 +69,10 @@ async function decode(url: string, width: number): Promise<ImageBitmap | null> {
     image.src = "";
     if (scratch) drop(scratch);
   }
+}
+
+function closeBitmap(bitmap: Decoded) {
+  if (bitmap && bitmap !== RETRY) bitmap.close();
 }
 
 let shown = 0;
@@ -106,7 +116,7 @@ function releaseLater(after: number) {
   clearTimeout(releasing);
   releasing = setTimeout(() => {
     releasing = undefined;
-    for (const entry of kept.values()) void entry.bitmap.then((bitmap) => bitmap?.close());
+    for (const entry of kept.values()) void entry.bitmap.then(closeBitmap);
     kept.clear();
     held = 0;
     if (Date.now() - releasedAt < 10_000) return;
@@ -124,12 +134,12 @@ function evict() {
     if (held <= BUDGET) return;
     kept.delete(key);
     held -= entry.bytes;
-    void entry.bitmap.then((bitmap) => bitmap?.close());
+    void entry.bitmap.then(closeBitmap);
   }
 }
 
 /** The frame's thumbnail at a width, made once and kept among the most recently used. */
-function frameThumbnail(url: string, width: number): Promise<ImageBitmap | null> {
+function frameThumbnail(url: string, width: number): Promise<Decoded> {
   const key = FRAME.test(url) ? url : `${width}|${url}`;
   const hit = kept.get(key);
   if (hit) {
@@ -142,7 +152,7 @@ function frameThumbnail(url: string, width: number): Promise<ImageBitmap | null>
   kept.set(key, entry);
   void entry.bitmap.then((bitmap) => {
     if (kept.get(key) !== entry) return;
-    if (!bitmap) {
+    if (!bitmap || bitmap === RETRY) {
       kept.delete(key);
       return;
     }
@@ -153,7 +163,7 @@ function frameThumbnail(url: string, width: number): Promise<ImageBitmap | null>
   return entry.bitmap;
 }
 
-type Thumb = { url: string; width: number; onmissing?: () => void };
+type Thumb = { url: string; width: number; onmissing?: () => void; onretry?: () => void };
 /**
  * Draws a picture's small copy into a canvas, and the next one when the
  * picture changes; one that won't load says so. The canvas lets its pixels
@@ -163,6 +173,7 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
   let current = frame.url;
   let width = frame.width;
   let missing = frame.onmissing;
+  let retry = frame.onretry;
   let gone = false;
   let generation = 0;
   shown += 1;
@@ -170,6 +181,7 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
     const requested = ++generation;
     void frameThumbnail(url, width).then((bitmap) => {
       if (gone || current !== url || requested !== generation) return;
+      if (bitmap === RETRY) return (retry ?? missing)?.();
       if (!bitmap) return missing?.();
       try {
         // Keep DOM canvas pixels at their display size too: the shared bitmap
@@ -191,6 +203,7 @@ export function thumbnail(canvas: HTMLCanvasElement, frame: Thumb) {
   return {
     update(next: Thumb) {
       missing = next.onmissing;
+      retry = next.onretry;
       if (next.url === current && next.width === width) return;
       current = next.url;
       width = next.width;

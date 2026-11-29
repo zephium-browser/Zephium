@@ -429,12 +429,20 @@ it("preserves empty operands, exact labels and valid native media routes on both
     id: `v-${at}`,
     picture,
   }));
+  const previews = [
+    "zephium-media://localhost/link/profile/desk/1",
+    "http://zephium-media.localhost/link/profile/desk/2",
+    "http://zephium-media.localhost@outside.example/link/profile/desk/3",
+  ];
   const result = admit(
     snapshot([
       {
         ...waiting,
         asks: [{ ...file, exact: "" }],
-        visits,
+        visits: [
+          ...visits.map((visit, index) => ({ ...visit, preview: previews[index] })),
+          { ...visits[0]!, id: "old" },
+        ],
       },
     ]),
   );
@@ -443,7 +451,11 @@ it("preserves empty operands, exact labels and valid native media routes on both
     paths[0],
     paths[1],
     null,
+    paths[0],
   ]);
+  const shown = result.requests[0]?.visits ?? [];
+  expect(shown.slice(0, 3).map(({ preview }) => preview)).toEqual([previews[0], previews[1], null]);
+  expect(shown[3]).not.toHaveProperty("preview");
 });
 
 it("keeps an oversized artifact face while bounding loose visits, names, time and desk counts", () => {

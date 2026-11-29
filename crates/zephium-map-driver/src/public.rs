@@ -19,6 +19,12 @@ impl PublicIo {
             session: Arc::new(reader.session()),
         }
     }
+
+    pub fn direct(reader: &PublicReader, admits: fn(&url::Url) -> bool) -> Self {
+        Self {
+            session: Arc::new(reader.direct_session(admits)),
+        }
+    }
 }
 
 impl Fetcher for PublicIo {

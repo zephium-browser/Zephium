@@ -605,6 +605,32 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
+    pub(crate) fn prepare_tab_preview(&self, id: ItemId) -> bool {
+        let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
+            (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
+                .then(|| (state.revision, state.dirty.contains(&id)))
+        }) else {
+            return false;
+        };
+        if needs_placement {
+            sync(&self.state);
+        }
+        self.state.try_borrow().is_ok_and(|state| {
+            state.revision == revision
+                && !state.hidden
+                && state.visible.contains(&id)
+                && state.ready.contains(&id)
+                && !state.visibility_uncertain.contains(&id)
+                && state.views.get(&id).is_some_and(|view| {
+                    let placement = view.applied.get();
+                    view.consecutive_failures.get() == 0
+                        && placement.container_rect.is_some()
+                        && placement.window_visible == Some(true)
+                        && placement.controller_visible == Some(true)
+                })
+        })
+    }
+
     /// A coalesced layout may run before a later-queued controller creation.
     /// The stage retains that desired tree so creation can attach and schedule
     /// the missing child at the already-authoritative geometry.

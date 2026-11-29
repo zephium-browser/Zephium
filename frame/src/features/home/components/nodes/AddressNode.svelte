@@ -4,6 +4,7 @@
   import type { HomeNode } from "../../lib/layout";
   import { nodeStop } from "../../lib/node";
   import Mark from "./Mark.svelte";
+  import Sheet from "./Sheet.svelte";
 
   let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "address" }> } } =
     $props();
@@ -31,7 +32,16 @@
   {@attach stop(data.item.id)}
   onkeydown={keys}
 >
-  <Mark image={top.icon(entry.icon)} name={entry.host} host={entry.host} size={22} />
+  {#snippet mark()}
+    <Mark image={top.icon(entry.icon)} name={entry.host} host={entry.host} size={22} />
+  {/snippet}
+  {#if entry.preview || entry.picture}
+    <Sheet picture={entry.picture} preview={entry.preview} width={40} height={28}>
+      {@render mark()}
+    </Sheet>
+  {:else}
+    {@render mark()}
+  {/if}
   <span class="words">
     <span class="title" dir="auto">{entry.title || entry.host}</span>
     {#if entry.title}<span class="host" dir="auto">{entry.host}</span>{/if}

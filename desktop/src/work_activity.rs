@@ -1109,6 +1109,8 @@ mod tests {
                 profile,
                 desk,
                 pictures: &[],
+                pages: &[],
+                home: None,
                 live: &[],
                 tabs: &[],
             },

@@ -62,6 +62,8 @@ pub(super) struct AgentPictures<'a> {
     pub profile: ProfileId,
     pub desk: WorkEnvironmentId,
     pub pictures: &'a [DeskPictureEntry],
+    pub pages: &'a [zephium_core::work::desk::DeskPage],
+    pub home: Option<&'a super::home::HomeHost>,
     pub live: &'a [zephium_ipc::work::WorkPageV1],
     pub tabs: &'a [(WorkId, WorkStepId, ItemId)],
 }
@@ -93,6 +95,25 @@ impl AgentPictures<'_> {
     }
 }
 
+fn public_visit_url(step: &WorkStepFact) -> Option<&str> {
+    let WorkStepKindV1::Read { url, .. } = &step.kind else {
+        return None;
+    };
+    let measurements = step.measurements?;
+    (step.status == WorkStepStatus::Succeeded
+        && measurements.outcome == Some(WorkPageOutcomeV1::Completed)
+        && step.account.is_none()
+        && !measurements
+            .resolved_handoff
+            .is_some_and(|kind| kind.includes(WorkPageHandoffKindV1::SignIn))
+        && measurements.image_disclosure != Some(WorkPageImageDisclosureV1::SiteConsent)
+        && step
+            .local
+            .as_ref()
+            .is_some_and(|local| local.page_title.is_some()))
+    .then_some(url.as_str())
+}
+
 fn visit(
     work: WorkId,
     run: &WorkExecutionFact,
@@ -100,6 +121,15 @@ fn visit(
     active: bool,
     pictures: &AgentPictures<'_>,
 ) -> Option<DeskAgentVisitV1> {
+    let saved = pictures
+        .pages
+        .iter()
+        .find(|page| page.agent == Some((work, step.id)));
+    let preview = public_visit_url(step).and_then(|url| {
+        pictures
+            .home?
+            .link_picture_url(pictures.profile, pictures.desk, url)
+    });
     let (kind, title, host) = match &step.kind {
         WorkStepKindV1::Read { url, .. } => {
             let host = host(url);
@@ -146,7 +176,21 @@ fn visit(
         host,
         engine,
         icon: None,
-        picture: pictures.picture(run, step.id),
+        picture: saved
+            .and_then(|page| {
+                let picture = pictures
+                    .pictures
+                    .iter()
+                    .find(|picture| picture.node == DeskPictureNode::Page { page: page.id })?;
+                Some(super::media::desk_picture_url(
+                    pictures.profile,
+                    pictures.desk,
+                    &picture.name,
+                    picture.seen_ms,
+                ))
+            })
+            .or_else(|| pictures.picture(run, step.id)),
+        preview,
         state,
         tab: pictures
             .tabs
@@ -711,6 +755,8 @@ mod tests {
             profile,
             desk,
             pictures: &[],
+            pages: &[],
+            home: None,
             live: &[],
             tabs: &[],
         };
@@ -761,6 +807,8 @@ mod tests {
             profile,
             desk,
             pictures: &[],
+            pages: &[],
+            home: None,
             live: &[],
             tabs: &[],
         };

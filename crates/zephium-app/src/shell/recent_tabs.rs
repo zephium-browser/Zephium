@@ -67,12 +67,11 @@ impl Shell {
         if window.active != Some(previous) {
             let (id, active) = (window.id, window.active);
             if tab_previews::CAPTURES_ONLY_ON_SCREEN {
-                // The tab left is hidden by now; the one switched to is not.
                 if let Some(active) = active {
-                    self.queue_tab_preview(id, active, true);
+                    self.capture_loaded_tab_preview(active);
                 }
             } else {
-                self.queue_tab_preview(id, previous, false);
+                self.queue_departing_tab_preview(id, previous);
             }
             self.capture_tab_preview();
         }
@@ -346,6 +345,7 @@ impl Shell {
                         session.window,
                         *id,
                         tab.url.as_ref().map(|url| url.as_str()),
+                        self.tab_preview_navigation(*id),
                     ),
                     active: active == Some(*id),
                 })

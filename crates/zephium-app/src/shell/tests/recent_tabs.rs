@@ -246,13 +246,23 @@ fn a_tab_is_captured_while_in_front_never_after_the_switch_hides_it() {
     }
     assert_eq!(shell.read_tab_preview(window, second, 1), Some(vec![2]));
 
-    // Leaving it keeps what was taken in front; the tab come to is taken.
+    engine.calls.lock().unwrap().clear();
     shell.handle(Command::Activate(first));
     while let Some(command) = queue.try_recv() {
         shell.handle(command);
     }
-    assert_eq!(captures(second), 1);
+    assert_eq!(captures(second), 0);
     assert_eq!(captures(first), 1);
+    let calls = engine.calls();
+    let layout = calls
+        .iter()
+        .position(|call| call.starts_with("layout@"))
+        .unwrap();
+    let capture = calls
+        .iter()
+        .position(|call| call == &format!("capture-preview {first}"))
+        .unwrap();
+    assert!(layout < capture, "{calls:?}");
     let done = engine.tab_preview_completions.lock().unwrap().remove(0);
     done(None);
     while let Some(command) = queue.try_recv() {

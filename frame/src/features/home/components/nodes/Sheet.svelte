@@ -10,28 +10,61 @@
    */
   let {
     picture,
+    preview = null,
     width,
     height,
     children,
   }: {
     picture: Picture | null;
+    preview?: Picture | null;
     width: number;
     height: number;
     children: Snippet;
   } = $props();
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
-  let missing = $state<string | null>(null);
-  let shown = $derived(!!picture && missing !== picture);
+  let unavailablePreview = $state<{ url: string; retryable: boolean } | null>(null);
+  let missingPicture = $state<string | null>(null);
+  let retriedPreview = $state<string | null>(null);
+  let source = $derived(
+    preview && unavailablePreview?.url !== preview
+      ? preview
+      : picture && missingPicture !== picture
+        ? picture
+        : null,
+  );
+  const image = (url: string, width: number, isPreview: boolean) => ({
+    url,
+    width,
+    onmissing: () => {
+      if (isPreview) unavailablePreview = { url, retryable: false };
+      else missingPicture = url;
+    },
+    onretry: isPreview ? () => (unavailablePreview = { url, retryable: true }) : undefined,
+  });
+  function retryPreview() {
+    if (
+      preview &&
+      unavailablePreview?.url === preview &&
+      unavailablePreview.retryable &&
+      retriedPreview !== preview
+    ) {
+      retriedPreview = preview;
+      unavailablePreview = null;
+    }
+  }
   // Seen from far, the copy is half as wide: the same picture at the size it is seen.
   let decoded = $derived(far?.far ? Math.round(width / 2) : width);
 </script>
 
-<span class="sheet" style:inline-size={`${width}px`} style:block-size={`${height}px`}>
-  {#if shown}
-    <canvas
-      class="picture"
-      use:thumbnail={{ url: picture!, width: decoded, onmissing: () => (missing = picture) }}
-    ></canvas>
+<span
+  class="sheet"
+  role="presentation"
+  style:inline-size={`${width}px`}
+  style:block-size={`${height}px`}
+  onpointerenter={retryPreview}
+>
+  {#if source}
+    <canvas class="picture" use:thumbnail={image(source, decoded, source === preview)}></canvas>
   {:else}
     <span class="face">{@render children()}</span>
   {/if}

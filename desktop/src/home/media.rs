@@ -534,16 +534,17 @@ async fn picture(
         PICTURE_READ_TIMEOUT,
     )
     .await;
-    drop(permit);
     let bytes = match read {
         Ok(bytes) => bytes,
         Err(reason) => return reason.into(),
     };
-    let Some(bytes) = tokio::task::spawn_blocking(move || crate::raster::picture(&bytes))
-        .await
-        .ok()
-        .flatten()
-    else {
+    let Some(bytes) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::raster::picture(&bytes)
+    })
+    .await
+    .ok()
+    .flatten() else {
         return MarkClass::Decode;
     };
     let Some(live) = host.upgrade().filter(|live| live.has(map)) else {

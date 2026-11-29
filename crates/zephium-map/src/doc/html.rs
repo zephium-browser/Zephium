@@ -245,6 +245,9 @@ impl DocBuilder {
                 if touch || has("icon") {
                     self.head_icon(node, base, touch);
                 }
+                if has("image_src") {
+                    self.head_image_candidate(node, "href", base, 1);
+                }
                 if has("canonical") && self.doc.head.canonical.is_none() {
                     self.doc.head.canonical = self.resolve(node, "href", base);
                 }
@@ -327,8 +330,6 @@ impl DocBuilder {
         }
     }
 
-    /// The page's picture: `og:image` wins over `twitter:image`, the first of
-    /// each kind is kept.
     fn head_image(&mut self, node: &NodeRef, base: &Url) {
         let named = |attr: &str, names: &[&str]| {
             node.attr(attr)
@@ -340,11 +341,19 @@ impl DocBuilder {
         );
         let twitter = named("name", &["twitter:image", "twitter:image:src"])
             || named("property", &["twitter:image"]);
-        if !(og && !self.image_from_og || twitter && self.doc.head.image.is_none()) {
+        if og {
+            self.head_image_candidate(node, "content", base, 3);
+        } else if twitter {
+            self.head_image_candidate(node, "content", base, 2);
+        }
+    }
+
+    fn head_image_candidate(&mut self, node: &NodeRef, attr: &str, base: &Url, rank: u8) {
+        if rank <= self.image_rank {
             return;
         }
-        if let Some(url) = self.head_address(node, "content", base) {
-            self.image_from_og = og;
+        if let Some(url) = self.head_address(node, attr, base) {
+            self.image_rank = rank;
             self.doc.head.image = Some(url);
         }
     }

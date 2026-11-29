@@ -216,6 +216,7 @@ pub enum DeskAgentResult {
     Read {
         records: Box<zephium_core::work::desk::DeskAgentRecords>,
         pictures: Vec<zephium_core::work::desk::DeskPictureEntry>,
+        pages: Vec<zephium_core::work::desk::DeskPage>,
         tabs: Vec<(
             zephium_core::work::WorkId,
             zephium_core::work::WorkStepId,
@@ -283,6 +284,11 @@ pub enum HomeCommand {
         may_start: Result<(), zephium_ipc::desk_agent::DeskAgentRefusalV1>,
         done: Reply<Result<DeskAgentResult, zephium_ipc::desk_agent::DeskAgentRefusalV1>>,
     },
+    DeskPictureScope {
+        profile: ProfileId,
+        desk: zephium_core::work::WorkEnvironmentId,
+        done: Reply<bool>,
+    },
     DeskPicture {
         profile: ProfileId,
         desk: zephium_core::work::WorkEnvironmentId,
@@ -297,6 +303,7 @@ pub enum HomeCommand {
     },
     Folded {
         map: MapId,
+        first_layer: bool,
         body: zephium_core::work::desk::DeskSearchBody,
     },
     Records {
@@ -369,6 +376,7 @@ impl fmt::Debug for HomeCommand {
             Self::DeskCanvasChanged { .. } => "Home::DeskCanvasChanged",
             Self::DeskAgentScope { .. } => "Home::DeskAgentScope",
             Self::DeskAgent { .. } => "Home::DeskAgent",
+            Self::DeskPictureScope { .. } => "Home::DeskPictureScope",
             Self::DeskPicture { .. } => "Home::DeskPicture",
             Self::Folded { .. } => "Home::Folded",
             Self::DeliverFrame { .. } => "Home::DeliverFrame",

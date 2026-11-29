@@ -65,6 +65,26 @@ fn og_image_wins_over_twitter_and_only_https_addresses_are_kept() {
 }
 
 #[test]
+fn image_src_is_the_fallback_after_open_graph_and_twitter() {
+    let linked = "<link rel='IMAGE_SRC' href='cover.jpg'><link rel=image_src href='/later.png'>";
+    let twitter = "<meta name='twitter:image' content='/twitter.png'>";
+    let og = "<meta property='og:image' content='/og.png'>";
+    assert_eq!(
+        image(linked).as_deref(),
+        Some("https://acme.example/docs/cover.jpg")
+    );
+    assert_eq!(
+        image(&format!("{linked}{twitter}")).as_deref(),
+        Some("https://acme.example/twitter.png")
+    );
+    assert_eq!(
+        image(&format!("{twitter}{linked}{og}")).as_deref(),
+        Some("https://acme.example/og.png")
+    );
+    assert!(image("<link rel=image_src href='http://acme.example/cover.jpg'>").is_none());
+}
+
+#[test]
 fn an_address_too_long_to_keep_leaves_the_page_reading_as_it_was() {
     let long = format!(
         "https://cdn.example/{}.jpg",

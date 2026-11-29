@@ -492,6 +492,7 @@ impl Shell {
                 self.presentation.deferred_first_content_layout.remove(&id);
                 self.cancel_exact_pending_presentation(id, navigation);
                 self.activate_presented_native_tab(id);
+                self.capture_loaded_tab_preview(id);
             }
             NativeDispatch::Rejected => {
                 self.schedule_exact_presentation_retry(
