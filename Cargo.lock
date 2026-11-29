@@ -7602,10 +7602,21 @@ dependencies = [
 name = "zephium-agents"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "libc",
+ "semver",
  "serde",
+ "serde_json",
  "specta",
+ "tempfile",
  "tokio",
+ "toml 0.9.12+spec-1.1.0",
  "ulid",
+ "url",
+ "uuid",
+ "windows",
+ "zephium-agentic",
  "zephium-control",
 ]
 
