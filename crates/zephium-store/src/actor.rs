@@ -278,6 +278,7 @@ impl Drop for ResourcePermit {
 }
 
 enum Cmd {
+    Control(Box<dyn FnOnce(&mut Hub) + Send>),
     WorkDocument(
         ProfileId,
         Box<zephium_core::work::port::WorkRequest>,
@@ -564,6 +565,24 @@ impl SqliteStore {
         let (tx, rx) = mpsc::channel();
         self.tx.try_send(command(tx)).ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok()
+    }
+
+    pub(crate) fn control_request<T: Send + 'static>(
+        &self,
+        request: impl FnOnce(&mut Hub) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        let lifecycle = self.lifecycle.try_read().ok()?;
+        if lifecycle.terminal_admitted {
+            return None;
+        }
+        self.tx
+            .try_send(Cmd::Control(Box::new(move |hub| {
+                let _ = tx.send(request(hub));
+            })))
+            .ok()?;
+        drop(lifecycle);
+        rx.recv().ok()
     }
 
     /// `dir` is the app data directory; the hub lays out `meta.sqlite` plus
@@ -2547,6 +2566,7 @@ fn actor(
             Some(Cmd::AgentWorkArtifact(request, _permit, completion)) => {
                 agent_work::settle_artifact(&mut hub, request, completion);
             }
+            Some(Cmd::Control(request)) => request(&mut hub),
             Some(Cmd::AppendAgentAudit(delivery, _permit, completion)) => {
                 if let Some(message) =
                     agent_audit::append_and_settle(&mut hub, delivery, completion).diagnostic()

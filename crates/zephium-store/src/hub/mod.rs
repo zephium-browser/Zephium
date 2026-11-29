@@ -12,6 +12,7 @@ mod blocker;
 mod bookmarks;
 mod chats;
 mod compatibility;
+pub(crate) mod control_clients;
 mod deletion;
 mod download_sites;
 mod downloads;

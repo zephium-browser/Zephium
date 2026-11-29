@@ -1880,6 +1880,10 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 31,
+        up: |tx| tx.execute_batch(include_str!("control_clients_v31.sql")),
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -3011,6 +3015,7 @@ mod tests {
         (28, 0xdce79131820ba8c9),
         (29, 0xe7926065f4d26c22),
         (30, 0x04e258ec8546a086),
+        (31, 0xbbed947d40a93a1f),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),

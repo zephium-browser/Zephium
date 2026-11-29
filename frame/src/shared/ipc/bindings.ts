@@ -676,6 +676,12 @@ export const commands = {
 	timeCall: (expectedProfile: string, call: TimeCall) => __TAURI_INVOKE<TimeResponse>("time_call", { expectedProfile, call }),
 	zoomCall: (expectedProfile: string, call: ZoomCall) => __TAURI_INVOKE<ZoomResponse>("zoom_call", { expectedProfile, call }),
 	focusControl: (control: FocusControl) => __TAURI_INVOKE<OperationAdmission>("focus_control", { control }),
+	controlSettings: (expectedProfile: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_settings", { expectedProfile })),
+	controlSetCliBrowserAccess: (expectedProfile: string, on: boolean) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_set_cli_browser_access", { expectedProfile, on })),
+	controlRevoke: (expectedProfile: string, id: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_revoke", { expectedProfile, id })),
+	controlNeeds: (expectedProfile: string) => typedError<ControlNeedsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_needs", { expectedProfile })),
+	controlAnswerConfirm: (expectedProfile: string, id: string, allow: boolean) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_answer_confirm", { expectedProfile, id, allow })),
+	controlAnswerPair: (expectedProfile: string, id: string, answer: ControlPairAnswerV1) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_answer_pair", { expectedProfile, id, answer })),
 	/**
 	 *  Finds `query` in the page in front, stepping forward or back when it
 	 *  repeats; no query ends the search. Results arrive as `zephium:find`.
@@ -1630,6 +1636,11 @@ export type ControlConfirmV1 = {
 	created_at: string,
 };
 
+export type ControlNeedsV1 = {
+	confirms: ControlConfirmV1[],
+	pairs: ControlPairV1[],
+};
+
 export type ControlPairAnswerV1 = { kind: "allow"; preset: ControlPresetV1; browser_access: boolean; ask_start_stop: boolean } | { kind: "deny" };
 
 export type ControlPairKindV1 = "cli" | "mcp";
@@ -1645,10 +1656,13 @@ export type ControlPairV1 = {
 export type ControlPresetV1 = "command_line" | "read" | "read_and_change";
 
 export type ControlSettingsV1 = {
+	cli_command: string,
 	cli: ControlCliStatusV1,
 	clients: ControlClientV1[],
 	recent_actions: ControlAuditV1[],
 };
+
+export type ControlUiErrorV1 = "invalid" | "not_found" | "expired" | "private" | "profile_closed" | "unavailable";
 
 export type DefaultBrowserStatus = {
 	is_default: boolean,
