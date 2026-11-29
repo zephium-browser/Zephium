@@ -60,7 +60,6 @@ export class PictureQueue {
   /** The media element the backend placed for a candidate address, so the next subject sharing it relates instead of asking again. */
   readonly #admittedMedia = new SvelteMap<string, string>();
   readonly #gallery = new SvelteSet<string>();
-  /** One lookup of a video's name per link per session, whatever it finds. */
   readonly #described = new SvelteSet<string>();
   #running = false;
   #again = false;
@@ -165,7 +164,14 @@ export class PictureQueue {
     }
   }
 
-  /** A pasted video link still carrying its bare host asks Rust, once, what the video is called. */
+  async #describeLink(profile: string, environment: string, element: string) {
+    try {
+      await commands.linkDescribe(profile, environment, element);
+    } catch {
+      // The link card already has a fallback.
+    }
+  }
+
   #describe(snapshot: WorkEnvironmentSnapshot) {
     for (const element of snapshot.elements) {
       const reference = element.reference;
@@ -173,9 +179,7 @@ export class PictureQueue {
       const key = `${snapshot.id} ${element.id}`;
       if (this.#described.has(key)) continue;
       this.#described.add(key);
-      commands
-        .linkDescribe(this.#deps.session().profile, snapshot.id, element.id)
-        .catch(() => undefined);
+      void this.#describeLink(this.#deps.session().profile, snapshot.id, element.id);
     }
   }
 
