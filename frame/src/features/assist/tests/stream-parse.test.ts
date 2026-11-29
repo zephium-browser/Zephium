@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { compile, parse as component } from "svelte/compiler";
 import { expect, test } from "vitest";
-import { parse, type Arrival } from "../lib/markdown";
+import { parse, type Arrival } from "$shared/lib/markdown";
 
 test("one streaming block does not reparse finished replies", async () => {
   const source = readFileSync(
