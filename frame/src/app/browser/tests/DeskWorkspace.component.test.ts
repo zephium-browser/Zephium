@@ -125,7 +125,12 @@ test("the confirmed desk fills the canvas slot, switches without stale cards, an
   };
   projectDesk(801, "first", profile, space);
   const screen = await render(Shell);
-  stage.focusTask("first-area");
+  const openTask = async (desk: string) => {
+    const row = () => screen.container.querySelector(`[data-task-row="${desk}-area"]`);
+    await expect.poll(row).not.toBeNull();
+    await page.elementLocator(row()!).click();
+  };
+  await openTask("first");
   await expect.element(screen.getByText("First desk card", { exact: true }).first()).toBeVisible();
   expect(readSelected.mock.calls[0]).toEqual([profile, { kind: "read_selected", id: "first" }]);
   expect(screen.container.querySelector(".work-canvas .search-node")).toBeNull();
@@ -135,7 +140,7 @@ test("the confirmed desk fills the canvas slot, switches without stale cards, an
     .element(screen.getByText("First desk card", { exact: true }))
     .not.toBeInTheDocument();
   projectDesk(803, "third", profile, space);
-  stage.focusTask("third-area");
+  await openTask("third");
   await expect.element(screen.getByText("Third desk card", { exact: true }).first()).toBeVisible();
   finish?.({
     version: 1,

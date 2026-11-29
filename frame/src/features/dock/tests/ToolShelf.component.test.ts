@@ -164,18 +164,21 @@ test("the private chip becomes the way back while the private window is set asid
   expect(native.run).toHaveBeenLastCalledWith("window.newPrivate");
 });
 
-test("a feature switched off takes its tool out, and an empty group its rule", async () => {
+test("the profile menu keeps only browser records and settings as tool preferences change", async () => {
   await preferences.init();
   const screen = await render(ToolShelf);
-  for (const feature of ["notes", "tasks", "time"])
-    emitNativeEvent("uiCommand", `preference.${feature}.enabled=false`);
-  await expect
-    .poll(() => names(screen.container))
-    .toEqual(["Ask Zephium", "History", "Downloads", "Bookmarks", "Settings"]);
-  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(3);
-  for (const feature of ["notes", "tasks", "time"])
-    emitNativeEvent("uiCommand", `preference.${feature}.enabled=true`);
-  preferences.dispose();
+  try {
+    for (const enabled of [false, true]) {
+      for (const feature of ["notes", "tasks", "time"])
+        emitNativeEvent("uiCommand", `preference.${feature}.enabled=${enabled}`);
+      await expect
+        .poll(() => names(screen.container))
+        .toEqual(["History", "Downloads", "Bookmarks", "Settings"]);
+      expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(1);
+    }
+  } finally {
+    preferences.dispose();
+  }
 });
 
 test("at rail width a notice is its glyph on the case, and then it goes", async () => {

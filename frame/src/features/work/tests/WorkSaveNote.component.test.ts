@@ -99,9 +99,6 @@ test("a document result is saved as a note only when asked, and then opens it", 
   const { screen, notes, close } = await workspace();
   const cover = () => screen.container.querySelector<HTMLElement>('[data-card-id="result-card"]');
   await expect.poll(cover, { timeout: 5000 }).not.toBeNull();
-  // The line offers the same action beside the agent's follow-ups, for a document.
-  const next = screen.getByRole("button", { name: "Follow up", exact: true });
-  await expect.element(next).toBeVisible();
   expect(notes.calls.some((call) => call.kind === "create")).toBe(false);
   // A reviewed plan's result opens in the lift, where it is read and kept.
   cover()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -118,8 +115,9 @@ test("a document result is saved as a note only when asked, and then opens it", 
     kind: "create",
     markdown: "# Dependency findings\n\nReviewed findings\n",
   });
-  // Written up, the line's offer is gone.
-  await expect.element(next).not.toBeInTheDocument();
+  await expect
+    .element(lift.getByRole("button", { name: "Save as note", exact: true }))
+    .not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Open note", exact: true }).click();
   await expect.element(lift).not.toBeInTheDocument();
   // The note opens in the sidebar's Notes, beside the canvas.
@@ -128,29 +126,24 @@ test("a document result is saved as a note only when asked, and then opens it", 
   await close();
 });
 
-test("the line writes a document up from its row, and offers nothing for any other result", async () => {
-  const first = await workspace();
-  await first.screen.getByRole("button", { name: "Follow up", exact: true }).click();
-  const row = first.screen.getByRole("button", { name: "Write this up as a note", exact: true });
-  await expect.element(row).toBeVisible();
-  await row.click();
-  await expect
-    .poll(() => first.notes.calls.filter((call) => call.kind === "create").length)
-    .toBe(1);
-  await expect
-    .element(first.screen.getByRole("button", { name: "Follow up", exact: true }))
-    .not.toBeInTheDocument();
-  await first.close();
-
-  const table = await workspace((state) => {
+test("a table result does not offer to save a note", async () => {
+  const { screen, notes, close } = await workspace((state) => {
     const run = state.executions[0]!;
     run.user_artifacts = [];
     run.artifacts[0]!.data = { kind: "table", columns: ["Name"], rows: [["One"]] };
   });
-  await expect.poll(() => table.screen.container.querySelector(".agent-line")).not.toBeNull();
-  expect(table.screen.container.textContent).not.toContain("Follow up");
-  expect(table.screen.container.textContent).not.toContain("Write this up as a note");
-  await table.close();
+  const cover = () => screen.container.querySelector<HTMLElement>('[data-card-id="result-card"]');
+  await expect.poll(cover).not.toBeNull();
+  cover()!.click();
+  cover()!.click();
+  const lift = screen.getByRole("dialog", { name: "Dependency findings" });
+  await expect.element(lift).toBeVisible();
+  await expect.element(lift.getByText("One", { exact: true })).toBeVisible();
+  await expect
+    .element(lift.getByRole("button", { name: "Save as note", exact: true }))
+    .not.toBeInTheDocument();
+  expect(notes.calls.some((call) => call.kind === "create")).toBe(false);
+  await close();
 });
 
 test("an answer lifts as a reading page and is saved as its own Markdown under its title", async () => {

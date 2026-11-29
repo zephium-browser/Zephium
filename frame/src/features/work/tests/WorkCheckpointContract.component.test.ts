@@ -43,7 +43,7 @@ function faults(view: WorkEnvironmentView, elements: ReadonlySet<string>): strin
     if (!coordinate(place.x) || !coordinate(place.y)) found.push(`coordinate ${name}`);
     if (!within(place.width, 120, 4096) || !within(place.height, 80, 4096))
       found.push(`size ${name}`);
-    if (![undefined, 0, 2, WORK_PLACEMENT_PIN].includes(place.revision ?? undefined))
+    if (![undefined, 0, 2, WORK_PLACEMENT_PIN, 4].includes(place.revision ?? undefined))
       found.push(`revision ${name}`);
   }
   for (const area of view.areas ?? [])
@@ -125,6 +125,11 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
       artifact("steps"),
       artifact("listings"),
       {
+        id: "link-card",
+        area: fixtureArea,
+        reference: { kind: "link", url: "https://example.com/", title: "Saved link" },
+      },
+      {
         id: "subject-card",
         area: fixtureArea,
         reference: {
@@ -190,7 +195,13 @@ test("every placement a canvas publishes holds to the checkpoint contract", asyn
   await environment.flushView();
   await expect.poll(() => views.length).toBeGreaterThan(0);
   const published = views.at(-1)!;
-  expect(published.placements.map((place) => place.element).sort()).toEqual([...elements].sort());
+  expect(published.placements.map((place) => place.element).sort()).toEqual([
+    "diagram-card",
+    "link-card",
+    "steps-card",
+    "subject-card",
+  ]);
+  expect(published.placements.find((place) => place.element === "link-card")?.revision).toBe(4);
   for (const view of views) expect(faults(view, elements)).toEqual([]);
   await screen.unmount();
   environment.dispose();

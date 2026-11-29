@@ -222,7 +222,7 @@ test("requires folder trust and an explicit red Full access confirmation before 
   await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
   await ui.getByRole("button", { name: "Trust folder" }).click();
   expect(trustFolder).toHaveBeenCalledExactlyOnceWith(agentFolder.grant);
-  await ui.getByRole("combobox", { name: "Mode" }).selectOptions("danger-full-access");
+  await ui.getByRole("combobox", { name: "Mode", exact: true }).selectOptions("danger-full-access");
   await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
   expect(start).not.toHaveBeenCalled();
   await ui.getByRole("button", { name: "Enable Full access" }).click();
