@@ -17,6 +17,7 @@
   import { desks } from "$domain/desks";
   import { watchStill } from "$shared/lib/still";
   import { stage as deskStage } from "$domain/work-environment";
+  import { controlReveal } from "$session/control-reveal.svelte";
   import { deskTasks, type DeskTask } from "$domain/desk-tasks";
   import { sessions, type SessionAgent, type SessionStartProps } from "$domain/sessions";
   import { registerCloseTask } from "$shared/lib/close";
@@ -1047,6 +1048,20 @@
     lifted = null;
     startSheet = { ...(agent ? { agent } : {}), mode: agent ? "new" : "continue" };
   }
+  $effect(() => {
+    const r = controlReveal.session();
+    if (
+      r &&
+      r.profile === session.profile &&
+      r.space === session.space &&
+      tiles.some((t) => t.id === r.session && t.area === r.area)
+    ) {
+      untrack(() => {
+        lift("session:" + r.session);
+        controlReveal.set(null);
+      });
+    }
+  });
   const liftedTile = $derived(tiles.find((tile) => "session:" + tile.id === lifted?.id));
   onMount(() =>
     deskStage.onfold((old) => {

@@ -6,6 +6,11 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	agentsProviders: (refresh: boolean) => typedError<AgentProviderV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_providers", { refresh })),
+	agentsLaunchOptions: (provider: AgentProviderLabelV1) => typedError<Capabilities, AgentRefusalV1>(__TAURI_INVOKE("agents_launch_options", { provider })),
+	agentsCopy: (session: string) => typedError<AgentSessionIdV1, AgentRefusalV1>(__TAURI_INVOKE("agents_copy", { session })),
+	agentsRestartInFolder: (session: string, grant: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_restart_in_folder", { session, grant })),
+	agentsRecover: (session: string, action: AgentRecoveryV1) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_recover", { session, action })),
+	agentsAttach: (kind: AttachmentKind, tab: string | null) => typedError<AttachmentRef | null, AgentRefusalV1>(__TAURI_INVOKE("agents_attach", { kind, tab })),
 	agentsPickFolder: () => typedError<AgentFolderV1, AgentRefusalV1>(__TAURI_INVOKE("agents_pick_folder")),
 	agentsTrustFolder: (grant: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_trust_folder", { grant })),
 	agentsSessions: (space: string) => typedError<AgentSessionV1_Serialize[], AgentRefusalV1>(__TAURI_INVOKE("agents_sessions", { space })),
@@ -56,11 +61,6 @@ export const commands = {
 	 */
 	mediaOpen: (expectedProfile: string, id: string) => typedError<boolean, null>(__TAURI_INVOKE("media_open", { expectedProfile, id })),
 	mediaAdmitRemote: (expectedProfile: string, environment: string, element: string, url: string) => typedError<MediaAdmitV1, null>(__TAURI_INVOKE("media_admit_remote", { expectedProfile, environment, element, url })),
-	/**
-	 *  Names a pasted YouTube link by its video's real title and channel. One
-	 *  anonymous lookup from here, kept with the item; false when nothing was
-	 *  learned, so the card keeps its plain caption.
-	 */
 	linkDescribe: (expectedProfile: string, environment: string, element: string) => typedError<boolean, null>(__TAURI_INVOKE("link_describe", { expectedProfile, environment, element })),
 	/**
 	 *  Admits one public image for a subject already on the canvas: fetch
@@ -703,6 +703,10 @@ export const commands = {
 	timeCall: (expectedProfile: string, call: TimeCall) => __TAURI_INVOKE<TimeResponse>("time_call", { expectedProfile, call }),
 	zoomCall: (expectedProfile: string, call: ZoomCall) => __TAURI_INVOKE<ZoomResponse>("zoom_call", { expectedProfile, call }),
 	focusControl: (control: FocusControl) => __TAURI_INVOKE<OperationAdmission>("focus_control", { control }),
+	controlCliStatus: () => typedError<CliPathStatus, CliPathError>(__TAURI_INVOKE("control_cli_status")),
+	controlCliInstall: () => typedError<CliPathStatus, CliPathError>(__TAURI_INVOKE("control_cli_install")),
+	controlCliRemove: () => typedError<CliPathStatus, CliPathError>(__TAURI_INVOKE("control_cli_remove")),
+	controlDeskVisits: (expectedProfile: string, visits: ControlDeskVisitsV1) => typedError<null, ControlUiErrorV1>(__TAURI_INVOKE("control_desk_visits", { expectedProfile, visits })),
 	controlSettings: (expectedProfile: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_settings", { expectedProfile })),
 	controlSetCliBrowserAccess: (expectedProfile: string, on: boolean) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_set_cli_browser_access", { expectedProfile, on })),
 	controlRevoke: (expectedProfile: string, id: string) => typedError<ControlSettingsV1, ControlUiErrorV1>(__TAURI_INVOKE("control_revoke", { expectedProfile, id })),
@@ -1318,9 +1322,21 @@ export type AgentStreamV1 = { kind: "item"; value: AgentItemV1 } | { kind: "delt
 	diff: string,
 } };
 
+export type AgentTailEntryV1 = {
+	id: string,
+	kind: AgentTailKindV1,
+	text: string,
+	at: string,
+};
+
+export type AgentTailKindV1 = "message" | "thinking" | "tool" | "command" | "diff" | "plan" | "error";
+
 export type AgentTileV1 = AgentTileV1_Serialize | AgentTileV1_Deserialize;
 
 export type AgentTileV1_Deserialize = {
+	request?: string,
+	started_at?: string,
+	tail?: AgentTailEntryV1[],
 	session: string,
 	task: string,
 	provider: AgentProviderLabelV1,
@@ -1342,6 +1358,9 @@ export type AgentTileV1_Deserialize = {
 };
 
 export type AgentTileV1_Serialize = {
+	request?: string,
+	started_at?: string,
+	tail?: AgentTailEntryV1[],
 	session: string,
 	task: string,
 	provider: AgentProviderLabelV1,
@@ -1675,6 +1694,22 @@ export type ChangedNote = {
 	revision: string | null,
 };
 
+export type CliPathError = "denied" | "unavailable" | "busy" | "conflict" | "failed";
+
+export type CliPathStatus = {
+	installed: boolean,
+	on_path: boolean,
+	version: string | null,
+	path: string | null,
+	shell_setup: CliShellSetup | null,
+};
+
+export type CliShellSetup = {
+	bash: string,
+	zsh: string,
+	fish: string,
+};
+
 /**  A closed tab that can be reopened. */
 export type ClosedTabView = {
 	id: string,
@@ -1718,6 +1753,12 @@ export type ControlConfirmV1 = {
 	detail: string,
 	danger: boolean,
 	created_at: string,
+};
+
+export type ControlDeskVisitsV1 = {
+	desk: WorkEnvironmentId,
+	baseline: number | null,
+	areas: ([WorkAreaId, number | null])[],
 };
 
 export type ControlNeedsV1 = {

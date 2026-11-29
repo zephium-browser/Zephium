@@ -290,6 +290,7 @@ pub enum PageRequestDecision {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    Control(Arc<crate::control::ControlCommand>),
     BeginTabSwitcher {
         session: u64,
         reverse: bool,

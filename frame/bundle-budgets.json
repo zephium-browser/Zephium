@@ -14,6 +14,10 @@
       "js": 44933,
       "css": 0
     },
+    "lazy:domain/desk-tasks/index.ts": {
+      "js": 91136,
+      "css": 0
+    },
     "lazy:domain/desk-agents/desk-agents.svelte.ts": {
       "js": 29918,
       "css": 0
@@ -459,7 +463,7 @@
       "css": 102366
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
-      "js": 692118,
+      "js": 714456,
       "css": 66051
     },
     "lazy:features/work/components/WorkFileInspector.svelte": {

@@ -35,7 +35,17 @@ test("projects only the selected desk and retains native approval IDs", async ()
   const send = vi.fn<AgentTransport["send"]>();
   const client = transportFixture({
     subscribe: (scope, handlers) => {
-      handlers.sessions({ space: scope.space, sessions: [agentSession, reviewerSession] });
+      handlers.sessions({
+        space: scope.space,
+        sessions: [
+          agentSession,
+          {
+            ...reviewerSession,
+            state: { kind: "ready", value: { awake: true } },
+            attention_reason: "finished",
+          },
+        ],
+      });
       handlers.needs({
         space: scope.space,
         items: [{ ...agentNeed, task: "other-task", request: "other-request" }, agentNeed],
@@ -58,6 +68,16 @@ test("projects only the selected desk and retains native approval IDs", async ()
       id: agentSession.session,
       area: "area-one",
       agent: "codex",
+      request: "Review the original parser",
+      startedAt: Date.parse("2026-11-28T11:00:00Z"),
+      tail: [
+        {
+          id: "item-one",
+          kind: "message",
+          text: "Check the parser",
+          at: Date.parse("2026-11-28T12:00:00Z"),
+        },
+      ],
       lit: true,
       state: "needs_you",
       ask: {
@@ -69,6 +89,11 @@ test("projects only the selected desk and retains native approval IDs", async ()
         ],
       },
     });
+    expect(
+      sessions
+        .tiles(agentScope.profile, agentDesk)
+        .find((tile) => tile.id === reviewerSession.session)?.state,
+    ).toBe("done");
     expect(await source.answer(agentSession.session, "other-request", "accept")).toBe(false);
     expect(await source.answer(agentSession.session, agentNeed.request, "Allow once")).toBe(false);
     expect(answer).not.toHaveBeenCalled();

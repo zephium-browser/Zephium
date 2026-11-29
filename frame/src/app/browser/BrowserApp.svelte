@@ -36,7 +36,7 @@
   import { applySpaceTheme, spaceThemeValues } from "$features/tabs";
   import * as m from "$shared/i18n/messages";
   import Shell from "./Shell.svelte";
-  import { installAgentSessions } from "$features/agents";
+  import { installNativeAgentSessions } from "$features/agents";
 
   // Follows the stored preference and nothing else. Adopting reads the
   // sidebar's own shape; tracked, that read made every toggle re-adopt the
@@ -116,7 +116,7 @@
   }
 
   onMount(installCloseService);
-  onMount(installAgentSessions);
+  onMount(installNativeAgentSessions);
   // The startup read can land before the session has a profile, which lists
   // nothing; read again once the profile is known, and when it changes.
   let extensionProfile = $derived(tabs.profile()?.id);

@@ -225,8 +225,34 @@ pub struct AgentPairProgressV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTailKindV1 {
+    Message,
+    Thinking,
+    Tool,
+    Command,
+    Diff,
+    Plan,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct AgentTailEntryV1 {
+    pub id: String,
+    pub kind: AgentTailKindV1,
+    pub text: String,
+    pub at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTileV1 {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<AgentTailEntryV1>,
     pub session: String,
     pub task: String,
     pub provider: AgentProviderLabelV1,

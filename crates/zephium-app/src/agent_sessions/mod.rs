@@ -1,4 +1,6 @@
 pub mod admission;
+mod attachments;
+pub use attachments::AttachmentSource;
 mod control_port;
 mod pairs;
 mod projection;
@@ -77,6 +79,7 @@ fn refusal(e: SessionRefusal) -> R {
     match e {
         SessionRefusal::Unavailable => R::Unavailable,
         SessionRefusal::NotFound => R::NotFound,
+        SessionRefusal::Full => R::Full,
         SessionRefusal::Invalid => R::Invalid,
         SessionRefusal::Busy => R::Busy,
     }
@@ -137,6 +140,7 @@ impl Live {
 }
 #[derive(Default)]
 struct Book {
+    attachments: VecDeque<(Scope, AttachmentRef, AttachmentSource)>,
     live: HashMap<String, Live>,
     folders: VecDeque<(ProfileId, String, PathBuf)>,
     pairs: HashMap<String, pairs::Pair>,
@@ -215,9 +219,34 @@ pub struct AgentSessions {
     root: PathBuf,
     desk: Arc<dyn DeskAdmission>,
     runtime: tokio::runtime::Handle,
-    book: Mutex<Book>,
+    book: Arc<Mutex<Book>>,
+    grant_changes: Mutex<()>,
+    archived_host: bool,
     pub changed: tokio::sync::Notify,
     lifecycle: tokio::sync::Mutex<()>,
+}
+
+struct SessionArchive {
+    store: Arc<SqliteStore>,
+    book: Arc<Mutex<Book>>,
+}
+impl ItemArchive for SessionArchive {
+    fn page(&self, session: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item> {
+        let id = session.0.to_string();
+        let Some(profile) = self
+            .book
+            .lock()
+            .expect("agent sessions")
+            .live
+            .get(&id)
+            .map(|live| live.owner.profile)
+        else {
+            return vec![];
+        };
+        self.store
+            .agent_sessions(profile, move |db| db.items(&id, before, limit.min(100)))
+            .unwrap_or_default()
+    }
 }
 
 impl AgentSessions {
@@ -238,9 +267,19 @@ impl AgentSessions {
             issuer,
             root,
             book: Default::default(),
+            archived_host: false,
+            grant_changes: Default::default(),
             changed: Default::default(),
             lifecycle: Default::default(),
         }
+    }
+    pub fn with_durable_archive(mut self) -> Self {
+        self.host = self.host.with_archive(Arc::new(SessionArchive {
+            store: self.store.clone(),
+            book: self.book.clone(),
+        }));
+        self.archived_host = true;
+        self
     }
     fn book(&self) -> MutexGuard<'_, Book> {
         self.book.lock().expect("agent sessions")
@@ -434,11 +473,12 @@ impl AgentSessions {
         )
         .await?;
         let title = title(&input.text, &provider);
+        let original_request = short(&input.text, 2000);
         let msg = self.message(owner, input.text, input.attachments, input.handoff)?;
         let area = self.desk.area(owner, input.task.as_deref(), &title).await?;
         let prompt = (!msg.text.is_empty() || !msg.attachments.is_empty()).then_some(msg);
         let session = self
-            .launch(
+            .launch_checked(
                 Start {
                     owner,
                     area,
@@ -453,6 +493,8 @@ impl AgentSessions {
                 },
                 None,
                 None,
+                None,
+                Some(original_request),
             )
             .await?;
         Ok(AgentSessionIdV1 { session })
@@ -466,6 +508,17 @@ impl AgentSessions {
         s: Start,
         restart: Option<Record>,
         pair: Option<(String, &str)>,
+    ) -> Result<String> {
+        self.launch_checked(s, restart, pair, None, None).await
+    }
+
+    async fn launch_checked(
+        &self,
+        mut s: Start,
+        restart: Option<Record>,
+        pair: Option<(String, &str)>,
+        gate: Option<crate::control::Gate>,
+        request: Option<String>,
     ) -> Result<String> {
         let status = self
             .preflight(
@@ -533,6 +586,14 @@ impl AgentSessions {
             origin: origin.into(),
             origin_native,
             folder: s.folder.to_string_lossy().into_owned(),
+            created_at: now(),
+            request: request.unwrap_or_else(|| match &s.launch {
+                Launch::New {
+                    prompt: Some(input),
+                } => short(&input.text, 2000),
+                _ => String::new(),
+            }),
+            tail: vec![],
             title: s.title,
             model: s.model.clone(),
             effort: s.effort.clone(),
@@ -557,6 +618,12 @@ impl AgentSessions {
         row.updated_at = now();
         let id = row.id.clone();
         let sid = session_id(&id)?;
+        if let Launch::New {
+            prompt: Some(input),
+        } = &mut s.launch
+        {
+            self.prepare_attachments(s.owner, &sid, input).await?;
+        }
         let mut base = if restarting {
             self.page_db(s.owner, &id, None, 1)?
                 .last()
@@ -568,10 +635,23 @@ impl AgentSessions {
             self.save(s.owner, &row)?
         } else {
             let new = row.clone();
-            if !saved(
-                self.store
-                    .agent_sessions(s.owner.profile, move |db| db.insert(&new)),
-            )? {
+            let store = self.store.clone();
+            let insert =
+                move || saved(store.agent_sessions(s.owner.profile, move |db| db.insert(&new)));
+            let inserted = if let Some(gate) = gate {
+                gate.commit(Some(Box::new(move || {
+                    insert()
+                        .map(serde_json::Value::Bool)
+                        .map_err(|_| zephium_control::wire::Error::Unavailable)
+                })))
+                .await
+                .map_err(|_| R::Unavailable)?
+                .as_bool()
+                .ok_or(R::Unavailable)?
+            } else {
+                insert()?
+            };
+            if !inserted {
                 return Err(R::Full);
             }
         }
@@ -609,6 +689,7 @@ impl AgentSessions {
         {
             let mut book = self.book();
             if book.closed {
+                drop(book);
                 if let Some(e) = endpoint {
                     self.issuer.revoke(&e.grant);
                 }
@@ -621,7 +702,7 @@ impl AgentSessions {
                 Live::new(
                     s.owner,
                     row,
-                    base,
+                    if self.archived_host { 0 } else { base },
                     endpoint.as_ref().map(|e| e.grant.clone()),
                 ),
             );
@@ -636,7 +717,7 @@ impl AgentSessions {
             effort: s.effort,
             mode: ModeId(s.mode),
             mcp: endpoint,
-            attachments_dir: self.root.join(s.owner.profile.to_string()).join(&id),
+            attachments_dir: self.root.join(s.owner.profile.to_string()),
             env_extra,
         };
         if let Err(e) = self.host.start(spec).await {
@@ -645,9 +726,37 @@ impl AgentSessions {
         }
         Ok(id)
     }
-    pub async fn restart(&self, owner: Scope, id: &str, confirm_full_access: bool) -> Result<()> {
-        let _gate = self.lifecycle.lock().await;
+    pub async fn copy_session(&self, owner: Scope, id: &str) -> Result<String> {
         let row = self.record(owner, id)?;
+        self.start(Start {
+            owner,
+            area: WorkAreaId::parse(&row.task).ok_or(R::Invalid)?,
+            provider: from_row(&row),
+            folder: row.folder.into(),
+            launch: Launch::Fork(NativeId(row.native.ok_or(R::NotFound)?)),
+            title: row.title,
+            model: row.model,
+            effort: row.effort,
+            mode: "ask".into(),
+            confirm_full_access: false,
+        })
+        .await
+    }
+    pub async fn restart(&self, owner: Scope, id: &str, confirm_full_access: bool) -> Result<()> {
+        self.restart_at(owner, id, confirm_full_access, None).await
+    }
+    pub async fn restart_at(
+        &self,
+        owner: Scope,
+        id: &str,
+        confirm_full_access: bool,
+        folder: Option<PathBuf>,
+    ) -> Result<()> {
+        let _gate = self.lifecycle.lock().await;
+        let mut row = self.record(owner, id)?;
+        if let Some(folder) = folder {
+            row.folder = folder.to_str().ok_or(R::Folder)?.into();
+        }
         if !matches!(row.state, State::Stopped(_) | State::Failed(_)) {
             return Err(R::Busy);
         }
@@ -676,10 +785,12 @@ impl AgentSessions {
         &self,
         owner: Scope,
         id: &str,
-        input: TurnInput,
+        mut input: TurnInput,
         confirm_full_access: bool,
     ) -> Result<SendDisposition> {
         let row = self.record(owner, id)?;
+        self.prepare_attachments(owner, &session_id(id)?, &mut input)
+            .await?;
         if matches!(row.state, State::Ready { awake: false }) {
             let _gate = self.lifecycle.lock().await;
             self.preflight(
@@ -704,27 +815,27 @@ impl AgentSessions {
         let _gate = self.lifecycle.lock().await;
         self.record(owner, id)?;
         let sid = session_id(id)?;
-        let durable = {
-            let mut b = self.book();
-            if let Some(l) = b.live.get_mut(id) {
-                l.row.state = State::Stopping;
-                l.row.browser_access = false;
-                if let Some(g) = l.grant.take() {
-                    self.issuer.revoke(&g)
-                }
-                let row = l.row.clone();
-                if let Some(key) = &row.pair {
-                    self.pair_signal(&mut b, key, id, pairs::Signal::Pause)?;
-                }
-                b.confirms.retain(|_, p| p.need.session != id);
-                self.dirty(&mut b, owner, id);
-                self.save(owner, &row)
-            } else {
-                Ok(())
-            }
-        };
+        let durable = self.mark_stopping(owner, id);
+        self.revoke_grant(owner, id);
         self.host.stop(&sid).await;
         durable
+    }
+
+    fn mark_stopping(&self, owner: Scope, id: &str) -> Result<()> {
+        let mut b = self.book();
+        if let Some(l) = b.live.get_mut(id) {
+            l.row.state = State::Stopping;
+            l.row.browser_access = false;
+            let row = l.row.clone();
+            if let Some(key) = &row.pair {
+                self.pair_signal(&mut b, key, id, pairs::Signal::Pause)?;
+            }
+            b.confirms.retain(|_, p| p.need.session != id);
+            self.dirty(&mut b, owner, id);
+            self.save(owner, &row)
+        } else {
+            Ok(())
+        }
     }
     pub fn rename(&self, owner: Scope, id: &str, title: String) -> Result<()> {
         if title.trim().is_empty() || title.len() > 512 {
@@ -791,22 +902,48 @@ impl AgentSessions {
         self.dirty(&mut b, owner, &c.session);
         Ok(())
     }
+    fn revoke_grant(&self, owner: Scope, id: &str) {
+        let grant = self
+            .book()
+            .live
+            .get_mut(id)
+            .filter(|l| l.owner == owner)
+            .and_then(|l| l.grant.take());
+        if let Some(grant) = grant {
+            self.issuer.revoke(&grant);
+        }
+    }
     pub fn browser_access(&self, owner: Scope, id: &str, on: bool) -> Result<()> {
+        let _change = self.grant_changes.lock().expect("agent grant change");
+        let (grant, scopes) = {
+            let book = self.book();
+            let l = book
+                .live
+                .get(id)
+                .filter(|l| l.owner == owner)
+                .ok_or(R::NotFound)?;
+            (
+                l.grant.clone().ok_or(R::Unavailable)?,
+                ScopeSet::agent_session(Some(&l.row.task)).with_browser_access(on),
+            )
+        };
+        self.issuer
+            .update(&grant, scopes)
+            .map_err(|_| R::Unavailable)?;
         let mut b = self.book();
         let l = b
             .live
             .get_mut(id)
-            .filter(|l| l.owner == owner)
-            .ok_or(R::NotFound)?;
-        let grant = l.grant.as_ref().ok_or(R::Unavailable)?;
-        self.issuer
-            .update(
-                grant,
-                ScopeSet::agent_session(Some(&l.row.task)).with_browser_access(on),
-            )
-            .map_err(|_| R::Unavailable)?;
+            .filter(|l| l.grant.as_ref() == Some(&grant))
+            .ok_or(R::Unavailable)?;
         l.row.browser_access = on;
-        self.save(owner, &l.row)?;
+        if let Err(error) = self.save(owner, &l.row) {
+            l.row.browser_access = false;
+            l.grant = None;
+            drop(b);
+            self.issuer.revoke(&grant);
+            return Err(error);
+        }
         self.dirty(&mut b, owner, id);
         Ok(())
     }
@@ -834,7 +971,8 @@ impl AgentSessions {
             return Err(R::Invalid);
         }
         self.record(owner, id)?;
-        let mut items = if let Some(base) = self.book().live.get(id).map(|l| l.base) {
+        let base = self.book().live.get(id).map(|l| l.base);
+        let mut items = if let Some(base) = base {
             self.host
                 .items(
                     &session_id(id)?,
@@ -878,16 +1016,19 @@ impl AgentSessions {
         Ok(())
     }
     pub async fn shutdown(&self) {
-        {
+        let grants = {
             let mut b = self.book();
             b.closed = true;
+            b.attachments.clear();
             b.pairs.clear();
             b.confirms.clear();
-            for l in b.live.values_mut() {
-                if let Some(g) = l.grant.take() {
-                    self.issuer.revoke(&g)
-                }
-            }
+            b.live
+                .values_mut()
+                .filter_map(|l| l.grant.take())
+                .collect::<Vec<_>>()
+        };
+        for grant in grants {
+            self.issuer.revoke(&grant)
         }
         self.host.shutdown(Duration::from_secs(6)).await;
     }
@@ -896,6 +1037,7 @@ impl AgentSessions {
         let ids = {
             let mut b = self.book();
             b.folders.retain(|(p, _, _)| *p != profile);
+            b.attachments.retain(|(s, _, _)| s.profile != profile);
             b.confirms.retain(|_, p| p.owner.profile != profile);
             b.live
                 .iter()
@@ -905,14 +1047,15 @@ impl AgentSessions {
         };
         let mut stops = tokio::task::JoinSet::new();
         for id in ids {
+            let grant = self.book().live.get_mut(&id).and_then(|l| l.grant.take());
+            if let Some(g) = grant {
+                self.issuer.revoke(&g);
+            }
             let mut b = self.book();
             if let Some(mut l) = b.live.remove(&id) {
                 l.row.state = State::Stopped(StopReason::ProfileDeleted);
                 l.row.browser_access = false;
                 let _ = self.save(l.owner, &l.row);
-                if let Some(g) = l.grant {
-                    self.issuer.revoke(&g)
-                }
                 if let Some(p) = l.row.pair {
                     b.pairs.remove(&p);
                 }

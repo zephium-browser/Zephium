@@ -75,6 +75,7 @@ mod browser_credentials;
 mod browser_import;
 mod content_fullscreen;
 mod control;
+mod control_install;
 mod data_export;
 mod default_browser;
 mod desk_agent;
@@ -1996,6 +1997,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     control::register_types(builder)
         .commands(collect_commands![
             agent_sessions::agents_providers,
+            agent_sessions::agents_launch_options,
+            agent_sessions::agents_copy,
+            agent_sessions::agents_restart_in_folder,
+            agent_sessions::agents_recover,
+            agent_sessions::agents_attach,
             agent_sessions::agents_pick_folder,
             agent_sessions::agents_trust_folder,
             agent_sessions::agents_sessions,
@@ -2284,6 +2290,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             time_call,
             zoom_call,
             focus_control,
+            control_install::control_cli_status,
+            control_install::control_cli_install,
+            control_install::control_cli_remove,
+            control::control_desk_visits,
             control::control_settings,
             control::control_set_cli_browser_access,
             control::control_revoke,
@@ -7776,12 +7786,23 @@ fn finish_browser_setup(
     let emit_handle = handle.clone();
     let disposition_ledger = operation_ledger.clone();
     let emit: EmitFn = Box::new(move |projection| match projection {
-        Projection::WorkEnvironmentChanged(change) => emit_to_privileged(
-            &emit_handle,
-            MAIN_LABEL,
-            "zephium:work-environment-changed",
-            &change,
-        ),
+        Projection::WorkEnvironmentChanged(change) => {
+            control::event(
+                &emit_handle,
+                change.profile.clone(),
+                zephium_control::wire::Topic::Tasks,
+                "changed",
+                None,
+                None,
+                None,
+            );
+            emit_to_privileged(
+                &emit_handle,
+                MAIN_LABEL,
+                "zephium:work-environment-changed",
+                &change,
+            )
+        }
         Projection::WorkWaiting {
             profile,
             work,
@@ -7978,6 +7999,7 @@ fn finish_browser_setup(
             }
         }
         Projection::Profiles(view) => {
+            control::profiles(&emit_handle, &view);
             #[cfg(feature = "adblock-qa")]
             blocker_bench::profiles(&view);
             private_window::follow(&emit_handle, &view);
@@ -8156,7 +8178,7 @@ fn finish_browser_setup(
         );
         return Err(error.into());
     }
-    agent_sessions::install(app, store.clone(), &data_dir, &shell);
+    control::mount(app, store.clone(), &data_dir, &shell, engine.clone())?;
     let public_routes = {
         let routes = zephium_public_fetch::RouteSource::new(tauri::async_runtime::handle().inner());
         let reported = routes.clone();
@@ -8272,8 +8294,6 @@ fn finish_browser_setup(
     if pending_runtime_update.swap(false, Ordering::AcqRel) {
         engine.notify_runtime_restart_required();
     }
-
-    control::mount(app, store.clone());
 
     let initial = platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
     shell.dispatch(Command::SetWindowSize(initial));

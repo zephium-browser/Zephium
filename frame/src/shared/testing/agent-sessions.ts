@@ -49,7 +49,10 @@ export const agentFolder: AgentFolderV1 = {
 
 export const agentSession: AgentSessionV1 = {
   session: "session-one",
-  task: "task-one",
+  task: "area-one",
+  request: "Review the original parser",
+  started_at: "2026-11-28T11:00:00Z",
+  tail: [{ id: "item-one", kind: "message", text: "Check the parser", at: "2026-11-28T12:00:00Z" }],
   provider: codexProvider.provider,
   title: "Review the parser",
   folder_name: "preview",

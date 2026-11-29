@@ -309,6 +309,15 @@ pub enum HomeCommand {
     Records {
         done: Reply<Option<HomeRecords>>,
     },
+    ReadDeskResults {
+        reread: bool,
+        search: SearchId,
+        owner: crate::ImportDestination,
+        map: MapId,
+        url: url::Url,
+        ready: Reply<()>,
+        done: ResultsReply,
+    },
     /// The map's driver asks for its results page.
     ReadResults {
         map: MapId,
@@ -381,6 +390,7 @@ impl fmt::Debug for HomeCommand {
             Self::Folded { .. } => "Home::Folded",
             Self::DeliverFrame { .. } => "Home::DeliverFrame",
             Self::Records { .. } => "Home::Records",
+            Self::ReadDeskResults { .. } => "Home::ReadDeskResults",
             Self::ReadResults { .. } => "Home::ReadResults",
             Self::ReadAgain { .. } => "Home::ReadAgain",
             Self::ReadAbandoned { .. } => "Home::ReadAbandoned",

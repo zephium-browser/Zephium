@@ -13,7 +13,9 @@ import { textHandoff } from "./handoff";
 export function areaTask(profile: string, space: string, area: string) {
   const desk = tabs.selectedDeskId();
   return desk
-    ? (agentSessions.areas(profile, space, desk).find((row) => row.area === area)?.task ?? null)
+    ? (agentSessions
+        .areas(profile, space, desk)
+        .find((row) => row.area === area && row.task !== null)?.area ?? null)
     : null;
 }
 
@@ -35,7 +37,7 @@ const base: Omit<SessionSource, keyof SessionViews> = {
     const needs = agentSessions.needs(space);
     const areas = agentSessions.areas(profile, space, desk);
     return agentSessions.bySpace(space).flatMap((row) => {
-      const area = areas.find((entry) => entry.task === row.task)?.area;
+      const area = areas.find((entry) => entry.area === row.task && entry.task)?.area;
       if (!area) return [];
       const tile = agentSessions.tile(row.session) ?? row;
       const ask = needs.find((need) => need.session === row.session && need.task === row.task);
@@ -46,23 +48,21 @@ const base: Omit<SessionSource, keyof SessionViews> = {
           area,
           agent: agentKind(tile.provider),
           title: tile.title,
-          request: "",
+          request: tile.request ?? "",
           model: tile.model_label || null,
           folder: tile.folder_name || null,
           continuity: tile.origin,
-          pair: null,
-          state: ask ? "needs_you" : tileState(tile.state),
+          pair:
+            tile.pair_role && tile.pair_progress
+              ? { role: tile.pair_role, ...tile.pair_progress }
+              : null,
+          state: ask
+            ? "needs_you"
+            : tile.state.kind === "ready" && tile.attention_reason === "finished"
+              ? "done"
+              : tileState(tile.state),
           reason: tile.line || null,
-          tail: tile.last_text
-            ? [
-                {
-                  id: tile.session,
-                  kind: "message",
-                  text: tile.last_text,
-                  at: updatedAt,
-                },
-              ]
-            : [],
+          tail: (tile.tail ?? []).map((entry) => ({ ...entry, at: Date.parse(entry.at) || 0 })),
           ask: ask
             ? {
                 id: ask.request,
@@ -77,7 +77,7 @@ const base: Omit<SessionSource, keyof SessionViews> = {
               }
             : null,
           lit: agentSessions.lit(tile),
-          startedAt: Date.parse(row.updated_at) || 0,
+          startedAt: Date.parse(tile.started_at ?? "") || 0,
           updatedAt,
         },
       ];

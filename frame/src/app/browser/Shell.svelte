@@ -3,6 +3,10 @@
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
+  import { controlReveal } from "$session/control-reveal.svelte";
+  import type { ControlNeedsSession } from "$domain/control";
+  const loadControlNeeds = () =>
+    import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
@@ -237,6 +241,27 @@
     releaseSplit?.();
   });
   let homeOn = $derived(tabs.homeOn());
+  let controlNeeds = $state.raw<ControlNeedsSession | null>(null);
+  $effect(() => {
+    const profile = tabs.profile();
+    if (!profile || profile.kind === "incognito") {
+      controlNeeds = null;
+      return;
+    }
+    let active = true;
+    let session: ControlNeedsSession | undefined;
+    controlNeeds = null;
+    void import("$domain/control").then(({ ControlNeedsSession }) => {
+      if (!active) return;
+      session = new ControlNeedsSession(profile.id);
+      controlNeeds = session;
+      void session.start();
+    });
+    return () => {
+      active = false;
+      session?.dispose();
+    };
+  });
   const deskProfile = $derived(tabs.profile()?.id ?? null);
   const deskSpace = $derived(
     homeOn && tabs.profile()?.kind !== "incognito" ? tabs.activeSpaceId() : null,
@@ -250,6 +275,12 @@
       ? { profile: deskProfile, space: deskSpace, desk: activeDesk }
       : null,
   );
+  $effect(() => {
+    const reveal = controlReveal.session();
+    if (reveal && (reveal.profile !== deskProfile || reveal.space !== tabs.activeSpaceId())) {
+      controlReveal.set(null);
+    }
+  });
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   const loadDeskDomain = () =>
     Promise.all([
@@ -571,6 +602,21 @@
     homeRested++;
   }
 
+  onMount(() => {
+    function reveal(event: Event) {
+      const r = (event as CustomEvent).detail;
+      if (!r || incognito || r.profile !== deskProfile || r.space !== tabs.activeSpaceId()) return;
+      if (r.session === "needs") {
+        controlReveal.set(null);
+        showToday();
+      } else if (typeof r.area === "string" && typeof r.session === "string") {
+        controlReveal.set(r);
+        openTask(r.area);
+      }
+    }
+    window.addEventListener("zephium:control-reveal", reveal);
+    return () => window.removeEventListener("zephium:control-reveal", reveal);
+  });
   let entering: { area: string; rect: DOMRect } | null = null;
   let flight: Animation | undefined;
   function openTask(area: string, rect?: DOMRect) {
@@ -1160,9 +1206,10 @@
                   >
                     <span class="date-tile" aria-hidden="true">{now.getDate()}</span>
                     <span>{m.desk_today()}</span>
-                    {#if tasks && tasks.needsYou > 0}<span
+                    {#if (tasks?.needsYou ?? 0) + (controlNeeds?.count ?? 0) > 0}<span
                         class="needs-count"
-                        title={m.desk_state_needs()}>{tasks.needsYou}</span
+                        title={m.desk_state_needs()}
+                        >{(tasks?.needsYou ?? 0) + (controlNeeds?.count ?? 0)}</span
                       >{/if}
                   </button>
                 </div>
@@ -1194,6 +1241,18 @@
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
+          {#if controlNeeds?.count}
+            <LazyView
+              loader={loadControlNeeds}
+              loadingLabel={m.surface_loading()}
+              failureLabel={m.surface_render_failed()}
+              retryLabel={m.surface_retry()}
+            >
+              {#snippet children(View)}{#if controlNeeds}<View
+                    session={controlNeeds}
+                  />{/if}{/snippet}
+            </LazyView>
+          {/if}
           {#if !deskShown}{@render saveToast(true)}{/if}
           {#if notice}
             <LazyView

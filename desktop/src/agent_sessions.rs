@@ -38,7 +38,7 @@ use zephium_agents::{
     self as host, AgentHost, HostConfig, HostEvent, Launch, NativeId, SessionEvent,
 };
 use zephium_app::agent_sessions::{self as sessions, admission, AgentSessions, Scope};
-use zephium_control::grants::NoGrants;
+use zephium_control::grants::GrantIssuer;
 use zephium_ipc::agent_session::AgentRefusalV1 as R;
 type Reply<T> = Result<T, R>;
 
@@ -161,6 +161,8 @@ impl Stream {
     }
 }
 struct Desktop {
+    _attachments: tempfile::TempDir,
+    engine: Arc<zephium_engine::WebviewEngine>,
     sessions: Arc<AgentSessions>,
     stream: Arc<Mutex<Stream>>,
     drained: tokio::sync::watch::Receiver<bool>,
@@ -189,31 +191,41 @@ fn claude_key() -> Reply<Option<String>> {
 pub(super) fn install(
     app: &AppHandle,
     store: Arc<zephium_store::SqliteStore>,
-    root: &Path,
     shell: &zephium_app::Handle,
-) {
+    issuer: Arc<dyn GrantIssuer>,
+    engine: Arc<zephium_engine::WebviewEngine>,
+) -> std::io::Result<Arc<AgentSessions>> {
+    let attachments = tempfile::Builder::new()
+        .prefix("zephium-agent-")
+        .tempdir()?;
     let (tx, rx) = tokio::sync::mpsc::channel(512);
     let rt = tauri::async_runtime::handle();
     let _enter = rt.inner().enter();
-    let host = AgentHost::new(HostConfig::default(), tx.clone());
-    let sessions = Arc::new(AgentSessions::new(
-        host,
-        store,
-        Arc::new(NoGrants),
-        root.join("agent-attachments"),
-        claude_key,
-        Arc::new(shell.clone()),
-    ));
+    let host = AgentHost::new(HostConfig::Native(Default::default()), tx.clone());
+    let sessions = Arc::new(
+        AgentSessions::new(
+            host,
+            store,
+            issuer,
+            attachments.path().to_owned(),
+            claude_key,
+            Arc::new(shell.clone()),
+        )
+        .with_durable_archive(),
+    );
     let stream = Arc::<Mutex<Stream>>::default();
     let (done, drained) = tokio::sync::watch::channel(false);
     app.manage(Desktop {
+        _attachments: attachments,
+        engine,
         sessions: sessions.clone(),
         stream: stream.clone(),
         drained,
         events: Mutex::new(Some(tx)),
     });
     app.manage(sessions.clone() as Arc<dyn zephium_app::control::AgentActions>);
-    tauri::async_runtime::spawn(observe(app.clone(), sessions, stream, rx, done));
+    tauri::async_runtime::spawn(observe(app.clone(), sessions.clone(), stream, rx, done));
+    Ok(sessions)
 }
 
 type Deltas = HashMap<(u64, String), String>;
@@ -249,6 +261,50 @@ async fn publish_changes(
     let changes = sessions.take_changes();
     if changes.is_empty() {
         return Ok(());
+    }
+    if let Some(state) = app.try_state::<Arc<super::control::ControlState>>() {
+        let watching = state.events.receiver_count() > 0;
+        for (profile, space, id) in &changes {
+            let Some(space) = zephium_core::ids::SpaceId::parse(space) else {
+                continue;
+            };
+            let scope = Scope {
+                profile: *profile,
+                space,
+            };
+            if watching {
+                if let Ok(row) = sessions.record(scope, id) {
+                    super::control::event(
+                        app,
+                        profile.to_string(),
+                        zephium_control::wire::Topic::Agents,
+                        "state",
+                        Some(row.task.clone()),
+                        Some(id.clone()),
+                        serde_json::json!(&row.state)["kind"]
+                            .as_str()
+                            .map(str::to_owned),
+                    );
+                    super::control::event(
+                        app,
+                        profile.to_string(),
+                        zephium_control::wire::Topic::Needs,
+                        "changed",
+                        Some(row.task),
+                        Some(id.clone()),
+                        None,
+                    );
+                }
+            }
+            if sessions.proposal_folder(scope, id).is_ok() {
+                super::emit_to_privileged(
+                    app,
+                    super::MAIN_LABEL,
+                    "zephium:control-needs-changed",
+                    profile,
+                );
+            }
+        }
     }
     let owner = active(app).await?;
     let space = owner.space.to_string();
@@ -418,7 +474,10 @@ async fn active(app: &AppHandle) -> Reply<Scope> {
         .ok_or(R::Unavailable)?;
     admission::scope(&shell).await
 }
-async fn context(caller: &WebviewWindow, cmd: &'static str) -> Reply<(Scope, Arc<AgentSessions>)> {
+pub(super) async fn context(
+    caller: &WebviewWindow,
+    cmd: &'static str,
+) -> Reply<(Scope, Arc<AgentSessions>)> {
     let app = caller.app_handle();
     if !super::authorize(caller, super::CallerPolicy::Main, cmd) || super::shutdown_started(app) {
         return Err(R::Unavailable);
@@ -431,6 +490,7 @@ async fn context(caller: &WebviewWindow, cmd: &'static str) -> Reply<(Scope, Arc
     Ok((active(app).await?, s))
 }
 pub(super) async fn shutdown(app: &AppHandle) -> bool {
+    super::control::shutdown(app);
     let Some(d) = app.try_state::<Desktop>() else {
         return true;
     };
@@ -438,10 +498,58 @@ pub(super) async fn shutdown(app: &AppHandle) -> bool {
     tokio::time::timeout(Duration::from_secs(6), async {
         d.sessions.shutdown().await;
         d.events.lock().expect("agent event sender").take();
-        drained.wait_for(|v| *v).await.is_ok()
+        drained.wait_for(|v| *v).await.is_ok() && super::control::drained(app).await
     })
     .await
     .unwrap_or(false)
+}
+pub(super) fn reveal(app: &AppHandle, argument: &str) {
+    let Some(value) = argument
+        .strip_prefix("--zephium-reveal=")
+        .filter(|s| s.len() <= 80)
+    else {
+        return;
+    };
+    let mut parts = value.split('/');
+    let (Some(profile), Some(space), Some(dest), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return;
+    };
+    let (Some(profile), Some(space)) = (
+        zephium_core::ids::ProfileId::parse(profile),
+        zephium_core::ids::SpaceId::parse(space),
+    ) else {
+        return;
+    };
+    if dest != "needs" && sessions::session_id(dest).is_err() {
+        return;
+    }
+    let dest = dest.to_owned();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let owner = Scope { profile, space };
+        if active(&app).await.ok() != Some(owner) {
+            return;
+        }
+        let Some(state) = app.try_state::<Desktop>() else {
+            return;
+        };
+        let area = if dest == "needs" {
+            None
+        } else {
+            let Ok(row) = state.sessions.record(owner, &dest) else {
+                return;
+            };
+            Some(row.task)
+        };
+        super::emit_to_privileged(
+            &app,
+            super::MAIN_LABEL,
+            "zephium:control-reveal",
+            &serde_json::json!({"profile":profile,"space":space,"session":dest,"area":area}),
+        );
+    });
 }
 pub(super) fn retire(app: &AppHandle, profile: zephium_core::ids::ProfileId) -> bool {
     if let Some(d) = app.try_state::<Desktop>() {
@@ -458,6 +566,74 @@ pub(super) async fn agents_providers(
 ) -> Result<Vec<AgentProviderV1>, AgentRefusalV1> {
     let (owner, s) = context(&caller, "agents_providers").await?;
     s.providers(owner, refresh.0?).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_launch_options(
+    caller: WebviewWindow,
+    provider: Bounded<AgentProviderLabelV1>,
+) -> Result<host::Capabilities, AgentRefusalV1> {
+    let (owner, s) = context(&caller, "agents_launch_options").await?;
+    let provider = provider.0?;
+    if let Some(session) = s
+        .sessions(owner)?
+        .into_iter()
+        .find(|s| s.tile.provider == provider && !s.capabilities.modes.is_empty())
+    {
+        return Ok(session.capabilities);
+    }
+    let ask = ("ask", "permission_ask", "Ask");
+    let full = ("full_access", "agent_mode_full", "Full access");
+    let modes: &[(&str, &str, &str)] = match provider.kind {
+        AgentProviderKindV1::Codex => &[
+            ask,
+            ("read_only", "agent_mode_read_only", "Read only"),
+            full,
+        ],
+        AgentProviderKindV1::Claude => &[
+            ask,
+            ("edits", "agent_mode_edits", "Edits"),
+            ("plan", "agent_made_plan", "Plan"),
+            ("auto", "agent_mode_auto", "Auto"),
+            full,
+        ],
+        AgentProviderKindV1::Acp => &[ask],
+    };
+    Ok(host::Capabilities {
+        modes: modes
+            .iter()
+            .map(|(id, key, english)| host::Mode {
+                id: host::ModeId((*id).into()),
+                label: crate::menu_text::message(key, english),
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_copy(
+    caller: WebviewWindow,
+    session: Bounded<String>,
+) -> Result<AgentSessionIdV1, AgentRefusalV1> {
+    let (owner, s) = context(&caller, "agents_copy").await?;
+    Ok(AgentSessionIdV1 {
+        session: s.copy_session(owner, &session.0?).await?,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_restart_in_folder(
+    caller: WebviewWindow,
+    session: Bounded<String>,
+    grant: Bounded<String>,
+) -> Result<(), AgentRefusalV1> {
+    let (owner, s) = context(&caller, "agents_restart_in_folder").await?;
+    let folder = s.folder(owner, &grant.0?)?;
+    s.restart_at(owner, &session.0?, false, Some(folder)).await
 }
 
 #[tauri::command]
@@ -482,6 +658,207 @@ pub(super) async fn agents_pick_folder(
         return Err(R::Folder);
     };
     s.picked(owner, Path::new(&path))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_attach(
+    caller: WebviewWindow,
+    kind: host::AttachmentKind,
+    tab: Option<String>,
+) -> Result<Option<AttachmentV1>, AgentRefusalV1> {
+    use host::AttachmentKind as K;
+    use sessions::AttachmentSource as Source;
+    use tauri_plugin_dialog::DialogExt;
+    let (owner, s) = context(&caller, "agents_attach").await?;
+    let app = caller.app_handle();
+    let (label, source) = match kind {
+        K::File | K::Image => {
+            let picker = caller.clone();
+            let Some(choice) = tauri::async_runtime::spawn_blocking(move || {
+                picker.dialog().file().blocking_pick_file()
+            })
+            .await
+            .map_err(|_| R::Unavailable)?
+            else {
+                return Ok(None);
+            };
+            let path = choice.into_path().map_err(|_| R::Invalid)?;
+            let label = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .ok_or(R::Invalid)?
+                .to_owned();
+            let source = if kind == K::Image {
+                Source::Image(Arc::new(Mutex::new(
+                    std::fs::File::open(path).map_err(|_| R::Invalid)?,
+                )))
+            } else {
+                Source::File(path)
+            };
+            (label, source)
+        }
+        #[cfg(not(feature = "work-product"))]
+        K::Page | K::Selection => {
+            let _ = (tab, &app.state::<Desktop>().engine);
+            return Err(R::Unavailable);
+        }
+        #[cfg(feature = "work-product")]
+        K::Page | K::Selection => {
+            let id = tab
+                .as_deref()
+                .and_then(zephium_core::ids::ItemId::parse)
+                .ok_or(R::Invalid)?;
+            let shell = app.state::<zephium_app::Handle>().inner().clone();
+            let meta = tauri::async_runtime::spawn_blocking(move || {
+                shell
+                    .window_tabs(owner.profile)
+                    .recv_timeout(Duration::from_secs(2))
+            })
+            .await
+            .map_err(|_| R::Unavailable)?
+            .map_err(|_| R::Unavailable)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or(R::NotFound)?;
+            let url = meta
+                .url
+                .filter(|u| super::trusted_web_url(u))
+                .ok_or(R::Invalid)?;
+            let engine = app.state::<Desktop>().engine.clone();
+            let epoch = zephium_engine::page_reader::committed_epoch(id).ok_or(R::Unavailable)?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if kind == K::Selection {
+                engine.page_selection(id, epoch, move |v| {
+                    let _ = tx.send(v);
+                });
+            } else {
+                engine.page_read(id, epoch, move |r| {
+                    let _ = tx.send(r.ok().map(|r| {
+                        r.passages
+                            .into_iter()
+                            .filter(|p| {
+                                !matches!(p.role, zephium_engine::page_reader::PageRole::Field(_))
+                            })
+                            .map(|p| p.text)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }));
+                });
+            }
+            let text = tokio::time::timeout(Duration::from_secs(5), rx)
+                .await
+                .map_err(|_| R::Unavailable)?
+                .map_err(|_| R::Unavailable)?
+                .ok_or(R::NotFound)?;
+            if zephium_engine::page_reader::committed_epoch(id) != Some(epoch) {
+                return Err(R::NotFound);
+            }
+            let parsed = tauri::Url::parse(&url).map_err(|_| R::Invalid)?;
+            let host = parsed.host_str().ok_or(R::Invalid)?;
+            let label = if meta.title.is_empty() {
+                host.into()
+            } else {
+                meta.title.chars().take(100).collect::<String>()
+            };
+            if text.trim().is_empty() {
+                return Err(R::NotFound);
+            }
+            let mut block = String::from("<page title=\"");
+            append_page(&mut block, &label);
+            block.push_str("\" host=\"");
+            append_page(&mut block, host);
+            block.push_str("\">\n");
+            append_page(&mut block, &text);
+            block.push_str("\n</page>");
+            (label, Source::Text(block))
+        }
+    };
+    if active(app).await? != owner {
+        return Err(R::NotFound);
+    }
+    s.attach(owner, kind, label, source).map(Some)
+}
+#[cfg(feature = "work-product")]
+fn append_page(block: &mut String, text: &str) {
+    for ch in text.chars() {
+        let mut bytes = [0; 4];
+        let escaped = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => ch.encode_utf8(&mut bytes),
+        };
+        if block.len() + escaped.len() + 8 > 32768 {
+            break;
+        }
+        block.push_str(escaped);
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agents_recover(
+    caller: WebviewWindow,
+    session: Bounded<String>,
+    action: AgentRecoveryV1,
+) -> Result<(), AgentRefusalV1> {
+    let (owner, s) = context(&caller, "agents_recover").await?;
+    let row = s.record(owner, &session.0?)?;
+    let provider = sessions::provider(
+        match row.provider.as_str() {
+            "codex" => AgentProviderKindV1::Codex,
+            "claude" => AgentProviderKindV1::Claude,
+            "acp" => AgentProviderKindV1::Acp,
+            _ => return Err(R::Invalid),
+        },
+        row.acp_agent,
+    )?;
+    let shell = caller
+        .app_handle()
+        .state::<zephium_app::Handle>()
+        .inner()
+        .clone();
+    match (row.state, action) {
+        (host::State::Failed(host::Failure::SignedOut), AgentRecoveryV1::SignIn) => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let login = s.host.sign_in(provider, tx);
+            let show = async {
+                if let Ok(url) = rx.await {
+                    if !super::trusted_web_url(&url) || !url.starts_with("https://") {
+                        return Err(R::Invalid);
+                    }
+                    shell
+                        .open_tab(owner.profile, owner.space, None, url, true)
+                        .await
+                        .ok_or(R::NotFound)?;
+                }
+                Ok(())
+            };
+            tokio::time::timeout(Duration::from_secs(600), async {
+                tokio::try_join!(async { login.await.map_err(|_| R::Provider) }, show).map(|_| ())
+            })
+            .await
+            .map_err(|_| R::Unavailable)?
+        }
+        (
+            host::State::Failed(host::Failure::BelowFloor | host::Failure::NotInstalled),
+            AgentRecoveryV1::Update,
+        ) => {
+            let url = match provider {
+                host::ProviderSel::Codex => "https://developers.openai.com/codex/cli/",
+                host::ProviderSel::Claude => "https://code.claude.com/docs/en/setup",
+                host::ProviderSel::Acp { .. } => return Err(R::Provider),
+            };
+            shell
+                .open_tab(owner.profile, owner.space, None, url.into(), true)
+                .await
+                .ok_or(R::NotFound)?;
+            Ok(())
+        }
+        _ => Err(R::Invalid),
+    }
 }
 
 #[tauri::command]

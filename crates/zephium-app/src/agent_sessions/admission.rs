@@ -163,16 +163,16 @@ async fn resource(
 }
 
 fn linked_area(title: &str, resource: &str) -> Result<WorkEnvironmentEdit> {
-    serde_json::from_value(serde_json::json!({"kind":"create_area","title":title,"task":resource}))
-        .map_err(|_| R::Unavailable)
+    Ok(WorkEnvironmentEdit::CreateArea {
+        title: title.into(),
+        task: Some(zephium_core::ids::ResourceId::parse(resource).ok_or(R::Invalid)?),
+    })
 }
 
-pub async fn task(
+async fn selected_desk(
     shell: &crate::Handle,
     owner: Scope,
-    wanted: Option<&str>,
-    title: &str,
-) -> Result<WorkAreaId> {
+) -> Result<zephium_core::work::WorkEnvironmentId> {
     let listed = environment(
         shell,
         owner,
@@ -186,13 +186,22 @@ pub async fn task(
     let WorkEnvironmentReply::Page { selected, .. } = listed else {
         return Err(R::Unavailable);
     };
-    let desk = selected.ok_or(R::NotFound)?;
+    selected.ok_or(R::NotFound)
+}
+
+pub async fn task(
+    shell: &crate::Handle,
+    owner: Scope,
+    wanted: Option<&str>,
+    title: &str,
+) -> Result<WorkAreaId> {
+    let desk = selected_desk(shell, owner).await?;
     let WorkEnvironmentReply::Snapshot { snapshot } =
-        environment(shell, owner, WorkEnvironmentCall::ReadSelected { id: desk }).await?
+        environment(shell, owner, WorkEnvironmentCall::Read { id: desk }).await?
     else {
         return Err(R::NotFound);
     };
-    if snapshot.space != owner.space {
+    if snapshot.profile != owner.profile || snapshot.space != owner.space {
         return Err(R::NotFound);
     }
     if let Some(id) = wanted {
@@ -202,22 +211,19 @@ pub async fn task(
             .iter()
             .find(|a| a.id == area)
             .ok_or(R::NotFound)?;
-        let wire = serde_json::to_value(found).map_err(|_| R::Unavailable)?;
-        let id = wire["task"].as_str().ok_or(R::NotFound)?;
-        return match resource(shell, owner, ResourceCall::Get { id: id.into() }).await? {
+        let id = found.task.ok_or(R::NotFound)?.to_string();
+        return match resource(shell, owner, ResourceCall::Get { id }).await? {
             ResourceResponse::Record { record }
                 if !record.trashed && record.draft.kind() == ResourceKind::Task =>
             {
+                if selected_desk(shell, owner).await? != desk {
+                    return Err(R::NotFound);
+                }
                 Ok(area)
             }
             _ => Err(R::NotFound),
         };
     }
-    // Check the linked-area contract before creating a durable task on older desk schemas.
-    linked_area(
-        title,
-        &zephium_core::ids::ResourceId::generate().to_string(),
-    )?;
     let command = ResourceCommand {
         version: 1,
         request_id: new_id(),
@@ -271,7 +277,7 @@ pub async fn task(
         snapshot
             .areas
             .iter()
-            .find(|area| serde_json::to_value(area).is_ok_and(|v| v["task"] == record.id))
+            .find(|area| area.task.is_some_and(|task| task.to_string() == record.id))
             .map(|area| area.id)
     };
     let snapshot = match response {
@@ -279,7 +285,7 @@ pub async fn task(
         _ => {
             // A lost reply can follow a committed edit. Verify before undoing the resource creation.
             let WorkEnvironmentReply::Snapshot { snapshot } =
-                environment(shell, owner, WorkEnvironmentCall::ReadSelected { id: desk }).await?
+                environment(shell, owner, WorkEnvironmentCall::Read { id: desk }).await?
             else {
                 return Err(R::Unavailable);
             };
@@ -305,15 +311,15 @@ pub async fn task(
         }
     };
     let area = linked(&snapshot).ok_or(R::Unavailable)?;
-    let mut view = serde_json::to_value(&snapshot.view).map_err(|_| R::Unavailable)?;
-    view["focus"] = serde_json::json!({"kind":"area","area":area});
+    let mut view = snapshot.view;
+    view.focus = Some(WorkStageFocus::Area { area });
     let checkpoint = environment(
         shell,
         owner,
         WorkEnvironmentCall::Checkpoint {
             id: desk,
-            expected: snapshot.view.revision,
-            view: serde_json::from_value(view).map_err(|_| R::Unavailable)?,
+            expected: view.revision,
+            view,
         },
     )
     .await?;

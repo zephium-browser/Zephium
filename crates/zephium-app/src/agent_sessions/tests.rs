@@ -173,6 +173,17 @@ async fn normalized_history_and_handoffs_preserve_task_and_provider() {
     let id = f.s.start(f.start(Some("build"))).await.unwrap();
     f.until(|e| matches!(e, SessionEvent::TurnEnded { .. }))
         .await;
+    let session = f.s.sessions(f.owner).unwrap().pop().unwrap();
+    assert_eq!(session.tile.request, "build");
+    assert_eq!(
+        session.tile.started_at,
+        f.s.record(f.owner, &id).unwrap().created_at
+    );
+    assert!(session
+        .tile
+        .tail
+        .iter()
+        .any(|entry| entry.text == "Fake reply"));
     let items = f.s.items(f.owner, &id, None, 10).unwrap();
     assert_eq!(items.len(), 3);
     assert!(matches!(items[0].body, ItemBody::Notice { .. }));
@@ -483,4 +494,96 @@ async fn waking_a_full_access_session_requires_fresh_person_confirmation() {
         f.s.send(f.owner, &id, message(), true).await.unwrap(),
         SendDisposition::Started
     );
+}
+
+#[tokio::test]
+async fn attachment_handles_are_scoped_and_validated_before_start() {
+    let f = Fixture::new();
+    let kind = AttachmentKind::Selection;
+    let picked =
+        f.s.attach(
+            f.owner,
+            kind,
+            "Example".into(),
+            AttachmentSource::Text("Selected text".into()),
+        )
+        .unwrap();
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..f.owner
+    };
+    assert!(matches!(
+        f.s.message(other, String::new(), vec![picked.clone()], None),
+        Err(R::NotFound)
+    ));
+    assert!(matches!(
+        f.s.message(
+            f.owner,
+            String::new(),
+            vec![picked.clone(), picked.clone()],
+            None
+        ),
+        Err(R::Invalid)
+    ));
+    let mut forged = picked.clone();
+    forged.0.label = "Spoof".into();
+    assert!(matches!(
+        f.s.message(f.owner, String::new(), vec![forged], None),
+        Err(R::NotFound)
+    ));
+    let mut input =
+        f.s.message(f.owner, "Read".into(), vec![picked], None)
+            .unwrap();
+    f.s.prepare_attachments(f.owner, &session_id(&new_id()).unwrap(), &mut input)
+        .await
+        .unwrap();
+    assert_eq!(input.text, "Read\nSelected text");
+    assert!(input.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn external_provider_handoff_waits_for_a_person_and_a_trusted_folder() {
+    let f = Fixture::new();
+    let caller = crate::control::Caller {
+        client: new_id(),
+        kind: zephium_ipc::control::ControlClientKindV1::Mcp,
+        label: "Editor".into(),
+        profile: f.owner.profile.to_string(),
+        space: Some(f.owner.space.to_string()),
+        task: None,
+        session: None,
+        scopes: ScopeSet::command_line(true),
+    };
+    let proposal =
+        f.s.propose_handoff(
+            &caller,
+            crate::control::HandoffTarget::Provider(ProviderSel::Codex),
+            "Review this",
+            false,
+        )
+        .unwrap()
+        .0;
+    assert_eq!(f.s.proposal_cards(f.owner.profile).len(), 1);
+    assert!(f.s.sessions(f.owner).unwrap().is_empty());
+    assert!(f.s.proposal_folder(f.owner, &proposal).unwrap());
+    assert!(matches!(
+        f.s.answer(
+            f.owner,
+            &proposal,
+            &proposal,
+            Answer::Option("allow".into())
+        )
+        .await,
+        Err(R::Folder)
+    ));
+    let folder = f.s.picked(f.owner, f.dir.path()).unwrap();
+    assert!(matches!(
+        f.s.choose_proposal_folder(f.owner, &proposal, &folder.grant),
+        Err(R::NeedsTrust)
+    ));
+    f.s.answer(f.owner, &proposal, &proposal, Answer::Cancel)
+        .await
+        .unwrap();
+    assert!(f.s.proposal_cards(f.owner.profile).is_empty());
+    assert!(f.s.sessions(f.owner).unwrap().is_empty());
 }

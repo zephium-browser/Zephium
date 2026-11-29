@@ -49,7 +49,12 @@ function connect(next: AgentScope | null) {
       if (revision !== generation || event.space !== next.space) return;
       rows = event.sessions;
       const current = new Set(rows.map((row) => row.session));
-      tiles = new Map(rows.map((row) => [row.session, tiles.get(row.session) ?? row]));
+      tiles = new Map(
+        rows.map((row) => {
+          const previous = tiles.get(row.session);
+          return [row.session, previous && previous.updated_at > row.updated_at ? previous : row];
+        }),
+      );
       for (const id of handoffs.keys()) if (!current.has(id)) handoffs.delete(id);
       for (const id of seen.keys()) if (!current.has(id)) seen.delete(id);
       for (const id of handoffRequests.keys()) if (!current.has(id)) handoffRequests.delete(id);

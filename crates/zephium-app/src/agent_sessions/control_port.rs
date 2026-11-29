@@ -12,6 +12,7 @@ enum Action {
     Start(port::StartRequest, Option<String>),
     Stop(String, String),
     Send(String, String),
+    ChooseFolder(ProviderSel, String),
     Permission(
         GrantId,
         tokio::sync::oneshot::Sender<port::PermissionDecision>,
@@ -46,6 +47,8 @@ fn map(e: R) -> Deny {
 }
 fn summary(s: AgentSessionV1) -> port::SessionSummary {
     let t = s.tile;
+    let finished = t.attention_reason == Some(AgentAttentionReasonV1::Finished)
+        && matches!(t.state.0, State::Ready { .. });
     port::SessionSummary {
         id: t.session,
         task: t.task,
@@ -56,6 +59,7 @@ fn summary(s: AgentSessionV1) -> port::SessionSummary {
         model: (!t.model_label.is_empty()).then_some(t.model_label),
         line: t.line,
         updated_at: t.updated_at,
+        finished,
     }
 }
 fn choice(native: &str, label: &str, kind: OptionKind) -> RequestOption {
@@ -66,6 +70,141 @@ fn choice(native: &str, label: &str, kind: OptionKind) -> RequestOption {
     }
 }
 impl AgentSessions {
+    pub async fn execute_control(
+        self: Arc<Self>,
+        gate: crate::control::Gate,
+    ) -> std::result::Result<serde_json::Value, zephium_control::wire::Error> {
+        use serde_json::json;
+        use zephium_control::{
+            catalog::{types::Mode, Action as A},
+            wire::Error,
+        };
+        let caller = gate.execution.caller()?;
+        let owner = Scope {
+            profile: ProfileId::parse(&caller.profile.id).ok_or(Error::Bound)?,
+            space: gate
+                .target
+                .space
+                .as_deref()
+                .and_then(zephium_core::ids::SpaceId::parse)
+                .ok_or(Error::Bound)?,
+        };
+        let _lifecycle = self.lifecycle.lock().await;
+        match gate.action.clone() {
+            A::AgentsStart(p) => {
+                let provider = match p.provider.as_str() {
+                    "codex" => ProviderSel::Codex,
+                    "claude" => ProviderSel::Claude,
+                    s => ProviderSel::Acp {
+                        preset_or_custom: s.strip_prefix("acp:").ok_or(Error::Invalid)?.into(),
+                    },
+                };
+                let mode = match p.mode {
+                    None | Some(Mode::Ask) => "ask",
+                    Some(Mode::Plan) => "plan",
+                    Some(Mode::ReadOnly) => "read_only",
+                    Some(Mode::Edits) => "edits",
+                };
+                let folder =
+                    admission::folder(Path::new(p.folder.as_str())).map_err(|_| Error::Invalid)?;
+                self.preflight(owner, &folder, &provider, mode, false)
+                    .await
+                    .map_err(|r| crate::shell::control_actions::error(map(r)))?;
+                let (area, gate) = if let Some(area) = gate.target.task.as_deref() {
+                    (WorkAreaId::parse(area).ok_or(Error::Bound)?, Some(gate))
+                } else {
+                    let task = gate.commit(None).await?;
+                    (
+                        task["id"]
+                            .as_str()
+                            .and_then(WorkAreaId::parse)
+                            .ok_or(Error::Unavailable)?,
+                        None,
+                    )
+                };
+                let text = p.text.as_str();
+                let start = Start {
+                    owner,
+                    area,
+                    folder,
+                    title: title(text, &provider),
+                    provider,
+                    launch: Launch::New {
+                        prompt: Some(TurnInput {
+                            text: text.into(),
+                            ..Default::default()
+                        }),
+                    },
+                    model: p.model.map(|v| v.as_str().into()),
+                    effort: None,
+                    mode: mode.into(),
+                    confirm_full_access: false,
+                };
+                let session = self
+                    .launch_checked(start, None, None, gate, None)
+                    .await
+                    .map_err(|r| crate::shell::control_actions::error(map(r)))?;
+                Ok(json!({"session":session}))
+            }
+            A::AgentsSend(p) => {
+                let id = gate.target.session.clone().ok_or(Error::NotFound)?;
+                let row = self.record(owner, &id).map_err(|_| Error::NotFound)?;
+                if matches!(row.state, State::Ready { awake: false }) {
+                    self.preflight(
+                        owner,
+                        Path::new(&row.folder),
+                        &from_row(&row),
+                        &row.mode,
+                        false,
+                    )
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+                    self.desk
+                        .area(owner, Some(&row.task), "")
+                        .await
+                        .map_err(|_| Error::Bound)?;
+                }
+                let sessions = self.clone();
+                gate.commit(Some(Box::new(move || {
+                    let sent = sessions
+                        .send_now(
+                            owner,
+                            &id,
+                            TurnInput {
+                                text: p.text.as_str().into(),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(|r| crate::shell::control_actions::error(map(r)))?;
+                    Ok(json!({"disposition":sent}))
+                })))
+                .await
+            }
+            A::AgentsStop(_) => {
+                let id = gate.target.session.clone().ok_or(Error::NotFound)?;
+                let sid = session_id(&id).map_err(|_| Error::Invalid)?;
+                let sessions = self.clone();
+                let (finished, stopped) = tokio::sync::oneshot::channel();
+                gate.commit(Some(Box::new(move || {
+                    let durable = sessions.mark_stopping(owner, &id);
+                    let runtime = sessions.runtime.clone();
+                    runtime.spawn(async move {
+                        sessions.revoke_grant(owner, &id);
+                        sessions.host.stop(&sid).await;
+                        let _ = finished.send(durable);
+                    });
+                    Ok(json!(null))
+                })))
+                .await?;
+                stopped
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                    .map_err(|r| crate::shell::control_actions::error(map(r)))?;
+                Ok(json!({"ok":true}))
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
     fn wait_control<T>(
         &self,
         future: impl Future<Output = Result<T>>,
@@ -167,6 +306,69 @@ impl AgentSessions {
         self.dirty(&mut b, owner, &session);
         Ok(id)
     }
+    pub fn proposal_cards(
+        &self,
+        profile: ProfileId,
+    ) -> Vec<zephium_ipc::control::ControlConfirmV1> {
+        self.book()
+            .confirms
+            .values()
+            .filter(|p| {
+                p.owner.profile == profile
+                    && p.need.session == p.need.request
+                    && matches!(p.action, Action::ChooseFolder(..) | Action::Send(..))
+            })
+            .map(|p| zephium_ipc::control::ControlConfirmV1 {
+                id: format!("proposal:{}", p.need.request),
+                client_label: String::new(),
+                action_label: if matches!(p.action, Action::ChooseFolder(..)) {
+                    "agents.handoff.folder"
+                } else {
+                    "agents.handoff"
+                }
+                .into(),
+                detail: p.need.summary.clone(),
+                danger: false,
+                created_at: p.need.created_at.clone(),
+            })
+            .collect()
+    }
+    pub fn proposal_folder(&self, owner: Scope, id: &str) -> Result<bool> {
+        let b = self.book();
+        let p = b
+            .confirms
+            .get(id)
+            .filter(|p| p.owner == owner && p.need.session == p.need.request)
+            .ok_or(R::NotFound)?;
+        Ok(matches!(p.action, Action::ChooseFolder(..)))
+    }
+    pub fn choose_proposal_folder(&self, owner: Scope, id: &str, grant: &str) -> Result<()> {
+        let folder = self.folder(owner, grant)?;
+        if !self.trusted(owner, &folder)? {
+            return Err(R::NeedsTrust);
+        }
+        let mut b = self.book();
+        let p = b
+            .confirms
+            .get_mut(id)
+            .filter(|p| p.owner == owner && p.need.session == p.need.request)
+            .ok_or(R::NotFound)?;
+        let Action::ChooseFolder(provider, text) = &p.action else {
+            return Err(R::Invalid);
+        };
+        p.action = Action::Start(
+            port::StartRequest {
+                provider: provider.clone(),
+                folder,
+                task: None,
+                text: text.clone(),
+                mode: None,
+                model: None,
+            },
+            None,
+        );
+        Ok(())
+    }
     pub fn next_confirm_expiry(&self) -> Option<tokio::time::Instant> {
         self.book()
             .confirms
@@ -199,6 +401,11 @@ impl AgentSessions {
             if let Some(p) = b.confirms.get(request) {
                 if p.owner != owner || p.need.session != id {
                     return Err(R::NotFound);
+                }
+                if matches!(p.action, Action::ChooseFolder(..))
+                    && matches!(&answer,Answer::Option(a) if a=="allow")
+                {
+                    return Err(R::Folder);
                 }
                 if !matches!(&answer, Answer::Cancel)
                     && !matches!(&answer,Answer::Option(a) if a=="allow" || a=="deny")
@@ -299,6 +506,14 @@ impl AgentSessions {
     }
 }
 impl AgentActions for AgentSessions {
+    fn needs(&self, c: &Caller) -> std::result::Result<Vec<AgentNeedV1>, Deny> {
+        permit(c, Right::NeedsRead, c.task.as_deref())?;
+        Ok(self
+            .needs(self.caller_scope(c)?)
+            .into_iter()
+            .filter(|n| c.task.as_ref().is_none_or(|t| t == &n.task))
+            .collect())
+    }
     fn list(
         &self,
         c: &Caller,
@@ -421,7 +636,27 @@ impl AgentActions for AgentSessions {
                 (dest.title, dest.folder, Action::Send(id, text.clone()))
             }
             port::HandoffTarget::Provider(provider) => {
-                let row = row.as_ref().ok_or(Deny::Bound)?;
+                let Some(row) = row.as_ref() else {
+                    if c.task.is_some() {
+                        return Err(Deny::Bound);
+                    }
+                    let summary = format!(
+                        "{} → {}\n{}",
+                        clipped(&c.label, 256),
+                        label(&provider).label,
+                        clipped(&text, 16384)
+                    );
+                    return self
+                        .confirm(
+                            owner,
+                            String::new(),
+                            String::new(),
+                            summary,
+                            "Send",
+                            Action::ChooseFolder(provider, text),
+                        )
+                        .map(port::ProposalId);
+                };
                 (
                     label(&provider).label,
                     row.folder.clone(),
@@ -460,7 +695,7 @@ impl AgentActions for AgentSessions {
         s: port::StartRequest,
     ) -> std::result::Result<port::ConfirmTicket, Deny> {
         permit(c, Right::Act, s.task.as_deref())?;
-        permit(c, Right::AgentsWrite, s.task.as_deref())?;
+        permit(c, Right::AgentsLifecycle, s.task.as_deref())?;
         if s.text.len() > 16384 || s.model.as_ref().is_some_and(|m| m.len() > 256) {
             return Err(Deny::TooLarge);
         }
@@ -485,7 +720,7 @@ impl AgentActions for AgentSessions {
         let owner = self.caller_scope(c)?;
         let r = self.record(owner, id).map_err(map)?;
         permit(c, Right::Act, Some(&r.task))?;
-        permit(c, Right::AgentsWrite, Some(&r.task))?;
+        permit(c, Right::AgentsLifecycle, Some(&r.task))?;
         self.confirm(
             owner,
             id.into(),

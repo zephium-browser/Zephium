@@ -13,6 +13,40 @@ pub(super) fn excerpt(body: &ItemBody) -> &str {
         ItemBody::Plan { entries } => entries.first().map_or("", |e| e.text.as_str()),
     }
 }
+fn update_tail(tail: &mut Vec<AgentTailEntryV1>, item: &Item) {
+    use AgentTailKindV1 as Kind;
+    let kind = match (&item.status, &item.body) {
+        (ItemStatus::Failed, _) => Kind::Error,
+        (_, ItemBody::Reasoning { .. }) => Kind::Thinking,
+        (_, ItemBody::Command { .. }) => Kind::Command,
+        (_, ItemBody::FileChange { .. }) => Kind::Diff,
+        (_, ItemBody::Plan { .. }) => Kind::Plan,
+        (_, ItemBody::Search { .. } | ItemBody::Tool { .. } | ItemBody::Subagent { .. }) => {
+            Kind::Tool
+        }
+        _ => Kind::Message,
+    };
+    let text = short(excerpt(&item.body), 160);
+    if text.is_empty() {
+        return;
+    }
+    let id = if item.id.0.len() <= 128 {
+        item.id.0.clone()
+    } else {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(item.id.0.as_bytes()))
+    };
+    tail.retain(|entry| entry.id != id);
+    if tail.len() == 6 {
+        tail.remove(0);
+    }
+    tail.push(AgentTailEntryV1 {
+        id,
+        kind,
+        text,
+        at: now(),
+    });
+}
 fn request_summary(kind: &RequestKind) -> String {
     short(
         match kind {
@@ -80,6 +114,9 @@ fn project(
     };
     AgentSessionV1 {
         tile: AgentTileV1 {
+            started_at: r.created_at.clone(),
+            request: r.request.clone(),
+            tail: r.tail.clone(),
             session: r.id.clone(),
             task: r.task.clone(),
             provider: label(&from_row(r)),
@@ -177,6 +214,15 @@ impl AgentSessions {
         Ok(())
     }
     pub fn apply(&self, id: &str, event: SessionEvent) -> Result<Option<(Scope, AgentStreamV1)>> {
+        if matches!(
+            event,
+            SessionEvent::State(State::Stopped(_) | State::Failed(_))
+        ) {
+            let grant = self.book().live.get_mut(id).and_then(|l| l.grant.take());
+            if let Some(g) = grant {
+                self.issuer.revoke(&g);
+            }
+        }
         let mut b = self.book();
         let Some(l) = b.live.get_mut(id) else {
             return Ok(None);
@@ -214,9 +260,6 @@ impl AgentSessions {
                     self.flush(l)?;
                     l.needs.clear();
                     l.row.browser_access = false;
-                    if let Some(g) = l.grant.take() {
-                        self.issuer.revoke(&g)
-                    }
                     pair_step = Some(pairs::Signal::Pause);
                 }
                 l.row.state = state.clone();
@@ -225,6 +268,7 @@ impl AgentSessions {
             }
             SessionEvent::Item(mut i) => {
                 i.seq = i.seq.checked_add(l.base).ok_or(R::Invalid)?;
+                update_tail(&mut l.row.tail, &i);
                 if i.status == ItemStatus::Running {
                     let prefix = match i.body {
                         ItemBody::Command { .. } => "Running ",
@@ -430,6 +474,20 @@ impl AgentSessions {
         if text.len() > 256 * 1024 || attachments.len() > 8 {
             return Err(R::Invalid);
         }
+        let book = self.book();
+        for (i, attachment) in attachments.iter().enumerate() {
+            if attachments[..i].iter().any(|a| a.0.id == attachment.0.id) {
+                return Err(R::Invalid);
+            }
+            if !book
+                .attachments
+                .iter()
+                .any(|(s, t, _)| *s == owner && *t == attachment.0)
+            {
+                return Err(R::NotFound);
+            }
+        }
+        drop(book);
         let text = if let Some(h) = &handoff {
             let chip = self.handoff(owner, h.clone())?;
             format!(

@@ -1291,7 +1291,8 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
             let _ = reply.try_send(Vec::new());
         }
         Command::Home(home) => match *home {
-            crate::home::HomeCommand::ReadResults { done, .. }
+            crate::home::HomeCommand::ReadDeskResults { done, .. }
+            | crate::home::HomeCommand::ReadResults { done, .. }
             | crate::home::HomeCommand::ReadAgain { done, .. } => {
                 done.finish(Err(crate::home::ResultsRefusal::Unavailable))
             }
