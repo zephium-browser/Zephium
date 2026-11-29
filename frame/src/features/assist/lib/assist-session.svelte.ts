@@ -13,7 +13,7 @@ import {
 } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { EMPTY, askedBy, fold, latestReply, open, type Conversation } from "./conversation";
-import type { Arrival } from "./markdown";
+import type { Arrival } from "$shared/lib/markdown";
 
 /** Rust holds the same bound, in UTF-8 bytes; a character is at most four. */
 export const MESSAGE_LIMIT = 2048;

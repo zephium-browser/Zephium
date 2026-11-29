@@ -3,7 +3,7 @@ import { render } from "svelte/server";
 import type { PageAssistChangedV1, PageAssistEventV1 } from "$shared/ipc/bindings";
 import StepsBlock from "../components/blocks/StepsBlock.svelte";
 import { EMPTY, fold, latestReply, open, replyText, type Conversation } from "../lib/conversation";
-import { parse } from "../lib/markdown";
+import { parse } from "$shared/lib/markdown";
 
 test("typing approval renders the complete value and sites as text", () => {
   const value = `private  "quoted" <script>text</script> ${"x".repeat(180)} tail`;

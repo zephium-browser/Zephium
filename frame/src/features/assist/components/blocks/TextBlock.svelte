@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import { commands, type PageAssistCiteV1 } from "$shared/ipc/bindings";
-  import { parse, type Arrival, type Block, type Inline } from "../../lib/markdown";
+  import { parse, type Arrival, type Block, type Inline } from "$shared/lib/markdown";
 
   let {
     text,
