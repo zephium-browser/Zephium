@@ -126,7 +126,7 @@ test("a check nobody solved in time: the part offers to try the site again", asy
   session.dispose();
 });
 
-test("the takeover on a check says Work will remember it", async () => {
+test("the takeover on a check says the agent will remember it", async () => {
   await page.viewport(1200, 800);
   const screen = await render(TakeoverPane, {
     host: "allegro.pl",
@@ -147,7 +147,9 @@ test("the takeover on a check says Work will remember it", async () => {
     oncontinue: vi.fn(),
     onclose: vi.fn(),
   });
-  await expect.element(screen.getByText("Work will remember this for next time")).toBeVisible();
+  await expect
+    .element(screen.getByText("The agent will remember this for next time"))
+    .toBeVisible();
   await both("takeover", 500);
   await screen.unmount();
 });
