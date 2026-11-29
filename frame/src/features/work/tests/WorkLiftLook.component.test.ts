@@ -76,7 +76,7 @@ test.each([["saas", saasScene] as const, ["trip", tripScene] as const])(
       for (let click = 0; click < 2; click++)
         node.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 1, clientY: 1 }));
       const dialog = await expect
-        .poll(() => document.querySelector<HTMLElement>(".lift.shown"), { timeout: 2000 })
+        .poll(() => document.querySelector<HTMLElement>(".focus-view.shown"), { timeout: 2000 })
         .not.toBeNull()
         .then(() => true)
         .catch(() => false);
@@ -93,7 +93,7 @@ test.each([["saas", saasScene] as const, ["trip", tripScene] as const])(
       document.documentElement.dataset.theme = "dark";
       index++;
       await userEvent.keyboard("{Escape}");
-      await expect.poll(() => document.querySelector(".lift")).toBeNull();
+      await expect.poll(() => document.querySelector(".focus-view")).toBeNull();
       await settle(200);
     }
     await screen.unmount();

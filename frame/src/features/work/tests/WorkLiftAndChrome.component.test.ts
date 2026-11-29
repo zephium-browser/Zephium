@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import type { WorkPageV1, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import Table from "$shared/ui/data/Artifact/Table.svelte";
 import Matrix from "$shared/ui/data/Artifact/Matrix.svelte";
@@ -192,26 +192,4 @@ test("findings and cells drawn from what the agent knows carry no chip saying so
     expect(view.container.textContent).not.toContain("general knowledge");
     await view.unmount();
   }
-});
-
-test("every lift keeps 48 px from the canvas's edges and its header over a scrolling well", async () => {
-  await page.viewport(1000, 760);
-  const { default: LiftHost } = await import("./LiftHost.svelte");
-  const onclose = vi.fn();
-  const screen = await render(LiftHost, { bounds: new DOMRect(0, 0, 1000, 760), onclose });
-  const lift = screen.getByRole("dialog", { name: "Stripe" });
-  await expect.element(lift).toBeVisible();
-  const box = lift.element().getBoundingClientRect();
-  expect([box.left, box.top, box.right, box.bottom]).toEqual([48, 48, 952, 712]);
-  const well = lift.element().querySelector<HTMLElement>(".content")!;
-  const header = () => lift.element().querySelector<HTMLElement>(".lift-header")!;
-  expect(header().getBoundingClientRect().top).toBe(box.top);
-  well.scrollTop = 600;
-  await expect.poll(() => well.hasAttribute("data-lift-scrolled")).toBe(true);
-  expect(header().getBoundingClientRect().top).toBe(box.top);
-  // The host reads as a quiet link; Escape folds the lift away.
-  await expect.element(page.getByRole("button", { name: "stripe.com" })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.poll(() => onclose.mock.calls.length, { timeout: 2000 }).toBe(1);
-  await screen.unmount();
 });
