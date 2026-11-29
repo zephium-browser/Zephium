@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Snippet } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import { accountFoot, accountSession } from "$domain/account";
   import {
     CheckListIcon,
@@ -9,10 +9,9 @@
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { commands } from "$shared/ipc/bindings";
-  import { events } from "$shared/ipc/native-events";
   import { preferences } from "$domain/preferences";
   import { newTabImage, imageFailed } from "$session/newtab-background.svelte";
-  import { taskCounts } from "$domain/tasks";
+  import { ProjectsSession } from "$domain/tasks";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -49,7 +48,6 @@
   let height = $state(0);
   let fieldHeight = $state(0);
   let now = $state(new Date());
-  let due = $state({ today: 0, overdue: 0 });
   let blocked = $state<number | null>(null);
   let focusedBefore = $state(0);
 
@@ -214,36 +212,34 @@
     `translate(${-WORDMARK.x} ${-WORDMARK.y}) scale(${WORDMARK.scaleX} ${WORDMARK.scaleY})`;
 
   // What is due today, overdue included, kept current while the page shows it:
-  // read once, then again whenever a task in this profile changes.
+  // Rust's overview, read once and again whenever this profile's tasks change.
+  let overview = $state.raw<ProjectsSession | null>(null);
   $effect(() => {
     const owner = profile;
-    const day = today;
     if (!owner || !showDue) {
-      due = { today: 0, overdue: 0 };
+      overview = null;
       return;
     }
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = () =>
-      void taskCounts(owner, day).then(
-        (counts) => {
-          // Rust counts the day itself and what is overdue apart.
-          if (live && counts)
-            due = { today: counts.today + counts.overdue, overdue: counts.overdue };
-        },
-        () => {},
-      );
-    read();
-    const listening = events.resourceChanged.listen(({ payload }) => {
-      if (payload.profile !== owner || payload.kind !== "task") return;
-      clearTimeout(timer);
-      timer = setTimeout(read, 250);
+    return untrack(() => {
+      const current = new ProjectsSession(owner, () => today);
+      overview = current;
+      void current.start();
+      return () => current.dispose();
     });
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      void listening.then((stop) => stop());
-    };
+  });
+  let countedDay = untrack(() => today);
+  $effect(() => {
+    const day = today;
+    if (day === countedDay) return;
+    countedDay = day;
+    untrack(() => void overview?.refresh());
+  });
+  // Rust counts the day itself and what is overdue apart.
+  let due = $derived.by(() => {
+    const counts = overview?.counts;
+    return counts
+      ? { today: counts.today + counts.overdue, overdue: counts.overdue }
+      : { today: 0, overdue: 0 };
   });
 
   onMount(() => {

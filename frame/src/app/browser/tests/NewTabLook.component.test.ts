@@ -3,10 +3,9 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { resourceTestServer } from "$shared/testing/resources/server";
+import { resourceTestServer, taskRecord } from "$shared/testing/resources/server";
 import type { SearchResult, SearchShortcut } from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
-import { taskSession } from "$domain/tasks";
 import { loadNewTab } from "$features/newtab";
 import { loadNewTabSearch } from "$features/search";
 import NewTabLook from "./NewTabLook.svelte";
@@ -109,12 +108,15 @@ afterEach(() => {
 async function setup(settings: Record<string, string> = {}, due = 3) {
   native.profile = String(BigInt(native.profile) + 1n).padStart(26, "0");
   native.settings = settings;
-  native.call.mockImplementation(resourceTestServer(native.profile).call);
+  const server = resourceTestServer(native.profile);
+  native.call.mockImplementation(server.call);
   await preferences.init();
-  const tasks = taskSession(native.profile, "seed");
-  for (let index = 0; index < due; index++)
-    await tasks.create({ title: `Task ${index}`, dueDate: day(index === 0 ? -1 : 0) });
-  await tasks.create({ title: "Later", dueDate: day(3) });
+  const seed = (title: string, offset: number) => {
+    const id = String(server.records.size + 1).padStart(26, "0");
+    server.records.set(id, taskRecord(id, title, { due_date: day(offset) }));
+  };
+  for (let index = 0; index < due; index++) seed(`Task ${index}`, index === 0 ? -1 : 0);
+  seed("Later", 3);
   await page.viewport(1320, 860);
   const screen = await render(NewTabLook, { ontasks });
   screen.container.style.cssText = "inline-size:1200px;block-size:780px;padding:6px";

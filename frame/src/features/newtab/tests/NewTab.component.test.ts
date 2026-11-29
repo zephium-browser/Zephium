@@ -26,7 +26,12 @@ vi.mock("$domain/resources", async (original) => ({
 }));
 vi.mock("$domain/tasks", async (original) => ({
   ...(await original<Record<string, unknown>>()),
-  taskCounts: async () => ({ today: 2, overdue: 0 }),
+  ProjectsSession: class {
+    counts = { today: 2, overdue: 0 };
+    start = async () => {};
+    refresh = async () => {};
+    dispose = () => {};
+  },
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");

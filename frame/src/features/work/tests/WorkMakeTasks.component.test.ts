@@ -2,7 +2,7 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
-import { TaskSession } from "$domain/tasks";
+import { TaskWrites } from "$domain/tasks";
 import WorkCanvas from "../components/WorkCanvas.svelte";
 // Prepare the lazy renderer before timing task interaction on the canvas.
 import { environmentBoards, environmentItems } from "../lib/project-environment";
@@ -97,10 +97,8 @@ test("a plan's steps become the person's tasks on request, and a task done in Ta
 
   // Completed in Tasks: another session writes it, this one hears the change.
   const first = tasks.tasks("plan-card")[0]!;
-  const elsewhere = new TaskSession(profile);
-  await elsewhere.start();
-  await elsewhere.load(first.id);
-  expect(await elsewhere.setStatus(first.id, "done")).toBe(true);
+  const elsewhere = new TaskWrites(profile);
+  expect((await elsewhere.complete(first.id)).kind).toBe("applied");
   emitNativeEvent("resourceChanged", {
     profile,
     kind: "task",
@@ -113,7 +111,6 @@ test("a plan's steps become the person's tasks on request, and a task done in Ta
   expect(open).toHaveBeenCalledExactlyOnceWith(first.id);
   await screen.unmount();
   tasks.stop();
-  elsewhere.stop();
 });
 
 test("a step that fails to become a task keeps the ones made and says so once", async () => {

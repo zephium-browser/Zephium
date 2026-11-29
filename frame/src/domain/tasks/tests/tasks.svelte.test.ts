@@ -29,7 +29,6 @@ const {
   CaptureReader,
   ProjectsSession,
   TaskDetailSession,
-  TaskSession,
   TaskViewSession,
   TaskWrites,
   TodayCounts,
@@ -303,67 +302,6 @@ test("today's counts come from native's changes and ignore what is not a count",
   system(["inbox"], { today: { today: 9, overdue: 9 } });
   expect(counts.value).toEqual({ today: 2, overdue: 1 });
   counts.dispose();
-});
-
-test("the current tool's session files tasks by area, completes through Rust and reopens honestly", async () => {
-  const session = new TaskSession(profile);
-  session.setView("all", TODAY);
-  await session.start();
-  // No area shown: a new task waits in the Inbox.
-  const loose = await session.create({ title: "Sort the receipts" });
-  expect(server.records.get(loose!)!.draft.content).toMatchObject({ status: "inbox", area: null });
-  // A list is a project, and needs an area to live in.
-  expect(await session.saveList("Errands")).toBeNull();
-  expect(session.failure).toBe("needs_area");
-  await session.discard();
-
-  session.defaultArea = "area-1";
-  const list = await session.saveList("Errands");
-  expect(list).toMatchObject({ area: "area-1", title: "Errands" });
-  const filed = await session.create({ title: "Buy stamps", list: list!.id });
-  expect(server.records.get(filed!)!.draft.content).toMatchObject({
-    status: "ready",
-    area: "area-1",
-    project: list!.id,
-  });
-
-  expect(await session.setStatus(filed!, "done")).toBe(true);
-  expect(
-    calls.some((call) => call.kind === "mutate" && call.command.intent.kind === "complete_task"),
-  ).toBe(true);
-  expect(server.records.get(filed!)!.draft.content).toMatchObject({
-    status: "done",
-    completed: true,
-  });
-
-  // Reopening a task with no home returns it to the Inbox, never to Ready.
-  await session.setStatus(loose!, "done");
-  expect(await session.setStatus(loose!, "ready")).toBe(true);
-  expect(server.records.get(loose!)!.draft.content).toMatchObject({ status: "inbox" });
-
-  // Filing a loose task in the list moves it to the list's area as Ready.
-  expect(await session.organize(loose!, list!.id)).toBe(true);
-  expect(server.records.get(loose!)!.draft.content).toMatchObject({
-    status: "ready",
-    area: "area-1",
-    project: list!.id,
-  });
-  session.stop();
-});
-
-test("the current tool's session reads Rust's sections as one list and hears agents' changes", async () => {
-  server.records.set("a", taskRecord("a", "Overdue", { due_date: "2026-11-01" }));
-  server.records.set("b", taskRecord("b", "Today", { due_date: TODAY }));
-  const session = new TaskSession(profile);
-  session.setView("today", TODAY);
-  await session.start();
-  expect(session.rows.map((row) => row.id)).toEqual(["a", "b"]);
-  server.records.set("c", taskRecord("c", "Made by an agent", { due_date: TODAY }));
-  vi.useFakeTimers();
-  system(["tasks"]);
-  await vi.advanceTimersByTimeAsync(200);
-  expect(session.rows.map((row) => row.id)).toEqual(["a", "b", "c"]);
-  session.stop();
 });
 
 test("projects are read from Rust's overview, and a reply overtaken by a change is dropped", async () => {

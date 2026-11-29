@@ -84,7 +84,7 @@ export function write(profile: string, intent: ResourceIntent): Promise<Outcome>
   return submit(profile, intent).then(settled);
 }
 
-export const intent = {
+const intent = {
   update: (id: string, set: TaskField[], expect: TaskField[] = []): ResourceIntent => ({
     kind: "update_task",
     id,
