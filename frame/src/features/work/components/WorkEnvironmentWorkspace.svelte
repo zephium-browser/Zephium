@@ -247,6 +247,7 @@
   } | null>(null);
   let canvasRef = $state<{
     focusStop: (id: string) => void;
+    returnFocus: () => void;
     revealSearch: (id: string) => boolean;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
@@ -3373,6 +3374,7 @@
         empty={!snapshot?.elements.length && !tiles.length && !noteDraft}
         ondue={openTask}
         onwrite={(op) => void write(op)}
+        onreturnfocus={() => canvasRef?.returnFocus()}
       />
     </div>
     {#if points.length}<svg class="trunk" aria-hidden="true"
@@ -3728,14 +3730,8 @@
         </p>
       {/if}
     </Lift>
-  {:else if startSheet && sessions.source && cardBounds}
-    <Lift
-      origin={null}
-      bounds={cardBounds}
-      hug={false}
-      title={m.desk_add_agents()}
-      onclose={() => (startSheet = null)}
-    >
+  {:else if startSheet && sessions.source}
+    {#key startSheet}
       <LazyView
         loader={() => sessions.source!.loadStart()}
         loadingLabel={m.surface_loading()}
@@ -3753,7 +3749,7 @@
             }}
           />{/snippet}</LazyView
       >
-    </Lift>
+    {/key}
   {:else if liftedTile && lifted && sessions.source && cardBounds}
     <Lift
       origin={lifted.origin}

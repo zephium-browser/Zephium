@@ -399,8 +399,18 @@ test("a fresh empty checklist takes typing focus and is removed and trashed on b
 });
 
 test("a new empty task selects its inline title once and keeps its camera on a title click", async () => {
-  const { screen, dispose } = await workspace(fixtureSource([]));
-  const rename = vi.spyOn(deskTasks, "rename").mockResolvedValue(true);
+  const { screen, session, dispose } = await workspace(fixtureSource([]), (operation, current) =>
+    operation.kind === "rename_area"
+      ? {
+          areas: current.areas.map((area) =>
+            area.id === operation.area ? { ...area, title: operation.title } : area,
+          ),
+        }
+      : null,
+  );
+  const rename = vi
+    .spyOn(deskTasks, "rename")
+    .mockImplementation((area, title) => session.edit({ kind: "rename_area", area, title }));
   try {
     stage.showToday();
     const create = vi
@@ -427,9 +437,38 @@ test("a new empty task selects its inline title once and keeps its camera on a t
     await editor.fill("Review weather");
     await userEvent.keyboard("{Enter}");
     expect(rename).toHaveBeenCalledExactlyOnceWith("empty", "Review weather");
+    await expect.element(screen.getByRole("button", { name: "Review weather" })).toBeVisible();
+    const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
+    expect(document.activeElement).toBe(canvas);
+    expect(getComputedStyle(canvas).outlineStyle).toBe("none");
+    expect(viewport.style.transform).toBe(camera);
     stage.focusTask("task-b");
     await expect.element(screen.getByRole("button", { name: "Bravo", exact: true })).toBeVisible();
     expect(screen.container.textContent).not.toContain("Add a note, link, page or agent");
+  } finally {
+    await dispose();
+  }
+});
+
+test("File and both Add agent actions show a single sheet without a Lift", async () => {
+  const { screen, dispose } = await workspace(fixtureSource([]));
+  try {
+    for (const [entry, mode] of [
+      ["File", "new"],
+      ["Codex", "new"],
+      ["Continue", "continue"],
+    ]) {
+      if (entry === "File") stage.requestAgentStart();
+      else {
+        await screen.getByRole("button", { name: "Add", exact: true }).click();
+        await page.getByRole("button", { name: entry, exact: true }).click();
+      }
+      const sheet = screen.getByRole("dialog", { name: mode, exact: true });
+      await expect.element(sheet).toBeVisible();
+      expect(screen.container.querySelectorAll("dialog[open], .lift")).toHaveLength(1);
+      await sheet.getByRole("button", { name: "Close fixture" }).click();
+      await expect.poll(() => sheet.query()).toBeNull();
+    }
   } finally {
     await dispose();
   }

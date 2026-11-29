@@ -573,6 +573,7 @@
     focusCard: (id: string) => void;
     settle: (id: string, span?: number) => void;
     focusStop: (id: string) => void;
+    returnFocus: () => void;
     revealSearch: (id: string) => boolean;
     followAgent: () => boolean;
     resumeFollow: () => void;
@@ -619,6 +620,10 @@
       focusCard: (id: string) => void focusCard(id),
       settle,
       focusStop: (id: string) => camera?.focus(id),
+      returnFocus: () => {
+        homed = false;
+        host?.focus({ preventScroll: true });
+      },
       revealSearch,
       followAgent: () => following,
       resumeFollow,
@@ -978,6 +983,10 @@
     --desk-card-lift: var(--shadow-home-object);
     --desk-card-shadow: 0 0 0 1px var(--color-border), var(--shadow-home-object);
     --shadow-raised: var(--desk-card-shadow);
+  }
+
+  .work-canvas:focus {
+    outline: none;
   }
 
   /* stylelint-disable-next-line selector-class-pattern */

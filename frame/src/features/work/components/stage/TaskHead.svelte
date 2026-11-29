@@ -16,11 +16,13 @@
     empty,
     ondue,
     onwrite,
+    onreturnfocus,
   }: {
     task: DeskTask;
     empty: boolean;
     ondue: (id: string) => void;
     onwrite: (write: () => Promise<boolean>) => void;
+    onreturnfocus: () => void;
   } = $props();
   const pasteKeys = IS_MAC ? "⌘V" : "Ctrl+V";
   const labels = {
@@ -32,8 +34,7 @@
   };
   let editing = $state(false),
     draft = $state(""),
-    input = $state<HTMLInputElement>(),
-    title = $state<HTMLButtonElement>();
+    input = $state<HTMLInputElement>();
   async function rename() {
     draft = task.title;
     editing = true;
@@ -49,8 +50,8 @@
     editing = false;
     const value = draft.trim(),
       area = task.area;
+    if (returnFocus) onreturnfocus();
     if (save && value && value !== task.title) onwrite(() => deskTasks.rename(area, value));
-    if (returnFocus) void tick().then(() => title?.focus({ preventScroll: true }));
   }
   function act(id: string) {
     const { area, state } = task;
@@ -101,7 +102,6 @@
       />
     {:else}<button
         class="title"
-        bind:this={title}
         data-canvas-stop="task-head"
         onmousedown={(event) => {
           if (event.button !== 0) return;
