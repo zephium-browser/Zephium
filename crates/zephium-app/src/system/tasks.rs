@@ -422,7 +422,22 @@ impl ProfileSystem<'_> {
             Some(r) => ResourceId::parse(&r.id).ok_or(ResourceError::Invalid)?,
             None => ResourceId::generate(),
         };
-        let outcome = self.reduce(id, draft, change, authority, tasks_enabled)?;
+        let mut outcome = self.reduce(id, draft, change, authority, tasks_enabled)?;
+        if let CaptureTask { context, .. } = &original.intent {
+            if let Some(page) = context
+                .page
+                .as_ref()
+                .filter(|page| zephium_core::github::parse(&page.url).is_some())
+            {
+                outcome.effects.push(reducer::TaskEffect::AddLink(TaskLink {
+                    id: ResourceId::generate(),
+                    kind: LinkKind::Github,
+                    target: page.url.clone(),
+                    title: page.title.clone(),
+                    created_at: now(),
+                }));
+            }
+        }
         self.commit(TaskCommit {
             command: Some(original),
             writes: vec![task_write(record.map(|r| r.revision), outcome)],

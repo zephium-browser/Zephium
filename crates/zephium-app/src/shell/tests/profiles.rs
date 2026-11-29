@@ -375,3 +375,40 @@ fn profile_steps_leave_private_without_cycling_through_incognito() {
     shell.handle(Command::Run("profile.previous".into()));
     assert_eq!(window_profile(&shell), first);
 }
+
+#[test]
+fn reminder_activation_leaves_private_browsing_and_targets_the_requested_profile_and_window() {
+    use zephium_core::ids::ResourceId;
+    let (mut shell, _, _, _) = browsed();
+    let profile = create(&mut shell, "Work");
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    shell.emit = Box::new(move |projection| {
+        if let Projection::ReminderActivated(target) = projection {
+            observed.lock().unwrap().push(target);
+        }
+    });
+    let task = ResourceId::from(3);
+    for invalid in [ProfileId::from(999), window_profile(&shell)] {
+        shell.handle(Command::OpenReminder {
+            profile: invalid,
+            task,
+        });
+    }
+    assert!(events.lock().unwrap().is_empty());
+    shell.handle(Command::OpenReminder { profile, task });
+    assert_eq!(shell.active_browser_page(), Some(crate::BrowserPage::Tasks));
+    assert!(!shell.private_shown());
+    assert_eq!(window_profile(&shell), profile);
+    let window = shell.windows.focused().unwrap().id.to_string();
+    assert_eq!(
+        *events.lock().unwrap(),
+        [zephium_ipc::ReminderTarget {
+            profile,
+            task,
+            window_id: window
+        }]
+    );
+}

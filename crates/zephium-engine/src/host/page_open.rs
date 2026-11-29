@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use wry::{NewWindowFeatures, NewWindowResponse};
 use zephium_core::geometry::Rect;
 use zephium_core::ids::ItemId;
-use zephium_core::ports::engine::EngineEvent;
+use zephium_core::ports::engine::{EngineEvent, Partition};
 
 #[cfg(target_os = "windows")]
 mod windows_save;
@@ -385,6 +385,155 @@ pub(super) fn windows_menu_item_allowed(name: &str) -> bool {
             | "extension"
     )
 }
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Clone)]
+pub(super) struct SelectionMenu {
+    profile: zephium_core::ids::ProfileId,
+    id: std::rc::Rc<std::cell::Cell<ItemId>>,
+    sink: super::permits::Sink,
+    permit: EventPermit,
+    navigation: crate::navigation_epoch::NavigationEpochTracker,
+    presented: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl SelectionMenu {
+    pub(super) fn new(
+        partition: Partition,
+        id: std::rc::Rc<std::cell::Cell<ItemId>>,
+        sink: super::permits::Sink,
+        permit: EventPermit,
+        navigation: crate::navigation_epoch::NavigationEpochTracker,
+        presented: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Option<Self> {
+        (!matches!(partition, Partition::Ephemeral(_))).then(|| Self {
+            profile: partition.profile(),
+            id,
+            sink,
+            permit,
+            navigation,
+            presented,
+        })
+    }
+
+    pub(super) fn action(&self) -> Option<impl Fn(String, String) + 'static> {
+        use std::sync::atomic::Ordering;
+        if !self.presented.load(Ordering::Acquire) {
+            return None;
+        }
+        let token = self.permit.active_token()?;
+        let activity = self.navigation.activity_snapshot()?;
+        let (epoch, url) = self.navigation.committed_snapshot()?;
+        if url.len() > 8192 {
+            return None;
+        }
+        let menu = self.clone();
+        Some(move |title: String, selection: String| {
+            if !token.load(Ordering::Acquire)
+                || !menu.presented.load(Ordering::Acquire)
+                || !menu.navigation.matches_activity(activity)
+                || !menu.navigation.matches_committed_snapshot(epoch, &url)
+            {
+                return;
+            }
+            let selection: String = selection
+                .chars()
+                .take(4000)
+                .filter(|c| *c != '\0')
+                .collect();
+            let mut title = title;
+            title.truncate(title.floor_char_boundary(1024));
+            title.retain(|c| c != '\0');
+            let page = zephium_core::tasks::TaskContext {
+                url: url.clone(),
+                title,
+            };
+            if page.validate() && !selection.trim().is_empty() {
+                menu.sink.emit_for(
+                    token.clone(),
+                    EngineEvent::CaptureSelection {
+                        id: menu.id.get(),
+                        profile: menu.profile,
+                        page,
+                        selection,
+                    },
+                );
+            }
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn windows_item(
+        &self,
+        controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+        args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
+    ) -> windows::core::Result<()> {
+        use webview2_com::{CustomItemSelectedEventHandler, Microsoft::Web::WebView2::Win32::*};
+        use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+        use windows::Win32::System::Com::CoTaskMemFree;
+        fn read(
+            get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>,
+            limit: usize,
+        ) -> windows::core::Result<String> {
+            let mut ptr = PWSTR::null();
+            let result = get(&mut ptr);
+            let mut units = Vec::new();
+            if result.is_ok() && !ptr.is_null() {
+                for i in 0..limit {
+                    let unit = unsafe { *ptr.0.add(i) };
+                    if unit == 0 {
+                        break;
+                    }
+                    units.push(unit);
+                }
+            }
+            unsafe { CoTaskMemFree(Some(ptr.0.cast())) };
+            result.map(|()| String::from_utf16_lossy(&units))
+        }
+        unsafe {
+            let target = args.ContextMenuTarget()?;
+            let mut selected = BOOL::default();
+            target.HasSelection(&mut selected)?;
+            if !selected.as_bool() {
+                return Ok(());
+            }
+            let Some(label) = crate::CAPTURE_MENU_LABEL.read().unwrap().clone() else {
+                return Ok(());
+            };
+            let Some(action) = self.action() else {
+                return Ok(());
+            };
+            let core = controller.CoreWebView2()?;
+            let env: ICoreWebView2Environment9 =
+                core.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+            let item = env.CreateContextMenuItem(
+                &HSTRING::from(label),
+                None,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            )?;
+            let controller = controller.clone();
+            let permit = self.permit.clone();
+            let presented = self.presented.clone();
+            let mut token = 0;
+            item.add_CustomItemSelected(
+                &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                    if windows_context_foreground(&permit, &presented, &controller) {
+                        action(
+                            read(|out| core.DocumentTitle(out), 1024)?,
+                            read(|out| target.SelectionText(out), 8000)?,
+                        );
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let items = args.MenuItems()?;
+            let mut count = 0;
+            items.Count(&mut count)?;
+            items.InsertValueAtIndex(count, &item)
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +554,77 @@ mod tests {
         ] {
             assert!(!windows_menu_item_allowed(name));
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::navigation_epoch::NavigationEpochTracker;
+    use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
+    #[test]
+    fn native_selection_is_bound_to_the_visible_persistent_document() {
+        let active = Arc::new(AtomicBool::new(true));
+        let shown = Arc::new(AtomicBool::new(true));
+        let navigation = NavigationEpochTracker::new();
+        let received = Arc::new(Mutex::new(vec![]));
+        let events = received.clone();
+        let sink = super::super::permits::Sink::new(Arc::new(move |event| {
+            events.lock().unwrap().push(event.event)
+        }));
+        let menu = |partition| {
+            SelectionMenu::new(
+                partition,
+                Rc::new(Cell::new(1.into())),
+                sink.clone(),
+                EventPermit::bound(&active),
+                navigation.clone(),
+                shown.clone(),
+            )
+        };
+        assert!(menu(Partition::Ephemeral(1.into())).is_none());
+        let menu = menu(Partition::Persistent(2.into())).unwrap();
+        assert!(menu.action().is_none());
+        let url = "https://example.test/";
+        navigation.begin(url).unwrap();
+        for phase in [
+            wry::NavigationEventPhase::Started,
+            wry::NavigationEventPhase::Committed,
+        ] {
+            navigation
+                .observe_navigation(&wry::NavigationEvent {
+                    id: wry::NavigationId::from_raw(1),
+                    phase,
+                    url: url.into(),
+                })
+                .unwrap();
+        }
+        let action = menu.action().unwrap();
+        action("title".into(), " \0 ".into());
+        assert!(received.lock().unwrap().is_empty());
+        action("Native\0 title".into(), format!("x\0{}", "🌙".repeat(4500)));
+        let EngineEvent::CaptureSelection {
+            profile,
+            page,
+            selection,
+            ..
+        } = received.lock().unwrap().pop().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(profile, 2.into());
+        assert_eq!(page.title, "Native title");
+        assert_eq!(page.url, url);
+        assert!(selection.chars().count() <= 4000 && !selection.contains('\0'));
+        shown.store(false, Ordering::Release);
+        assert!(menu.action().is_none());
+        action("hidden".into(), "stale".into());
+        shown.store(true, Ordering::Release);
+        navigation.begin("https://next.test/").unwrap();
+        action("replaced".into(), "stale".into());
+        active.store(false, Ordering::Release);
+        action("retired".into(), "stale".into());
+        assert!(received.lock().unwrap().is_empty());
     }
 }

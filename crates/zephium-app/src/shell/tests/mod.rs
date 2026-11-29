@@ -2511,7 +2511,7 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         Projection::Profiles(..) => {}
         Projection::RecentlyClosed(_) => {}
         Projection::MediaPlayer(_) => {}
-        Projection::OpenNote { .. } => {}
+        Projection::ReminderActivated(_) | Projection::OpenNote { .. } => {}
         Projection::MiniOpened(_)
         | Projection::Mini(_)
         | Projection::MiniClosed(_)

@@ -45,7 +45,9 @@ pub(super) struct SystemState {
 struct Projection {
     ready: bool,
     current: Option<Arc<Scope>>,
+    last_regular: Option<Arc<Scope>>,
     topics: u8,
+    badge: crate::taskbar_badge::Badge,
 }
 
 struct Scope {
@@ -61,6 +63,9 @@ impl SystemState {
 
     fn mark(&self, profile: ProfileId, topics: &[SystemTopicV1]) {
         let mut inner = self.inner.lock().unwrap();
+        if topics.contains(&SystemTopicV1::Inbox) && inner.badge.mark(profile) && inner.ready {
+            self.changed.notify_one();
+        }
         if inner
             .current
             .as_ref()
@@ -80,6 +85,7 @@ pub(super) fn follow(app: &AppHandle, items: &ItemsState) {
     let state = app.state::<SystemState>();
     let mut inner = state.inner.lock().unwrap();
     let Some(view) = &items.profile else {
+        inner.last_regular = None;
         inner.current = None;
         inner.topics = 0;
         return;
@@ -113,6 +119,9 @@ pub(super) fn follow(app: &AppHandle, items: &ItemsState) {
         private,
         spaces: items.spaces.clone(),
     }));
+    if !private {
+        inner.last_regular = inner.current.clone();
+    }
     if inner.ready && !private && inner.topics != 0 {
         state.changed.notify_one();
     }
@@ -160,6 +169,7 @@ pub(super) fn ready(app: &AppHandle) {
     if let Some(state) = app.try_state::<SystemState>() {
         state.inner.lock().unwrap().ready = true;
         workers::start(app, &state);
+        crate::reminders::ready(app);
         state.changed.notify_one();
     }
 }
@@ -195,10 +205,21 @@ pub(super) fn invalidate(app: &AppHandle, profile: ProfileId, topics: &[SystemTo
     }
 }
 
+pub(super) fn refresh_badges(app: &AppHandle) {
+    if let Some(state) = app.try_state::<SystemState>() {
+        let mut inner = state.inner.lock().unwrap();
+        inner.badge.mark_all();
+        if inner.ready && inner.badge.pending() {
+            state.changed.notify_one();
+        }
+    }
+}
+
 pub(super) fn forward_events(app: &AppHandle) {
     let state = app.state::<SystemState>();
     if state.inner.lock().unwrap().ready {
         workers::start(app, &state);
+        crate::reminders::ready(app);
     }
     let app_events = app.clone();
     let bus = &*zephium_app::system::events::EVENTS;
@@ -223,6 +244,7 @@ pub(super) fn forward_events(app: &AppHandle) {
             }
             events = bus.subscribe();
             workers::rescan(&app_events);
+            refresh_badges(&app_events);
             if let Some(scope) = app_events.state::<SystemState>().scope() {
                 use SystemTopicV1::*;
                 invalidate(
@@ -242,30 +264,84 @@ pub(super) fn forward_events(app: &AppHandle) {
             if shutdown_started(&app) {
                 break;
             }
-            if state.inner.lock().unwrap().topics == 0 {
-                continue;
+            {
+                let inner = state.inner.lock().unwrap();
+                if !inner.ready || (inner.topics == 0 && !inner.badge.pending()) {
+                    continue;
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let (scope, bits) = {
+            let (scope, bits, dirty) = {
                 let mut inner = state.inner.lock().unwrap();
-                (inner.current.clone(), std::mem::take(&mut inner.topics))
+                (
+                    inner.current.clone(),
+                    std::mem::take(&mut inner.topics),
+                    inner.badge.take_dirty(),
+                )
             };
-            let Some(scope) = scope.filter(|scope| !scope.private && bits != 0) else {
-                continue;
-            };
-            let profile = scope.profile;
             let worker = app.clone();
-            let Ok(change) =
-                tauri::async_runtime::spawn_blocking(move || system_change(&worker, profile, bits))
-                    .await
+            let active = scope.filter(|s| !s.private && bits != 0).map(|s| s.profile);
+            let Ok((change, counts)) = tauri::async_runtime::spawn_blocking(move || {
+                let change = active.map(|profile| system_change(&worker, profile, bits));
+                let counts: Vec<_> = dirty
+                    .into_iter()
+                    .filter_map(|p| {
+                        let counts = change
+                            .as_ref()
+                            .filter(|c| c.profile == p)
+                            .and_then(|c| c.counts.as_ref())
+                            .cloned()
+                            .or_else(|| inbox_counts(&worker, p))?;
+                        Some((p, counts.needs_you))
+                    })
+                    .collect();
+                (change, counts)
+            })
+            .await
             else {
                 continue;
             };
-            if scope_for(state.scope(), profile).is_ok() && !shutdown_started(&app) {
+            if shutdown_started(&app) {
+                break;
+            }
+            let total = {
+                let mut inner = state.inner.lock().unwrap();
+                for (p, count) in counts {
+                    inner.badge.update(p, count);
+                }
+                inner.badge.total()
+            };
+            if let Some(total) = total {
+                if crate::taskbar_badge::show(&app, total) {
+                    state.inner.lock().unwrap().badge.applied(total);
+                }
+            }
+            if let Some(change) = change.filter(|c| scope_for(state.scope(), c.profile).is_ok()) {
                 super::emit_to_privileged(&app, MAIN_LABEL, "zephium:system-changed", &change);
             }
         }
     });
+}
+
+fn inbox_counts(app: &AppHandle, profile: ProfileId) -> Option<InboxCountsV1> {
+    if app
+        .try_state::<super::keymap::Keymap>()
+        .is_some_and(|keymap| !keymap.offers("tool.inbox"))
+    {
+        return Some(InboxCountsV1::default());
+    }
+    let store = store()?;
+    let control = app.try_state::<Arc<ControlState>>()?;
+    let mut counts = ProfileSystem {
+        store: &store,
+        profile,
+    }
+    .inbox_counts()
+    .ok()?;
+    counts.needs_you = counts.needs_you.saturating_add(
+        (control.needs.inbox(profile).len() + control.agents.inbox(profile).len()) as u32,
+    );
+    Some(counts)
 }
 
 fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChangedV1 {
@@ -280,7 +356,7 @@ fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChanged
         counts: None,
         today: None,
     };
-    let (Some(store), Some(control)) = (store(), app.try_state::<Arc<ControlState>>()) else {
+    let Some(store) = store() else {
         return change;
     };
     let system = ProfileSystem {
@@ -294,11 +370,7 @@ fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChanged
         return change;
     }
     if bits & topic_bit(Inbox) != 0 {
-        change.counts = system.inbox_counts().ok().map(|mut counts| {
-            counts.needs_you +=
-                (control.needs.inbox(profile).len() + control.agents.inbox(profile).len()) as u32;
-            counts
-        });
+        change.counts = inbox_counts(app, profile);
     }
     if bits & (topic_bit(Tasks) | topic_bit(Projects)) != 0 {
         change.today = local_date().and_then(|today| {
@@ -402,35 +474,48 @@ fn caller_scope(
     let profile = ProfileId::parse(expected_profile)
         .filter(|id| id.to_string() == expected_profile)
         .ok_or(ResourceError::Invalid)?;
-    let scope = current_scope(caller.app_handle(), profile)?;
+    if shutdown_started(caller.app_handle()) {
+        return Err(ResourceError::Unavailable);
+    }
     if caller.label() == super::overlay::PANEL_LABEL {
         let panel = caller
             .app_handle()
             .try_state::<super::overlay::Overlay>()
             .ok_or(ResourceError::Unavailable)?;
-        let panel = panel.snapshot();
-        if !panel.visible
-            || panel.mini
-            || panel.switcher.is_some()
-            || panel.profile_id.as_deref() != Some(expected_profile)
-        {
+        if !panel.admits_capture(expected_profile) {
             return Err(ResourceError::Unavailable);
         }
+        let state = caller.state::<SystemState>();
+        let inner = state.inner.lock().unwrap();
+        let current = inner.current.as_ref().ok_or(ResourceError::Unavailable)?;
+        return scope_for(
+            if current.private {
+                inner.last_regular.clone()
+            } else {
+                Some(current.clone())
+            },
+            profile,
+        );
     }
-    Ok(scope)
+    current_scope(caller.app_handle(), profile)
 }
 
 pub(super) fn capture_scope(
     caller: &WebviewWindow,
     expected_profile: &str,
+    call: &ResourceCall,
 ) -> Result<(), ResourceError> {
-    caller_scope(
+    let scope = caller_scope(
         caller,
         CallerPolicy::Both,
         "resource_call",
         expected_profile,
-    )
-    .map(|_| ())
+    )?;
+    if matches!(call, ResourceCall::Mutate { command } if matches!(&command.intent, ResourceIntent::CaptureTask { context, .. } if context.page.is_some() || context.selection.is_some()))
+    {
+        current_scope(caller.app_handle(), scope.profile)?;
+    }
+    Ok(())
 }
 
 fn permit() -> Result<tokio::sync::SemaphorePermit<'static>, ResourceError> {

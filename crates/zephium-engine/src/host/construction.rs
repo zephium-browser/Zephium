@@ -1575,6 +1575,15 @@ impl EngineHost {
             builder = builder.with_user_agent(crate::platform::imp::safari_user_agent());
         }
 
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let capture = super::page_open::SelectionMenu::new(
+            partition,
+            id.clone(),
+            self.sink.clone(),
+            event_permit.clone(),
+            navigation.clone(),
+            presentation_permit.clone(),
+        );
         #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
@@ -1632,6 +1641,11 @@ impl EngineHost {
                         controller,
                         args,
                     );
+                    if admitted {
+                        if let Some(capture) = &capture {
+                            let _ = capture.windows_item(controller, args);
+                        }
+                    }
                     menu_save.menu(&menu_navigation, args, admitted);
                     admitted
                 });
@@ -2218,7 +2232,12 @@ impl EngineHost {
             }
         };
         #[cfg(target_os = "macos")]
-        popup_policy.bind(&view);
+        {
+            popup_policy.bind(&view);
+            if let Some(capture) = capture {
+                crate::platform::imp::install_capture_menu(&view, move || capture.action());
+            }
+        }
         // Lets Safari's Web Inspector reach tab pages and the content scripts
         // running in them while diagnosing extensions.
         #[cfg(target_os = "macos")]

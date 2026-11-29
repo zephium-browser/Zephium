@@ -25,7 +25,13 @@ pub const PANEL_SIZE: (f64, f64) = (geometry::WIDTH, geometry::INITIAL_HEIGHT);
 pub const PANEL_RADIUS: u16 = model::RADIUS;
 pub const EVENT_STATE: &str = "zephium:panel-state";
 #[derive(Default)]
-pub struct ContextCache(Mutex<Option<Owner>>);
+pub struct ContextCache(Mutex<Owners>);
+
+#[derive(Default)]
+struct Owners {
+    current: Option<Owner>,
+    regular: Option<Owner>,
+}
 impl ContextCache {
     pub(crate) fn browser_scope(
         &self,
@@ -35,7 +41,7 @@ impl ContextCache {
         zephium_core::ids::SpaceId,
     )> {
         let current = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let owner = current.as_ref()?;
+        let owner = current.current.as_ref()?;
         Some((
             owner.window.parse().ok()?,
             zephium_core::ids::ProfileId::parse(&owner.profile)?,
@@ -45,7 +51,7 @@ impl ContextCache {
     /// A provider must match the current browser owner even before the panel exists.
     pub fn search_private(&self, context: &SearchContext) -> Option<bool> {
         let current = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let owner = current.as_ref()?;
+        let owner = current.current.as_ref()?;
         (owner.window == context.window_id
             && owner.profile == context.profile_id
             && owner.space == context.space_id)
@@ -53,7 +59,12 @@ impl ContextCache {
     }
     /// Browser search shares the focused owner, not the launcher's window lifetime.
     pub fn newtab_context(&self, tab_id: &str, session: u64) -> Option<SearchContext> {
-        let owner = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let owner = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .clone()?;
         Some(SearchContext {
             window_id: owner.window,
             profile_id: owner.profile,
@@ -89,6 +100,8 @@ struct State {
     /// this one was; it is put back once, when the window first appears.
     #[cfg(target_os = "windows")]
     material_restored: bool,
+    #[cfg(target_os = "windows")]
+    previous_foreground: Option<(usize, u32)>,
 }
 impl State {
     /// A new presentation never inherits an action still awaiting settlement.
@@ -132,12 +145,12 @@ pub struct Overlay {
 }
 impl Overlay {
     pub fn new(window: WebviewWindow, pending_document: Option<tauri::Url>) -> Self {
-        let owner = window
-            .app_handle()
-            .try_state::<ContextCache>()
-            .and_then(|cache| cache.0.lock().ok()?.clone());
         let mut model = Model::default();
-        model.set_owner(owner);
+        if let Some(cache) = window.app_handle().try_state::<ContextCache>() {
+            let owners = cache.0.lock().unwrap();
+            model.capture_owner.clone_from(&owners.regular);
+            model.set_owner(owners.current.clone());
+        }
         // The owned window clips a stable renderer viewport on Windows. Native
         // height changes no longer trigger a second WebView2 surface resize.
         #[cfg(target_os = "windows")]
@@ -167,6 +180,8 @@ impl Overlay {
                 suspending: false,
                 #[cfg(target_os = "windows")]
                 material_restored: false,
+                #[cfg(target_os = "windows")]
+                previous_foreground: None,
             })),
         };
         #[cfg(target_os = "macos")]
@@ -267,6 +282,20 @@ impl Overlay {
             match intent {
                 PanelIntent::Idle { .. } => {
                     unreachable!("idle intents are handled before presentation")
+                }
+                PanelIntent::SetMode { session_id, mode } => {
+                    let mut state = this.state();
+                    if state.model.session() != session_id
+                        || state.pending.is_some()
+                        || !capture_enabled(this.window_app())
+                    {
+                        return;
+                    }
+                    state.model.set_mode(mode);
+                    drop(state);
+                    this.cancel_search(old);
+                    this.publish();
+                    return;
                 }
                 PanelIntent::Search => this.state().begin(),
                 PanelIntent::Dismiss => {
@@ -411,16 +440,81 @@ impl Overlay {
         } else {
             crate::panel::return_to_previous();
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        if !mini {
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+                },
+            };
+            if let Some((raw, pid)) = self.state().previous_foreground.take() {
+                let target = HWND(raw as *mut _);
+                let mut owner = 0;
+                unsafe {
+                    GetWindowThreadProcessId(target, Some(&mut owner));
+                    if pid == owner
+                        && self
+                            .window
+                            .hwnd()
+                            .is_ok_and(|w| w.0 == GetForegroundWindow().0)
+                    {
+                        let _ = SetForegroundWindow(target);
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let _ = mini;
     }
+    pub fn admits_capture(&self, profile: &str) -> bool {
+        let state = self.state();
+        state.model.presented
+            && state.model.mode == zephium_ipc::PanelMode::Task
+            && state
+                .model
+                .capture_owner
+                .as_ref()
+                .is_some_and(|owner| owner.profile == profile)
+    }
     pub fn capture_task(&self) {
-        self.on_main(|this| {
+        self.show_capture(None);
+    }
+    pub fn show_capture(
+        &self,
+        prefill: Option<(zephium_core::ids::ProfileId, zephium_ipc::CapturePrefill)>,
+    ) {
+        self.on_main(move |this| {
+            if crate::resource_close::is_closing() || !capture_enabled(this.window_app()) {
+                return;
+            }
             crate::tab_switcher::cancel(this.window_app());
-            let old = this.state().model.session();
             let mut state = this.state();
-            state.begin();
+            if state.pending.is_some() && state.model.presented {
+                return;
+            }
+            if let Some((profile, _)) = &prefill {
+                let allowed = state
+                    .model
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| !o.private && o.profile == profile.to_string());
+                if !allowed {
+                    return;
+                }
+            }
+            let old = state.model.session();
+            if prefill.is_some()
+                || !state.model.presented
+                || state.model.mini()
+                || state.model.switcher.is_some()
+            {
+                state.begin();
+            }
             state.model.capture();
+            if let Some((_, prefill)) = prefill {
+                state.model.capture_prefill = Some(prefill);
+            }
             drop(state);
             this.cancel_search(old);
             this.present();
@@ -432,22 +526,33 @@ impl Overlay {
             if crate::resource_close::is_closing() {
                 return;
             }
-            let old = this.state().model.session();
-            let dismissing = {
-                let state = this.state();
-                state.model.presented && state.model.switcher.is_none()
-            };
-            let editing = this.state().model.editing_tab();
-            if dismissing {
-                this.state().model.hide();
-            } else {
-                this.state().begin();
+            let mut state = this.state();
+            let old = state.model.session();
+            let visible = state.model.presented
+                && state.model.switcher.is_none()
+                && this.window.is_focused().unwrap_or(false);
+            if visible && state.pending.is_some() {
+                return;
             }
+            let editing = state.model.editing_tab();
+            let dismiss = visible && (state.model.mini() || !capture_enabled(this.window_app()));
+            if dismiss {
+                state.model.hide();
+            } else if visible {
+                let mode = match state.model.mode {
+                    zephium_ipc::PanelMode::Search => zephium_ipc::PanelMode::Task,
+                    zephium_ipc::PanelMode::Task => zephium_ipc::PanelMode::Search,
+                };
+                state.model.set_mode(mode);
+            } else {
+                state.begin();
+            }
+            drop(state);
             this.cancel_search(old);
-            this.present();
-            if dismissing {
+            if dismiss {
                 this.return_from(editing);
             }
+            this.present();
         });
     }
     #[cfg(target_os = "linux")]
@@ -492,7 +597,7 @@ impl Overlay {
             let height = layout
                 .height
                 .clamp(geometry::RESTING_HEIGHT, geometry::MAX_HEIGHT);
-            let showing = this.snapshot().visible && visible(&this.window);
+            let showing = this.state().model.presented && visible(&this.window);
             #[cfg(target_os = "macos")]
             crate::panel::layout(&layout, showing);
             let (_grows, _revision) = {
@@ -645,6 +750,20 @@ impl Overlay {
             }
         }));
         if arriving {
+            #[cfg(target_os = "windows")]
+            {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId,
+                };
+                let mut pid = 0;
+                let previous = unsafe { GetForegroundWindow() };
+                unsafe {
+                    GetWindowThreadProcessId(previous, Some(&mut pid));
+                }
+                self.state().previous_foreground = (pid != 0
+                    && self.window.hwnd().is_ok_and(|w| w.0 != previous.0))
+                .then_some((previous.0 as usize, pid));
+            }
             self.tell_browser("launcher.presented");
         }
         #[cfg(target_os = "macos")]
@@ -1054,6 +1173,56 @@ fn destination(tool: ToolKind) -> &'static str {
         ToolKind::Time => "browser.time",
     }
 }
+pub(super) fn selection_prefill(
+    page: zephium_core::tasks::TaskContext,
+    selection: String,
+) -> Option<zephium_ipc::CapturePrefill> {
+    let context = zephium_core::capture::CaptureContext {
+        page: Some(page),
+        selection: Some(selection),
+        ..Default::default()
+    };
+    if !context.validate() {
+        return None;
+    }
+    let first = context
+        .selection
+        .as_deref()?
+        .trim()
+        .lines()
+        .next()?
+        .split_inclusive(['.', '!', '?'])
+        .next()?
+        .trim();
+    if first.is_empty() {
+        return None;
+    }
+    let mut chars = first.chars();
+    let mut title: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        title.pop();
+        title.push('…');
+    }
+    Some(zephium_ipc::CapturePrefill { title, context })
+}
+
+pub(super) fn configure_capture_menu(app: &tauri::AppHandle) {
+    let enabled = capture_enabled(app);
+    crate::launcher_trigger::refresh_capture_registration(app, enabled);
+    zephium_engine::configure_capture_menu(enabled.then(|| crate::menu_text::label("Make a Task")));
+    if !enabled {
+        if let Some(overlay) = app.try_state::<Overlay>() {
+            if overlay.state().model.mode == zephium_ipc::PanelMode::Task {
+                overlay.hide();
+            }
+        }
+    }
+}
+
+pub(super) fn capture_enabled(app: &tauri::AppHandle) -> bool {
+    app.try_state::<crate::keymap::Keymap>()
+        .is_some_and(|keys| keys.offers("capture.task"))
+}
 pub fn update_context(app: &tauri::AppHandle, context: &PanelOwner) {
     let owner = Some(Owner {
         private: context.private,
@@ -1064,10 +1233,13 @@ pub fn update_context(app: &tauri::AppHandle, context: &PanelOwner) {
     });
     let changed = app.try_state::<ContextCache>().is_some_and(|cache| {
         let mut current = cache.0.lock().unwrap_or_else(|e| e.into_inner());
-        if *current == owner {
+        if current.current == owner {
             false
         } else {
-            *current = owner.clone();
+            if !context.private {
+                current.regular.clone_from(&owner);
+            }
+            current.current.clone_from(&owner);
             true
         }
     });
@@ -1285,7 +1457,7 @@ mod context_cache_tests {
     fn newtab_search_does_not_require_a_launcher_window() {
         let cache = ContextCache::default();
         assert!(cache.newtab_context("tab", 1).is_none());
-        *cache.0.lock().unwrap() = Some(Owner {
+        cache.0.lock().unwrap().current = Some(Owner {
             private: false,
             window: "window".into(),
             profile: "profile".into(),
@@ -1298,7 +1470,7 @@ mod context_cache_tests {
         assert_eq!(context.space_id, "space");
         assert_eq!(context.session_id, "newtab:tab:7");
         assert_eq!(cache.search_private(&context), Some(false));
-        cache.0.lock().unwrap().as_mut().unwrap().private = true;
+        cache.0.lock().unwrap().current.as_mut().unwrap().private = true;
         assert_eq!(cache.search_private(&context), Some(true));
         let mut stale = context.clone();
         stale.profile_id = "another-profile".into();
@@ -1309,7 +1481,7 @@ mod context_cache_tests {
         stale = context.clone();
         stale.space_id = "another-space".into();
         assert_eq!(cache.search_private(&stale), None);
-        cache.0.lock().unwrap().as_mut().unwrap().space = "next".into();
+        cache.0.lock().unwrap().current.as_mut().unwrap().space = "next".into();
         assert_eq!(cache.newtab_context("tab", 8).unwrap().space_id, "next");
     }
 }
@@ -1341,6 +1513,8 @@ mod action_barrier_tests {
             suspending: false,
             #[cfg(target_os = "windows")]
             material_restored: false,
+            #[cfg(target_os = "windows")]
+            previous_foreground: None,
         }
     }
 
@@ -1390,5 +1564,34 @@ mod action_barrier_tests {
         state.begin();
         assert!(!state.arm("late", &stale, false));
         assert!(state.pending.is_none());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    #[test]
+    fn prefill_uses_one_bounded_line_and_keeps_context_separate() {
+        let page = zephium_core::tasks::TaskContext {
+            url: "https://example.test".into(),
+            title: "Source".into(),
+        };
+        let selection = "  First sentence! Another.\nDetails";
+        let fill = selection_prefill(page.clone(), selection.into()).unwrap();
+        assert_eq!(fill.title, "First sentence!");
+        assert_eq!(fill.context.selection.as_deref(), Some(selection));
+        assert_eq!(fill.context.page.as_ref(), Some(&page));
+        assert!(fill.context.area.is_none());
+        let fill = selection_prefill(page.clone(), "🌙".repeat(4000)).unwrap();
+        assert_eq!(fill.title.chars().count(), 120);
+        assert!(fill.title.ends_with('…'));
+        for invalid in ["\0title".into(), " ".into(), "a".repeat(4001)] {
+            assert!(selection_prefill(page.clone(), invalid).is_none());
+        }
+        let invalid = zephium_core::tasks::TaskContext {
+            url: "javascript:void(0)".into(),
+            ..page
+        };
+        assert!(selection_prefill(invalid, "hello".into()).is_none());
     }
 }

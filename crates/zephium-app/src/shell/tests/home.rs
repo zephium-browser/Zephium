@@ -6553,6 +6553,7 @@ fn private_window_refuses_system_resource_queries() {
     let profile = shell.windows.focused().unwrap().profile;
     let (send, receive) = std::sync::mpsc::channel();
     shell.handle(Command::ResourceCall {
+        panel_capture: false,
         expected_profile: profile,
         call: Arc::new(ResourceCall::TaskOverview {
             today: "2026-11-29".into(),
@@ -6567,4 +6568,76 @@ fn private_window_refuses_system_resource_queries() {
             error: ResourceError::Private
         }
     ));
+}
+
+#[test]
+fn only_plain_panel_capture_can_reach_the_previous_persistent_profile() {
+    use zephium_core::{
+        capture::CaptureContext,
+        ids::ResourceId,
+        resources::{
+            ResourceCall, ResourceCommand, ResourceError, ResourceIntent, ResourceResponse,
+            TaskContext,
+        },
+    };
+    let (_dir, mut shell, _, _, _) = durable_home_shell(Ok(MapKind::Place));
+    let regular = shell.windows.focused().unwrap().profile;
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+    let mut capture = |panel_capture, expected_profile, context| {
+        let (send, receive) = std::sync::mpsc::channel();
+        shell.handle(Command::ResourceCall {
+            panel_capture,
+            expected_profile,
+            call: Arc::new(ResourceCall::Mutate {
+                command: Box::new(ResourceCommand {
+                    version: 1,
+                    request_id: ResourceId::generate().to_string(),
+                    intent: ResourceIntent::CaptureTask {
+                        text: "Buy milk".into(),
+                        today: crate::system::today(),
+                        now: crate::system::now(),
+                        context,
+                    },
+                }),
+            }),
+            done: crate::ResourceCompletion::new(move |r| send.send(r).unwrap()),
+        });
+        receive.try_recv().unwrap()
+    };
+    for (panel, profile, context) in [
+        (false, regular, CaptureContext::default()),
+        (true, ProfileId::from(89), CaptureContext::default()),
+        (
+            true,
+            regular,
+            CaptureContext {
+                selection: Some("private text".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            true,
+            regular,
+            CaptureContext {
+                page: Some(TaskContext {
+                    title: "private".into(),
+                    url: "https://private.example/".into(),
+                }),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let reply = capture(panel, profile, context);
+        assert!(reply.profile.is_none());
+        assert!(matches!(
+            reply.response,
+            ResourceResponse::Error {
+                error: ResourceError::Unavailable
+            }
+        ));
+    }
+    let saved = capture(true, regular, CaptureContext::default());
+    assert_eq!(saved.profile, Some(regular.to_string()));
+    assert!(matches!(saved.response, ResourceResponse::Applied { .. }));
 }

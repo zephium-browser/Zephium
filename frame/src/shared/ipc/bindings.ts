@@ -499,6 +499,8 @@ export const commands = {
 	panelHide: () => __TAURI_INVOKE<void>("panel_hide"),
 	panelReady: () => __TAURI_INVOKE<{
 	mode?: PanelMode,
+	capture_prefill?: CapturePrefill | null,
+	capture_refusal?: CaptureRefusal | null,
 	switcher: TabSwitcherState | null,
 	window_id: string | null,
 	revision: string,
@@ -532,6 +534,8 @@ export const commands = {
 	launcherTrigger: () => __TAURI_INVOKE<{
 	shortcut: string,
 	default_shortcut: string,
+	capture_shortcut?: string | null,
+	capture_registered?: boolean,
 	/**  The shortcut is registered and will open the launcher. */
 	registered: boolean,
 	editable: boolean,
@@ -543,12 +547,15 @@ export const commands = {
 	 */
 	accessibility: boolean,
 } | null>("launcher_trigger"),
-	launcherSetShortcut: (accelerator: string) => __TAURI_INVOKE<{ type: "applied"; trigger: LauncherTrigger } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger } | null>("launcher_set_shortcut", { accelerator }),
+	launcherSetShortcut: (accelerator: string) => __TAURI_INVOKE<({ type: "applied"; trigger: LauncherTrigger_Serialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Serialize } | null>("launcher_set_shortcut", { accelerator }),
+	captureSetShortcut: (accelerator: string) => __TAURI_INVOKE<({ type: "applied"; trigger: LauncherTrigger_Serialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Serialize } | null>("capture_set_shortcut", { accelerator }),
 	/**  Silences the current shortcut while a new one is being recorded. */
 	launcherRecordShortcut: (active: boolean) => __TAURI_INVOKE<void>("launcher_record_shortcut", { active }),
 	launcherSetDoubleTap: (mode: DoubleTap) => __TAURI_INVOKE<{
 	shortcut: string,
 	default_shortcut: string,
+	capture_shortcut?: string | null,
+	capture_registered?: boolean,
 	/**  The shortcut is registered and will open the launcher. */
 	registered: boolean,
 	editable: boolean,
@@ -842,6 +849,7 @@ export const events = {
 	zephiumImportProgress: makeEvent<ImportJobView>("zephium:import-progress"),
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
+	zephiumReminderActivated: makeEvent<ReminderActivated>("zephium:reminder-activated"),
 	zephiumSwipe: makeEvent<SwipeScroll>("zephium:swipe"),
 	zephiumSystemChanged: makeEvent<SystemChanged>("zephium:system-changed"),
 	zephiumVoiceChanged: makeEvent<VoiceChanged>("zephium:voice-changed"),
@@ -1892,6 +1900,11 @@ export type CaptureParseV1 = {
 	context: CaptureContext,
 };
 
+export type CapturePrefill = {
+	title: string,
+	context: CaptureContext,
+};
+
 export type CaptureReading = CaptureReading_Serialize | CaptureReading_Deserialize;
 
 export type CaptureReading_Deserialize = {
@@ -1923,6 +1936,8 @@ export type CaptureReading_Serialize = {
 	spans: CaptureSpan[],
 	ambiguities: Ambiguity[],
 };
+
+export type CaptureRefusal = "no_persistent_profile";
 
 export type CaptureSpan = {
 	start_utf16: number,
@@ -3350,9 +3365,30 @@ export type KeymapOutcome = { kind: "applied" } |
 /**  Owned by the system or by text editing. */
 { kind: "reserved" } | { kind: "fixed" } | { kind: "unavailable" };
 
-export type LauncherTrigger = {
+export type LauncherTrigger = LauncherTrigger_Serialize | LauncherTrigger_Deserialize;
+
+export type LauncherTrigger_Deserialize = {
 	shortcut: string,
 	default_shortcut: string,
+	capture_shortcut?: string | null,
+	capture_registered?: boolean,
+	/**  The shortcut is registered and will open the launcher. */
+	registered: boolean,
+	editable: boolean,
+	double_tap: DoubleTap,
+	double_tap_supported: boolean,
+	/**
+	 *  Double tap needs Accessibility permission to observe modifier keys
+	 *  while another application is in front.
+	 */
+	accessibility: boolean,
+};
+
+export type LauncherTrigger_Serialize = {
+	shortcut: string,
+	default_shortcut: string,
+	capture_shortcut?: string | null,
+	capture_registered?: boolean,
 	/**  The shortcut is registered and will open the launcher. */
 	registered: boolean,
 	editable: boolean,
@@ -4459,7 +4495,7 @@ export type PairPreset = "command_line" | "read" | "read_and_change";
 
 export type PanelIntent =
 /**  The hidden renderer has settled its asynchronous work. */
-{ type: "idle"; revision: string } | { type: "search" } | { type: "dismiss" } |
+{ type: "idle"; revision: string } | { type: "search" } | { type: "set_mode"; session_id: string; mode: PanelMode } | { type: "dismiss" } |
 /**
  *  Hands a destination to the browser, which already hosts its views, and
  *  puts the launcher away.
@@ -4490,8 +4526,34 @@ export type PanelRect = {
 	height: number | null,
 };
 
-export type PanelState = {
+export type PanelState = PanelState_Serialize | PanelState_Deserialize;
+
+export type PanelState_Deserialize = {
 	mode?: PanelMode,
+	capture_prefill?: CapturePrefill | null,
+	capture_refusal?: CaptureRefusal | null,
+	switcher: TabSwitcherState | null,
+	window_id: string | null,
+	revision: string,
+	session_id: string,
+	visible: boolean,
+	profile_id: string | null,
+	profile_name: string | null,
+	space_id: string | null,
+	error: boolean,
+	corner_radius: number,
+	/**  The address the launcher opens on when it edits the current page's. */
+	seed: string | null,
+	/**  The tab whose address is being edited; it is no destination of its own. */
+	seed_tab: string | null,
+	/**  An address chosen in this presentation opens in a new mini window. */
+	mini: boolean,
+};
+
+export type PanelState_Serialize = {
+	mode?: PanelMode,
+	capture_prefill?: CapturePrefill | null,
+	capture_refusal?: CaptureRefusal | null,
 	switcher: TabSwitcherState | null,
 	window_id: string | null,
 	revision: string,
@@ -4681,6 +4743,14 @@ export type RelatedResource = {
 };
 
 export type Reminder = { kind: "at"; date: Date; time: string } | { kind: "before_due"; minutes: number };
+
+export type ReminderActivated = ReminderTarget;
+
+export type ReminderTarget = {
+	profile: ProfileId,
+	task: ResourceId,
+	window_id: string,
+};
 
 export type Repeat = {
 	every: number,
@@ -5972,7 +6042,11 @@ export type Tone = "primary" | "neutral" | "danger";
 
 export type ToolKind = "notes" | "tasks" | "inbox" | "ai" | "history" | "downloads" | "bookmarks" | "time";
 
-export type TriggerChange = { type: "applied"; trigger: LauncherTrigger } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger };
+export type TriggerChange = TriggerChange_Serialize | TriggerChange_Deserialize;
+
+export type TriggerChange_Deserialize = ({ type: "applied"; trigger: LauncherTrigger_Deserialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Deserialize };
+
+export type TriggerChange_Serialize = ({ type: "applied"; trigger: LauncherTrigger_Serialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Serialize };
 
 export type UiCommand = string;
 

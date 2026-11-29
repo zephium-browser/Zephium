@@ -1221,6 +1221,7 @@ impl RetirementGate {
             | event @ EngineEvent::DocumentRead { id, .. }
             | event @ EngineEvent::FindResult { id, .. }
             | event @ EngineEvent::StoreButtonClicked { id, .. }
+            | event @ EngineEvent::CaptureSelection { id, .. }
             | event @ EngineEvent::ShortcutPressed { item: id, .. } => item_token
                 .as_ref()
                 .is_some_and(|active| self.allows_item_token(id, active))
@@ -1538,6 +1539,12 @@ impl NativeOpenAuthority {
             }
         })
     }
+}
+
+static CAPTURE_MENU_LABEL: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+pub fn configure_capture_menu(label: Option<String>) {
+    *CAPTURE_MENU_LABEL.write().unwrap() = label;
 }
 
 pub struct WebviewEngine {
