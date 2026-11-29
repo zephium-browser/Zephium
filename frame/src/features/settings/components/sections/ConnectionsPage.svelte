@@ -10,6 +10,7 @@
   import CliRow from "../connections/CliRow.svelte";
   import ServerEditor from "../connections/ServerEditor.svelte";
   import ServerRow from "../connections/ServerRow.svelte";
+  import GithubSection from "./GithubSection.svelte";
 
   const profile = $derived(tabs.profile());
   let session = $state.raw<ConnectionsSession | null>(null);
@@ -48,6 +49,8 @@
 {:else if session?.unavailable}
   <p class="connections-note" role="alert">{m.connections_unavailable()}</p>
 {:else}
+  <GithubSection profile={profile.id} cli={session?.clis?.find((row) => row.id === "gh") ?? null} />
+
   <SettingsGroup title={m.connections_mac_group()} description={m.connections_mac_note()}>
     {#each visibleTools as id (id)}<CliRow
         {id}
