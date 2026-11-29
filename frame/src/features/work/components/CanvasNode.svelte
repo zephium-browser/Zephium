@@ -15,7 +15,6 @@
     canvasAction,
     canvasOpen,
     canvasFocusResult,
-    canvasAreas,
     canvasArrival,
     canvasSeen,
   } from "../lib/canvas-context";
@@ -44,9 +43,6 @@
   const action = getContext<(id: string, action?: string) => void>(canvasAction);
   const resize = getContext<(active: boolean) => void>(canvasResize);
   const focusResult = getContext<(id: string) => void>(canvasFocusResult);
-  const areas = getContext<{ readonly list: readonly { id: string; title: string }[] }>(
-    canvasAreas,
-  );
   const arrival = getContext<((id: string) => Duration | null) | undefined>(canvasArrival);
   let { id, data, selected }: NodeProps<WorkItemNode> = $props();
   const seen = getContext<((id: string) => boolean) | undefined>(canvasSeen);
@@ -87,7 +83,9 @@
   );
 </script>
 
-{#if data.search}
+{#if data.face}
+  {@render data.face(id)}
+{:else if data.search}
   {@render data.search.draw(id)}
 {:else}
   <Handle
@@ -134,15 +132,7 @@
           class:on={!!data.decision}
           onclick={() => action(id, data.decision ? "unchoose" : "choose")}
           >{data.decision ? m.work_env_unchoose() : m.work_env_choose()}</button
-        >{#if areas?.list.length}<select
-            class="area nodrag nopan"
-            aria-label={m.work_env_area_select()}
-            value={data.area ?? ""}
-            onchange={(event) => action(id, `area:${event.currentTarget.value}`)}
-          >
-            <option value="">{m.work_env_no_area()}</option>
-            {#each areas.list as area (area.id)}<option value={area.id}>{area.title}</option>{/each}
-          </select>{/if}{/if}
+        >{/if}
       {#if !inert && !data.actionLabel}<span class="separator"></span><button
           type="button"
           class="danger"
@@ -152,7 +142,13 @@
         </button>{/if}
     </div>
   </NodeToolbar>
-  <div class="node-root" bind:this={root}>
+  <div
+    class="node-root"
+    class:highlighted={data.highlighted}
+    data-canvas-stop={id}
+    tabindex="-1"
+    bind:this={root}
+  >
     {#if !near}<span class="unseen" aria-hidden="true"></span>{:else}
       {#if data.decision}<span class="decision" title={data.decision}
           ><Icon icon={Tick02Icon} size={12} />{m.work_env_decided()}</span
@@ -202,6 +198,7 @@
       {:else}<ObjectiveCard item={data} {selected} onaction={() => action(id)} />{/if}
     {/if}
   </div>
+  {@render data.beneath?.(id)}
   <!-- Where a line meets a node is its route's to say; the handles only let the flow draw it. -->
   <Handle
     type="source"
@@ -213,6 +210,11 @@
 {/if}
 
 <style>
+  .highlighted {
+    outline: 3px solid var(--color-lit-soft);
+    border-radius: var(--radius-card);
+  }
+
   .node-root {
     display: contents;
   }
@@ -281,22 +283,6 @@
 
   .bar button.on {
     color: var(--color-success);
-  }
-
-  .bar .area {
-    block-size: 28px;
-    max-inline-size: 140px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-  }
-
-  .bar .area:hover {
-    background: var(--color-control-hover);
   }
 
   .separator {

@@ -2,18 +2,19 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
-import { WorkEnvironmentSession } from "$domain/work-environment";
+import { deskTasks } from "$domain/desk-tasks";
+import { stage, WorkEnvironmentSession } from "$domain/work-environment";
 import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
-import { marquee } from "./marquee";
+
 const native = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockComposerBindings } = await import("./composer-fixtures");
   return mockComposerBindings({ faviconProbe: async () => true, workCall: native.call });
 });
 
-test("Area from a selection creates the area, moves every selected element in, and places it around them", async () => {
+test("Make a task moves the selected elements and focuses the confirmed task", async () => {
   await page.viewport(1200, 800);
   const profile = "00000000000000000000000001";
   const space = "00000000000000000000000002";
@@ -28,10 +29,10 @@ test("Area from a selection creates the area, moves every selected element in, a
     lifecycle: "active",
     revision: "1",
     elements: [
-      { id: first, area: null, reference: { kind: "browser", tab: "tab-1" } },
-      { id: second, area: null, reference: { kind: "browser", tab: "tab-2" } },
+      { id: first, area: "origin", reference: { kind: "browser", tab: "tab-1" } },
+      { id: second, area: "origin", reference: { kind: "browser", tab: "tab-2" } },
     ],
-    areas: [],
+    areas: [{ id: "origin", title: "Original task" }],
     view: {
       revision: "1",
       x: 0,
@@ -43,6 +44,11 @@ test("Area from a selection creates the area, moves every selected element in, a
       ],
     },
   };
+  stage.focusTask("origin");
+  const create = vi.spyOn(deskTasks, "create").mockImplementation(async ({ title }) => {
+    snapshot = { ...snapshot, areas: [...snapshot.areas, { id: "area-1", title }] };
+    return { area: "area-1", task: "task-1" };
+  });
   const edits: unknown[] = [];
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
     if (call.kind !== "environment") throw new Error("unexpected call");
@@ -121,29 +127,24 @@ test("Area from a selection creates the area, moves every selected element in, a
   root.style.height = "720px";
   root.style.width = "1100px";
   await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(2);
-  const flow = screen.container.querySelector(".svelte-flow")!.getBoundingClientRect();
+  await screen.getByText("Keychron K2", { exact: true }).click();
   await userEvent.keyboard("{Shift>}");
-  await marquee(
-    screen.container,
-    [flow.left + 60, flow.top + 100],
-    [flow.left + 720, flow.top + 240],
-  );
+  await screen.getByText("Nuphy Air75", { exact: true }).click();
   await userEvent.keyboard("{/Shift}");
   await screen
     .getByRole("toolbar", { name: "2 selected" })
-    .getByRole("button", { name: "Area", exact: true })
+    .getByRole("button", { name: "Make a task", exact: true })
     .click();
   await expect
     .poll(() => edits)
     .toEqual([
-      { kind: "create_area", title: "Keychron K2" },
       { kind: "assign_area", element: first, area: "area-1" },
       { kind: "assign_area", element: second, area: "area-1" },
     ]);
-  await session.flushView();
-  await expect
-    .poll(() => snapshot.view.areas)
-    .toEqual([{ area: "area-1", x: 48, y: 52, width: 684, height: 196 }]);
+  expect(create).toHaveBeenCalledOnce();
+  await expect.poll(() => stage.focus).toEqual({ kind: "task", area: "area-1" });
   await screen.unmount();
+  stage.showToday();
+  create.mockRestore();
   session.dispose();
 });

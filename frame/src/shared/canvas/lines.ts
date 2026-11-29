@@ -92,23 +92,6 @@ export function merge(starts: readonly Point[], collector: number, end: Point): 
   ).map((route) => route.map((point) => ({ x: -point.x, y: point.y })).reverse());
 }
 
-export type Side = "top" | "right" | "bottom" | "left";
-const OUT: Record<Side, readonly [number, number]> = {
-  top: [0, -1],
-  right: [1, 0],
-  bottom: [0, 1],
-  left: [-1, 0],
-};
-
-/** A tie between two things nothing laid out: a cubic along their handles. */
-export function tiePath(sx: number, sy: number, from: Side, tx: number, ty: number, to: Side) {
-  const upright = from === "top" || from === "bottom";
-  const along = Math.max(24, (upright ? Math.abs(ty - sy) : Math.abs(tx - sx)) / 2);
-  const [ax, ay] = OUT[from];
-  const [bx, by] = OUT[to];
-  return `M ${sx},${sy} C ${sx + ax * along},${sy + ay * along} ${tx + bx * along},${ty + by * along} ${tx},${ty}`;
-}
-
 /** Between two ends that no longer stand where their layout put them: across, down, across. */
 export function elbow(from: Point, to: Point): Point[] {
   if (Math.abs(from.y - to.y) < 1) return [from, to];
@@ -151,14 +134,4 @@ export function routedPoints(route: Route, source?: Point, target?: Point): read
     { x: source.x + route.from.x, y: source.y + route.from.y },
     { x: target.x + route.to.x, y: target.y + route.to.y },
   );
-}
-
-/**
- * A soft curve from a parent's right side to a child's left: level as it
- * leaves and as it arrives, so a fan of them reads as one branch.
- */
-export function curvePath(from: Point, to: Point): string {
-  const pull = Math.max(16, (to.x - from.x) * 0.5);
-  if (Math.abs(to.y - from.y) < 0.5) return `M ${from.x},${from.y} L ${to.x},${to.y}`;
-  return `M ${from.x},${from.y} C ${from.x + pull},${from.y} ${to.x - pull},${to.y} ${to.x},${to.y}`;
 }

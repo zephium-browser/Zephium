@@ -14,7 +14,7 @@ const note = (id: string, title: string): CanvasItem => ({
   status: "",
 });
 
-test("the thread rests as a curve with a dot; a relation shows only while an end is hovered", async () => {
+test("the thread uses an elbow and hovering leaves context relations invisible", async () => {
   await page.viewport(1200, 800);
   const items = [note("a", "Alpha"), note("b", "Beta"), note("c", "Gamma")];
   const links: CanvasLink[] = [
@@ -36,13 +36,12 @@ test("the thread rests as a curve with a dot; a relation shows only while an end
   const edge = (id: string) =>
     screen.container.querySelector(`.svelte-flow__edge[data-id="${id}"]`);
   await expect.poll(() => edge("stage:c")).not.toBeNull();
-  // A cubic, not a routed step: one C segment, a round cap.
   const line = edge("stage:c")!.querySelector<SVGPathElement>(".work-edge-line")!;
-  expect(line.getAttribute("d")).toMatch(/^M [\d.-]+,[\d.-]+ C /u);
+  expect(line.getAttribute("d")).not.toContain(" C ");
   expect(getComputedStyle(line).strokeLinecap).toBe("round");
   expect(edge("relation:1")).toBeNull();
   await screen.getByText("Alpha", { exact: true }).hover();
-  await expect.poll(() => edge("relation:1")).not.toBeNull();
+  await expect.poll(() => edge("relation:1")).toBeNull();
   await screen.unmount();
 });
 

@@ -1,7 +1,5 @@
 <script lang="ts">
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
-  import { pointerTool as currentTool, setPointerTool } from "../lib/pointer-tool.svelte";
-  const pointerTool = $derived(currentTool());
   import { type Edge } from "@xyflow/svelte";
   import { Background, NodeToolbar, Position, SelectionMode } from "@xyflow/svelte";
   import { untrack, setContext, tick } from "svelte";
@@ -17,9 +15,7 @@
     canvasFocusResult,
     canvasOpen,
     canvasOpenLink,
-    canvasAreas,
     canvasPictures,
-    canvasAreaActions,
     canvasArrival,
     canvasProbe,
     canvasBoard,
@@ -28,7 +24,8 @@
     type DraftReview,
   } from "../lib/canvas-context";
   import CanvasNode from "./CanvasNode.svelte";
-  import AreaNode from "./AreaNode.svelte";
+  import { focusView, zoomFold } from "../lib/workspace/stage";
+  import type { Rect } from "$shared/canvas";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
   import { arrivals, centreOn, frameSpan, reveal, toCanvas, toScreen } from "$shared/canvas";
@@ -36,7 +33,6 @@
     followMove,
     glideMs,
     settleMove,
-    ZoomLevel,
     type CameraMove,
     type CameraView,
   } from "$shared/canvas/capabilities";
@@ -46,7 +42,6 @@
   import {
     alignTo,
     arrange,
-    fitArea,
     moveTo,
     selectedPlacements,
     type Alignment,
@@ -56,18 +51,13 @@
     reconcileNodes,
     applyRemoteView,
     absolutePosition,
-    containingArea,
     defaultSize,
     isAgentNode,
-    isAreaNode,
     isItemNode,
     nodesBounds,
     sanitizeScene,
     validScene,
     validViewport,
-    relationLinks,
-    restLink,
-    type CanvasArea,
     type CanvasItem,
     type CanvasLink,
     type CanvasPosition,
@@ -81,7 +71,6 @@
   let {
     items,
     links,
-    areas = [],
     pictures = new Map(),
     initialView,
     remoteView,
@@ -93,6 +82,8 @@
     deskLayout = false,
     fitTopInset = 0,
     home,
+    poi,
+    onToday,
     still = false,
     virtualizeFrom = 24,
     oninspect,
@@ -102,9 +93,7 @@
     onevidence,
     onviewchange,
     onselectionchange,
-    onareachange,
     onselectionaction,
-    onareaedit,
     onmoved,
     placeDrop,
     board,
@@ -114,7 +103,6 @@
   }: {
     items: readonly CanvasItem[];
     links: readonly CanvasLink[];
-    areas?: readonly CanvasArea[];
     /** The admitted picture of each subject, by merge key. */
     pictures?: ReadonlyMap<string, { profile: string; digest: string }>;
     /** Without a camera, the canvas opens on its home run. */
@@ -128,6 +116,8 @@
     deskLayout?: boolean;
     fitTopInset?: number;
     /** The run a canvas with no saved camera opens on: framed to its width, its result whole. */
+    poi?: { point: Rect; head: Rect | null };
+    onToday?: () => void;
     home?: { x: number; y: number; width: number };
     /** A lift, the pane or the takeover is open: the camera does not follow the agent. */
     still?: boolean;
@@ -140,13 +130,8 @@
     onevidence?: (id: string, reference: EvidenceReference) => void;
     onviewchange?: (view: CanvasView) => void;
     onselectionchange?: (ids: string[]) => void;
-    onareachange?: (id: string, area: string | null) => void;
     /** A selection bar action on the selected cards. */
-    onselectionaction?: (action: "area" | "ask" | "remove", ids: string[]) => void;
-    onareaedit?: (
-      area: string,
-      edit: { kind: "rename"; title: string } | { kind: "remove" },
-    ) => void;
+    onselectionaction?: (action: "task" | "ask" | "remove", ids: string[]) => void;
     /** The person dragged these cards to where they stand now. */
     onmoved?: (ids: string[]) => void;
     /**
@@ -197,11 +182,6 @@
   setContext(canvasOpenLink, (href: string) => onopenlink?.(href));
   setContext(canvasInspection, (id: string) => oninspect(id));
   setContext(canvasOpen, (id: string) => onopen?.(id));
-  setContext(canvasAreas, {
-    get list() {
-      return areas;
-    },
-  });
   setContext(canvasPictures, {
     get map() {
       return pictures;
@@ -226,19 +206,36 @@
     ),
   );
   const canvasKeyboard = $derived(
-    deskLayout && keyboard
+    deskLayout
       ? {
           ...keyboard,
-          stops: () =>
-            keyboard?.stops().map((stop) => {
-              const offset = searchStops.get(stop.id);
-              return offset
-                ? {
-                    ...stop,
-                    rect: { ...stop.rect, x: stop.rect.x + offset.x, y: stop.rect.y + offset.y },
-                  }
-                : stop;
-            }) ?? [],
+          label: keyboard?.label ?? m.work_canvas_label(),
+          onleave: () => {
+            if (!clearSelection()) onToday?.();
+          },
+          onactivate: (id: string) => {
+            if (searchStops.has(id)) keyboard?.onactivate?.(id);
+            else onopen?.(id);
+          },
+          stops: () => [
+            ...nodes.flatMap((n) =>
+              isItemNode(n) && !n.data.search
+                ? [{ id: n.id, rect: { ...n.position, ...defaultSize(n.data) } }]
+                : [],
+            ),
+            ...(keyboard
+              ?.stops()
+              .filter((stop) => searchStops.has(stop.id))
+              .map((stop) => {
+                const offset = searchStops.get(stop.id);
+                return offset
+                  ? {
+                      ...stop,
+                      rect: { ...stop.rect, x: stop.rect.x + offset.x, y: stop.rect.y + offset.y },
+                    }
+                  : stop;
+              }) ?? []),
+          ],
         }
       : keyboard,
   );
@@ -332,8 +329,22 @@
     });
     if (move) glide(move);
   }
+  function poiView(reset: boolean) {
+    return focusView(
+      poi?.point ?? { x: 0, y: 0, width: 320, height: 80 },
+      poi?.head ?? null,
+      { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+      reset,
+    );
+  }
+  const foldGesture = zoomFold();
+  function wheel(e: WheelEvent) {
+    if (!onToday || (!e.ctrlKey && !e.metaKey)) return;
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvasHeight : 1);
+    if (foldGesture(viewport.zoom, pixels * (e.ctrlKey ? 0.014 : 0.0014), e.timeStamp)) onToday();
+  }
   const restoredViewport = untrack(() => validViewport(initialView?.viewport));
-  const zoomRange = { min: 0.2, max: 2 };
+  const zoomRange = { min: 0.4, max: 2 };
   let viewport = $state(restoredViewport ?? { x: 0, y: 0, zoom: 1 });
   /**
    * A canvas with no saved camera stands on its home run, and keeps standing
@@ -341,6 +352,10 @@
    */
   let homed = !restoredViewport;
   $effect(() => {
+    if (poi && canvasWidth && canvasHeight && homed) {
+      viewport = poiView(false);
+      return;
+    }
     const target = home;
     if (!homed || !target || !canvasWidth) return;
     untrack(() => (viewport = framing(target)));
@@ -354,29 +369,20 @@
   // One bad card never hides the canvas: the scene is repaired, then guarded.
   const scene = $derived(sanitizeScene(items, links));
   let valid = $derived(validScene(scene.items, scene.links));
-  const nodeTypes = { work: CanvasNode, area: AreaNode, agent: AgentMark };
+  const nodeTypes = { work: CanvasNode, agent: AgentMark };
   const edgeTypes = { work: WorkEdge };
   let selection: string[] = [];
-  let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
-  let hovered = $state<string | null>(null);
-  /** Cards whose ties show: the selection and the card under the pointer. */
-  const focused = $derived<ReadonlySet<string>>(
-    hovered ? new Set([...selectedIds, hovered]) : selectedIds,
-  );
   /** What arrived when: only what a live run adds after the canvas opened moves in. */
   const arrival = arrivals();
   setContext(canvasArrival, (id: string) => arrival.motion(id));
   const byId = $derived(new Map(scene.items.map((item) => [item.id, item])));
-  const lit = $derived(relationLinks(scene.links, byId, focused));
   const title = (id: string) => byId.get(id)?.title ?? "";
 
   let edges = $derived.by<Edge[]>(() => {
     if (!valid) return [];
     arrival.see(scene.items);
     return scene.links.flatMap((link) => {
-      if (link.hover && !focused.has(link.source) && !focused.has(link.target)) return [];
-      const rest = restLink(link);
-      if (!rest && !lit.has(link.id)) return [];
+      if (link.kind !== "thread" && link.kind !== "flow") return [];
       return [
         {
           id: link.id,
@@ -385,32 +391,17 @@
           type: "work",
           data: {
             ...(link.route ? { route: link.route } : {}),
-            tone:
-              link.kind === "thread"
-                ? "thread"
-                : link.kind === "flow"
-                  ? "flow"
-                  : rest
-                    ? "rest"
-                    : "relation",
+            tone: link.kind,
             ...(link.live ? { live: true } : {}),
           },
           deletable: false,
           selectable: false,
           focusable: false,
           class: `work-edge kind-${link.kind}`,
-          ariaLabel:
-            link.kind === "dependency" || rest
-              ? m.work_env_dependency_label({
-                  source: title(link.source),
-                  target: title(link.target),
-                })
-              : link.label
-                ? `${title(link.source)} ${link.label} ${title(link.target)}`
-                : m.work_env_reference_label({
-                    source: title(link.source),
-                    target: title(link.target),
-                  }),
+          ariaLabel: m.work_env_dependency_label({
+            source: title(link.source),
+            target: title(link.target),
+          }),
         },
       ];
     });
@@ -488,7 +479,6 @@
   $effect(() => () => clearTimeout(glideTimer));
   $effect(() => {
     const next = scene.items;
-    const grouping = areas;
     const ready = valid;
     const placed = initialView?.positions ?? {};
     const sizes = initialView?.sizes ?? {};
@@ -500,8 +490,6 @@
         next,
         placed,
         sizes,
-        grouping,
-        { ...initialView?.areas, ...pendingAreas },
         lastPositions,
         deskLayout ? lastSizes : undefined,
       );
@@ -514,7 +502,7 @@
   const positionKey = (list: WorkNode[]) =>
     JSON.stringify(
       list
-        .filter((node) => isItemNode(node) || isAreaNode(node))
+        .filter((node) => isItemNode(node))
         .map((node) => [
           node.id,
           node.parentId ?? "",
@@ -561,7 +549,6 @@
   function publishView() {
     if (resizing) return;
     const elements = nodes.filter(isItemNode);
-    const areaNodes = nodes.filter(isAreaNode);
     onviewchange?.({
       positions: Object.fromEntries(
         elements.map((node) => [node.id, absolutePosition(node, nodes)]),
@@ -573,26 +560,15 @@
           { width: Math.round(node.width ?? 280), height: Math.round(node.height ?? 160) },
         ]),
       ),
-      areas: Object.fromEntries(
-        areaNodes.map((node) => [
-          node.id.slice("area:".length),
-          {
-            x: Math.round(node.position.x),
-            y: Math.round(node.position.y),
-            width: Math.round(node.width ?? 640),
-            height: Math.round(node.height ?? 420),
-          },
-        ]),
-      ),
     });
   }
   type CanvasApi = {
+    resetZoom: () => void;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
     selectionBounds: (
       only?: readonly string[],
     ) => (CanvasPosition & CanvasSize & { ids: string[] }) | null;
-    placeArea: (area: string, rect: CanvasPosition & CanvasSize) => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
     settle: (id: string, span?: number) => void;
@@ -632,10 +608,13 @@
   }
   $effect(() => {
     expose?.({
+      resetZoom: () => {
+        homed = false;
+        glide({ view: poiView(true), ms: glideMs(reducedMotion(), duration("slow")) });
+      },
       screenRect,
       flowPosition,
       selectionBounds,
-      placeArea,
       center,
       focusCard: (id: string) => void focusCard(id),
       settle,
@@ -764,20 +743,6 @@
   });
   let lastClick = { id: "", at: 0 };
   // Selection, marquee, arrange and areas.
-  const pendingAreas: Record<string, CanvasPosition & CanvasSize> = {};
-  /** Where a new area stands: kept until its node exists, or moved in place once it does. */
-  function placeArea(area: string, rect: CanvasPosition & CanvasSize) {
-    const id = `area:${area}`;
-    if (!nodes.some((node) => node.id === id)) {
-      pendingAreas[area] = rect;
-      return;
-    }
-    nodes = nodes.map((node) =>
-      node.id === id
-        ? { ...node, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height }
-        : node,
-    );
-  }
   let marquee = $state(false);
   let engaged = false;
   const selectedItems = $derived(
@@ -833,13 +798,6 @@
     nodes = nodes.map((node) => (node.selected ? { ...node, selected: false } : node));
     return true;
   }
-  setContext(canvasAreaActions, {
-    fit: (id: string) => place(fitArea(nodes, id)),
-    rename: (id: string, title: string) =>
-      onareaedit?.(id.slice("area:".length), { kind: "rename", title }),
-    remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
-  });
-  /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */
   function canvasKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const active = document.activeElement;
@@ -847,11 +805,23 @@
     if (!inside && !(engaged && (!active || active === document.body))) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]")) return;
-    const key = event.key.toLowerCase();
-    if (key === "v" || key === "h") {
-      setPointerTool(key === "v" ? "select" : "hand");
+    if (event.key === "Escape") {
+      if (!clearSelection()) onToday?.();
       event.preventDefault();
-    } else if (event.key === "Escape" && clearSelection()) event.preventDefault();
+    } else if ((event.key === "Delete" || event.key === "Backspace") && selectedItems.length) {
+      event.preventDefault();
+      const removable = selectedItems.filter((id) => {
+        const item = byId.get(id);
+        return (
+          item?.owned ||
+          item?.type === "note" ||
+          item?.type === "link" ||
+          item?.type === "tab" ||
+          item?.type === "folder"
+        );
+      });
+      if (removable.length) onselectionaction?.("remove", removable);
+    }
   }
 </script>
 
@@ -861,6 +831,7 @@
 />
 
 <div
+  onwheelcapture={wheel}
   class="work-canvas"
   class:multi={selectedItems.length > 1}
   bind:this={host}
@@ -877,9 +848,9 @@
       bind:width={canvasWidth}
       bind:height={canvasHeight}
       zoom={zoomRange}
-      fitView={scene.items.length > 0 && !restoredViewport && !home}
+      fitView={scene.items.length > 0 && !restoredViewport && !home && !poi}
       fitViewOptions={{ padding: 0.2, duration: 0 }}
-      panOnDrag={pointerTool === "hand"}
+      panOnDrag={false}
       edgeDescription={m.work_env_edge_readonly()}
       virtualize={!deskLayout && scene.items.length >= virtualizeFrom}
       capabilities={{
@@ -891,7 +862,7 @@
             homed = false;
             aim = undefined;
           },
-          onstop: ({ targetNode, nodes: carried }) => {
+          onstop: ({ nodes: carried }) => {
             const work = [];
             for (const node of carried) {
               if (isItemNode(node) && node.data.search)
@@ -900,13 +871,6 @@
             }
             onmoved?.(work);
             settleDrop(work);
-            if (!targetNode || !isItemNode(targetNode as WorkNode)) return;
-            const node = nodes.find((candidate) => candidate.id === targetNode.id);
-            if (!node || !isItemNode(node) || node.data.search || !authoritative.has(node.id))
-              return;
-            const area = containingArea(node, nodes);
-            const current = node.parentId ? node.parentId.slice("area:".length) : null;
-            if (area !== current) onareachange?.(node.id, area);
           },
         },
         select: {
@@ -914,22 +878,16 @@
           elevate: true,
           onchange: ({ nodes: selected }) => {
             selection = selected.map((node) => node.id);
-            selectedIds = new Set(selection);
             onselectionchange?.(selection);
           },
         },
         marquee: {
-          active: pointerTool === "select",
+          active: true,
           key: "Shift",
           mode: SelectionMode.Partial,
           onstart: () => (marquee = true),
           onend: () => {
             marquee = false;
-            // A marquee that caught cards leaves the areas it touched alone.
-            if (selectedItems.length && nodes.some((node) => node.selected && isAreaNode(node)))
-              nodes = nodes.map((node) =>
-                node.selected && isAreaNode(node) ? { ...node, selected: false } : node,
-              );
           },
         },
       }}
@@ -949,12 +907,6 @@
         }
         lastClick = { id: node.id, at: now };
         oninspect(node.id);
-      }}
-      onnodepointerenter={({ node }) => {
-        if (isItemNode(node as WorkNode)) hovered = node.id;
-      }}
-      onnodepointerleave={({ node }) => {
-        if (hovered === node.id) hovered = null;
       }}
       onpaneclick={() => {
         lastClick = { id: "", at: 0 };
@@ -976,13 +928,6 @@
       oncamera={(ready) => (camera = ready)}
     >
       {#if !deskFrame}<Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />{/if}
-      <ZoomLevel
-        label={m.work_canvas_controls()}
-        fitLabel={m.work_fit()}
-        dock="[data-work-zoom-slot]"
-        bottomInset={fitBottomInset}
-        onfit={() => (following = true)}
-      />
       <NodeToolbar
         nodeId={selectedItems}
         isVisible={selectedItems.length > 1 && !dragging && !marquee}
@@ -994,7 +939,7 @@
           owned={selectedItems.filter((id) => authoritative.has(id)).length}
           onarrange={arrangeSelection}
           onalign={alignSelection}
-          onarea={() => onselectionaction?.("area", selectedItems)}
+          onarea={() => onselectionaction?.("task", selectedItems)}
           onask={() => onselectionaction?.("ask", selectedItems)}
           onremove={() => onselectionaction?.("remove", selectedItems)}
         />
@@ -1022,7 +967,7 @@
     --work-canvas-dot: color-mix(in srgb, var(--color-text) 16%, transparent);
 
     /* Every card on the desk: one solid rung above the ground, one radius, one soft shadow. */
-    --radius-card: var(--radius-control);
+
     --desk-card: var(--home-object);
     --desk-card-lift: var(--shadow-home-object);
     --desk-card-shadow: 0 0 0 1px var(--color-border), var(--shadow-home-object);
@@ -1070,19 +1015,6 @@
   .work-canvas.multi :global(.work-resize-handle) {
     display: none;
   }
-
-  /* An area is taken by its title; its body lets the pane pan or draw a marquee. */
-  /* stylelint-disable-next-line selector-class-pattern */
-  .work-canvas :global(.svelte-flow__node-area) {
-    pointer-events: none;
-  }
-
-  /* stylelint-disable selector-class-pattern */
-  .work-canvas :global(.svelte-flow__node-area .area-title),
-  .work-canvas :global(.svelte-flow__node-area .work-resize-handle) {
-    pointer-events: auto;
-  }
-  /* stylelint-enable selector-class-pattern */
 
   /* A part's row is taken by its name, its windows and its work; the rest of its box lets the pane pan. */
   /* stylelint-disable-next-line selector-class-pattern */

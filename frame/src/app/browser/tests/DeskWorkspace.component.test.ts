@@ -1,3 +1,5 @@
+import { stage } from "$domain/work-environment";
+import { deskTasks } from "$domain/desk-tasks";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
@@ -44,6 +46,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 afterEach(() => {
+  stage.showToday();
   disposeDeskShell();
   native.home = null;
   native.searches = [];
@@ -61,11 +64,11 @@ function deskWithLink(id: string, title: string): WorkEnvironmentSnapshot {
     title,
     lifecycle: "active",
     revision: "1",
-    areas: [],
+    areas: [{ id: id + "-area", title: "Task" }],
     elements: [
       {
         id: `${id}-link`,
-        area: null,
+        area: id + "-area",
         reference: { kind: "link", url: "https://example.com/", title },
       },
     ],
@@ -122,26 +125,17 @@ test("the confirmed desk fills the canvas slot, switches without stale cards, an
   };
   projectDesk(801, "first", profile, space);
   const screen = await render(Shell);
+  stage.focusTask("first-area");
   await expect.element(screen.getByText("First desk card", { exact: true }).first()).toBeVisible();
   expect(readSelected.mock.calls[0]).toEqual([profile, { kind: "read_selected", id: "first" }]);
-  await expect
-    .poll(() => screen.container.querySelector(".work-canvas .search-node"))
-    .not.toBeNull();
-  for (const width of [780, 1440]) {
-    await page.viewport(width, 900);
-    for (const theme of ["light", "dark"]) {
-      document.documentElement.dataset.theme = theme;
-      await page.screenshot({
-        path: `../../../../../target/desk-look/one-desk-${theme}-${width}.png`,
-      });
-    }
-  }
+  expect(screen.container.querySelector(".work-canvas .search-node")).toBeNull();
   projectDesk(802, "second", profile, space);
   await expect.poll(() => finish).toBeDefined();
   await expect
     .element(screen.getByText("First desk card", { exact: true }))
     .not.toBeInTheDocument();
   projectDesk(803, "third", profile, space);
+  stage.focusTask("third-area");
   await expect.element(screen.getByText("Third desk card", { exact: true }).first()).toBeVisible();
   finish?.({
     version: 1,
@@ -194,9 +188,12 @@ test("the top Agent field attaches its objective and starts Work on the selected
     mockDeskEnvironment({ ...deskSnapshot("", undefined, owner), id: desk }, (edit) => {
       expect(edit).toMatchObject({ kind: "add", reference: { kind: "objective", objective } });
       if (edit.kind !== "add") throw new Error("Expected the objective to be attached");
-      return { elements: [{ id: "objective-card", area: null, reference: edit.reference }] };
+      return {
+        elements: [{ id: "objective-card", area: edit.area ?? null, reference: edit.reference }],
+      };
     }),
   );
+  vi.spyOn(deskTasks, "create").mockResolvedValue({ area: desk + "-area", task: "task" });
   projectDesk(804, desk, owner, space);
   const screen = await render(Shell);
   const field = await switchToAgent(screen);

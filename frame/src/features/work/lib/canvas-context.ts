@@ -14,11 +14,8 @@ export const canvasOpen = Symbol("canvas-open");
 export const canvasOpenLink = Symbol("canvas-open-link");
 /** Opens the person's tasks over the canvas. */
 export const canvasOpenTasks = Symbol("canvas-open-tasks");
-export const canvasAreas = Symbol("canvas-areas");
 /** The admitted picture of each subject, by merge key, for compare columns. */
 export const canvasPictures = Symbol("canvas-pictures");
-/** An area's own actions: fit to members, rename in place, remove. */
-export const canvasAreaActions = Symbol("canvas-area-actions");
 /** Asks native once for the icon of an origin no tab has shown; the made things read the same key. */
 export { objectProbe as canvasProbe } from "$features/objects";
 /** The runs behind the canvas, for a helper's own view of a part: `(objective) => projection`. */

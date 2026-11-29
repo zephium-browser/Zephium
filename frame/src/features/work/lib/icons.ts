@@ -19,7 +19,6 @@ export { default as Clock01Icon } from "@hugeicons/core-free-icons/Clock01Icon";
 export { default as CommandLineIcon } from "@hugeicons/core-free-icons/CommandLineIcon";
 export { default as ComputerTerminal01Icon } from "@hugeicons/core-free-icons/ComputerTerminal01Icon";
 export { default as CubeIcon } from "@hugeicons/core-free-icons/CubeIcon";
-export { default as Cursor01Icon } from "@hugeicons/core-free-icons/Cursor01Icon";
 export { default as Doc01Icon } from "@hugeicons/core-free-icons/Doc01Icon";
 export { default as File01Icon } from "@hugeicons/core-free-icons/File01Icon";
 export { default as FileEditIcon } from "@hugeicons/core-free-icons/FileEditIcon";
@@ -35,7 +34,6 @@ export { default as LayoutGridIcon } from "@hugeicons/core-free-icons/LayoutGrid
 export { default as Link04Icon } from "@hugeicons/core-free-icons/Link04Icon";
 export { default as LockIcon } from "@hugeicons/core-free-icons/LockIcon";
 export { default as Message01Icon } from "@hugeicons/core-free-icons/Message01Icon";
-export { default as Mic01Icon } from "@hugeicons/core-free-icons/Mic01Icon";
 export { default as MinusSignIcon } from "@hugeicons/core-free-icons/MinusSignIcon";
 export { default as Navigation03Icon } from "@hugeicons/core-free-icons/Navigation03Icon";
 export { default as Note01Icon } from "@hugeicons/core-free-icons/Note01Icon";
@@ -45,7 +43,6 @@ export { default as PencilEdit02Icon } from "@hugeicons/core-free-icons/PencilEd
 export { default as Plug01Icon } from "@hugeicons/core-free-icons/Plug01Icon";
 export { default as PlusSignIcon } from "@hugeicons/core-free-icons/PlusSignIcon";
 export { default as Search01Icon } from "@hugeicons/core-free-icons/Search01Icon";
-export { default as ShapeCollectionIcon } from "@hugeicons/core-free-icons/ShapeCollectionIcon";
 export { default as SourceCodeIcon } from "@hugeicons/core-free-icons/SourceCodeIcon";
 export { default as SparklesIcon } from "@hugeicons/core-free-icons/SparklesIcon";
 export { default as StickyNote03Icon } from "@hugeicons/core-free-icons/StickyNote03Icon";

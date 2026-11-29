@@ -145,7 +145,13 @@ export type CanvasItem = {
       { kind: "ask"; question: string; answer: string | null } | { kind: "steer"; text: string }
     )[];
   };
+  preview?: string | null;
+  video?: boolean;
   search?: CanvasSearchGroup;
+  face?: import("svelte").Snippet<[id: string]>;
+  beneath?: import("svelte").Snippet<[id: string]>;
+  fixed?: boolean;
+  highlighted?: boolean;
   unavailable?: boolean;
   /** One of the person's notes: the note it is and its first words after the title. */
   note?: { id: string; preview: string };
@@ -264,75 +270,19 @@ export type CanvasLink = {
     laid: { source: CanvasPosition; target: CanvasPosition };
   };
 };
-/** Past this many ties a focused card lights none: a fan of lines says nothing. */
-const RELATION_CAP = 6;
-/** Cards that never light a tie: the lane already says where they stand. */
-const QUIET = new Set<CanvasKind | undefined>([
-  "objective",
-  "request",
-  "sources",
-  "result",
-  "agent",
-  "page",
-  "block",
-  "head",
-  "trail",
-  "object",
-]);
-/** Drawn at rest: the thread, a band's flow, and a plan's own structure. */
-export const restLink = (link: CanvasLink) =>
-  link.kind === "thread" ||
-  link.kind === "flow" ||
-  link.kind === "dependency" ||
-  link.kind === "reference";
-/**
- * The relations a focused card lights: the ties the person drew between their
- * own cards. More than six light nothing.
- */
-export function relationLinks(
-  links: readonly CanvasLink[],
-  items: ReadonlyMap<string, CanvasItem>,
-  focused: ReadonlySet<string>,
-): Set<string> {
-  const lit = new Set<string>();
-  for (const id of focused) {
-    const item = items.get(id);
-    if (!item) continue;
-    const type = item.type ?? (item.artifact ? "result" : "objective");
-    if (QUIET.has(type) || item.artifact) continue;
-    const ties = links.filter((link) => {
-      if (restLink(link)) return false;
-      const other = items.get(link.source === id ? link.target : link.source);
-      return (
-        (link.source === id || link.target === id) &&
-        !!other &&
-        !QUIET.has(other.type) &&
-        !other.artifact
-      );
-    });
-    if (ties.length <= RELATION_CAP) for (const link of ties) lit.add(link.id);
-  }
-  return lit;
-}
 export type CanvasPosition = { x: number; y: number };
 export type CanvasSize = { width: number; height: number };
-export type CanvasArea = { id: string; title: string };
 export type CanvasView = {
   positions: Record<string, CanvasPosition>;
   sizes?: Record<string, CanvasSize>;
   areas?: Record<string, CanvasPosition & CanvasSize>;
   viewport: { x: number; y: number; zoom: number };
 };
-export type AreaData = { title: string; count: number };
 export type WorkItemNode = Node<CanvasItem, "work">;
 type AgentNode = Node<CanvasItem, "agent">;
-export type WorkNode = WorkItemNode | Node<AreaData, "area"> | AgentNode;
-const AREA_PREFIX = "area:";
-const areaNodeId = (id: string) => `${AREA_PREFIX}${id}`;
-export const isAreaNode = (node: WorkNode): node is Node<AreaData, "area"> => node.type === "area";
+export type WorkNode = WorkItemNode | AgentNode;
 export const isItemNode = (node: WorkNode): node is WorkItemNode => node.type === "work";
 export const isAgentNode = (node: WorkNode): node is AgentNode => node.type === "agent";
-const DEFAULT_AREA: CanvasSize = { width: 640, height: 420 };
 export const MIN_ELEMENT_PLACEMENT_HEIGHT = 80;
 /** The agent's orb; its caption hangs outside the node. */
 const MARK_SIZE = 24;
@@ -350,14 +300,6 @@ const validSize = (s: CanvasSize | undefined): s is CanvasSize =>
   s.width <= 4096 &&
   s.height >= MIN_ELEMENT_PLACEMENT_HEIGHT &&
   s.height <= 4096;
-const validAreaSize = (s: CanvasSize | undefined): s is CanvasSize =>
-  !!s &&
-  Number.isInteger(s.width) &&
-  Number.isInteger(s.height) &&
-  s.width >= 240 &&
-  s.width <= 8192 &&
-  s.height >= 160 &&
-  s.height <= 8192;
 const CANVAS_ITEM_LIMIT = 500;
 const CANVAS_LINK_LIMIT = 2000;
 export const TEXT_LIMIT = { id: 128, title: 512, detail: 2048, kind: 128, status: 256 } as const;
@@ -440,42 +382,11 @@ export function reconcileNodes(
   items: readonly CanvasItem[],
   positions: Readonly<Record<string, CanvasPosition>> = {},
   sizes: Readonly<Record<string, CanvasSize>> = {},
-  areas: readonly CanvasArea[] = [],
-  areaPlacements: Readonly<Record<string, CanvasPosition & CanvasSize>> = {},
   /** The positions the last call was given: a card follows only a place that changed. */
   before: Readonly<Record<string, CanvasPosition>> = positions,
   beforeSizes?: Readonly<Record<string, CanvasSize>>,
 ): WorkNode[] {
   const existing = new Map(previous.map((node) => [node.id, node]));
-  const areaNodes: Node<AreaData, "area">[] = areas.map((area, index) => {
-    const id = areaNodeId(area.id);
-    const count = items.filter((item) => item.area === area.id).length;
-    const node = existing.get(id);
-    if (node && isAreaNode(node)) {
-      return node.data.title === area.title && node.data.count === count
-        ? node
-        : { ...node, data: { title: area.title, count } };
-    }
-    const placement = areaPlacements[area.id];
-    const valid = placement && validPosition(placement) && validAreaSize(placement);
-    return {
-      id,
-      type: "area",
-      position: valid
-        ? { x: placement.x, y: placement.y }
-        : { x: 80 + index * 60, y: 80 + index * 60 },
-      width: valid ? placement.width : DEFAULT_AREA.width,
-      height: valid ? placement.height : DEFAULT_AREA.height,
-      data: { title: area.title, count },
-      dragHandle: ".area-title",
-      deletable: false,
-      connectable: false,
-      selectable: true,
-      zIndex: -1,
-      ariaLabel: area.title,
-    };
-  });
-  const areaById = new Map(areaNodes.map((node) => [node.id, node]));
   const occupied = items.flatMap((item) => {
     const node = existing.get(item.id);
     return node ? [absolutePosition(node, previous)] : [];
@@ -494,12 +405,14 @@ export function reconcileNodes(
   }
   const next: WorkNode[] = items.map((item, index): WorkNode => {
     const node = existing.get(item.id);
-    const parentId = item.area ? areaNodeId(item.area) : undefined;
-    const parent = parentId ? areaById.get(parentId) : undefined;
-    if (node && (isItemNode(node) || isAgentNode(node))) {
-      const reparented = (node.parentId ?? undefined) !== (parent ? parentId : undefined);
+    if (node) {
       const same =
-        !reparented &&
+        node.data.face === item.face &&
+        node.data.fixed === item.fixed &&
+        node.data.beneath === item.beneath &&
+        node.data.highlighted === item.highlighted &&
+        node.data.video === item.video &&
+        node.data.preview === item.preview &&
         node.data.search === item.search &&
         node.data.title === item.title &&
         node.data.kind === item.kind &&
@@ -536,12 +449,10 @@ export function reconcileNodes(
         JSON.stringify(node.data.size) === JSON.stringify(item.size);
       // The agent follows its work; a card follows its lane when the lane moves it.
       const target = positions[item.id];
-      const current = parent && beforeSizes ? absolutePosition(node, previous) : node.position;
+      const current = node.position;
       const followed =
         !!item.agent ||
-        ((!parent || beforeSizes) &&
-          !!target &&
-          (before[item.id]?.x !== target.x || before[item.id]?.y !== target.y));
+        (!!target && (before[item.id]?.x !== target.x || before[item.id]?.y !== target.y));
       const kept = target;
       const relocated =
         followed &&
@@ -576,31 +487,14 @@ export function reconcileNodes(
             ? defaultSize(item)
             : undefined;
       const size = grown ? { width: grown.width, height: grown.height } : {};
-      if (!reparented)
-        return {
-          ...node,
-          ...size,
-          ...(item.search ? { draggable: item.search.draggable } : {}),
-          data: item,
-          ariaLabel: `${item.title}. ${item.status}`,
-          ...(relocated
-            ? {
-                position: parent
-                  ? { x: kept.x - parent.position.x, y: kept.y - parent.position.y }
-                  : { ...kept },
-              }
-            : {}),
-        };
-      const absolute = absolutePosition(node, previous);
       return {
         ...node,
         ...size,
+        ...(item.fixed ? { draggable: false } : {}),
+        ...(item.search ? { draggable: item.search.draggable } : {}),
         data: item,
         ariaLabel: `${item.title}. ${item.status}`,
-        parentId: parent ? parentId : undefined,
-        position: parent
-          ? { x: absolute.x - parent.position.x, y: absolute.y - parent.position.y }
-          : absolute,
+        ...(relocated ? { position: { ...kept! } } : {}),
       };
     }
     const restored = Object.hasOwn(positions, item.id) ? positions[item.id] : undefined;
@@ -622,16 +516,13 @@ export function reconcileNodes(
         ariaLabel: item.status,
       };
     occupied.push(absolute);
-    const position = parent
-      ? { x: absolute.x - parent.position.x, y: absolute.y - parent.position.y }
-      : absolute;
+    const position = absolute;
     const size = item.size ?? sizes[item.id];
     const restoredSize = validSize(size) ? size : undefined;
     return {
       id: item.id,
       type: "work",
       position,
-      ...(parent ? { parentId } : {}),
       // A run's nodes glide when the run makes room.
       ...(item.type === "block" ||
       item.type === "part" ||
@@ -643,17 +534,16 @@ export function reconcileNodes(
       width: restoredSize?.width ?? defaultSize(item).width,
       height: restoredSize?.height ?? defaultSize(item).height,
       dragHandle: ".work-drag-handle",
+      ...(item.fixed ? { draggable: false } : {}),
       ...(item.search ? { draggable: item.search.draggable, style: "pointer-events: none" } : {}),
       deletable: false,
       connectable: false,
       ariaLabel: `${item.title}. ${item.status}`,
     };
   });
-  const combined: WorkNode[] = [...areaNodes, ...next];
-  return combined.length === previous.length &&
-    combined.every((node, index) => node === previous[index])
+  return next.length === previous.length && next.every((node, index) => node === previous[index])
     ? previous
-    : combined;
+    : next;
 }
 
 /** Applies a remote view to existing nodes in place; dragging and derived nodes keep local geometry. */
@@ -663,40 +553,12 @@ export function applyRemoteView(
   authoritative: ReadonlySet<string>,
 ): WorkNode[] {
   let changed = false;
-  const areaMoves = new Map<string, CanvasPosition>();
   const next = previous.map((node): WorkNode => {
     if (node.dragging) return node;
-    if (isAreaNode(node)) {
-      const placement = view.areas?.[node.id.slice(AREA_PREFIX.length)];
-      if (!placement || !validPosition(placement) || !validAreaSize(placement)) return node;
-      if (
-        node.position.x === placement.x &&
-        node.position.y === placement.y &&
-        node.width === placement.width &&
-        node.height === placement.height
-      )
-        return node;
-      changed = true;
-      areaMoves.set(node.id, { x: placement.x, y: placement.y });
-      return {
-        ...node,
-        position: { x: placement.x, y: placement.y },
-        width: placement.width,
-        height: placement.height,
-      };
-    }
     if (!authoritative.has(node.id)) return node;
     const position = view.positions[node.id];
     const size = view.sizes?.[node.id];
-    const parent = node.parentId
-      ? (areaMoves.get(node.parentId) ??
-        previous.find((candidate) => candidate.id === node.parentId)?.position)
-      : undefined;
-    const relative = validPosition(position)
-      ? parent
-        ? { x: position.x - parent.x, y: position.y - parent.y }
-        : { ...position }
-      : undefined;
+    const relative = validPosition(position) ? position : undefined;
     const samePosition =
       !relative || (node.position.x === relative.x && node.position.y === relative.y);
     const sameSize = !validSize(size) || (node.width === size.width && node.height === size.height);
@@ -711,28 +573,6 @@ export function applyRemoteView(
   return changed ? next : previous;
 }
 
-/** Area containing the node's centre, if any. */
-export function containingArea(node: WorkNode, nodes: readonly WorkNode[]): string | null {
-  if (isAreaNode(node)) return null;
-  const absolute = absolutePosition(node, nodes);
-  const cx = absolute.x + (node.width ?? 280) / 2;
-  const cy = absolute.y + (node.height ?? 160) / 2;
-  for (const candidate of nodes) {
-    if (!isAreaNode(candidate)) continue;
-    const w = candidate.width ?? DEFAULT_AREA.width;
-    const h = candidate.height ?? DEFAULT_AREA.height;
-    if (
-      cx >= candidate.position.x &&
-      cx <= candidate.position.x + w &&
-      cy >= candidate.position.y &&
-      cy <= candidate.position.y + h
-    )
-      return candidate.id.slice(AREA_PREFIX.length);
-  }
-  return null;
-}
-
-/** Bounds around the given nodes in absolute canvas coordinates. */
 export function nodesBounds(
   ids: readonly string[],
   nodes: readonly WorkNode[],

@@ -1,3 +1,4 @@
+import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -33,7 +34,7 @@ const snapshot: WorkEnvironmentSnapshot = {
   lifecycle: "active",
   revision: "1",
   elements: [],
-  areas: [],
+  areas: [{ id: fixtureArea, title: "Research" }],
   view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
 };
 
@@ -45,13 +46,14 @@ test.each(["applied", "no_op", "deferred", "rejected", "failed"] as const)(
     native.call.mockResolvedValue({
       version: 1,
       profile: snapshot.profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
     });
     native.paneShow.mockResolvedValue({ accepted: true, operation_id: "0000000000000001" });
     native.settle.mockResolvedValue({ outcome, disposition: null });
     const session = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-    session.snapshot = snapshot;
+    session.snapshot = inTask(snapshot);
     session.selected = snapshot.id;
+    showFixtureTask();
     const screen = await render(WorkEnvironmentWorkspace, {
       session,
       tabs: [tabFixture({ id: "space-tab", title: "Research tab" })],

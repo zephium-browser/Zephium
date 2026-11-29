@@ -24,7 +24,7 @@ import { pageName } from "./run/sources";
 import { PART } from "./run/part-size";
 import { settleNeeds } from "./run/needs";
 import { fileName } from "./work-files";
-import { isBareTitle, linkVideo, splitLinkTitle } from "./link-media";
+import { youtubeId, splitLinkTitle } from "./link-media";
 import { ownedView } from "./board/objects";
 import { DESK_ABSOLUTE, searchGroupId, searchHeadOffset } from "./project-desk-view";
 import type { CanvasSearchGroup } from "$shared/canvas";
@@ -62,6 +62,8 @@ function subjectPictures(snapshot: WorkEnvironmentSnapshot): Set<string> {
     if (
       element.reference.kind === "subject" ||
       element.reference.kind === "link" ||
+      element.reference.kind === "browser" ||
+      element.reference.kind === "desk_page" ||
       element.reference.kind === "artifact"
     )
       subjects.add(element.id);
@@ -147,7 +149,9 @@ export function environmentItems(
         : pictures.get(item.id);
     // A video's admitted thumbnail is its poster, read from the profile rather than the web.
     const src =
-      image && item.object?.view.kind === "media" ? mediaUrl(image.profile, image.digest) : null;
+      image && item.object?.view.kind === "media"
+        ? mediaUrl(image.profile, image.digest, 640)
+        : null;
     if (src && item.object?.view.kind === "media")
       item = {
         ...item,
@@ -274,31 +278,10 @@ function elementItems(
         observedTitle(objectives, link.url) || stored.title || host(link.url) || link.url,
         TITLE_TEXT,
       );
-      // A video is its poster, played in place; the poster is the admitted thumbnail.
-      // Its caption is the video's own name when one is known, never the bare host
-      // a pasted link is stored with.
-      const bare = isBareTitle(stored.title, link.url);
-      const observed = observedTitle(objectives, link.url);
-      const named = observed || (bare ? "" : stored.title);
-      const video = linkVideo(element.id, link.url, {
-        ...(named ? { title: clipText(named, TITLE_TEXT) } : {}),
-        // The channel belongs to the title it was stored with, not to a read's title.
-        ...(!observed && stored.channel ? { channel: stored.channel } : {}),
-      });
-      if (video)
-        return {
-          id: element.id,
-          type: "object" as const,
-          area: element.area,
-          kind: m.work_env_link(),
-          title,
-          detail: origin,
-          status: area,
-          object: { view: video, live: false },
-        };
       return {
         id: element.id,
         type: "link" as const,
+        video: !!youtubeId(link.url),
         area: element.area,
         kind: m.work_env_link(),
         // A read's observed page title names the card; the stored title stays as it is.
@@ -468,7 +451,9 @@ export function viewPlacements(
     }
     if (!lane || (deskGroups && element.reference.kind === "objective")) {
       const group = groups.get(id);
-      const absolute = deskGroups && previous?.revision === DESK_ABSOLUTE;
+      const absolute =
+        deskGroups &&
+        (previous?.revision === DESK_ABSOLUTE || (!lane && element.reference.kind !== "search"));
       const offset = group && absolute ? searchHeadOffset(group) : { x: 0, y: 0 };
       return contractPlacement({
         element: element.id,

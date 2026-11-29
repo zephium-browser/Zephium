@@ -651,7 +651,7 @@ const single = (node: HomeNode, stop: string, activate: Activate): Lane => ({
 });
 
 /** Every size the agent's nodes are drawn at. */
-export const AGENT = {
+const AGENT = {
   // The request reaches further left than a search's words, so three lines
   // of them and where the agent is now both read whole; its edge stays the
   // trail's.

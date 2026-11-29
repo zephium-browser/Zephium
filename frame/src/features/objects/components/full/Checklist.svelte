@@ -56,6 +56,9 @@
   function add(event: KeyboardEvent) {
     if (event.key !== "Enter") return;
     event.preventDefault();
+    commitAdding();
+  }
+  function commitAdding() {
     const text = adding.trim();
     if (!text) return;
     change((items) => [...items, { title: text } as Item]);
@@ -94,6 +97,7 @@
       class="text nodrag nopan"
       placeholder={m.work_block_add_item()}
       bind:value={adding}
+      onblur={commitAdding}
       onkeydown={add}
     />
   </label>

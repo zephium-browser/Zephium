@@ -119,7 +119,7 @@
   {/each}
   <span class="separator"></span>
   <button type="button" disabled={!owned} onclick={onarea}>
-    <Icon icon={LayoutGridIcon} size={14} />{m.work_select_area()}
+    <Icon icon={LayoutGridIcon} size={14} />{m.desk_make_task()}
   </button>
   <button type="button" onclick={onask}>{m.work_select_ask()}</button>
   <span class="separator"></span>

@@ -1,3 +1,4 @@
+import { inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -78,7 +79,7 @@ test("remounting the workspace keeps typed draft words and rebuilds Sent from th
   producer.user_artifacts = [];
   producer.artifacts[0]!.data = { kind: "draft", destination: "slack", body: "Original words" };
   const environment = new WorkEnvironmentSession(snapshot.profile, snapshot.space);
-  environment.snapshot = structuredClone(snapshot);
+  environment.snapshot = inTask(structuredClone(snapshot));
   environment.selected = snapshot.id;
   const objective = workSession(snapshot.profile);
   vi.spyOn(objective, "start").mockResolvedValue();
@@ -138,6 +139,7 @@ test("remounting the workspace keeps typed draft words and rebuilds Sent from th
       return true;
     });
   const mount = async () => {
+    showFixtureTask();
     const screen = await render(WorkEnvironmentWorkspace, {
       session: environment,
       tabs: [],

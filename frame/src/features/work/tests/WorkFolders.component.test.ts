@@ -1,3 +1,4 @@
+import { fixtureArea, inTask, showFixtureTask } from "./task-fixture";
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
@@ -32,7 +33,7 @@ test("a Finder drop admits its folders, keeps quiet about the files beside them,
     lifecycle: "active",
     revision: "1",
     elements: [],
-    areas: [],
+    areas: [{ id: fixtureArea, title: "Research" }],
     view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
   };
   native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
@@ -67,7 +68,7 @@ test("a Finder drop admits its folders, keeps quiet about the files beside them,
             ...snapshot.elements,
             {
               id: `element-${snapshot.elements.length}`,
-              area: null,
+              area: fixtureArea,
               reference: request.intent.edit.reference,
             },
           ],
@@ -91,7 +92,7 @@ test("a Finder drop admits its folders, keeps quiet about the files beside them,
     return {
       version: 1,
       profile,
-      reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: inTask(snapshot) } },
     };
   });
   native.admitFolder.mockImplementation(async (_profile: string, path: string) =>
@@ -101,8 +102,9 @@ test("a Finder drop admits its folders, keeps quiet about the files beside them,
   );
   native.reveal.mockResolvedValue({ status: "ok", data: true });
   const session = new WorkEnvironmentSession(profile, space);
-  session.snapshot = snapshot;
+  session.snapshot = inTask(snapshot);
   session.selected = snapshot.id;
+  showFixtureTask();
   const screen = await render(WorkEnvironmentWorkspace, {
     session,
     tabs: [],
