@@ -8,6 +8,7 @@ import type {
   PanelState,
   PageAssistChanged,
   ProfilesView,
+  ReminderActivated,
   FaviconsView,
   NoteOpenRequested,
   NoteChanges,
@@ -115,6 +116,7 @@ export const nativeEventNames = {
   homeShow: "zephium:home-show",
   deskAgentsChanged: "zephium:desk-agents-changed",
   systemChanged: "zephium:system-changed",
+  reminderActivated: "zephium:reminder-activated",
 } as const;
 
 export const events = {
@@ -187,4 +189,6 @@ export const events = {
   profilesChanged: scopedEvent<ProfilesView>(nativeEventNames.profilesChanged),
   /** Tasks, projects, areas, the Inbox or GitHub changed; at most one per 100 ms per profile. */
   systemChanged: scopedEvent<SystemChanged>(nativeEventNames.systemChanged),
+  /** A task's reminder was clicked; native has already opened Tasks in its window. */
+  reminderActivated: scopedEvent<ReminderActivated>(nativeEventNames.reminderActivated),
 };
