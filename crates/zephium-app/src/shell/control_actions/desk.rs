@@ -11,11 +11,6 @@ use zephium_core::{
     },
 };
 
-struct ProjectedTask {
-    value: Value,
-    finished: bool,
-}
-
 impl Context<'_> {
     fn environment(
         &self,
@@ -121,6 +116,27 @@ impl Context<'_> {
             Err(Error::Unavailable)
         }
     }
+    pub(super) fn desk_for_task(&mut self, id: &str) -> Result<Box<WorkEnvironmentSnapshot>> {
+        self.ensure_desk()?;
+        let desk = self.desk()?;
+        let task = ResourceId::parse(id).ok_or(Error::Invalid)?;
+        if desk.areas.iter().any(|a| a.task == Some(task)) {
+            return Ok(desk);
+        }
+        let record = self.system().record(id).map_err(super::tasks::err)?;
+        if record.trashed
+            || !matches!(record.draft.content,ResourceContent::Task{area:Some(a),..} if a==self.scope.space)
+        {
+            return Err(Error::Bound);
+        }
+        self.edit(
+            &desk,
+            WorkEnvironmentEdit::CreateArea {
+                task: Some(task),
+                title: record.draft.title,
+            },
+        )
+    }
     pub(super) fn place(
         &self,
         desk: &WorkEnvironmentSnapshot,
@@ -130,7 +146,13 @@ impl Context<'_> {
         let area = t
             .task
             .as_deref()
-            .map(|id| WorkAreaId::parse(id).ok_or(Error::Invalid))
+            .map(|id| {
+                desk.areas
+                    .iter()
+                    .find(|a| a.task.is_some_and(|task| task.to_string() == id))
+                    .map(|a| a.id)
+                    .ok_or(Error::NotFound)
+            })
             .transpose()?;
         let updated = self.edit(desk, WorkEnvironmentEdit::Add { area, reference })?;
         let added = updated
@@ -223,47 +245,20 @@ impl Context<'_> {
         Ok(json!({"id":element.id}))
     }
     fn record(&self, call: ResourceCall) -> Result<ResourceRecord> {
-        if !call.validate() {
-            return Err(Error::Invalid);
-        }
-        let (tx, rx) = sync_channel(1);
-        let profile = self.scope.profile;
-        let notify = self.services.resource_changed.clone();
-        self.shell.store.resource_call(
-            profile,
-            call,
-            Box::new(move |v| {
-                if let ResourceResponse::Applied { record, .. } = &v {
-                    notify(profile, record)
-                }
-                let _ = tx.send(v);
-            }),
-        );
-        match rx
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| Error::Unavailable)?
-        {
-            ResourceResponse::Record { record } | ResourceResponse::Applied { record, .. } => {
-                Ok(record)
-            }
-            ResourceResponse::Error { error } => Err(match error {
-                ResourceError::Conflict => Error::Conflict,
-                ResourceError::Invalid => Error::Invalid,
-                ResourceError::NotFound => Error::NotFound,
-                ResourceError::Capacity => Error::Busy,
-                _ => Error::Unavailable,
-            }),
-            _ => Err(Error::Unavailable),
+        match call {
+            ResourceCall::Get { id } => self.system().record(&id).map_err(super::tasks::err),
+            ResourceCall::Mutate { command } => match self.command(command.intent)? {
+                ResourceResponse::Applied { record, .. } => Ok(record),
+                _ => Err(Error::Unavailable),
+            },
+            _ => Err(Error::Invalid),
         }
     }
     fn mutate(&self, intent: ResourceIntent) -> Result<ResourceRecord> {
-        self.record(ResourceCall::Mutate {
-            command: Box::new(ResourceCommand {
-                version: 1,
-                request_id: ResourceId::generate().to_string(),
-                intent,
-            }),
-        })
+        match self.command(intent)? {
+            ResourceResponse::Applied { record, .. } => Ok(record),
+            _ => Err(Error::Unavailable),
+        }
     }
     pub(super) fn linked(&self, area: &WorkArea) -> Result<ResourceRecord> {
         let r = self.record(ResourceCall::Get {
@@ -314,6 +309,7 @@ impl Context<'_> {
         let owner = match p.owner {
             Some(ct::Owner::Agent) => TaskOwner::Agent,
             Some(ct::Owner::You) => TaskOwner::You,
+            Some(ct::Owner::Both) => TaskOwner::Both,
             None => actor,
         };
         let record = self.mutate(ResourceIntent::Create {
@@ -376,7 +372,7 @@ impl Context<'_> {
             .iter()
             .find(|a| a.task == Some(resource))
             .ok_or(Error::Conflict)?;
-        self.task_value(d, area, &record, &[]).map(|r| r.value)
+        Ok(json!({"id":area.id}))
     }
     fn contents(&self, desk: &WorkEnvironmentSnapshot) -> Result<Box<DeskContents>> {
         match self.shell.desk_store(
@@ -415,6 +411,22 @@ impl Context<'_> {
             _ => return None,
         };
         Some(json!({"title":title, "host":host}))
+    }
+
+    pub(super) fn task_desk_pages(
+        &self,
+        desk: &WorkEnvironmentSnapshot,
+        area: WorkAreaId,
+    ) -> Result<Vec<Value>> {
+        let members = desk.elements.iter().filter(|e| e.area == Some(area));
+        let contents = members
+            .clone()
+            .any(|e| matches!(e.reference, WorkEnvironmentReference::DeskPage { .. }))
+            .then(|| self.contents(desk))
+            .transpose()?;
+        Ok(members
+            .filter_map(|e| self.page(&e.reference, contents.as_deref()))
+            .collect())
     }
 
     fn thing_title(
@@ -495,22 +507,18 @@ impl Context<'_> {
     }
 
     fn all_tasks(&self, d: &WorkEnvironmentSnapshot) -> Result<Vec<Value>> {
-        Ok(self.task_rows(d)?.into_iter().map(|r| r.value).collect())
-    }
-
-    fn task_rows(&self, d: &WorkEnvironmentSnapshot) -> Result<Vec<ProjectedTask>> {
         let sessions = self.session_metadata()?;
         d.areas
             .iter()
             .filter(|a| a.task.is_some())
             .filter_map(|a| match self.linked(a) {
-                Ok(r) => Some(self.task_value(d, a, &r, &sessions)),
+                Ok(r) => Some(self.task_value(&r, &sessions)),
                 Err(Error::NotFound) => None,
                 Err(e) => Some(Err(e)),
             })
             .collect()
     }
-    fn session_metadata(&self) -> Result<Vec<app::SessionSummary>> {
+    pub(super) fn session_metadata(&self) -> Result<Vec<app::SessionSummary>> {
         if !self
             .caller
             .scopes
@@ -521,139 +529,27 @@ impl Context<'_> {
         }
         self.sessions(self.caller.task.as_deref())
     }
-    fn needs(&self) -> Result<Vec<Value>> {
-        if !self
-            .caller
-            .scopes
-            .allows(zephium_control::Scope::NeedsRead, None)
-        {
-            return Ok(vec![]);
-        }
-        let asks = self
-            .services
-            .agents
-            .needs(&self.agent_caller())
-            .map_err(error)?;
-        let (confirms, pairs) = self.services.needs.snapshot(self.scope.profile);
-        Ok(asks.into_iter().map(|n|json!({"id":n.request,"kind":"agent","summary":n.summary,"task":n.task,"session":n.session})).chain(confirms.into_iter().map(|c|json!({"id":c.id,"kind":"confirm","summary":c.detail}))).chain(pairs.into_iter().map(|p|json!({"id":p.id,"kind":"pair","summary":p.name}))).collect())
-    }
     pub(super) fn desk_action(&mut self, a: &Action, t: &Target) -> Result<Value> {
         if let Action::TimeRead(p) = a {
             return self.time(p.range);
         }
-        if matches!(a, Action::NeedsList(_)) {
-            return Ok(Value::Array(self.needs()?));
-        }
-        if matches!(a, Action::TasksCreate(_) | Action::DeskAdd(_)) {
-            self.ensure_desk()?
+        if matches!(a, Action::DeskAdd(_)) {
+            self.ensure_desk()?;
         }
         let Some(d) = self.optional_desk()? else {
             return match a {
                 Action::DeskRead(_) => Ok(json!({"space":self.scope.space,"cards":[],"things":[]})),
-                Action::TasksList(_) => Ok(json!({"tasks":[]})),
-                Action::Status(_) => Ok(
-                    json!({"profile":self.caller.profile.id,"space":self.scope.space,"app_version":self.services.version,"running":0,"due_today":0,"needs_you":self.needs()?.len()}),
-                ),
-                Action::Today(_) => Ok(
-                    json!({"running":[],"finished":[],"due":[],"needs_you":self.needs()?,"time":if self.caller.scopes.allows(zephium_control::Scope::TimeRead,None){self.time(ct::TimeRange::Today).ok()}else{None}}),
-                ),
                 Action::SearchLocal(p) => self.search(None, p),
                 _ => Err(Error::NotFound),
             };
         };
-
         let area = || {
             d.areas
                 .iter()
-                .find(|a| Some(a.id.to_string()) == t.task)
+                .find(|a| a.task.is_some() && a.task.map(|id| id.to_string()) == t.task)
                 .ok_or(Error::NotFound)
         };
         match a {
-            Action::TasksCreate(p) => self.create_task(&d, p),
-            Action::TasksUpdate(p) => {
-                let area = area()?;
-                let mut r = self.linked(area)?;
-                if p.expect_revision
-                    .is_some_and(|v| v.to_string() != r.revision)
-                {
-                    return Err(Error::Conflict);
-                }
-                let rename = p
-                    .title
-                    .as_ref()
-                    .is_some_and(|title| title.as_str() != area.title);
-                let original = rename.then(|| r.draft.clone());
-                let ResourceContent::Task {
-                    next_action,
-                    status,
-                    completed,
-                    due_date,
-                    due_time,
-                    ..
-                } = &mut r.draft.content
-                else {
-                    return Err(Error::NotFound);
-                };
-                if let Some(title) = &p.title {
-                    r.draft.title = title.as_str().into()
-                }
-                if let Some(next) = &p.next {
-                    *next_action = (!next.as_str().is_empty()).then(|| next.as_str().into())
-                }
-                if let ct::DueChange::Set(date) = &p.due {
-                    *due_date = date.as_ref().map(|v| v.as_str().into());
-                    if date.is_none() {
-                        *due_time = None
-                    }
-                }
-                if let Some(state) = p.state {
-                    *status = match state {
-                        ct::EditableState::Done => TaskState::Done,
-                        ct::EditableState::Waiting => TaskState::Waiting,
-                        ct::EditableState::Todo => TaskState::Ready,
-                    };
-                    *completed = *status == TaskState::Done
-                }
-                let r = self.mutate(ResourceIntent::Replace {
-                    id: r.id,
-                    expected_revision: r.revision,
-                    draft: r.draft,
-                })?;
-                if let Some(original) = original {
-                    let title = r.draft.title.clone();
-                    if let Err(error) = self.edit(
-                        &d,
-                        WorkEnvironmentEdit::RenameArea {
-                            area: area.id,
-                            title: title.clone(),
-                        },
-                    ) {
-                        let fresh = self.desk()?;
-                        if fresh.id != d.id
-                            || !fresh
-                                .areas
-                                .iter()
-                                .any(|a| a.id == area.id && a.title == title)
-                        {
-                            self.mutate(ResourceIntent::Replace {
-                                id: r.id,
-                                expected_revision: r.revision,
-                                draft: original,
-                            })?;
-                            return Err(error);
-                        }
-                    }
-                } else {
-                    self.changed(&d);
-                }
-                self.task_value(&d, area, &r, &self.session_metadata()?)
-                    .map(|r| r.value)
-            }
-            Action::TasksDelete(_) => {
-                let area = area()?;
-                self.remove_task(&d, area)?;
-                Ok(json!({"ok":true}))
-            }
             Action::DeskFocus(_) => {
                 let area = area()?;
                 self.linked(area)?;
@@ -708,70 +604,15 @@ impl Context<'_> {
                     self.checklist(&d, t, p.text.as_ref().map_or("", ct::NoteText::as_str))
                 }
             },
-            Action::TasksRead(_) => {
-                let area = area()?;
-                let r = self.linked(area)?;
-                let sessions = self.session_metadata()?;
-                let mut v = self.task_value(&d, area, &r, &sessions)?.value;
-                let ResourceContent::Task {
-                    description,
-                    details,
-                    ..
-                } = &r.draft.content
-                else {
-                    return Err(Error::NotFound);
-                };
-                v["description"] = json!(description);
-                v["steps"] = json!(details
-                    .steps
-                    .iter()
-                    .map(|s| json!({"title":s.title,"done":s.completed}))
-                    .collect::<Vec<_>>());
-                v["notes"] = Value::Array(self.task_notes(&d, area.id)?);
-                let members = d.elements.iter().filter(|e| e.area == Some(area.id));
-                let contents = members
-                    .clone()
-                    .any(|e| matches!(e.reference, WorkEnvironmentReference::DeskPage { .. }))
-                    .then(|| self.contents(&d))
-                    .transpose()?;
-                v["pages"] = Value::Array(
-                    members
-                        .filter_map(|e| self.page(&e.reference, contents.as_deref()))
-                        .collect(),
-                );
-                v["sessions"] = json!(sessions
-                    .iter()
-                    .filter(|s| s.task == area.id.to_string())
-                    .map(agent_value)
-                    .collect::<Vec<_>>());
-                Ok(v)
-            }
-            Action::TasksList(p) => {
-                let rows = self.all_tasks(&d)?;
-                let rows = rows
-                    .into_iter()
-                    .filter(|v| {
-                        p.owner.is_none_or(|s| json!(s) == v["owner"])
-                            && p.state.is_none_or(|s| json!(s) == v["state"])
-                    })
-                    .collect::<Vec<_>>();
-                let start = match &p.cursor {
-                    None => 0,
-                    Some(id) => {
-                        rows.iter()
-                            .position(|r| r["id"] == id.as_str())
-                            .ok_or(Error::Invalid)?
-                            + 1
-                    }
-                };
-                let end = (start + p.limit.0 as usize).min(rows.len());
-                let cursor = (end < rows.len()).then(|| &rows[end - 1]["id"]);
-                Ok(json!({"tasks":&rows[start..end],"cursor":cursor}))
-            }
             Action::DeskRead(_) => {
                 let tasks = self.all_tasks(&d)?;
                 let focus = d.view.focus.as_ref().and_then(|f| match f {
-                    WorkStageFocus::Area { area } => Some(area.to_string()),
+                    WorkStageFocus::Area { area } => d
+                        .areas
+                        .iter()
+                        .find(|a| a.id == *area)
+                        .and_then(|a| a.task)
+                        .map(|id| id.to_string()),
                     _ => None,
                 });
                 let cards = tasks
@@ -796,34 +637,6 @@ impl Context<'_> {
                 }).collect::<Vec<_>>();
                 Ok(
                     json!({"space":self.scope.space,"stage":tasks.iter().find(|r|focus.as_deref()==r["id"].as_str()),"cards":cards,"things":things}),
-                )
-            }
-            Action::Status(_) | Action::Today(_) => {
-                let rows = self.task_rows(&d)?;
-                let today = jiff::Zoned::now().date().to_string();
-                let due = rows
-                    .iter()
-                    .map(|r| &r.value)
-                    .filter(|r| r["due"] == today && r["state"] != "done")
-                    .collect::<Vec<_>>();
-                let running = rows
-                    .iter()
-                    .map(|r| &r.value)
-                    .filter(|r| r["state"] == "running")
-                    .collect::<Vec<_>>();
-                let needs = self.needs()?;
-                if matches!(a, Action::Status(_)) {
-                    return Ok(
-                        json!({"profile":self.caller.profile.id,"space":self.scope.space,"app_version":self.services.version,"running":running.len(),"due_today":due.len(),"needs_you":needs.len()}),
-                    );
-                }
-                let finished = rows
-                    .iter()
-                    .filter(|r| r.finished)
-                    .map(|r| &r.value)
-                    .collect::<Vec<_>>();
-                Ok(
-                    json!({"running":running,"needs_you":needs,"due":due,"finished":finished,"time":if self.caller.scopes.allows(zephium_control::Scope::TimeRead,None){self.time(ct::TimeRange::Today).ok()}else{None}}),
                 )
             }
             Action::SearchLocal(p) => self.search(Some(&d), p),
@@ -928,118 +741,13 @@ impl Context<'_> {
 }
 
 impl Context<'_> {
-    fn task_value(
-        &self,
-        desk: &WorkEnvironmentSnapshot,
-        area: &WorkArea,
-        r: &ResourceRecord,
-        sessions: &[app::SessionSummary],
-    ) -> Result<ProjectedTask> {
-        let ResourceContent::Task {
-            next_action,
-            completed,
-            due_date,
-            owner,
-            status,
-            ..
-        } = &r.draft.content
-        else {
-            return Err(Error::NotFound);
-        };
-        let attached = sessions
+    fn task_value(&self, r: &ResourceRecord, sessions: &[app::SessionSummary]) -> Result<Value> {
+        let mut value = super::tasks::record_value(r)?;
+        value["sessions"] = json!(sessions
             .iter()
-            .filter(|s| s.task == area.id.to_string())
-            .collect::<Vec<_>>();
-        let latest_agent = attached
-            .iter()
-            .filter_map(|s| {
-                let at = s
-                    .updated_at
-                    .parse::<jiff::Timestamp>()
-                    .ok()?
-                    .as_millisecond();
-                Some((u64::try_from(at).ok()?, s.finished))
-            })
-            .max_by_key(|(at, _)| *at);
-        let mut latest_work = None;
-        let mut needs = attached.iter().any(|s| {
-            matches!(
-                s.state.0,
-                zephium_agents::State::NeedsYou { .. } | zephium_agents::State::Failed(_)
-            )
-        });
-        let mut running = attached.iter().any(|s| {
-            matches!(
-                s.state.0,
-                zephium_agents::State::Working { .. } | zephium_agents::State::Starting(_)
-            )
-        });
-        for item in desk.elements.iter().filter(|e| e.area == Some(area.id)) {
-            let WorkEnvironmentReference::Objective { objective } = item.reference else {
-                continue;
-            };
-            use zephium_core::work::{runtime::WorkExecutionStatus as Status, WorkAuthoringStatus};
-            let projection = match self.shell.desk_store(
-                self.scope.profile,
-                WorkRequest::RuntimeRead { id: objective },
-            ) {
-                Ok(WorkReply::Runtime(p)) => p,
-                Err(WorkError::NotFound) => continue,
-                _ => return Err(Error::Unavailable),
-            };
-            let last = projection.executions.last();
-            let at = last.map_or(objective.timestamp_ms(), |r| {
-                r.artifacts
-                    .iter()
-                    .map(|a| a.id.timestamp_ms())
-                    .fold(r.id.timestamp_ms(), u64::max)
-            });
-            if latest_work.is_none_or(|(last_at, _)| at >= last_at) {
-                latest_work = Some((at, last.is_some_and(|r| r.status == Status::Completed)));
-            }
-            let mut live = false;
-            for run in projection
-                .executions
-                .iter()
-                .filter(|r| !r.status.terminal() && !projection.interrupted.contains(&r.id))
-            {
-                live = true;
-                needs |= run.steps.iter().any(|step| step.waiting_for_human());
-            }
-            running |= live;
-            needs |= last.is_some_and(|r| {
-                matches!(r.status, Status::Failed | Status::Interrupted)
-                    || projection.interrupted.contains(&r.id)
-            });
-            needs |= !live
-                && (projection.work.status == WorkAuthoringStatus::NeedsInput
-                    || last.is_some_and(|r| r.status == Status::NeedsReview));
-        }
-        let state = if needs {
-            "needs_you"
-        } else if running {
-            "running"
-        } else if *completed || *status == TaskState::Done {
-            "done"
-        } else if *status == TaskState::Waiting {
-            "waiting"
-        } else {
-            "todo"
-        };
-        let latest = latest_work
-            .into_iter()
-            .chain(latest_agent)
-            .max_by_key(|(at, _)| *at);
-        let finished = latest.is_some_and(|(at, done)| {
-            done && self
-                .services
-                .visits
-                .since(self.scope.profile, desk.id, area.id)
-                .is_some_and(|seen| at > seen)
-        });
-        Ok(ProjectedTask {
-            finished,
-            value: json!({"id":area.id,"space":self.scope.space,"title":r.draft.title,"state":state,"owner":if *owner==TaskOwner::You{"you"}else{"agent"},"next":next_action.as_deref().unwrap_or_default(),"due":due_date,"revision":r.revision.parse::<u64>().map_err(|_|Error::Unavailable)?,"updated_at":r.updated_at,"sessions":attached.iter().map(|s|&s.id).collect::<Vec<_>>()}),
-        })
+            .filter(|s| s.task == r.id)
+            .map(|s| &s.id)
+            .collect::<Vec<_>>());
+        Ok(value)
     }
 }

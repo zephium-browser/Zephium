@@ -17,6 +17,7 @@ use zephium_core::{
 use zephium_ipc::control::ControlClientKindV1;
 mod desk;
 mod notes;
+mod tasks;
 
 type Result<T> = std::result::Result<T, Error>;
 struct Context<'a> {
@@ -62,7 +63,7 @@ impl Shell {
             return false;
         }
         let page = self.active_browser_page().is_some();
-        if matches!(action, Action::SpacesSwitch(_)) {
+        if matches!(action, Action::AreasSwitch(_) | Action::SpacesSwitch(_)) {
             return page;
         }
         let Some(id) = target.resource.as_deref().and_then(ItemId::parse) else {
@@ -115,15 +116,20 @@ impl Shell {
                 .take()
                 .ok_or(Error::Unavailable)?;
             let area = if let Some(id) = &target.task {
-                zephium_core::work::WorkAreaId::parse(id).ok_or(Error::Invalid)?
+                ctx.optional_desk()?.and_then(|d| {
+                    d.areas
+                        .iter()
+                        .find(|a| a.task.is_some_and(|t| t.to_string() == *id))
+                        .map(|a| a.id)
+                })
             } else {
-                exec.prepare(&req.action, target, |_| {
+                Some(exec.prepare(&req.action, target, |_| {
                     let task = ctx.apply(&req.action, target)?;
                     task["id"]
                         .as_str()
                         .and_then(zephium_core::work::WorkAreaId::parse)
                         .ok_or(Error::Unavailable)
-                })?
+                })?)
             };
             return ctx
                 .finish_start(exec, &req.action, target, area, admit)
@@ -153,9 +159,9 @@ impl<'a> Context<'a> {
         exec: &zephium_control::ports::Execution,
         action: &Action,
         target: &Target,
-        area: zephium_core::work::WorkAreaId,
+        area: Option<zephium_core::work::WorkAreaId>,
         admit: impl FnOnce(
-            zephium_core::work::WorkAreaId,
+            Option<zephium_core::work::WorkAreaId>,
             app::StartPermit<'_>,
         ) -> Result<zephium_agents::StartReceipt>,
     ) -> Result<zephium_agents::StartReceipt> {
@@ -163,6 +169,18 @@ impl<'a> Context<'a> {
             admit(
                 area,
                 app::StartPermit {
+                    home: match &target.task {
+                        Some(id) => {
+                            zephium_core::ids::ResourceId::parse(id).ok_or(Error::Invalid)?
+                        }
+                        None => self
+                            .desk()?
+                            .areas
+                            .iter()
+                            .find(|a| Some(a.id) == area)
+                            .and_then(|a| a.task)
+                            .ok_or(Error::NotFound)?,
+                    },
                     execution: exec,
                     action,
                     target,
@@ -170,7 +188,7 @@ impl<'a> Context<'a> {
             )
         });
         if result.is_err() && target.task.is_none() {
-            self.discard_start_task(area)?;
+            self.discard_start_task(area.ok_or(Error::Invalid)?)?;
         }
         result
     }
@@ -189,21 +207,32 @@ impl<'a> Context<'a> {
             return Err(Error::ProfileClosed);
         }
         let selected = match action {
-            Action::DeskRead(p) | Action::TabsList(p) => p.space.as_ref(),
-            Action::TasksCreate(p) => p.space.as_ref(),
-            Action::TasksList(p) => p.space.as_ref(),
-            Action::SearchWeb(p) => p.space.as_ref(),
-            Action::SpacesSwitch(p) => Some(&p.space),
+            Action::DeskRead(p) | Action::TabsList(p) => p.space.as_ref().map(|v| v.as_str()),
+            Action::TasksCreate(p) => p.area.as_ref().map(|v| v.as_str()),
+            Action::TasksList(p) => p.area.as_ref().map(|v| v.as_str()),
+            Action::ProjectsList(p) => p.area.as_ref().map(|v| v.as_str()),
+            Action::ProjectsCreate(p) => p.area.as_ref().map(|v| v.as_str()),
+            Action::SearchWeb(p) => p.space.as_ref().map(|v| v.as_str()),
+            Action::AreasSwitch(p) => Some(p.area.as_str()),
+            Action::SpacesSwitch(p) => Some(p.space.as_str()),
             _ => None,
         };
-        let space = if let Some(id) = selected {
-            let ids = shell
-                .spaces
-                .of(profile)
-                .into_iter()
-                .map(|id| id.to_string())
-                .collect::<Vec<_>>();
-            SpaceId::parse(id.resolve(ids.iter().map(String::as_str))?).ok_or(Error::NotFound)?
+        let space = if let Some(name) = selected {
+            let id = tasks::resolve_name(
+                name,
+                shell
+                    .spaces
+                    .iter()
+                    .filter(|s| {
+                        s.profile == profile
+                            && caller
+                                .space
+                                .as_ref()
+                                .is_none_or(|id| id == &s.id.to_string())
+                    })
+                    .map(|s| (s.id.to_string(), s.name.as_str())),
+            )?;
+            SpaceId::parse(&id).ok_or(Error::Invalid)?
         } else if let Some(s) = &caller.space {
             SpaceId::parse(s).ok_or(Error::Bound)?
         } else {
@@ -280,6 +309,8 @@ impl<'a> Context<'a> {
         let task = match a {
             Action::TasksRead(p) | Action::TasksDelete(p) | Action::DeskFocus(p) => Some(&p.task),
             Action::TasksUpdate(p) => Some(&p.task),
+            Action::TasksComment(p) => Some(&p.task),
+            Action::TasksLink(p) => Some(&p.task),
             Action::AgentsList(p) => p.task.as_ref(),
             Action::AgentsStart(p) => p.task.as_ref(),
             Action::NotesCreate(p) => p.task.as_ref(),
@@ -289,30 +320,11 @@ impl<'a> Context<'a> {
             _ => None,
         };
         if let Some(prefix) = task {
-            let desk = self.desk()?;
-            let ids: Vec<_> = desk
-                .areas
-                .iter()
-                .filter(|r| r.task.is_some())
-                .map(|r| r.id.to_string())
-                .collect();
-            target.task = Some(
-                within
-                    .resolve(
-                        prefix,
-                        ids.iter().map(|id| (id.as_str(), Some(id.as_str()))),
-                    )?
-                    .into(),
-            );
+            let record = self.resolve_task(prefix, within)?;
             if matches!(a, Action::TasksDelete(_)) {
-                let area = desk
-                    .areas
-                    .iter()
-                    .find(|a| Some(a.id.to_string()) == target.task)
-                    .ok_or(Error::NotFound)?;
-                target.label = Some(self.linked(area)?.draft.title);
+                target.label = Some(record.draft.title);
             }
-            target.desk = Some(desk.id.to_string());
+            target.task = Some(record.id);
         } else {
             target.task = within.task.map(str::to_owned);
         }
@@ -417,7 +429,11 @@ impl<'a> Context<'a> {
                     _ => None,
                 });
             if let Some(area) = area {
-                value["task"] = json!(area);
+                value["task"] = json!(desk
+                    .areas
+                    .iter()
+                    .find(|a| a.id == area)
+                    .and_then(|a| a.task));
             }
         }
         Ok(value)
@@ -436,18 +452,12 @@ impl<'a> Context<'a> {
         let session = || t.session.as_deref().ok_or(Error::NotFound);
         match a {
             Whoami(_) => Ok(json!({
-                "client":self.caller.client,"kind":self.caller.kind,"label":self.caller.label,
+                "catalog_version":2,"client":self.caller.client,"kind":self.caller.kind,"label":self.caller.label,
                 "profile":self.caller.profile,"scopes":self.caller.scopes,
                 "space":self.caller.space,"task":self.caller.task
             })),
-            SpacesList(_) => {
-                let window = self.shell.windows.focused();
-                let spaces=self.shell.spaces.iter().filter(|p|p.profile==s.profile).map(|p|{
-                    json!({"id":p.id,"name":p.name,"current":window.is_some_and(|w|w.space==p.id)})
-                }).collect::<Vec<_>>();
-                Ok(Value::Array(spaces))
-            }
-            SpacesSwitch(_) => applied(
+            SpacesList(_) | AreasList(_) => self.areas_list(),
+            SpacesSwitch(_) | AreasSwitch(_) => applied(
                 self.shell
                     .operation_space(crate::SpaceCommand::Switch(s.space)),
             ),
@@ -462,7 +472,11 @@ impl<'a> Context<'a> {
                 Ok(Value::Array(rows))
             }
             TabsOpen(p) => {
-                let desk = t.task.as_ref().map(|_| self.desk()).transpose()?;
+                let desk = t
+                    .task
+                    .as_deref()
+                    .map(|id| self.desk_for_task(id))
+                    .transpose()?;
                 let url = url::Url::parse(p.url.as_str()).map_err(|_| Error::Invalid)?;
                 let id = self
                     .shell
@@ -530,9 +544,13 @@ impl<'a> Context<'a> {
             NotesCreate(_) | NotesRead(_) | NotesAppend(_) | NotesDelete(_) | NotesList(_) => {
                 self.note_action(a, t)
             }
-            DeskRead(_) | DeskFocus(_) | DeskAdd(_) | TasksCreate(_) | TasksList(_)
-            | TasksRead(_) | TasksUpdate(_) | TasksDelete(_) | Today(_) | Status(_)
-            | NeedsList(_) | TimeRead(_) | SearchLocal(_) => self.desk_action(a, t),
+            DeskRead(_) | DeskFocus(_) | DeskAdd(_) | TimeRead(_) | SearchLocal(_) => {
+                self.desk_action(a, t)
+            }
+            TasksCreate(_) | TasksList(_) | TasksRead(_) | TasksUpdate(_) | TasksDelete(_)
+            | TasksComment(_) | TasksLink(_) | TasksCapture(_) | ProjectsList(_)
+            | ProjectsUpdate(_) | ProjectsCreate(_) | InboxList(_) | NeedsList(_) | Today(_)
+            | Status(_) => self.task_action(a, t),
             AgentsStart(p) if t.task.is_none() => {
                 self.ensure_desk()?;
                 let name = p
@@ -669,7 +687,7 @@ mod tests {
         let area = zephium_core::work::WorkAreaId::parse(task["id"].as_str().unwrap()).unwrap();
         assert!(ctx.desk().unwrap().areas.iter().any(|a| a.id == area));
         assert!(matches!(
-            ctx.finish_start(&execution, &action, &target, area, |_, permit| {
+            ctx.finish_start(&execution, &action, &target, Some(area), |_, permit| {
                 zephium_control::testing::disconnect(&execution);
                 permit.admit(|| panic!("withdrawn launch"))
             }),
@@ -727,6 +745,29 @@ mod tests {
                 usize::from(scenario == "approved"),
             );
         }
+    }
+
+    #[test]
+    fn status_counts_only_the_bound_task() {
+        let mut shell = super::super::tests::control_shell();
+        let (mut caller, services) = fixture(&shell);
+        let create = Name::TasksCreate
+            .parse(json!({"title":"Due today","due":"today"}))
+            .unwrap();
+        let mut ctx = Context::new(&mut shell, &services, &caller, &create).unwrap();
+        let target = ctx.resolve(&create).unwrap();
+        let first = ctx.apply(&create, &target).unwrap();
+        ctx.apply(&create, &target).unwrap();
+        let status = Name::Status.parse(json!({})).unwrap();
+        assert_eq!(
+            ctx.apply(&status, &Default::default()).unwrap()["due_today"],
+            2
+        );
+        caller.task = Some(first["id"].as_str().unwrap().to_owned());
+        let mut ctx = Context::new(&mut shell, &services, &caller, &status).unwrap();
+        let counts = ctx.apply(&status, &Default::default()).unwrap();
+        assert_eq!(counts["due_today"], 1);
+        assert_eq!(counts["needs_you"], 0);
     }
 
     #[test]

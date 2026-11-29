@@ -71,25 +71,6 @@ impl DeskVisits {
         cache.push_back(next);
         Ok(())
     }
-
-    pub(crate) fn since(
-        &self,
-        profile: ProfileId,
-        desk: WorkEnvironmentId,
-        area: WorkAreaId,
-    ) -> Option<u64> {
-        let cache = self.0.lock().expect("desk visits");
-        let visit = cache
-            .iter()
-            .find(|v| v.profile == profile && v.desk == desk)?;
-        Some(
-            visit
-                .areas
-                .iter()
-                .find(|(id, _)| *id == area)
-                .map_or(visit.baseline, |(_, at)| *at),
-        )
-    }
 }
 
 #[derive(Clone)]
@@ -103,6 +84,7 @@ pub struct Services {
 
 pub type Mutation = Box<dyn FnOnce() -> Result<Value, Error> + Send>;
 pub struct StartPermit<'a> {
+    pub(crate) home: zephium_core::ids::ResourceId,
     pub(crate) execution: &'a Execution,
     pub(crate) action: &'a Action,
     pub(crate) target: &'a Target,
@@ -114,7 +96,8 @@ impl StartPermit<'_> {
     }
 }
 pub type StartMutation = Box<
-    dyn FnOnce(WorkAreaId, StartPermit<'_>) -> Result<zephium_agents::StartReceipt, Error> + Send,
+    dyn FnOnce(Option<WorkAreaId>, StartPermit<'_>) -> Result<zephium_agents::StartReceipt, Error>
+        + Send,
 >;
 pub struct Gate {
     pub shell: crate::Handle,
@@ -218,9 +201,15 @@ mod tests {
         let area = WorkAreaId::generate();
         book.update(profile, desk, 50, vec![(area, 99)]).unwrap();
         book.update(profile, desk, 50, vec![]).unwrap();
-        assert_eq!(book.since(profile, desk, area), Some(99));
-        assert_eq!(book.since(profile, desk, WorkAreaId::generate()), Some(50));
-        assert_eq!(book.since(ProfileId::generate(), desk, area), None);
+        {
+            let saved = book.0.lock().unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(
+                (saved[0].profile, saved[0].desk, saved[0].baseline),
+                (profile, desk, 50)
+            );
+            assert_eq!(saved[0].areas, vec![(area, 99)]);
+        }
         assert!(book
             .update(profile, desk, 50, vec![(area, 50); 65])
             .is_err());

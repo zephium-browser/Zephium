@@ -3,7 +3,10 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use zephium_core::ids::ProfileId;
+use zephium_core::{
+    ids::{ProfileId, ResourceId, SpaceId},
+    inbox::*,
+};
 use zephium_ipc::control::{
     ControlConfirmV1, ControlPairAnswerV1, ControlPairKindV1, ControlPairV1, ControlPresetV1,
 };
@@ -27,6 +30,7 @@ type Decision<T> = Result<T, Refusal>;
 enum Prompt {
     Confirm {
         client: String,
+        home: Option<(SpaceId, ResourceId)>,
         card: ControlConfirmV1,
         reply: Replier<Decision<()>>,
     },
@@ -46,6 +50,7 @@ struct Request {
     profile: ProfileId,
     generation: u64,
     deadline: Instant,
+    created_ms: i64,
     prompt: Prompt,
 }
 
@@ -161,6 +166,7 @@ impl ControlNeeds {
                     profile,
                     generation,
                     deadline: now + CONTROL_REQUEST_TIMEOUT,
+                    created_ms: crate::system::now(),
                     prompt,
                 },
             );
@@ -183,6 +189,16 @@ impl ControlNeeds {
         profile: ProfileId,
         client: String,
         card: ControlConfirmV1,
+    ) -> Decision<impl Future<Output = Decision<()>> + '_> {
+        self.confirm_for_task(profile, client, card, None)
+    }
+
+    pub fn confirm_for_task(
+        &self,
+        profile: ProfileId,
+        client: String,
+        card: ControlConfirmV1,
+        home: Option<(SpaceId, ResourceId)>,
     ) -> Decision<impl Future<Output = Decision<()>> + '_> {
         if !valid_id(&client)
             || !valid_text(&card.client_label, 82)
@@ -212,6 +228,7 @@ impl ControlNeeds {
                     return Err(Refusal::Busy);
                 }
                 Ok(Prompt::Confirm {
+                    home,
                     client,
                     card,
                     reply,
@@ -298,6 +315,162 @@ impl ControlNeeds {
         (confirms, pairs)
     }
 
+    pub fn inbox(&self, profile: ProfileId) -> Vec<InboxItem> {
+        use crate::system::inbox::option;
+        self.expire(Instant::now());
+        self.lock()
+            .requests
+            .iter()
+            .filter(|(_, r)| r.profile == profile)
+            .map(|(id, r)| {
+                let mut options = Vec::new();
+                let (client, title, detail, home, danger) = match &r.prompt {
+                    Prompt::Confirm {
+                        client, card, home, ..
+                    } => {
+                        options.push(option(
+                            "confirm",
+                            OptionLabel::Confirm,
+                            if card.danger {
+                                Tone::Danger
+                            } else {
+                                Tone::Primary
+                            },
+                            AnswerClass::Affirm,
+                            InboxEffect::ControlConfirm {
+                                id: id.clone(),
+                                allow: true,
+                            },
+                        ));
+                        options.push(option(
+                            "deny",
+                            OptionLabel::Deny,
+                            Tone::Neutral,
+                            AnswerClass::Negate,
+                            InboxEffect::ControlConfirm {
+                                id: id.clone(),
+                                allow: false,
+                            },
+                        ));
+                        (
+                            client.clone(),
+                            card.action_label.clone(),
+                            card.detail.clone(),
+                            *home,
+                            card.danger,
+                        )
+                    }
+                    Prompt::Pair { card, .. } => {
+                        for preset in &card.presets {
+                            let (name, preset) = match preset {
+                                ControlPresetV1::CommandLine => {
+                                    ("Command line", PairPreset::CommandLine)
+                                }
+                                ControlPresetV1::Read => ("Read", PairPreset::Read),
+                                ControlPresetV1::ReadAndChange => {
+                                    ("Read and change", PairPreset::ReadAndChange)
+                                }
+                            };
+                            options.push(option(
+                                name,
+                                OptionLabel::Text(name.into()),
+                                Tone::Neutral,
+                                AnswerClass::Neutral,
+                                InboxEffect::ControlPair {
+                                    id: id.clone(),
+                                    answer: PairAnswer::Allow {
+                                        preset,
+                                        browser_access: false,
+                                        ask_start_stop: preset != PairPreset::CommandLine,
+                                    },
+                                },
+                            ));
+                        }
+                        options.push(option(
+                            "deny",
+                            OptionLabel::Deny,
+                            Tone::Neutral,
+                            AnswerClass::Negate,
+                            InboxEffect::ControlPair {
+                                id: id.clone(),
+                                answer: PairAnswer::Deny,
+                            },
+                        ));
+                        (
+                            card.name.clone(),
+                            card.name.clone(),
+                            card.parent_process.clone().unwrap_or_default(),
+                            None,
+                            false,
+                        )
+                    }
+                };
+                let expiry = r.created_ms + CONTROL_REQUEST_TIMEOUT.as_millis() as i64;
+                InboxItem {
+                    id: InboxId::Live(format!("control:{id}")),
+                    generation: r.generation.to_string(),
+                    body: InboxDraft {
+                        reason: None,
+                        kind: InboxKind::NeedsYou,
+                        source: InboxSource::Control {
+                            client: client.clone(),
+                        },
+                        area: home.map(|h| h.0),
+                        area_name: None,
+                        task: home.map(|h| h.1),
+                        task_title: None,
+                        title,
+                        detail,
+                        untrusted: true,
+                        danger,
+                        recommendation: recommend(
+                            RecommendationBasis::ControlConfirm { danger },
+                            &options,
+                            "",
+                        ),
+                        options,
+                        group: Some(GroupKey::Client { client }),
+                        created_at: r.created_ms,
+                        expires_at: Some(expiry),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    pub fn answer_inbox(
+        &self,
+        profile: ProfileId,
+        generation: &str,
+        effect: &InboxEffect,
+    ) -> Decision<()> {
+        let generation = generation.parse().map_err(|_| Refusal::Invalid)?;
+        let (id, answer) = match effect {
+            InboxEffect::ControlConfirm { id, allow } => (id, Answer::Confirm(*allow)),
+            InboxEffect::ControlPair { id, answer } => (
+                id,
+                Answer::Pair(match answer {
+                    PairAnswer::Deny => ControlPairAnswerV1::Deny,
+                    PairAnswer::Allow {
+                        preset,
+                        browser_access,
+                        ask_start_stop,
+                    } => ControlPairAnswerV1::Allow {
+                        preset: match preset {
+                            PairPreset::CommandLine => ControlPresetV1::CommandLine,
+                            PairPreset::Read => ControlPresetV1::Read,
+                            PairPreset::ReadAndChange => ControlPresetV1::ReadAndChange,
+                        },
+                        browser_access: *browser_access,
+                        ask_start_stop: *ask_start_stop,
+                    },
+                }),
+            ),
+            _ => return Err(Refusal::Invalid),
+        };
+        self.answer_generation(profile, id, answer, Instant::now(), Some(generation))
+    }
+
     pub fn answer_confirm(&self, profile: ProfileId, id: &str, allow: bool) -> Decision<()> {
         self.answer(profile, id, Answer::Confirm(allow), Instant::now())
     }
@@ -312,6 +485,17 @@ impl ControlNeeds {
     }
 
     fn answer(&self, profile: ProfileId, id: &str, answer: Answer, now: Instant) -> Decision<()> {
+        self.answer_generation(profile, id, answer, now, None)
+    }
+
+    fn answer_generation(
+        &self,
+        profile: ProfileId,
+        id: &str,
+        answer: Answer,
+        now: Instant,
+        generation: Option<u64>,
+    ) -> Decision<()> {
         if !valid_id(id) {
             return Err(Refusal::Invalid);
         }
@@ -324,6 +508,9 @@ impl ControlNeeds {
                 .get(id)
                 .filter(|request| request.profile == profile)
                 .ok_or(Refusal::NotFound)?;
+            if generation.is_some_and(|g| g != request.generation) {
+                return Err(Refusal::Conflict);
+            }
             match (&request.prompt, &answer) {
                 (Prompt::Confirm { .. }, Answer::Confirm(_)) => {}
                 (Prompt::Pair { card, .. }, Answer::Pair(answer)) => validate_answer(card, answer)?,
@@ -500,6 +687,41 @@ mod tests {
         assert_eq!(needs.answer_confirm(profile(), &id(2), false), Ok(()));
         assert_eq!(block_on(second), Err(Refusal::ConfirmDeclined));
         assert_eq!(*notifications.lock().unwrap(), vec![profile(); 4]);
+    }
+
+    #[test]
+    fn reused_confirmation_id_rejects_old_inbox_generation() {
+        let needs = ControlNeeds::new(|_| {});
+        let wait = needs.confirm(profile(), id(10), confirm(1)).unwrap();
+        let old = needs.inbox(profile()).pop().unwrap();
+        drop(wait);
+        let home = (SpaceId::from(3), ResourceId::from(4));
+        let wait = needs
+            .confirm_for_task(profile(), id(10), confirm(1), Some(home))
+            .unwrap();
+        let replacement = needs.inbox(profile()).pop().unwrap();
+        assert_ne!(old.generation, replacement.generation);
+        assert_eq!(
+            (replacement.area, replacement.task),
+            (Some(home.0), Some(home.1))
+        );
+        assert_eq!(
+            needs.answer_inbox(profile(), &old.generation, &old.options[0].effect),
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(
+            needs.answer_inbox(profile(), "bad", &replacement.options[0].effect),
+            Err(Refusal::Invalid)
+        );
+        assert_eq!(
+            needs.answer_inbox(
+                profile(),
+                &replacement.generation,
+                &replacement.options[0].effect
+            ),
+            Ok(())
+        );
+        assert_eq!(block_on(wait), Ok(()));
     }
 
     #[test]

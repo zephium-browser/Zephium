@@ -89,6 +89,10 @@ pub enum PermissionDecision {
 pub type PermissionWait = Pin<Box<dyn Future<Output = Result<PermissionDecision, Refusal>> + Send>>;
 
 pub trait AgentActions: Send + Sync + 'static {
+    fn inbox(&self, _: &Caller) -> Result<Vec<zephium_core::inbox::InboxItem>, Refusal> {
+        Ok(vec![])
+    }
+
     fn needs(&self, _: &Caller) -> Result<Vec<zephium_ipc::agent_session::AgentNeedV1>, Refusal> {
         Err(Refusal::Unavailable)
     }

@@ -6,7 +6,6 @@ use zephium_core::{
         NoteCall, NoteError, NoteQuery, NoteRecord, NoteResponse, NoteSummary, MAX_NOTES,
         MAX_NOTE_PAGE,
     },
-    work::WorkAreaId,
 };
 
 impl Context<'_> {
@@ -80,9 +79,12 @@ impl Context<'_> {
     ) -> impl Iterator<Item = (String, Option<String>)> + 'b {
         d.elements.iter().filter_map(|e| match &e.reference {
             WorkEnvironmentReference::Resource { resource }
-            | WorkEnvironmentReference::DeskResource { resource, .. } => {
-                Some((resource.to_string(), e.area.map(|a| a.to_string())))
-            }
+            | WorkEnvironmentReference::DeskResource { resource, .. } => Some((
+                resource.to_string(),
+                e.area
+                    .and_then(|area| d.areas.iter().find(|a| a.id == area)?.task)
+                    .map(|id| id.to_string()),
+            )),
             _ => None,
         })
     }
@@ -129,31 +131,26 @@ impl Context<'_> {
         target.desk = desk.map(|d| d.id.to_string());
         Ok(())
     }
-    pub(super) fn task_notes(
-        &self,
-        d: &WorkEnvironmentSnapshot,
-        area: WorkAreaId,
-    ) -> Result<Vec<Value>> {
-        let task = area.to_string();
+    pub(super) fn task_notes(&self, d: &WorkEnvironmentSnapshot, task: &str) -> Result<Vec<Value>> {
         let mut notes = Vec::new();
         for (id, _) in self
             .note_links(d)
-            .filter(|(_, a)| a.as_ref() == Some(&task))
+            .filter(|(_, a)| a.as_deref() == Some(task))
         {
             match self.note_read(&id) {
-                Ok(r) => notes.push(project(&r.summary, Some(&task), None)),
+                Ok(r) => notes.push(project(&r.summary, Some(task), None)),
                 Err(Error::NotFound) => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(notes)
     }
-    pub(super) fn note_action(&self, a: &Action, t: &Target) -> Result<Value> {
+    pub(super) fn note_action(&mut self, a: &Action, t: &Target) -> Result<Value> {
         let task = t.task.as_deref();
         let id = || t.resource.as_deref().ok_or(Error::NotFound);
         match a {
             Action::NotesCreate(p) => {
-                let desk = task.map(|_| self.desk()).transpose()?;
+                let desk = task.map(|id| self.desk_for_task(id)).transpose()?;
                 let r =
                     self.create_note(p.text.as_str(), p.title.as_ref().map(ct::Title::as_str))?;
                 if let Some(d) = desk {
@@ -200,10 +197,7 @@ impl Context<'_> {
             }
             Action::NotesList(p) => {
                 if let Some(area) = task {
-                    let rows = self.task_notes(
-                        self.desk()?.as_ref(),
-                        WorkAreaId::parse(area).ok_or(Error::NotFound)?,
-                    )?;
+                    let rows = self.task_notes(self.desk()?.as_ref(), area)?;
                     let start = match &p.cursor {
                         None => 0,
                         Some(c) => {
