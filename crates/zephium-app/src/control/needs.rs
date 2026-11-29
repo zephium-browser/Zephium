@@ -133,7 +133,10 @@ impl ControlNeeds {
                 requests: HashMap::new(),
                 denials: HashMap::new(),
                 generation: 0,
-                notify: Some(Arc::new(notify)),
+                notify: Some(Arc::new(move |profile| {
+                    crate::system::coordinator::wake();
+                    notify(profile);
+                })),
             }),
         }
     }

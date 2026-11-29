@@ -64,7 +64,7 @@ fn request_summary(kind: &RequestKind) -> String {
     )
 }
 
-fn failure(f: &Failure) -> AgentFailureV1 {
+pub(crate) fn failure(f: &Failure) -> AgentFailureV1 {
     let (message, action) = match f {
         Failure::SignedOut => ("Signed out", AgentRecoveryV1::SignIn),
         Failure::BelowFloor => ("Update the agent", AgentRecoveryV1::Update),
@@ -132,13 +132,15 @@ fn project(
     }
     AgentSessionV1 {
         tile: AgentTileV1 {
+            home_task: r
+                .home_task
+                .as_deref()
+                .and_then(zephium_core::ids::ResourceId::parse),
             started_at: r.created_at.clone(),
             request: r.request.clone(),
             tail: r.tail.clone(),
             session: r.id.clone(),
-            task: WorkAreaId::parse(&r.desk_area)
-                .map(|a| a.to_string())
-                .unwrap_or_default(),
+            task: r.desk_area.clone().unwrap_or_default(),
             provider: label(&from_row(r)),
             title: r.title.clone(),
             folder_name: Path::new(&r.folder)
@@ -296,6 +298,13 @@ impl AgentSessions {
         let mut persist = false;
         let mut terminal = false;
         let mut pair_step = None;
+        let changes_task = matches!(
+            &event,
+            SessionEvent::State(_)
+                | SessionEvent::RequestOpened(_)
+                | SessionEvent::RequestSettled { .. }
+                | SessionEvent::TurnEnded { .. }
+        );
         let stream = match event {
             SessionEvent::Delta { item, append } => {
                 return Ok(Some((
@@ -344,6 +353,31 @@ impl AgentSessions {
                 } else {
                     if let ItemBody::Agent { markdown } = &i.body {
                         l.row.last_text = short(markdown, 160);
+                        l.result_summary = markdown
+                            .trim()
+                            .split("\n\n")
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .filter(|c| *c != '\0')
+                            .take(280)
+                            .collect();
+                        l.result_list = zephium_core::capture::extract_items(markdown).len() >= 2;
+                        l.result_prs.clear();
+                        for item in markdown
+                            .split(|c: char| c.is_whitespace() || "<>()[]`".contains(c))
+                            .filter_map(|word| {
+                                zephium_core::github::parse(word.trim_end_matches(['.', ',', ';']))
+                            })
+                            .filter(|i| i.kind == zephium_core::github::GithubKind::Pull)
+                        {
+                            if !l.result_prs.contains(&item) {
+                                l.result_prs.push(item);
+                                if l.result_prs.len() == 32 {
+                                    break;
+                                }
+                            }
+                        }
                         if l.row.pair.is_some() {
                             l.final_message =
                                 Some((i.turn.clone(), clipped(markdown, 160 * 1024).into()));
@@ -404,6 +438,10 @@ impl AgentSessions {
             SessionEvent::TurnStarted { .. } => {
                 l.line.clear();
                 l.final_message = None;
+                l.completed_turn = None;
+                l.result_prs.clear();
+                l.result_summary.clear();
+                l.result_list = false;
                 l.diff = None;
                 l.files = 0;
                 l.plan = None;
@@ -415,6 +453,9 @@ impl AgentSessions {
                 l.line.clear();
                 persist = true;
                 if outcome == TurnOutcome::Completed {
+                    if l.settled_turn.as_ref() != Some(&turn) {
+                        l.completed_turn = Some(turn.clone());
+                    }
                     l.row.attention = Some(AgentAttentionReasonV1::Finished);
                     if l.row.pair.is_some() {
                         pair_step = Some(pairs::Signal::Completed {
@@ -443,7 +484,13 @@ impl AgentSessions {
         if persist {
             self.save(owner, &l.row)?
         }
+        let changed_home = l.row.home_task.as_deref().and_then(ResourceId::parse);
+        let terminal_state = terminal.then(|| l.row.state.clone());
         let pair = l.row.pair.clone();
+        if let Some(home) = changed_home.filter(|_| changes_task) {
+            b.task_changes.insert((owner.profile, home), terminal_state);
+            crate::system::coordinator::wake();
+        }
         if let (Some(pair), Some(step)) = (&pair, pair_step) {
             self.pair_signal(&mut b, pair, id, step)?;
         }
@@ -469,7 +516,7 @@ impl AgentSessions {
         let mut chip = AgentHandoffChipV1 {
             source: source.clone(),
             provider: label(&from_row(&r)),
-            task: r.desk_area,
+            task: r.desk_area.unwrap_or_default(),
             folder_display: r.folder,
             excerpt: String::new(),
             diff: None,

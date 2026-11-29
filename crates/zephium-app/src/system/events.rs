@@ -13,8 +13,14 @@ use zephium_ipc::system::SystemTopicV1 as Topic;
 pub static EVENTS: LazyLock<Events> = LazyLock::new(Events::default);
 
 #[derive(Clone)]
+pub enum Notice {
+    Domain(SystemEvent),
+    Tasks,
+}
+
+#[derive(Clone)]
 pub struct Events {
-    tx: broadcast::Sender<(ProfileId, SystemEvent)>,
+    tx: broadcast::Sender<(ProfileId, Notice)>,
     lagged: Arc<AtomicU64>,
 }
 
@@ -29,7 +35,11 @@ impl Default for Events {
 
 impl Events {
     pub fn publish(&self, profile: ProfileId, event: SystemEvent) {
-        let _ = self.tx.send((profile, event));
+        let _ = self.tx.send((profile, Notice::Domain(event)));
+    }
+
+    pub(super) fn tasks_changed(&self, profile: ProfileId) {
+        let _ = self.tx.send((profile, Notice::Tasks));
     }
 
     pub fn subscribe(&self) -> Subscription {
@@ -45,12 +55,21 @@ impl Events {
 }
 
 pub struct Subscription {
-    rx: Option<broadcast::Receiver<(ProfileId, SystemEvent)>>,
+    rx: Option<broadcast::Receiver<(ProfileId, Notice)>>,
     lagged: Arc<AtomicU64>,
 }
 
 impl Subscription {
     pub async fn recv(&mut self) -> Option<(ProfileId, SystemEvent)> {
+        loop {
+            let (profile, notice) = self.notice().await?;
+            if let Notice::Domain(event) = notice {
+                return Some((profile, event));
+            }
+        }
+    }
+
+    pub async fn notice(&mut self) -> Option<(ProfileId, Notice)> {
         match self.rx.as_mut()?.recv().await {
             Ok(event) => Some(event),
             Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -64,14 +83,14 @@ impl Subscription {
 
     pub async fn coalesce(mut self, mut notify: impl FnMut(ProfileId, Vec<Topic>)) {
         let mut pending = BTreeMap::new();
-        while let Some((profile, event)) = self.recv().await {
+        while let Some((profile, event)) = self.notice().await {
             add(&mut pending, profile, event);
             let deadline = tokio::time::sleep(Duration::from_millis(100));
             tokio::pin!(deadline);
             loop {
                 tokio::select! {biased;
                     _=&mut deadline=>break,
-                    event=self.recv()=>match event{Some((p,e))=>add(&mut pending,p,e),None=>return},
+                    event=self.notice()=>match event{Some((p,e))=>add(&mut pending,p,e),None=>return},
                 }
             }
             for (p, topics) in std::mem::take(&mut pending) {
@@ -81,7 +100,19 @@ impl Subscription {
     }
 }
 
-fn add(pending: &mut BTreeMap<ProfileId, Vec<Topic>>, profile: ProfileId, event: SystemEvent) {
+fn add(pending: &mut BTreeMap<ProfileId, Vec<Topic>>, profile: ProfileId, notice: Notice) {
+    let event = match notice {
+        Notice::Domain(e) => e,
+        Notice::Tasks => {
+            let list = pending.entry(profile).or_default();
+            for t in [Topic::Tasks, Topic::Inbox] {
+                if !list.contains(&t) {
+                    list.push(t);
+                }
+            }
+            return;
+        }
+    };
     let topics: &[_] = match event {
         SystemEvent::TaskCreated { .. }
         | SystemEvent::TaskStateChanged { .. }

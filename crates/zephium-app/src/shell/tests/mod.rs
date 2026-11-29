@@ -2508,7 +2508,7 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         Projection::BlockerStatus(_) => {}
         Projection::Focus(_) => {}
         Projection::OperationProcessed(_) => {}
-        Projection::Profiles(_) => {}
+        Projection::Profiles(..) => {}
         Projection::RecentlyClosed(_) => {}
         Projection::MediaPlayer(_) => {}
         Projection::OpenNote { .. } => {}

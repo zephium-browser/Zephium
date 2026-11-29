@@ -2,7 +2,7 @@ import { preferences } from "$domain/preferences";
 import { shortcutPrefix, emptyShortcutBackspace } from "$shared/lib/search-shortcuts";
 import { tick, untrack } from "svelte";
 import type { IconSvgElement } from "@hugeicons/svelte";
-import { CheckListIcon, Clock01Icon, Home01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import { CheckListIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import * as m from "$shared/i18n/messages";
 import type {
   OperationDisposition,
@@ -13,7 +13,6 @@ import type {
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
-import type { HomeSuggestion } from "$domain/home";
 import { createSearchController, type SearchSnapshot } from "./search-controller";
 import { calculate, type Calculation } from "./calculator";
 import {
@@ -48,8 +47,6 @@ export type SurfaceRow = {
   keys?: string[];
   /** Set on the row that answers arithmetic typed into the field. */
   calculation?: Calculation;
-  /** Something Home already holds, run there rather than by native search. */
-  home?: HomeSuggestion;
   /** The line under the title, where the row is not a native result. */
   detail?: string;
   /** What the row is, said at its edge, where the row is not a native result. */
@@ -57,21 +54,6 @@ export type SurfaceRow = {
   /** Shown but not runnable, as the search for words too long to search. */
   disabled?: boolean;
 };
-
-/** Earlier desk searches the frame still finds itself, until native offers them. */
-const HOME_CAP = 2;
-/** Sections that stand below earlier desk searches. */
-const BELOW_HOME = new Set<ResultSection>(["history", "notes", "commands", "destinations"]);
-
-/** Where what Home holds stands among native rows: in the earlier desk
- *  searches' place, after open pages and desks and before history. Once
- *  native offers earlier desk searches itself, the frame's own give way. */
-export function withHome(native: readonly SurfaceRow[], home: readonly SurfaceRow[]): SurfaceRow[] {
-  if (!home.length || native.some((row) => row.result?.kind === "desk_search")) return [...native];
-  const at = native.findIndex((row) => BELOW_HOME.has(row.section));
-  const cut = at === -1 ? native.length : at;
-  return [...native.slice(0, cut), ...home.slice(0, HOME_CAP), ...native.slice(cut)];
-}
 
 /** Shared behaviour for both search hosts. The floating launcher and the New
  *  Tab capsule differ only in chrome; selection, coalescing, execution and
@@ -88,11 +70,6 @@ export function createSearchSurface(options: {
   /** The presentation offers only sites: no destinations and no capture. */
   sitesOnly?: () => boolean;
   watchDesk?: () => ((disposition: OperationDisposition | null) => boolean) | undefined;
-  /** Home is on: what it holds is offered, and a search may start a map there. */
-  home?: {
-    suggest: (query: string) => readonly HomeSuggestion[];
-    run: (suggestion: HomeSuggestion) => void;
-  };
 }) {
   const anchored = options.tabId !== null;
 
@@ -177,22 +154,6 @@ export function createSearchSurface(options: {
   // and New Tab, which offers places rather than answers, never asks.
   const calculation = $derived(anchored ? null : calculate(query));
 
-  const homeRows = $derived<SurfaceRow[]>(
-    anchored && options.home && query.trim()
-      ? options.home.suggest(query).map((suggestion) => ({
-          id: `home:${suggestion.kind}:${suggestion.search}:${suggestion.kind === "row" ? suggestion.entry : ""}`,
-          title: suggestion.kind === "row" ? suggestion.label : suggestion.text,
-          section: "desk_searches" as const,
-          result: null,
-          tool: null,
-          icon: suggestion.kind === "row" ? Home01Icon : Clock01Icon,
-          home: suggestion,
-          detail: suggestion.kind === "row" ? suggestion.place : "",
-          kind: m.home_suggestion_kind(),
-        }))
-      : [],
-  );
-
   const nativeRows = $derived<SurfaceRow[]>([
     // A sum typed into the field is a question; its answer is what Enter
     // should act on, ahead of searching the sum itself.
@@ -270,18 +231,9 @@ export function createSearchSurface(options: {
         }
       : null,
   );
-  const rows = $derived(
-    fallback
-      ? [fallback]
-      : withHome(
-          nativeRows,
-          homeRows.filter((row) => !forgotten.includes(row.id)),
-        ),
-  );
+  const rows = $derived(fallback ? [fallback] : nativeRows);
   /** The row Enter runs until the person aims at another: the typed action. */
-  const lead = $derived(
-    homeRows.length ? (rows.find((row) => row.result?.kind === "search") ?? rows[0]) : rows[0],
-  );
+  const lead = $derived(rows[0]);
 
   /** The row the field is currently showing the user, when a completion has
    *  been applied. Safari highlights this row, and Enter opens it. */
@@ -333,12 +285,6 @@ export function createSearchSurface(options: {
     if (running || row.disabled) return;
     if (row.id === FALLBACK_ID) {
       ask(query, plain);
-      return;
-    }
-    if (row.home) {
-      options.home?.run(row.home);
-      changed("");
-      open = false;
       return;
     }
     if (row.id === CAPTURE_ID) {
@@ -402,11 +348,7 @@ export function createSearchSurface(options: {
    *  for the answer rather than doing nothing. */
   /** A destination, a capture or an answer does not depend on native. */
   const local = (row: SurfaceRow) =>
-    !!row.tool ||
-    !!row.home ||
-    row.id === CAPTURE_ID ||
-    row.id === CALCULATION_ID ||
-    row.id === FALLBACK_ID;
+    !!row.tool || row.id === CAPTURE_ID || row.id === CALCULATION_ID || row.id === FALLBACK_ID;
 
   function activate(row: SurfaceRow, background = false, plain = false) {
     background = foregroundOnly(background);
@@ -517,8 +459,7 @@ export function createSearchSurface(options: {
   function forget(): boolean {
     const row = rows.find((candidate) => candidate.id === selectedId);
     const result = row?.result;
-    const search =
-      row?.home?.kind === "search" ? row.home.search : result ? deskSearchOf(result) : null;
+    const search = result ? deskSearchOf(result) : null;
     const visit =
       result &&
       (result.kind === "history" || result.kind === "search_history") &&

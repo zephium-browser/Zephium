@@ -1,13 +1,12 @@
 import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { SearchResult, SearchContext } from "$shared/ipc/bindings";
-import { actionOf } from "./kinds";
 
 /** Canonical identity of the action a row runs. Selection follows this, not
  *  list position, so an incremental update cannot move the highlight. */
 export function resultIdentity(result: SearchResult): string {
-  const action = actionOf(result);
+  const action = result.action;
   if (action.type === "OpenDesk") return `desk:${action.id}`;
-  if (action.type === "RunDeskSearch") return `desk_search:${action.search}`;
+  if (action.type === "FocusDeskSearch") return `desk_search:${action.id}`;
   if (action.type === "OpenNote") return `note:${action.id}`;
   if (action.type === "ActivateTab") return `tab:${action.id}`;
   if (action.type === "OpenUrl") return `url:${action.url}`;

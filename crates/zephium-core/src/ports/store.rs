@@ -319,7 +319,80 @@ pub enum AppSettingReadback {
     Unavailable,
 }
 
+pub struct TaskWrite {
+    pub expected: Option<String>,
+    pub outcome: crate::tasks::reducer::Outcome,
+    pub reminder: Option<i64>,
+    pub finished_turn: Option<[u8; 32]>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct TaskAnswer {
+    pub item: crate::ids::ResourceId,
+    pub generation: u64,
+    pub option: String,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PendingTaskStop {
+    pub command: crate::resources::ResourceCommand,
+    pub answer: Option<TaskAnswer>,
+}
+
+pub struct TaskCommit {
+    pub command: Option<crate::resources::ResourceCommand>,
+    pub writes: Vec<TaskWrite>,
+    pub claim: Option<crate::ids::ResourceId>,
+    pub answer: Option<TaskAnswer>,
+}
+
+#[derive(Clone, Copy)]
+pub enum TaskClock {
+    Pickup,
+    Reminder,
+}
+
+pub struct DueTask {
+    pub task: crate::ids::ResourceId,
+    pub area: Option<crate::ids::SpaceId>,
+    pub revision: String,
+    pub at: i64,
+    pub retries: u8,
+    pub resume: Option<String>,
+}
+
+pub enum TaskStoreCall {
+    TakeSettlements,
+    Receipt(Box<crate::resources::ResourceCommand>),
+    Links(crate::ids::ResourceId),
+    Commit(Box<TaskCommit>),
+    Earliest(TaskClock),
+    ClaimPickup {
+        now: i64,
+        claim: crate::ids::ResourceId,
+    },
+    RetryPickup {
+        task: crate::ids::ResourceId,
+        claim: crate::ids::ResourceId,
+        at: i64,
+    },
+    DisarmPickups,
+    DueReminder {
+        now: i64,
+    },
+    SettleReminder {
+        task: crate::ids::ResourceId,
+        revision: String,
+        at: i64,
+        next: Option<i64>,
+    },
+    PendingStop,
+    Recover {
+        after: String,
+    },
+}
+
 pub enum SystemStoreCall {
+    Tasks(TaskStoreCall),
     ListAreas,
     GetArea {
         space: crate::ids::SpaceId,
@@ -359,6 +432,41 @@ pub enum SystemStoreCall {
 impl SystemStoreCall {
     pub fn validate(&self) -> bool {
         match self {
+            Self::Tasks(call) => match call {
+                TaskStoreCall::Receipt(cmd) => cmd.validate(),
+                TaskStoreCall::Commit(c) => {
+                    (1..=20).contains(&c.writes.len())
+                        && c.command.as_ref().is_none_or(|cmd| cmd.validate())
+                        && c.writes.iter().all(|w| {
+                            w.expected
+                                .as_deref()
+                                .is_none_or(|r| crate::resources::revision(r).is_some())
+                                && w.outcome.next.draft.kind()
+                                    == crate::resources::ResourceKind::Task
+                                && w.outcome.next.draft.validate()
+                                && (w.finished_turn.is_none()
+                                    || (c.writes.len() == 1
+                                        && c.command.is_none()
+                                        && c.claim.is_none()
+                                        && c.answer.is_none()))
+                                && w.outcome.effects.len() <= 64
+                                && w.outcome.activity.len() <= 64
+                        })
+                        && c.answer.as_ref().is_none_or(|a| {
+                            a.generation > 0
+                                && !a.option.is_empty()
+                                && a.option.len() <= 128
+                                && c.writes.len() == 1
+                        })
+                }
+                TaskStoreCall::SettleReminder {
+                    revision, at, next, ..
+                } => crate::resources::revision(revision).is_some() && next.is_none_or(|n| n > *at),
+                TaskStoreCall::Recover { after } => {
+                    after.is_empty() || crate::ids::ResourceId::parse(after).is_some()
+                }
+                _ => true,
+            },
             Self::UpdateArea { set, .. } => crate::areas::AreaField::valid_set(set),
             Self::DisposeArea {
                 area,
@@ -397,6 +505,18 @@ pub enum InboxClose {
     Expired,
 }
 pub enum SystemStoreReply {
+    AreaSessions(Vec<(crate::ids::SpaceId, String)>),
+    Settlements(Vec<(String, bool)>),
+    Resource(Box<crate::resources::ResourceResponse>),
+    Committed(
+        Box<crate::resources::ResourceResponse>,
+        Vec<crate::tasks::SystemEvent>,
+    ),
+    Earliest(Option<i64>),
+    Due(Option<DueTask>),
+    Stop(Option<Box<PendingTaskStop>>),
+    Recover(Vec<crate::ids::ResourceId>),
+    Links(Vec<crate::github::GithubItem>),
     Applied,
     Areas(Vec<crate::areas::AreaSettings>),
     Area(crate::areas::AreaSettings),

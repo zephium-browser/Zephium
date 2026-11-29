@@ -32,7 +32,8 @@ pub(super) fn overview(db: &Connection, today: &str) -> rusqlite::Result<Resourc
 
 const COLUMNS:&str="u.id,u.revision,u.title,u.status,u.task_owner,u.task_area,p.id,p.title,
     u.task_priority,u.due_date,u.due_time,u.task_deadline,u.task_repeat,u.task_next,u.task_steps_done,u.task_steps,
-    g.kind,g.state,u.task_done_by,u.task_completed_at,u.updated_at,u.sort_key,u.task_agent,u.task_has_reminders,u.task_duration";
+    g.kind,g.state,u.task_done_by,u.task_completed_at,u.updated_at,u.sort_key,u.task_agent,u.task_has_reminders,u.task_duration,
+    ifnull(u.task_pickup_ms<=unixepoch('subsec')*1000,0)";
 const JOINS:&str="LEFT JOIN projects p ON p.id=u.task_project
     LEFT JOIN github_links g ON g.id=(SELECT id FROM github_links WHERE task=u.id ORDER BY id LIMIT 1)";
 fn agent_label(provider: AgentProviderKind, acp_agent: Option<String>) -> AgentLabel {
@@ -54,6 +55,7 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         .as_deref()
         .map(decode)
         .transpose()?;
+    let queued = r.get::<_, bool>(25)?;
     Ok(TaskRow {
         id: parse(r.get(0)?)?,
         revision: r.get::<_, i64>(1)?.to_string(),
@@ -73,7 +75,11 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         due_time: r.get(10)?,
         deadline: r.get::<_, Option<String>>(11)?.map(parse).transpose()?,
         repeat: r.get(12)?,
-        next_action: r.get(13)?,
+        next_action: if queued {
+            Some("Starts when an agent is free".into())
+        } else {
+            r.get(13)?
+        },
         steps: (r.get(14)?, r.get(15)?),
         github: match r.get::<_, Option<String>>(16)? {
             Some(k) => Some(GithubBadge {
@@ -89,7 +95,11 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         agent: agent.map(|a| agent_label(a.provider, a.acp_agent)),
         reminder: r.get::<_, Option<bool>>(23)?.unwrap_or(false),
         duration: r.get(24)?,
-        live: None,
+        live: queued.then(|| LiveAgent {
+            state: AgentPhase::Planning,
+            line: String::new(),
+            asks: 0,
+        }),
     })
 }
 
@@ -116,6 +126,7 @@ fn row_byte_bound(row: &TaskRow) -> usize {
             80 + text(&a.label) + a.acp_agent.as_deref().map_or(0, text)
         })
         + usize::from(row.github.is_some()) * 64
+        + usize::from(row.live.is_some()) * 64
 }
 
 type SqlValue = rusqlite::types::Value;

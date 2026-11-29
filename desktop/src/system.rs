@@ -1,3 +1,8 @@
+mod github;
+pub(crate) mod receipts;
+mod workers;
+pub(super) use workers::{environment, profiles, retire, shutdown};
+
 use std::{
     io::{self, Write},
     sync::{Arc, Mutex},
@@ -32,6 +37,7 @@ pub(super) struct SystemChanged(SystemChangedV1);
 #[derive(Default)]
 pub(super) struct SystemState {
     inner: Mutex<Projection>,
+    workers: Mutex<workers::Workers>,
     changed: Notify,
 }
 
@@ -94,6 +100,9 @@ pub(super) fn follow(app: &AppHandle, items: &ItemsState) {
     {
         return;
     }
+    if !private {
+        workers::update_areas(&state, profile, &items.spaces);
+    }
     if !same_profile {
         inner.topics = if private { 0 } else { ALL_TOPICS };
     } else if let Some(scope) = &inner.current {
@@ -131,9 +140,26 @@ fn area_topics(old: &[SpaceView], new: &[SpaceView]) -> u8 {
     topic_bit(Areas)
 }
 
+pub(super) fn requests_reminder(call: &ResourceCall) -> bool {
+    use zephium_core::resources::{ResourceContent, ResourceDraft, TaskField};
+    let ResourceCall::Mutate { command } = call else {
+        return false;
+    };
+    let scheduled = |draft: &ResourceDraft| matches!(&draft.content, ResourceContent::Task { reminders, .. } if !reminders.is_empty());
+    match &command.intent {
+        ResourceIntent::UpdateTask { set, .. } => set
+            .iter()
+            .any(|f| matches!(f, TaskField::Reminders { value } if !value.is_empty())),
+        ResourceIntent::Create { draft } => scheduled(draft),
+        ResourceIntent::CreateTasks { drafts, .. } => drafts.iter().any(scheduled),
+        _ => false,
+    }
+}
+
 pub(super) fn ready(app: &AppHandle) {
     if let Some(state) = app.try_state::<SystemState>() {
         state.inner.lock().unwrap().ready = true;
+        workers::start(app, &state);
         state.changed.notify_one();
     }
 }
@@ -170,18 +196,33 @@ pub(super) fn invalidate(app: &AppHandle, profile: ProfileId, topics: &[SystemTo
 }
 
 pub(super) fn forward_events(app: &AppHandle) {
+    let state = app.state::<SystemState>();
+    if state.inner.lock().unwrap().ready {
+        workers::start(app, &state);
+    }
     let app_events = app.clone();
     let bus = &*zephium_app::system::events::EVENTS;
     let mut events = bus.subscribe();
     tauri::async_runtime::spawn(async move {
         loop {
-            while let Some((profile, event)) = events.recv().await {
-                invalidate(&app_events, profile, event_topics(event));
+            while let Some((profile, notice)) = events.notice().await {
+                use zephium_app::system::events::Notice;
+                let topics: &[_] = match notice {
+                    Notice::Tasks => &[SystemTopicV1::Tasks, SystemTopicV1::Inbox],
+                    Notice::Domain(event) => event_topics(event),
+                };
+                if topics.contains(&SystemTopicV1::Tasks)
+                    && !topics.contains(&SystemTopicV1::Github)
+                {
+                    workers::changed(&app_events, profile);
+                }
+                invalidate(&app_events, profile, topics);
             }
             if shutdown_started(&app_events) {
                 break;
             }
             events = bus.subscribe();
+            workers::rescan(&app_events);
             if let Some(scope) = app_events.state::<SystemState>().scope() {
                 use SystemTopicV1::*;
                 invalidate(
@@ -509,6 +550,7 @@ pub(super) async fn area_call(
                 folder.ok_or(AreaErrorV1::Unavailable)
             });
             if matches!(reply, AreaReplyV1::Applied { .. }) {
+                workers::changed(&app, scope.profile);
                 invalidate(&app, scope.profile, &[SystemTopicV1::Areas]);
             }
             current_scope(&app, scope.profile).map_err(area_error)?;
@@ -556,7 +598,38 @@ pub(super) async fn inbox_call(
                 store: &store,
                 profile: scope.profile,
             };
-            let reply = runtime.block_on(system.inbox_call(call, &control.needs, &control.agents));
+            if let InboxCallV1::Answer {
+                item: zephium_core::inbox::InboxId::Durable(item),
+                generation,
+                option,
+            } = &call
+            {
+                if system.merge_target(*item, generation, option)?.is_some() {
+                    let request = GithubCallV1::Merge {
+                        item: *item,
+                        generation: generation.clone(),
+                        option: option.clone(),
+                        method: GithubMergeMethodV1::Merge,
+                    };
+                    let result =
+                        runtime.block_on(github::call(&app, scope.profile, request, _permit));
+                    let outcome = match result {
+                        Ok(GithubReplyV1::Status { .. }) => InboxOutcomeV1::Applied,
+                        _ => InboxOutcomeV1::Error {
+                            error: InboxErrorV1::Unavailable,
+                        },
+                    };
+                    return Ok(InboxReplyV1::Answered {
+                        item: zephium_core::inbox::InboxId::Durable(*item),
+                        outcome,
+                    });
+                }
+            }
+            let reservations =
+                receipts::for_inbox(&app.state::<crate::OperationLedger>(), &system, &call)?;
+            let mut reply =
+                runtime.block_on(system.inbox_call(call, &control.needs, &control.agents));
+            receipts::project_inbox(&reservations, &mut reply);
             current_scope(&app, scope.profile).map_err(inbox_error)?;
             within_budget(&reply)
                 .then_some(reply)
@@ -576,23 +649,25 @@ pub(super) async fn github_call(
     expected_profile: String,
     call: GithubCallV1,
 ) -> GithubReplyV1 {
-    let result = (|| {
-        caller_scope(
+    let result = async {
+        let scope = caller_scope(
             &caller,
             CallerPolicy::Main,
             "github_call",
             &expected_profile,
-        )?;
-        checked_request(&call, true)?;
-        let _permit = permit()?;
-        Ok(())
-    })();
-    GithubReplyV1::Error {
-        error: match result {
-            Err(ResourceError::Private) => GithubErrorV1::Private,
-            _ => GithubErrorV1::Unavailable,
-        },
+        )
+        .map_err(github::admission_error)?;
+        checked_request(&call, call.validate()).map_err(github::admission_error)?;
+        github::call(
+            caller.app_handle(),
+            scope.profile,
+            call,
+            permit().map_err(github::admission_error)?,
+        )
+        .await
     }
+    .await;
+    result.unwrap_or_else(|error| GithubReplyV1::Error { error })
 }
 
 #[tauri::command]

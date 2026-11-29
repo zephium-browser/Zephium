@@ -1,16 +1,16 @@
-/**
- * Map search v2 as native tells it (stage 2 D.12.8): destinations, their
- * glances and a reading, on the generated contract.
- */
+/** Map search as native tells it: destinations, their glances and a reading. */
 import type {
   HomeMarkV1,
   HomePageV1,
+  HomeReadingV1,
+  HomeSearchKindV1,
+  HomeSearchV1_Serialize,
   MapChange_Serialize,
-  MapDestination as Destination,
-  MapFailure as Failure,
-  MapGlance as Glance,
-  MapReading as Reading,
-  MapRun as Run,
+  MapDestination,
+  MapFailure,
+  MapGlance,
+  MapReading,
+  MapRun,
 } from "$shared/ipc/bindings";
 import { ended, first } from "./home-wire";
 
@@ -19,8 +19,8 @@ type Change = MapChange_Serialize;
 export const dest = (
   id: string,
   rank: number,
-  shape: Partial<Omit<Destination, "id" | "rank">> = {},
-): Destination => ({
+  shape: Partial<Omit<MapDestination, "id" | "rank">> = {},
+): MapDestination => ({
   id,
   rank,
   kind: "page",
@@ -33,14 +33,14 @@ export const dest = (
   ...shape,
 });
 
-export const destinations = (seq: number, list: Destination[], more = false): Change => ({
+export const destinations = (seq: number, list: MapDestination[], more = false): Change => ({
   type: "destinations",
   seq,
   destinations: list,
   more,
 });
 
-const glanceOf = (shape: Partial<Glance> = {}): Glance => ({
+const glanceOf = (shape: Partial<MapGlance> = {}): MapGlance => ({
   title: null,
   site: null,
   text: null,
@@ -54,21 +54,21 @@ const glanceOf = (shape: Partial<Glance> = {}): Glance => ({
   ...shape,
 });
 
-export const glanced = (seq: number, id: string, shape: Partial<Glance> = {}): Change => ({
+export const glanced = (seq: number, id: string, shape: Partial<MapGlance> = {}): Change => ({
   type: "glance",
   seq,
   id,
   glance: glanceOf(shape),
 });
 
-export const glanceFailed = (seq: number, id: string, failure: Failure): Change => ({
+export const glanceFailed = (seq: number, id: string, failure: MapFailure): Change => ({
   type: "glance_failed",
   seq,
   id,
   failure,
 });
 
-export const run = (text: string, shape: Partial<Run> = {}): Run => ({
+export const run = (text: string, shape: Partial<MapRun> = {}): MapRun => ({
   text,
   strong: false,
   emphasis: false,
@@ -77,7 +77,7 @@ export const run = (text: string, shape: Partial<Run> = {}): Run => ({
   ...shape,
 });
 
-export const reading = (shape: Partial<Reading> = {}): Reading => ({
+export const reading = (shape: Partial<MapReading> = {}): MapReading => ({
   title: "How the tide turns",
   site: "Tides",
   byline: "Ada Lane",
@@ -100,21 +100,21 @@ export const reading = (shape: Partial<Reading> = {}): Reading => ({
 export const readingEvent = (
   search: string,
   id: string,
-  read: Reading | null,
-  failure: Failure | null = null,
-) => ({ search, id, reading: read, failure });
+  read: MapReading | null,
+  failure: MapFailure | null = null,
+): HomeReadingV1 => ({ search, id, reading: read, failure });
 
 type MapShape = {
   id?: string;
   text?: string;
   at?: number;
-  kind?: "place" | "compare" | "other" | "address";
-  list?: Destination[];
+  kind?: HomeSearchKindV1;
+  list?: MapDestination[];
   more?: boolean;
   glances?: Change[];
   live?: boolean;
-  failure?: Failure | null;
-  /** Marks by destination id. */
+  failure?: MapFailure | null;
+  /** Marks of destinations, by id. */
   marks?: Record<string, HomeMarkV1>;
   pages?: HomePageV1[];
   /** Leave the map with only its first layer, before any destination is named. */
@@ -122,7 +122,7 @@ type MapShape = {
 };
 
 /** A map search as the snapshot holds it, changes in the order the stream told them. */
-export function mapSearchWire(shape: MapShape = {}) {
+export function mapSearchWire(shape: MapShape = {}): HomeSearchV1_Serialize {
   const id = shape.id ?? "q-tides";
   const changes: Change[] = [first(1, null)];
   if (!shape.reading) changes.push(destinations(2, shape.list ?? [], shape.more ?? false));
@@ -134,7 +134,7 @@ export function mapSearchWire(shape: MapShape = {}) {
     text: shape.text ?? "how tides work",
     at_ms: shape.at ?? Date.now(),
     kind: shape.kind ?? "other",
-    engine: "google" as const,
+    engine: "google",
     results_open: false,
     map: {
       id: `map-${id}`,
@@ -148,7 +148,7 @@ export function mapSearchWire(shape: MapShape = {}) {
 }
 
 /** Eight destinations of the kinds a broad question finds. */
-export const TIDES: Destination[] = [
+export const TIDES: MapDestination[] = [
   dest("noaa", 0, {
     title: "Tides and water levels",
     site: "NOAA",

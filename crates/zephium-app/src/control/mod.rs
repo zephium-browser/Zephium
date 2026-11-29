@@ -9,4 +9,6 @@ pub use needs::{ControlNeeds, CONTROL_REQUEST_TIMEOUT};
 
 mod command;
 pub(crate) use command::StartPermit;
-pub use command::{ControlCommand, DeskVisits, Gate, Operation, ResultValue, Services};
+pub use command::{
+    Confirmation, ControlCommand, DeskVisits, Gate, Operation, ResultValue, Services,
+};

@@ -1442,6 +1442,7 @@ export type AgentTailKindV1 = "message" | "thinking" | "tool" | "command" | "dif
 export type AgentTileV1 = AgentTileV1_Serialize | AgentTileV1_Deserialize;
 
 export type AgentTileV1_Deserialize = {
+	home_task?: ResourceId | null,
 	request?: string,
 	started_at?: string,
 	tail?: AgentTailEntryV1[],
@@ -1466,6 +1467,7 @@ export type AgentTileV1_Deserialize = {
 };
 
 export type AgentTileV1_Serialize = {
+	home_task?: ResourceId | null,
 	request?: string,
 	started_at?: string,
 	tail?: AgentTailEntryV1[],
@@ -2767,11 +2769,11 @@ export type GithubBadge = {
 	state: GithubState | null,
 };
 
-export type GithubCallV1 = { kind: "status" } | { kind: "connect_device" } | { kind: "poll_device"; flow: ResourceId } | { kind: "import_gh" } | { kind: "disconnect" } | { kind: "refresh"; task: ResourceId | null } | { kind: "resolve"; link: ResourceId; keep: GithubKeepV1 };
+export type GithubCallV1 = { kind: "status" } | { kind: "connect_device" } | { kind: "poll_device"; flow: ResourceId } | { kind: "cancel_device"; flow: ResourceId } | { kind: "mark_read"; thread: string } | { kind: "merge"; item: ResourceId; generation: string; option: string; method: GithubMergeMethodV1 } | { kind: "import_gh" } | { kind: "disconnect" } | { kind: "refresh"; task: ResourceId | null } | { kind: "resolve"; link: ResourceId; keep: GithubKeepV1 };
 
 export type GithubError = "auth" | "not_found" | "forbidden" | "rate" | "offline" | "invalid";
 
-export type GithubErrorV1 = { kind: "github"; error: GithubError } | { kind: "pending" } | { kind: "expired" } | { kind: "declined" } | { kind: "unavailable" } | { kind: "private" };
+export type GithubErrorV1 = { kind: "github"; error: GithubError } | { kind: "not_configured" } | { kind: "pending" } | { kind: "expired" } | { kind: "declined" } | { kind: "unavailable" } | { kind: "private" };
 
 export type GithubEventKind = "opened" | "closed" | "reopened" | "merged" | "review_requested" | "renamed";
 
@@ -2809,6 +2811,8 @@ export type GithubLinkView_Serialize = {
 	synced_at: string | null,
 	error: GithubError | null,
 };
+
+export type GithubMergeMethodV1 = "merge" | "squash" | "rebase";
 
 export type GithubPausedReasonV1 = "awaiting_approval" | "inaccessible" | "missing" | "signed_out";
 

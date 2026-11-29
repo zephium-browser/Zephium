@@ -28,6 +28,17 @@ impl Hub {
             return Reply::Error(ResourceError::Unavailable);
         }
         let owns = |space: SpaceId| self.session_scopes.contains(&(profile, space));
+        if let Call::Tasks(task) = call {
+            if let zephium_core::ports::store::TaskStoreCall::Commit(c) = &task {
+                if c.writes.iter().any(|w| !matches!(&w.outcome.next.draft.content,ResourceContent::Task { area, .. } if area.is_none_or(owns))) {
+                    return Reply::Error(ResourceError::NotFound);
+                }
+            }
+            return self
+                .profile_conn(profile)
+                .and_then(|db| resources::coordination::run(db, profile, task))
+                .unwrap_or_else(|e| Reply::Error(sql_error(e)));
+        }
         let permitted = match &call {
             Call::ListAreas => {
                 let mut spaces: Vec<_> = self
@@ -71,7 +82,7 @@ impl Hub {
     }
 }
 
-fn settings(db: &Connection, space: SpaceId) -> rusqlite::Result<AreaSettings> {
+pub(super) fn settings(db: &Connection, space: SpaceId) -> rusqlite::Result<AreaSettings> {
     db.query_row(
         "SELECT revision,body FROM areas WHERE space=?1",
         [space.to_string()],
@@ -119,7 +130,8 @@ pub(super) fn move_tasks(db: &Connection, movement: Move) -> rusqlite::Result<()
     ))?;
     let mut update=db.prepare_cached("UPDATE user_resources SET task_area=?2,task_project=?3,
         trashed=max(trashed,?4),revision=revision+1,updated_at=?5,
-        task_pickup_ms=CASE WHEN ?4=0 THEN task_pickup_ms END,
+        task_pickup_ms=CASE WHEN ?4=0 THEN coalesce(task_pickup_ms,CASE WHEN pickup_claim IS NOT NULL THEN ?6 END) END,
+        pickup_claim=NULL,pickup_request=CASE WHEN ?4=0 THEN pickup_request END,stop_request=CASE WHEN ?4=0 THEN stop_request END,
         task_reminder_ms=CASE WHEN ?4=0 THEN task_reminder_ms END,
         body=CASE WHEN task_unreadable=0 THEN json_set(body,'$.content.area',?2,'$.content.project',?3) ELSE body END WHERE id=?1")?;
     let mut rows = select.query([source])?;
@@ -165,7 +177,8 @@ pub(super) fn move_tasks(db: &Connection, movement: Move) -> rusqlite::Result<()
             area.map(|v| v.to_string()),
             project.map(|v| v.to_string()),
             trash,
-            at / 1000
+            at / 1000,
+            at
         ])?;
         task_activity::append(
             db,
@@ -208,6 +221,9 @@ pub(super) fn run(db: &mut Connection, call: Call) -> rusqlite::Result<Reply> {
             if !a.validate() {
                 return Ok(Reply::Error(ResourceError::Invalid));
             }
+            if !a.rules.start_on_ready {
+                tx.execute("UPDATE user_resources SET task_pickup_ms=NULL,pickup_claim=NULL,pickup_retries=0 WHERE task_area=?1 AND pickup_request IS NULL AND (task_pickup_ms IS NOT NULL OR pickup_claim IS NOT NULL)",[space.to_string()])?;
+            }
             a.revision += 1;
             let body = serde_json::json!({"rules":a.rules,"connections":a.connections,"default_agent":a.default_agent});
             tx.execute("INSERT INTO areas(space,revision,body,updated_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(space) DO UPDATE SET revision=excluded.revision,body=excluded.body,updated_ms=excluded.updated_ms",params![space.to_string(),a.revision,json(&body)?,now_ms()])?;
@@ -219,6 +235,18 @@ pub(super) fn run(db: &mut Connection, call: Call) -> rusqlite::Result<Reply> {
                 AreaDisposal::MoveTo(to) => Some(to),
                 AreaDisposal::Trash => None,
             };
+            if to.is_none() {
+                let mut sessions = tx.prepare_cached(
+                    "SELECT s.space,s.id FROM agent_sessions s JOIN user_resources t ON t.id=s.home_task
+                     WHERE t.task_area=?1 AND t.trashed=0 AND json_extract(s.state,'$.kind') NOT IN ('failed','stopped')",
+                )?;
+                let active = sessions
+                    .query_map([&id], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if !active.is_empty() {
+                    return Ok(Reply::AreaSessions(active));
+                }
+            }
             move_tasks(&tx, Move::Area { id: area, disposal })?;
             tx.execute("UPDATE projects SET area=coalesce(?2,area),deleted=max(deleted,?2 IS NULL),revision=revision+1,updated_ms=?3 WHERE area=?1",params![id,to.map(|v|v.to_string()),now_ms()])?;
             tx.execute("UPDATE inbox_items SET area=?2,revision=revision+1,closed_ms=CASE WHEN ?2 IS NULL AND state='open' THEN ?3 ELSE closed_ms END,state=CASE WHEN ?2 IS NULL AND state='open' THEN 'expired' ELSE state END WHERE area=?1",params![id,to.map(|v|v.to_string()),now_ms()])?;

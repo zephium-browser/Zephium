@@ -5,7 +5,6 @@ import "$styles/global.css";
 import { preferences } from "$domain/preferences";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { SearchResult } from "$shared/ipc/bindings";
-import type { HomeField } from "$domain/home";
 import NewTabSearch from "../components/NewTabSearch.svelte";
 
 const native = vi.hoisted(() => ({
@@ -21,7 +20,6 @@ const native = vi.hoisted(() => ({
   ),
   run: vi.fn(async () => ({ accepted: true, operation_id: null })),
   settled: { outcome: "applied", disposition: null } as unknown,
-  ran: vi.fn(),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -47,22 +45,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const held: HomeField = {
-  suggest: (query) =>
-    query.startsWith("str")
-      ? [
-          { kind: "row", search: "q-1", entry: "pricing", label: "Pricing", place: "Stripe" },
-          { kind: "search", search: "q-0", text: "stripe fees" },
-        ]
-      : [],
-  run: (suggestion) => native.ran(suggestion),
-};
-
 async function mount(props: Record<string, unknown> = {}) {
   const screen = await render(NewTabSearch, {
     tabId: "tab",
     loadMenu: () => import("$shared/ui/Menu"),
-    home: () => held,
     ...props,
   });
   screen.container.style.blockSize = "50px";
@@ -97,51 +83,6 @@ const options = () =>
     row.textContent?.replace(/\s+/gu, " ").trim(),
   );
 
-test("what Home holds stands after open pages, in the earlier searches' place, and Enter runs the search", async () => {
-  const screen = await mount();
-  await screen.getByRole("combobox").fill("stripe");
-  const context = await reply("stripe", [search("stripe"), tab("Stripe dashboard")]);
-  await expect.poll(() => options().length).toBe(4);
-  const shown = options();
-  expect(shown[0]).toContain("stripe");
-  expect(shown[1]).toContain("Stripe dashboard");
-  expect(shown[2]).toContain("Pricing");
-  expect(shown[3]).toContain("stripe fees");
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() =>
-    expect(native.run).toHaveBeenCalledExactlyOnceWith(search("stripe").action, context),
-  );
-  expect(native.ran).not.toHaveBeenCalled();
-});
-
-test("a Home row opens there by ids and the field is ready for the next search", async () => {
-  const screen = await mount();
-  const field = screen.getByRole("combobox");
-  await field.fill("stripe");
-  await reply("stripe", [search("stripe")]);
-  await expect.poll(() => options().length).toBe(3);
-  document.querySelectorAll<HTMLElement>('[role="option"]')[1]!.click();
-  await vi.waitFor(() =>
-    expect(native.ran).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ kind: "row", search: "q-1", entry: "pricing" }),
-    ),
-  );
-  expect(native.run).not.toHaveBeenCalled();
-  await expect.element(field).toHaveValue("");
-  document.querySelector<HTMLInputElement>('[role="combobox"]')!.focus();
-  await field.fill("stripe");
-  await reply("stripe", [search("stripe")]);
-  await expect.poll(() => options().length).toBe(3);
-  document.querySelectorAll<HTMLElement>('[role="option"]')[2]!.click();
-  await vi.waitFor(() =>
-    expect(native.ran).toHaveBeenLastCalledWith({
-      kind: "search",
-      search: "q-0",
-      text: "stripe fees",
-    }),
-  );
-});
-
 test("Option-Enter asks for a plain search, which Home never maps", async () => {
   const screen = await mount();
   await screen.getByRole("combobox").fill("stripe");
@@ -155,8 +96,8 @@ test("Option-Enter asks for a plain search, which Home never maps", async () => 
   );
 });
 
-test("without Home, Command-Enter is an ordinary search", async () => {
-  const screen = await mount({ home: undefined });
+test("off a desk, Command-Enter is an ordinary search", async () => {
+  const screen = await mount();
   await screen.getByRole("combobox").fill("stripe");
   const context = await reply("stripe", [search("stripe")]);
   await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
@@ -165,22 +106,28 @@ test("without Home, Command-Enter is an ordinary search", async () => {
   );
 });
 
-test("earlier desk searches from native take the place of Home's own", async () => {
+test("earlier desk searches come from native, after the typed search, and run there", async () => {
   const screen = await mount();
   await screen.getByRole("combobox").fill("stripe");
-  await reply("stripe", [
+  const context = await reply("stripe", [
     search("stripe"),
     {
       kind: "desk_search",
       title: "stripe pricing",
       detail: "Search on Lisbon desk · yesterday",
       icon: null,
-      action: { type: "RunDeskSearch", desk: "d", search: "q-7" } as never,
+      action: { type: "FocusDeskSearch", desk: "d", id: "q-7" },
     },
   ]);
   await expect.poll(() => options().length).toBe(2);
   expect(options()[1]).toContain("Search on Lisbon desk · yesterday");
-  expect(options().join(" ")).not.toContain("Pricing");
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  await vi.waitFor(() =>
+    expect(native.run).toHaveBeenCalledExactlyOnceWith(
+      { type: "FocusDeskSearch", desk: "d", id: "q-7" },
+      context,
+    ),
+  );
 });
 
 test("a search that became a map on Home clears the field and puts the list away", async () => {
@@ -203,8 +150,8 @@ test("ArrowDown with no list open goes on to the page below; with a list it move
   await userEvent.keyboard("{ArrowDown}");
   expect(onleave).toHaveBeenCalledTimes(1);
   await field.fill("stripe");
-  await reply("stripe", [search("stripe")]);
-  await expect.poll(() => options().length).toBe(3);
+  await reply("stripe", [search("stripe"), tab("Stripe dashboard")]);
+  await expect.poll(() => options().length).toBe(2);
   await userEvent.keyboard("{ArrowDown}");
   expect(onleave).toHaveBeenCalledTimes(1);
 });

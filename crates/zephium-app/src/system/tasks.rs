@@ -3,7 +3,7 @@ use zephium_core::{
     areas::AreaRules,
     capture::{self, CaptureAgent, CaptureCatalog, CaptureContext, CaptureReading, HomeCandidate},
     ids::{ResourceId, SpaceId},
-    ports::store::{SystemStoreCall, SystemStoreReply},
+    ports::store::{SystemStoreCall, SystemStoreReply, TaskCommit, TaskStoreCall, TaskWrite},
     projects::ProjectSummary,
     resources::*,
     tasks::reducer::{self, Actor, BoundSession, TaskChange, TaskSnapshot},
@@ -23,7 +23,18 @@ impl Authority<'_> {
     }
 }
 
+fn project_agents_off(row: &mut TaskRow) {
+    if row.owner != TaskOwner::You {
+        row.next_action = Some("Agents are off".into());
+        row.live = None;
+    }
+}
+
 impl ProfileSystem<'_> {
+    pub(super) fn agents_enabled(&self) -> bool {
+        zephium_core::preferences::ai_enabled(|key| self.store.app_setting(key))
+    }
+
     pub fn resource_call(
         &self,
         call: ResourceCall,
@@ -76,6 +87,26 @@ impl ProfileSystem<'_> {
                 return done(response);
             }
         }
+        let done: ResourceDone = if matches!(
+            call,
+            ResourceCall::GetTask { .. } | ResourceCall::ListTasks { .. }
+        ) && !self.agents_enabled()
+        {
+            Box::new(move |mut response| {
+                match &mut response {
+                    ResourceResponse::TaskPage(page) => {
+                        for row in page.sections.iter_mut().flat_map(|s| &mut s.rows) {
+                            project_agents_off(row);
+                        }
+                    }
+                    ResourceResponse::TaskDetail { detail } => project_agents_off(&mut detail.row),
+                    _ => {}
+                }
+                done(response);
+            })
+        } else {
+            done
+        };
         self.store.resource_call(self.profile, call, done);
     }
 
@@ -146,7 +177,12 @@ impl ProfileSystem<'_> {
 
     pub fn detail(&self, id: &str) -> Result<Box<zephium_core::tasks::TaskDetail>, ResourceError> {
         match self.resource(ResourceCall::GetTask { id: id.into() })? {
-            ResourceResponse::TaskDetail { detail } => Ok(detail),
+            ResourceResponse::TaskDetail { mut detail } => {
+                if !self.agents_enabled() {
+                    project_agents_off(&mut detail.row);
+                }
+                Ok(detail)
+            }
             _ => Err(ResourceError::Unavailable),
         }
     }
@@ -177,8 +213,39 @@ impl ProfileSystem<'_> {
         let ResourceCall::Mutate { command } = call else {
             unreachable!()
         };
-        let mut command = *command;
+        let original = *command;
+        let mut command = original.clone();
         let tasks_enabled = self.tasks_enabled();
+        let target = match &command.intent {
+            UpdateTask { id, .. }
+            | CompleteTask { id, .. }
+            | Trash { id, .. }
+            | Restore { id, .. } => Some(id),
+            StartAgent { task }
+            | StopAgent { task }
+            | Comment { task, .. }
+            | Link { task, .. }
+            | Unlink { task, .. }
+            | PromoteStep { task, .. } => Some(task),
+            _ => None,
+        };
+        if let Actor::AgentBound { session } = &authority.actor {
+            if !authority.bound.as_ref().is_some_and(|b| {
+                b.session == session && target.and_then(|s| ResourceId::parse(s)) == Some(b.home)
+            }) {
+                return Err(ResourceError::NotYourTask);
+            }
+        }
+        let task_command = matches!(&command.intent, CaptureTask { .. } | CreateTasks { .. })
+            || matches!(&command.intent,Create{draft} if draft.kind()==ResourceKind::Task)
+            || target.is_some();
+        if task_command && tasks_enabled {
+            if let SystemStoreReply::Resource(response) =
+                self.task_store(TaskStoreCall::Receipt(Box::new(original.clone())))?
+            {
+                return Ok(*response);
+            }
+        }
         if let CaptureTask {
             text,
             today,
@@ -245,7 +312,9 @@ impl ProfileSystem<'_> {
                     },
                     Link { url, title, .. } => TaskChange::Link(zephium_core::tasks::TaskLink {
                         id: ResourceId::generate(),
-                        kind: if zephium_core::github::parse(url).is_some() {
+                        kind: if std::path::Path::new(url).is_absolute() {
+                            zephium_core::tasks::LinkKind::File
+                        } else if zephium_core::github::parse(url).is_some() {
                             zephium_core::tasks::LinkKind::Github
                         } else {
                             zephium_core::tasks::LinkKind::Page
@@ -284,6 +353,7 @@ impl ProfileSystem<'_> {
                     return Err(ResourceError::Invalid);
                 }
                 if let CreateTasks { drafts, .. } = &command.intent {
+                    let mut writes = Vec::with_capacity(drafts.len());
                     for draft in drafts {
                         let outcome = self.reduce(
                             ResourceId::generate(),
@@ -295,12 +365,52 @@ impl ProfileSystem<'_> {
                             },
                             tasks_enabled,
                         )?;
-                        check_effects(&outcome)?;
+                        writes.push(task_write(None, outcome));
                     }
+                    return self.commit(TaskCommit {
+                        command: Some(original),
+                        writes,
+                        claim: None,
+                        answer: None,
+                    });
                 }
-                if let Trash { id, .. } | Restore { id, .. } = &command.intent {
-                    if !tasks_enabled && self.record(id)?.draft.kind() == ResourceKind::Task {
-                        return Err(ResourceError::TasksOff);
+                if let Trash {
+                    id,
+                    expected_revision,
+                }
+                | Restore {
+                    id,
+                    expected_revision,
+                } = &command.intent
+                {
+                    let r = self.record(id)?;
+                    if r.draft.kind() == ResourceKind::Task {
+                        if !tasks_enabled {
+                            return Err(ResourceError::TasksOff);
+                        }
+                        if r.revision != *expected_revision {
+                            return Err(ResourceError::Conflict);
+                        }
+                        {
+                            let id = ResourceId::parse(id).ok_or(ResourceError::Invalid)?;
+                            let outcome = self.reduce(
+                                id,
+                                r.draft,
+                                if matches!(command.intent, Trash { .. }) {
+                                    TaskChange::Trash
+                                } else {
+                                    TaskChange::Restore
+                                },
+                                authority,
+                                true,
+                            )?;
+                            return self.commit(TaskCommit {
+                                command: Some(original),
+                                writes: vec![task_write(Some(r.revision), outcome)],
+                                claim: None,
+                                answer: None,
+                            });
+                        }
                     }
                 }
                 return self.resource(ResourceCall::Mutate {
@@ -313,36 +423,39 @@ impl ProfileSystem<'_> {
             None => ResourceId::generate(),
         };
         let outcome = self.reduce(id, draft, change, authority, tasks_enabled)?;
-        check_effects(&outcome)?;
-        if let Create { draft } = &mut command.intent {
-            *draft = outcome.next.draft.clone();
-        }
-        if matches!(command.intent, UpdateTask { .. } | CompleteTask { .. }) {
-            let r = record.ok_or(ResourceError::NotFound)?;
-            command.intent = Replace {
-                id: r.id,
-                expected_revision: r.revision,
-                draft: outcome.next.draft,
-            };
-        }
-        let response = self.resource(ResourceCall::Mutate {
-            command: Box::new(command),
-        })?;
-        if let ResourceResponse::Applied { record, .. } = &response {
-            for effect in outcome.effects {
-                if let reducer::TaskEffect::Event(mut event) = effect {
-                    if let zephium_core::tasks::SystemEvent::TaskCreated { task, .. } = &mut event {
-                        *task =
-                            ResourceId::parse(&record.id).ok_or(ResourceError::OutcomeUnknown)?;
-                    }
-                    super::events::EVENTS.publish(self.profile, event);
-                }
-            }
-        }
-        Ok(response)
+        self.commit(TaskCommit {
+            command: Some(original),
+            writes: vec![task_write(record.map(|r| r.revision), outcome)],
+            claim: None,
+            answer: None,
+        })
     }
 
-    fn reduce(
+    pub(super) fn task_store(
+        &self,
+        call: TaskStoreCall,
+    ) -> Result<SystemStoreReply, ResourceError> {
+        self.system(SystemStoreCall::Tasks(call))
+    }
+
+    pub(super) fn commit(&self, commit: TaskCommit) -> Result<ResourceResponse, ResourceError> {
+        match self.task_store(TaskStoreCall::Commit(Box::new(commit)))? {
+            SystemStoreReply::Committed(response, events) => {
+                if events.is_empty() {
+                    super::events::EVENTS.tasks_changed(self.profile);
+                }
+                for event in events {
+                    super::events::EVENTS.publish(self.profile, event);
+                }
+                super::coordinator::wake();
+                Ok(*response)
+            }
+            SystemStoreReply::Resource(response) => Ok(*response),
+            _ => Err(ResourceError::Unavailable),
+        }
+    }
+
+    pub(super) fn reduce(
         &self,
         id: ResourceId,
         draft: ResourceDraft,
@@ -367,12 +480,25 @@ impl ProfileSystem<'_> {
             default_agent: settings.as_ref().and_then(|s| s.default_agent.as_ref()),
             local_instant: &super::reminders::local_instant,
         };
+        let github = if matches!(
+            &change,
+            TaskChange::Fields { .. }
+                | TaskChange::Complete
+                | TaskChange::Link(_)
+                | TaskChange::Comment {
+                    on_github: true,
+                    ..
+                }
+        ) {
+            let SystemStoreReply::Links(links) = self.task_store(TaskStoreCall::Links(id))? else {
+                return Err(ResourceError::Unavailable);
+            };
+            links
+        } else {
+            vec![]
+        };
         Ok(reducer::apply(
-            &TaskSnapshot {
-                id,
-                draft,
-                github: vec![],
-            },
+            &TaskSnapshot { id, draft, github },
             change,
             authority.actor,
             &context,
@@ -380,29 +506,33 @@ impl ProfileSystem<'_> {
     }
 }
 
-fn check_effects(outcome: &reducer::Outcome) -> Result<(), ResourceError> {
-    use reducer::TaskEffect;
-    use zephium_core::tasks::{ActivityActor, ActivityKind};
-    if outcome.deferred()
-        || outcome.activity.iter().any(|a| {
-            a.actor != ActivityActor::You
-                || matches!(a.kind, ActivityKind::CompletedOccurrence { .. })
-        })
-    {
-        return Err(ResourceError::Unavailable);
-    }
-    let has_reminders = matches!(&outcome.next.draft.content,ResourceContent::Task{reminders,..} if !reminders.is_empty());
-    for effect in &outcome.effects {
-        match effect {
-            TaskEffect::Event(_)
-            | TaskEffect::Disarm
-            | TaskEffect::AddLink(_)
-            | TaskEffect::RemoveLink(_) => (),
-            TaskEffect::ScheduleReminders if !has_reminders => (),
-            _ => return Err(ResourceError::Unavailable),
+pub(super) fn task_write(expected: Option<String>, outcome: reducer::Outcome) -> TaskWrite {
+    let reminder = match &outcome.next.draft.content {
+        ResourceContent::Task {
+            reminders,
+            due_date,
+            due_time,
+            completed: false,
+            ..
+        } if outcome
+            .effects
+            .contains(&reducer::TaskEffect::ScheduleReminders) =>
+        {
+            super::reminders::next(
+                reminders,
+                due_date.as_deref().and_then(|d| d.parse().ok()),
+                due_time.as_deref(),
+                now().saturating_sub(1),
+            )
         }
+        _ => None,
+    };
+    TaskWrite {
+        expected,
+        outcome,
+        reminder,
+        finished_turn: None,
     }
-    Ok(())
 }
 
 pub fn capture_draft(

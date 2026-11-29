@@ -27,8 +27,7 @@
   const PREVIEWS = COLUMNS * (ROWS + 1);
 
   // Native names the desk a page belongs to, where it has one.
-  type Entry = TabSwitcherEntry & { desk_name?: string | null };
-  const under = (entry: Entry) => entry.desk_name || entry.url_host;
+  const under = (entry: TabSwitcherEntry) => entry.desk_name || entry.url_host;
 
   // A card with no picture yet is its site's mark on a plate tinted by it,
   // never blank. The tint is the mark's own colour, read once per raster.

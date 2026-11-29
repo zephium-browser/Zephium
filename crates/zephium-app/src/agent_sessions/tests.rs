@@ -363,7 +363,11 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
             .unwrap()
             .session;
     let row = f.s.record(f.owner, &id).unwrap();
-    assert!(WorkAreaId::parse(&row.desk_area).is_some());
+    assert!(row
+        .desk_area
+        .as_deref()
+        .and_then(WorkAreaId::parse)
+        .is_some());
     assert_eq!(row.title, "🦀".repeat(80));
 }
 
@@ -1001,7 +1005,11 @@ async fn task_start_requires_folder_trust_and_binds_grant_without_opening_a_desk
     let id = start().await.unwrap();
     let row = f.s.record(f.owner, &id).unwrap();
     assert_eq!(row.home_task, Some(home.to_string()));
-    assert!(WorkAreaId::parse(&row.desk_area).is_none());
+    assert!(row
+        .desk_area
+        .as_deref()
+        .and_then(WorkAreaId::parse)
+        .is_none());
     assert_eq!(Path::new(&row.folder), path);
     let grants = issuer.grants.lock().unwrap();
     let scopes = &grants[&GrantId(id)];
@@ -1010,4 +1018,497 @@ async fn task_start_requires_folder_trust_and_binds_grant_without_opening_a_desk
         zephium_control::Scope::TasksWrite,
         Some(&f.area.to_string())
     ));
+}
+
+#[tokio::test]
+async fn task_worker_picks_up_folds_confirms_and_finishes_once() {
+    use crate::system::{coordinator, events, tasks::Authority, ProfileSystem};
+    use zephium_core::{
+        areas::{AreaConnections, AreaField, FolderConnection, RepoConnection},
+        inbox::{InboxId, InboxKind},
+        resources::{
+            ResourceCommand, ResourceIntent, ResourceResponse, TaskField, TaskOwner, TaskState,
+        },
+        tasks::{AgentProviderKind, TaskAgent},
+    };
+    for review in [false, true] {
+        let f = Fixture::new();
+        let store: crate::SharedStore = f.s.store.clone();
+        let sys = ProfileSystem {
+            profile: f.owner.profile,
+            store: &store,
+        };
+        let task = f.desk.1;
+        let path = f.dir.path().canonicalize().unwrap();
+        let folder = ResourceId::generate();
+        let settings = sys.area(f.owner.space).unwrap();
+        let mut rules = settings.rules;
+        rules.review_finished = review;
+        sys.update_area(
+            f.owner.space,
+            settings.revision,
+            vec![
+                AreaField::Rules(rules),
+                AreaField::Connections(AreaConnections {
+                    repos: vec![RepoConnection {
+                        id: ResourceId::generate(),
+                        owner: "org".into(),
+                        repo: "project".into(),
+                    }],
+                    folders: vec![FolderConnection {
+                        id: folder,
+                        path: path.to_str().unwrap().into(),
+                        name: "Build".into(),
+                    }],
+                }),
+            ],
+        )
+        .unwrap();
+        f.trust();
+        sys.admit(
+            ResourceCommand {
+                version: 1,
+                request_id: new_id(),
+                intent: ResourceIntent::UpdateTask {
+                    id: task.to_string(),
+                    expect: vec![],
+                    set: vec![TaskField::Owner {
+                        owner: TaskOwner::Agent,
+                        agent: Some(TaskAgent {
+                            provider: AgentProviderKind::Codex,
+                            acp_agent: None,
+                            model: None,
+                            folder: Some(folder),
+                        }),
+                    }],
+                },
+            },
+            Authority::person(),
+            &[],
+        )
+        .unwrap();
+        let mut events = events::EVENTS.subscribe();
+        let controls = Arc::new(crate::control::ControlNeeds::new(|_| {}));
+        let (profiles, rx) = tokio::sync::watch::channel(
+            vec![coordinator::WorkerProfile {
+                profile: f.owner.profile,
+                areas: vec![(f.owner.space, "Build".into())],
+            }]
+            .into(),
+        );
+        let (settled, mut settlement) = tokio::sync::mpsc::unbounded_channel();
+        let worker = tokio::spawn(coordinator::run(
+            store.clone(),
+            f.s.clone(),
+            controls.clone(),
+            rx,
+            None,
+            |_, _, _| panic!("no reminder"),
+            move |_, op| match op {
+                coordinator::Settlement::Receipt(op) => settled.send(op).unwrap(),
+                coordinator::Settlement::Operation(_) => panic!("unexpected shell operation"),
+            },
+        ));
+        wait_for_state(&mut events, task, TaskState::Running).await;
+        let id = sys.detail(&task.to_string()).unwrap().sessions[0]
+            .session
+            .clone();
+        assert_eq!(
+            f.s.sessions(f.owner)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.tile.session == id)
+                .unwrap()
+                .tile
+                .home_task,
+            Some(task)
+        );
+        let turn = TurnId("first".into());
+        f.s.apply(
+            &id,
+            SessionEvent::State(State::Working { turn: turn.clone() }),
+        )
+        .unwrap();
+        let confirm = controls
+            .confirm_for_task(
+                f.owner.profile,
+                new_id(),
+                zephium_ipc::control::ControlConfirmV1 {
+                    id: new_id(),
+                    client_label: "Tool".into(),
+                    action_label: "Confirm".into(),
+                    detail: "Apply?".into(),
+                    danger: false,
+                    created_at: now(),
+                },
+                Some((f.owner.space, task)),
+            )
+            .unwrap();
+        wait_for_state(&mut events, task, TaskState::NeedsYou).await;
+        controls.expire(std::time::Instant::now() + Duration::from_secs(3600));
+        assert!(confirm.await.is_err());
+        wait_for_state(&mut events, task, TaskState::Running).await;
+        let repo = if review { "project" } else { "unconnected" };
+        f.s.apply(&id, SessionEvent::Item(Item {
+            id: ItemId("message".into()), turn: turn.clone(), seq: 8, rev: 1, status: ItemStatus::Done,
+            body: ItemBody::Agent { markdown: format!("Work finished.\n\n- First follow-up\n- Second follow-up\nhttps://github.com/elsewhere/unconnected/pull/1\n[Pull request](https://github.com/org/{repo}/pull/5)") },
+        })).unwrap();
+        f.s.apply(
+            &id,
+            SessionEvent::TurnEnded {
+                turn: turn.clone(),
+                outcome: TurnOutcome::Completed,
+            },
+        )
+        .unwrap();
+        f.s.apply(&id, SessionEvent::State(State::Ready { awake: true }))
+            .unwrap();
+        wait_for_state(
+            &mut events,
+            task,
+            if review {
+                TaskState::NeedsYou
+            } else {
+                TaskState::Done
+            },
+        )
+        .await;
+        f.s.apply(&id, SessionEvent::State(State::Ready { awake: true }))
+            .unwrap();
+        let counts = sys.inbox_counts().unwrap();
+        assert_eq!((counts.results, counts.needs_you), (1, u32::from(review)));
+        let result = sys
+            .inbox_items(Some(InboxKind::Result), None, 10)
+            .unwrap()
+            .0
+            .remove(0);
+        assert!(result.detail.starts_with("Work finished."));
+        assert_eq!(
+            result
+                .detail
+                .contains("https://github.com/org/project/pull/5"),
+            review
+        );
+        assert_eq!(
+            sys.detail(&task.to_string()).unwrap().github.len(),
+            usize::from(review)
+        );
+        assert!(result.options.iter().any(|o| o.id == "make_tasks"));
+        if review {
+            let item = sys
+                .inbox_items(Some(InboxKind::NeedsYou), None, 10)
+                .unwrap()
+                .0
+                .remove(0);
+            let InboxId::Durable(key) = item.id else {
+                panic!("durable decision")
+            };
+            let pending = sys.durable_answer(key, &item.generation, "accept", false);
+            assert!(pending.is_ok());
+            f.s.apply(&id, SessionEvent::State(State::Stopped(StopReason::Person)))
+                .unwrap();
+            wait_for_state(&mut events, task, TaskState::Done).await;
+            assert_eq!(sys.inbox_counts().unwrap().needs_you, 0);
+        } else {
+            let record = sys.record(&task.to_string()).unwrap();
+            let cmd = ResourceCommand {
+                version: 1,
+                request_id: new_id(),
+                intent: ResourceIntent::Trash {
+                    id: record.id,
+                    expected_revision: record.revision,
+                },
+            };
+            assert!(matches!(
+                sys.admit(cmd.clone(), Authority::person(), &[]).unwrap(),
+                ResourceResponse::Deferred { .. }
+            ));
+            assert!(!sys.record(&task.to_string()).unwrap().trashed);
+            f.s.apply(&id, SessionEvent::State(State::Stopped(StopReason::Person)))
+                .unwrap();
+            let disposition = tokio::time::timeout(Duration::from_secs(8), settlement.recv())
+                .await
+                .expect("the coordinator settled the trash request")
+                .unwrap();
+            assert_eq!(disposition.operation_id, cmd.request_id);
+            assert_eq!(disposition.outcome, zephium_ipc::OperationOutcome::Applied);
+            assert!(
+                matches!(sys.admit(cmd,Authority::person(),&[]).unwrap(),ResourceResponse::Applied{record,..} if record.trashed)
+            );
+        }
+        drop(profiles);
+        worker.await.unwrap().unwrap();
+        f.s.shutdown().await;
+    }
+}
+
+async fn wait_for_state(
+    events: &mut crate::system::events::Subscription,
+    task: ResourceId,
+    status: zephium_core::tasks::TaskState,
+) {
+    tokio::time::timeout(Duration::from_secs(8),async {
+        loop {
+            if matches!(events.recv().await,Some((_,zephium_core::tasks::SystemEvent::TaskStateChanged{task:id,to,..})) if id==task && to==status){break}
+        }
+    }).await.expect("worker committed the expected state");
+}
+
+#[tokio::test]
+async fn task_worker_caps_concurrent_starts_and_disarms_the_queue_when_agents_turn_off() {
+    use crate::system::{coordinator, events, tasks::Authority, ProfileSystem};
+    use zephium_core::{
+        ports::store::{SystemStoreCall, SystemStoreReply, TaskClock, TaskStoreCall},
+        resources::*,
+        tasks::{AgentProviderKind, SystemEvent},
+    };
+    let f = Fixture::new();
+    let store: crate::SharedStore = f.s.store.clone();
+    let sys = ProfileSystem {
+        store: &store,
+        profile: f.owner.profile,
+    };
+    let original = sys.record(&f.desk.1.to_string()).unwrap();
+    let mut tasks = vec![];
+    for priority in [
+        TaskPriority::Low,
+        TaskPriority::High,
+        TaskPriority::Urgent,
+        TaskPriority::Medium,
+    ] {
+        let mut draft = original.draft.clone();
+        let ResourceContent::Task {
+            owner,
+            agent,
+            details,
+            ..
+        } = &mut draft.content
+        else {
+            unreachable!()
+        };
+        *owner = TaskOwner::Agent;
+        *agent = Some(TaskAgent {
+            provider: AgentProviderKind::Codex,
+            acp_agent: None,
+            model: None,
+            folder: None,
+        });
+        details.priority = priority;
+        let cmd = ResourceCommand {
+            version: 1,
+            request_id: new_id(),
+            intent: ResourceIntent::Create { draft },
+        };
+        let ResourceResponse::Applied { record, .. } =
+            sys.admit(cmd, Authority::person(), &[]).unwrap()
+        else {
+            unreachable!()
+        };
+        tasks.push(ResourceId::parse(&record.id).unwrap());
+    }
+    let mut events = events::EVENTS.subscribe();
+    let (profiles, rx) = tokio::sync::watch::channel(
+        vec![coordinator::WorkerProfile {
+            profile: f.owner.profile,
+            areas: vec![(f.owner.space, "Home".into())],
+        }]
+        .into(),
+    );
+    let worker = tokio::spawn(coordinator::run(
+        store.clone(),
+        f.s.clone(),
+        Arc::new(crate::control::ControlNeeds::new(|_| {})),
+        rx,
+        Some(f.dir.path().canonicalize().unwrap()),
+        |_, _, _| {},
+        |_, _| {},
+    ));
+    for target in [tasks[2], tasks[1], tasks[3]] {
+        let started = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some((
+                    _,
+                    SystemEvent::TaskStateChanged {
+                        task,
+                        to: TaskState::Running,
+                        ..
+                    },
+                )) = events.recv().await
+                {
+                    break task;
+                }
+            }
+        })
+        .await
+        .expect("coordinator started a task");
+        assert_eq!(started, target);
+    }
+    assert_eq!(f.s.coordinated_count(f.owner.profile), 3);
+    let waiting = sys.detail(&tasks[0].to_string()).unwrap();
+    assert!(waiting.sessions.is_empty());
+    assert_eq!(waiting.row.live.unwrap().state, AgentPhase::Planning);
+    assert_eq!(
+        waiting.row.next_action.as_deref(),
+        Some("Starts when an agent is free")
+    );
+    assert!(store.set_app_setting("ai.enabled".into(), "false".into()));
+    assert_eq!(
+        sys.detail(&tasks[0].to_string())
+            .unwrap()
+            .row
+            .next_action
+            .as_deref(),
+        Some("Agents are off")
+    );
+    coordinator::wake();
+    tokio::task::yield_now().await;
+    drop(profiles);
+    worker.await.unwrap().unwrap();
+    assert!(matches!(
+        sys.system(SystemStoreCall::Tasks(TaskStoreCall::Earliest(
+            TaskClock::Pickup
+        ))),
+        Ok(SystemStoreReply::Earliest(None))
+    ));
+    f.s.shutdown().await;
+}
+
+#[tokio::test]
+async fn area_trash_waits_for_the_home_session_before_disposing_any_task() {
+    use crate::system::{area_stops, coordinator, events, ProfileSystem};
+    use zephium_core::{areas::AreaDisposal, resources::TaskState};
+
+    let f = Fixture::new();
+    f.trust();
+    let mut events = events::EVENTS.subscribe();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    f.s.apply(
+        &id,
+        SessionEvent::State(State::Working {
+            turn: TurnId("work".into()),
+        }),
+    )
+    .unwrap();
+    let profile = f.owner.profile;
+    let area = f.owner.space;
+    let store: crate::SharedStore = f.s.store.clone();
+    let sys = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let (profiles, rx) = tokio::sync::watch::channel(
+        vec![coordinator::WorkerProfile {
+            profile,
+            areas: vec![(area, "Home".into())],
+        }]
+        .into(),
+    );
+    let worker = tokio::spawn(coordinator::run(
+        store.clone(),
+        f.s.clone(),
+        Arc::new(crate::control::ControlNeeds::new(|_| {})),
+        rx,
+        None,
+        |_, _, _| {},
+        |_, _| {},
+    ));
+    wait_for_state(&mut events, f.desk.1, TaskState::Running).await;
+    let sessions = sys.try_dispose(area, AreaDisposal::Trash).unwrap();
+    assert_eq!(sessions, [(area, id.clone())]);
+    let (done, received) = tokio::sync::oneshot::channel();
+    let copy = store.clone();
+    assert!(area_stops::submit(area_stops::AreaStop {
+        profile,
+        sessions,
+        operation: None,
+        resume: Box::new(move || done
+            .send(
+                ProfileSystem {
+                    store: &copy,
+                    profile
+                }
+                .dispose(area, AreaDisposal::Trash)
+            )
+            .is_ok()),
+    }));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while f.s.live_state(f.owner, &id) != Some(State::Stopping) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the coordinator requested a stop");
+    assert!(!sys.record(&f.desk.1.to_string()).unwrap().trashed);
+    f.s.apply(&id, SessionEvent::State(State::Stopped(StopReason::Person)))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), received)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(sys.record(&f.desk.1.to_string()).unwrap().trashed);
+    drop(profiles);
+    worker.await.unwrap().unwrap();
+    f.s.shutdown().await;
+}
+
+#[test]
+fn idle_coordinator_parks_until_an_external_wake_and_observes_retirement() {
+    use crate::system::coordinator::{self, Roster, WorkerProfile};
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    // An idle coordinator must also work on an executor without a timer driver.
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let f = Fixture::new();
+            let (profiles, rx) = tokio::sync::watch::channel(Arc::from([WorkerProfile {
+                profile: f.owner.profile,
+                areas: vec![(f.owner.space, "Home".into())],
+            }]));
+            let (roster, observed) = Roster::watched(rx);
+            let mut worker = Box::pin(coordinator::run(
+                f.s.store.clone(),
+                f.s.clone(),
+                Arc::new(crate::control::ControlNeeds::new(|_| {})),
+                roster,
+                None,
+                |_, _, _| panic!("unexpected reminder"),
+                |_, _| panic!("unexpected settlement"),
+            ));
+            let wakes = Arc::new(Wakes::default());
+            let waker = Waker::from(wakes.clone());
+            assert!(worker
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(observed.borrow()[0].profile, f.owner.profile);
+            for _ in 0..32 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+            coordinator::wake();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            profiles.send_replace(Arc::from([]));
+            assert!(worker
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert!(observed.borrow().is_empty());
+            drop(profiles);
+            assert!(worker.await.is_ok());
+        });
 }

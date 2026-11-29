@@ -36,12 +36,10 @@ vi.mock("$shared/ipc/bindings", async () => {
     homeOpenResults: call("results"),
     homeFocusSearch: call("focus"),
     homeForgetSearch: call("forget"),
-    ...({
-      homeOpenTargetBehind: call("behind"),
-      homeMapRead: call("read"),
-      homeMapReadingImage: call("image", null),
-      homeKeepDestination: call("keep"),
-    } as object),
+    homeOpenTargetBehind: call("behind"),
+    homeMapRead: call("read"),
+    homeMapReadingImage: call("image", null),
+    homeKeepDestination: call("keep", { kind: "applied" }),
   });
 });
 vi.mock("$domain/operations", async (actual) => ({
@@ -107,7 +105,7 @@ const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
   });
 
 test("destinations draw their states and screen reader names", async () => {
-  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
   const lead = stop(d("noaa"))!;
   expect(lead.classList.contains("lead")).toBe(true);
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
@@ -192,7 +190,7 @@ test("a quick look that cannot be read says so and still opens the page", async 
 });
 
 test("an open destination comes to the front instead of opening twice", async () => {
-  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
   stop(d("noaa"))!.click();
   await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
   expect(named("open")).toHaveLength(0);

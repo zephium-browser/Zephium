@@ -999,6 +999,9 @@ impl Shell {
                 OperationReason::StoreAdmissionRejected,
             );
         }
+        if matches!(key.as_str(), "ai.enabled" | "tasks.enabled") {
+            crate::system::coordinator::wake();
+        }
         if key == "search.shortcuts" {
             self.search.shortcuts =
                 zephium_core::search::ShortcutRegistry::from_setting(&value).unwrap_or_default();

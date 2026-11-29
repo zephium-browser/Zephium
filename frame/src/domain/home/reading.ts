@@ -1,6 +1,6 @@
 import { addressShaped, fitDate } from "./admit-map";
 import { clean, MAX_LABEL, MAX_TEXT } from "./model";
-import type { MapBlock, MapReading, MapRun } from "./wire";
+import type { MapBlock, MapReading, MapRun } from "$shared/ipc/bindings";
 
 export type Run = {
   text: string;

@@ -1876,6 +1876,7 @@ struct OperationLedger {
 #[derive(Default)]
 struct OperationLedgerInner {
     entries: HashMap<String, OperationRecord>,
+    receipts: HashMap<String, system::receipts::Entry>,
     order: VecDeque<String>,
 }
 
@@ -1986,6 +1987,7 @@ impl OperationLedger {
             return false;
         }
         inner.entries.remove(operation_id);
+        inner.receipts.remove(operation_id);
         inner.order.retain(|candidate| candidate != operation_id);
         true
     }
@@ -5191,11 +5193,25 @@ async fn resource_call(
         }
     }
     let (send, receive) = tokio::sync::oneshot::channel();
+    let requested_reminder = system::requests_reminder(&call);
+    let reservation = match system::receipts::for_resource(&app, expected_profile, &call) {
+        Ok(r) => r,
+        Err(e) => return failed(e),
+    };
     let event_app = app.clone();
     if !shell.dispatch(Command::ResourceCall {
         expected_profile,
         call: Arc::new(call),
-        done: zephium_app::ResourceCompletion::new(move |reply| {
+        done: zephium_app::ResourceCompletion::new(move |mut reply| {
+            system::receipts::project_resource(reservation.as_ref(), &mut reply);
+            if requested_reminder
+                && matches!(
+                    reply.response,
+                    ResourceResponse::Applied { .. } | ResourceResponse::TasksCreated { .. }
+                )
+            {
+                focus_alerts::ask_to_notify();
+            }
             let changed = match &reply.response {
                 ResourceResponse::Applied { record, .. } => {
                     use zephium_core::resources::ResourceKind;
@@ -8208,7 +8224,8 @@ fn finish_browser_setup(
                 diagnostic!("operation: rejected duplicate or unreserved actor disposition");
             }
         }
-        Projection::Profiles(view) => {
+        Projection::Profiles(view, areas) => {
+            system::profiles(&emit_handle, &view, areas);
             control::profiles(&emit_handle, &view);
             #[cfg(feature = "adblock-qa")]
             blocker_bench::profiles(&view);
@@ -8311,7 +8328,8 @@ fn finish_browser_setup(
     });
     let cleanup_app = app.clone();
     let profile_cleanup = zephium_app::profile_cleanup::CleanupWorker::start(move |profile| {
-        if !agent_sessions::retire(&cleanup_app, profile) {
+        if !system::retire(&cleanup_app, profile) || !agent_sessions::retire(&cleanup_app, profile)
+        {
             return false;
         }
         #[cfg(feature = "work-product")]

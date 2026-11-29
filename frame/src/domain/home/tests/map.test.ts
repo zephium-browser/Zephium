@@ -15,12 +15,12 @@ import { mapSearch } from "../admit-map";
 import { EMPTY_MAP, fold, replay } from "../fold";
 import { MAX_DESTINATIONS, MAX_FACTS, MAX_SUBPAGES, type MapSearch } from "../model";
 import { admitReading, READING } from "../reading";
-import type { HomeSearchV2, MapBlock } from "../wire";
+import type { HomeSearchV1_Serialize, MapBlock } from "$shared/ipc/bindings";
 
 admitMapsWith(mapSearch);
 const NOW = Date.now();
 const TABS = new Map(["t1", "t2"].map((id) => [id, tab(id, id)]));
-const drawn = (wire: HomeSearchV2) =>
+const drawn = (wire: HomeSearchV1_Serialize) =>
   fromSnapshot(snapshot([wire]), { tabs: TABS }, NOW).today.entries[0] as MapSearch;
 
 describe("map search admission", () => {
@@ -132,18 +132,29 @@ describe("map search admission", () => {
 
   it("joins opened pages to their destination and its subpages", () => {
     const pages = [
-      opened("noaa", "NOAA", "noaa.gov", "t1", null),
-      opened("noaa:s2", "Causes", "noaa.gov", "t2", null),
+      opened("noaa", "NOAA", "noaa.gov", "t1"),
+      opened("noaa-s2", "Causes", "noaa.gov", "t2"),
     ];
     const one = drawn(mapSearchWire({ list: TIDES, pages })).destinations[0]!;
     expect(one.opened).toEqual({ tab: "t1" });
     expect(one.subs.get("s2")).toBe("t2");
   });
 
+  it("leaves pages whose rows name no destination of the map unjoined", () => {
+    const pages = [
+      opened("ghost", "Ghost", "ghost.example", "t1"),
+      opened("ghost-s2", "Ghost", "ghost.example", "t2"),
+      opened("noaa", "NOAA", "noaa.gov", "t1", 1),
+    ];
+    const search = drawn(mapSearchWire({ list: TIDES, pages }));
+    expect(search.destinations.every((one) => !one.opened && !one.subs.size)).toBe(true);
+    expect(search.pages.some((one) => one.from?.kind === "destination")).toBe(false);
+  });
+
   it("takes marks by destination id and only well-formed colours", () => {
     const marks = {
-      [TIDES[0]!.id]: { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
-      [TIDES[1]!.id]: { colour: "red" },
+      britannica: { colour: "red" },
+      noaa: { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
     };
     const [first, second] = drawn(mapSearchWire({ list: TIDES.slice(0, 2), marks })).destinations;
     expect(first!.colour).toBe("#1a2b3c");

@@ -136,7 +136,7 @@ impl InboxCallV1 {
                 item,
                 generation,
                 option,
-            } => item.validate() && valid_key(generation, 256) && valid_key(option, 128),
+            } => item.validate() && valid_generation(item, generation) && valid_key(option, 128),
             Self::Preview { line, scope, .. } => {
                 !line.trim().is_empty()
                     && line.len() <= 500
@@ -151,7 +151,7 @@ impl InboxCallV1 {
                 let mut items = BTreeSet::new();
                 let mut revisions = BTreeSet::new();
                 generations.iter().all(|(id, generation)| {
-                    id.validate() && valid_key(generation, 256) && revisions.insert(id)
+                    id.validate() && valid_generation(id, generation) && revisions.insert(id)
                 }) && plan.apply.iter().all(|(id, option)| {
                     revisions.contains(id) && items.insert(id) && valid_key(option, 128)
                 }) && plan
@@ -162,6 +162,13 @@ impl InboxCallV1 {
             }
             Self::Dismiss { items } => !items.is_empty() && valid_items(items),
         }
+    }
+}
+
+fn valid_generation(item: &InboxId, generation: &str) -> bool {
+    match item {
+        InboxId::Durable(_) => zephium_core::resources::revision(generation).is_some(),
+        _ => valid_key(generation, 256),
     }
 }
 
@@ -255,6 +262,18 @@ pub enum GithubCallV1 {
     PollDevice {
         flow: ResourceId,
     },
+    CancelDevice {
+        flow: ResourceId,
+    },
+    MarkRead {
+        thread: String,
+    },
+    Merge {
+        item: ResourceId,
+        generation: String,
+        option: OptionId,
+        method: GithubMergeMethodV1,
+    },
     ImportGh,
     Disconnect,
     Refresh {
@@ -264,6 +283,33 @@ pub enum GithubCallV1 {
         link: ResourceId,
         keep: GithubKeepV1,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubMergeMethodV1 {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl GithubCallV1 {
+    pub fn validate(&self) -> bool {
+        match self {
+            Self::Merge {
+                item,
+                generation,
+                option,
+                ..
+            } => valid_generation(&InboxId::Durable(*item), generation) && valid_key(option, 128),
+            Self::MarkRead { thread } => {
+                !thread.is_empty()
+                    && thread.len() <= 64
+                    && thread.bytes().all(|b| b.is_ascii_digit())
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -316,6 +362,7 @@ pub enum GithubPausedReasonV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GithubErrorV1 {
     Github { error: GithubError },
+    NotConfigured,
     Pending,
     Expired,
     Declined,
@@ -465,6 +512,27 @@ mod tests {
             serde_json::to_value(InboxErrorV1::from(AnswerRefusal::Stale)).unwrap(),
             json!({"kind":"stale"})
         );
+    }
+
+    #[test]
+    fn durable_answers_and_notification_threads_require_valid_identifiers() {
+        for generation in ["", "0", "01", "-1", "1-2", "18446744073709551616"] {
+            assert!(!InboxCallV1::Answer {
+                item: InboxId::Durable(1.into()),
+                generation: generation.into(),
+                option: "start".into()
+            }
+            .validate());
+        }
+        for (thread, valid) in [
+            ("1".into(), true),
+            ("9".repeat(64), true),
+            ("9".repeat(65), false),
+            ("1/2".into(), false),
+            (String::new(), false),
+        ] {
+            assert_eq!(GithubCallV1::MarkRead { thread }.validate(), valid);
+        }
     }
 
     #[test]

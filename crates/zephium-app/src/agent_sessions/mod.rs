@@ -4,6 +4,8 @@ pub use attachments::AttachmentSource;
 mod control_port;
 mod pairs;
 mod projection;
+pub(crate) use projection::failure as task_failure;
+mod task_changes;
 
 pub use crate::ImportDestination as Scope;
 use std::{
@@ -115,6 +117,11 @@ struct Live {
     owner: Scope,
     row: Record,
     grant: Option<GrantId>,
+    completed_turn: Option<TurnId>,
+    settled_turn: Option<TurnId>,
+    result_summary: String,
+    result_list: bool,
+    result_prs: Vec<zephium_core::github::GithubItem>,
     coordinated: bool,
     caps: Capabilities,
     base: u64,
@@ -133,6 +140,11 @@ impl Live {
             row,
             base,
             grant,
+            completed_turn: None,
+            settled_turn: None,
+            result_summary: String::new(),
+            result_prs: Vec::new(),
+            result_list: false,
             coordinated: false,
             caps: Default::default(),
             needs: vec![],
@@ -147,6 +159,7 @@ impl Live {
 }
 #[derive(Default)]
 struct Book {
+    task_changes: HashMap<(ProfileId, ResourceId), Option<State>>,
     attachments: VecDeque<(Scope, AttachmentRef, AttachmentSource)>,
     live: HashMap<String, Live>,
     folders: VecDeque<(ProfileId, String, PathBuf)>,
@@ -182,6 +195,7 @@ enum StartSite {
         task: ResourceId,
         revision: String,
         rules_revision: u64,
+        claim: Option<ResourceId>,
     },
     Control,
 }
@@ -190,9 +204,6 @@ impl From<WorkAreaId> for StartSite {
         Self::Desk(area)
     }
 }
-
-// The original session table requires a 26-character desk column. This value cannot parse as a desk id.
-const NO_DESK: &str = "--------------------------";
 
 pub struct Start<A = WorkAreaId> {
     pub owner: Scope,
@@ -232,6 +243,7 @@ impl LaunchFailure {
 }
 
 struct PreparedStart {
+    pickup: Option<(String, u64, Option<ResourceId>)>,
     owner: Scope,
     row: Record,
     spec: StartSpec,
@@ -738,6 +750,15 @@ impl AgentSessions {
                 env_extra.push(("ANTHROPIC_API_KEY".into(), key));
             }
         }
+        let pickup = match &site {
+            StartSite::Pickup {
+                revision,
+                rules_revision,
+                claim,
+                ..
+            } => Some((revision.clone(), *rules_revision, *claim)),
+            _ => None,
+        };
         let (area, home) = match site {
             StartSite::Desk(area) => (Some(area), Some(self.desk.home(s.owner, area).await?)),
             StartSite::Task(task) => {
@@ -748,6 +769,7 @@ impl AgentSessions {
                 task,
                 revision,
                 rules_revision,
+                ..
             } => {
                 use zephium_core::ports::store::Store;
                 let store: crate::SharedStore = self.store.clone();
@@ -792,7 +814,7 @@ impl AgentSessions {
         let mut row = restart.unwrap_or_else(|| Record {
             id: new_id(),
             space: s.owner.space.to_string(),
-            desk_area: String::new(),
+            desk_area: None,
             home_task: home.map(|id| id.to_string()),
             provider: match &s.provider {
                 ProviderSel::Codex => "codex",
@@ -853,6 +875,7 @@ impl AgentSessions {
             Vec::new()
         };
         let prepared = PreparedStart {
+            pickup,
             owner: s.owner,
             row,
             draft,
@@ -897,7 +920,7 @@ impl AgentSessions {
         permit: Option<crate::control::StartPermit<'_>>,
     ) -> std::result::Result<StartReceipt, LaunchFailure> {
         let id = ready.row.id.clone();
-        ready.row.desk_area = area.map_or_else(|| NO_DESK.into(), |id| id.to_string());
+        ready.row.desk_area = area.map(|id| id.to_string());
         if let Some(p) = &permit {
             ready.row.home_task = Some(p.home.to_string());
         }
@@ -936,6 +959,7 @@ impl AgentSessions {
 
     fn persist_and_start(&self, ready: PreparedStart) -> Result<StartReceipt> {
         let PreparedStart {
+            pickup,
             owner,
             mut row,
             draft,
@@ -953,17 +977,24 @@ impl AgentSessions {
         } else {
             0
         };
-        if restarting {
-            self.save(owner, &row)?
-        } else {
-            let new = row.clone();
-            let inserted = saved(self.store.agent_sessions(owner.profile, move |db| {
-                db.insert_start(&new, draft.as_ref())
-            }))?;
-            if !inserted {
-                return Err(R::Full);
+        let new = row.clone();
+        let inserted = saved(self.store.agent_sessions(owner.profile, move |db| {
+            if let Some((revision, rules, claim)) = pickup {
+                if !db.admits_pickup(&new, &revision, rules, claim)? {
+                    return Ok(Err(R::Busy));
+                }
             }
-        }
+            if restarting {
+                db.update(&new)?;
+                Ok(Ok(()))
+            } else {
+                Ok(db
+                    .insert_start(&new, draft.as_ref())?
+                    .then_some(())
+                    .ok_or(R::Full))
+            }
+        }))?;
+        inserted?;
         if spec.mcp.is_none() {
             base += 1;
             let item = Item {
@@ -990,6 +1021,10 @@ impl AgentSessions {
                 row.state = State::Stopped(StopReason::AppClosed);
                 self.save(owner, &row)?;
                 return Err(R::Unavailable);
+            }
+            if let Some(task) = row.home_task.as_deref().and_then(ResourceId::parse) {
+                book.task_changes.insert((owner.profile, task), None);
+                crate::system::coordinator::wake();
             }
             book.live.insert(
                 id.clone(),
@@ -1033,6 +1068,16 @@ impl AgentSessions {
         task: ResourceId,
         area_name: &str,
         home: Option<PathBuf>,
+    ) -> Result<String> {
+        self.start_claimed(owner, task, area_name, home, None).await
+    }
+    pub(crate) async fn start_claimed(
+        &self,
+        owner: Scope,
+        task: ResourceId,
+        area_name: &str,
+        home: Option<PathBuf>,
+        claim: Option<ResourceId>,
     ) -> Result<String> {
         use zephium_core::ports::store::Store;
         use zephium_core::{
@@ -1139,6 +1184,7 @@ impl AgentSessions {
                         task,
                         revision: row.revision,
                         rules_revision: settings.revision,
+                        claim,
                     },
                     folder: path,
                     provider,
@@ -1179,7 +1225,7 @@ impl AgentSessions {
         if let Some(id) = home {
             self.task_record(owner, id)?;
         }
-        if let Some(area) = WorkAreaId::parse(&row.desk_area) {
+        if let Some(area) = row.desk_area.as_deref().and_then(WorkAreaId::parse) {
             let desk_home = self.desk.home(owner, area).await?;
             if home.is_some_and(|id| id != desk_home) {
                 return Err(R::NotFound);
@@ -1190,7 +1236,7 @@ impl AgentSessions {
         Ok(())
     }
     fn site(&self, row: &Record) -> Result<StartSite> {
-        if let Some(area) = WorkAreaId::parse(&row.desk_area) {
+        if let Some(area) = row.desk_area.as_deref().and_then(WorkAreaId::parse) {
             Ok(StartSite::Desk(area))
         } else {
             row.home_task
@@ -1235,6 +1281,27 @@ impl AgentSessions {
         confirm_full_access: bool,
         folder: Option<PathBuf>,
     ) -> Result<()> {
+        self.restart_checked(owner, id, confirm_full_access, folder, None)
+            .await
+    }
+    pub(crate) async fn resume_for_task(
+        &self,
+        owner: Scope,
+        task: ResourceId,
+        session: &str,
+        claim: ResourceId,
+    ) -> Result<()> {
+        self.restart_checked(owner, session, false, None, Some((task, claim)))
+            .await
+    }
+    async fn restart_checked(
+        &self,
+        owner: Scope,
+        id: &str,
+        confirm_full_access: bool,
+        folder: Option<PathBuf>,
+        pickup: Option<(ResourceId, ResourceId)>,
+    ) -> Result<()> {
         let _gate = self.lifecycle.lock().await;
         let mut row = self.record(owner, id)?;
         if let Some(folder) = folder {
@@ -1243,9 +1310,31 @@ impl AgentSessions {
         if !matches!(row.state, State::Stopped(_) | State::Failed(_)) {
             return Err(R::Busy);
         }
+        let area = if let Some((task, claim)) = pickup {
+            if row.home_task.as_deref().and_then(ResourceId::parse) != Some(task) {
+                return Err(R::NotFound);
+            }
+            if self.coordinated_count(owner.profile) >= 3 {
+                return Err(R::Full);
+            }
+            let record = self.task_record(owner, task)?;
+            let store: crate::SharedStore = self.store.clone();
+            let sys = crate::system::ProfileSystem {
+                store: &store,
+                profile: owner.profile,
+            };
+            StartSite::Pickup {
+                task,
+                claim: Some(claim),
+                revision: record.revision,
+                rules_revision: sys.area(owner.space).map_err(|_| R::NotFound)?.revision,
+            }
+        } else {
+            self.site(&row)?
+        };
         let s = Start {
             owner,
-            area: self.site(&row)?,
+            area,
             folder: row.folder.clone().into(),
             provider: from_row(&row),
             launch: match &row.native {
@@ -1267,8 +1356,13 @@ impl AgentSessions {
         };
         self.launch_checked(s, Some(row), None, None, None)
             .await
-            .map(|_| ())
-            .map_err(LaunchFailure::agent)
+            .map_err(LaunchFailure::agent)?;
+        if pickup.is_some() {
+            if let Some(l) = self.book().live.get_mut(id) {
+                l.coordinated = true;
+            }
+        }
+        Ok(())
     }
     fn send_now(&self, owner: Scope, id: &str, input: TurnInput) -> Result<SendDisposition> {
         self.record(owner, id)?;
@@ -1538,6 +1632,7 @@ impl AgentSessions {
         let _gate = self.lifecycle.lock().await;
         let ids = {
             let mut b = self.book();
+            b.task_changes.retain(|(p, _), _| *p != profile);
             b.folders.retain(|(p, _, _)| *p != profile);
             b.attachments.retain(|(s, _, _)| s.profile != profile);
             b.confirms.retain(|_, p| p.owner.profile != profile);

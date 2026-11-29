@@ -843,6 +843,20 @@ impl Shell {
                     }
                     return;
                 }
+                if let Command::Space(space) = &command {
+                    if let crate::SpaceCommand::Delete {
+                        id,
+                        disposal: zephium_core::areas::AreaDisposal::Trash,
+                    } = space.as_ref()
+                    {
+                        let mut completion = self.trash_area_operation(*id, operation_id.clone());
+                        if completion.reason != OperationReason::StoreWorkPending {
+                            completion.operation_id = operation_id;
+                            (self.emit)(Projection::OperationProcessed(completion));
+                        }
+                        return;
+                    }
+                }
                 if let Command::DeleteProfile(profile) = &command {
                     let profile = *profile;
                     let mut completion =

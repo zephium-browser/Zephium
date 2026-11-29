@@ -1,11 +1,18 @@
 import { SvelteMap } from "svelte/reactivity";
+import {
+  commands,
+  type HomeReadingV1,
+  type MapFailure,
+  type MapTarget,
+  type WorkFailureV1,
+} from "$shared/ipc/bindings";
+import { events } from "$shared/ipc/native-events";
 import { tabs } from "$domain/tabs";
 import { admitMapsWith } from "./admit";
 import { mapSearch } from "./admit-map";
-import { mapsArrived, run, whenReleased, type Refused } from "./home.svelte";
+import { mapsArrived, run, watchScope, whenReleased, type Refused } from "./home.svelte";
 import { fitPicture, type Picture, type Refusal } from "./model";
 import { admitReading, type Reading } from "./reading";
-import { mapWire, type HomeReadingV1, type MapFailureV2, type MapTargetV2 } from "./wire";
 
 /*
  * What only maps need, fetched the first time native names destinations:
@@ -55,7 +62,11 @@ const FAILURES: ReadonlySet<string> = new Set([
   "offline",
 ]);
 const failureOf = (value: unknown): Refusal =>
-  typeof value === "string" && FAILURES.has(value) ? (value as MapFailureV2) : "unreadable";
+  typeof value === "string" && FAILURES.has(value) ? (value as MapFailure) : "unreadable";
+
+/** Why native would not read a destination, as the quick look says it. */
+const readRefusal = (refusal: MapFailure | null): Refusal =>
+  refusal === "missing" ? "gone" : refusal === "limit" ? "busy" : "unavailable";
 
 function received(event: HomeReadingV1) {
   if (!event || typeof event.search !== "string" || typeof event.id !== "string") return;
@@ -84,7 +95,7 @@ let listening = false;
 export async function read(search: string, id: string, prefetch = false): Promise<void> {
   if (!listening) {
     listening = true;
-    mapWire.onReading(received);
+    void events.homeMapReading.listen(({ payload }) => received(payload));
   }
   const key = readingKey(search, id);
   if (!prefetch) pinnedReading = key;
@@ -105,12 +116,9 @@ export async function read(search: string, id: string, prefetch = false): Promis
   readingInFlight = key;
   readingSince = performance.now();
   try {
-    const answer = await mapWire.read(search, id);
+    const answer = await commands.homeMapRead(search, id);
     if (!answer.accepted && readings.get(key)?.state === "reading")
-      readings.set(key, {
-        state: "failed",
-        failure: answer.refusal === "missing" ? "gone" : (answer.refusal ?? "unavailable"),
-      });
+      readings.set(key, { state: "failed", failure: readRefusal(answer.refusal) });
   } catch {
     if (readings.get(key)?.state === "reading")
       readings.set(key, { state: "failed", failure: "unavailable" });
@@ -126,8 +134,13 @@ export function letGoReading(search: string, id: string) {
   if (readings.has(key)) heldReading(key);
 }
 
-const openWith = (search: string, target: MapTargetV2, background: boolean) =>
-  run(mapWire.open(search, target, background));
+/** A map's destinations and their subpages are its first slot's targets. */
+const openWith = (search: string, target: MapTarget, background: boolean) =>
+  run(
+    background
+      ? commands.homeOpenTargetBehind(search, 0, target)
+      : commands.homeOpenTarget(search, 0, target),
+  );
 
 /** Opens a destination full, as a page of this desk; one already open is shown instead. */
 export function openDestination(
@@ -157,14 +170,24 @@ export function openSub(
   return openWith(search, { kind: "sub", id, sub }, background);
 }
 
+const keepRefusal = (error: WorkFailureV1): Refused =>
+  error === "not_found"
+    ? "gone"
+    : error === "capacity" || error === "running" || error === "unavailable"
+      ? "busy"
+      : "failed";
+
 /** Keeps a destination on the desk as a page of its own, beside its map. */
 export async function keepDestination(search: string, id: string): Promise<Refused | null> {
+  const current = watchScope();
+  let reply;
   try {
-    const reply = await mapWire.keep(search, id);
-    return reply?.kind === "error" ? "failed" : null;
+    reply = await commands.homeKeepDestination(search, id);
   } catch {
-    return "failed";
+    return current() ? "failed" : null;
   }
+  if (!current()) return null;
+  return reply.kind === "error" ? keepRefusal(reply.error) : null;
 }
 
 /** A picture of a reading, by its index: the address native serves it at, or null. */
@@ -174,7 +197,7 @@ export async function readingImage(
   index: number,
 ): Promise<Picture | null> {
   try {
-    return fitReadingImage(await mapWire.image(search, id, index));
+    return fitReadingImage(await commands.homeMapReadingImage(search, id, index));
   } catch {
     return null;
   }
@@ -188,7 +211,7 @@ const fitReadingImage = (value: unknown): Picture | null =>
 
 /** Opens a link of a reading by its index: on this desk, or behind. */
 export const openReadingLink = (search: string, id: string, link: number, background = false) =>
-  run(mapWire.link(search, id, link, background));
+  run(commands.homeMapReadingLink(search, id, link, background));
 
 let started = false;
 /** Joins maps to Home: its model admits them and their readings are followed from here on. */

@@ -7,9 +7,7 @@
   import type { Rect, Viewport } from "$shared/canvas";
   import {
     home,
-    suggest,
     type Entry,
-    type HomeField,
     type HomeModel,
     type Place,
     type Refused,
@@ -56,7 +54,6 @@
     onfield,
     onask,
     onsearching,
-    onheld,
     onready,
     onviewport,
     onwork,
@@ -88,8 +85,6 @@
     onask?: (text: string) => void;
     /** Whether there are searches to draw, and whether the day is still untouched with none open. */
     onsearching?: (searching: boolean, fresh: boolean) => void;
-    /** What the field may offer from Home: the rows of the search in front first. */
-    onheld?: (held: HomeField | null) => void;
     /** Hands over the way in from the field. */
     onready?: (enter: () => void) => void;
     /** Where the desk is seen from, as it pans and zooms. */
@@ -641,18 +636,6 @@
     next();
   }
   onMount(() => onready?.(enter));
-  onMount(() => {
-    onheld?.({
-      suggest: (query) => (scoped ? suggest(model, front.lead, query) : []),
-      run: (suggestion) => {
-        notice = null;
-        if (suggestion.kind === "row")
-          opening(suggestion.search, { kind: "entry", id: suggestion.entry });
-        else void home.focus(suggestion.search).then(said);
-      },
-    });
-    return () => onheld?.(null);
-  });
 
   const NOTICE: Record<Refused, () => string> = {
     gone: m.home_refused_gone,

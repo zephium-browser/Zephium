@@ -7684,6 +7684,7 @@ dependencies = [
 name = "zephium-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "flate2",
  "globset",
@@ -7699,6 +7700,7 @@ dependencies = [
  "psl",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha1",
@@ -7719,10 +7721,12 @@ dependencies = [
  "zephium-control",
  "zephium-core",
  "zephium-credentials",
+ "zephium-github",
  "zephium-ipc",
  "zephium-mcp",
  "zephium-private-fs",
  "zephium-store",
+ "zeroize",
 ]
 
 [[package]]
@@ -7892,6 +7896,7 @@ dependencies = [
  "rfd 0.18.0",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "specta",
  "specta-typescript",
  "tao",
@@ -7927,6 +7932,7 @@ dependencies = [
  "zephium-core",
  "zephium-credentials",
  "zephium-engine",
+ "zephium-github",
  "zephium-import",
  "zephium-ipc",
  "zephium-map",
@@ -7980,6 +7986,29 @@ dependencies = [
  "zephium-core",
  "zephium-webext",
  "zephium-webext-macos",
+ "zeroize",
+]
+
+[[package]]
+name = "zephium-github"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "dirs 7.0.0",
+ "httpdate",
+ "jiff",
+ "log",
+ "reqwest",
+ "security-framework",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+ "zephium-core",
+ "zephium-credentials",
+ "zephium-public-fetch",
  "zeroize",
 ]
 

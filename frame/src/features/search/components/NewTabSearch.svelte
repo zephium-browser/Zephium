@@ -17,7 +17,6 @@
   import { createSearchSurface } from "../lib/search-surface.svelte";
   import { parkCaret } from "$shared/lib/parked-caret";
   import type { OperationDisposition } from "$shared/ipc/bindings";
-  import type { HomeField } from "$domain/home";
 
   /** What the desk tells its field: the switch's side, whether an agent is
    *  offered, and where the keyboard goes down onto the desk. */
@@ -35,7 +34,6 @@
     loadMenu,
     onsettings,
     onactive,
-    home,
     watchDesk,
     onleave,
     onready,
@@ -49,8 +47,6 @@
     loadMenu?: () => Promise<typeof import("$shared/ui/Menu")>;
     /** Whether a query is in the field, so the page can make room for it. */
     onactive?: (active: boolean) => void;
-    /** Set while Home is on: what Home holds for the words typed, once Home is drawn. */
-    home?: () => HomeField | null;
     watchDesk?: () => (disposition: OperationDisposition | null) => boolean;
     /** ArrowDown with no list open: the keyboard goes on to the page below. */
     onleave?: () => void;
@@ -67,7 +63,6 @@
     agentFocus?: number;
     dictation?: number;
   } = $props();
-  const homed = untrack(() => !!home);
 
   // The search session is bound to one blank tab for the life of this
   // component; Shell keys the surface on the active tab, so a change is a
@@ -77,12 +72,6 @@
     destinations: [],
     onTool: () => {},
     watchDesk: () => watchDesk?.(),
-    home: homed
-      ? {
-          suggest: (query) => home?.()?.suggest(query) ?? [],
-          run: (suggestion) => home?.()?.run(suggestion),
-        }
-      : undefined,
   });
 
   /** On a desk the field has its dock and grows with its lines, agent or not. */

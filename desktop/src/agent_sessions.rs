@@ -288,7 +288,7 @@ async fn publish_changes(
                         profile.to_string(),
                         zephium_control::wire::Topic::Agents,
                         "state",
-                        Some(row.desk_area.clone()),
+                        row.desk_area.clone(),
                         Some(id.clone()),
                         serde_json::json!(&row.state)["kind"]
                             .as_str()
@@ -299,7 +299,7 @@ async fn publish_changes(
                         profile.to_string(),
                         zephium_control::wire::Topic::Needs,
                         "changed",
-                        Some(row.desk_area),
+                        row.desk_area,
                         Some(id.clone()),
                         None,
                     );
