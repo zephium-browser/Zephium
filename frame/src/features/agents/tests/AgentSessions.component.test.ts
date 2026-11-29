@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import { agentSessions, type AgentTransport } from "$domain/agent-sessions";
 import type { AgentStreamV1, AttachmentV1 } from "$shared/ipc/bindings";
@@ -363,6 +363,97 @@ test("typing in the start sheet keeps the same editor as launch options arrive",
   await ui.unmount();
 }, 10000);
 
+test("a typing burst in the settled start sheet stays in the dialog and submits intact", async () => {
+  const { start } = useAgentFixture({
+    defaultFolder: async () => ({ ...agentFolder, trusted: true }),
+    providers: async () => [codexProvider],
+  });
+  const onclose = vi.fn();
+  const onstarted = vi.fn();
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose,
+    onstarted,
+  });
+  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
+  const message = ui.getByRole("textbox", { name: "Message" });
+  await message.click();
+  const editor = message.element();
+  const captured = vi.fn((event: KeyboardEvent) => event.target);
+  const bubbled = vi.fn();
+  const blur = vi.fn();
+  window.addEventListener("keydown", captured, true);
+  window.addEventListener("keydown", bubbled);
+  editor.addEventListener("blur", blur);
+  try {
+    const text = "Three bullets: what changed, why it matters and how to verify it.";
+    await userEvent.keyboard(text);
+    expect(
+      captured.mock.results.filter(({ value }) => value === editor).length,
+    ).toBeGreaterThanOrEqual(text.length);
+    expect(blur).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+    await expect.element(message).toHaveValue(text);
+    await userEvent.keyboard("{Enter}");
+    expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
+    await expect.poll(() => onstarted.mock.calls.length).toBe(1);
+    await userEvent.keyboard("{Escape}");
+    expect(onclose).toHaveBeenCalledTimes(1);
+    expect(bubbled).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", captured, true);
+    window.removeEventListener("keydown", bubbled);
+    editor.removeEventListener("blur", blur);
+    await ui.unmount();
+  }
+});
+
+test("a long task folder keeps the start sheet controls inside the sheet", async () => {
+  const title = "A-long-task-title-with-no-breaks-".repeat(4) + "final";
+  const display = `/Users/qa/Zephium/Tasks/${title}`;
+  useAgentFixture({ defaultFolder: async () => ({ ...agentFolder, display, trusted: true }) });
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  const sheet = ui.getByRole("dialog", { name: "New agent session" });
+  const controls = ["Refresh", "Choose folder…", "Start session"].map((name) =>
+    ui.getByRole("button", { name, exact: true }),
+  );
+  try {
+    await expect.element(controls[2]!).toBeEnabled();
+    const path = ui.container.querySelector<HTMLElement>(".folder-path")!;
+    expect(path.title).toBe(display);
+    expect(path.textContent).toBe(`~/Zephium/Tasks/${title}`);
+    for (const width of [900, 400]) {
+      await page.viewport(width, 800);
+      const dialog = sheet.element();
+      const bounds = dialog.getBoundingClientRect();
+      expect(bounds.width).toBeLessThanOrEqual(Math.min(620, width - 32));
+      expect(dialog.scrollWidth).toBe(dialog.clientWidth);
+      const head = path.firstElementChild!;
+      const tail = path.lastElementChild!.getBoundingClientRect();
+      const suffix = path.lastElementChild!.firstElementChild!.getBoundingClientRect();
+      expect(head.scrollWidth).toBeGreaterThan(head.clientWidth);
+      expect(suffix.left).toBeLessThan(tail.left);
+      expect(Math.abs(suffix.right - tail.right)).toBeLessThan(1);
+      for (const control of controls) {
+        await expect.element(control).toBeVisible();
+        const button = control.element().getBoundingClientRect();
+        expect(button.left).toBeGreaterThanOrEqual(bounds.left);
+        expect(button.right).toBeLessThanOrEqual(bounds.right);
+      }
+    }
+  } finally {
+    await ui.unmount();
+  }
+});
+
 test("preselects a recent folder and shows installed agents without account identifiers", async () => {
   const recent = { ...agentFolder, trusted: true };
   const claude = {
@@ -389,7 +480,9 @@ test("preselects a recent folder and shows installed agents without account iden
     onclose: vi.fn(),
     onstarted: vi.fn(),
   });
-  await expect.element(ui.getByText(recent.display, { exact: true })).toBeVisible();
+  await expect
+    .poll(() => ui.container.querySelector(".folder-path")?.textContent)
+    .toBe(recent.display);
   await expect
     .element(ui.getByRole("button", { name: /Claude Code Signed in · 1.0.0/ }))
     .toHaveAttribute("aria-pressed", "true");

@@ -20,6 +20,7 @@
   import Button from "$shared/ui/Button";
   import ProviderMark from "$shared/ui/ProviderMark";
   import LazyView from "$shared/ui/LazyView";
+  import { folderLabel } from "../lib/folder-label";
   import { areaTask } from "../lib/source";
   import { agentKind, fullAccess, providerMark, refusalLabel } from "../lib/words";
   import Composer from "./Composer.svelte";
@@ -410,6 +411,7 @@
   aria-labelledby={uid}
   class="settings-modal"
   class:continue={mode === "continue"}
+  onkeydown={(event) => event.stopPropagation()}
   oncancel={(event) => {
     event.preventDefault();
     close();
@@ -470,7 +472,12 @@
           <h2>{m.agent_folder()}</h2>
           <div class="folder-choice">
             {#if folder}
-              <p class="path" title={folder.display}>{folder.display}</p>
+              {@const path = folderLabel(folder.display)}
+              <p class="folder-path" dir="ltr" title={folder.display}>
+                <span class="path">{path.head}</span><span class="path-tail"
+                  ><span>{path.tail}</span></span
+                >
+              </p>
             {:else if defaultReady}
               <p class="path">{m.agent_new_folder()}</p>
             {:else if defaultError}
@@ -630,6 +637,7 @@
 
 <style>
   dialog {
+    box-sizing: border-box;
     inline-size: min(620px, calc(100% - 32px));
     max-block-size: calc(100% - 32px);
     margin: auto;
@@ -648,7 +656,6 @@
 
   header,
   .label,
-  .folder-choice,
   .continue-actions {
     display: flex;
     align-items: center;
@@ -694,6 +701,7 @@
   .start,
   .providers {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
@@ -712,8 +720,11 @@
     gap: 8px;
   }
 
-  .folder-choice :global(button) {
-    flex-shrink: 0;
+  .folder-choice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
   }
 
   .provider,
@@ -752,6 +763,19 @@
     color: var(--color-muted);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .folder-path {
+    display: flex;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+
+  .path-tail {
+    display: flex;
+    justify-content: flex-end;
+    min-inline-size: 0;
+    overflow: hidden;
   }
 
   .discovery {
