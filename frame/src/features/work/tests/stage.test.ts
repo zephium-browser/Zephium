@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { stageSnapshot, taskLanes, focusView, zoomFold } from "../lib/workspace/stage";
+import {
+  stageSnapshot,
+  taskLanes,
+  focusView,
+  revealSessionTile,
+  visibleTilePosition,
+  zoomFold,
+} from "../lib/workspace/stage";
 import type { WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { trunkPath } from "$shared/canvas";
 import { environmentStages } from "../lib/project-environment-board";
@@ -87,6 +94,43 @@ test("camera fits the head and POI only above the legibility floor", () => {
     focusView({ ...head, x: 1600 }, null, room),
   );
   expect(focusView({ ...head, x: 440 }, head, room, true).zoom).toBe(1);
+});
+
+test("places a clipped tile inside the live view without changing its zoom", () => {
+  const tile = { x: 464, y: 104, width: 336, height: 216 };
+  const camera = { x: 100, y: 20, zoom: 1.25 };
+  const room = { width: 760, height: 550, top: 50, bottom: 72 };
+  expect(visibleTilePosition(tile, [], camera, room)).toEqual({ x: 192, y: 104 });
+});
+
+test("finds free space against card edges and leaves an occupied view for the reveal pan", () => {
+  const tile = { x: 464, y: 104, width: 336, height: 216 };
+  const camera = { x: 0, y: 0, zoom: 1 };
+  const room = { width: 700, height: 600, top: 50, bottom: 72 };
+  const head = { x: 0, y: 50, width: 700, height: 80 };
+  const right = { x: 495, y: 130, width: 100, height: 398 };
+  expect(visibleTilePosition(tile, [right, head], camera, room)).toEqual({ x: 143, y: 146 });
+  expect(visibleTilePosition(tile, [{ ...head, height: 478 }], camera, room)).toBeNull();
+  expect(visibleTilePosition(tile, [], { ...camera, zoom: NaN }, room)).toBeNull();
+  expect(visibleTilePosition(tile, [], camera, { ...room, width: 335 })).toBeNull();
+});
+
+test("reveals the entire arriving tile with the least zoom change the room needs", () => {
+  const tile = { x: 464, y: 104, width: 336, height: 216 };
+  const camera = { x: 70, y: 72, zoom: 1 };
+  const room = { width: 700, height: 300, top: 72, bottom: 72 };
+  expect(visibleTilePosition(tile, [], camera, room)).toBeNull();
+  const view = revealSessionTile(tile, camera, room, 0.4)!;
+  expect(view.zoom).toBeCloseTo(156 / 216);
+  expect(tile.x * view.zoom + view.x).toBeGreaterThanOrEqual(0);
+  expect((tile.x + tile.width) * view.zoom + view.x).toBeLessThanOrEqual(room.width);
+  expect(tile.y * view.zoom + view.y).toBeCloseTo(room.top);
+  expect((tile.y + tile.height) * view.zoom + view.y).toBeCloseTo(room.height - room.bottom);
+
+  const taller = { ...room, height: 600 };
+  expect(revealSessionTile(tile, camera, taller, 0.4)).toEqual({ ...camera, x: -100 });
+  expect(revealSessionTile(tile, view, room, 0.4)).toBeNull();
+  expect(revealSessionTile(tile, camera, { ...room, height: 200 }, 0.4)?.zoom).toBe(0.4);
 });
 
 test("zoom out needs continued input at the threshold within the gesture window", () => {

@@ -2,6 +2,7 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
+import { SvelteMap } from "svelte/reactivity";
 import type {
   commands,
   ResourceRecord_Serialize,
@@ -47,6 +48,7 @@ async function workspace(
     operation: WorkEnvironmentEdit_Deserialize,
     current: WorkEnvironmentSnapshot,
   ) => Partial<WorkEnvironmentSnapshot> | null,
+  size = { width: 1160, height: 760 },
 ) {
   await page.viewport(1200, 800);
   let snapshot: WorkEnvironmentSnapshot = {
@@ -148,8 +150,8 @@ async function workspace(
     onnewtab: vi.fn(),
   });
   const el = screen.container.querySelector<HTMLElement>(".environment")!;
-  el.style.height = "760px";
-  el.style.width = "1160px";
+  el.style.height = `${size.height}px`;
+  el.style.width = `${size.width}px`;
   return {
     screen,
     session,
@@ -226,6 +228,103 @@ test("five session tiles, ask options and a refused answer stay scoped to the di
     stage.showToday();
     await expect.poll(() => screen.container.querySelectorAll(".svelte-flow__node").length).toBe(0);
   } finally {
+    await dispose();
+  }
+});
+
+test("a new session uses an open spot in the existing view and shows compact Markdown lists", async () => {
+  const tile = sessionTile("answer", "working", 1);
+  const projected = new SvelteMap<string, typeof tile>();
+  const { screen, dispose } = await workspace(
+    { ...fixtureSource([]), tiles: () => [...projected.values()] },
+    undefined,
+    { width: 760, height: 760 },
+  );
+  try {
+    await expect.poll(() => screen.container.querySelector("[data-task-head]")).not.toBeNull();
+    const viewport = screen.container.querySelector<HTMLElement>(".svelte-flow__viewport")!;
+    const host = screen.container.querySelector<HTMLElement>(".work-canvas")!;
+    const view = viewport.style.transform;
+    projected.set(tile.id, {
+      ...tile,
+      tail: [
+        {
+          id: "list",
+          at: 1,
+          kind: "message",
+          text: "3. Read [the source](https://example.com)\n   - Check the span\n4. <img src=x onerror=alert(1)>",
+        },
+      ],
+    });
+    await expect.element(screen.getByText("Check the span", { exact: true })).toBeVisible();
+    const card = screen.container.querySelector<HTMLElement>(".tile")!;
+    const room = host.getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(room.left - 1);
+    expect(box.right).toBeLessThanOrEqual(room.right + 1);
+    expect(box.top).toBeGreaterThanOrEqual(room.top - 1);
+    expect(box.bottom).toBeLessThanOrEqual(room.bottom - 71);
+    expect(viewport.style.transform).toBe(view);
+    expect(card.querySelector("ol")?.getAttribute("start")).toBe("3");
+    expect(getComputedStyle(card.querySelector("ol")!).listStyleType).toBe("decimal");
+    expect(getComputedStyle(card.querySelector("ol > li > ul")!).listStyleType).toBe("disc");
+    expect(card.querySelector("img, a")).toBeNull();
+  } finally {
+    await dispose();
+  }
+});
+
+test("with no open slot the camera waits for editing and dragging to finish, then reveals once", async () => {
+  const tile = sessionTile("new", "working", 1);
+  const projected = new SvelteMap<string, typeof tile>();
+  const { screen, dispose } = await workspace(
+    { ...fixtureSource([]), tiles: () => [...projected.values()] },
+    undefined,
+    { width: 700, height: 300 },
+  );
+  const root = document.documentElement;
+  const preference = root.dataset.reduceMotion;
+  root.dataset.reduceMotion = "true";
+  try {
+    await expect
+      .poll(() => screen.container.querySelector("[data-task-head] .title"))
+      .not.toBeNull();
+    const viewport = screen.container.querySelector<HTMLElement>(".svelte-flow__viewport")!;
+    const title = screen.container.querySelector<HTMLElement>("[data-task-head] .title")!;
+    title.focus({ preventScroll: true });
+    await userEvent.keyboard("{Enter}");
+    await expect.element(screen.getByRole("textbox", { name: "Rename" })).toHaveFocus();
+    const before = viewport.style.transform;
+    const held = new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerId: 42 });
+    title.ownerDocument.body.dispatchEvent(held);
+    projected.set(tile.id, tile);
+    await expect.element(screen.getByRole("button", { name: "Open new" })).toBeInTheDocument();
+    expect(viewport.style.transform).toBe(before);
+    await userEvent.keyboard("{Escape}");
+    expect(viewport.style.transform).toBe(before);
+    window.dispatchEvent(new PointerEvent("pointerup", { isPrimary: true, pointerId: 42 }));
+    await expect.poll(() => viewport.style.transform).not.toBe(before);
+    await expect
+      .poll(() => {
+        const room = screen.container.querySelector(".work-canvas")!.getBoundingClientRect();
+        const card = screen.container.querySelector(".tile")!.getBoundingClientRect();
+        return Math.max(
+          room.left - card.left,
+          card.right - room.right,
+          room.top + 72 - card.top,
+          card.bottom - (room.bottom - 72),
+        );
+      })
+      .toBeLessThanOrEqual(1);
+    const after = viewport.style.transform;
+    projected.set(tile.id, { ...tile, state: "done" });
+    await expect
+      .poll(() => screen.container.querySelector(".tile")?.getAttribute("data-state"))
+      .toBe("done");
+    expect(viewport.style.transform).toBe(after);
+  } finally {
+    if (preference === undefined) delete root.dataset.reduceMotion;
+    else root.dataset.reduceMotion = preference;
     await dispose();
   }
 });

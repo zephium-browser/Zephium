@@ -998,11 +998,10 @@
         groupIds.has(g.id) || (focus?.kind === "search" && g.id === searchGroupId(focus.element)),
     ),
   );
-  const tiles = $derived(
-    area && session.snapshot
-      ? sessions.tiles(session.profile, session.snapshot.id).filter((tile) => tile.area === area)
-      : [],
+  const deskTiles = $derived(
+    session.snapshot ? sessions.tiles(session.profile, session.snapshot.id) : [],
   );
+  const tiles = $derived(area ? deskTiles.filter((tile) => tile.area === area) : []);
   const cameras = new SvelteMap<string, Viewport>();
   const opened = new SvelteSet<string>();
   let highlighted = $state<string | null>(null);
@@ -1012,18 +1011,22 @@
   let pendingSession = $state<string | null>(null);
   $effect(() => {
     if (!pendingSession || !session.snapshot) return;
-    const tile = sessions
-      .tiles(session.profile, session.snapshot.id)
-      .find((t) => t.id === pendingSession);
-    if (tile) {
-      if (area !== tile.area) {
-        untrack(() => deskStage.focusTask(tile.area));
-      } else {
-        pendingSession = null;
-        untrack(() => openLift("session:" + tile.id));
-      }
+    const tile = deskTiles.find((t) => t.id === pendingSession);
+    if (!tile) return;
+    if (area !== tile.area) {
+      untrack(() => deskStage.focusTask(tile.area));
+    } else {
+      const id = "session-request:" + tile.id;
+      if (laneById.get(id)?.folded) untrack(() => opened.add(id));
     }
   });
+  async function openStartedSession(id: string) {
+    const task = area;
+    await tick();
+    if (pendingSession !== id.slice(8) || area !== task) return;
+    pendingSession = null;
+    openLift(id);
+  }
   let opening: Promise<string | null> | undefined;
   async function newTask(title: string, editTitle = false) {
     const created = await deskTasks.create({ title: clipText(title, 120), select: false });
@@ -1335,12 +1338,38 @@
       : [],
   );
   const lanes = $derived(taskLanes(rawStages, tiles, groups, projections, opened));
+  const stageSessions = $derived(
+    area
+      ? lanes.flatMap((lane) =>
+          lane.content.kind === "session" ? ["session:" + lane.content.tile.id] : [],
+        )
+      : undefined,
+  );
+  const startedSession = $derived(
+    pendingSession && stageSessions?.includes("session:" + pendingSession)
+      ? "session:" + pendingSession
+      : undefined,
+  );
   const stages = $derived(
     lanes.flatMap((lane) =>
       lane.content.kind === "run" && !lane.folded ? [placeStage(lane.content.run, lane.top)] : [],
     ),
   );
   const laneById = $derived(new Map(lanes.map((lane) => [lane.id, lane])));
+  const sessionPositions = new SvelteMap<string, { top: number; at: CanvasPosition }>();
+  $effect(() => {
+    const current = deskTiles;
+    untrack(() => {
+      if (!sessionPositions.size) return;
+      const ids = new Set(current.map((tile) => tile.id));
+      for (const id of sessionPositions.keys()) if (!ids.has(id)) sessionPositions.delete(id);
+    });
+  });
+  function placeSession(id: string, at: CanvasPosition) {
+    const session = id.slice(8);
+    const lane = laneById.get("session-request:" + session);
+    if (lane) sessionPositions.set(session, { top: lane.top, at });
+  }
   const points = $derived(lanes.map((lane) => ({ x: 48, y: lane.top + 12 })));
   const trunk = $derived(trunkPath({ x: 12, y: 64 }, points, 12));
   const synthetic = $derived.by(() => {
@@ -1376,7 +1405,10 @@
         const content = lane.content;
         if (content.kind === "session") {
           add(lane.id, lane.text, 48, lane.top, 320, 80);
-          add("session:" + content.tile.id, content.tile.title, 464, lane.top, 336, 216);
+          const id = "session:" + content.tile.id;
+          const placed = sessionPositions.get(content.tile.id);
+          const at = placed?.top === lane.top ? placed.at : { x: 464, y: lane.top };
+          add(id, content.tile.title, at.x, at.y, 336, 216);
         }
         if (content.kind === "search")
           positions[lane.id] = {
@@ -3625,6 +3657,11 @@
                 void placeSearch(id, position)}
               deskFrame
               still={!!lifted || !!pane || !!takeover}
+              {stageSessions}
+              {startedSession}
+              sessionBlocked={!!startSheet || !!folding}
+              onsessionplace={placeSession}
+              onsessionready={(id) => void openStartedSession(id)}
               oninspect={(id: string) => (inspected = id)}
               onopen={openLift}
               onopenlink={openCitation}

@@ -1,3 +1,4 @@
+import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -178,6 +179,62 @@ test("renders each transcript item and keeps native approval order through refus
   expect(onclose).toHaveBeenCalledOnce();
   await ui.unmount();
   await expect.poll(() => focus.mock.calls.at(-1)?.[0]).toBeNull();
+});
+
+test("a new transcript renders nested lists with markers and has no history notice", async () => {
+  useAgentFixture({
+    focus: async (id) => ({
+      items: id
+        ? [
+            agentItem(1, {
+              kind: "agent",
+              markdown: "- Inspect\n  - Read the source\n- Verify\n\n3. Check\n4. Review",
+            }),
+          ]
+        : [],
+      cursor: null,
+    }),
+  });
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  const region = ui.getByRole("region", { name: "Transcript" });
+  await expect.element(region.getByText("Read the source")).toBeVisible();
+  const root = region.element();
+  const nested = root.querySelector("ul > li > ul");
+  const ordered = root.querySelector("ol");
+  expect(nested).not.toBeNull();
+  expect(getComputedStyle(root.querySelector("ul")!).listStyleType).toBe("disc");
+  expect(getComputedStyle(nested!).listStyleType).toBe("circle");
+  expect(getComputedStyle(nested!).paddingInlineStart).toBe("24px");
+  expect(getComputedStyle(ordered!).listStyleType).toBe("decimal");
+  expect(ordered?.getAttribute("start")).toBe("3");
+  await expect.element(region.getByText("Earlier history is in Codex.")).not.toBeInTheDocument();
+});
+
+test("the provider history notice follows the last local page", async () => {
+  const row = agentItem(4, { kind: "agent", markdown: "Current answer" });
+  const earlier = agentItem(3, { kind: "agent", markdown: "Oldest retained answer" });
+  const items = vi
+    .fn<AgentTransport["items"]>()
+    .mockResolvedValue({ items: [earlier], cursor: null });
+  useAgentFixture({
+    focus: async (id) => ({ items: id ? [row] : [], cursor: id ? row.seq : null }),
+    items,
+  });
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByText("Earlier history is in Codex.")).not.toBeInTheDocument();
+  await ui.getByRole("button", { name: "Load earlier messages" }).click();
+  await expect.element(ui.getByText("Earlier history is in Codex.")).toBeVisible();
+  expect(items).toHaveBeenCalledExactlyOnceWith(agentSession.session, row.seq, 100);
 });
 
 test("keeps at most sixty transcript rows mounted for a long session", async () => {
@@ -441,7 +498,8 @@ test("a long task folder keeps the start sheet controls inside the sheet", async
       const suffix = path.lastElementChild!.firstElementChild!.getBoundingClientRect();
       expect(head.scrollWidth).toBeGreaterThan(head.clientWidth);
       expect(suffix.left).toBeLessThan(tail.left);
-      expect(Math.abs(suffix.right - tail.right)).toBeLessThan(1);
+      expect(Math.abs(suffix.right - tail.right)).toBeLessThanOrEqual(1);
+      expect(tail.right).toBeLessThanOrEqual(bounds.right);
       for (const control of controls) {
         await expect.element(control).toBeVisible();
         const button = control.element().getBoundingClientRect();

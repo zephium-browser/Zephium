@@ -474,8 +474,8 @@
             {#if folder}
               {@const path = folderLabel(folder.display)}
               <p class="folder-path" dir="ltr" title={folder.display}>
-                <span class="path">{path.head}</span><span class="path-tail"
-                  ><span>{path.tail}</span></span
+                <span class="path">{path.head}</span><span class="path-tail" dir="rtl"
+                  ><bdi dir="ltr">{path.tail}</bdi></span
                 >
               </p>
             {:else if defaultReady}
@@ -772,10 +772,9 @@
   }
 
   .path-tail {
-    display: flex;
-    justify-content: flex-end;
     min-inline-size: 0;
     overflow: hidden;
+    text-align: start;
   }
 
   .discovery {

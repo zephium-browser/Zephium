@@ -3,6 +3,8 @@
   import { type Edge } from "@xyflow/svelte";
   import { Background, NodeToolbar, Position, SelectionMode } from "@xyflow/svelte";
   import { untrack, setContext, tick } from "svelte";
+  import { on } from "svelte/events";
+  import { SvelteSet } from "svelte/reactivity";
   import { fade } from "svelte/transition";
   import Icon from "$shared/ui/Icon";
   import { Navigation03Icon } from "../lib/icons";
@@ -24,11 +26,24 @@
     type DraftReview,
   } from "../lib/canvas-context";
   import CanvasNode from "./CanvasNode.svelte";
-  import { focusView, zoomFold } from "../lib/workspace/stage";
-  import type { Rect } from "$shared/canvas";
+  import {
+    focusView,
+    revealSessionTile,
+    visibleTilePosition,
+    zoomFold,
+  } from "../lib/workspace/stage";
+  import type { Rect, Viewport } from "$shared/canvas";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
-  import { arrivals, centreOn, frameSpan, reveal, toCanvas, toScreen } from "$shared/canvas";
+  import {
+    arrivals,
+    centreOn,
+    dropSpot,
+    frameSpan,
+    reveal,
+    toCanvas,
+    toScreen,
+  } from "$shared/canvas";
   import {
     followMove,
     glideMs,
@@ -100,6 +115,11 @@
     work,
     onprobe,
     expose,
+    stageSessions,
+    startedSession,
+    sessionBlocked = false,
+    onsessionplace,
+    onsessionready,
   }: {
     items: readonly CanvasItem[];
     links: readonly CanvasLink[];
@@ -146,6 +166,11 @@
     /** Asks native for the icon of an origin no tab has shown. */
     onprobe?: (origin: string) => void;
     expose?: (api: CanvasApi) => void;
+    stageSessions?: readonly string[];
+    startedSession?: string;
+    sessionBlocked?: boolean;
+    onsessionplace?: (id: string, at: CanvasPosition) => void;
+    onsessionready?: (id: string) => void;
   } = $props();
   setContext(canvasWork, (objective: string) => work?.(objective));
   setContext(canvasBoard, {
@@ -190,6 +215,8 @@
   let resizing = $state(false);
   setContext(canvasResize, (active: boolean) => (resizing = active));
   let nodes = $state.raw<WorkNode[]>([]);
+  let marquee = $state(false);
+  const dragging = $derived(nodes.some((node) => node.dragging));
   let canvasWidth = $state(0);
   let canvasHeight = $state(0);
   let host = $state<HTMLDivElement>();
@@ -351,8 +378,30 @@
    * there as the run's objects measure themselves, until the person moves.
    */
   let homed = !restoredViewport;
+  let previousSessions: ReadonlySet<string> | undefined;
+  let arrivalSession = $state<string>();
+  const placedSessions = new SvelteSet<string>();
+  $effect(() => {
+    const ids = stageSessions;
+    if (!ids) return;
+    untrack(() => {
+      const previous = previousSessions;
+      const current = new Set(ids);
+      previousSessions = current;
+      if (!previous) return;
+      for (const id of placedSessions) if (!current.has(id)) placedSessions.delete(id);
+      const fresh = ids.findLast((id) => !previous.has(id));
+      if (fresh) {
+        homed = false;
+        arrivalSession = fresh;
+      } else if (arrivalSession && !current.has(arrivalSession)) {
+        arrivalSession = undefined;
+      }
+    });
+  });
   $effect(() => {
     if (poi && canvasWidth && canvasHeight && homed) {
+      if (arrivalPaused) return;
       viewport = poiView(false);
       return;
     }
@@ -636,9 +685,9 @@
   // or the fit control, never on its own.
   /** The orb and the widest caption it usually carries. */
   const MARK_REACH = { width: 220, height: 24 };
-  let camera: CanvasCamera | undefined;
+  let camera = $state.raw<CanvasCamera>();
   let following = $state(true);
-  let moving = false;
+  let moving = $state(false);
   /** Where the camera is bound while a glide runs, so a second move starts from it, not from mid-flight. */
   let aim: CameraView | undefined;
   const cameraView = () => aim ?? viewport;
@@ -647,12 +696,122 @@
     top: fitTopInset,
     bottom: canvasHeight - fitBottomInset,
   });
+  let sessionPan = $state.raw<Viewport>();
   /** The only way the follow moves the camera: one eased glide, which replaces any still running. */
-  function glide(move: CameraMove) {
+  function glide(move: CameraMove, session = false) {
     if (!camera) return;
+    sessionPan = session && move.ms > 0 ? move.view : undefined;
     aim = move.view;
     camera.glide(move.view, move.ms);
   }
+  let pointer = $state<number>();
+  let nativeDrag = $state(false);
+  let editor = $state.raw<HTMLElement>();
+  const hasStage = $derived(stageSessions !== undefined);
+  const arrivalPaused = $derived(
+    hasStage &&
+      (sessionBlocked ||
+        still ||
+        pointer !== undefined ||
+        nativeDrag ||
+        editor?.isConnected ||
+        moving ||
+        resizing ||
+        marquee ||
+        dragging),
+  );
+  const trackEditor = (target: EventTarget | null) => {
+    editor =
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.matches("input:not([readonly]), textarea:not([readonly]), select"))
+        ? target
+        : undefined;
+  };
+  $effect(() => {
+    if (!hasStage) return;
+    trackEditor(document.activeElement);
+    const release = (event: PointerEvent) => {
+      if (pointer === event.pointerId) pointer = undefined;
+    };
+    const endDrag = () => (nativeDrag = false);
+    const listeners = [
+      on(window, "pointerup", release, { capture: true }),
+      on(window, "pointercancel", release, { capture: true }),
+      on(window, "dragstart", () => (nativeDrag = true), { capture: true }),
+      on(window, "dragend", endDrag, { capture: true }),
+      on(window, "drop", endDrag, { capture: true }),
+      on(window, "blur", () => {
+        pointer = undefined;
+        endDrag();
+      }),
+      on(window, "focusin", (event) => trackEditor(event.target), { capture: true }),
+      on(window, "focusout", (event) => trackEditor(event.relatedTarget), { capture: true }),
+    ];
+    return () => {
+      for (const remove of listeners) remove();
+    };
+  });
+
+  function stopSessionPan() {
+    sessionPan = undefined;
+    aim = undefined;
+    camera?.glide(viewport, 0);
+  }
+
+  $effect(() => {
+    const explicit = startedSession;
+    const id = explicit ?? arrivalSession;
+    if (arrivalPaused) {
+      if (sessionPan) untrack(stopSessionPan);
+      return;
+    }
+    if (
+      !id ||
+      sessionPan ||
+      !camera ||
+      !canvasWidth ||
+      canvasHeight <= fitTopInset + fitBottomInset
+    )
+      return;
+    const node = nodeFor(id);
+    if (!node || !isItemNode(node)) return;
+    untrack(() => {
+      if (!placedSessions.has(id)) {
+        homed = false;
+        placedSessions.add(id);
+        const rectOf = (item: typeof node) => ({
+          ...absolutePosition(item, nodes),
+          width: item.width ?? defaultSize(item.data).width,
+          height: item.height ?? defaultSize(item.data).height,
+        });
+        const tile = rectOf(node);
+        const occupied: Rect[] = [];
+        for (const item of nodes)
+          if (item !== node && isItemNode(item)) occupied.push(rectOf(item));
+        const room = {
+          width: canvasWidth,
+          height: canvasHeight,
+          top: fitTopInset,
+          bottom: fitBottomInset,
+        };
+        const view = cameraView();
+        const inside = visibleTilePosition(tile, occupied, view, room);
+        const at = inside ?? dropSpot(tile, occupied);
+        if (at && (tile.x !== at.x || tile.y !== at.y)) onsessionplace?.(id, at);
+        const next = inside
+          ? null
+          : revealSessionTile(at ? { ...tile, ...at } : tile, view, room, zoomRange.min);
+        if (next) {
+          const ms = glideMs(reducedMotion(), duration("page"));
+          glide({ view: next, ms }, true);
+          if (ms) return;
+        }
+      }
+      if (arrivalSession === id) arrivalSession = undefined;
+      if (explicit) onsessionready?.(id);
+    });
+  });
   let fitted = false;
   let requestsSeen = false;
   let stands: Record<string, string> = {};
@@ -693,7 +852,7 @@
   /** Brings the mark that moved into view, by the shortest pan, when it has left it. */
   function followMarks(positions: readonly CanvasPosition[], lead?: CanvasPosition) {
     const at = lead ?? positions.at(-1);
-    if (!at || !camera) return;
+    if (!at || !camera || sessionPan || arrivalPaused) return;
     const move = followMove({
       view: cameraView(),
       room: cameraRoom(),
@@ -713,7 +872,11 @@
   $effect(() => {
     const agents = nodes.filter(isAgentNode).filter((node) => !node.class);
     const cards = scene.items.flatMap((item) =>
-      item.type === "request" || item.type === "objective" ? [item.id] : [],
+      (item.type === "request" || item.type === "objective") &&
+      !item.id.startsWith("session:") &&
+      !item.id.startsWith("session-request:")
+        ? [item.id]
+        : [],
     );
     const paused = still;
     untrack(() => {
@@ -748,12 +911,10 @@
   });
   let lastClick = { id: "", at: 0 };
   // Selection, marquee, arrange and areas.
-  let marquee = $state(false);
   let engaged = false;
   const selectedItems = $derived(
     nodes.flatMap((node) => (node.selected && isItemNode(node) ? [node.id] : [])),
   );
-  const dragging = $derived(nodes.some((node) => node.dragging));
   function place(next: WorkNode[]) {
     if (next === nodes) return;
     nodes = next;
@@ -832,6 +993,7 @@
 
 <svelte:window
   onpointerdowncapture={(event) => {
+    if (hasStage && event.isPrimary) pointer = event.pointerId;
     engaged = !!host?.contains(event.target as Node);
     if (engaged && event.target instanceof Element && event.target.closest("[data-task-head]"))
       homed = false;
@@ -923,7 +1085,14 @@
         lastClick = { id: "", at: 0 };
         onselectionchange?.([]);
       }}
-      onmoveend={() => {
+      onmoveend={(_, view) => {
+        if (
+          sessionPan &&
+          view.zoom === sessionPan.zoom &&
+          Math.abs(view.x - sessionPan.x) < 1 &&
+          Math.abs(view.y - sessionPan.y) < 1
+        )
+          sessionPan = undefined;
         moving = false;
         aim = undefined;
         publishView();
@@ -931,6 +1100,7 @@
       oninit={() => requestAnimationFrame(() => requestAnimationFrame(() => (fitted = true)))}
       onmovestart={(event) => {
         if (!event) return;
+        sessionPan = undefined;
         moving = true;
         following = false;
         homed = false;

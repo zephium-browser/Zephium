@@ -1,6 +1,16 @@
 import type { StageFocus } from "$domain/work-environment";
 import type { SessionTile } from "$domain/sessions";
-import { bounds, centreOn, type CanvasSearchGroup, type Point, type Rect } from "$shared/canvas";
+import {
+  bounds,
+  centreOn,
+  CLEARANCE,
+  reveal,
+  touches,
+  type CanvasSearchGroup,
+  type Point,
+  type Rect,
+  type Viewport,
+} from "$shared/canvas";
 import type { WorkEnvironmentSnapshot, WorkRuntimeProjection } from "$shared/ipc/bindings";
 import type { WorkStage } from "../project-environment-thread";
 import { ulidTime } from "../ulid-time";
@@ -153,6 +163,78 @@ export function focusView(
   return pair && fit && fit >= (reset ? 1 : 0.85)
     ? centreOn(pair, room, fit)
     : centreOn(poi, room, 1);
+}
+
+export function visibleTilePosition(
+  tile: Rect,
+  occupied: readonly Rect[],
+  view: Viewport,
+  room: { width: number; height: number; top: number; bottom: number },
+): Point | null {
+  if (!Number.isFinite(view.zoom) || view.zoom <= 0) return null;
+  const left = -view.x / view.zoom;
+  const right = (room.width - view.x) / view.zoom - tile.width;
+  const top = (room.top - view.y) / view.zoom;
+  const bottom = (room.height - room.bottom - view.y) / view.zoom - tile.height;
+  if (!(left <= right && top <= bottom)) return null;
+  const x = Math.min(right, Math.max(left, tile.x));
+  const y = Math.min(bottom, Math.max(top, tile.y));
+  if (!touches({ ...tile, x, y }, occupied)) return { x, y };
+
+  const boxes = occupied
+    .map((box) => ({
+      left: box.x - tile.width - CLEARANCE,
+      right: box.x + box.width + CLEARANCE,
+      top: box.y - tile.height - CLEARANCE,
+      bottom: box.y + box.height + CLEARANCE,
+    }))
+    .filter((box) => box.right > left && box.left < right && box.bottom > top && box.top < bottom)
+    .sort((a, b) => a.top - b.top);
+  const columns = new Set([x]);
+  for (const box of boxes) {
+    if (box.left >= left && box.left <= right) columns.add(box.left);
+    if (box.right >= left && box.right <= right) columns.add(box.right);
+  }
+  let best: Point | null = null;
+  let distance = Infinity;
+  function consider(at: number, start: number, end: number) {
+    if (end < start) return;
+    const candidate = Math.min(end, Math.max(start, y));
+    const delta = (at - x) ** 2 + (candidate - y) ** 2;
+    if (delta >= distance) return;
+    distance = delta;
+    best = { x: at, y: candidate };
+  }
+  for (const at of columns) {
+    let start = top;
+    for (const box of boxes) {
+      if (at <= box.left || at >= box.right) continue;
+      consider(at, start, Math.min(bottom, box.top));
+      start = Math.max(start, box.bottom);
+      if (start > bottom) break;
+    }
+    consider(at, start, bottom);
+  }
+  return best;
+}
+
+export function revealSessionTile(
+  tile: Rect,
+  view: Viewport,
+  room: { width: number; height: number; top: number; bottom: number },
+  minZoom: number,
+) {
+  const zoom = Math.max(
+    minZoom,
+    Math.min(
+      view.zoom,
+      room.width / tile.width,
+      (room.height - room.top - room.bottom) / tile.height,
+    ),
+  );
+  if (zoom === view.zoom) return reveal(tile, view, room, 0);
+  const fitted = { ...view, zoom };
+  return reveal(tile, fitted, room, 0) ?? fitted;
 }
 
 export function zoomFold() {
