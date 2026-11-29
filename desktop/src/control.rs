@@ -27,8 +27,8 @@ use super::{authorize, emit_to_privileged, shutdown_started, CallerPolicy, MAIN_
 const CHANGED_EVENT: &str = "zephium:control-needs-changed";
 
 pub(super) struct ControlState {
-    agents: Arc<zephium_app::agent_sessions::AgentSessions>,
-    needs: Arc<ControlNeeds>,
+    pub(super) agents: Arc<zephium_app::agent_sessions::AgentSessions>,
+    pub(super) needs: Arc<ControlNeeds>,
     registry: Arc<registry::Registry>,
     visits: Arc<zephium_app::control::DeskVisits>,
     server: Arc<Server>,
@@ -83,6 +83,11 @@ pub(super) fn mount(
     let emitter = app.clone();
     let (events, _) = broadcast::channel(64);
     let needs = Arc::new(ControlNeeds::new(move |profile| {
+        super::system::invalidate(
+            &emitter,
+            profile,
+            &[zephium_ipc::system::SystemTopicV1::Inbox],
+        );
         emit_to_privileged(&emitter, MAIN_LABEL, CHANGED_EVENT, &profile);
         event(
             &emitter,
@@ -108,7 +113,15 @@ pub(super) fn mount(
             resource_changed: Arc::new(move |profile, record| {
                 use zephium_core::resources::ResourceKind;
                 let kind = match record.draft.kind() {
-                    ResourceKind::Task => super::ResourceChangeKind::Task,
+                    ResourceKind::Task => {
+                        use zephium_ipc::system::SystemTopicV1::*;
+                        super::system::invalidate(
+                            &resource_window,
+                            profile,
+                            &[Tasks, Inbox, Areas],
+                        );
+                        super::ResourceChangeKind::Task
+                    }
                     ResourceKind::Object => super::ResourceChangeKind::Object,
                     _ => return,
                 };

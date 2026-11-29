@@ -1,0 +1,929 @@
+use std::{
+    io::{self, Write},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_specta::Event;
+use tokio::sync::{Notify, Semaphore};
+use zephium_app::{system::ProfileSystem, SharedStore};
+use zephium_core::{
+    areas::FolderConnection,
+    ids::{ProfileId, ResourceId, SpaceId},
+    resources::{ResourceCall, ResourceError, ResourceIntent, ResourceReply, ResourceResponse},
+    tasks::{SystemEvent, TaskDetail},
+};
+use zephium_ipc::{system::*, ItemsState, ProfileKindView, SpaceView};
+
+use super::{authorize, control::ControlState, shutdown_started, CallerPolicy, MAIN_LABEL};
+
+pub(super) static ADMISSION: Semaphore = Semaphore::const_new(4);
+
+#[derive(Serialize, specta::Type)]
+#[serde(transparent)]
+pub(super) struct FrameResourceReply(pub zephium_ipc::ResourceReply);
+
+#[derive(Clone, Serialize, specta::Type, Event)]
+#[tauri_specta(event_name = "zephium:system-changed")]
+pub(super) struct SystemChanged(SystemChangedV1);
+
+#[derive(Default)]
+pub(super) struct SystemState {
+    inner: Mutex<Projection>,
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct Projection {
+    ready: bool,
+    current: Option<Arc<Scope>>,
+    topics: u8,
+}
+
+struct Scope {
+    profile: ProfileId,
+    private: bool,
+    spaces: Vec<SpaceView>,
+}
+
+impl SystemState {
+    fn scope(&self) -> Option<Arc<Scope>> {
+        self.inner.lock().unwrap().current.clone()
+    }
+
+    fn mark(&self, profile: ProfileId, topics: &[SystemTopicV1]) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner
+            .current
+            .as_ref()
+            .is_some_and(|scope| scope.profile == profile && !scope.private)
+        {
+            for &topic in topics {
+                inner.topics |= topic_bit(topic);
+            }
+            if inner.ready {
+                self.changed.notify_one();
+            }
+        }
+    }
+}
+
+pub(super) fn follow(app: &AppHandle, items: &ItemsState) {
+    let state = app.state::<SystemState>();
+    let mut inner = state.inner.lock().unwrap();
+    let Some(view) = &items.profile else {
+        inner.current = None;
+        inner.topics = 0;
+        return;
+    };
+    let Some(profile) = ProfileId::parse(&view.id) else {
+        return;
+    };
+    let private = view.kind == ProfileKindView::Incognito;
+    let same_profile = inner
+        .current
+        .as_ref()
+        .is_some_and(|scope| scope.profile == profile && scope.private == private);
+    if same_profile
+        && inner
+            .current
+            .as_ref()
+            .is_some_and(|scope| scope.spaces == items.spaces)
+    {
+        return;
+    }
+    if !same_profile {
+        inner.topics = if private { 0 } else { ALL_TOPICS };
+    } else if let Some(scope) = &inner.current {
+        inner.topics |= area_topics(&scope.spaces, &items.spaces);
+    }
+    inner.current = Some(Arc::new(Scope {
+        profile,
+        private,
+        spaces: items.spaces.clone(),
+    }));
+    if inner.ready && !private && inner.topics != 0 {
+        state.changed.notify_one();
+    }
+}
+
+fn area_topics(old: &[SpaceView], new: &[SpaceView]) -> u8 {
+    use SystemTopicV1::*;
+    let same = old.len() == new.len()
+        && old.iter().zip(new).all(|(a, b)| {
+            a.id == b.id
+                && a.name == b.name
+                && a.color == b.color
+                && a.icon == b.icon
+                && a.theme == b.theme
+        });
+    if same {
+        return 0;
+    }
+    if old
+        .iter()
+        .any(|area| !new.iter().any(|next| next.id == area.id))
+    {
+        return topic_bit(Areas) | topic_bit(Tasks) | topic_bit(Projects) | topic_bit(Inbox);
+    }
+    topic_bit(Areas)
+}
+
+pub(super) fn ready(app: &AppHandle) {
+    if let Some(state) = app.try_state::<SystemState>() {
+        state.inner.lock().unwrap().ready = true;
+        state.changed.notify_one();
+    }
+}
+
+const ALL_TOPICS: u8 = (1 << 5) - 1;
+
+fn topic_bit(topic: SystemTopicV1) -> u8 {
+    match topic {
+        SystemTopicV1::Tasks => 1,
+        SystemTopicV1::Projects => 2,
+        SystemTopicV1::Areas => 4,
+        SystemTopicV1::Inbox => 8,
+        SystemTopicV1::Github => 16,
+    }
+}
+
+fn event_topics(event: SystemEvent) -> &'static [SystemTopicV1] {
+    use SystemEvent::*;
+    use SystemTopicV1::*;
+    match event {
+        TaskCreated { .. } | TaskStateChanged { .. } | AgentFinished { .. } => {
+            &[Tasks, Inbox, Areas]
+        }
+        TaskDue { .. } => &[Tasks],
+        InboxCreated { .. } | InboxAnswered { .. } => &[Inbox],
+        GithubUpdate { .. } => &[Github, Tasks, Inbox],
+    }
+}
+
+pub(super) fn invalidate(app: &AppHandle, profile: ProfileId, topics: &[SystemTopicV1]) {
+    if let Some(state) = app.try_state::<SystemState>() {
+        state.mark(profile, topics);
+    }
+}
+
+pub(super) fn forward_events(app: &AppHandle) {
+    let app_events = app.clone();
+    let bus = &*zephium_app::system::events::EVENTS;
+    let mut events = bus.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            while let Some((profile, event)) = events.recv().await {
+                invalidate(&app_events, profile, event_topics(event));
+            }
+            if shutdown_started(&app_events) {
+                break;
+            }
+            events = bus.subscribe();
+            if let Some(scope) = app_events.state::<SystemState>().scope() {
+                use SystemTopicV1::*;
+                invalidate(
+                    &app_events,
+                    scope.profile,
+                    &[Tasks, Projects, Areas, Inbox, Github],
+                );
+            }
+        }
+    });
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<SystemState>();
+        loop {
+            state.changed.notified().await;
+            if shutdown_started(&app) {
+                break;
+            }
+            if state.inner.lock().unwrap().topics == 0 {
+                continue;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (scope, bits) = {
+                let mut inner = state.inner.lock().unwrap();
+                (inner.current.clone(), std::mem::take(&mut inner.topics))
+            };
+            let Some(scope) = scope.filter(|scope| !scope.private && bits != 0) else {
+                continue;
+            };
+            let profile = scope.profile;
+            let worker = app.clone();
+            let Ok(change) =
+                tauri::async_runtime::spawn_blocking(move || system_change(&worker, profile, bits))
+                    .await
+            else {
+                continue;
+            };
+            if scope_for(state.scope(), profile).is_ok() && !shutdown_started(&app) {
+                super::emit_to_privileged(&app, MAIN_LABEL, "zephium:system-changed", &change);
+            }
+        }
+    });
+}
+
+fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChangedV1 {
+    use SystemTopicV1::*;
+    let topics: Vec<_> = [Tasks, Projects, Areas, Inbox, Github]
+        .into_iter()
+        .filter(|topic| bits & topic_bit(*topic) != 0)
+        .collect();
+    let mut change = SystemChangedV1 {
+        profile,
+        topics,
+        counts: None,
+        today: None,
+    };
+    let (Some(store), Some(control)) = (store(), app.try_state::<Arc<ControlState>>()) else {
+        return change;
+    };
+    let system = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    if app
+        .try_state::<super::keymap::Keymap>()
+        .is_some_and(|keymap| !keymap.offers("tool.tasks"))
+    {
+        return change;
+    }
+    if bits & topic_bit(Inbox) != 0 {
+        change.counts = system.inbox_counts().ok().map(|mut counts| {
+            counts.needs_you +=
+                (control.needs.inbox(profile).len() + control.agents.inbox(profile).len()) as u32;
+            counts
+        });
+    }
+    if bits & (topic_bit(Tasks) | topic_bit(Projects)) != 0 {
+        change.today = local_date().and_then(|today| {
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            system.resource_call(
+                ResourceCall::TaskOverview { today },
+                &[],
+                Box::new(move |reply| {
+                    let _ = send.send(reply);
+                }),
+            );
+            match receive.recv_timeout(Duration::from_secs(5)).ok()? {
+                ResourceResponse::TaskOverview { counts, .. } => Some(TaskCountsLiteV1 {
+                    today: counts.today,
+                    overdue: counts.overdue,
+                }),
+                _ => None,
+            }
+        });
+    }
+    change
+}
+
+#[cfg(target_os = "windows")]
+fn local_date() -> Option<String> {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::Globalization::{GetDateFormatEx, ENUM_DATE_FORMATS_FLAGS},
+    };
+    let mut date = [0; 11];
+    // A null date requests the current local date. The format and buffer include the terminator.
+    let written = unsafe {
+        GetDateFormatEx(
+            w!(""),
+            ENUM_DATE_FORMATS_FLAGS(0),
+            None,
+            w!("yyyy-MM-dd"),
+            Some(&mut date),
+            PCWSTR::null(),
+        )
+    };
+    (written == 11).then(|| String::from_utf16_lossy(&date[..10]))
+}
+
+#[cfg(target_os = "macos")]
+fn local_date() -> Option<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let seconds = libc::time_t::try_from(now.as_secs()).ok()?;
+    let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // localtime_r initializes the caller's buffer on success.
+    let date = unsafe { libc::localtime_r(&seconds, date.as_mut_ptr()).as_ref()? };
+    Some(format!(
+        "{:04}-{:02}-{:02}",
+        date.tm_year + 1900,
+        date.tm_mon + 1,
+        date.tm_mday
+    ))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn local_date() -> Option<String> {
+    None
+}
+
+fn store() -> Option<SharedStore> {
+    Some(super::APP_STORE.get()?.clone())
+}
+
+fn scope_for(scope: Option<Arc<Scope>>, profile: ProfileId) -> Result<Arc<Scope>, ResourceError> {
+    let scope = scope.ok_or(ResourceError::Unavailable)?;
+    if scope.private {
+        return Err(ResourceError::Private);
+    }
+    if scope.profile != profile {
+        return Err(ResourceError::Unavailable);
+    }
+    Ok(scope)
+}
+
+fn current_scope(app: &AppHandle, profile: ProfileId) -> Result<Arc<Scope>, ResourceError> {
+    if shutdown_started(app) {
+        return Err(ResourceError::Unavailable);
+    }
+    scope_for(
+        app.try_state::<SystemState>().and_then(|s| s.scope()),
+        profile,
+    )
+}
+
+fn caller_scope(
+    caller: &WebviewWindow,
+    policy: CallerPolicy,
+    command: &str,
+    expected_profile: &str,
+) -> Result<Arc<Scope>, ResourceError> {
+    if !authorize(caller, policy, command) {
+        return Err(ResourceError::Unavailable);
+    }
+    let profile = ProfileId::parse(expected_profile)
+        .filter(|id| id.to_string() == expected_profile)
+        .ok_or(ResourceError::Invalid)?;
+    let scope = current_scope(caller.app_handle(), profile)?;
+    if caller.label() == super::overlay::PANEL_LABEL {
+        let panel = caller
+            .app_handle()
+            .try_state::<super::overlay::Overlay>()
+            .ok_or(ResourceError::Unavailable)?;
+        let panel = panel.snapshot();
+        if !panel.visible
+            || panel.mini
+            || panel.switcher.is_some()
+            || panel.profile_id.as_deref() != Some(expected_profile)
+        {
+            return Err(ResourceError::Unavailable);
+        }
+    }
+    Ok(scope)
+}
+
+pub(super) fn capture_scope(
+    caller: &WebviewWindow,
+    expected_profile: &str,
+) -> Result<(), ResourceError> {
+    caller_scope(
+        caller,
+        CallerPolicy::Both,
+        "resource_call",
+        expected_profile,
+    )
+    .map(|_| ())
+}
+
+fn permit() -> Result<tokio::sync::SemaphorePermit<'static>, ResourceError> {
+    ADMISSION.try_acquire().map_err(|_| ResourceError::Capacity)
+}
+
+pub(super) fn within_budget(value: &impl Serialize) -> bool {
+    struct Remaining(usize);
+    impl Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(MAX_SYSTEM_PAYLOAD_BYTES), value).is_ok()
+}
+
+fn checked_request(value: &impl Serialize, valid: bool) -> Result<(), ResourceError> {
+    if !valid || !within_budget(value) {
+        return Err(ResourceError::Invalid);
+    }
+    Ok(())
+}
+
+fn area_error(error: ResourceError) -> AreaErrorV1 {
+    match error {
+        ResourceError::Private => AreaErrorV1::Private,
+        ResourceError::Invalid => AreaErrorV1::Invalid,
+        ResourceError::Capacity => AreaErrorV1::Capacity,
+        ResourceError::NotFound => AreaErrorV1::NotFound,
+        _ => AreaErrorV1::Unavailable,
+    }
+}
+
+async fn pick_folder(
+    caller: &WebviewWindow,
+    profile: ProfileId,
+) -> Result<FolderConnection, AreaErrorV1> {
+    let (owner, sessions) = super::agent_sessions::context(caller, "area_call")
+        .await
+        .map_err(|_| AreaErrorV1::Unavailable)?;
+    if owner.profile != profile {
+        return Err(AreaErrorV1::Unavailable);
+    }
+    let picked = super::work_folders::work_choose_folder(
+        caller.clone(),
+        caller.app_handle().clone(),
+        profile.to_string(),
+        None,
+    )
+    .await
+    .map_err(|_| AreaErrorV1::Unavailable)?;
+    current_scope(caller.app_handle(), profile).map_err(area_error)?;
+    let (path, name) = match picked {
+        Some(zephium_ipc::WorkFolderAdmitV1::Admitted { path, name }) => (path, name),
+        Some(_) => return Err(AreaErrorV1::Invalid),
+        None => return Err(AreaErrorV1::Cancelled),
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        sessions.picked(owner, std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|_| AreaErrorV1::Unavailable)?
+    .map_err(|_| AreaErrorV1::Invalid)?;
+    let folder = FolderConnection {
+        id: ResourceId::generate(),
+        path: picked.display,
+        name,
+    };
+    if !(zephium_core::areas::AreaConnections {
+        folders: vec![folder.clone()],
+        repos: vec![],
+    })
+    .validate()
+    {
+        return Err(AreaErrorV1::Invalid);
+    }
+    Ok(folder)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn area_call(
+    caller: WebviewWindow,
+    expected_profile: String,
+    call: AreaCallV1,
+) -> AreaReplyV1 {
+    let result = async {
+        let scope = caller_scope(&caller, CallerPolicy::Main, "area_call", &expected_profile)
+            .map_err(area_error)?;
+        checked_request(&call, call.validate()).map_err(area_error)?;
+        let permit = permit().map_err(area_error)?;
+        let folder = if let AreaCallV1::PickFolder { space } = &call {
+            if !scope.spaces.iter().any(|view| view.id == space.to_string()) {
+                return Err(AreaErrorV1::NotFound);
+            }
+            Some(pick_folder(&caller, scope.profile).await?)
+        } else {
+            None
+        };
+        let app = caller.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            let scope = current_scope(&app, scope.profile).map_err(area_error)?;
+            let store = store().ok_or(AreaErrorV1::Unavailable)?;
+            let system = ProfileSystem {
+                store: &store,
+                profile: scope.profile,
+            };
+            let reply = system.area_call(call, &scope.spaces, |_| {
+                folder.ok_or(AreaErrorV1::Unavailable)
+            });
+            if matches!(reply, AreaReplyV1::Applied { .. }) {
+                invalidate(&app, scope.profile, &[SystemTopicV1::Areas]);
+            }
+            current_scope(&app, scope.profile).map_err(area_error)?;
+            within_budget(&reply)
+                .then_some(reply)
+                .ok_or(AreaErrorV1::Capacity)
+        })
+        .await
+        .map_err(|_| AreaErrorV1::Unavailable)?
+    }
+    .await;
+    result.unwrap_or_else(|error| AreaReplyV1::Error { error })
+}
+
+fn inbox_error(error: ResourceError) -> InboxErrorV1 {
+    match error {
+        ResourceError::Invalid => InboxErrorV1::Invalid,
+        ResourceError::Private => InboxErrorV1::Private,
+        _ => InboxErrorV1::Unavailable,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn inbox_call(
+    caller: WebviewWindow,
+    expected_profile: String,
+    call: InboxCallV1,
+) -> InboxReplyV1 {
+    let result = async {
+        let scope = caller_scope(&caller, CallerPolicy::Main, "inbox_call", &expected_profile)
+            .map_err(inbox_error)?;
+        checked_request(&call, call.validate()).map_err(inbox_error)?;
+        let permit = permit().map_err(inbox_error)?;
+        let app = caller.app_handle().clone();
+        let runtime = tokio::runtime::Handle::current();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            current_scope(&app, scope.profile).map_err(inbox_error)?;
+            let store = store().ok_or(InboxErrorV1::Unavailable)?;
+            let control = app
+                .try_state::<Arc<ControlState>>()
+                .ok_or(InboxErrorV1::Unavailable)?;
+            let system = ProfileSystem {
+                store: &store,
+                profile: scope.profile,
+            };
+            let reply = runtime.block_on(system.inbox_call(call, &control.needs, &control.agents));
+            current_scope(&app, scope.profile).map_err(inbox_error)?;
+            within_budget(&reply)
+                .then_some(reply)
+                .ok_or(InboxErrorV1::Unavailable)
+        })
+        .await
+        .map_err(|_| InboxErrorV1::Unavailable)?
+    }
+    .await;
+    result.unwrap_or_else(|error| InboxReplyV1::Error { error })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn github_call(
+    caller: WebviewWindow,
+    expected_profile: String,
+    call: GithubCallV1,
+) -> GithubReplyV1 {
+    let result = (|| {
+        caller_scope(
+            &caller,
+            CallerPolicy::Main,
+            "github_call",
+            &expected_profile,
+        )?;
+        checked_request(&call, true)?;
+        let _permit = permit()?;
+        Ok(())
+    })();
+    GithubReplyV1::Error {
+        error: match result {
+            Err(ResourceError::Private) => GithubErrorV1::Private,
+            _ => GithubErrorV1::Unavailable,
+        },
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn capture_parse(
+    caller: WebviewWindow,
+    expected_profile: String,
+    input: CaptureParseV1,
+) -> Result<CaptureReadingV1, ResourceError> {
+    caller_scope(
+        &caller,
+        CallerPolicy::Both,
+        "capture_parse",
+        &expected_profile,
+    )?;
+    checked_request(&input, input.validate())?;
+    let permit = permit()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let scope = caller_scope(
+            &caller,
+            CallerPolicy::Both,
+            "capture_parse",
+            &expected_profile,
+        )?;
+        let store = store().ok_or(ResourceError::Unavailable)?;
+        let system = ProfileSystem {
+            store: &store,
+            profile: scope.profile,
+        };
+        let names = scope
+            .spaces
+            .iter()
+            .filter_map(|space| SpaceId::parse(&space.id).map(|id| (id, space.name.clone())));
+        let reading = system.capture_parse(&input, names, vec![])?;
+        caller_scope(
+            &caller,
+            CallerPolicy::Both,
+            "capture_parse",
+            &expected_profile,
+        )?;
+        within_budget(&reading)
+            .then_some(reading)
+            .ok_or(ResourceError::Capacity)
+    })
+    .await
+    .map_err(|_| ResourceError::Unavailable)?
+}
+
+pub(super) fn new_task_menu_item(
+    app: &AppHandle,
+) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
+    let enabled = app
+        .try_state::<super::keymap::Keymap>()
+        .is_none_or(|keymap| keymap.offers("capture.task"));
+    tauri::menu::MenuItemBuilder::with_id("capture.task", super::menu_text::new_task())
+        .enabled(enabled)
+        .build(app)
+}
+
+pub(super) fn resource_policy(call: &ResourceCall) -> CallerPolicy {
+    if is_capture(call) {
+        CallerPolicy::Both
+    } else {
+        CallerPolicy::Main
+    }
+}
+
+pub(super) fn is_capture(call: &ResourceCall) -> bool {
+    matches!(call, ResourceCall::Mutate { command } if matches!(command.intent, ResourceIntent::CaptureTask { .. }))
+}
+
+pub(super) fn project_resource(
+    app: &AppHandle,
+    reply: ResourceReply,
+) -> zephium_ipc::ResourceReply {
+    use ResourceResponse as R;
+    let ResourceReply { profile, response } = reply;
+    let response = match response {
+        R::TaskDetail { detail } => {
+            let TaskDetail {
+                row,
+                description,
+                steps,
+                related,
+                links,
+                github,
+                desks,
+                sessions,
+                reminders,
+                repeat,
+                context,
+                activity,
+            } = *detail;
+            let sessions = match profile.as_deref().and_then(ProfileId::parse) {
+                Some(profile) => match task_sessions(app, profile, row.area, &sessions) {
+                    Ok(sessions) => sessions,
+                    Err(error) => {
+                        return ResourceReply {
+                            profile: Some(profile.to_string()),
+                            response: R::Error { error },
+                        }
+                    }
+                },
+                None => vec![],
+            };
+            R::TaskDetail {
+                detail: Box::new(TaskDetail {
+                    row,
+                    description,
+                    steps,
+                    related,
+                    links,
+                    github,
+                    desks,
+                    sessions,
+                    reminders,
+                    repeat,
+                    context,
+                    activity,
+                }),
+            }
+        }
+        R::Acknowledged => R::Acknowledged,
+        R::Record { record } => R::Record { record },
+        R::Page { items, next } => R::Page { items, next },
+        R::ProjectApplied {
+            request_id,
+            project,
+        } => R::ProjectApplied {
+            request_id,
+            project,
+        },
+        R::TaskPage(page) => R::TaskPage(page),
+        R::TaskOverview { projects, counts } => R::TaskOverview { projects, counts },
+        R::TaskActivity { page } => R::TaskActivity { page },
+        R::TasksCreated {
+            request_id,
+            records,
+        } => R::TasksCreated {
+            request_id,
+            records,
+        },
+        R::Deferred { operation } => R::Deferred { operation },
+        R::Applied {
+            request_id,
+            applied_revision,
+            record,
+        } => R::Applied {
+            request_id,
+            applied_revision,
+            record,
+        },
+        R::Error { error } => R::Error { error },
+    };
+    let reply = ResourceReply { profile, response };
+    if matches!(reply.response, R::TaskPage(_) | R::TaskActivity { .. }) && !within_budget(&reply) {
+        return ResourceReply {
+            profile: reply.profile,
+            response: R::Error {
+                error: ResourceError::Capacity,
+            },
+        };
+    }
+    reply
+}
+
+fn task_sessions(
+    app: &AppHandle,
+    profile: ProfileId,
+    area: Option<SpaceId>,
+    refs: &[zephium_core::tasks::TaskSessionRef],
+) -> Result<Vec<zephium_ipc::agent_session::AgentTileV1>, ResourceError> {
+    if refs.is_empty() {
+        return Ok(vec![]);
+    }
+    let scope = current_scope(app, profile)?;
+    let control = app
+        .try_state::<Arc<ControlState>>()
+        .ok_or(ResourceError::Unavailable)?;
+    let mut tiles: Vec<_> = (0..refs.len()).map(|_| None).collect();
+    let mut missing = tiles.len();
+    let spaces = scope
+        .spaces
+        .iter()
+        .filter_map(|space| SpaceId::parse(&space.id));
+    for space in area
+        .into_iter()
+        .chain(spaces.filter(|space| Some(*space) != area))
+    {
+        let owner = zephium_app::agent_sessions::Scope { profile, space };
+        let sessions = control
+            .agents
+            .sessions(owner)
+            .map_err(|_| ResourceError::Unavailable)?;
+        for session in sessions {
+            if let Some(index) = refs.iter().position(|r| r.session == session.tile.session) {
+                if tiles[index].is_none() {
+                    tiles[index] = Some(session.tile);
+                    missing -= 1;
+                }
+            }
+        }
+        if missing == 0 {
+            break;
+        }
+    }
+    current_scope(app, profile)?;
+    Ok(tiles.into_iter().flatten().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn launcher_resource_access_is_limited_to_capture() {
+        let capture = serde_json::from_value::<ResourceCall>(json!({
+            "kind": "mutate",
+            "command": {
+                "version": 1,
+                "request_id": "00000000000000000000000001",
+                "intent": {"kind": "capture_task", "text": "Check the draft", "today": "2026-11-29",
+                           "now": "1795953600000", "context": {}}
+            }
+        }))
+        .unwrap();
+        assert!(capture.validate());
+        let read = ResourceCall::GetTask {
+            id: "00000000000000000000000001".into(),
+        };
+        assert!(super::super::caller_allowed(
+            resource_policy(&capture),
+            super::super::overlay::PANEL_LABEL
+        ));
+        assert!(!super::super::caller_allowed(
+            resource_policy(&read),
+            super::super::overlay::PANEL_LABEL
+        ));
+        assert!(!super::super::caller_allowed(
+            resource_policy(&capture),
+            "mini-123"
+        ));
+    }
+
+    #[test]
+    fn invalidations_merge_without_waking_before_readiness_or_for_another_profile() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        use SystemTopicV1::*;
+        let state = SystemState::default();
+        let profile = ProfileId::from(1);
+        state.inner.lock().unwrap().current = Some(Arc::new(Scope {
+            profile,
+            private: false,
+            spaces: vec![],
+        }));
+        let mut wake = std::pin::pin!(state.changed.notified());
+        let mut cx = Context::from_waker(Waker::noop());
+        state.mark(profile, &[Tasks]);
+        assert_eq!(wake.as_mut().poll(&mut cx), Poll::Pending);
+        state.inner.lock().unwrap().ready = true;
+        state.mark(2.into(), &[Github]);
+        assert_eq!(wake.as_mut().poll(&mut cx), Poll::Pending);
+        state.mark(profile, &[Tasks, Inbox]);
+        state.mark(profile, &[Inbox]);
+        assert_eq!(wake.as_mut().poll(&mut cx), Poll::Ready(()));
+        assert_eq!(
+            state.inner.lock().unwrap().topics,
+            topic_bit(Tasks) | topic_bit(Inbox)
+        );
+    }
+
+    #[test]
+    fn payload_limit_counts_serialized_bytes_including_escapes() {
+        assert!(within_budget(
+            &"é".repeat((MAX_SYSTEM_PAYLOAD_BYTES - 2) / 2)
+        ));
+        assert!(!within_budget(&"é".repeat(MAX_SYSTEM_PAYLOAD_BYTES / 2)));
+        assert!(within_budget(
+            &"\n".repeat((MAX_SYSTEM_PAYLOAD_BYTES - 2) / 2)
+        ));
+        assert!(!within_budget(&"\n".repeat(MAX_SYSTEM_PAYLOAD_BYTES / 2)));
+        assert_eq!(
+            checked_request(&"short", false),
+            Err(ResourceError::Invalid)
+        );
+    }
+
+    #[test]
+    fn shared_admission_refuses_a_fifth_call_and_reuses_released_capacity() {
+        let first_four = [0, 1, 2, 3].map(|_| permit().unwrap());
+        assert_eq!(permit().err(), Some(ResourceError::Capacity));
+        let [first, ..] = first_four;
+        drop(first);
+        assert!(permit().is_ok());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn local_date_matches_the_task_date_wire_format() {
+        assert!(local_date()
+            .unwrap()
+            .parse::<zephium_core::tasks::Date>()
+            .is_ok());
+    }
+
+    #[test]
+    fn scope_refuses_a_stale_profile_and_never_serves_a_private_profile() {
+        let scope = |private| {
+            Some(Arc::new(Scope {
+                profile: 1.into(),
+                private,
+                spaces: vec![],
+            }))
+        };
+        assert!(scope_for(scope(false), 1.into()).is_ok());
+        assert_eq!(
+            scope_for(scope(false), 2.into()).err(),
+            Some(ResourceError::Unavailable)
+        );
+        assert_eq!(
+            scope_for(scope(true), 1.into()).err(),
+            Some(ResourceError::Private)
+        );
+        assert_eq!(
+            scope_for(scope(true), 2.into()).err(),
+            Some(ResourceError::Private)
+        );
+    }
+}

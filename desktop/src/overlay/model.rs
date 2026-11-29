@@ -1,4 +1,4 @@
-use zephium_ipc::{PanelState, SearchContext};
+use zephium_ipc::{PanelMode, PanelState, SearchContext};
 /// The launcher's corner. Windows draws its own window corners and rim at
 /// the system radius, and the card has to agree with them.
 pub const RADIUS: u16 = if cfg!(target_os = "windows") { 8 } else { 20 };
@@ -22,6 +22,7 @@ pub struct Model {
     publication: u64,
     focus_change: FocusChange,
     pub presented: bool,
+    mode: PanelMode,
     pub ready: bool,
     pub owner: Option<Owner>,
     pub error: bool,
@@ -46,6 +47,7 @@ impl Model {
     }
     pub fn snapshot(&self) -> PanelState {
         PanelState {
+            mode: self.mode,
             switcher: self.switcher.clone(),
             window_id: self.owner.as_ref().map(|owner| owner.window.clone()),
             revision: format!("{:016x}", self.publication),
@@ -101,10 +103,16 @@ impl Model {
             return;
         }
         self.presented = true;
+        self.mode = PanelMode::Search;
         self.error = false;
         self.editing = None;
         self.switcher = None;
         self.mini = false;
+    }
+    pub fn capture(&mut self) {
+        if self.presented {
+            self.mode = PanelMode::Task;
+        }
     }
     /// Opens to choose the address of a new mini window.
     pub fn search_mini(&mut self) {
@@ -135,6 +143,7 @@ impl Model {
             return;
         }
         self.presented = false;
+        self.mode = PanelMode::Search;
         self.error = false;
         self.editing = None;
         self.switcher = None;
@@ -401,5 +410,25 @@ mod tests {
         model.search_mini();
         assert!(model.mini());
         assert!(model.snapshot().visible);
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn task_mode_belongs_to_the_current_launcher_presentation() {
+        let mut model = Model::default();
+        model.capture();
+        assert_eq!(model.snapshot().mode, PanelMode::Search);
+        model.search();
+        model.capture();
+        assert_eq!(model.snapshot().mode, PanelMode::Task);
+        assert!(model.snapshot().visible);
+        model.hide();
+        assert_eq!(model.snapshot().mode, PanelMode::Search);
+        model.search_mini();
+        assert_eq!(model.snapshot().mode, PanelMode::Search);
     }
 }

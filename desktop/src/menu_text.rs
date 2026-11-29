@@ -96,6 +96,10 @@ pub(crate) fn message(key: &str, english: &str) -> String {
     text(key, english)
 }
 
+pub(crate) fn new_task() -> String {
+    label("New Task…")
+}
+
 /// A menu label in the interface language, looked up by its English text:
 /// "Split View…" is `native_split_view_more` in `frame/messages`.
 pub(crate) fn label(english: &str) -> String {

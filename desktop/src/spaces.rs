@@ -273,9 +273,14 @@ pub(crate) fn spaces_delete(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     space: String,
+    disposal: zephium_core::areas::AreaDisposal,
 ) -> OperationAdmission {
     match space_of(&space).filter(|_| admitted(&caller, "spaces_delete")) {
-        Some(id) => dispatch(caller.app_handle(), &shell, SpaceCommand::Delete(id)),
+        Some(id) => dispatch(
+            caller.app_handle(),
+            &shell,
+            SpaceCommand::Delete { id, disposal },
+        ),
         None => super::rejected_operation(),
     }
 }

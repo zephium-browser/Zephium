@@ -180,10 +180,18 @@ impl ports::ActionHost for Host {
         };
         self.services
             .needs
-            .confirm(
+            .confirm_for_task(
                 ProfileId::parse(&c.profile.id).ok_or(Error::Invalid)?,
                 c.client.clone(),
                 card,
+                c.space
+                    .as_deref()
+                    .and_then(zephium_core::ids::SpaceId::parse)
+                    .zip(
+                        c.task
+                            .as_deref()
+                            .and_then(zephium_core::ids::ResourceId::parse),
+                    ),
             )
             .map_err(refusal)?
             .await
@@ -222,6 +230,12 @@ impl ports::ActionHost for Host {
             ResultValue::Result(v) => v,
             _ => return Err(Error::Unavailable),
         };
+        if matches!(a, Action::ProjectsCreate(_) | Action::ProjectsUpdate(_)) {
+            if let Some(profile) = ProfileId::parse(&caller.profile.id) {
+                use zephium_ipc::system::SystemTopicV1::*;
+                super::super::system::invalidate(&self.app, profile, &[Projects, Areas, Tasks]);
+            }
+        }
         if matches!(
             a,
             Action::TasksCreate(_) | Action::TasksUpdate(_) | Action::TasksDelete(_)

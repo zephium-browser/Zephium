@@ -90,7 +90,7 @@ impl Keymap {
         let shown = self.work_pane_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
-            .filter(|command| command.id != "launcher.toggle")
+            .filter(|command| command.group != Group::Global)
             .filter(|command| shown || command.group != Group::Work)
             .filter(|command| self.offers(command.id))
             .filter_map(|command| shortcut(command.id, command.accelerator.as_deref()?))
@@ -551,6 +551,16 @@ mod tests {
         assert!(!keymap.offers("tool.notes") && !keymap.offers("note.new"));
         assert!(!keymap.offers("work.dictate"));
         assert!(keymap.offers("tool.tasks") && keymap.offers("tool.time"));
+        assert!(keymap.offers("tool.inbox") && keymap.offers("capture.task"));
+        assert!(keymap
+            .resolved()
+            .iter()
+            .any(|command| command.id == "tool.inbox" && command.accelerator.is_some()));
+        assert!(keymap.follow_preference("tasks.enabled", "false"));
+        assert!(!keymap.offers("tool.tasks"));
+        assert!(!keymap.offers("tool.inbox") && !keymap.offers("capture.task"));
+        assert!(keymap.offers("tool.time"));
+        assert!(!keymap.engine_table().iter().any(|s| s.id == "tool.inbox"));
         assert!(keymap.offers("work.pane.close") && keymap.offers("tab.new"));
         assert!(!keymap.engine_table().iter().any(|s| s.id == "tool.notes"));
         assert!(!keymap.follow_preference("ui.theme", "nord"));

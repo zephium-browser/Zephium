@@ -280,6 +280,7 @@ async fn publish_changes(
                 profile: *profile,
                 space,
             };
+            super::system::invalidate(app, *profile, &[zephium_ipc::system::SystemTopicV1::Inbox]);
             if watching {
                 if let Ok(row) = sessions.record(scope, id) {
                     super::control::event(
@@ -557,7 +558,7 @@ pub(super) fn reveal(app: &AppHandle, argument: &str) {
     ) else {
         return;
     };
-    if dest != "needs" && sessions::session_id(dest).is_err() {
+    if !matches!(dest, "inbox" | "needs") && sessions::session_id(dest).is_err() {
         return;
     }
     let dest = dest.to_owned();
@@ -570,14 +571,14 @@ pub(super) fn reveal(app: &AppHandle, argument: &str) {
         let Some(state) = app.try_state::<Desktop>() else {
             return;
         };
-        let area = if dest == "needs" {
-            None
-        } else {
-            let Ok(row) = state.sessions.record(owner, &dest) else {
-                return;
-            };
-            Some(row.desk_area)
+        if matches!(dest.as_str(), "needs" | "inbox") {
+            super::execute_command(&app, "tool.inbox");
+            return;
+        }
+        let Ok(row) = state.sessions.record(owner, &dest) else {
+            return;
         };
+        let area = row.desk_area;
         super::emit_to_privileged(
             &app,
             super::MAIN_LABEL,
