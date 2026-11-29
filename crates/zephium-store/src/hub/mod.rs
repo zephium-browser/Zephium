@@ -5,6 +5,7 @@
 //! actor thread (`actor.rs`) serializes all access.
 
 mod agent_audit;
+pub mod agent_sessions;
 #[cfg(feature = "work-execution")]
 mod agent_work;
 mod app_link_sites;
@@ -490,6 +491,7 @@ impl Hub {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         history::enforce_history_budget(&conn)?;
         resources::prune_receipts(&conn)?;
+        agent_sessions::reconcile(&mut conn)?;
         self.profiles.insert(id, conn);
         if !hold {
             self.maintain_open_profile(id, verification_resolved);

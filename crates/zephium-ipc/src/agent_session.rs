@@ -140,6 +140,8 @@ pub struct AgentSendInputV1 {
     pub text: String,
     pub attachments: Vec<AttachmentV1>,
     pub handoff: Option<HandoffRef>,
+    #[serde(default)]
+    pub confirm_full_access: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -217,6 +219,13 @@ pub struct AgentPlanProgressV1 {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
+pub struct AgentPairProgressV1 {
+    pub round: u8,
+    pub limit: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
 pub struct AgentTileV1 {
     pub session: String,
     pub task: String,
@@ -234,6 +243,8 @@ pub struct AgentTileV1 {
     pub attention_reason: Option<AgentAttentionReasonV1>,
     pub origin: AgentOriginV1,
     pub pair_role: Option<AgentPairRoleV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_progress: Option<AgentPairProgressV1>,
     pub updated_at: String,
 }
 
@@ -370,6 +381,22 @@ mod tests {
             json!({"kind":"option", "native":"x","grant":"injected"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn pair_progress_is_optional_for_existing_tiles() {
+        let mut wire = json!({
+            "session":"s","task":"a","provider":{"kind":"codex","label":"Codex","acp_agent":null},
+            "title":"Build","folder_name":"repo","model_label":"","state":{"kind":"ready","value":{"awake":true}},
+            "line":"","last_text":"","requests":0,"plan":null,"changed_files":0,"attention":false,
+            "attention_reason":null,"origin":"new","pair_role":"builder","updated_at":"2026-11-29T00:00:00Z"
+        });
+        let tile: AgentTileV1 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(tile.pair_progress, None);
+        assert_eq!(serde_json::to_value(tile).unwrap(), wire);
+        wire["pair_progress"] = json!({"round":2,"limit":3});
+        let tile: AgentTileV1 = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(tile.pair_progress.unwrap().round, 2);
     }
 
     #[test]

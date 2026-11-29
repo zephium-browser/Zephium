@@ -32,6 +32,7 @@ macro_rules! contract_failure {
 pub(crate) use contract_failure;
 
 mod actor;
+pub mod agent_sessions;
 mod api;
 pub mod control;
 pub mod home;

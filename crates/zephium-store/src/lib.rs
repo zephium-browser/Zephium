@@ -5,6 +5,7 @@ mod bounded_json;
 mod desk_pictures;
 mod essentials;
 mod hub;
+pub use hub::agent_sessions;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};
 pub use hub::profile_avatars::prepare_avatar_photo;
 mod legacy;
