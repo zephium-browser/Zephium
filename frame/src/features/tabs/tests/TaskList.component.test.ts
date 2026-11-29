@@ -92,3 +92,40 @@ test("secondary click exposes the task's actions and applies Waiting to the sele
   await screen.getByRole("menuitem", { name: "Waiting on something" }).click();
   expect(onwaiting).toHaveBeenCalledExactlyOnceWith("two", true);
 });
+
+const promoted: DeskTask[] = [
+  { ...rows[1]!, state: "running" },
+  { ...base, state: "todo" },
+];
+const orderOf = (container: HTMLElement) =>
+  [...container.querySelectorAll<HTMLElement>("[data-task-row]")].map((row) => row.dataset.taskRow);
+
+test("rows update their state in place while hovered so the click opens the intended task", async () => {
+  const screen = await mount();
+  const onopen = vi.fn();
+  await screen.rerender({ onopen });
+  await screen.getByRole("button", { name: "Plan follow-up, To do" }).hover();
+  await screen.rerender({ rows: promoted });
+  expect(orderOf(screen.container)).toEqual(["one", "two"]);
+  await screen.getByRole("button", { name: "Plan follow-up, Running" }).click();
+  expect(onopen).toHaveBeenCalledExactlyOnceWith("two", expect.any(DOMRect));
+  await screen.getByRole("button", { name: "Tasks", exact: true }).hover();
+  (document.activeElement as HTMLElement).blur();
+  await expect.poll(() => orderOf(screen.container)).toEqual(["two", "one"]);
+});
+
+test("keyboard focus holds the displayed order until it leaves and idle updates apply immediately", async () => {
+  const screen = await mount();
+  const first = screen.getByRole("button", { name: "Read the report, Running" });
+  (first.element() as HTMLElement).focus();
+  await screen.rerender({ rows: promoted });
+  expect(orderOf(screen.container)).toEqual(["one", "two"]);
+  await userEvent.keyboard("{ArrowDown}");
+  await expect
+    .element(screen.getByRole("button", { name: "Plan follow-up, Running" }))
+    .toHaveFocus();
+  (screen.getByRole("button", { name: "Tasks", exact: true }).element() as HTMLElement).focus();
+  await expect.poll(() => orderOf(screen.container)).toEqual(["two", "one"]);
+  await screen.rerender({ rows });
+  expect(orderOf(screen.container)).toEqual(["one", "two"]);
+});

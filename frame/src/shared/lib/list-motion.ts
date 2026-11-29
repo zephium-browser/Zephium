@@ -1,4 +1,4 @@
-import { duration, easing, reducedMotion } from "./motion";
+import { duration, easing, reducedMotion, type Duration } from "./motion";
 
 /**
  * Motion for a list whose items are added, removed and reordered by someone
@@ -25,6 +25,7 @@ const REPLACEMENT = 12;
 export type ListMotionOptions = {
   /** How a new item arrives. Rows rise; tiles grow out of their own centre. */
   enter?: () => "rise" | "grow";
+  moveDuration?: Duration;
 };
 
 type Before = { element: HTMLElement; rect: DOMRect };
@@ -208,9 +209,11 @@ function settle() {
 export class ListMotion {
   #before: Map<string, Before> | null = null;
   #enter: () => "rise" | "grow";
+  #moveDuration: Duration;
 
   constructor(options: ListMotionOptions = {}) {
     this.#enter = options.enter ?? (() => "rise");
+    this.#moveDuration = options.moveDuration ?? "slow";
   }
 
   /** Before the DOM changes: where everything is now. */
@@ -282,7 +285,7 @@ export class ListMotion {
       track(
         element,
         element.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], {
-          duration: duration("slow"),
+          duration: duration(this.#moveDuration),
           easing: easing("spring"),
         }),
       );

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ContextMenu } from "bits-ui";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { Add01Icon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import type { DeskTask } from "$domain/desk-tasks";
   import { taskDue, taskStateLabel } from "$session/desk-chrome";
@@ -11,6 +11,7 @@
   import TaskState from "$shared/ui/TaskState";
   import AgentStack from "$shared/ui/AgentStack";
   import { isComposing } from "$shared/lib/keyboard";
+  import { ListMotion } from "$shared/lib/list-motion";
 
   let {
     rows,
@@ -39,10 +40,56 @@
   let editing = $state<string | null>(null);
   let editor = $state<HTMLInputElement>();
   let draft = $state("");
+  let pointerInside = false;
+  let rowFocused = false;
+  let restoringFocus = false;
+  let heldOrder = $state.raw<readonly string[] | null>(null);
+  const displayed = $derived.by(() => {
+    const held = heldOrder;
+    if (!held) return rows;
+    const byArea = new Map(rows.map((row) => [row.area, row]));
+    return [
+      ...held.flatMap((area) => {
+        const row = byArea.get(area);
+        return row ? [row] : [];
+      }),
+      ...rows.filter((row) => !held.includes(row.area)),
+    ];
+  });
+  const order = $derived(displayed.map((row) => row.area));
+  const shape = $derived(JSON.stringify(order));
+  const motion = new ListMotion({ moveDuration: "fast" });
+  let previousOrder: readonly string[] = [];
+  $effect.pre(() => {
+    void shape;
+    untrack(() => {
+      const next = order;
+      if (previousOrder.length === next.length && next.every((id) => previousOrder.includes(id)))
+        motion.capture(list);
+      previousOrder = next;
+    });
+  });
+  $effect(() => {
+    void shape;
+    untrack(() => {
+      motion.play(list);
+      if (heldOrder) {
+        rowFocused = restoringFocus || !!list?.contains(document.activeElement);
+        holdOrder();
+        if (heldOrder && JSON.stringify(heldOrder) !== shape) heldOrder = order;
+      }
+    });
+  });
+
+  function holdOrder() {
+    if (pointerInside || rowFocused || editing || restoringFocus) heldOrder ??= order;
+    else heldOrder = null;
+  }
 
   async function rename(row: DeskTask) {
     draft = row.title;
     editing = row.area;
+    holdOrder();
     await tick();
     editor?.focus();
     editor?.select();
@@ -52,8 +99,16 @@
     if (editing !== area) return;
     if (save && draft.trim() && draft.trim() !== rows.find((row) => row.area === area)?.title)
       onrename(area, draft.trim());
+    restoringFocus = focus;
     editing = null;
-    if (focus) void tick().then(() => rowElement(area)?.focus({ preventScroll: true }));
+    if (focus)
+      void tick().then(() => {
+        rowElement(area)?.focus({ preventScroll: true });
+        restoringFocus = false;
+        rowFocused = !!list?.contains(document.activeElement);
+        holdOrder();
+      });
+    else holdOrder();
   }
 
   const rowElement = (area: string) =>
@@ -68,7 +123,7 @@
     }
     const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
     if (!step || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-    const next = rows[rows.indexOf(row) + step];
+    const next = displayed[displayed.indexOf(row) + step];
     if (!next) return;
     event.preventDefault();
     rowElement(next.area)?.focus();
@@ -81,7 +136,13 @@
       class="toggle"
       type="button"
       aria-expanded={!collapsed}
-      onclick={() => (collapsed = !collapsed)}
+      onclick={() => {
+        collapsed = !collapsed;
+        if (collapsed) {
+          pointerInside = rowFocused = false;
+          holdOrder();
+        }
+      }}
     >
       {m.desk_tasks()}
       <Icon icon={ArrowDown01Icon} size={12} />
@@ -96,14 +157,37 @@
       />
     </span>
   </div>
-  <div bind:this={list} hidden={collapsed}>
-    {#each rows as row (row.area)}
+  <div
+    bind:this={list}
+    role="group"
+    hidden={collapsed}
+    onpointerenter={(event) => {
+      if (event.pointerType === "touch") return;
+      pointerInside = true;
+      holdOrder();
+    }}
+    onpointerleave={() => {
+      pointerInside = false;
+      holdOrder();
+    }}
+    onfocusin={() => {
+      rowFocused = true;
+      holdOrder();
+    }}
+    onfocusout={(event) => {
+      rowFocused =
+        event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget);
+      holdOrder();
+    }}
+  >
+    {#each displayed as row (row.area)}
       {@const state = taskStateLabel[row.state]()}
       {@const label = `${row.title}, ${state}`}
       {@const due = taskDue(row.due, now)}
       {#if editing === row.area}
         <input
           class="task-rename"
+          data-motion-key={row.area}
           aria-label={m.desk_task_rename()}
           bind:this={editor}
           bind:value={draft}
@@ -123,6 +207,7 @@
                 class="task-row"
                 type="button"
                 data-task-row={row.area}
+                data-motion-key={row.area}
                 data-done={row.state === "done" || undefined}
                 aria-current={current === row.area ? "true" : undefined}
                 aria-label={label}
