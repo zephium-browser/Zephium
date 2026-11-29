@@ -34,6 +34,7 @@
   let dialog: HTMLDialogElement;
   let providers = $state.raw<AgentProviderV1[]>([]);
   let provider = $state.raw<AgentProviderV1 | null>(null);
+  let showComposer = $state(false);
   let capabilities = $state.raw<Capabilities | null>(null);
   let modeChoice = $state("");
   let model = $state<string | null>(null);
@@ -163,6 +164,7 @@
   async function chooseProvider(row: AgentProviderV1 | null) {
     const revision = ++choicesRevision;
     provider = row;
+    if (row) showComposer = true;
     capabilities = null;
     modeChoice = "";
     model = null;
@@ -463,7 +465,7 @@
       {#if showProfileNote}<p class="quiet">{m.agent_profile_note()}</p>{/if}
     </div>
     {#if mode === "new"}
-      {#if provider}
+      {#if showComposer}
         <section class="start">
           <h2>{m.agent_folder()}</h2>
           <div class="folder-choice">
@@ -498,7 +500,7 @@
             />
           {/if}
           <Composer
-            provider={provider.provider.label}
+            provider={provider?.provider.label}
             images={capabilities?.images ?? false}
             onsend={start}
             sendLabel={admitting ? m.agent_admitting() : m.agent_start()}

@@ -87,6 +87,58 @@ function useAgentFixture(overrides: Partial<AgentTransport> = {}) {
   };
 }
 
+async function typeMessage(editor: HTMLTextAreaElement, text: string, settle: () => Promise<void>) {
+  const blur = vi.fn();
+  editor.addEventListener("blur", blur);
+  try {
+    for (const [index, key] of Array.from(text).entries()) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (index === 14) await settle();
+      expect(document.activeElement).toBe(editor);
+      await userEvent.keyboard(key);
+      expect(document.activeElement).toBe(editor);
+      expect(editor.value).toBe(text.slice(0, index + 1));
+    }
+    expect(blur).not.toHaveBeenCalled();
+  } finally {
+    editor.removeEventListener("blur", blur);
+  }
+}
+
+test("the working header shows session details and keeps a refused rename open", async () => {
+  const rename = vi.fn<AgentTransport["rename"]>().mockRejectedValue("busy");
+  useAgentFixture({ rename });
+  const onclose = vi.fn();
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    taskTitle: "Parser task",
+    insetTop: 0,
+    onclose,
+  });
+  await expect.element(ui.getByRole("heading", { name: agentSession.title })).toBeVisible();
+  await expect.element(ui.getByText("Parser task", { exact: true })).toBeVisible();
+  await expect.element(ui.getByText("Ready", { exact: true })).toBeVisible();
+  await expect.element(ui.getByRole("combobox", { name: "Model" })).toHaveValue("Test model");
+  await expect.element(ui.getByRole("switch", { name: "Browser access" })).not.toBeChecked();
+  await ui.getByRole("button", { name: "Session actions" }).click();
+  await ui.getByRole("button", { name: "Rename" }).click();
+  const title = ui.getByRole("textbox", { name: "Session title" });
+  await expect.element(title).toHaveFocus();
+  await title.fill("   ");
+  await userEvent.keyboard("{Enter}");
+  expect(rename).not.toHaveBeenCalled();
+  await title.fill("Review parser changes");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ui.getByRole("alert")).toHaveTextContent("The agent is busy.");
+  expect(rename).toHaveBeenCalledExactlyOnceWith(agentSession.session, "Review parser changes");
+  await expect.element(title).toHaveValue("Review parser changes");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(ui.getByRole("heading", { name: agentSession.title })).toBeVisible();
+  expect(onclose).not.toHaveBeenCalled();
+  await ui.unmount();
+});
+
 test("renders each transcript item and keeps native approval order through refusal and settlement", async () => {
   const { answer, emit, focus } = useAgentFixture();
   answer.mockRejectedValueOnce("busy");
@@ -172,6 +224,7 @@ test("starts with composer focus, preserves refusals, steers, and interrupts wit
   await expect.element(ui.getByRole("button", { name: "Steer" })).toBeEnabled();
   await userEvent.keyboard("{Enter}");
   await expect.element(ui.getByText("Message sent to the current turn")).toBeVisible();
+  await expect.element(editor).toHaveValue("");
   expect(send.mock.calls[1]?.[0]).toEqual({
     session: agentSession.session,
     text: "First line",
@@ -286,12 +339,12 @@ test("typing in the start sheet keeps the same editor as launch options arrive",
   });
   const message = ui.getByRole("textbox", { name: "Message" });
   await message.click();
-  const editor = message.element();
-  await userEvent.keyboard("Review these");
-  resolveOptions(agentCapabilities);
-  await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
-  await userEvent.keyboard(" parser changes and explain the shortest fix");
-  const text = "Review these parser changes and explain the shortest fix";
+  const editor = message.element() as HTMLTextAreaElement;
+  const text = "Review the parser changes and explain the shortest safe fix.";
+  await typeMessage(editor, text, async () => {
+    resolveOptions(agentCapabilities);
+    await expect.element(ui.getByRole("button", { name: "Start session" })).toBeEnabled();
+  });
   await expect.element(message).toHaveValue(text);
   expect(document.activeElement).toBe(editor);
   const committing = new KeyboardEvent("keydown", {
@@ -308,7 +361,7 @@ test("typing in the start sheet keeps the same editor as launch options arrive",
   await expect.element(message).toHaveValue(text);
   expect(document.activeElement).toBe(editor);
   await ui.unmount();
-});
+}, 10000);
 
 test("preselects a recent folder and shows installed agents without account identifiers", async () => {
   const recent = { ...agentFolder, trusted: true };
@@ -389,9 +442,15 @@ test("the request card in list density does not auto-answer", async () => {
   await ui.unmount();
 });
 
-test("a provider reply during fast typing preserves the message and its focus", async () => {
-  let finish!: (value: typeof agentCapabilities) => void;
-  useAgentFixture({ launchOptions: () => new Promise((resolve) => (finish = resolve)) });
+test("sixty keystrokes keep their value and focus when a provider refresh returns empty", async () => {
+  let finish!: (value: []) => void;
+  const refreshed = new Promise<[]>((resolve) => (finish = resolve));
+  const providers = vi
+    .fn<AgentTransport["providers"]>()
+    .mockResolvedValueOnce([codexProvider])
+    .mockReturnValueOnce(refreshed)
+    .mockResolvedValue([codexProvider]);
+  const { start } = useAgentFixture({ providers });
   const ui = await render(StartSheet, {
     ...agentScope,
     area: null,
@@ -399,15 +458,28 @@ test("a provider reply during fast typing preserves the message and its focus", 
     onclose: vi.fn(),
     onstarted: vi.fn(),
   });
+  const button = ui.getByRole("button", { name: "Start session" });
+  await expect.element(button).toBeEnabled();
+  const refresh = ui.getByRole("button", { name: "Refresh" });
+  await refresh.click();
   const field = ui.getByRole("textbox", { name: "Message" });
   await field.click();
-  await userEvent.keyboard("Review these");
-  finish(agentCapabilities);
-  await userEvent.keyboard(" changes while I type.");
-  await expect.element(field).toHaveValue("Review these changes while I type.");
-  await expect.element(field).toHaveFocus();
+  const editor = field.element() as HTMLTextAreaElement;
+  const text = "Review the parser changes and explain the shortest safe fix.";
+  await typeMessage(editor, text, async () => {
+    finish([]);
+    await expect.element(ui.getByText("No agents installed.")).toBeVisible();
+  });
+  await expect.element(field).toHaveValue(text);
+  await expect.element(button).toBeDisabled();
+  await userEvent.keyboard("{Enter}");
+  expect(start).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(editor);
+  await refresh.click();
+  await button.click();
+  expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text }));
   await ui.unmount();
-});
+}, 10000);
 
 test("choosing a protected folder warns before admission and choosing a safe folder clears it", async () => {
   const pickFolder = vi

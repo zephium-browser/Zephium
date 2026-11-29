@@ -24,7 +24,7 @@
     focusEditor = $bindable(),
     allowEmpty = false,
   }: {
-    provider: string;
+    provider?: string;
     folder?: string;
     handoff?: HandoffDraft;
     onremovehandoff?: (draft: HandoffDraft) => void;
@@ -84,7 +84,8 @@
 
   async function send() {
     if (!available) return;
-    const draft = text;
+    const editor = focusEditor;
+    const draft = editor?.value ?? text;
     const items = attachments;
     const chip = handoff;
     const combined =
@@ -94,7 +95,10 @@
     error = null;
     try {
       if (await onsend(combined, items, chip?.kind === "result" ? chip.chip.source : null)) {
-        if (draft === text) text = "";
+        if ((editor?.value ?? text) === draft) {
+          if (editor) editor.value = "";
+          text = "";
+        }
         attachments = [];
         if (chip) onremovehandoff?.(chip);
       }
@@ -170,9 +174,8 @@
     <textarea
       rows="1"
       aria-label={m.agent_message()}
-      placeholder={m.agent_message_placeholder({ provider })}
+      placeholder={provider ? m.agent_message_placeholder({ provider }) : undefined}
       bind:this={focusEditor}
-      value={text}
       oninput={(event) => (text = event.currentTarget.value)}
       onkeydown={keydown}></textarea>
   </div>
