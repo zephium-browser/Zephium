@@ -484,7 +484,7 @@ export const commands = {
 	profileAvatarPick: () => typedError<ProfileAvatarPickV1, null>(__TAURI_INVOKE("profile_avatar_pick")),
 	spacesCreate: (name: string, look: SpaceLookInputV1) => __TAURI_INVOKE<OperationAdmission>("spaces_create", { name, look }),
 	spacesUpdate: (space: string, name: string, look: SpaceLookInputV1) => __TAURI_INVOKE<OperationAdmission>("spaces_update", { space, name, look }),
-	spacesDelete: (space: string) => __TAURI_INVOKE<OperationAdmission>("spaces_delete", { space }),
+	spacesDelete: (space: string, disposal: AreaDisposal) => __TAURI_INVOKE<OperationAdmission>("spaces_delete", { space, disposal }),
 	spacesReorder: (space: string, before: string | null) => __TAURI_INVOKE<OperationAdmission>("spaces_reorder", { space, before }),
 	spacesSwitch: (space: string) => __TAURI_INVOKE<OperationAdmission>("spaces_switch", { space }),
 	/**  The next (1) or previous (-1) space, for a swipe over the tab list. */
@@ -498,6 +498,7 @@ export const commands = {
 	runCommand: (id: string) => __TAURI_INVOKE<OperationAdmission>("run_command", { id }),
 	panelHide: () => __TAURI_INVOKE<void>("panel_hide"),
 	panelReady: () => __TAURI_INVOKE<{
+	mode?: PanelMode,
 	switcher: TabSwitcherState | null,
 	window_id: string | null,
 	revision: string,
@@ -617,7 +618,11 @@ export const commands = {
 	sidebarResize: (width: number | null, enabled: boolean, revision: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize", { width, enabled, revision }),
 	sidebarResizeGuide: (width: number | null) => __TAURI_INVOKE<boolean>("sidebar_resize_guide", { width }),
 	tabDragOver: (x: number | null, y: number | null) => __TAURI_INVOKE<void>("tab_drag_over", { x, y }),
-	resourceCall: (expectedProfile: string, call: ResourceCall_Deserialize) => __TAURI_INVOKE<ResourceReply_Serialize>("resource_call", { expectedProfile, call }),
+	resourceCall: (expectedProfile: string, call: ResourceCall_Deserialize) => __TAURI_INVOKE<FrameResourceReply_Serialize>("resource_call", { expectedProfile, call }),
+	areaCall: (expectedProfile: string, call: AreaCallV1) => __TAURI_INVOKE<AreaReplyV1_Serialize>("area_call", { expectedProfile, call }),
+	inboxCall: (expectedProfile: string, call: InboxCallV1) => __TAURI_INVOKE<InboxReplyV1_Serialize>("inbox_call", { expectedProfile, call }),
+	githubCall: (expectedProfile: string, call: GithubCallV1) => __TAURI_INVOKE<GithubReplyV1>("github_call", { expectedProfile, call }),
+	captureParse: (expectedProfile: string, input: CaptureParseV1) => typedError<CaptureReading_Serialize, ResourceError>(__TAURI_INVOKE("capture_parse", { expectedProfile, input })),
 	noteCall: (expectedProfile: string, call: NoteCall) => __TAURI_INVOKE<NoteReply>("note_call", { expectedProfile, call }),
 	historyCall: (expectedProfile: string, call: HistoryCall) => __TAURI_INVOKE<HistoryResponse>("history_call", { expectedProfile, call }),
 	/**
@@ -838,6 +843,7 @@ export const events = {
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
 	zephiumSwipe: makeEvent<SwipeScroll>("zephium:swipe"),
+	zephiumSystemChanged: makeEvent<SystemChanged>("zephium:system-changed"),
 	zephiumVoiceChanged: makeEvent<VoiceChanged>("zephium:voice-changed"),
 	zephiumVoiceLevels: makeEvent<VoiceLevels>("zephium:voice-levels"),
 	zephiumWorkDecisionPreferenceChanged: makeEvent<WorkDecisionPreferenceChanged>("zephium:work-decision-preference-changed"),
@@ -1112,6 +1118,40 @@ export type AccountV1 = {
 	unsettled: AccountRequestV1[],
 };
 
+export type ActivityActor = { kind: "you" } | { kind: "legacy_agent" } | { kind: "agent"; session: string; provider: AgentProviderKind } | { kind: "github"; login: string } | { kind: "system" };
+
+export type ActivityEntry = ActivityEntry_Serialize | ActivityEntry_Deserialize;
+
+export type ActivityEntry_Deserialize = {
+	at: string,
+	actor: ActivityActor,
+	kind: ActivityKind_Deserialize,
+};
+
+export type ActivityEntry_Serialize = {
+	at: string,
+	actor: ActivityActor,
+	kind: ActivityKind_Serialize,
+};
+
+export type ActivityKind = ActivityKind_Serialize | ActivityKind_Deserialize;
+
+export type ActivityKind_Deserialize = ({ kind: "created"; origin: TaskOrigin_Deserialize }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "state"; from: TaskState_Deserialize; to: TaskState_Deserialize }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "field"; field: FieldName; before: FieldValue_Deserialize | null; after: FieldValue_Deserialize | null }) & { author?: never; body?: never; date?: never; event?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "completed_occurrence"; date: Date }) & { after?: never; author?: never; before?: never; body?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "comment"; text: string; untrusted: boolean }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; to?: never; to_area?: never; url?: never } | ({ kind: "session"; session: string; summary: string; files: number; outcome: SessionOutcome }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "github_comment"; author: string; body: string; url: string }) & { after?: never; before?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never } | ({ kind: "github_event"; event: GithubEventKind }) & { after?: never; author?: never; before?: never; body?: never; date?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "answered"; item_title: string; option_label: OptionLabel }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; link?: never; link_kind?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "linked"; link_kind: LinkKind }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "moved"; from_area: SpaceId | null; to_area: SpaceId | null }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; untrusted?: never; url?: never } | ({ kind: "unlinked"; link: ResourceId }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "pickup_requested" }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "stopped" }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never };
+
+export type ActivityKind_Serialize = ({ kind: "created"; origin: TaskOrigin_Serialize }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "state"; from: TaskState_Serialize; to: TaskState_Serialize }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "field"; field: FieldName; before: FieldValue_Serialize | null; after: FieldValue_Serialize | null }) & { author?: never; body?: never; date?: never; event?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "completed_occurrence"; date: Date }) & { after?: never; author?: never; before?: never; body?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "comment"; text: string; untrusted: boolean }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; to?: never; to_area?: never; url?: never } | ({ kind: "session"; session: string; summary: string; files: number; outcome: SessionOutcome }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "github_comment"; author: string; body: string; url: string }) & { after?: never; before?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never } | ({ kind: "github_event"; event: GithubEventKind }) & { after?: never; author?: never; before?: never; body?: never; date?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "answered"; item_title: string; option_label: OptionLabel }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; link?: never; link_kind?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "linked"; link_kind: LinkKind }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "moved"; from_area: SpaceId | null; to_area: SpaceId | null }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; untrusted?: never; url?: never } | ({ kind: "unlinked"; link: ResourceId }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "pickup_requested" }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never } | ({ kind: "stopped" }) & { after?: never; author?: never; before?: never; body?: never; date?: never; event?: never; field?: never; files?: never; from?: never; from_area?: never; item_title?: never; link?: never; link_kind?: never; option_label?: never; origin?: never; outcome?: never; session?: never; summary?: never; text?: never; to?: never; to_area?: never; untrusted?: never; url?: never };
+
+export type ActivityPage = ActivityPage_Serialize | ActivityPage_Deserialize;
+
+export type ActivityPage_Deserialize = {
+	entries: ActivityEntry_Deserialize[],
+	before: string | null,
+};
+
+export type ActivityPage_Serialize = {
+	entries: ActivityEntry_Serialize[],
+	before: string | null,
+};
+
 export type AgentAcpV1 = {
 	id: string,
 	name: string,
@@ -1235,6 +1275,14 @@ export type AgentItemsPageV1 = {
 	cursor: string | null,
 };
 
+export type AgentLabel = {
+	kind: AgentProviderKind,
+	label: string,
+	acp_agent: string | null,
+};
+
+export type AgentModeRule = "ask" | "read_only" | "edits";
+
 export type AgentNeedV1 = {
 	session: string,
 	task: string,
@@ -1274,10 +1322,14 @@ export type AgentPairV1 = {
 	max_rounds: number,
 };
 
+export type AgentPhase = "planning" | "running" | "waiting" | "needs_you" | "finished";
+
 export type AgentPlanProgressV1 = {
 	done: number,
 	total: number,
 };
+
+export type AgentProviderKind = "codex" | "claude" | "acp";
 
 export type AgentProviderKindV1 = "codex" | "claude" | "acp";
 
@@ -1447,6 +1499,80 @@ export type AgentTilesChanged_Serialize = {
 	tiles: AgentTileV1_Serialize[],
 };
 
+export type Allowance = "open_pages" | "close_pages" | "start_helper_agents";
+
+export type Ambiguity = {
+	span: CaptureSpan,
+	candidates: HomeCandidate[],
+};
+
+export type AnswerClass = "affirm" | "negate" | "neutral";
+
+export type AreaCallV1 = { kind: "list" } | { kind: "get"; space: SpaceId } | { kind: "update"; space: SpaceId; expected_revision: string; set: AreaField[] } | { kind: "pick_folder"; space: SpaceId };
+
+export type AreaConnections = {
+	repos: RepoConnection[],
+	folders: FolderConnection[],
+};
+
+export type AreaCountsV1 = {
+	needs_you: number,
+	today: number,
+	open: number,
+};
+
+export type AreaDisposal = { move_to: SpaceId } | "trash";
+
+export type AreaErrorV1 = "invalid" | "not_found" | "conflict" | "capacity" | "unavailable" | "private" | "cancelled";
+
+export type AreaField = ({ rules: AreaRules }) & { connections?: never; default_agent?: never } | ({ connections: AreaConnections }) & { default_agent?: never; rules?: never } | ({ default_agent: TaskAgent | null }) & { connections?: never; rules?: never };
+
+export type AreaReplyV1 = AreaReplyV1_Serialize | AreaReplyV1_Deserialize;
+
+export type AreaReplyV1_Deserialize = ({ kind: "areas"; items: AreaV1_Deserialize[] }) & { area?: never; error?: never; folder?: never } | ({ kind: "area"; area: AreaV1_Deserialize }) & { error?: never; folder?: never; items?: never } | ({ kind: "applied"; area: AreaV1_Deserialize }) & { error?: never; folder?: never; items?: never } | ({ kind: "folder"; folder: FolderConnection }) & { area?: never; error?: never; items?: never } | ({ kind: "error"; error: AreaErrorV1 }) & { area?: never; folder?: never; items?: never };
+
+export type AreaReplyV1_Serialize = ({ kind: "areas"; items: AreaV1_Serialize[] }) & { area?: never; error?: never; folder?: never } | ({ kind: "area"; area: AreaV1_Serialize }) & { error?: never; folder?: never; items?: never } | ({ kind: "applied"; area: AreaV1_Serialize }) & { error?: never; folder?: never; items?: never } | ({ kind: "folder"; folder: FolderConnection }) & { area?: never; error?: never; items?: never } | ({ kind: "error"; error: AreaErrorV1 }) & { area?: never; folder?: never; items?: never };
+
+export type AreaRules = {
+	text: string,
+	start_on_ready: boolean,
+	agent_mode: AgentModeRule,
+	review_finished: boolean,
+	allow: Allowance[],
+};
+
+export type AreaSettings = AreaSettings_Serialize | AreaSettings_Deserialize;
+
+export type AreaSettings_Deserialize = {
+	space: SpaceId,
+	revision: string,
+	rules: AreaRules,
+	connections: AreaConnections,
+	default_agent: TaskAgent | null,
+};
+
+export type AreaSettings_Serialize = {
+	space: SpaceId,
+	revision: string,
+	rules: AreaRules,
+	connections: AreaConnections,
+	default_agent: TaskAgent | null,
+};
+
+export type AreaV1 = AreaV1_Serialize | AreaV1_Deserialize;
+
+export type AreaV1_Deserialize = {
+	space: SpaceView,
+	settings: AreaSettings_Deserialize,
+	counts: AreaCountsV1,
+};
+
+export type AreaV1_Serialize = {
+	space: SpaceView,
+	settings: AreaSettings_Serialize,
+	counts: AreaCountsV1,
+};
+
 export type AttachmentKind = "image" | "file" | "page" | "selection";
 
 export type AttachmentRef = {
@@ -1456,6 +1582,13 @@ export type AttachmentRef = {
 };
 
 export type AttachmentV1 = AttachmentRef;
+
+export type BatchPlan = {
+	apply: ([InboxId, string])[],
+	leave: InboxId[],
+	separately: ([InboxId, SeparateReason])[],
+	schedule: Date | null,
+};
 
 /**
  *  Stable diagnostics classification. Native/parser text and filter content
@@ -1739,7 +1872,61 @@ export type Capabilities = {
 	efforts: string[],
 };
 
+export type CaptureAgent = { selected: TaskAgent } | "needs_agent";
+
+export type CaptureContext = {
+	area: SpaceId | null,
+	project: ResourceId | null,
+	page: TaskContext | null,
+	selection: string | null,
+};
+
 export type CaptureDeviceStateView = "none" | "active" | "muted";
+
+export type CaptureParseV1 = {
+	text: string,
+	today: Date,
+	now: string,
+	context: CaptureContext,
+};
+
+export type CaptureReading = CaptureReading_Serialize | CaptureReading_Deserialize;
+
+export type CaptureReading_Deserialize = {
+	title: string,
+	notes: string,
+	area: SpaceId | null,
+	project: ResourceId | null,
+	owner: TaskOwner_Deserialize,
+	agent: CaptureAgent | null,
+	priority: TaskPriority,
+	date: Date | null,
+	time: string | null,
+	repeat: Repeat | null,
+	spans: CaptureSpan[],
+	ambiguities: Ambiguity[],
+};
+
+export type CaptureReading_Serialize = {
+	title: string,
+	notes: string,
+	area: SpaceId | null,
+	project: ResourceId | null,
+	owner: TaskOwner_Serialize,
+	agent: CaptureAgent | null,
+	priority: TaskPriority,
+	date: Date | null,
+	time: string | null,
+	repeat: Repeat | null,
+	spans: CaptureSpan[],
+	ambiguities: Ambiguity[],
+};
+
+export type CaptureSpan = {
+	start_utf16: number,
+	end_utf16: number,
+	kind: SpanKind,
+};
 
 /**
  *  A note that changed, and the revision it now has on disk, or `None` when
@@ -1848,6 +2035,8 @@ export type ControlSettingsV1 = {
 };
 
 export type ControlUiErrorV1 = "invalid" | "not_found" | "expired" | "private" | "profile_closed" | "unavailable";
+
+export type Date = string;
 
 export type DefaultBrowserStatus = {
 	is_default: boolean,
@@ -2151,6 +2340,11 @@ export type DeskPoint = {
 	y: number,
 };
 
+export type DeskRef = {
+	id: string,
+	title: string,
+};
+
 export type DeskRequestPlacement = {
 	request: WorkId,
 	placement: DeskPoint | null,
@@ -2273,6 +2467,8 @@ export type DocumentNode_Serialize = {
 	attrs?: DocumentAttrs | null,
 	marks?: DocumentMark_Serialize[],
 };
+
+export type DoneBy = "you" | "agent" | "github";
 
 export type DoubleTap = "off" | "command" | "option";
 
@@ -2458,6 +2654,38 @@ export type FaviconsView = {
 	entries: FaviconEntry[],
 };
 
+export type FieldName = "title" | "description" | "schedule" | "deadline" | "duration" | "home" | "owner" | "next" | "repeat" | "reminders" | "priority" | "steps" | "pinned" | "position";
+
+export type FieldValue = FieldValue_Serialize | FieldValue_Deserialize;
+
+export type FieldValue_Deserialize = ({ bytes: number }) & { date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ schedule: {
+	date: string | null,
+	time: string | null,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; steps?: never; text?: never } | ({ date: string | null }) & { bytes?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ minutes: number | null }) & { bytes?: never; date?: never; home?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ home: {
+	area: SpaceId | null,
+	project: ResourceId | null,
+} }) & { bytes?: never; date?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ owner: {
+	owner: TaskOwner_Deserialize,
+	agent: TaskAgent | null,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ text: string | null }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never } | ({ repeat: Repeat | null }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; schedule?: never; steps?: never; text?: never } | ({ reminders: Reminder[] }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ priority: TaskPriority }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ steps: {
+	total: number,
+	done: number,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; text?: never } | ({ pinned: boolean }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never };
+
+export type FieldValue_Serialize = ({ bytes: number }) & { date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ schedule: {
+	date: string | null,
+	time: string | null,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; steps?: never; text?: never } | ({ date: string | null }) & { bytes?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ minutes: number | null }) & { bytes?: never; date?: never; home?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ home: {
+	area: SpaceId | null,
+	project: ResourceId | null,
+} }) & { bytes?: never; date?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ owner: {
+	owner: TaskOwner_Serialize,
+	agent: TaskAgent | null,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ text: string | null }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never } | ({ repeat: Repeat | null }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; schedule?: never; steps?: never; text?: never } | ({ reminders: Reminder[] }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ priority: TaskPriority }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never } | ({ steps: {
+	total: number,
+	done: number,
+} }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; pinned?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; text?: never } | ({ pinned: boolean }) & { bytes?: never; date?: never; home?: never; minutes?: never; owner?: never; priority?: never; reminders?: never; repeat?: never; schedule?: never; steps?: never; text?: never };
+
 export type FileChangeKind = { kind: "add" } | { kind: "delete" } | { kind: "update" } | { kind: "move"; from: string };
 
 export type FileDiff = {
@@ -2522,6 +2750,76 @@ export type FocusView = {
 	allowed: string[],
 };
 
+export type FolderConnection = {
+	id: ResourceId,
+	path: string,
+	name: string,
+};
+
+export type FrameResourceReply = FrameResourceReply_Serialize | FrameResourceReply_Deserialize;
+
+export type FrameResourceReply_Deserialize = ResourceReply_Deserialize<AgentTileV1_Deserialize>;
+
+export type FrameResourceReply_Serialize = ResourceReply_Serialize<AgentTileV1_Serialize>;
+
+export type GithubBadge = {
+	kind: GithubKind,
+	state: GithubState | null,
+};
+
+export type GithubCallV1 = { kind: "status" } | { kind: "connect_device" } | { kind: "poll_device"; flow: ResourceId } | { kind: "import_gh" } | { kind: "disconnect" } | { kind: "refresh"; task: ResourceId | null } | { kind: "resolve"; link: ResourceId; keep: GithubKeepV1 };
+
+export type GithubError = "auth" | "not_found" | "forbidden" | "rate" | "offline" | "invalid";
+
+export type GithubErrorV1 = { kind: "github"; error: GithubError } | { kind: "pending" } | { kind: "expired" } | { kind: "declined" } | { kind: "unavailable" } | { kind: "private" };
+
+export type GithubEventKind = "opened" | "closed" | "reopened" | "merged" | "review_requested" | "renamed";
+
+export type GithubItem = {
+	owner: string,
+	repo: string,
+	kind: GithubKind,
+	number: number,
+};
+
+export type GithubKeepV1 = "remote" | "mine";
+
+export type GithubKind = "issue" | "pull";
+
+export type GithubLinkView = GithubLinkView_Serialize | GithubLinkView_Deserialize;
+
+export type GithubLinkView_Deserialize = {
+	id: string,
+	item: GithubItem,
+	title: string,
+	state: GithubState | null,
+	draft: boolean,
+	author: string | null,
+	synced_at?: string | null,
+	error: GithubError | null,
+};
+
+export type GithubLinkView_Serialize = {
+	id: string,
+	item: GithubItem,
+	title: string,
+	state: GithubState | null,
+	draft: boolean,
+	author: string | null,
+	synced_at: string | null,
+	error: GithubError | null,
+};
+
+export type GithubPausedReasonV1 = "awaiting_approval" | "inaccessible" | "missing" | "signed_out";
+
+export type GithubReplyV1 = { kind: "status"; state: GithubStatusV1; login: string | null; paused_reason: GithubPausedReasonV1 | null } | { kind: "device"; user_code: string; verification_uri: string; flow: ResourceId; expires_in: number } | { kind: "connected"; login: string } | { kind: "error"; error: GithubErrorV1 };
+
+export type GithubState = "open" | "closed" | "merged";
+
+export type GithubStatusV1 = "disconnected" | "connected" | "paused";
+
+export type GroupKey = { kind: "session"; session: string } | { kind: "client"; client: string } | { kind: "github"; repo: string; author: string | null; reason: string } | { kind: "provider"; provider: AgentProviderKind; acp_agent: string | null };
+
 export type HandoffRef = {
 	session: SessionId,
 	source: HandoffSource,
@@ -2581,6 +2879,8 @@ export type HistoryVisitView = {
 	visited_at: string,
 	icon: IconRef | null,
 };
+
+export type HomeCandidate = { kind: "area"; id: SpaceId; label: string } | { kind: "project"; id: ResourceId; area: SpaceId; label: string };
 
 export type HomeChangedV1 = {
 	profile: string,
@@ -2848,6 +3148,124 @@ export type ImportSourceView = {
 
 export type ImportStateView = "queued" | "running" | "done" | "partial" | "failed" | "skipped";
 
+export type InboxCallV1 = { kind: "page"; section: InboxKind | null; after: string | null; limit: number } | { kind: "counts" } | { kind: "answer"; item: InboxId; generation: string; option: string } | { kind: "preview"; line: string; scope: InboxId[]; focused: InboxKind } | { kind: "apply_batch"; plan: BatchPlan; generations: ([InboxId, string])[] } | { kind: "dismiss"; items: InboxId[] };
+
+export type InboxCounts = {
+	needs_you: number,
+	results: number,
+	updates: number,
+	captures: number,
+};
+
+export type InboxDraft = InboxDraft_Serialize | InboxDraft_Deserialize;
+
+export type InboxDraft_Deserialize = {
+	reason?: InboxReason_Deserialize | null,
+	kind: InboxKind,
+	source: InboxSource,
+	area: SpaceId | null,
+	area_name: string | null,
+	task: ResourceId | null,
+	task_title: string | null,
+	title: string,
+	detail: string,
+	untrusted: boolean,
+	danger?: boolean,
+	options: InboxOption[],
+	recommendation: Recommendation | null,
+	group: GroupKey | null,
+	created_at: string,
+	expires_at?: string | null,
+};
+
+export type InboxDraft_Serialize = {
+	reason: InboxReason_Serialize | null,
+	kind: InboxKind,
+	source: InboxSource,
+	area: SpaceId | null,
+	area_name: string | null,
+	task: ResourceId | null,
+	task_title: string | null,
+	title: string,
+	detail: string,
+	untrusted: boolean,
+	danger: boolean,
+	options: InboxOption[],
+	recommendation: Recommendation | null,
+	group: GroupKey | null,
+	created_at: string,
+	expires_at: string | null,
+};
+
+export type InboxEffect = { kind: "agent_answer"; session: string; request: string; native: string } | { kind: "control_confirm"; id: string; allow: boolean } | { kind: "control_pair"; id: string; answer: PairAnswer } | { kind: "task_done"; task: ResourceId } | { kind: "task_cancel"; task: ResourceId } | { kind: "task_ready"; task: ResourceId } | { kind: "task_take_back"; task: ResourceId } | { kind: "resume_agent"; task: ResourceId; session: string } | { kind: "restart_agent"; task: ResourceId } | { kind: "trust_folder_and_start"; task: ResourceId; folder: ResourceId } | { kind: "accept_result" } | { kind: "open_settings"; section: SettingsSection } | { kind: "make_task_from_update" } | { kind: "link_update_to"; task: ResourceId } | { kind: "dismiss" } | { kind: "schedule"; date: Date | null } | { kind: "reply"; session: string } | { kind: "make_tasks" } | { kind: "review_on_github"; link: ResourceId } | { kind: "merge"; link: ResourceId };
+
+export type InboxErrorV1 = { kind: "stale" } | { kind: "invalid" } | { kind: "not_found" } | { kind: "unavailable" } | { kind: "private" } | { kind: "ambiguous"; phrase: string; candidates: InboxId[] } | { kind: "no_match"; phrase: string };
+
+export type InboxGroup = InboxGroup_Serialize | InboxGroup_Deserialize;
+
+export type InboxGroup_Deserialize = {
+	key: GroupKey | null,
+	members: InboxItem_Deserialize[],
+};
+
+export type InboxGroup_Serialize = {
+	key: GroupKey | null,
+	members: InboxItem_Serialize[],
+};
+
+export type InboxId = ({ durable: ResourceId }) & { live?: never; task?: never } | ({ live: string }) & { durable?: never; task?: never } | ({ task: ResourceId }) & { durable?: never; live?: never };
+
+export type InboxItem = InboxItem_Serialize | InboxItem_Deserialize;
+
+export type InboxItem_Deserialize = {
+	id: InboxId,
+	generation: string,
+} & InboxDraft_Deserialize;
+
+export type InboxItem_Serialize = {
+	id: InboxId,
+	generation: string,
+} & InboxDraft_Serialize;
+
+export type InboxKind = "needs_you" | "result" | "update" | "capture";
+
+export type InboxOption = {
+	id: string,
+	label: OptionLabel,
+	tone: Tone,
+	class: AnswerClass,
+	once: boolean,
+	effect: InboxEffect,
+};
+
+export type InboxOutcomeV1 = { kind: "applied" } | { kind: "deferred"; operation: string } | { kind: "error"; error: InboxErrorV1 };
+
+export type InboxReason = InboxReason_Serialize | InboxReason_Deserialize;
+
+export type InboxReason_Deserialize = ({ kind: "review_finished" }) & { item?: never; status?: never } | { kind: "github_state"; item: GithubItem; status: TaskState_Deserialize };
+
+export type InboxReason_Serialize = ({ kind: "review_finished" }) & { item?: never; status?: never } | { kind: "github_state"; item: GithubItem; status: TaskState_Serialize };
+
+export type InboxReplyV1 = InboxReplyV1_Serialize | InboxReplyV1_Deserialize;
+
+export type InboxReplyV1_Deserialize = ({ kind: "page"; sections: InboxSection_Deserialize[]; counts: InboxCounts; next: string | null }) & { error?: never; item?: never; outcome?: never; outcomes?: never; plan?: never } | ({ kind: "counts"; counts: InboxCounts }) & { error?: never; item?: never; next?: never; outcome?: never; outcomes?: never; plan?: never; sections?: never } | ({ kind: "answered"; item: InboxId; outcome: InboxOutcomeV1 }) & { counts?: never; error?: never; next?: never; outcomes?: never; plan?: never; sections?: never } | ({ kind: "preview"; plan: BatchPlan }) & { counts?: never; error?: never; item?: never; next?: never; outcome?: never; outcomes?: never; sections?: never } | ({ kind: "batch"; outcomes: ([InboxId, InboxOutcomeV1])[] }) & { counts?: never; error?: never; item?: never; next?: never; outcome?: never; plan?: never; sections?: never } | ({ kind: "error"; error: InboxErrorV1 }) & { counts?: never; item?: never; next?: never; outcome?: never; outcomes?: never; plan?: never; sections?: never };
+
+export type InboxReplyV1_Serialize = ({ kind: "page"; sections: InboxSection_Serialize[]; counts: InboxCounts; next: string | null }) & { error?: never; item?: never; outcome?: never; outcomes?: never; plan?: never } | ({ kind: "counts"; counts: InboxCounts }) & { error?: never; item?: never; next?: never; outcome?: never; outcomes?: never; plan?: never; sections?: never } | ({ kind: "answered"; item: InboxId; outcome: InboxOutcomeV1 }) & { counts?: never; error?: never; next?: never; outcomes?: never; plan?: never; sections?: never } | ({ kind: "preview"; plan: BatchPlan }) & { counts?: never; error?: never; item?: never; next?: never; outcome?: never; outcomes?: never; sections?: never } | ({ kind: "batch"; outcomes: ([InboxId, InboxOutcomeV1])[] }) & { counts?: never; error?: never; item?: never; next?: never; outcome?: never; plan?: never; sections?: never } | ({ kind: "error"; error: InboxErrorV1 }) & { counts?: never; item?: never; next?: never; outcome?: never; outcomes?: never; plan?: never; sections?: never };
+
+export type InboxSection = InboxSection_Serialize | InboxSection_Deserialize;
+
+export type InboxSection_Deserialize = {
+	kind: InboxKind,
+	groups: InboxGroup_Deserialize[],
+};
+
+export type InboxSection_Serialize = {
+	kind: InboxKind,
+	groups: InboxGroup_Serialize[],
+};
+
+export type InboxSource = { kind: "agent"; session: string; provider: AgentLabel } | { kind: "control"; client: string } | { kind: "github"; repo: string; author: string | null } | { kind: "system" } | { kind: "you" };
+
 export type InstalledAgentV1 = "claude_code" | "codex" | "gemini";
 
 export type ItemBody = { kind: "user"; text: string; attachments: AttachmentRef[]; handoff: HandoffRef | null } | { kind: "agent"; markdown: string } | { kind: "reasoning"; summary: string } | { kind: "command"; command: string; cwd: string; output_tail: string; exit_code: number | null; duration_ms: number | null } | { kind: "file_change"; files: FileDiff[] } | { kind: "tool"; server: string | null; name: string; input: string; result: string; error: boolean } | { kind: "search"; query: string } | { kind: "plan"; entries: PlanEntry[] } | { kind: "subagent"; label: string; parent: string | null } | { kind: "notice"; level: Level; text: string };
@@ -2952,6 +3370,14 @@ export type LayoutState = {
 
 export type Level = "info" | "warning" | "error";
 
+export type LinkKind = "page" | "file" | "github";
+
+export type LiveAgent = {
+	state: AgentPhase,
+	line: string,
+	asks: number,
+};
+
 export type LoginItemStatus = {
 	/**  False where this build cannot register, such as an unbundled binary. */
 	supported: boolean,
@@ -2959,6 +3385,8 @@ export type LoginItemStatus = {
 	/**  Registered, but the person still has to allow it in System Settings. */
 	needs_approval: boolean,
 };
+
+export type MakeTasksSource = { kind: "agent"; task: ResourceId; session: string } | { kind: "result"; item: InboxId; task: ResourceId | null } | { kind: "checklist"; resource: ResourceId };
 
 export type MapAlso = {
 	title: string,
@@ -3481,6 +3909,8 @@ export type OperationReason = "mutation_applied" |
 export type OperationStatus = { state: "unknown" } | { state: "pending" } | { state: "processed"; disposition: OperationDisposition };
 
 export type OptionKind = "allow_once" | "allow_session" | "allow_always" | "deny" | "deny_and_stop" | "cancel";
+
+export type OptionLabel = "allow" | "allow_always" | "deny" | "confirm" | "accept" | "resume" | "start_fresh" | "take_back" | "trust_and_start" | "open_settings" | "make_task" | "link_task" | "dismiss" | "done" | "cancel" | "ready" | "schedule" | "reply" | "make_tasks" | "review_on_github" | "merge" | "later" | { text: string };
 
 /**  Admission only: the reply arrives as events. */
 export type PageAssistAskResponseV1 = {
@@ -4019,6 +4449,10 @@ export type PageStylesV1 = {
 	styles: PageStyleV1[],
 };
 
+export type PairAnswer = { kind: "allow"; preset: PairPreset; browser_access: boolean; ask_start_stop: boolean } | { kind: "deny" };
+
+export type PairPreset = "command_line" | "read" | "read_and_change";
+
 export type PanelIntent =
 /**  The hidden renderer has settled its asynchronous work. */
 { type: "idle"; revision: string } | { type: "search" } | { type: "dismiss" } |
@@ -4039,6 +4473,8 @@ export type PanelLayout = {
 	sheet: PanelRect | null,
 };
 
+export type PanelMode = "search" | "task";
+
 /**
  *  A rectangle in the launcher's own coordinates: CSS pixels from the top-left
  *  of its window, which are points on every platform.
@@ -4051,6 +4487,7 @@ export type PanelRect = {
 };
 
 export type PanelState = {
+	mode?: PanelMode,
 	switcher: TabSwitcherState | null,
 	window_id: string | null,
 	revision: string,
@@ -4143,6 +4580,61 @@ export type ProfilesView = {
 	profiles: ProfileEntryView[],
 };
 
+export type Project = Project_Serialize | Project_Deserialize;
+
+export type ProjectDraft = {
+	area: SpaceId,
+	title: string,
+	goal: string,
+	state: ProjectState,
+	start: Date | null,
+	target: Date | null,
+	sort_key: string | null,
+};
+
+export type ProjectField = { field: "title"; value: string } | { field: "goal"; value: string } | { field: "state"; value: ProjectState } | { field: "dates"; start: Date | null; target: Date | null } | { field: "position"; sort_key: string | null } | { field: "area"; area: SpaceId };
+
+export type ProjectRef = {
+	id: ResourceId,
+	title: string,
+};
+
+export type ProjectState = "planned" | "active" | "paused" | "done";
+
+export type ProjectSummary = ProjectSummary_Serialize | ProjectSummary_Deserialize;
+
+export type ProjectSummary_Deserialize = {
+	project: Project_Deserialize,
+	open: number,
+	done: number,
+	needs_you: number,
+	running: number,
+};
+
+export type ProjectSummary_Serialize = {
+	project: Project_Serialize,
+	open: number,
+	done: number,
+	needs_you: number,
+	running: number,
+};
+
+export type Project_Deserialize = {
+	id: ResourceId,
+	revision: string,
+	trashed: boolean,
+	created_at: string,
+	updated_at: string,
+} & ProjectDraft;
+
+export type Project_Serialize = {
+	id: ResourceId,
+	revision: string,
+	trashed: boolean,
+	created_at: string,
+	updated_at: string,
+} & ProjectDraft;
+
 export type ProviderSel = { kind: "codex" } | { kind: "claude" } | { kind: "acp"; preset_or_custom: string };
 
 export type Question = {
@@ -4157,6 +4649,14 @@ export type QuestionChoice = {
 	description: string | null,
 };
 
+export type Recommendation = {
+	option: string,
+	reason: string,
+	by: RecommendedBy,
+};
+
+export type RecommendedBy = "rules" | "system" | "agent";
+
 /**  Why a recorded shortcut was not taken. */
 export type Rejection = "invalid" |
 /**  Shift alone does not make a key global; it would type a capital. */
@@ -4169,6 +4669,33 @@ export type Rejection = "invalid" |
 "unavailable" |
 /**  This platform's shortcut is managed elsewhere. */
 "unsupported";
+
+export type RelatedResource = {
+	id: ResourceId,
+	title: string,
+	kind: ResourceKind,
+};
+
+export type Reminder = { kind: "at"; date: Date; time: string } | { kind: "before_due"; minutes: number };
+
+export type Repeat = {
+	every: number,
+	unit: RepeatUnit,
+	weekdays: number,
+	month_day: number | null,
+	from: RepeatFrom,
+	until: Date | null,
+};
+
+export type RepeatFrom = "due" | "completion";
+
+export type RepeatUnit = "day" | "week" | "month" | "year";
+
+export type RepoConnection = {
+	id: ResourceId,
+	owner: string,
+	repo: string,
+};
 
 export type Request = {
 	id: string,
@@ -4187,19 +4714,19 @@ export type RequestOption = {
 
 export type ResourceCall = ResourceCall_Serialize | ResourceCall_Deserialize;
 
-export type ResourceCall_Deserialize = ({ kind: "acknowledge"; request_id: string }) & { command?: never; id?: never; query?: never; today?: never } | ({ kind: "list"; query: ResourceQuery }) & { command?: never; id?: never; request_id?: never; today?: never } | ({ kind: "list_tasks"; query: TaskQuery }) & { command?: never; id?: never; request_id?: never; today?: never } |
+export type ResourceCall_Deserialize = ({ kind: "acknowledge"; request_id: string }) & { before?: never; command?: never; id?: never; limit?: never; query?: never; task?: never; today?: never } | ({ kind: "list"; query: ResourceQuery }) & { before?: never; command?: never; id?: never; limit?: never; request_id?: never; task?: never; today?: never } | ({ kind: "get_task"; id: string }) & { before?: never; command?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never } | ({ kind: "task_activity"; task: string; before: string | null; limit: number }) & { command?: never; id?: never; query?: never; request_id?: never; today?: never } | ({ kind: "list_tasks"; query: TaskQuery }) & { before?: never; command?: never; id?: never; limit?: never; request_id?: never; task?: never; today?: never } |
 /**
  *  Navigation counts and lists without a page of rows, for refreshing
  *  totals after a write whose record the caller already holds.
  */
-({ kind: "task_overview"; today: string }) & { command?: never; id?: never; query?: never; request_id?: never } | ({ kind: "get"; id: string }) & { command?: never; query?: never; request_id?: never; today?: never } | ({ kind: "mutate"; command: ResourceCommand_Deserialize }) & { id?: never; query?: never; request_id?: never; today?: never };
+({ kind: "task_overview"; today: string }) & { before?: never; command?: never; id?: never; limit?: never; query?: never; request_id?: never; task?: never } | ({ kind: "get"; id: string }) & { before?: never; command?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never } | ({ kind: "mutate"; command: ResourceCommand_Deserialize }) & { before?: never; id?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never };
 
-export type ResourceCall_Serialize = ({ kind: "acknowledge"; request_id: string }) & { command?: never; id?: never; query?: never; today?: never } | ({ kind: "list"; query: ResourceQuery }) & { command?: never; id?: never; request_id?: never; today?: never } | ({ kind: "list_tasks"; query: TaskQuery }) & { command?: never; id?: never; request_id?: never; today?: never } |
+export type ResourceCall_Serialize = ({ kind: "acknowledge"; request_id: string }) & { before?: never; command?: never; id?: never; limit?: never; query?: never; task?: never; today?: never } | ({ kind: "list"; query: ResourceQuery }) & { before?: never; command?: never; id?: never; limit?: never; request_id?: never; task?: never; today?: never } | ({ kind: "get_task"; id: string }) & { before?: never; command?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never } | ({ kind: "task_activity"; task: string; before: string | null; limit: number }) & { command?: never; id?: never; query?: never; request_id?: never; today?: never } | ({ kind: "list_tasks"; query: TaskQuery }) & { before?: never; command?: never; id?: never; limit?: never; request_id?: never; task?: never; today?: never } |
 /**
  *  Navigation counts and lists without a page of rows, for refreshing
  *  totals after a write whose record the caller already holds.
  */
-({ kind: "task_overview"; today: string }) & { command?: never; id?: never; query?: never; request_id?: never } | ({ kind: "get"; id: string }) & { command?: never; query?: never; request_id?: never; today?: never } | ({ kind: "mutate"; command: ResourceCommand_Serialize }) & { id?: never; query?: never; request_id?: never; today?: never };
+({ kind: "task_overview"; today: string }) & { before?: never; command?: never; id?: never; limit?: never; query?: never; request_id?: never; task?: never } | ({ kind: "get"; id: string }) & { before?: never; command?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never } | ({ kind: "mutate"; command: ResourceCommand_Serialize }) & { before?: never; id?: never; limit?: never; query?: never; request_id?: never; task?: never; today?: never };
 
 export type ResourceChangeKind = "task" | "task_list" | "object" | "media";
 
@@ -4226,48 +4753,76 @@ export type ResourceCommand_Serialize = {
 
 export type ResourceContent = ResourceContent_Serialize | ResourceContent_Deserialize;
 
-export type ResourceContent_Deserialize = ({ kind: "note"; document: NoteDocument_Deserialize }) & { asset?: never; assignee?: never; completed?: never; context?: never; description?: never; details?: never; due_date?: never; due_time?: never; object?: never; origin?: never; sort_key?: never; status?: never; work?: never } |
+export type ResourceContent_Deserialize = ({ note: {
+	kind: "note",
+	document: NoteDocument_Deserialize,
+} }) & { media?: never; object?: never; task?: never } |
 /**
  *  Fields added after the first release carry `#[serde(default)]` so bodies
  *  written before they existed still load. A later track adding its own
  *  binding here follows the same rule.
  */
-({ kind: "task"; details?: TaskDetails; description: string;
-/**
- *  The persisted projection of `status` that the listing column and
- *  query filter are built from. `validate` keeps the two in step.
- */
-completed: boolean; due_date: string | null;
-/**
- *  `HH:MM`, and only alongside a day: a time with no date is not a
- *  moment, and nothing could sort or show it.
- */
-due_time?: string | null; status?: TaskStatus; assignee?: TaskActor; origin?: TaskActor; context?: TaskContext | null;
-/**
- *  Manual position within a section, honoured by the list's ordering.
- *  Opaque here: only the ordering of two keys matters, never their
- *  contents. No gesture writes one yet.
- */
-sort_key?: string | null;
-/**
- *  Reserved for the Work runtime track, which owns Work identity and
- *  the rules binding a task to one. This crate assigns it no meaning
- *  beyond being a same-profile ULID and enforces no reference.
- */
-work?: string | null }) & { asset?: never; document?: never; object?: never } |
+({ task: {
+	kind: "task",
+} & {
+	details?: TaskDetails,
+	description: string,
+	/**
+	 *  The persisted projection of `status` that the listing column and
+	 *  query filter are built from. `validate` keeps the two in step.
+	 */
+	completed: boolean,
+	due_date: string | null,
+	/**
+	 *  `HH:MM`, and only alongside a day: a time with no date is not a
+	 *  moment, and nothing could sort or show it.
+	 */
+	due_time?: string | null,
+	status?: TaskState_Deserialize,
+	origin?: TaskOrigin_Deserialize,
+	area?: SpaceId | null,
+	project?: ResourceId | null,
+	agent?: TaskAgent | null,
+	next_action?: string | null,
+	repeat?: Repeat | null,
+	reminders?: Reminder[],
+	context?: TaskContext | null,
+	/**
+	 *  Manual position within a section, honoured by the list's ordering.
+	 *  Opaque here: only the ordering of two keys matters, never their
+	 *  contents. No gesture writes one yet.
+	 */
+	sort_key?: string | null,
+	/**
+	 *  Reserved for the Work runtime track, which owns Work identity and
+	 *  the rules binding a task to one. This crate assigns it no meaning
+	 *  beyond being a same-profile ULID and enforces no reference.
+	 */
+	work?: string | null,
+} & {
+	owner?: TaskOwner_Deserialize,
+} | {
+	assignee?: TaskOwner_Deserialize,
+} }) & { media?: never; note?: never; object?: never } |
 /**
  *  A user-owned semantic object: a table, checklist, comparison, chart,
  *  document, or findings, editable like a note.
  */
-({ kind: "object"; object: WorkObjectV1_Deserialize }) & { asset?: never; assignee?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; origin?: never; sort_key?: never; status?: never; work?: never } |
+({ object: {
+	kind: "object",
+	object: WorkObjectV1_Deserialize,
+} }) & { media?: never; note?: never; task?: never } |
 /**
  *  An imported or admitted file. Bytes live in the profile's
  *  content-addressed media store; this row is its provenance and shape.
  *  Only Rust mints it, after bounded sniffing and decoding.
  */
-({ kind: "media"; asset: MediaAssetV1_Deserialize }) & { assignee?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; object?: never; origin?: never; sort_key?: never; status?: never; work?: never };
+({ media: {
+	kind: "media",
+	asset: MediaAssetV1_Deserialize,
+} }) & { note?: never; object?: never; task?: never };
 
-export type ResourceContent_Serialize = ({ kind: "note"; document: NoteDocument_Serialize }) & { asset?: never; assignee?: never; completed?: never; context?: never; description?: never; details?: never; due_date?: never; due_time?: never; object?: never; origin?: never; sort_key?: never; status?: never; work?: never } |
+export type ResourceContent_Serialize = ({ kind: "note"; document: NoteDocument_Serialize }) & { agent?: never; area?: never; asset?: never; completed?: never; context?: never; description?: never; details?: never; due_date?: never; due_time?: never; next_action?: never; object?: never; origin?: never; owner?: never; project?: never; reminders?: never; repeat?: never; sort_key?: never; status?: never; work?: never } |
 /**
  *  Fields added after the first release carry `#[serde(default)]` so bodies
  *  written before they existed still load. A later track adding its own
@@ -4283,7 +4838,7 @@ completed: boolean; due_date: string | null;
  *  `HH:MM`, and only alongside a day: a time with no date is not a
  *  moment, and nothing could sort or show it.
  */
-due_time?: string | null; status: TaskStatus; assignee: TaskActor; origin: TaskActor; context?: TaskContext | null;
+due_time?: string | null; status: TaskState_Serialize; owner: TaskOwner_Serialize; origin: TaskOrigin_Serialize; area: SpaceId | null; project: ResourceId | null; agent: TaskAgent | null; next_action: string | null; repeat: Repeat | null; reminders: Reminder[]; context?: TaskContext | null;
 /**
  *  Manual position within a section, honoured by the list's ordering.
  *  Opaque here: only the ordering of two keys matters, never their
@@ -4300,13 +4855,13 @@ work?: string | null }) & { asset?: never; document?: never; object?: never } |
  *  A user-owned semantic object: a table, checklist, comparison, chart,
  *  document, or findings, editable like a note.
  */
-({ kind: "object"; object: WorkObjectV1_Serialize }) & { asset?: never; assignee?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; origin?: never; sort_key?: never; status?: never; work?: never } |
+({ kind: "object"; object: WorkObjectV1_Serialize }) & { agent?: never; area?: never; asset?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; next_action?: never; origin?: never; owner?: never; project?: never; reminders?: never; repeat?: never; sort_key?: never; status?: never; work?: never } |
 /**
  *  An imported or admitted file. Bytes live in the profile's
  *  content-addressed media store; this row is its provenance and shape.
  *  Only Rust mints it, after bounded sniffing and decoding.
  */
-({ kind: "media"; asset: MediaAssetV1_Serialize }) & { assignee?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; object?: never; origin?: never; sort_key?: never; status?: never; work?: never };
+({ kind: "media"; asset: MediaAssetV1_Serialize }) & { agent?: never; area?: never; completed?: never; context?: never; description?: never; details?: never; document?: never; due_date?: never; due_time?: never; next_action?: never; object?: never; origin?: never; owner?: never; project?: never; reminders?: never; repeat?: never; sort_key?: never; status?: never; work?: never };
 
 export type ResourceDraft = ResourceDraft_Serialize | ResourceDraft_Deserialize;
 
@@ -4326,35 +4881,35 @@ export type ResourceDraft_Serialize = {
 	related: string[],
 };
 
-export type ResourceError = "invalid" | "not_found" | "conflict" | "capacity" | "unavailable" | "outcome_unknown";
+export type ResourceError = "invalid" | "not_found" | "conflict" | "capacity" | "unavailable" | "outcome_unknown" | "set_by_zephium" | "needs_area" | "needs_agent" | "agents_off" | "tasks_off" | "private" | "not_your_task";
 
 export type ResourceId = string;
 
 export type ResourceIntent = ResourceIntent_Serialize | ResourceIntent_Deserialize;
 
-export type ResourceIntent_Deserialize = ({ kind: "create_task_list"; title: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; expected_revision?: never; id?: never; objective?: never; set?: never } | ({ kind: "rename_task_list"; id: string; expected_revision: string; title: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never } | ({ kind: "delete_task_list"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "create"; draft: ResourceDraft_Deserialize }) & { artifact?: never; basis?: never; execution?: never; expect?: never; expected_revision?: never; id?: never; objective?: never; set?: never; title?: never } |
+export type ResourceIntent_Deserialize = ({ kind: "create_project"; draft: ProjectDraft }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "update_project"; id: ResourceId; expected_revision: string; set: ProjectField[] }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "trash_project"; id: ResourceId; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "restore_project"; id: ResourceId; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "capture_task"; text: string; today: Date; now: string; context: CaptureContext }) & { artifact?: never; basis?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; title?: never; url?: never } | ({ kind: "create_tasks"; drafts: ResourceDraft_Deserialize[]; source: MakeTasksSource }) & { artifact?: never; basis?: never; context?: never; draft?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "promote_step"; task: string; step: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "complete_task"; id: string; expect_revision: string | null }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expected_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "comment"; task: string; text: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; title?: never; today?: never; url?: never } | ({ kind: "link"; task: string; url: string; title: string | null }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; today?: never } | ({ kind: "unlink"; task: string; link: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "start_agent"; task: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "stop_agent"; task: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "create"; draft: ResourceDraft_Deserialize }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } |
 /**
  *  Copy an artifact (original or the user's revision) into an Object
  *  resource. Rust resolves data, evidence, review, and provenance.
  */
-({ kind: "preserve_artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; basis: WorkObjectBasis; title?: string | null }) & { draft?: never; expect?: never; expected_revision?: never; id?: never; set?: never } | ({ kind: "replace"; id: string; expected_revision: string; draft: ResourceDraft_Deserialize }) & { artifact?: never; basis?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "trash"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "restore"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } |
+({ kind: "preserve_artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; basis: WorkObjectBasis; title?: string | null }) & { context?: never; draft?: never; drafts?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; set?: never; source?: never; step?: never; task?: never; text?: never; today?: never; url?: never } | ({ kind: "replace"; id: string; expected_revision: string; draft: ResourceDraft_Deserialize }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "trash"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "restore"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } |
 /**
  *  Writes individual task properties onto the current revision, whatever
  *  it is, after checking the `expect` preconditions against it.
  */
-({ kind: "update_task"; id: string; set: TaskField[]; expect?: TaskField[] }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expected_revision?: never; objective?: never; title?: never };
+({ kind: "update_task"; id: string; set: TaskField_Deserialize[]; expect?: TaskField_Deserialize[] }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect_revision?: never; expected_revision?: never; link?: never; now?: never; objective?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never };
 
-export type ResourceIntent_Serialize = ({ kind: "create_task_list"; title: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; expected_revision?: never; id?: never; objective?: never; set?: never } | ({ kind: "rename_task_list"; id: string; expected_revision: string; title: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never } | ({ kind: "delete_task_list"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "create"; draft: ResourceDraft_Serialize }) & { artifact?: never; basis?: never; execution?: never; expect?: never; expected_revision?: never; id?: never; objective?: never; set?: never; title?: never } |
+export type ResourceIntent_Serialize = ({ kind: "create_project"; draft: ProjectDraft }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "update_project"; id: ResourceId; expected_revision: string; set: ProjectField[] }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "trash_project"; id: ResourceId; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "restore_project"; id: ResourceId; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "capture_task"; text: string; today: Date; now: string; context: CaptureContext }) & { artifact?: never; basis?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; title?: never; url?: never } | ({ kind: "create_tasks"; drafts: ResourceDraft_Serialize[]; source: MakeTasksSource }) & { artifact?: never; basis?: never; context?: never; draft?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "promote_step"; task: string; step: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "complete_task"; id: string; expect_revision: string | null }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expected_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "comment"; task: string; text: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; title?: never; today?: never; url?: never } | ({ kind: "link"; task: string; url: string; title: string | null }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; today?: never } | ({ kind: "unlink"; task: string; link: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "start_agent"; task: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "stop_agent"; task: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "create"; draft: ResourceDraft_Serialize }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } |
 /**
  *  Copy an artifact (original or the user's revision) into an Object
  *  resource. Rust resolves data, evidence, review, and provenance.
  */
-({ kind: "preserve_artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; basis: WorkObjectBasis; title?: string | null }) & { draft?: never; expect?: never; expected_revision?: never; id?: never; set?: never } | ({ kind: "replace"; id: string; expected_revision: string; draft: ResourceDraft_Serialize }) & { artifact?: never; basis?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "trash"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } | ({ kind: "restore"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expect?: never; objective?: never; set?: never; title?: never } |
+({ kind: "preserve_artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; basis: WorkObjectBasis; title?: string | null }) & { context?: never; draft?: never; drafts?: never; expect?: never; expect_revision?: never; expected_revision?: never; id?: never; link?: never; now?: never; set?: never; source?: never; step?: never; task?: never; text?: never; today?: never; url?: never } | ({ kind: "replace"; id: string; expected_revision: string; draft: ResourceDraft_Serialize }) & { artifact?: never; basis?: never; context?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "trash"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } | ({ kind: "restore"; id: string; expected_revision: string }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect?: never; expect_revision?: never; link?: never; now?: never; objective?: never; set?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never } |
 /**
  *  Writes individual task properties onto the current revision, whatever
  *  it is, after checking the `expect` preconditions against it.
  */
-({ kind: "update_task"; id: string; set: TaskField[]; expect: TaskField[] }) & { artifact?: never; basis?: never; draft?: never; execution?: never; expected_revision?: never; objective?: never; title?: never };
+({ kind: "update_task"; id: string; set: TaskField_Serialize[]; expect: TaskField_Serialize[] }) & { artifact?: never; basis?: never; context?: never; draft?: never; drafts?: never; execution?: never; expect_revision?: never; expected_revision?: never; link?: never; now?: never; objective?: never; source?: never; step?: never; task?: never; text?: never; title?: never; today?: never; url?: never };
 
 export type ResourceKind = "note" | "task" | "object" | "media";
 
@@ -4389,29 +4944,139 @@ export type ResourceRecord_Serialize = {
 	draft: ResourceDraft_Serialize,
 };
 
-export type ResourceReply = ResourceReply_Serialize | ResourceReply_Deserialize;
+export type ResourceReply<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = ResourceReply_Serialize<S> | ResourceReply_Deserialize<S>;
 
-export type ResourceReply_Deserialize = {
+export type ResourceReply_Deserialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = {
 	profile: string | null,
-	response: ResourceResponse_Deserialize,
+	response: ResourceResponse_Deserialize<S>,
 };
 
-export type ResourceReply_Serialize = {
+export type ResourceReply_Serialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = {
 	profile: string | null,
-	response: ResourceResponse_Serialize,
+	response: ResourceResponse_Serialize<S>,
 };
 
-export type ResourceResponse = ResourceResponse_Serialize | ResourceResponse_Deserialize;
+export type ResourceResponse<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = ResourceResponse_Serialize<S> | ResourceResponse_Deserialize<S>;
 
-export type ResourceResponse_Deserialize = ({ kind: "acknowledged" }) & { applied_revision?: never; counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; record?: never; request_id?: never } | ({ kind: "record"; record: ResourceRecord_Deserialize }) & { applied_revision?: never; counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; request_id?: never } | ({ kind: "page"; items: ResourceSummary[]; next: string | null }) & { applied_revision?: never; counts?: never; error?: never; list?: never; lists?: never; metadata?: never; record?: never; request_id?: never } | ({ kind: "task_list_applied"; request_id: string; list: TaskList }) & { applied_revision?: never; counts?: never; error?: never; items?: never; lists?: never; metadata?: never; next?: never; record?: never } | ({ kind: "task_page"; lists: TaskList[]; metadata: TaskMetadata[]; items: ResourceSummary[]; next: string | null; counts: TaskCounts }) & { applied_revision?: never; error?: never; list?: never; record?: never; request_id?: never } | ({ kind: "task_overview"; lists: TaskList[]; counts: TaskCounts }) & { applied_revision?: never; error?: never; items?: never; list?: never; metadata?: never; next?: never; record?: never; request_id?: never } | ({ kind: "applied"; request_id: string; applied_revision: string; record: ResourceRecord_Deserialize }) & { counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never } | ({ kind: "error"; error: ResourceError }) & { applied_revision?: never; counts?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; record?: never; request_id?: never };
+export type ResourceResponse_Deserialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = ({ acknowledged: {
+	kind: "acknowledged",
+} }) & { applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ record: {
+	kind: "record",
+	record: ResourceRecord_Deserialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ page: {
+	kind: "page",
+	items: ResourceSummary_Deserialize[],
+	next: string | null,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ project_applied: {
+	kind: "project_applied",
+	request_id: string,
+	project: Project_Deserialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ task_page: {
+	kind: "task_page",
+} & TaskPage_Deserialize }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; tasks_created?: never } | ({ task_overview: {
+	kind: "task_overview",
+	projects: ProjectSummary_Deserialize[],
+	counts: TaskCounts,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_page?: never; tasks_created?: never } | ({ task_detail: {
+	kind: "task_detail",
+	detail: TaskDetail_Deserialize<S>,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ task_activity: {
+	kind: "task_activity",
+	page: ActivityPage_Deserialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ tasks_created: {
+	kind: "tasks_created",
+	request_id: string,
+	records: ResourceRecord_Deserialize[],
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never } | ({ deferred: {
+	kind: "deferred",
+	operation: string,
+} }) & { acknowledged?: never; applied?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ applied: {
+	kind: "applied",
+	request_id: string,
+	applied_revision: string,
+	record: ResourceRecord_Deserialize,
+} }) & { acknowledged?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ error: {
+	kind: "error",
+	error: ResourceError,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never };
 
-export type ResourceResponse_Serialize = ({ kind: "acknowledged" }) & { applied_revision?: never; counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; record?: never; request_id?: never } | ({ kind: "record"; record: ResourceRecord_Serialize }) & { applied_revision?: never; counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; request_id?: never } | ({ kind: "page"; items: ResourceSummary[]; next: string | null }) & { applied_revision?: never; counts?: never; error?: never; list?: never; lists?: never; metadata?: never; record?: never; request_id?: never } | ({ kind: "task_list_applied"; request_id: string; list: TaskList }) & { applied_revision?: never; counts?: never; error?: never; items?: never; lists?: never; metadata?: never; next?: never; record?: never } | ({ kind: "task_page"; lists: TaskList[]; metadata: TaskMetadata[]; items: ResourceSummary[]; next: string | null; counts: TaskCounts }) & { applied_revision?: never; error?: never; list?: never; record?: never; request_id?: never } | ({ kind: "task_overview"; lists: TaskList[]; counts: TaskCounts }) & { applied_revision?: never; error?: never; items?: never; list?: never; metadata?: never; next?: never; record?: never; request_id?: never } | ({ kind: "applied"; request_id: string; applied_revision: string; record: ResourceRecord_Serialize }) & { counts?: never; error?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never } | ({ kind: "error"; error: ResourceError }) & { applied_revision?: never; counts?: never; items?: never; list?: never; lists?: never; metadata?: never; next?: never; record?: never; request_id?: never };
+export type ResourceResponse_Serialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = ({ acknowledged: {
+	kind: "acknowledged",
+} }) & { applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ record: {
+	kind: "record",
+	record: ResourceRecord_Serialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ page: {
+	kind: "page",
+	items: ResourceSummary_Serialize[],
+	next: string | null,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ project_applied: {
+	kind: "project_applied",
+	request_id: string,
+	project: Project_Serialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ task_page: {
+	kind: "task_page",
+} & TaskPage_Serialize }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; tasks_created?: never } | ({ task_overview: {
+	kind: "task_overview",
+	projects: ProjectSummary_Serialize[],
+	counts: TaskCounts,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_page?: never; tasks_created?: never } | ({ task_detail: {
+	kind: "task_detail",
+	detail: TaskDetail_Serialize<S>,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ task_activity: {
+	kind: "task_activity",
+	page: ActivityPage_Serialize,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ tasks_created: {
+	kind: "tasks_created",
+	request_id: string,
+	records: ResourceRecord_Serialize[],
+} }) & { acknowledged?: never; applied?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never } | ({ deferred: {
+	kind: "deferred",
+	operation: string,
+} }) & { acknowledged?: never; applied?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ applied: {
+	kind: "applied",
+	request_id: string,
+	applied_revision: string,
+	record: ResourceRecord_Serialize,
+} }) & { acknowledged?: never; deferred?: never; error?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never } | ({ error: {
+	kind: "error",
+	error: ResourceError,
+} }) & { acknowledged?: never; applied?: never; deferred?: never; page?: never; project_applied?: never; record?: never; task_activity?: never; task_detail?: never; task_overview?: never; task_page?: never; tasks_created?: never };
 
 /**
  *  Everything a list row draws, so a populated list costs one query rather than
  *  one query and a fetch per row. Task-only fields are `None` for a note.
  */
-export type ResourceSummary = {
+export type ResourceSummary = ResourceSummary_Serialize | ResourceSummary_Deserialize;
+
+/**
+ *  Everything a list row draws, so a populated list costs one query rather than
+ *  one query and a fetch per row. Task-only fields are `None` for a note.
+ */
+export type ResourceSummary_Deserialize = {
 	id: string,
 	revision: string,
 	title: string,
@@ -4420,9 +5085,30 @@ export type ResourceSummary = {
 	completed: boolean | null,
 	due_date: string | null,
 	due_time: string | null,
-	status: TaskStatus | null,
-	assignee: TaskActor | null,
-	origin: TaskActor | null,
+	status: TaskState_Deserialize | null,
+	owner: TaskOwner_Deserialize | null,
+	origin: TaskOrigin_Deserialize | null,
+	context: TaskContext | null,
+	sort_key: string | null,
+	work: string | null,
+};
+
+/**
+ *  Everything a list row draws, so a populated list costs one query rather than
+ *  one query and a fetch per row. Task-only fields are `None` for a note.
+ */
+export type ResourceSummary_Serialize = {
+	id: string,
+	revision: string,
+	title: string,
+	pinned: boolean,
+	updated_at: string,
+	completed: boolean | null,
+	due_date: string | null,
+	due_time: string | null,
+	status: TaskState_Serialize | null,
+	owner: TaskOwner_Serialize | null,
+	origin: TaskOrigin_Serialize | null,
 	context: TaskContext | null,
 	sort_key: string | null,
 	work: string | null,
@@ -4548,7 +5234,15 @@ export type SearchShortcut_Serialize = {
 	enabled: boolean,
 };
 
+export type SectionKey = SectionKey_Serialize | SectionKey_Deserialize;
+
+export type SectionKey_Deserialize = "overdue" | "today" | "finished" | "ready" | ({ day: Date }) & { area?: never; later?: never; phase?: never; project?: never; state?: never } | ({ later: YearMonth }) & { area?: never; day?: never; phase?: never; project?: never; state?: never } | ({ state: TaskState_Deserialize }) & { area?: never; day?: never; later?: never; phase?: never; project?: never } | ({ project: ResourceId }) & { area?: never; day?: never; later?: never; phase?: never; state?: never } | ({ area: SpaceId }) & { day?: never; later?: never; phase?: never; project?: never; state?: never } | "loose" | ({ phase: AgentPhase }) & { area?: never; day?: never; later?: never; project?: never; state?: never } | "done";
+
+export type SectionKey_Serialize = "overdue" | "today" | "finished" | "ready" | ({ day: Date }) & { area?: never; later?: never; phase?: never; project?: never; state?: never } | ({ later: YearMonth }) & { area?: never; day?: never; phase?: never; project?: never; state?: never } | ({ state: TaskState_Serialize }) & { area?: never; day?: never; later?: never; phase?: never; project?: never } | ({ project: ResourceId }) & { area?: never; day?: never; later?: never; phase?: never; state?: never } | ({ area: SpaceId }) & { day?: never; later?: never; phase?: never; project?: never; state?: never } | "loose" | ({ phase: AgentPhase }) & { area?: never; day?: never; later?: never; project?: never; state?: never } | "done";
+
 export type SendDisposition = "started" | "steered" | "queued";
+
+export type SeparateReason = "danger" | "always_allow" | "no_option" | "multiple_options";
 
 export type SessionId = string;
 
@@ -4560,11 +5254,15 @@ export type SessionListChanged_Serialize = AgentSessionsChanged_Serialize;
 
 export type SessionNeedsChanged = AgentNeedsChanged;
 
+export type SessionOutcome = "started" | "finished" | "stopped" | "failed";
+
 export type SessionTilesChanged = SessionTilesChanged_Serialize | SessionTilesChanged_Deserialize;
 
 export type SessionTilesChanged_Deserialize = AgentTilesChanged_Deserialize;
 
 export type SessionTilesChanged_Serialize = AgentTilesChanged_Serialize;
+
+export type SettingsSection = "agents" | "connections" | "rules";
 
 export type ShutSiteView = {
 	site: string,
@@ -4698,6 +5396,8 @@ export type SpaceView = {
 	previews: (IconRef | null)[],
 };
 
+export type SpanKind = "area" | "project" | "owner" | "priority" | "date" | "time" | "repeat";
+
 /**
  *  The one retained split group owned by the focused window. Members are
  *  normalized references into [`ItemsState::tabs`] in native pane traversal
@@ -4741,6 +5441,17 @@ export type SwipeScroll = {
 	dy: number | null,
 	time: number | null,
 };
+
+export type SystemChanged = SystemChangedV1;
+
+export type SystemChangedV1 = {
+	profile: ProfileId,
+	topics: SystemTopicV1[],
+	counts: InboxCounts | null,
+	today: TaskCountsLiteV1 | null,
+};
+
+export type SystemTopicV1 = "tasks" | "projects" | "areas" | "inbox" | "github";
 
 export type TabAudioView = {
 	muted: boolean,
@@ -4968,11 +5679,12 @@ export type TabView_Serialize = {
 	desk_id?: WorkEnvironmentId | null,
 };
 
-/**
- *  Who holds the next move on a task. People and agents share one list; this
- *  records which of them is expected to act, not which of them is permitted to.
- */
-export type TaskActor = "user" | "agent";
+export type TaskAgent = {
+	provider: AgentProviderKind,
+	acp_agent: string | null,
+	model: string | null,
+	folder: ResourceId | null,
+};
 
 /**
  *  The page a task came from, so it can reopen its own context. The URL passes
@@ -4988,15 +5700,61 @@ export type TaskCounts = {
 	inbox: number,
 	today: number,
 	overdue: number,
+	needs_you: number,
+	running: number,
 	upcoming: number,
-	all: number,
-	completed: number,
-	trash: number,
+};
+
+export type TaskCountsLiteV1 = {
+	today: number,
+	overdue: number,
+};
+
+export type TaskDetail<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = TaskDetail_Serialize<S> | TaskDetail_Deserialize<S>;
+
+export type TaskDetail_Deserialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = {
+	row: TaskRow_Deserialize,
+	description: string,
+	steps: TaskStep[],
+	related: RelatedResource[],
+	links: TaskLink_Deserialize[],
+	github: GithubLinkView_Deserialize[],
+	desks: DeskRef[],
+	sessions: S[],
+	reminders: Reminder[],
+	repeat: Repeat | null,
+	context: TaskContext | null,
+	activity: ActivityPage_Deserialize,
+};
+
+export type TaskDetail_Serialize<S = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+}> = {
+	row: TaskRow_Serialize,
+	description: string,
+	steps: TaskStep[],
+	related: RelatedResource[],
+	links: TaskLink_Serialize[],
+	github: GithubLinkView_Serialize[],
+	desks: DeskRef[],
+	sessions: S[],
+	reminders: Reminder[],
+	repeat: Repeat | null,
+	context: TaskContext | null,
+	activity: ActivityPage_Serialize,
 };
 
 export type TaskDetails = {
-	list?: string | null,
-	inbox?: boolean,
 	priority?: TaskPriority,
 	steps?: TaskStep[],
 	/**  Native completion time; callers cannot forge or preserve it across reopening. */
@@ -5017,47 +5775,163 @@ export type TaskDetails = {
  *  of one task never conflict; a caller that must not overwrite a concurrent
  *  change to the same property states its expected value in `expect`.
  */
-export type TaskField = { field: "title"; value: string } | { field: "description"; value: string } | { field: "status"; value: TaskStatus } | { field: "schedule"; date: string | null; time: string | null } | { field: "deadline"; date: string | null } | { field: "duration"; minutes: number | null } | { field: "organization"; list: string | null; inbox: boolean } | { field: "priority"; value: TaskPriority } | { field: "steps"; value: TaskStep[] } | { field: "pinned"; value: boolean } | { field: "position"; sort_key: string | null };
+export type TaskField = TaskField_Serialize | TaskField_Deserialize;
 
-export type TaskList = {
-	id: string,
+/**
+ *  One task property, as a value to write or as a precondition to hold.
+ *
+ *  Fields are written independently so two actors editing different properties
+ *  of one task never conflict; a caller that must not overwrite a concurrent
+ *  change to the same property states its expected value in `expect`.
+ */
+export type TaskField_Deserialize = ({ field: "title"; value: string }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "description"; value: string }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "status"; value: TaskState_Deserialize }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "schedule"; date: string | null; time: string | null }) & { agent?: never; area?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; value?: never } | ({ field: "deadline"; date: string | null }) & { agent?: never; area?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "duration"; minutes: number | null }) & { agent?: never; area?: never; date?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "home"; area: SpaceId | null; project: ResourceId | null }) & { agent?: never; date?: never; minutes?: never; owner?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "owner"; owner: TaskOwner_Deserialize; agent: TaskAgent | null }) & { area?: never; date?: never; minutes?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "next"; text: string | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; time?: never; value?: never } | ({ field: "repeat"; value: Repeat | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "reminders"; value: Reminder[] }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "priority"; value: TaskPriority }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "steps"; value: TaskStep[] }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "pinned"; value: boolean }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "position"; sort_key: string | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; text?: never; time?: never; value?: never };
+
+/**
+ *  One task property, as a value to write or as a precondition to hold.
+ *
+ *  Fields are written independently so two actors editing different properties
+ *  of one task never conflict; a caller that must not overwrite a concurrent
+ *  change to the same property states its expected value in `expect`.
+ */
+export type TaskField_Serialize = ({ field: "title"; value: string }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "description"; value: string }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "status"; value: TaskState_Serialize }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "schedule"; date: string | null; time: string | null }) & { agent?: never; area?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; value?: never } | ({ field: "deadline"; date: string | null }) & { agent?: never; area?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "duration"; minutes: number | null }) & { agent?: never; area?: never; date?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "home"; area: SpaceId | null; project: ResourceId | null }) & { agent?: never; date?: never; minutes?: never; owner?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "owner"; owner: TaskOwner_Serialize; agent: TaskAgent | null }) & { area?: never; date?: never; minutes?: never; project?: never; sort_key?: never; text?: never; time?: never; value?: never } | ({ field: "next"; text: string | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; time?: never; value?: never } | ({ field: "repeat"; value: Repeat | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "reminders"; value: Reminder[] }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "priority"; value: TaskPriority }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "steps"; value: TaskStep[] }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "pinned"; value: boolean }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; sort_key?: never; text?: never; time?: never } | ({ field: "position"; sort_key: string | null }) & { agent?: never; area?: never; date?: never; minutes?: never; owner?: never; project?: never; text?: never; time?: never; value?: never };
+
+export type TaskLink = TaskLink_Serialize | TaskLink_Deserialize;
+
+export type TaskLink_Deserialize = {
+	id: ResourceId,
+	kind: LinkKind,
+	target: string,
 	title: string,
-	revision: string,
-	count: number,
-	deleted: boolean,
+	created_at: string,
 };
 
-export type TaskMetadata = {
-	id: string,
-	list: string | null,
-	inbox: boolean,
-	priority: TaskPriority,
-	steps: number,
-	steps_done: number,
-	completed_at: string | null,
-	deadline: string | null,
-	duration: number | null,
+export type TaskLink_Serialize = {
+	id: ResourceId,
+	kind: LinkKind,
+	target: string,
+	title: string,
+	created_at: string,
 };
 
-export type TaskPriority = "none" | "low" | "medium" | "high";
+export type TaskOrigin = TaskOrigin_Serialize | TaskOrigin_Deserialize;
+
+export type TaskOrigin_Deserialize = "you" | "user" | { agent: {
+	session: string | null,
+} } | "github" | "capture";
+
+export type TaskOrigin_Serialize = "you" | { agent: {
+	session: string | null,
+} } | "github" | "capture";
+
+export type TaskOwner = TaskOwner_Serialize | TaskOwner_Deserialize;
+
+export type TaskOwner_Deserialize = "you" | "user" | "agent" | "both";
+
+export type TaskOwner_Serialize = "you" | "agent" | "both";
+
+export type TaskPage = TaskPage_Serialize | TaskPage_Deserialize;
+
+export type TaskPage_Deserialize = {
+	sections: TaskSection_Deserialize[],
+	next: string | null,
+	counts: TaskCounts,
+};
+
+export type TaskPage_Serialize = {
+	sections: TaskSection_Serialize[],
+	next: string | null,
+	counts: TaskCounts,
+};
+
+export type TaskPriority = "none" | "low" | "medium" | "high" | "urgent";
 
 export type TaskQuery = {
-	list?: string | null,
 	view: TaskView,
-	today: string,
+	today: Date,
+	area: SpaceId | null,
+	project: ResourceId | null,
 	search: string,
 	after: string | null,
 	limit: number,
 };
 
-/**
- *  A task's own lifecycle. `Blocked` is where a delegated task lands when it
- *  cannot proceed without a person, so a stalled delegation stays visible
- *  instead of sitting in `Active` forever.
- */
-export type TaskStatus = "open" | "active" |
-/**  The task waits on something outside the app; the interface calls it Waiting. */
-"blocked" | "done";
+export type TaskRow = TaskRow_Serialize | TaskRow_Deserialize;
+
+export type TaskRow_Deserialize = {
+	id: ResourceId,
+	revision: string,
+	title: string,
+	status: TaskState_Deserialize,
+	owner: TaskOwner_Deserialize,
+	agent: AgentLabel | null,
+	area: SpaceId | null,
+	project: ProjectRef | null,
+	priority: TaskPriority,
+	due_date: Date | null,
+	due_time: string | null,
+	deadline: Date | null,
+	repeat: boolean,
+	reminder: boolean,
+	next_action: string | null,
+	steps: [number, number],
+	github: GithubBadge | null,
+	live: LiveAgent | null,
+	done_by: DoneBy | null,
+	completed_at: string | null,
+	updated_at: string,
+	sort_key: string | null,
+};
+
+export type TaskRow_Serialize = {
+	id: ResourceId,
+	revision: string,
+	title: string,
+	status: TaskState_Serialize,
+	owner: TaskOwner_Serialize,
+	agent: AgentLabel | null,
+	area: SpaceId | null,
+	project: ProjectRef | null,
+	priority: TaskPriority,
+	due_date: Date | null,
+	due_time: string | null,
+	deadline: Date | null,
+	repeat: boolean,
+	reminder: boolean,
+	next_action: string | null,
+	steps: [number, number],
+	github: GithubBadge | null,
+	live: LiveAgent | null,
+	done_by: DoneBy | null,
+	completed_at: string | null,
+	updated_at: string,
+	sort_key: string | null,
+};
+
+export type TaskSection = TaskSection_Serialize | TaskSection_Deserialize;
+
+export type TaskSection_Deserialize = {
+	key: SectionKey_Deserialize,
+	total: number,
+	rows: TaskRow_Deserialize[],
+};
+
+export type TaskSection_Serialize = {
+	key: SectionKey_Serialize,
+	total: number,
+	rows: TaskRow_Serialize[],
+};
+
+export type TaskSessionRef = {
+	session: string,
+	title: string,
+	provider: AgentLabel,
+};
+
+export type TaskState = TaskState_Serialize | TaskState_Deserialize;
+
+export type TaskState_Deserialize = "inbox" | "ready" | "open" | "active" | "running" | "waiting" | "blocked" | "needs_you" | "done" | "cancelled";
+
+export type TaskState_Serialize = "inbox" | "ready" | "running" | "waiting" | "needs_you" | "done" | "cancelled";
 
 export type TaskStep = {
 	id: string,
@@ -5065,11 +5939,9 @@ export type TaskStep = {
 	completed: boolean,
 };
 
-/**
- *  Task views are filtered and ordered before pagination, independently of the
- *  generic resource browser. `today` is the caller's local calendar date.
- */
-export type TaskView = "inbox" | "today" | "upcoming" | "all" | "completed" | "trash";
+export type TaskView = "today" | { upcoming: {
+	days: number,
+} } | "inbox" | "area" | "project" | "agent_work" | "done" | "trash" | "search";
 
 /**  Seconds in one bucket, on the web and in Work. */
 export type TimeBucketView = {
@@ -5092,7 +5964,9 @@ export type TimeResponse = { kind: "report"; buckets: TimeBucketView[];
 /**  The same span just before, for comparison. */
 previous: TimeBucketView; sites: SiteTimeView[] } | { kind: "focus_days"; days: FocusDayView[] } | { kind: "error"; error: TimeError };
 
-export type ToolKind = "notes" | "tasks" | "ai" | "history" | "downloads" | "bookmarks" | "time";
+export type Tone = "primary" | "neutral" | "danger";
+
+export type ToolKind = "notes" | "tasks" | "inbox" | "ai" | "history" | "downloads" | "bookmarks" | "time";
 
 export type TriggerChange = { type: "applied"; trigger: LauncherTrigger } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger };
 
@@ -9416,6 +10290,11 @@ export type WorkUsage = {
 export type WorkUsageAccounting = "exact" | "conservative_reservation";
 
 export type WorkUserEdit = { kind: "set_objective"; objective: string } | { kind: "open_question"; prompt: string; options: string[] } | { kind: "answer_question"; id: WorkQuestionId; answer: string } | { kind: "dismiss_question"; id: WorkQuestionId } | { kind: "replace_draft"; proposal: WorkPlanProposal } | { kind: "archive" } | { kind: "restore" } | { kind: "compact_history" };
+
+export type YearMonth = {
+	year: number,
+	month: number,
+};
 
 export type ZoomCall =
 /**  The sites the profile zoomed, by name. */

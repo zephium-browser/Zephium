@@ -414,6 +414,18 @@ impl Overlay {
         #[cfg(not(target_os = "macos"))]
         let _ = mini;
     }
+    pub fn capture_task(&self) {
+        self.on_main(|this| {
+            crate::tab_switcher::cancel(this.window_app());
+            let old = this.state().model.session();
+            let mut state = this.state();
+            state.begin();
+            state.model.capture();
+            drop(state);
+            this.cancel_search(old);
+            this.present();
+        });
+    }
     pub fn toggle(&self) {
         self.on_main(|this| {
             crate::tab_switcher::cancel(this.window_app());
@@ -1033,6 +1045,7 @@ fn destination(tool: ToolKind) -> &'static str {
     match tool {
         ToolKind::Notes => "browser.notes",
         ToolKind::Tasks => "browser.tasks",
+        ToolKind::Inbox => "tool.inbox",
         ToolKind::History => "browser.history",
         ToolKind::Downloads => "browser.downloads",
         // Bookmarks have no full page; the browser opens its panel.

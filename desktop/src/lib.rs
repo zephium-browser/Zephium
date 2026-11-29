@@ -137,6 +137,7 @@ mod startup_recovery;
 #[cfg(feature = "work-development-traces")]
 mod startup_styles;
 mod swipe;
+mod system;
 mod system_time;
 mod tab_previews;
 mod tab_switcher;
@@ -653,6 +654,7 @@ impl UiStartupGate {
             #[cfg(feature = "adblock-qa")]
             blocker_bench::window_shown();
             on_main_window_mapped(window);
+            system::ready(window.app_handle());
             #[cfg(feature = "work-development-traces")]
             startup_styles::after_show(window, &self.expected());
         }
@@ -795,6 +797,8 @@ impl UiStartupGate {
                 window.app_handle(),
                 "could not show the browser after onboarding",
             );
+        } else {
+            system::ready(window.app_handle());
         }
     }
 
@@ -2275,6 +2279,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sidebar_resize_guide,
             tab_drag_over,
             resource_call,
+            system::area_call,
+            system::inbox_call,
+            system::github_call,
+            system::capture_parse,
             notes::note_call,
             history_call,
             browsing_data_call,
@@ -2346,6 +2354,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             mini::mini_space_menu
         ])
         .events(collect_events![
+            system::SystemChanged,
             agent_sessions::SessionListChanged,
             agent_sessions::SessionTilesChanged,
             agent_sessions::SessionNeedsChanged,
@@ -4458,6 +4467,8 @@ fn execute_command_or(
         id,
         "tool.notes"
             | "tool.tasks"
+            | "browser.tasks"
+            | "tool.inbox"
             | "tool.ai"
             | "tool.time"
             | "tool.history"
@@ -4477,7 +4488,6 @@ fn execute_command_or(
             "extensions" => Some(zephium_app::BrowserPage::Extensions),
             "history" => Some(zephium_app::BrowserPage::History),
             "downloads" => Some(zephium_app::BrowserPage::Downloads),
-            "tasks" => Some(zephium_app::BrowserPage::Tasks),
             "notes" => Some(zephium_app::BrowserPage::Notes),
             "time" => Some(zephium_app::BrowserPage::Time),
             "return" => None,
@@ -4491,6 +4501,13 @@ fn execute_command_or(
     }
     if id == "window.newMini" {
         return if overlay::request(app, |panel| panel.toggle_mini()) {
+            accepted_ui_operation()
+        } else {
+            rejected_operation()
+        };
+    }
+    if id == "capture.task" {
+        return if overlay::request(app, |panel| panel.capture_task()) {
             accepted_ui_operation()
         } else {
             rejected_operation()
@@ -5127,16 +5144,26 @@ async fn resource_call(
     app: tauri::AppHandle,
     expected_profile: String,
     call: zephium_ipc::ResourceCall,
-) -> zephium_ipc::ResourceReply {
+) -> system::FrameResourceReply {
     use zephium_core::resources::{ResourceError, ResourceReply, ResourceResponse};
-    let failed = |error| ResourceReply {
-        profile: None,
-        response: ResourceResponse::Error { error },
+    let failed = |error| {
+        system::FrameResourceReply(ResourceReply {
+            profile: None,
+            response: ResourceResponse::Error { error },
+        })
     };
-    if !authorize(&caller, CallerPolicy::Both, "resource_call") || shutdown_started(&app) {
+    let capture = system::is_capture(&call);
+    if !authorize(&caller, system::resource_policy(&call), "resource_call")
+        || shutdown_started(&app)
+    {
         return failed(ResourceError::Unavailable);
     }
-    if !call.validate() || serde_json::to_vec(&call).map_or(true, |bytes| bytes.len() > 524288) {
+    let within_budget = if capture {
+        system::within_budget(&call)
+    } else {
+        serde_json::to_vec(&call).is_ok_and(|bytes| bytes.len() <= 524288)
+    };
+    if !call.validate() || !within_budget {
         return failed(ResourceError::Invalid);
     }
     if !resource_close::touch(&app, caller.label()) {
@@ -5150,15 +5177,25 @@ async fn resource_call(
     let shell = app.state::<Handle>().inner().clone();
     static RESOURCE_ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let deadline = tokio::time::Instant::now() + RESOURCE_CALL_DEADLINE;
-    let Some(permit) = admit(&RESOURCE_ADMISSION, RESOURCE_ADMISSION_WAIT).await else {
+    let admission = if capture {
+        &system::ADMISSION
+    } else {
+        &RESOURCE_ADMISSION
+    };
+    let Some(permit) = admit(admission, RESOURCE_ADMISSION_WAIT).await else {
         return failed(ResourceError::Capacity);
     };
+    if capture {
+        if let Err(error) = system::capture_scope(&caller, &expected_profile.to_string()) {
+            return failed(error);
+        }
+    }
     let (send, receive) = tokio::sync::oneshot::channel();
+    let event_app = app.clone();
     if !shell.dispatch(Command::ResourceCall {
         expected_profile,
         call: Arc::new(call),
         done: zephium_app::ResourceCompletion::new(move |reply| {
-            let _permit = permit;
             let changed = match &reply.response {
                 ResourceResponse::Applied { record, .. } => {
                     use zephium_core::resources::ResourceKind;
@@ -5186,16 +5223,46 @@ async fn resource_call(
                 };
                 // The launcher never hosts a resource view, so waking it for
                 // every write would only cost a hidden WebView work.
-                emit_to_privileged(&app, MAIN_LABEL, "zephium:resource-changed", &event);
+                emit_to_privileged(&event_app, MAIN_LABEL, "zephium:resource-changed", &event);
             }
-            let _ = send.send(reply);
+            if let Some(profile) = reply.profile.as_deref().and_then(ProfileId::parse) {
+                use zephium_ipc::system::SystemTopicV1::*;
+                let topics: &[_] = match &reply.response {
+                    ResourceResponse::ProjectApplied { .. } => &[Projects, Areas, Tasks],
+                    ResourceResponse::Applied { record, .. }
+                        if record.draft.kind() == zephium_core::resources::ResourceKind::Task =>
+                    {
+                        &[Tasks, Inbox, Areas]
+                    }
+                    ResourceResponse::TasksCreated { .. } => &[Tasks, Inbox, Areas],
+                    _ => &[],
+                };
+                if !topics.is_empty() {
+                    system::invalidate(&event_app, profile, topics);
+                }
+            }
+            let _ = send.send((reply, permit));
         }),
     }) {
         return failed(ResourceError::Unavailable);
     }
-    match tokio::time::timeout_at(deadline, receive).await {
-        Ok(Ok(reply)) => reply,
-        _ => failed(ResourceError::OutcomeUnknown),
+    let projected = async {
+        let (reply, permit) = receive.await.map_err(|_| ResourceError::OutcomeUnknown)?;
+        if matches!(reply.response, ResourceResponse::TaskDetail { .. }) {
+            tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                system::project_resource(&app, reply)
+            })
+            .await
+            .map_err(|_| ResourceError::Unavailable)
+        } else {
+            Ok(system::project_resource(&app, reply))
+        }
+    };
+    match tokio::time::timeout_at(deadline, projected).await {
+        Ok(Ok(reply)) => system::FrameResourceReply(reply),
+        Ok(Err(error)) => failed(error),
+        Err(_) => failed(ResourceError::OutcomeUnknown),
     }
 }
 
@@ -6750,6 +6817,7 @@ fn build_menu(
         .item(&item("window.newPrivate")?)
         .item(&item("window.newMini")?)
         .item(&item("note.new")?)
+        .item(&system::new_task_menu_item(handle)?)
         .item(&item("desk.switch")?)
         .item(&item("desk.new")?)
         .item(&item("desk.agent.start")?)
@@ -6844,6 +6912,7 @@ fn build_menu(
         .separator()
         .item(&item("tool.notes")?)
         .item(&item("tool.tasks")?)
+        .item(&item("tool.inbox")?)
         .item(&item("tool.time")?)
         .item(&item("tool.history")?)
         .item(&item("tool.downloads")?)
@@ -7275,6 +7344,8 @@ fn build_tools_menu(
     let item = |id: &str| build_command_menu_item(handle, &resolved, id);
     let notes = item("tool.notes")?;
     let tasks = item("tool.tasks")?;
+    let inbox = item("tool.inbox")?;
+    let capture = system::new_task_menu_item(handle)?;
     let activity = item("tool.time")?;
     let first = PredefinedMenuItem::separator(handle)?;
     let history = item("tool.history")?;
@@ -7289,8 +7360,8 @@ fn build_tools_menu(
     Menu::with_items(
         handle,
         &[
-            &notes, &tasks, &activity, &first, &history, &downloads, &bookmarks, &second,
-            &all_notes, &all_tasks, &settings,
+            &notes, &tasks, &inbox, &capture, &activity, &first, &history, &downloads, &bookmarks,
+            &second, &all_notes, &all_tasks, &settings,
         ],
     )
 }
@@ -7316,7 +7387,6 @@ fn build_profile_menu(
         MenuItemBuilder::with_id("split.choose", menu_text::label("Split View…")).build(handle)?;
     let second = PredefinedMenuItem::separator(handle)?;
     let notes = item("tool.notes")?;
-    let tasks = item("tool.tasks")?;
     let time = item("tool.time")?;
     let history = item("tool.history")?;
     let downloads = item("tool.downloads")?;
@@ -7340,7 +7410,6 @@ fn build_profile_menu(
         &split as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
         &second,
         &notes,
-        &tasks,
         &time,
         &history,
         &downloads,
@@ -7922,6 +7991,7 @@ fn finish_browser_setup(
     }
 
     app.manage(overlay::ContextCache::default());
+    app.manage(system::SystemState::default());
     let emit_handle = handle.clone();
     let disposition_ledger = operation_ledger.clone();
     let emit: EmitFn = Box::new(move |projection| match projection {
@@ -7966,6 +8036,7 @@ fn finish_browser_setup(
             #[cfg(feature = "adblock-qa")]
             blocker_bench::items(&state);
             spaces::follow(&emit_handle, &state);
+            system::follow(&emit_handle, &state);
             page_assist::observe_items(&state);
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_ITEMS, &state)
         }
@@ -8318,6 +8389,7 @@ fn finish_browser_setup(
         return Err(error.into());
     }
     control::mount(app, store.clone(), &data_dir, &shell, engine.clone())?;
+    system::forward_events(app);
     let public_routes = {
         let routes = zephium_public_fetch::RouteSource::new(tauri::async_runtime::handle().inner());
         let reported = routes.clone();
@@ -9668,6 +9740,7 @@ mod tests {
         for id in [
             "tool.notes",
             "tool.tasks",
+            "tool.inbox",
             "tool.time",
             "tool.history",
             "tool.downloads",
@@ -9892,6 +9965,12 @@ mod tests {
         // generated output deterministic and clean without hand-edited types.
         let path = "../frame/src/shared/ipc/bindings.ts";
         let generated = std::fs::read_to_string(path).expect("read generated bindings");
+        let command = generated
+            .lines()
+            .find(|line| line.trim_start().starts_with("resourceCall:"))
+            .expect("resource call binding");
+        assert!(command.contains("FrameResourceReply"));
+        assert!(!command.contains("<S>"));
         let normalized = generated
             .lines()
             .map(str::trim_end)
