@@ -36,34 +36,7 @@ impl Human {
                     ),
                 )
             }
-            "today" => {
-                if rows(&result["needs_you"]).is_empty()
-                    && ["running", "due", "finished"]
-                        .iter()
-                        .all(|key| rows(&result[key]).is_empty())
-                    && result["time"].is_null()
-                {
-                    return self.line(out, "Nothing on the desk today.");
-                }
-                if !rows(&result["needs_you"]).is_empty() {
-                    self.line(out, "Needs you")?;
-                    self.needs(&result["needs_you"], out)?;
-                }
-                for (key, label) in [
-                    ("running", "Running"),
-                    ("due", "Due today"),
-                    ("finished", "Finished"),
-                ] {
-                    if !rows(&result[key]).is_empty() {
-                        self.line(out, label)?;
-                        self.tasks(&result[key], out)?;
-                    }
-                }
-                if !result["time"].is_null() {
-                    self.time(&result["time"], out)?;
-                }
-                Ok(())
-            }
+            "today" => self.today(result, out),
             "tasks.list" => {
                 self.tasks(&result["tasks"], out)?;
                 self.cursor(result, out)
@@ -88,10 +61,18 @@ impl Human {
                     self.line(out, &format!("Next  {}", clean(next)))?;
                 }
                 if let Some(due) = result["due"].as_str() {
-                    self.line(
-                        out,
-                        &format!("Due   {}", dates::label(due, self.today, true)),
-                    )?;
+                    let mut due = dates::label(due, self.today, true);
+                    if let Some(time) = result["time"].as_str() {
+                        due.push(' ');
+                        due.push_str(&clean(time));
+                    }
+                    self.line(out, &format!("Due   {due}"))?;
+                }
+                if let Some(repeat) = result["repeat"].as_str() {
+                    self.line(out, &format!("Repeat  {}", clean(repeat)))?;
+                }
+                if let Some(priority) = result["priority"].as_str().filter(|&p| p != "none") {
+                    self.line(out, &format!("Priority  {}", clean(priority)))?;
                 }
                 for step in rows(&result["steps"]) {
                     let mark = if step["done"].as_bool() == Some(true) {
@@ -114,12 +95,22 @@ impl Human {
                     out,
                 )?;
                 self.section(
+                    "GitHub",
+                    &result["github"],
+                    |row| match row["state"].as_str() {
+                        Some(state) => format!("{} · {}", text(row, "url"), clean(state)),
+                        None => text(row, "url"),
+                    },
+                    out,
+                )?;
+                self.section(
                     "Sessions",
                     &result["sessions"],
                     |row| format!("{}  {}", short(row, "id"), text(row, "title")),
                     out,
                 )
             }
+            "tasks.capture" => self.capture(result, out),
             "tasks.create" | "tasks.update" => {
                 let verb = match (action, result["state"].as_str()) {
                     ("tasks.create", _) => "Added",
@@ -271,14 +262,16 @@ impl Human {
                 )
             }
             "time.read" => self.time(result, out),
-            "spaces.list" => self.table(
+            "areas.list" | "spaces.list" => self.table(
                 out,
-                &["ID", "SPACE", ""],
+                &["ID", "AREA", "OPEN", "NEEDS YOU", ""],
                 1,
                 rows(result).iter().map(|row| {
                     vec![
                         list_id(row, result),
                         text(row, "name"),
+                        count(row, "open").to_string(),
+                        count(row, "needs_you").to_string(),
                         if row["current"].as_bool() == Some(true) {
                             "Current".into()
                         } else {
@@ -286,8 +279,34 @@ impl Human {
                         },
                     ]
                 }),
-                "No Spaces found.",
+                "No areas found.",
             ),
+            "projects.list" => self.table(
+                out,
+                &["ID", "STATE", "PROJECT", "TARGET"],
+                2,
+                rows(result).iter().map(|row| {
+                    vec![
+                        list_id(row, result),
+                        state(row),
+                        text(row, "title"),
+                        dates::label(
+                            row["target"].as_str().unwrap_or_default(),
+                            self.today,
+                            false,
+                        ),
+                    ]
+                }),
+                "No projects found.",
+            ),
+            "projects.create" | "projects.update" => {
+                let verb = if action == "projects.create" {
+                    "Added"
+                } else {
+                    "Updated"
+                };
+                self.line(out, &format!("{verb} “{}”", text(result, "title")))
+            }
             "agents.list" => self.table(
                 out,
                 &["ID", "STATE", "SESSION", "PROVIDER", "UPDATED"],
@@ -336,7 +355,7 @@ impl Human {
                 out,
                 &format!("✓ Started session {}", short(result, "session")),
             ),
-            "needs.list" => self.needs(result, out),
+            "inbox.list" | "needs.list" => self.inbox(result, out),
             "clients.list" => self.table(
                 out,
                 &["ID", "KIND", "NAME", "LAST USED"],
@@ -362,7 +381,9 @@ impl Human {
                     "desk.focus" => "✓ Task on stage",
                     "tabs.focus" => "✓ Tab focused",
                     "tabs.close" => "✓ Tab closed",
-                    "spaces.switch" => "✓ Switched Space",
+                    "areas.switch" | "spaces.switch" => "✓ Switched area",
+                    "tasks.link" => "✓ Link added",
+                    "tasks.comment" => "✓ Comment added",
                     "agents.stop" => "✓ Session stopped",
                     "clients.revoke" => "✓ Client revoked",
                     "open" => "✓ Opened Zephium",
@@ -390,20 +411,117 @@ impl Human {
         )
     }
 
-    fn needs(&self, result: &Value, out: &mut impl Write) -> io::Result<()> {
-        self.table(
-            out,
-            &["ID", "KIND", "SUMMARY"],
-            2,
-            rows(result).iter().map(|row| {
-                vec![
-                    list_id(row, result),
-                    text(row, "kind"),
-                    text(row, "summary"),
-                ]
-            }),
-            "Nothing needs you right now.",
-        )
+    fn today(&self, result: &Value, out: &mut impl Write) -> io::Result<()> {
+        self.line(out, &self.today.strftime("%A %-d %B").to_string())?;
+        match count(result, "needs_you") {
+            0 => {}
+            1 => self.line(out, "1 decision in Inbox")?,
+            count => self.line(out, &format!("{count} decisions in Inbox"))?,
+        }
+        let mut empty = true;
+        for section in rows(&result["sections"]) {
+            let heading = match section["key"].as_str() {
+                Some("overdue") => "Overdue",
+                Some("today") => "Today",
+                Some("finished") => "Finished for you",
+                Some("ready") => "Ready",
+                _ => continue,
+            };
+            let tasks = &section["rows"];
+            if rows(tasks).is_empty() {
+                continue;
+            }
+            empty = false;
+            self.line(out, heading)?;
+            self.tasks(tasks, out)?;
+            let more = count(section, "total").saturating_sub(rows(tasks).len() as u64);
+            if more > 0 {
+                self.line(out, &format!("{more} more"))?;
+            }
+        }
+        if empty {
+            self.line(out, "Nothing due today.")?;
+        }
+        Ok(())
+    }
+
+    fn inbox(&self, result: &Value, out: &mut impl Write) -> io::Result<()> {
+        if rows(result).is_empty() {
+            self.line(out, "Your Inbox is empty.")?;
+        }
+        for item in rows(result) {
+            let kind = match item["kind"].as_str() {
+                Some("needs_you") => "Needs you",
+                Some("result") => "Result",
+                Some("update") => "Update",
+                Some("capture") => "Capture",
+                _ => "Inbox",
+            };
+            self.line(out, &format!("{kind} · {}", text(item, "title")))?;
+            let detail = &item["detail"];
+            if let Some(detail_text) = detail["text"].as_str().filter(|text| !text.is_empty()) {
+                let label = if detail["untrusted"] == true {
+                    "Untrusted text · "
+                } else {
+                    ""
+                };
+                self.line(out, &format!("  {label}{}", clean(detail_text)))?;
+            }
+            if let Some(options) = item["options"]
+                .as_array()
+                .filter(|options| !options.is_empty())
+            {
+                let labels = options
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(clean)
+                    .collect::<Vec<_>>();
+                self.line(out, &format!("  {}", labels.join(" · ")))?;
+            }
+        }
+        self.line(out, "Answer in Zephium")
+    }
+
+    fn capture(&self, result: &Value, out: &mut impl Write) -> io::Result<()> {
+        let reading = &result["reading"];
+        if result.get("task").is_none() {
+            self.line(
+                out,
+                "More than one area or project matches. Use the full name.",
+            )?;
+            for ambiguity in rows(&reading["ambiguities"]) {
+                let candidates = &ambiguity["candidates"];
+                for candidate in rows(candidates) {
+                    let label = text(candidate, "label");
+                    let id = list_id(candidate, candidates);
+                    self.line(out, &format!("  {label} · {id}"))?;
+                }
+            }
+            return Ok(());
+        }
+        let title = text(reading, "title");
+        let home = match (reading["area"].as_str(), reading["area_name"].as_str()) {
+            (_, Some(name)) => format!(" to {}", clean(name)),
+            (None, _) => " to Inbox".into(),
+            _ => String::new(),
+        };
+        let mut summary = format!("Added \"{title}\"{home}");
+        if let Some(date) = reading["date"].as_str() {
+            let label = match date.parse::<Date>() {
+                Ok(date) if date == self.today => "Today".into(),
+                Ok(date) if date.duration_since(self.today).as_secs() == 86_400 => {
+                    "Tomorrow".into()
+                }
+                _ => dates::label(date, self.today, true),
+            };
+            summary.push_str(" · ");
+            summary.push_str(&label);
+        }
+        if let Some(time) = reading["time"].as_str() {
+            summary.push(' ');
+            summary.push_str(&clean(time));
+        }
+        self.line(out, &summary)
     }
 
     fn time(&self, result: &Value, out: &mut impl Write) -> io::Result<()> {
@@ -604,7 +722,12 @@ fn state(row: &Value) -> String {
     match row["state"].as_str() {
         Some("running") => "● Running".into(),
         Some("needs_you") => "◆ Needs you".into(),
-        Some("todo") => "○ To do".into(),
+        Some("todo" | "ready") => "○ Ready".into(),
+        Some("inbox") => "○ Inbox".into(),
+        Some("cancelled") => "Cancelled".into(),
+        Some("planned") => "Planned".into(),
+        Some("active") => "Active".into(),
+        Some("paused") => "Paused".into(),
         Some("waiting") => "◌ Waiting".into(),
         Some("done") => "✓ Done".into(),
         _ => text(row, "state"),
@@ -623,6 +746,7 @@ fn provider(row: &Value) -> String {
 fn task_owner(row: &Value) -> String {
     match row["owner"].as_str() {
         Some("agent") if row["provider"].is_string() => provider(row),
+        Some("both") => "you + agent".into(),
         _ => text(row, "owner"),
     }
 }

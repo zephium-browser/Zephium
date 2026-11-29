@@ -1,4 +1,4 @@
   ID    STATE        TITLE                                          OWNER  DUE
   7K2Q  ● Running    Fix login redirect                             agent  today
   9D1M  ◆ Needs you  Review the pricing page copy before sending …  agent  —
-  3FA0  ○ To do      Book flights 東京                              you    Fri
+  3FA0  ○ Ready      Book flights 東京                              you    Fri

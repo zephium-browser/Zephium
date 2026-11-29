@@ -71,11 +71,15 @@ pub struct Output {
 
 impl Output {
     pub fn write(&self, action: &str, result: &Value, out: &mut impl Write) -> Result<(), Failure> {
+        let capture = action == "tasks.capture";
         if self.json {
-            render::json(result, out)?;
+            render::json(if capture { &result["reading"] } else { result }, out)?;
         } else if !self.quiet {
             self.human.render(action, result, out)?;
             out.flush()?;
+        }
+        if capture && result.get("task").is_none() {
+            return Err(Failure::usage(""));
         }
         Ok(())
     }
@@ -217,5 +221,58 @@ mod tests {
         assert_eq!(client.topics, ["agents"]);
         assert_eq!(client.calls[0].params, json!({"session":"01J098"}));
         assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), matching);
+    }
+}
+
+#[cfg(test)]
+mod capture_output_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capture_prints_reading_and_returns_usage_for_ambiguity() {
+        let human = Human {
+            width: 100,
+            color: false,
+            today: "2026-11-29".parse().unwrap(),
+            now: "2026-11-29T12:00:00Z".parse().unwrap(),
+        };
+        let mut output = Output {
+            json: false,
+            quiet: false,
+            human,
+        };
+        let mut out = Vec::new();
+        let reading = json!({"title":"Reply to the sponsor","area":"1234","area_name":"YouTube","date":"2026-11-30"});
+        output
+            .write(
+                "tasks.capture",
+                &json!({"task":{},"reading":reading}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            b"Added \"Reply to the sponsor\" to YouTube \xc2\xb7 Tomorrow\n"
+        );
+
+        let reading = json!({"title":"Draft","ambiguities":[{"candidates":[{"label":"Work Media","id":"7K2Q"}]}]});
+        let result = json!({"reading":reading});
+        out.clear();
+        let error = output
+            .write("tasks.capture", &result, &mut out)
+            .unwrap_err();
+        assert_eq!(error.code, 2);
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("Work Media · 7K2Q"));
+
+        output.json = true;
+        let mut out = Vec::new();
+        let error = output
+            .write("tasks.capture", &result, &mut out)
+            .unwrap_err();
+        assert_eq!(error.code, 2);
+        assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), reading);
     }
 }

@@ -16,9 +16,9 @@ pub struct Cli {
     /// Select a profile by name or ID
     #[arg(long, global = true)]
     pub profile: Option<String>,
-    /// Select a Space by name or ID
-    #[arg(long = "space", global = true)]
-    pub selected_space: Option<String>,
+    /// Select an area by name or ID
+    #[arg(long = "area", alias = "space", global = true)]
+    pub selected_area: Option<String>,
     /// Select the running app identity
     #[arg(long, global = true, value_parser = crate::identity::parse_channel)]
     pub channel: Option<zephium_control::transport::Identity>,
@@ -58,6 +58,11 @@ impl Channel {
 pub enum Command {
     /// See what needs your attention today
     Today,
+    /// Capture a task from text
+    Add {
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     /// List and manage tasks
     Tasks {
         #[command(flatten)]
@@ -100,10 +105,16 @@ pub enum Command {
         #[arg(value_enum, default_value = "today")]
         range: TimeRange,
     },
-    /// List or switch Spaces
-    Spaces {
+    /// List or switch areas
+    #[command(alias = "spaces")]
+    Areas {
         #[command(subcommand)]
-        command: Option<SpaceCommand>,
+        command: Option<AreaCommand>,
+    },
+    /// List and manage projects
+    Projects {
+        #[command(subcommand)]
+        command: Option<ProjectCommand>,
     },
     /// List, read and message agent sessions
     Agents {
@@ -112,7 +123,12 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<AgentCommand>,
     },
-    /// See requests that need you. Answer them in the app
+    /// List Inbox items. Answer them in Zephium
+    Inbox {
+        #[arg(long, value_enum)]
+        kind: Option<InboxKind>,
+    },
+    #[command(hide = true)]
     Needs,
     /// Stream live events as newline-delimited JSON
     Watch {
@@ -149,6 +165,12 @@ pub enum Command {
 
 #[derive(Args, Default)]
 pub struct TaskFilters {
+    /// Select a task view
+    #[arg(long, value_enum)]
+    pub view: Option<TaskView>,
+    /// Filter by project name or ID
+    #[arg(long)]
+    pub project: Option<String>,
     /// Filter by task state
     #[arg(long, value_enum)]
     pub state: Option<TaskState>,
@@ -174,34 +196,58 @@ pub enum TaskCommand {
     /// Add a task
     Add {
         title: String,
-        #[arg(long, value_name = "DATE")]
-        due: Option<String>,
-        #[arg(long)]
-        next: Option<String>,
+        #[command(flatten)]
+        fields: TaskFields,
     },
     /// Show task details
     Show { task: String },
     /// Mark a task done
     Done { task: String },
-    /// Move a task back to To do
+    /// Move a task back to Ready
     Reopen { task: String },
     /// Mark a task as waiting
     Wait { task: String },
+    /// Cancel a task
+    Cancel { task: String },
+    /// Attach a link to a task
+    Link { task: String, url: String },
+    /// Add a comment. Use - to read from stdin
+    Comment { task: String, text: String },
     /// Edit a task
     Edit {
         task: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, value_name = "DATE", conflicts_with = "no_due")]
-        due: Option<String>,
+        #[command(flatten)]
+        fields: TaskFields,
         /// Clear the due date
-        #[arg(long)]
+        #[arg(long, conflicts_with = "due")]
         no_due: bool,
-        #[arg(long)]
-        next: Option<String>,
+        #[arg(long, value_parser = editable_state)]
+        state: Option<TaskState>,
     },
     /// Remove a task after you confirm in Zephium
     Rm { task: String },
+}
+
+#[derive(Args)]
+pub struct TaskFields {
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long, value_name = "DATE")]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub time: Option<String>,
+    #[arg(long)]
+    pub repeat: Option<String>,
+    #[arg(long, value_enum)]
+    pub owner: Option<TaskOwner>,
+    #[arg(long, value_name = "PROVIDER", value_parser = provider)]
+    pub agent: Option<String>,
+    #[arg(long, value_enum)]
+    pub priority: Option<Priority>,
+    #[arg(long)]
+    pub next: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -281,11 +327,41 @@ pub enum TabCommand {
 }
 
 #[derive(Subcommand)]
-pub enum SpaceCommand {
-    /// List Spaces
+pub enum AreaCommand {
+    /// List areas
     List,
-    /// Switch to a Space
-    Switch { space: String },
+    /// Switch to an area
+    Switch { area: String },
+}
+
+#[derive(Subcommand)]
+pub enum ProjectCommand {
+    /// List projects
+    List,
+    /// Create a project
+    Add {
+        title: String,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Edit a project
+    Edit {
+        project: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long, value_enum)]
+        state: Option<ProjectState>,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long)]
+        expect_revision: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -319,14 +395,19 @@ pub enum AgentCommand {
 }
 
 fn provider(value: &str) -> Result<String, &'static str> {
-    if matches!(value, "codex" | "claude")
-        || value
-            .strip_prefix("acp:")
-            .is_some_and(|name| !name.is_empty())
-    {
-        Ok(value.into())
-    } else {
-        Err("choose codex, claude or acp:NAME")
+    zephium_control::catalog::types::Provider::try_from(value.to_owned())
+        .map(|_| value.to_owned())
+        .map_err(|_| "choose codex, claude or acp:NAME")
+}
+
+fn editable_state(value: &str) -> Result<TaskState, &'static str> {
+    match TaskState::from_str(value, false) {
+        Ok(
+            state
+            @ (TaskState::Ready | TaskState::Waiting | TaskState::Done | TaskState::Cancelled),
+        ) => Ok(state),
+        Ok(TaskState::Running | TaskState::NeedsYou) => Err("Zephium sets that state itself"),
+        _ => Err("choose ready, waiting, done or cancelled"),
     }
 }
 
@@ -338,8 +419,9 @@ pub enum OpenTarget {
     Tab { tab: String },
     /// Open an agent session
     Session { session: String },
-    /// Open Needs you
-    Needs,
+    /// Open the Inbox
+    #[command(alias = "needs")]
+    Inbox,
 }
 
 #[derive(Subcommand)]
@@ -353,11 +435,65 @@ pub enum ClientCommand {
 #[derive(Clone, Copy, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum TaskState {
-    Todo,
+    Inbox,
+    #[value(alias = "todo")]
+    Ready,
     Running,
-    NeedsYou,
     Waiting,
+    NeedsYou,
     Done,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum TaskView {
+    Today,
+    Upcoming,
+    Inbox,
+    Agents,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum TaskOwner {
+    You,
+    Agent,
+    Both,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Priority {
+    None,
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ProjectState {
+    Planned,
+    Active,
+    Paused,
+    Done,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum InboxKind {
+    Needs,
+    Results,
+    Updates,
+    Captures,
+}
+
+impl InboxKind {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Needs => "needs_you",
+            Self::Results => "result",
+            Self::Updates => "update",
+            Self::Captures => "capture",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -371,6 +507,7 @@ pub enum Topic {
     Tasks,
     Agents,
     Needs,
+    Inbox,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
