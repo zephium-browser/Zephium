@@ -82,6 +82,7 @@ pub enum TaskStatus {
     #[default]
     Open,
     Active,
+    /// The task waits on something outside the app; the interface calls it Waiting.
     Blocked,
     Done,
 }

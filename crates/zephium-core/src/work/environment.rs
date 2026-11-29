@@ -189,6 +189,8 @@ pub struct WorkEnvironmentElement {
 pub struct WorkArea {
     pub id: WorkAreaId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<ResourceId>,
 }
 
 /// Integer canvas coordinates avoid non-finite or precision-dependent values.
@@ -226,6 +228,14 @@ pub struct WorkAreaPlacement {
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkStageFocus {
+    Area { area: WorkAreaId },
+    Element { element: WorkElementId },
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkEnvironmentView {
@@ -234,6 +244,8 @@ pub struct WorkEnvironmentView {
     pub y: i32,
     pub zoom_milli: u16,
     pub placements: Vec<WorkElementPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<WorkStageFocus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<WorkAreaPlacement>,
 }
@@ -245,6 +257,7 @@ impl Default for WorkEnvironmentView {
             y: 0,
             zoom_milli: 1000,
             placements: vec![],
+            focus: None,
             areas: vec![],
         }
     }
@@ -355,6 +368,13 @@ pub struct WorkEnvironmentSnapshot {
     pub view: WorkEnvironmentView,
 }
 impl WorkEnvironmentSnapshot {
+    pub fn normalize_focus(&mut self) {
+        self.view.focus = self.view.focus.filter(|focus| match focus {
+            WorkStageFocus::Area { area } => self.areas.iter().any(|a| a.id == *area),
+            WorkStageFocus::Element { element } => self.elements.iter().any(|e| e.id == *element),
+        });
+    }
+
     pub fn create(
         id: WorkEnvironmentId,
         profile: ProfileId,
@@ -392,9 +412,10 @@ impl WorkEnvironmentSnapshot {
             return Err(WorkError::Invalid);
         }
         let mut areas = BTreeSet::new();
+        let mut linked = BTreeSet::new();
         for area in &self.areas {
             validate_text(&area.title, MAX_ENVIRONMENT_TITLE_BYTES)?;
-            if !areas.insert(area.id) {
+            if !areas.insert(area.id) || area.task.is_some_and(|id| !linked.insert(id)) {
                 return Err(WorkError::Invalid);
             }
         }
@@ -548,11 +569,18 @@ impl WorkEnvironmentSnapshot {
                     return Err(WorkError::NotFound);
                 }
             }
-            WorkEnvironmentEdit::CreateArea { title } => {
+            WorkEnvironmentEdit::CreateArea { title, task } => {
+                if task.is_some() && next.areas.iter().any(|area| area.task == task) {
+                    return Err(WorkError::Invalid);
+                }
                 if next.areas.len() >= MAX_ENVIRONMENT_AREAS {
                     return Err(WorkError::Capacity);
                 }
-                next.areas.push(WorkArea { id: area_id, title });
+                next.areas.push(WorkArea {
+                    id: area_id,
+                    title,
+                    task,
+                });
             }
             WorkEnvironmentEdit::RenameArea { area, title } => {
                 next.areas
@@ -572,7 +600,9 @@ impl WorkEnvironmentSnapshot {
                         element.area = None;
                     }
                 }
-                if next.view.areas.iter().any(|a| a.area == area) {
+                if next.view.focus == Some(WorkStageFocus::Area { area })
+                    || next.view.areas.iter().any(|a| a.area == area)
+                {
                     next.view.areas.retain(|a| a.area != area);
                     next.view.revision = next.view.revision.next()?;
                 }
@@ -585,6 +615,7 @@ impl WorkEnvironmentSnapshot {
                     .area = area;
             }
         }
+        next.normalize_focus();
         next.revision = self.revision.next()?;
         next.validate()?;
         Ok(next)
@@ -610,6 +641,8 @@ pub enum WorkEnvironmentEdit {
     },
     CreateArea {
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<ResourceId>,
     },
     RenameArea {
         area: WorkAreaId,
@@ -649,7 +682,7 @@ impl WorkEnvironmentEdit {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
             Self::Rename { title } => normalize_environment_title(title).map(|_| ()),
-            Self::CreateArea { title } | Self::RenameArea { title, .. } => {
+            Self::CreateArea { title, .. } | Self::RenameArea { title, .. } => {
                 validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
             }
             Self::Decide { choice, .. } => validate_text(choice, MAX_DECISION_BYTES),

@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { stage } from "../stage.svelte";
+import { bindStage, stage } from "../stage.svelte";
+import { WorkEnvironmentSession } from "../environment.svelte";
 
 afterEach(() => stage.showToday());
 
@@ -36,5 +37,49 @@ test("only leaving a focused task emits its fold, once per subscriber", () => {
   } finally {
     off();
     stop();
+  }
+});
+
+test("restores native focus and preserves both camera and focus through later canvas writes", () => {
+  const env = new WorkEnvironmentSession("profile", "space", "desk");
+  env.snapshot = {
+    version: 1,
+    id: "desk",
+    profile: "profile",
+    space: "space",
+    title: "Desk",
+    lifecycle: "active",
+    revision: "2",
+    areas: [{ id: "a", title: "A" }],
+    elements: [{ id: "e", area: null, reference: { kind: "search", search: "saved" } }],
+    view: {
+      revision: "3",
+      x: 0,
+      y: 0,
+      zoom_milli: 1000,
+      placements: [],
+      focus: { kind: "area", area: "a" },
+    },
+  };
+  bindStage(env);
+  try {
+    expect(stage.focus).toEqual({ kind: "task", area: "a" });
+    stage.focusTask("missing");
+    expect(env.viewDraft).toBeNull();
+    env.checkpoint({ ...env.snapshot.view, x: 81 });
+    stage.focusSearch("saved");
+    expect(env.viewDraft).toMatchObject({
+      expected: "3",
+      view: { focus: { kind: "element", element: "e" }, x: 81 },
+    });
+    env.checkpoint({ ...env.snapshot.view, x: 95 });
+    expect(stage.focus).toEqual({ kind: "search", element: "e" });
+    expect(env.viewDraft?.view.x).toBe(95);
+    stage.showToday();
+    expect(env.viewDraft?.view.focus).toBeUndefined();
+    expect(stage.focus).toBeNull();
+  } finally {
+    bindStage(null);
+    env.retire();
   }
 });
