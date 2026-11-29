@@ -39,6 +39,7 @@ export type SessionTile = {
 export type SessionViewProps = {
   profile: string;
   session: string;
+  taskTitle?: string;
   insetTop: number;
   onclose: () => void;
 };

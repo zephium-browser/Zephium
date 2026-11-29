@@ -204,7 +204,13 @@ test("five session tiles, ask options and a refused answer stay scoped to the di
     expect(tiles.answer).toHaveBeenCalledTimes(2);
     focusTile("work");
     await screen.getByRole("button", { name: "Open work", exact: true }).click();
-    await expect.element(screen.getByRole("button", { name: "Close fixture" })).toBeVisible();
+    const lift = screen.getByRole("dialog", { name: "work", exact: true });
+    await expect.element(lift.getByRole("heading", { name: "Session fixture" })).toBeVisible();
+    await expect.element(lift.getByText("Alpha", { exact: true })).toBeVisible();
+    expect(lift.element().querySelectorAll("header")).toHaveLength(1);
+    expect(lift.element().querySelectorAll("button")).toHaveLength(1);
+    await lift.getByRole("button", { name: "Back to canvas" }).click();
+    await expect.element(lift).not.toBeInTheDocument();
     expect(tiles.seen).toHaveBeenCalledWith("work");
     stage.focusTask("task-b");
     await expect
@@ -494,7 +500,7 @@ test("admission closes the sheet and opens the admitted session on its task", as
     stage.focusTask("empty");
     await admit.click();
     await expect.poll(() => screen.container.querySelector("dialog[open]")).toBeNull();
-    await expect.element(screen.getByRole("button", { name: "Close fixture" })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Session fixture" })).toBeVisible();
     expect(stage.focus).toEqual({ kind: "task", area: "task-a" });
     expect(tiles.seen).toHaveBeenCalledWith("boot");
   } finally {

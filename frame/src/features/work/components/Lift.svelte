@@ -12,6 +12,7 @@
     bounds,
     preferred = { width: 720, height: 520 },
     hug = true,
+    flush = false,
     title,
     onclose,
     children,
@@ -25,6 +26,7 @@
     preferred?: { width: number; height: number };
     /** The lift is only as tall as what it holds; a picture or an editor fills it instead. */
     hug?: boolean;
+    flush?: boolean;
     title: string;
     onclose: () => void;
     children: Snippet;
@@ -365,6 +367,7 @@
     </button>
     <div
       class="content"
+      class:flush
       data-lift-scrolled={scrolled || undefined}
       onscroll={(event) => (scrolled = event.currentTarget.scrollTop > 0)}
     >
@@ -457,6 +460,14 @@
     padding: var(--lift-pad);
     overflow: auto;
     overscroll-behavior: contain;
+  }
+
+  .content.flush {
+    padding: 0;
+  }
+
+  .flush > .inner {
+    block-size: 100%;
   }
 
   /* A selected card's toolbar floats over the canvas in its own layer; it steps back with it. */

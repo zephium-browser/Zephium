@@ -28,8 +28,6 @@
   import TaskHead from "./stage/TaskHead.svelte";
   import LaneChip from "./stage/LaneChip.svelte";
   import SessionTile from "./session/SessionTile.svelte";
-  import SessionMark from "./session/SessionMark.svelte";
-  import { sessionLabels } from "./session/state";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
@@ -3758,27 +3756,16 @@
     {/key}
   {:else if liftedTile && lifted && sessions.source && cardBounds}
     <Lift
+      bind:this={liftRef}
       origin={lifted.origin}
       source={lifted.id}
       bounds={cardBounds}
       preferred={{ width: 1040, height: cardBounds.height - insetTop - 24 }}
       hug={false}
+      flush
       title={liftedTile.title}
       onclose={() => (lifted = null)}
     >
-      <LiftHeader
-        title={liftedTile.title}
-        kind={sessionLabels[liftedTile.state]()}
-        meta={[liftedTile.model, liftedTile.folder].filter(Boolean).join(" · ")}
-      >
-        {#snippet leading()}<SessionMark
-            agent={liftedTile.agent}
-          />{/snippet}{#snippet actions()}{#if ["working", "starting", "needs_you", "waiting"].includes(liftedTile.state)}<Button
-              size="compact"
-              onclick={() => void write(() => sessions.source!.stop(liftedTile!.id))}
-              >{m.desk_session_stop()}</Button
-            >{/if}{/snippet}
-      </LiftHeader>
       <LazyView
         loader={loadSessionView}
         loadingLabel={m.surface_loading()}
@@ -3787,8 +3774,9 @@
         >{#snippet children(View)}<View
             profile={session.profile}
             session={liftedTile!.id}
-            {insetTop}
-            onclose={() => (lifted = null)}
+            taskTitle={session.snapshot?.areas.find(({ id }) => id === liftedTile!.area)?.title}
+            insetTop={0}
+            onclose={() => liftRef?.close()}
           />{/snippet}</LazyView
       >
     </Lift>

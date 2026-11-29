@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { on } from "svelte/events";
   import { SvelteMap } from "svelte/reactivity";
   import {
     agentIntent,
@@ -17,6 +18,7 @@
     HandoffRef,
     SendDisposition,
   } from "$shared/ipc/bindings";
+  import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
   import LazyView from "$shared/ui/LazyView";
   import ProviderMark from "$shared/ui/ProviderMark";
@@ -35,7 +37,7 @@
   let props: SessionViewProps = $props();
   let replacement = $state<string | null>(null);
   const session = $derived(replacement ?? props.session);
-  const { profile, insetTop, onclose } = $derived(props);
+  const { profile, taskTitle, insetTop, onclose } = $derived(props);
   const row = $derived(agentSessions.matches(profile) ? agentSessions.session(session) : undefined);
   const present = $derived(!!row);
   let focus = $state.raw<ReturnType<typeof openAgentTranscript> | null>(null);
@@ -54,7 +56,6 @@
     return [...current.values()];
   });
   const handoff = $derived(agentSessions.handoff(session));
-  let root: HTMLDivElement;
   let editor = $state<HTMLTextAreaElement>();
   let pending = $state(false);
   let error = $state<AgentRefusalV1 | null>(null);
@@ -204,13 +205,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      !(event.target instanceof Node) ||
-      !root?.contains(event.target)
-    )
-      return;
+    if (event.defaultPrevented || isComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       if (repick) repick = null;
@@ -227,26 +222,13 @@
   }
 </script>
 
-{#snippet pickers()}
-  {#if row}<SessionOptions
-      capabilities={row.capabilities}
-      model={row.model_label || null}
-      mode={row.mode}
-      effort={chosenEffort}
-      disabled={pending}
-      onchange={(key, value) => void configure(key, value)}
-    />{/if}
-{/snippet}
-
-<svelte:window onkeydown={keydown} />
-
 <div
-  bind:this={root}
   class="working"
   class:dropping
   aria-label={m.agent_working_title()}
   role="region"
   style:padding-block-start={`${Math.max(0, insetTop)}px`}
+  {@attach (element) => on(element, "keydown", keydown)}
   ondragover={(event) => {
     if (!acceptsResult(event.dataTransfer)) return;
     event.preventDefault();
@@ -284,27 +266,34 @@
         </form>
       {:else}
         <h1>{row?.title || m.agent_working_title()}</h1>
-        {#if row}<button class="rename-button" type="button" onclick={edit}
-            >{m.agent_rename()}</button
-          >{/if}
       {/if}
       {#if sessionState}<span class="state" data-state={sessionState.kind}
           >{stateLabel(sessionState)}</span
         >{/if}
-      <button
-        type="button"
-        class="fold"
-        onclick={onclose}
-        aria-label={m.agent_fold()}
-        title={m.agent_fold()}>×</button
-      >
     </div>
     {#if row}
       <div class="metadata">
-        <span class="folder" title={row.folder_display}
-          >{row.folder_name || row.folder_display}</span
-        >
-        {@render pickers()}
+        {#if taskTitle}
+          <span class="chip" title={taskTitle === row.folder_name ? row.folder_display : taskTitle}
+            >{taskTitle}</span
+          >
+        {/if}
+        {#if !taskTitle || taskTitle !== row.folder_name}
+          <span class="chip" title={row.folder_display}
+            >{row.folder_name || row.folder_display}</span
+          >
+        {/if}
+        {#if row.model_label && !row.capabilities.models.length}
+          <span class="chip" title={row.model_label}>{row.model_label}</span>
+        {/if}
+        <SessionOptions
+          capabilities={row.capabilities}
+          model={row.model_label || null}
+          mode={row.mode}
+          effort={chosenEffort}
+          disabled={pending}
+          onchange={(key, value) => void configure(key, value)}
+        />
         <label class="access" title={m.agent_browser_access_detail()}>
           <input
             type="checkbox"
@@ -320,7 +309,7 @@
         </label>
         <div class="more">
           <button
-            class="rename-button"
+            class="actions-button"
             type="button"
             aria-expanded={menu}
             aria-label={m.agent_more()}
@@ -477,7 +466,6 @@
             ? m.agent_steer()
             : m.agent_queue()
           : m.agent_send()}
-        settings={pickers}
       />
     </div>
   {:else}
@@ -503,7 +491,7 @@
     flex: none;
     display: grid;
     gap: 4px;
-    padding: 8px 16px;
+    padding: 24px 24px 12px;
     border-block-end: 1px solid var(--color-border);
   }
 
@@ -524,6 +512,16 @@
     flex-wrap: wrap;
   }
 
+  .identity {
+    min-block-size: 28px;
+    padding-inline-end: 40px;
+  }
+
+  .rename {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
   h1 {
     min-inline-size: 0;
     margin: 0;
@@ -534,7 +532,7 @@
     font-weight: 650;
   }
 
-  .folder,
+  .chip,
   .state {
     max-inline-size: 200px;
     overflow: hidden;
@@ -558,38 +556,27 @@
     color: var(--color-danger);
   }
 
-  .fold,
   .more {
+    position: relative;
     margin-inline-start: auto;
   }
 
-  .fold,
-  .rename-button {
+  .actions-button {
     padding: 4px 8px;
     border-radius: var(--radius-inset);
     color: var(--color-muted);
   }
 
-  .fold {
-    font-size: var(--text-title);
-    line-height: 1;
-  }
-
-  .rename-button,
+  .actions-button,
   .access,
   .notice,
   .version {
     font-size: var(--text-label);
   }
 
-  .fold:hover,
-  .rename-button:hover {
+  .actions-button:hover {
     background: var(--color-fill-hover);
     color: var(--color-text);
-  }
-
-  .more {
-    position: relative;
   }
 
   .menu {
@@ -640,6 +627,7 @@
   }
 
   .rename input {
+    flex: 1;
     min-inline-size: 0;
     padding: 4px 8px;
     border: 1px solid var(--color-border-strong);

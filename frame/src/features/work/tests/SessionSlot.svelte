@@ -14,5 +14,8 @@
     <button onclick={props.onclose}>Close fixture</button>
   </dialog>
 {:else}
-  <button onclick={props.onclose}>Close fixture</button>
+  <header>
+    <h1>Session fixture</h1>
+    <span>{props.taskTitle}</span>
+  </header>
 {/if}
