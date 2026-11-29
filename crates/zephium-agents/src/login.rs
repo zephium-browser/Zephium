@@ -51,7 +51,7 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
             loop {
                 let v = match replay.next() {
                     Some(v) => v,
-                    None => link.lines.next().await?.ok_or(Failure::SignedOut)?,
+                    None => link.next().await?.ok_or(Failure::SignedOut)?,
                 };
                 if v["method"] == "account/login/completed" && v["params"]["loginId"] == login {
                     return if v["params"]["success"] == true {

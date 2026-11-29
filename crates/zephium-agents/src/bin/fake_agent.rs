@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     process::{self, Command, Stdio},
     time::Duration,
 };
@@ -37,7 +37,8 @@ fn main() {
         return;
     }
     let script = fs::read_to_string(path.with_extension("jsonl")).unwrap();
-    let mut input = io::stdin().lock().lines();
+    let mut input = io::stdin().lock();
+    let mut prefix = String::new();
     let mut output = io::stdout().lock();
     let mut last = Value::Null;
     for line in script.lines() {
@@ -65,12 +66,61 @@ fn main() {
         if let Some(value) = op["stderr"].as_str() {
             eprintln!("{value}")
         }
+        if op["read_prefix"] == true {
+            let mut byte = [0];
+            input.read_exact(&mut byte).unwrap();
+            assert_eq!(byte[0], b'{');
+            prefix.push('{');
+        }
         if let Some(expect) = op.get("read") {
-            let Some(Ok(line)) = input.next() else { return };
-            last = serde_json::from_str(&line).unwrap();
+            if input.read_line(&mut prefix).unwrap() == 0 {
+                return;
+            }
+            last = serde_json::from_str(&prefix).unwrap();
+            prefix.clear();
             for (ptr, v) in expect.as_object().unwrap() {
                 assert_eq!(last.pointer(ptr), Some(v), "input field {ptr}")
             }
+        }
+        if op["expect_eof"] == true {
+            let count = io::copy(&mut input, &mut io::sink()).unwrap();
+            fs::write(path.with_extension("eof"), count.to_string()).unwrap();
+        }
+        if op["close_input"] == true {
+            #[cfg(unix)]
+            unsafe {
+                libc::close(libc::STDIN_FILENO);
+            }
+            #[cfg(windows)]
+            unsafe {
+                use std::os::windows::io::AsRawHandle;
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(io::stdin().as_raw_handle()),
+                );
+            }
+        }
+        if op["saved_thread"] == true {
+            write!(
+                output,
+                "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"native\",\"turns\":",
+                last["id"]
+            )
+            .unwrap();
+            if last["params"]["excludeTurns"] == true {
+                write!(output, "[]").unwrap();
+            } else {
+                let mut history = fs::File::open(path.with_extension("history")).unwrap();
+                io::copy(&mut history, &mut output).unwrap();
+            }
+            writeln!(output, "}}}}}}").unwrap();
+        }
+        if let Some(error) = op.get("error") {
+            writeln!(
+                output,
+                "{}",
+                json!({"jsonrpc":"2.0","id":last["id"],"error":error})
+            )
+            .unwrap()
         }
         if let Some(body) = op.get("reply") {
             writeln!(
@@ -136,7 +186,7 @@ fn main() {
             process::exit(code as i32)
         }
     }
-    while let Some(Ok(_)) = input.next() {}
+    let _ = io::copy(&mut input, &mut io::sink());
 }
 fn ignore_term() {
     #[cfg(unix)]

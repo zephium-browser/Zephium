@@ -115,6 +115,7 @@ pub struct FoundSession {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiscoverPage {
     pub rows: Vec<FoundSession>,
+    pub truncated: bool,
     pub cursor: Option<String>,
 }
 

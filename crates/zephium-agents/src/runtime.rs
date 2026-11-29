@@ -1,7 +1,7 @@
 use crate::{
     acp, bounds, claude, codex,
     discovery::Discovery,
-    history::History,
+    history::{History, HistoryBudget},
     locate::{self, Located},
     protocol::*,
     *,
@@ -16,17 +16,36 @@ use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 type Slot = OwnedSemaphorePermit;
 type RejectedAutoMode = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 enum Intent {
-    Send(TurnInput, Option<Slot>),
+    Send(Message, Option<Slot>),
     Interrupt,
     Answer(RequestId, Answer),
     Configure(ConfigChange),
+}
+#[derive(Clone)]
+struct Message {
+    input: Arc<TurnInput>,
+    turn: Option<TurnId>,
+    steer: Option<TurnId>,
+    revision: Option<(u64, u32)>,
+}
+impl Message {
+    fn new(provider: &Provider, input: TurnInput) -> Self {
+        Self {
+            input: Arc::new(input),
+            steer: None,
+            revision: None,
+            turn: (*provider == Provider::Claude).then(|| TurnId(ulid::Ulid::new().to_string())),
+        }
+    }
 }
 #[derive(Default)]
 struct View {
     ready: bool,
     busy: bool,
+    active_turn: Option<TurnId>,
     awake: bool,
     queued: usize,
+    accepted: std::collections::VecDeque<Message>,
     caps: Capabilities,
     requests: HashMap<RequestId, Request>,
     native: Option<NativeId>,
@@ -55,9 +74,10 @@ pub(crate) struct Runtime {
     auto_refused: RejectedAutoMode,
     login: tokio::sync::Mutex<()>,
     registry: Mutex<Registry>,
+    history_budget: HistoryBudget,
     slots: Arc<Semaphore>,
     focus: Arc<Mutex<Option<SessionId>>>,
-    events: mpsc::Sender<HostEvent>,
+    events: Arc<Delivery>,
     cache: tokio::sync::Mutex<Vec<(Provider, tokio::time::Instant, Option<Located>)>>,
     pub discovery: Discovery,
 }
@@ -69,6 +89,7 @@ impl Runtime {
             auto_refused: Default::default(),
             login: Default::default(),
             registry: Mutex::default(),
+            history_budget: HistoryBudget::shared(),
             slots: {
                 static SLOTS: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
                 SLOTS
@@ -76,7 +97,7 @@ impl Runtime {
                     .clone()
             },
             focus: Arc::default(),
-            events,
+            events: Delivery::new(events),
             cache: Default::default(),
             discovery: Discovery::default(),
         }
@@ -196,7 +217,7 @@ impl Runtime {
             provider: spec.provider.clone(),
             view: Mutex::new(View {
                 native: native.clone(),
-                history: History::after(last_seq),
+                history: History::after(last_seq, self.history_budget.clone()),
                 ..Default::default()
             }),
             tx,
@@ -208,6 +229,9 @@ impl Runtime {
             let mut reg = self.registry.lock().expect("sessions");
             if reg.closed {
                 return Err(StartRefusal::Unavailable);
+            }
+            if self.events.full() {
+                return Err(StartRefusal::Busy);
             }
             if let Some(existing) = native.as_ref().and_then(|n| {
                 reg.entries.values().find(|e| {
@@ -229,17 +253,18 @@ impl Runtime {
             reg.entries.insert(spec.id.clone(), e.clone());
             slot
         };
+        self.events.start();
         let runtime = Arc::downgrade(self);
         let env = SessionEnv {
             auto_refused: self.auto_refused.clone(),
             pending: Default::default(),
+            finish: None,
             entry: e,
             events: self.events.clone(),
             focus: self.focus.clone(),
         };
         tokio::spawn(async move {
-            run(runtime, env, &mut spec, slot, rx, stop_rx, ready).await;
-            done.send_replace(true);
+            run(runtime, env, &mut spec, slot, rx, stop_rx, (ready, done)).await;
         });
         result.await.unwrap_or(Err(StartRefusal::Unavailable))
     }
@@ -273,6 +298,9 @@ impl Runtime {
         } else {
             return Err(SessionRefusal::Busy);
         };
+        if !v.awake && self.events.full() {
+            return Err(SessionRefusal::Busy);
+        }
         let slot = if v.awake {
             None
         } else {
@@ -283,7 +311,14 @@ impl Runtime {
                     .map_err(|_| SessionRefusal::Full)?,
             )
         };
-        submit(&e, Intent::Send(input, slot))?;
+        let mut message = Message::new(&e.provider, input);
+        if disposition == SendDisposition::Steered {
+            message.steer = Some(v.active_turn.clone().ok_or(SessionRefusal::Busy)?);
+        }
+        submit(&e, Intent::Send(message.clone(), slot))?;
+        if message.turn.is_some() {
+            v.accepted.push_back(message)
+        }
         v.busy = true;
         v.awake = true;
         v.queued += 1;
@@ -416,44 +451,142 @@ fn valid_spec(spec: &StartSpec) -> bool {
             }
         }
 }
+struct Delivery {
+    output: mpsc::Sender<HostEvent>,
+    staged: mpsc::Sender<(HostEvent, Slot)>,
+    bytes: Arc<Semaphore>,
+    receiver: Mutex<Option<mpsc::Receiver<(HostEvent, Slot)>>>,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+const STAGE_BYTES: usize = bounds::HISTORY * 2;
+impl Delivery {
+    fn new(output: mpsc::Sender<HostEvent>) -> Arc<Self> {
+        let (staged, rx) = mpsc::channel(bounds::EVENTS);
+        Arc::new(Self {
+            output,
+            staged,
+            receiver: Mutex::new(Some(rx)),
+            waiting: Default::default(),
+            bytes: Arc::new(Semaphore::new(STAGE_BYTES)),
+        })
+    }
+    fn start(&self) {
+        let Some(mut rx) = self.receiver.lock().expect("delivery receiver").take() else {
+            return;
+        };
+        let sink = self.output.clone();
+        tokio::spawn(async move {
+            let count = sink.max_capacity().saturating_sub(bounds::EVENTS) + 1;
+            while let Some((event, _bytes)) = rx.recv().await {
+                let Ok(mut permits) = sink.reserve_many(count).await else {
+                    break;
+                };
+                permits.next().expect("event permit").send(event);
+            }
+        });
+    }
+    fn full(&self) -> bool {
+        self.staged.is_closed()
+            || self.staged.capacity() == 0
+            || self.bytes.available_permits() == 0
+            || self.waiting.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+    fn weight(event: &HostEvent) -> u32 {
+        // Count the serialized fields without allocating another copy of the payload.
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let HostEvent::Session { event, .. } = event else {
+            unreachable!()
+        };
+        let mut count = Count(size_of::<HostEvent>());
+        serde_json::to_writer(&mut count, event).expect("session event");
+        count.0.try_into().unwrap_or(u32::MAX)
+    }
+    fn stage(&self, event: HostEvent) -> Option<HostEvent> {
+        let Ok(slot) = self.staged.try_reserve() else {
+            return Some(event);
+        };
+        let Ok(bytes) = self
+            .bytes
+            .clone()
+            .try_acquire_many_owned(Self::weight(&event))
+        else {
+            return Some(event);
+        };
+        slot.send((event, bytes));
+        None
+    }
+    async fn deliver(&self, event: HostEvent, done: &watch::Sender<bool>) -> Result<(), Failure> {
+        let Some(event) = self.stage(event) else {
+            return Ok(());
+        };
+        done.send_replace(true);
+        self.waiting
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let result = self.wait_for_capacity(event).await;
+        self.waiting
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        result
+    }
+    async fn wait_for_capacity(&self, event: HostEvent) -> Result<(), Failure> {
+        let weight = Self::weight(&event);
+        if weight as usize > STAGE_BYTES {
+            return Err(Failure::Overloaded);
+        }
+        let bytes = self
+            .bytes
+            .clone()
+            .acquire_many_owned(weight)
+            .await
+            .map_err(|_| Failure::Overloaded)?;
+        self.staged
+            .send((event, bytes))
+            .await
+            .map_err(|_| Failure::Overloaded)
+    }
+}
 struct SessionEnv {
     auto_refused: RejectedAutoMode,
     pending: Mutex<Option<HostEvent>>,
     entry: Arc<Entry>,
-    events: mpsc::Sender<HostEvent>,
+    events: Arc<Delivery>,
+    finish: Option<watch::Sender<bool>>,
     focus: Arc<Mutex<Option<SessionId>>>,
 }
 impl SessionEnv {
     async fn emit(&self, event: SessionEvent) -> Result<(), Failure> {
         let id = self.entry.id.clone();
         if matches!(event, SessionEvent::Delta { .. }) {
-            if self.events.capacity() > 1
-                && self.events.max_capacity() - self.events.capacity() < bounds::EVENTS - 1
+            if self.events.staged.capacity() == bounds::EVENTS
+                && self.events.output.capacity() > 1
+                && self.events.output.max_capacity() - self.events.output.capacity()
+                    < bounds::EVENTS - 1
                 && self.focus.lock().expect("focus").as_ref() == Some(&id)
             {
-                let _ = self.events.try_send(HostEvent::Session { id, event });
+                // Use the same FIFO as the item so a delta cannot overtake its start.
+                let _ = self.events.stage(HostEvent::Session { id, event });
             }
             return Ok(());
         }
-        *self.pending.lock().expect("pending event") = Some(HostEvent::Session { id, event });
-        self.flush().await
-    }
-    async fn flush(&self) -> Result<(), Failure> {
-        if self.pending.lock().expect("pending event").is_some() {
-            let count = self.events.max_capacity().saturating_sub(bounds::EVENTS) + 1;
-            let mut permits = self
-                .events
-                .reserve_many(count)
-                .await
-                .map_err(|_| Failure::Overloaded)?;
-            if let Some(event) = self.pending.lock().expect("pending event").take() {
-                permits.next().expect("reserved event").send(event)
-            }
+        let event = HostEvent::Session { id, event };
+        if let Some(done) = &self.finish {
+            return self.events.deliver(event, done).await;
+        }
+        if let Some(event) = self.events.stage(event) {
+            *self.pending.lock().expect("pending event") = Some(event);
+            return Err(Failure::Overloaded);
         }
         Ok(())
     }
     async fn settle(&self, d: &mut Driver) -> Result<(), Failure> {
-        self.flush().await?;
         let items = self.entry.view.lock().expect("view").history.running();
         for i in items {
             let item = self.entry.view.lock().expect("view").history.upsert(i)?;
@@ -475,15 +608,20 @@ impl SessionEnv {
         for mut event in batch {
             let mut state = None;
             let mut failure = None;
+            let mut ended = None;
             match &mut event {
                 SessionEvent::Item(i) => {
-                    *i = self
-                        .entry
-                        .view
-                        .lock()
-                        .expect("view")
-                        .history
-                        .upsert(i.clone())?
+                    let mut view = self.entry.view.lock().expect("view");
+                    *i = view.history.upsert(i.clone())?;
+                    if matches!(i.body, ItemBody::User { .. }) && i.id.0 == i.turn.0 {
+                        if let Some(send) = view
+                            .accepted
+                            .iter_mut()
+                            .find(|m| m.turn.as_ref() == Some(&i.turn))
+                        {
+                            send.revision = Some((i.seq, i.rev))
+                        }
+                    }
                 }
                 SessionEvent::Delta { item, append }
                     if !self
@@ -497,6 +635,10 @@ impl SessionEnv {
                     continue
                 }
                 SessionEvent::RequestOpened(r) => {
+                    if d.provider == Provider::Codex && matches!(r.kind, RequestKind::Edit { .. }) {
+                        codex::scope_edit(r, d, &self.entry.view.lock().expect("view").history);
+                        d.requests.get_mut(&r.id).expect("pending request").request = r.clone();
+                    }
                     self.entry
                         .view
                         .lock()
@@ -508,6 +650,7 @@ impl SessionEnv {
                     })
                 }
                 SessionEvent::RequestSettled { id, .. } => {
+                    d.requests.remove(id);
                     self.entry.view.lock().expect("view").requests.remove(id);
                     if d.requests.is_empty() {
                         state = d.turn.clone().map(|turn| State::Working { turn })
@@ -516,10 +659,12 @@ impl SessionEnv {
                 SessionEvent::TurnStarted { turn } => {
                     let mut v = self.entry.view.lock().expect("view");
                     v.busy = true;
+                    v.active_turn = Some(turn.clone());
                     v.queued = v.queued.saturating_sub(1);
                     state = Some(State::Working { turn: turn.clone() })
                 }
                 SessionEvent::TurnEnded { turn, outcome } => {
+                    ended = Some(turn.clone());
                     if let TurnOutcome::Failed(reason) = outcome {
                         failure = Some(reason.clone())
                     }
@@ -535,6 +680,7 @@ impl SessionEnv {
                         }
                     }
                     let mut v = self.entry.view.lock().expect("view");
+                    v.active_turn.clone_from(&d.turn);
                     v.busy = v.queued > 0 || d.turn.is_some();
                     if !v.busy {
                         state = Some(State::Ready { awake: true })
@@ -551,7 +697,16 @@ impl SessionEnv {
                 }
                 _ => {}
             }
-            self.emit(event).await?;
+            let emitted = self.emit(event).await;
+            if let Some(turn) = ended {
+                self.entry
+                    .view
+                    .lock()
+                    .expect("view")
+                    .accepted
+                    .retain(|m| m.turn.as_ref() != Some(&turn));
+            }
+            emitted?;
             if let Some(reason) = failure {
                 return Err(reason);
             }
@@ -605,10 +760,15 @@ async fn initialize(
         .await?;
     match spec.provider {
         Provider::Codex => {
+            let load_history = {
+                let v = env.entry.view.lock().expect("view");
+                v.history.is_new() && !v.awake
+            };
             codex::start(
                 d,
                 link,
                 spec,
+                load_history,
                 env.emit(SessionEvent::State(State::Starting(Phase::Resuming))),
             )
             .await?
@@ -655,7 +815,10 @@ async fn initialize(
     }
 
     let ingest_history = env.entry.view.lock().expect("view").history.is_new();
-    for item in std::mem::take(&mut d.history) {
+    for (index, item) in std::mem::take(&mut d.history).into_iter().enumerate() {
+        if index % 64 == 63 {
+            tokio::task::yield_now().await;
+        }
         if ingest_history {
             env.apply(d, vec![SessionEvent::Item(item)]).await?
         }
@@ -770,6 +933,7 @@ async fn drive(
     let mut idle_since = None;
     loop {
         let idle = d.turn.is_none()
+            && !d.awaiting_reply()
             && d.requests.is_empty()
             && !d.native.0.is_empty()
             && d.caps.resume_after_restart
@@ -784,6 +948,11 @@ async fn drive(
         };
         let cmd = tokio::select! {
             biased;
+            completion=link.input.progress()=>{
+                let event = completion?;
+                env.apply(d, vec![event]).await?;
+                continue
+            }
             cmd=rx.recv()=>cmd.ok_or(Failure::Overloaded)?,
             frame=link.lines.next()=>{
                 match frame? {
@@ -815,18 +984,28 @@ async fn drive(
         idle_since = None;
         match cmd {
             Intent::Send(input, _) => {
-                let events = d.send(link, spec, input).await?;
+                let steered = input.steer.is_some();
+                let events = d
+                    .send(link, spec, &input.input, input.turn, input.steer)
+                    .await?;
                 env.apply(d, events).await?;
-                if d.provider == Provider::Codex && d.turn.is_some() {
-                    let mut view = env.entry.view.lock().expect("view");
-                    view.queued = view.queued.saturating_sub(1);
+                if steered {
+                    let idle = {
+                        let mut view = env.entry.view.lock().expect("view");
+                        view.queued = view.queued.saturating_sub(1);
+                        view.busy = d.turn.is_some() || view.queued > 0;
+                        !view.busy
+                    };
+                    if idle {
+                        env.emit(SessionEvent::State(State::Ready { awake: true }))
+                            .await?
+                    }
                 }
             }
             Intent::Interrupt => d.interrupt(link).await?,
             Intent::Answer(id, answer) => {
                 if d.requests.contains_key(&id) {
-                    let event = d.answer(link, &id, &answer).await?;
-                    env.apply(d, vec![event]).await?;
+                    d.answer(link, &id, &answer).await?;
                 }
             }
             Intent::Configure(change) => {
@@ -839,12 +1018,15 @@ async fn drive(
 }
 async fn run(
     rt: std::sync::Weak<Runtime>,
-    env: SessionEnv,
+    mut env: SessionEnv,
     spec: &mut StartSpec,
     slot: Slot,
     mut rx: mpsc::Receiver<Intent>,
     mut stop: watch::Receiver<Option<StopReason>>,
-    ready: oneshot::Sender<Result<(), StartRefusal>>,
+    (ready, done): (
+        oneshot::Sender<Result<(), StartRefusal>>,
+        watch::Sender<bool>,
+    ),
 ) {
     let mut ready = Some(ready);
     let mut slot = Some(slot);
@@ -852,7 +1034,18 @@ async fn run(
     let mut d = Driver::new(spec);
     let session = async {
         let mut prompt = match &mut spec.launch {
-            Launch::New { prompt } => prompt.take(),
+            Launch::New { prompt } => prompt.take().map(|input| {
+                let message = Message::new(&spec.provider, input);
+                if message.turn.is_some() {
+                    env.entry
+                        .view
+                        .lock()
+                        .expect("view")
+                        .accepted
+                        .push_back(message.clone())
+                }
+                message
+            }),
             _ => None,
         };
         loop {
@@ -882,7 +1075,9 @@ async fn run(
                     v.busy = true;
                     v.queued = v.queued.max(1)
                 }
-                let ev = d.send(transport, spec, input).await?;
+                let ev = d
+                    .send(transport, spec, &input.input, input.turn, None)
+                    .await?;
                 env.apply(&mut d, ev).await?;
             }
             if let Some(reply) = ready.take() {
@@ -898,6 +1093,8 @@ async fn run(
             drop(slot.take());
             {
                 let mut v = env.entry.view.lock().expect("view");
+                v.history.evict();
+                v.stderr = None;
                 v.awake = false;
                 v.ready = true;
             }
@@ -924,33 +1121,32 @@ async fn run(
             v.diagnostics.malformed_lines = l.lines.malformed
         }
     }
-    let stopping_sent = failure.is_none()
-        && env.pending.lock().expect("pending event").is_none()
-        && env
-            .events
-            .try_send(HostEvent::Session {
-                id: env.entry.id.clone(),
-                event: SessionEvent::State(State::Stopping),
-            })
-            .is_ok();
+    drop(rx);
+    if failure.is_none() {
+        let _ = env.emit(SessionEvent::State(State::Stopping)).await;
+    }
+    let mut completed = vec![];
     if let Some(mut l) = link {
         if failure.is_none() {
-            let _ = tokio::time::timeout(Duration::from_millis(200), async {
-                if d.turn.is_some() {
-                    let _ = d.interrupt(&mut l).await;
-                }
-                for request in d.requests.values() {
-                    let reply = match d.provider {
-                        Provider::Claude => claude::answer(request, &Answer::Cancel),
-                        Provider::Codex => codex::answer(request, &Answer::Cancel),
-                        Provider::Acp { .. } => acp::answer(request, &Answer::Cancel),
-                    };
-                    if let Ok(reply) = reply {
-                        let _ = l.write(&reply).await;
+            if l.input.prepare_stop() {
+                let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                    if d.turn.is_some() {
+                        let _ = d.interrupt(&mut l).await;
                     }
-                }
-            })
-            .await;
+                    for request in d.requests.values().filter(|r| !r.answering) {
+                        let reply = match d.provider {
+                            Provider::Claude => claude::answer(request, &Answer::Cancel),
+                            Provider::Codex => codex::answer(request, &Answer::Cancel),
+                            Provider::Acp { .. } => acp::answer(request, &Answer::Cancel),
+                        };
+                        if let Ok(reply) = reply {
+                            let _ = l.write(&reply).await;
+                        }
+                    }
+                    let _ = l.input.flush(&mut completed).await;
+                })
+                .await;
+            }
             let until = *env.entry.deadline.lock().expect("shutdown deadline");
             if let Some(until) = until {
                 let _ = tokio::time::timeout_at(until, l.stop()).await;
@@ -973,21 +1169,48 @@ async fn run(
         }
     }
     let reason = stop.borrow().clone().unwrap_or(StopReason::AppClosed);
-    let _ = env.flush().await;
-    if failure.is_none() && !stopping_sent {
-        let _ = env.emit(SessionEvent::State(State::Stopping)).await;
+    env.finish = Some(done.clone());
+    let pending = env.pending.lock().expect("pending event").take();
+    if let Some(event) = pending {
+        let _ = env.events.deliver(event, &done).await;
     }
+    let _ = env.apply(&mut d, completed).await;
     let _ = env.settle(&mut d).await;
-    if let Some(turn) = d.turn.take() {
+    let outcome = failure
+        .clone()
+        .map(TurnOutcome::Failed)
+        .unwrap_or(TurnOutcome::Interrupted);
+    let accepted = std::mem::take(&mut env.entry.view.lock().expect("view").accepted);
+    for message in accepted {
+        let turn = message.turn.expect("accepted Claude turn");
+        if d.turn.as_ref() == Some(&turn) {
+            d.turn = None
+        }
+        let status = if failure.is_some() {
+            ItemStatus::Failed
+        } else {
+            ItemStatus::Interrupted
+        };
+        let item = message.input.user_item(turn.clone(), status);
+        let updated = env
+            .entry
+            .view
+            .lock()
+            .expect("view")
+            .history
+            .settle_user(item, message.revision);
+        if let Ok(item) = updated {
+            let _ = env.emit(SessionEvent::Item(item)).await;
+        }
         let _ = env
             .emit(SessionEvent::TurnEnded {
                 turn,
-                outcome: failure
-                    .clone()
-                    .map(TurnOutcome::Failed)
-                    .unwrap_or(TurnOutcome::Interrupted),
+                outcome: outcome.clone(),
             })
             .await;
+    }
+    if let Some(turn) = d.turn.take() {
+        let _ = env.emit(SessionEvent::TurnEnded { turn, outcome }).await;
     }
     let _ = env
         .emit(SessionEvent::State(
@@ -1008,6 +1231,7 @@ async fn run(
             ));
         }
     }
+    done.send_replace(true);
 }
 
 fn failure_details(bytes: &[u8]) -> Option<String> {
@@ -1024,5 +1248,35 @@ fn failure_details(bytes: &[u8]) -> Option<String> {
         Some("[redacted]".into())
     } else {
         Some(bounds::cap(text, bounds::STDERR))
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    #[tokio::test]
+    async fn reliable_staging_is_limited_by_bytes_before_message_count() {
+        let (tx, _stalled) = mpsc::channel(1);
+        let delivery = Delivery::new(tx);
+        delivery.start();
+        let id = SessionId(ulid::Ulid::new());
+        let mut count = 0;
+        loop {
+            let event = HostEvent::Session {
+                id: id.clone(),
+                event: SessionEvent::TurnDiff {
+                    turn: TurnId("turn".into()),
+                    diff: "x".repeat(bounds::TURN_DIFF),
+                },
+            };
+            if delivery.stage(event).is_some() {
+                break;
+            }
+            count += 1;
+        }
+        assert!(count > 1 && count < bounds::EVENTS);
+        let retained = STAGE_BYTES - delivery.bytes.available_permits();
+        eprintln!("Staged {count} reliable diffs, {retained} / {STAGE_BYTES} charged bytes");
+        assert!(retained <= STAGE_BYTES && STAGE_BYTES - retained < bounds::TURN_DIFF);
     }
 }

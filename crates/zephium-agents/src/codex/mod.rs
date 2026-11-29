@@ -51,6 +51,7 @@ pub(crate) async fn start(
     d: &mut Driver,
     link: &mut Link,
     spec: &StartSpec,
+    load_history: bool,
     resuming: impl std::future::Future<Output = Result<(), Failure>>,
 ) -> Result<(), Failure> {
     initialize(link, &mut d.backlog).await?;
@@ -82,43 +83,13 @@ pub(crate) async fn start(
         }
     };
     if !matches!(spec.launch, Launch::New { .. }) {
+        params["excludeTurns"] = json!(true);
         resuming.await?
     }
     let result = link.call(method, params, &mut d.backlog).await?;
     d.native = NativeId(ident(&result["thread"]["id"])?);
-    if !matches!(spec.launch, Launch::New { .. }) {
-        let mut bytes = 0;
-        'turns: for turn in result["thread"]["turns"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rev()
-        {
-            for value in turn["items"].as_array().into_iter().flatten().rev() {
-                let status = match s(value, "status") {
-                    "failed" => ItemStatus::Failed,
-                    "declined" => ItemStatus::Declined,
-                    "inProgress" => ItemStatus::Interrupted,
-                    _ => ItemStatus::Done,
-                };
-                let item = Item {
-                    id: ItemId(ident(&value["id"])?),
-                    turn: TurnId(ident(&turn["id"])?),
-                    seq: 0,
-                    rev: 0,
-                    status,
-                    body: body(value),
-                };
-                bytes += serde_json::to_vec(&item)
-                    .map_err(|_| Failure::Protocol)?
-                    .len();
-                if bytes > HISTORY || d.history.len() >= ITEMS {
-                    break 'turns;
-                }
-                d.history.push(item);
-            }
-        }
-        d.history.reverse();
+    if load_history && !matches!(spec.launch, Launch::New { .. }) {
+        d.history = history(link, &d.native, &mut d.backlog, ITEMS, true).await?;
     }
     d.model = result["model"]
         .as_str()
@@ -155,6 +126,65 @@ pub(crate) async fn start(
         ..Default::default()
     };
     Ok(())
+}
+pub(crate) async fn history(
+    link: &mut Link,
+    native: &NativeId,
+    backlog: &mut Vec<V>,
+    limit: usize,
+    latest: bool,
+) -> Result<Vec<Item>, Failure> {
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    let mut params =
+        json!({"threadId":native,"limit":1,"sortDirection":if latest {"desc"} else {"asc"}});
+    while items.len() < limit {
+        // One item per page keeps unrelated large outputs out of the same protocol line.
+        let page = link
+            .call("thread/items/list", params.clone(), backlog)
+            .await?;
+        let rows = page["data"].as_array().ok_or(Failure::Protocol)?;
+        if rows.len() > 1 {
+            return Err(Failure::Protocol);
+        }
+        let Some(row) = rows.first() else { break };
+        let value = &row["item"];
+        let item = Item {
+            id: ItemId(ident(&value["id"])?),
+            turn: TurnId(ident(&row["turnId"])?),
+            seq: items.len() as u64 + 1,
+            rev: 1,
+            status: match s(value, "status") {
+                "failed" => ItemStatus::Failed,
+                "declined" => ItemStatus::Declined,
+                "inProgress" => ItemStatus::Interrupted,
+                _ => ItemStatus::Done,
+            },
+            body: body(value),
+        };
+        bytes += serde_json::to_vec(&item)
+            .map_err(|_| Failure::Protocol)?
+            .len();
+        if bytes > HISTORY {
+            break;
+        }
+        items.push(item);
+        if page["nextCursor"].is_null() {
+            break;
+        }
+        let cursor = page["nextCursor"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.len() <= 4096)
+            .ok_or(Failure::Protocol)?;
+        if params["cursor"] == cursor {
+            return Err(Failure::Protocol);
+        }
+        params["cursor"] = json!(cursor);
+    }
+    if latest {
+        items.reverse()
+    }
+    Ok(items)
 }
 pub(crate) fn body(v: &V) -> ItemBody {
     match s(v, "type") {
@@ -276,6 +306,11 @@ pub(crate) async fn receive(
                     _ => ItemStatus::Done,
                 }
             };
+            let id = ItemId(ident(&i["id"])?);
+            d.scoped_edits.remove(&id);
+            if method == "item/started" && i["type"] == "fileChange" {
+                track_edit(d, &id, p, &i["changes"])?;
+            }
             let mut normalized = body(i);
             if s(i, "type") == "userMessage" {
                 if let Some(input) = d.user_inputs.get(s(i, "clientId")) {
@@ -289,7 +324,17 @@ pub(crate) async fn receive(
                     d.user_inputs.remove(s(i, "clientId"));
                 }
             }
-            d.item(ItemId(ident(&i["id"])?), normalized, status)
+            d.item(id, normalized, status)
+        }
+        "item/fileChange/patchUpdated" => {
+            let id = ItemId(ident(&p["itemId"])?);
+            d.scoped_edits.remove(&id);
+            track_edit(d, &id, p, &p["changes"])?;
+            d.item(
+                id,
+                body(&json!({"type":"fileChange","changes":p["changes"]})),
+                ItemStatus::Running,
+            )
         }
         "item/agentMessage/delta"
         | "item/reasoning/summaryTextDelta"
@@ -383,6 +428,67 @@ fn decision(v: &V) -> Option<RequestOption> {
         _ => return None,
     })
 }
+fn scope_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+}
+fn track_edit(d: &mut Driver, id: &ItemId, p: &V, changes: &V) -> Result<(), Failure> {
+    let Some(changes) = changes.as_array() else {
+        return Ok(());
+    };
+    if p["threadId"] == d.native.0
+        && d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
+        && !changes.is_empty()
+        && changes.len() <= FILES
+        && changes.iter().all(|f| {
+            f["diff"].is_string()
+                && scope_path(s(f, "path"))
+                && matches!(s(&f["kind"], "type"), "add" | "update" | "delete")
+                && (f["kind"]["move_path"].is_null()
+                    || (f["kind"]["type"] == "update"
+                        && f["kind"]["move_path"].as_str().is_some_and(scope_path)))
+        })
+    {
+        if d.scoped_edits.len() >= ITEMS {
+            return Err(Failure::Overloaded);
+        }
+        d.scoped_edits.insert(id.clone());
+    }
+    Ok(())
+}
+pub(crate) fn scope_edit(request: &mut Request, d: &Driver, history: &crate::history::History) {
+    let RequestKind::Edit { files, diff, .. } = &mut request.kind else {
+        return;
+    };
+    let p = &d.requests[&request.id].params;
+    let changes = request
+        .item
+        .as_ref()
+        .filter(|id| d.scoped_edits.contains(id))
+        .and_then(|id| history.edit(id, p["turnId"].as_str()?));
+    if let Some(changes) = changes {
+        let mut patch = String::new();
+        for f in changes {
+            if let FileChangeKind::Move { from } = &f.kind {
+                files.push(from.clone())
+            }
+            files.push(f.path.clone());
+            if patch.len() < TEXT {
+                patch.push_str(&f.diff);
+                patch.push('\n');
+            }
+        }
+        *diff = Some(cap(&patch, TEXT));
+    }
+    if files.is_empty()
+        || !(p["grantRoot"].is_null() || p["grantRoot"].as_str().is_some_and(scope_path))
+        || p["threadId"] != d.native.0
+        || !d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
+    {
+        request
+            .options
+            .retain(|o| matches!(o.kind, OptionKind::Deny | OptionKind::Cancel));
+    }
+}
 async fn request(
     d: &mut Driver,
     link: &mut Link,
@@ -390,17 +496,20 @@ async fn request(
     method: &str,
     p: &V,
 ) -> Result<Vec<SessionEvent>, Failure> {
-    let item = p["itemId"].as_str().map(|s| ItemId(cap(s, 512)));
+    let item = p.get("itemId").map(ident).transpose()?.map(ItemId);
     let reason = p["reason"].as_str().map(|s| cap(s, 2048));
+    let default_options = || {
+        ["accept", "acceptForSession", "decline", "cancel"]
+            .iter()
+            .filter_map(|s| decision(&json!(s)))
+            .collect::<Vec<_>>()
+    };
     let (kind, opts) = match method {
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+        "item/commandExecution/requestApproval" => {
             let opts = if let Some(choices) = p["availableDecisions"].as_array() {
                 choices.iter().filter_map(decision).collect()
             } else {
-                let mut opts = ["accept", "acceptForSession", "decline", "cancel"]
-                    .iter()
-                    .filter_map(|s| decision(&json!(s)))
-                    .collect::<Vec<_>>();
+                let mut opts = default_options();
                 if p["proposedExecpolicyAmendment"].is_array() {
                     opts.push(option(
                         "acceptWithExecpolicyAmendment",
@@ -411,23 +520,28 @@ async fn request(
                 opts
             };
             (
-                if method.contains("commandExecution") {
-                    RequestKind::Command {
-                        command: field(&p["command"], TEXT),
-                        cwd: field(&p["cwd"], 4096),
-                        reason,
-                    }
-                } else {
-                    RequestKind::Edit {
-                        files: arr(&p["files"])
-                            .take(FILES)
-                            .map(|f| field(f, 4096))
-                            .collect(),
-                        diff: p["diff"].as_str().map(|s| cap(s, TEXT)),
-                        reason,
-                    }
+                RequestKind::Command {
+                    command: field(&p["command"], TEXT),
+                    cwd: field(&p["cwd"], 4096),
+                    reason,
                 },
                 opts,
+            )
+        }
+        "item/fileChange/requestApproval" => {
+            let root = p["grantRoot"].as_str().filter(|s| scope_path(s));
+            let reason = match (root, reason) {
+                (Some(root), Some(text)) => Some(format!("grantRoot = {root}\n{text}")),
+                (Some(root), None) => Some(format!("grantRoot = {root}")),
+                (_, reason) => reason,
+            };
+            (
+                RequestKind::Edit {
+                    files: vec![],
+                    diff: None,
+                    reason,
+                },
+                default_options(),
             )
         }
         "item/permissions/requestApproval" => (
