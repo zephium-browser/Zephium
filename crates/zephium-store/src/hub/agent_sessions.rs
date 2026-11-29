@@ -17,6 +17,9 @@ impl super::Hub {
 
 #[derive(Clone)]
 pub struct Record {
+    pub created_at: String,
+    pub request: String,
+    pub tail: Vec<zephium_ipc::agent_session::AgentTailEntryV1>,
     pub id: String,
     pub space: String,
     pub task: String,
@@ -102,10 +105,13 @@ impl Database<'_> {
         let mut statement = self.0.prepare(
             "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,
                     folder,title,model,effort,mode,state,browser_access,pair,pair_role,updated_at,
-                    last_turn_at,last_text,attention
+                    last_turn_at,last_text,attention,created_at,request,tail
              FROM agent_sessions WHERE space=?1 ORDER BY updated_at DESC,id LIMIT 512")?;
         let rows = statement.query_map([space], |r| {
             Ok(Record {
+                created_at: r.get(23)?,
+                request: r.get(24)?,
+                tail: decode(&r.get::<_, String>(25)?)?,
                 id: r.get(0)?,
                 space: r.get(1)?,
                 task: r.get(2)?,
@@ -157,13 +163,13 @@ impl Database<'_> {
         tx.execute(
             "INSERT INTO agent_sessions(id,space,task,provider,acp_agent,program,version,native_id,
                 origin,origin_native,folder,title,model,effort,mode,state,browser_access,pair,pair_role,
-                created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?20)",
+                created_at,updated_at,request)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
             params![
                 row.id, row.space, row.task, row.provider, row.acp_agent, row.program, row.version,
                 row.native, row.origin, row.origin_native, row.folder, row.title, row.model,
                 row.effort, row.mode, encode(&row.state)?, row.browser_access, row.pair,
-                row.pair_role, row.updated_at,
+                row.pair_role, row.created_at, row.updated_at, row.request,
             ],
         )?;
         tx.commit()?;
@@ -179,7 +185,7 @@ impl Database<'_> {
         let changed = self.0.execute(
             "UPDATE agent_sessions SET program=?2,version=?3,native_id=?4,title=?5,model=?6,
                 effort=?7,mode=?8,state=?9,failure=?10,browser_access=?11,updated_at=?12,
-                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17 WHERE id=?1",
+                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17,tail=?18,folder=?19 WHERE id=?1",
             params![
                 row.id,
                 row.program,
@@ -198,6 +204,8 @@ impl Database<'_> {
                 row.pair_role,
                 row.last_text,
                 row.attention.as_ref().map(encode).transpose()?,
+                encode(&row.tail)?,
+                row.folder,
             ],
         )?;
         if changed != 1 {
@@ -396,6 +404,9 @@ mod tests {
             browser_access: true,
             pair: None,
             pair_role: None,
+            created_at: stamp.clone(),
+            request: "original".into(),
+            tail: vec![],
             updated_at: stamp,
             last_turn_at: None,
             last_text: String::new(),

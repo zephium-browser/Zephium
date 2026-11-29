@@ -317,7 +317,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let max_objects = match version {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
-        46 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
+        46 | 47 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2873,6 +2873,13 @@ pub static PROFILE: &[Migration] = &[
         version: 46,
         up: |tx| tx.execute_batch(include_str!("agent_sessions_v46.sql")),
     },
+    Migration {
+        version: 47,
+        up: |tx| {
+            tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN request TEXT NOT NULL DEFAULT '' CHECK(length(request)<=2000);
+            ALTER TABLE agent_sessions ADD COLUMN tail TEXT NOT NULL DEFAULT '[]' CHECK(length(CAST(tail AS BLOB))<=16384);")
+        },
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3070,6 +3077,7 @@ mod tests {
         (44, 0xe128a91a56c8feb2),
         (45, 0x45865edda1411930),
         (46, 0xeb52a68fb02d32e9),
+        (47, 0x1234f3e2d962276a),
     ];
 
     #[test]
@@ -4805,7 +4813,37 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(46));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(47));
+    }
+
+    #[test]
+    fn v46_sessions_keep_their_start_and_load_with_an_empty_preview() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &PROFILE[..46]).unwrap();
+        db.execute_batch("INSERT INTO agent_sessions(id,space,task,provider,program,origin,folder,title,mode,state,created_at,updated_at)
+            VALUES ('00000000000000000000000001','00000000000000000000000002','00000000000000000000000003','codex','codex','new','/workspace','Existing','ask','ready','start','later')").unwrap();
+        apply(&mut db, PROFILE).unwrap();
+        let record = db
+            .query_row(
+                "SELECT created_at,updated_at,request,tail FROM agent_sessions",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            record,
+            ("start".into(), "later".into(), String::new(), "[]".into())
+        );
+        assert!(db
+            .execute("UPDATE agent_sessions SET request=?1", ["x".repeat(2001)])
+            .is_err());
     }
 
     #[test]
@@ -5882,7 +5920,7 @@ mod desk_agent_migration_review {
             reopened
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            46
+            47
         );
     }
 }

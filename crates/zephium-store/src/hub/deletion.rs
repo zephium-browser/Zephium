@@ -612,6 +612,11 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
         "INSERT INTO history_fts(history_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO work_memories_fts(work_memories_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO desk_fts(desk_fts, rank) VALUES('secure-delete', 1);
+         DELETE FROM agent_session_items;
+         DELETE FROM agent_sessions;
+         DELETE FROM agent_pairs;
+         DELETE FROM agent_folder_trust;
+         DELETE FROM agent_acp_agents;
          DELETE FROM work_memories;
          DELETE FROM work_context_consent;
          DELETE FROM work_environment_checkpoints;
@@ -940,6 +945,11 @@ mod tests {
             params![vec![0xaa_u8; 16], vec![0xbb_u8; 32]],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO agent_folder_trust(folder,trusted_at) VALUES(?1,'yesterday')",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
         drop(conn);
 
         scrub_profile_database(&path).unwrap();
@@ -958,6 +968,11 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         let expected_tables = [
+            "agent_acp_agents",
+            "agent_folder_trust",
+            "agent_pairs",
+            "agent_session_items",
+            "agent_sessions",
             "app_link_sites",
             "blocker_statistics",
             "bookmarks",
@@ -1047,6 +1062,7 @@ mod tests {
         );
 
         for table in [
+            "agent_folder_trust",
             "blocker_statistics",
             "time_spent",
             "time_batch_receipts",
