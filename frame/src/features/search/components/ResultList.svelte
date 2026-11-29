@@ -15,6 +15,7 @@
     onhover,
     onrun,
     variant = "compact",
+    dense = false,
     ref = $bindable(),
   }: {
     rows: SurfaceRow[];
@@ -26,13 +27,17 @@
     onhover: (id: string) => void;
     /** `background` is set for a Command/Ctrl-click, as on a link. */
     onrun: (row: SurfaceRow, background: boolean) => void;
-    variant?: "compact" | "launcher";
+    variant?: "compact" | "launcher" | "field";
+    /** The field's shorter rows, in the page's panel. */
+    dense?: boolean;
     ref?: HTMLElement;
   } = $props();
 
   const sectionLabels: Record<ResultSection, () => string> = {
     search: m.panel_search_mode,
     tabs: m.search_tabs,
+    desks: m.field_desks,
+    desk_searches: m.field_desk_searches,
     history: m.search_history,
     notes: m.search_notes,
     commands: m.search_commands,
@@ -116,6 +121,8 @@
           onhover={() => onhover(row.id)}
           onrun={(event) => onrun(row, event.metaKey || event.ctrlKey)}
           {variant}
+          {dense}
+          disabled={row.disabled}
         />
       {/each}
     </div>
@@ -157,6 +164,11 @@
 
   :global(:root[data-theme="light"]) .glide {
     background: var(--color-fill-pressed);
+  }
+
+  /* The field's sections stand apart by a little air, never a heading. */
+  .field > div[role="group"] + div[role="group"] {
+    margin-block-start: 4px;
   }
 
   div[role="group"]:first-child .heading {
