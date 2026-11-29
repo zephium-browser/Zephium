@@ -50,6 +50,10 @@
       "js": 20847,
       "css": 6190
     },
+    "lazy:features/capture/components/CaptureLine.svelte": {
+      "js": 139815,
+      "css": 5391
+    },
     "lazy:features/downloads/components/DownloadsList.svelte": {
       "js": 13794,
       "css": 4459
