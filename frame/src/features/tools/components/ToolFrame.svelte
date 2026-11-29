@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
-  import type { ToolHostProps } from "$session/tool-drafts.svelte";
+  import type { PanelHostProps } from "./tool-views";
   import { tools } from "../components/tool-views";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -10,6 +10,8 @@
   import type { MenuEntry } from "$shared/ui/Menu";
   import {
     Add01Icon,
+    ArrowExpand01Icon,
+    ArrowShrink02Icon,
     Cancel01Icon,
     FullScreenIcon,
     MoreHorizontalIcon,
@@ -20,7 +22,7 @@
   import "./tools.css";
   let {
     tool,
-    state,
+    state: draft,
     edit,
     onclose,
     searchLabel,
@@ -31,8 +33,9 @@
     filters,
     actions,
     canCompose = false,
-    marked = false,
+    marked = true,
     onexpand,
+    sheet,
     more = [],
     moreLabel,
     onmore,
@@ -40,7 +43,7 @@
     scrolls = true,
     children,
     footer,
-  }: ToolHostProps & {
+  }: PanelHostProps & {
     searchLabel?: string;
     /** False keeps the search field out of the frame until it is asked for, so
      *  a tool that rarely needs it does not spend a band on it. */
@@ -55,11 +58,12 @@
     /** Tool-specific header controls, placed before the shared ones. */
     actions?: Snippet;
     canCompose?: boolean;
-    /** A glyph before the title. Titles stand alone; the dock already shows
-     *  which tool this is. */
+    /** The tool's glyph before its title. */
     marked?: boolean;
     /** Opens the tool as a page of its own, where it has one. */
     onexpand?: () => void;
+    /** Grows the panel into a sheet over the main view and folds it back. */
+    sheet?: { expanded: boolean; toggle: () => void };
     /** The tool's own entries in its More menu, above opening it as a page
      *  and closing it. */
     more?: MenuEntry[];
@@ -87,58 +91,66 @@
           },
         ]
       : []),
-    { kind: "item", id: "frame:close", label: m.tool_close(), icon: Cancel01Icon },
   ]);
   function chose(id: string) {
     if (id === "frame:expand") onexpand?.();
-    else if (id === "frame:close") onclose();
     else onmore?.(id);
   }
   let content: HTMLElement;
+  /** The header earns its hairline once the body has scrolled under it. */
+  let scrolled = $state(false);
   // The field only exists while it is open, so mounting it is opening it, and
-  // asking for it is asking to type in it. (`$state` is unavailable here: this
-  // component already has a prop called `state`.)
+  // asking for it is asking to type in it.
   const takeFocus = (node: HTMLInputElement) => {
     if (searchFocus) node.focus();
     // A blinking caret keeps WebKit drawing; an idle empty field parks it.
     return { destroy: parkCaret(node) };
   };
   onMount(() => {
-    content.scrollTop = state.scrollTop;
+    content.scrollTop = draft.scrollTop;
   });
 </script>
 
 <section class="shared-tool" data-tool={tool} aria-label={meta.title()}>
-  <header role="group" aria-label={meta.title()} class="shared-tool-header">
+  <header
+    role="group"
+    aria-label={meta.title()}
+    class="shared-tool-header"
+    data-scrolled={scrolled || undefined}
+  >
     {#if marked}<span class="shared-tool-icon"><Icon icon={meta.icon} size={16} /></span>{/if}
     {#if heading}{@render heading()}{:else}<h2>{meta.title()}</h2>{/if}
     {#if actions}{@render actions()}{/if}{#if canCompose}<IconButton
         icon={Add01Icon}
         label={tool === "notes" ? m.tool_add_note() : m.tool_add_task()}
-        onclick={() => edit({ composing: !state.composing })}
-      />{/if}<Disclosure
-      label={moreLabel ?? m.tool_more()}
-      menu
-      align="end"
-      triggerClass="tool-overflow"
-      panelClass="tool-more"
-    >
-      {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
-      {#each menu as entry, index (index)}{#if entry.kind === "separator"}<div
-            class="tool-more-rule"
-            role="separator"
-          ></div>{:else if entry.kind === "item"}<button
-            type="button"
-            role="menuitem"
-            class="ui-menu-item"
-            data-danger={entry.danger || undefined}
-            disabled={entry.disabled}
-            onclick={() => chose(entry.id)}
-            >{#if entry.icon}<span class="ui-menu-icon" aria-hidden="true"
-                ><Icon icon={entry.icon} size={15} /></span
-              >{/if}<span>{entry.label}</span></button
-          >{/if}{/each}
-    </Disclosure>
+        onclick={() => edit({ composing: !draft.composing })}
+      />{/if}{#if menu.length > 0}<Disclosure
+        label={moreLabel ?? m.tool_more()}
+        menu
+        align="end"
+        triggerClass="tool-overflow"
+        panelClass="tool-more"
+      >
+        {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
+        {#each menu as entry, index (index)}{#if entry.kind === "separator"}<div
+              class="tool-more-rule"
+              role="separator"
+            ></div>{:else if entry.kind === "item"}<button
+              type="button"
+              role="menuitem"
+              class="ui-menu-item"
+              data-danger={entry.danger || undefined}
+              disabled={entry.disabled}
+              onclick={() => chose(entry.id)}
+              >{#if entry.icon}<span class="ui-menu-icon" aria-hidden="true"
+                  ><Icon icon={entry.icon} size={15} /></span
+                >{/if}<span>{entry.label}</span></button
+            >{/if}{/each}
+      </Disclosure>{/if}{#if sheet}<IconButton
+        icon={sheet.expanded ? ArrowShrink02Icon : ArrowExpand01Icon}
+        label={sheet.expanded ? m.tool_fold() : m.tool_expand()}
+        onclick={sheet.toggle}
+      />{/if}<IconButton icon={Cancel01Icon} label={m.tool_close()} onclick={onclose} />
   </header>
   {#if (searchLabel && searchOpen) || filters}<div
       class="shared-tool-controls"
@@ -150,7 +162,7 @@
             type="search"
             aria-label={searchLabel}
             placeholder={searchLabel}
-            value={state.query}
+            value={draft.query}
             maxlength={1024}
             oninput={(event) => edit({ query: event.currentTarget.value })}
             onkeydown={(event) => {
@@ -160,7 +172,7 @@
               event.stopPropagation();
               onsearchdismiss();
             }}
-          />{#if state.query}<button
+          />{#if draft.query}<button
               type="button"
               class="shared-tool-clear"
               aria-label={m.tool_search_clear()}
@@ -172,7 +184,7 @@
         </div>{/if}{#if filters}<SegmentedControl
           label={meta.title()}
           full
-          value={state.filter}
+          value={draft.filter}
           options={filters}
           onchange={(filter) => edit({ filter })}
         />{/if}
@@ -183,6 +195,9 @@
     data-tauri-drag-region="false"
     bind:this={content}
     onscroll={() => edit({ scrollTop: content.scrollTop })}
+    onscrollcapture={(event) => {
+      if (event.target instanceof HTMLElement) scrolled = event.target.scrollTop > 0;
+    }}
   >
     {#if children}{@render children()}{:else}<div class="shared-tool-empty">
         <span><Icon icon={meta.icon} size={28} /></span>

@@ -12,11 +12,19 @@
     codeDigits,
     explainAccountFault,
     plausibleEmail,
-  } from "../../lib/account";
+  } from "../lib/account";
 
   /** What the page has to say before anyone signs in: a session that ended, an
    *  address that moved, a server that wants a newer Zephium. */
-  let { notices = [] }: { notices?: { text: string; tone?: "warning" }[] } = $props();
+  let {
+    notices = [],
+    look = "sheet",
+  }: {
+    notices?: { text: string; tone?: "warning" }[];
+    /** A sheet of glass on its own page, or flat inside the tool panel. */
+    look?: "sheet" | "panel";
+  } = $props();
+  const fieldSize = $derived(look === "panel" ? "regular" : "large");
 
   const uid = $props.id();
   const account = $derived(session.account());
@@ -102,7 +110,12 @@
   }
 </script>
 
-<div class="sign-in" data-step={step} aria-busy={busy === "send" || busy === "verify" || undefined}>
+<div
+  class="sign-in"
+  data-look={look}
+  data-step={step}
+  aria-busy={busy === "send" || busy === "verify" || undefined}
+>
   <div class="panes">
     <div class="pane" role="group" aria-labelledby={`${uid}-email`} inert={step !== "email"}>
       <h2 id={`${uid}-email`}>{m.account_welcome_title()}</h2>
@@ -119,7 +132,7 @@
         <Field
           label={m.account_email()}
           labelHidden
-          size="large"
+          size={fieldSize}
           type="email"
           placeholder={m.account_email_placeholder()}
           autocomplete="email"
@@ -128,11 +141,12 @@
           maxlength={254}
           bind:value={email}
           disabled={busy === "send"}
+          data-tool-focus={look === "panel" && step === "email" ? "" : undefined}
         />
         <Button
           type="submit"
           variant="primary"
-          size="large"
+          size={fieldSize}
           pending={busy === "send"}
           disabled={!emailValid}>{m.account_continue()}</Button
         >
@@ -154,7 +168,7 @@
           class="code"
           label={m.account_code()}
           labelHidden
-          size="large"
+          size={fieldSize}
           inputmode="numeric"
           autocomplete="one-time-code"
           placeholder="000000"
@@ -167,7 +181,7 @@
         <Button
           type="submit"
           variant="primary"
-          size="large"
+          size={fieldSize}
           pending={busy === "verify"}
           disabled={codeDigits(code).length !== 6}>{m.account_continue()}</Button
         >
@@ -443,6 +457,33 @@
   .terms a:focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
+  }
+
+  /* In the tool panel the window's material is the ground: no sheet of its
+     own, the same order, at the panel's size. */
+  .sign-in[data-look="panel"] {
+    --control-large: 36px;
+
+    inline-size: 100%;
+    padding: 20px 20px 0;
+    border-radius: 0;
+    background: none;
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  .sign-in[data-look="panel"] h2 {
+    font-size: 17px;
+    letter-spacing: -0.015em;
+  }
+
+  .sign-in[data-look="panel"] .body {
+    margin-block-end: 18px;
+    font-size: var(--text-label);
+  }
+
+  .sign-in[data-look="panel"] .foot {
+    border-block-start-color: var(--color-border);
   }
 
   /* The global switch collapses durations to a frame; the wait before a

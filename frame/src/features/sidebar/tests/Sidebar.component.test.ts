@@ -85,17 +85,17 @@ test("the card stays while native has the pointer over it, and goes when it leav
   expect(aside.dataset.peek).toBeUndefined();
 });
 
-test("a tool on the card stays while the pointer is on it and leaves with it", async () => {
+test("an open tool holds the card it floats beside, and the card goes once it closes", async () => {
   const aside = await peek();
   tools.open("notes");
   await vi.advanceTimersByTimeAsync(1000);
   expect(aside.dataset.peek).toBe("true");
-  aside.dispatchEvent(new PointerEvent("pointerenter"));
-  await vi.advanceTimersByTimeAsync(1000);
+  await leave(aside);
   expect(aside.dataset.peek).toBe("true");
+  expect(tools.activeTool()).toBe("notes");
+  tools.close();
   await leave(aside);
   expect(aside.dataset.peek).toBeUndefined();
-  expect(tools.activeTool()).toBe("notes");
 });
 
 test.each(["ui-disclosure-panel", "capture"])("an open %s holds the card", async (panel) => {
@@ -217,14 +217,16 @@ test("Escape closes an open tool, after first leaving a field typed in", async (
   const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
   tools.open("notes");
   await expect.element(screen.getByRole("textbox", { name: "Tool field" })).toBeVisible();
-  const field = aside.querySelector<HTMLInputElement>('input[aria-label="Tool field"]')!;
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Tool field"]')!;
+  // The panel floats beside the column; the column keeps its own body.
+  expect(aside.contains(field)).toBe(false);
+  await expect.element(screen.getByRole("textbox", { name: "Sidebar field" })).toBeVisible();
   field.focus();
   await userEvent.keyboard("{Escape}");
   expect(document.activeElement).not.toBe(field);
   expect(tools.activeTool()).toBe("notes");
   await userEvent.keyboard("{Escape}");
   expect(tools.activeTool()).toBeNull();
-  await expect.element(screen.getByRole("textbox", { name: "Sidebar field" })).toBeVisible();
 });
 
 describe(IS_WINDOWS ? "Windows" : "macOS", () => {

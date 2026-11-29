@@ -24,21 +24,19 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(async () => {
   await cleanup();
-  sidebar.setPanelExtent(0);
   sidebar.setMode("default");
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
-test("leaving for a tool switches the native guide off at the newest revision", async () => {
+test("leaving for another shape switches the native guide off at the newest revision", async () => {
   const screen = await render(SidebarResizeHandle, { width: 240 });
   await expect.poll(() => native.resize.mock.calls.length).toBeGreaterThan(0);
-  // A tool opening advances the revision in the same turn the handle leaves.
-  sidebar.setPanelExtent(336);
+  // A change of shape advances the revision in the same turn the handle leaves.
+  sidebar.setMode("compact");
   screen.unmount();
   await expect.poll(() => native.resize.mock.calls.at(-1)?.[1]).toBe(false);
   expect(native.resize.mock.calls.at(-1)?.[2]).toBe(sidebar.sidebarResizeRevision());
-  sidebar.setPanelExtent(0);
 });
 
 test("the DOM resize guide hides below the threshold without replacing the expanded width", async () => {

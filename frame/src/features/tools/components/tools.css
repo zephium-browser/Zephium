@@ -8,22 +8,35 @@
   color: var(--color-text);
 }
 
+/* Icon, title, then the tool's own controls and Close at the trailing edge.
+   A hairline appears under it only once the body has scrolled beneath. */
 .shared-tool-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 48px;
-  padding: 6px 8px 6px 14px;
+  gap: 4px;
+  min-height: 52px;
+  padding-block: 6px;
+  padding-inline: 16px 10px;
   flex: none;
   user-select: none;
+  box-shadow: inset 0 -1px 0 transparent;
+  transition: box-shadow var(--motion-fast) var(--ease-out);
+}
+
+.shared-tool-header[data-scrolled] {
+  box-shadow: inset 0 -1px 0 var(--color-border);
 }
 
 .shared-tool-header h2 {
   flex: 1;
+  min-width: 0;
   margin: 0;
-  font-size: 14px;
-  font-weight: 550;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
   letter-spacing: -0.015em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .shared-tool-controls {
@@ -172,18 +185,22 @@
 
 .tool-load-state {
   display: grid;
+  flex: 1;
   place-content: center;
   gap: 12px;
-  height: 100%;
   width: 100%;
-  color: var(--color-label-secondary);
-  font-size: 13px;
+  padding: 24px;
+  box-sizing: border-box;
+  color: var(--color-muted);
+  font-size: var(--text-body);
+  text-align: center;
 }
 
 .shared-tool-icon {
   display: grid;
   place-items: center;
   flex: none;
+  margin-inline-end: 6px;
   color: var(--color-muted);
 }
 

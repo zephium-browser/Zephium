@@ -47,15 +47,13 @@ test("completed and keyboard resizes survive a new sidebar session", async () =>
   expect(host.width).toHaveBeenLastCalledWith(350, false, expect.any(Number));
 });
 
-test("hidden mode keeps its expanded width and temporary panels do not replace it", async () => {
+test("hidden mode keeps its expanded width through a cancelled resize", async () => {
   host.stored.set("sidebar.width", "360");
   host.stored.set("sidebar.mode", "hidden");
   const sidebar = await import("../sidebar-mode.svelte");
   await sidebar.init();
   expect(sidebar.sidebarMode()).toBe("hidden");
   expect(sidebar.expanded()).toBe(360);
-  sidebar.setPanelExtent(200);
-  sidebar.setPanelExtent(0);
   sidebar.beginSidebarResize();
   sidebar.cancelSidebarResize();
   sidebar.adoptResizeWidth(56);

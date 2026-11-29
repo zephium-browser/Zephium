@@ -1,52 +1,74 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { onMount } from "svelte";
+  import { onMount, type Component } from "svelte";
   import { IncognitoIcon, Settings02Icon, UserIcon } from "@hugeicons/core-free-icons";
   import { commands } from "$shared/ipc/bindings";
   import * as tools from "$session/tools.svelte";
   import type { ToolKind } from "$session/tools.svelte";
-  import { accountFoot } from "$domain/account";
+  import { OUTSIDE_POINTER_DOWN, raiseChrome } from "$session/chrome-raise";
+  import { accountFoot, accountSession } from "$domain/account";
   import { preferences } from "$domain/preferences";
+  import { surface as browserPage } from "$domain/surface";
   import { tabs } from "$domain/tabs";
   import { drawn, profiles } from "$domain/profiles";
+  import { loadAccountCard } from "$features/account";
+  import { duration } from "$shared/lib/motion";
   import Disclosure from "$shared/ui/Disclosure";
   import Icon from "$shared/ui/Icon";
   import ProfileAvatar from "$shared/ui/ProfileAvatar";
-  import { ASK_TOOL, RECORD_TOOLS, SHELF_TOOLS, toolPresentation } from "../lib/dock-tools";
+  import { MAKE_TOOLS, RECORD_TOOLS, toolPresentation } from "../lib/dock-tools";
   import NoticePip from "./NoticePip.svelte";
   import { keymap } from "$domain/keymap";
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { IS_MAC } from "$shared/platform";
 
-  let { compact = false, roomy = false }: { compact?: boolean; roomy?: boolean } = $props();
-  // Down a rail alone the stack is glyphs; with a tool or Work beside the
-  // rail it has room to name them, as in the full column.
-  const glyphs = $derived(compact && !roomy);
+  let { compact = false }: { compact?: boolean } = $props();
+
+  let AccountCard = $state<Component<{ onopen: () => void }> | null>(null);
   onMount(() => {
     void profiles.retain();
-    return () => profiles.release();
+    void accountSession.retain();
+    let live = true;
+    // The card waits for the launch to settle; the menu is never open before it.
+    void loadAccountCard().then(
+      (module) => {
+        if (live) AccountCard = module.default;
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+      profiles.release();
+      accountSession.release();
+    };
   });
   const name = $derived(tabs.profile()?.name ?? profiles.current()?.name ?? "");
-  const others = $derived(profiles.inPrivate() ? [] : profiles.others());
   const privately = $derived(profiles.inPrivate() || tabs.profile()?.kind === "incognito");
+  const others = $derived(privately ? [] : profiles.others());
   /** The private window is open behind the regular tabs, and this brings it back. */
   const aside = $derived(profiles.privateAside());
-  const privateLabel = $derived(aside ? m.private_return() : m.browse_incognito_window());
+  const privateLabel = $derived(aside ? m.private_return() : m.tool_private_window());
   /** The avatar the profile chose; a private window shows none. */
   const foot = accountFoot({ private: () => privately });
   // A tool whose feature is off is not offered here either.
-  const shelf = $derived<ToolKind[]>([
-    ...(preferences.aiEnabled() && !privately ? [ASK_TOOL] : []),
-    ...SHELF_TOOLS.filter((kind) => preferences.enabled(kind)),
-  ]);
-  const groups = $derived([shelf, RECORD_TOOLS].filter((group) => group.length > 0));
-  // Rows settle in nearest the case first, so each counts from the bottom:
-  // Settings, the tools, then who you are.
-  const toolRows = $derived(groups.reduce((sum, group) => sum + group.length, 0));
-  const headStep = $derived(toolRows + 1);
+  // AI Chat reads the page in front of you, so it stays out of a private window.
+  const making = $derived(
+    MAKE_TOOLS.filter((kind) =>
+      kind === "ai" ? preferences.aiEnabled() && !privately : preferences.enabled(kind),
+    ),
+  );
+  const rows = $derived([...making, ...RECORD_TOOLS]);
+  const account = $derived(foot.available && AccountCard !== null);
+  // Rows settle nearest the case first, so each counts from the bottom:
+  // Settings, the tools, the account, the others, then who you are.
+  const accountStep = $derived(rows.length + 1);
+  const othersStep = $derived(accountStep + (account ? 1 : 0));
+  const headStep = $derived(othersStep + (others.length > 0 ? 1 : 0));
+
+  let shelf = $state<HTMLElement>();
+  const disc = () => shelf?.querySelector<HTMLElement>(".case") ?? null;
   function pick(kind: ToolKind) {
-    if (tools.activeTool() === kind) tools.close();
-    else tools.open(kind);
+    tools.toggle(kind, { opener: disc() });
   }
   // Each row says its key, so the menu teaches the way past itself.
   function keysFor(command: string) {
@@ -62,6 +84,67 @@
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     void commands.toolsMenuPopup(rect.left, rect.top);
   }
+
+  // Typing a letter moves to the next row it starts.
+  function typeAhead(event: KeyboardEvent) {
+    if (event.key.length !== 1 || event.metaKey || event.ctrlKey || event.altKey) return;
+    const letter = event.key.toLocaleLowerCase();
+    if (!/\p{L}|\p{N}/u.test(letter)) return;
+    const panel = (event.currentTarget as HTMLElement).closest(".ui-disclosure-panel");
+    const items = [...(panel?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const order = [...items.slice(at + 1), ...items.slice(0, at + 1)];
+    const next = order.find((item) =>
+      (item.dataset.label ?? item.textContent ?? "").trim().toLocaleLowerCase().startsWith(letter),
+    );
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  }
+
+  // Down the rail the menu spills past the column over the main view: with a
+  // page in front, the chrome is raised over it for as long as it is open.
+  const overPage = $derived(
+    browserPage.currentPage() === null &&
+      !!tabs.activeTab()?.url &&
+      !(tabs.homeOn() && !!tabs.activeTab()?.home),
+  );
+  let raised = false;
+  let lowering: ReturnType<typeof setTimeout> | undefined;
+  function opened() {
+    clearTimeout(lowering);
+    if (!compact || !overPage) return;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const stack = shelf?.querySelector<HTMLElement>(".shelf-stack");
+        if (!stack || stack.inert) return;
+        raised = true;
+        void raiseChrome(stack.getBoundingClientRect(), "tool_panel");
+      }),
+    );
+  }
+  function closed() {
+    if (!raised) return;
+    clearTimeout(lowering);
+    lowering = setTimeout(() => {
+      raised = false;
+      void raiseChrome(null, "tool_panel");
+    }, duration("fast"));
+  }
+  $effect(() => {
+    // Windows' input shield takes the press beside the raised menu: a press
+    // outside, so the menu goes the way any outside press sends it.
+    const shielded = (event: Event) => {
+      if (raised && event instanceof CustomEvent && event.detail === "tool_panel")
+        window.dispatchEvent(new PointerEvent("pointerdown"));
+    };
+    window.addEventListener(OUTSIDE_POINTER_DOWN, shielded);
+    return () => {
+      window.removeEventListener(OUTSIDE_POINTER_DOWN, shielded);
+      clearTimeout(lowering);
+      if (raised) void raiseChrome(null, "tool_panel");
+    };
+  });
 </script>
 
 {#snippet row(
@@ -77,36 +160,27 @@
     role="menuitem"
     class="ui-menu-item shelf-item"
     style:--step={step}
-    title={glyphs ? named(label, keys) : undefined}
-    aria-label={glyphs ? label : undefined}
+    data-label={label}
     aria-current={current || undefined}
     {onclick}
   >
     <span class="ui-menu-icon"><Icon {icon} size={16} /></span>
-    {#if !glyphs}<span>{label}</span>{#if keys}<span class="shelf-keys">{keys}</span>{/if}{/if}
+    <span>{label}</span>{#if keys}<span class="shelf-keys">{keys}</span>{/if}
   </button>
 {/snippet}
 
-{#snippet me(size: number)}{#if foot.face}<ProfileAvatar view={foot.face} {size} />{:else}<span
-      class="avatar"
-      style:--size={`${size}px`}
-      aria-hidden="true"
-      ><Icon icon={UserIcon} size={Math.round(size * 0.58)} strokeWidth={1.8} /></span
-    >{/if}{/snippet}
-
 <!--
   The foot of the column is you: the profile this window browses as, opening
-  onto what belongs to it, stacked on demand. A click opens the stack rising
-  out of the avatar, nearest first, the way a stack opens from the Dock;
-  nothing opens on hover. Its head is a switcher: you, which opens your
-  profiles in Settings, and the others beside you, one click away, with a
-  private window last. At rail width the stack is glyphs, each named by its
-  tooltip.
+  onto everything about you. A click opens the stack rising out of the avatar,
+  nearest first, the way a stack opens from the Dock; nothing opens on hover.
+  Its head is who you are, with a private window at hand and your other
+  profiles beside; then your account; then the tools, each opening in the
+  panel beside the column; Settings closes it.
 -->
 <div
+  bind:this={shelf}
   class="shelf"
   data-compact={compact}
-  data-glyphs={glyphs}
   data-morph="profile"
   role="presentation"
   oncontextmenu={nativeMenu}
@@ -116,6 +190,8 @@
     menu
     triggerClass={["case", tools.activeTool() !== null && "case-lit"].filter(Boolean).join(" ")}
     panelClass="shelf-stack sidebar-softens"
+    onopen={opened}
+    onclose={closed}
   >
     {#snippet trigger()}{#if foot.face}<ProfileAvatar
           view={foot.face}
@@ -125,68 +201,94 @@
           size={compact ? 16 : 17}
           strokeWidth={1.7}
         />{/if}{#if compact}<NoticePip />{/if}{/snippet}
-    <div class="shelf-head" role="presentation" style:--step={headStep}>
-      <button
-        type="button"
-        role="menuitem"
-        class="ui-menu-item shelf-me"
-        title={glyphs ? `${name} — ${m.browse_profile_settings()}` : m.browse_profile_settings()}
-        aria-label={`${name} — ${m.browse_profile_settings()}`}
-        onclick={() => run("settings.profiles")}
-      >
-        {@render me(glyphs ? 24 : 22)}
-        {#if !glyphs}<span class="shelf-me-name">{name}</span>{/if}
-      </button>
-      {#if others.length > 0 || !privately}<div class="shelf-chips" role="presentation">
+    <div class="shelf-menu" role="presentation" onkeydown={typeAhead}>
+      <div class="shelf-head" role="presentation" style:--step={headStep}>
+        {#if privately}<div class="shelf-me shelf-private-head">
+            <span class="avatar" aria-hidden="true"
+              ><Icon icon={IncognitoIcon} size={18} strokeWidth={1.7} /></span
+            >
+            <span class="shelf-me-name">{m.tool_private()}</span>
+          </div>{:else}<button
+            type="button"
+            role="menuitem"
+            class="ui-menu-item shelf-me"
+            data-label={name}
+            aria-label={`${name} — ${m.browse_profile_settings()}`}
+            onclick={() => run("settings.profiles")}
+          >
+            {#if foot.face}<ProfileAvatar view={foot.face} size={32} />{:else}<span
+                class="avatar"
+                aria-hidden="true"><Icon icon={UserIcon} size={18} strokeWidth={1.8} /></span
+              >{/if}
+            <span class="shelf-me-text">
+              <span class="shelf-me-name">{name}</span>
+              <span class="shelf-me-caption">{m.browse_profile_settings()}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="shelf-private"
+            data-aside={aside || undefined}
+            data-label={privateLabel}
+            title={named(privateLabel, keysFor("window.newPrivate"))}
+            aria-label={privateLabel}
+            onclick={() => run("window.newPrivate")}
+            ><Icon icon={IncognitoIcon} size={16} strokeWidth={1.7} /></button
+          >{/if}
+      </div>
+      {#if others.length > 0}<div class="shelf-chips" role="presentation" style:--step={othersStep}>
           {#each others as profile (profile.id)}
             <button
               type="button"
               role="menuitem"
               class="shelf-chip"
+              data-label={profile.name}
               title={profile.name}
               aria-label={m.profiles_menu_label({ name: profile.name })}
               onclick={() => void profiles.switchTo(profile.id)}
-              ><ProfileAvatar view={drawn(profile)} size={20} /></button
+              ><ProfileAvatar view={drawn(profile)} size={24} /></button
             >
           {/each}
-          {#if !privately}<button
-              type="button"
-              role="menuitem"
-              class="shelf-chip shelf-private"
-              data-after-others={others.length > 0 || undefined}
-              data-aside={aside || undefined}
-              title={named(privateLabel, keysFor("window.newPrivate"))}
-              aria-label={privateLabel}
-              onclick={() => run("window.newPrivate")}
-              ><Icon icon={IncognitoIcon} size={16} strokeWidth={1.7} /></button
-            >{/if}
         </div>{/if}
-    </div>
-    {#each groups as group, at (at)}
-      {@const before = groups.slice(0, at).reduce((sum, earlier) => sum + earlier.length, 0)}
+      {#if account && AccountCard}<div
+          class="shelf-account"
+          role="presentation"
+          style:--step={accountStep}
+        >
+          <AccountCard onopen={() => tools.open("account", { opener: disc() })} />
+        </div>{/if}
       <div class="shelf-rule" role="separator"></div>
-      {#each group as kind, index (kind)}
+      {#each rows as kind, index (kind)}
         {@const view = toolPresentation(kind)}
+        {#if index === making.length && index > 0}<div
+            class="shelf-rule"
+            role="separator"
+          ></div>{/if}
         {@render row(
           view.icon,
           view.label(),
           keysFor(`tool.${kind}`),
-          toolRows - before - index,
+          rows.length - index,
           () => pick(kind),
           tools.activeTool() === kind,
         )}
       {/each}
-    {/each}
-    <div class="shelf-rule" role="separator"></div>
-    {@render row(Settings02Icon, m.command_browser_settings(), keysFor("browser.settings"), 0, () =>
-      run("browser.settings"),
-    )}
+      <div class="shelf-rule" role="separator"></div>
+      {@render row(
+        Settings02Icon,
+        m.command_browser_settings(),
+        keysFor("browser.settings"),
+        0,
+        () => run("browser.settings"),
+      )}
+    </div>
   </Disclosure>
 </div>
 
 <style>
   .shelf {
-    --shelf-stagger: 22ms;
+    --shelf-stagger: 12ms;
 
     position: relative;
     z-index: 20;
@@ -227,6 +329,11 @@
     transition-duration: var(--motion-instant);
   }
 
+  .shelf :global(.case:focus-visible) {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+
   /* A chosen picture fills the lit circle; its light still catches the top. */
   .shelf :global(.case .profile-avatar) {
     pointer-events: none;
@@ -241,12 +348,12 @@
     pointer-events: none;
   }
 
-  /* The account glyph where no picture has been chosen, small. */
+  /* The account glyph where no picture has been chosen. */
   .avatar {
     display: grid;
     flex: none;
-    width: var(--size);
-    height: var(--size);
+    width: 32px;
+    height: 32px;
     border-radius: var(--radius-capsule);
     background: var(--row-active);
     box-shadow: var(--shine-top);
@@ -255,11 +362,13 @@
   }
 
   /* The stack rises out of the case rather than dropping from it, and never
-     past the window: a short one scrolls its rows instead. */
+     past the window: a short one scrolls its rows instead. Its width follows
+     the column; down the rail it keeps its own and spills past it. */
   .shelf :global(.shelf-stack) {
     top: auto;
     bottom: calc(100% + 8px);
-    min-width: min(232px, calc(var(--sidebar-width, 320px) - 8px));
+    inline-size: max(248px, calc(var(--sidebar-width, 264px) - 16px));
+    min-width: 0;
     max-height: calc(100vh - 120px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -272,19 +381,16 @@
       visibility 0s linear var(--motion-fast);
   }
 
-  /* Named beside a narrow rail, the stack keeps its own width and spills
-     over whatever stands beside the rail. */
-  .shelf[data-compact="true"][data-glyphs="false"] :global(.shelf-stack) {
-    min-width: 232px;
-    max-width: none;
+  .shelf[data-compact="true"] :global(.shelf-stack) {
+    inline-size: 264px;
   }
 
   .shelf :global(.shelf-stack[data-open="true"]) {
     scale: 1;
     transition:
       opacity var(--motion-base) var(--ease-smooth),
-      scale var(--motion-page) var(--ease-smooth),
-      translate var(--motion-page) var(--ease-smooth),
+      scale var(--motion-base) var(--ease-smooth),
+      translate var(--motion-base) var(--ease-smooth),
       visibility 0s;
   }
 
@@ -292,21 +398,39 @@
     translate: 0 6px;
   }
 
-  /* Who you are, and who else you could be. */
+  .shelf-menu {
+    display: contents;
+  }
+
+  /* Who you are, with a private window at hand. */
   .shelf-head {
     display: flex;
     align-items: center;
     gap: 4px;
+    min-block-size: 56px;
   }
 
   .shelf-me {
+    display: flex;
     flex: 1;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
-    min-height: 34px;
+    min-height: 48px;
     border: 0;
     background: transparent;
     font: inherit;
     text-align: start;
+  }
+
+  .shelf-private-head {
+    padding-inline: var(--menu-item-inset);
+  }
+
+  .shelf-me-text {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
   }
 
   .shelf-me-name {
@@ -319,21 +443,23 @@
     white-space: nowrap;
   }
 
-  .shelf-chips {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    padding-inline-end: 2px;
+  .shelf-me-caption {
+    overflow: hidden;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .shelf-chip {
+  .shelf-private {
     display: grid;
+    flex: none;
     width: 28px;
     height: 28px;
+    margin-inline-end: 6px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--radius-capsule);
     background: transparent;
     color: var(--color-muted);
     cursor: default;
@@ -345,41 +471,53 @@
       scale var(--motion-base) var(--ease-spring);
   }
 
-  .shelf-chip:hover,
-  .shelf-chip:focus-visible {
-    background: var(--row-active);
-    color: var(--color-text);
-  }
-
-  .shelf-chip:focus-visible {
-    box-shadow: inset 0 0 0 1.5px var(--color-text);
-  }
-
-  .shelf-chip:active {
-    scale: 0.92;
-    background: var(--row-pressed);
-  }
-
   /* Open and set aside: lit, so the way back reads as a way back. */
   .shelf-private[data-aside] {
     background: var(--row-active);
     color: var(--color-accent);
   }
 
-  /* A private window is not another of your profiles: a hairline keeps it
-     apart from them. */
-  .shelf-private[data-after-others] {
-    position: relative;
-    margin-inline-start: 7px;
+  /* Your other profiles, one press away. */
+  .shelf-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 0 var(--menu-item-inset) 6px;
   }
 
-  .shelf-private[data-after-others]::before {
-    position: absolute;
-    width: 1px;
-    height: 14px;
-    background: var(--color-border);
-    content: "";
-    inset-inline-start: -5px;
+  .shelf-chip {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    background: transparent;
+    cursor: default;
+    outline: none;
+    place-items: center;
+    transition:
+      background-color var(--motion-instant) var(--ease-smooth),
+      scale var(--motion-base) var(--ease-spring);
+  }
+
+  .shelf-chip:hover,
+  .shelf-chip:focus-visible,
+  .shelf-private:hover,
+  .shelf-private:focus-visible {
+    background: var(--row-active);
+    color: var(--color-text);
+  }
+
+  .shelf-chip:focus-visible,
+  .shelf-private:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--color-ring);
+  }
+
+  .shelf-chip:active,
+  .shelf-private:active {
+    scale: 0.92;
+    background: var(--row-pressed);
   }
 
   .shelf :global(.shelf-item) {
@@ -399,7 +537,7 @@
     margin-inline-start: auto;
     padding-inline-start: 24px;
     color: var(--color-faint);
-    font-size: var(--text-label);
+    font-size: var(--text-caption);
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
     transition: color var(--motion-instant) var(--ease-smooth);
@@ -416,6 +554,10 @@
     background: var(--row-active);
   }
 
+  .shelf :global(:is(.shelf-item, .shelf-me):focus-visible) {
+    box-shadow: inset 0 0 0 2px var(--color-ring);
+  }
+
   .shelf :global(:is(.shelf-item, .shelf-me):active) {
     background: var(--row-pressed);
   }
@@ -426,8 +568,11 @@
 
   /* Each row settles in behind the one below it, so the stack reads as
      unfolding from the case instead of arriving as a block. */
-  .shelf :global(.shelf-stack[data-open="true"] :is(.shelf-item, .shelf-head)) {
-    animation: shelf-item-in var(--motion-page) var(--ease-smooth) both;
+  .shelf
+    :global(
+      .shelf-stack[data-open="true"] :is(.shelf-item, .shelf-head, .shelf-chips, .shelf-account)
+    ) {
+    animation: shelf-item-in var(--motion-base) var(--ease-smooth) both;
     animation-delay: calc(var(--step) * var(--shelf-stagger));
   }
 
@@ -445,57 +590,11 @@
     background: var(--color-border);
   }
 
-  /* At rail width: a square plate like every other rail item, and a stack
-     of glyphs just wide enough for them, you and the others first. */
+  /* At rail width: a square plate like every other rail item. */
   .shelf[data-compact="true"] :global(.case) {
     width: 36px;
     height: 36px;
     margin-inline: 0;
-  }
-
-  /* Centred on the 40px case: four points either side of it. The rail's marks
-     and header lie behind it, so it is near-solid rather than glass. */
-  .shelf[data-glyphs="true"] :global(.shelf-stack) {
-    background: color-mix(in srgb, var(--color-float) 96%, transparent);
-    inset-inline-start: -4px;
-    min-width: 0;
-    width: 48px;
-  }
-
-  .shelf[data-glyphs="true"] .shelf-head,
-  .shelf[data-glyphs="true"] .shelf-chips {
-    flex-direction: column;
-    gap: 2px;
-    padding: 0;
-  }
-
-  .shelf[data-glyphs="true"] .shelf-me {
-    flex: none;
-    justify-content: center;
-    width: 100%;
-    padding-inline: 0;
-  }
-
-  .shelf[data-glyphs="true"] .shelf-chip {
-    width: 36px;
-    height: 32px;
-    border-radius: calc(var(--radius-menu) - var(--menu-pad));
-  }
-
-  .shelf[data-glyphs="true"] .shelf-private[data-after-others] {
-    margin: 7px 0 0;
-  }
-
-  .shelf[data-glyphs="true"] .shelf-private[data-after-others]::before {
-    width: 14px;
-    height: 1px;
-    inset-block-start: -4px;
-    inset-inline-start: 11px;
-  }
-
-  .shelf[data-glyphs="true"] :global(.shelf-item) {
-    justify-content: center;
-    padding-inline: 0;
   }
 
   @media (forced-colors: active) {
@@ -512,6 +611,13 @@
     .shelf :global(.shelf-stack) {
       transition-delay: 0s;
     }
+
+    .shelf
+      :global(
+        .shelf-stack[data-open="true"] :is(.shelf-item, .shelf-head, .shelf-chips, .shelf-account)
+      ) {
+      animation: none;
+    }
   }
 
   :global(:root[data-reduce-motion="true"]) .shelf {
@@ -520,5 +626,13 @@
 
   :global(:root[data-reduce-motion="true"]) .shelf :global(.shelf-stack) {
     transition-delay: 0s;
+  }
+
+  :global(:root[data-reduce-motion="true"])
+    .shelf
+    :global(
+      .shelf-stack[data-open="true"] :is(.shelf-item, .shelf-head, .shelf-chips, .shelf-account)
+    ) {
+    animation: none;
   }
 </style>

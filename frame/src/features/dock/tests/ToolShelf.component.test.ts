@@ -1,11 +1,13 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import * as notices from "$session/notice.svelte";
+import * as tools from "$session/tools.svelte";
 import { preferences } from "$domain/preferences";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import type { ProfilesView } from "$shared/ipc/bindings";
+import { accountFixture, usageFixture } from "$shared/testing/account";
+import type { AccountReplyV1, AccountV1, ProfilesView } from "$shared/ipc/bindings";
 import ToolShelf from "../components/ToolShelf.svelte";
 
 const native = vi.hoisted(() => ({
@@ -13,7 +15,10 @@ const native = vi.hoisted(() => ({
   toolsMenu: vi.fn(async () => true),
   profiles: vi.fn(async () => ({ status: "ok" as const, data: null as ProfilesView | null })),
   switchTo: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  account: vi.fn(),
 }));
+
+const reply = (account: AccountV1): AccountReplyV1 => ({ account, fault: null, retry_after: null });
 
 const names = (root: HTMLElement) =>
   [...root.querySelectorAll(".shelf-item")].map((item) =>
@@ -37,6 +42,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     toolsMenuPopup: native.toolsMenu,
     profilesGet: native.profiles,
     profilesSwitch: native.switchTo,
+    accountGet: native.account,
     settingGet: async () => null,
     sidebarSetHidden: async () => {},
     sidebarPeek: async () => {},
@@ -44,39 +50,48 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-test("the tools stay out of reach until the case is pressed", async () => {
+beforeEach(() => {
+  native.account.mockReset().mockResolvedValue(reply(accountFixture()));
+});
+
+afterEach(() => tools.close());
+
+test("the stack stays out of reach until you are pressed", async () => {
   const screen = await render(ToolShelf);
   // The stack grows upward out of the case, so it needs room above it.
-  screen.container.style.paddingBlockStart = "280px";
+  screen.container.style.paddingBlockStart = "420px";
   const stack = screen.container.querySelector<HTMLElement>(".shelf-stack")!;
-  const tools = screen.getByRole("button", { name: "Tools", exact: true });
+  const you = screen.getByRole("button", { name: "Tools", exact: true });
 
   // Inert, so the stack is neither clickable nor tabbable while concealed,
   // and hovering the case is not a request for it.
   expect(stack.inert).toBe(true);
-  await tools.hover();
+  await you.hover();
   expect(stack.inert).toBe(true);
 
-  await tools.click();
+  await you.click();
   await expect.poll(() => stack.inert).toBe(false);
-  await expect.element(tools).toHaveAttribute("aria-expanded", "true");
+  await expect.element(you).toHaveAttribute("aria-expanded", "true");
 
   // Picking one puts the stack away; the panel it opened is the answer now.
-  await screen.getByRole("menuitem", { name: "Notes", exact: true }).click();
+  await screen.getByRole("menuitem", { name: "History", exact: true }).click();
   await expect.poll(() => stack.inert).toBe(true);
+  expect(tools.activeTool()).toBe("history");
   await expect.poll(() => screen.container.querySelector(".case-lit")).not.toBeNull();
 
-  await tools.click();
+  await you.click();
   await expect.poll(() => stack.inert).toBe(false);
-  await expect
-    .element(screen.getByRole("menuitem", { name: "Notes", exact: true }))
-    .toHaveAttribute("aria-current", "true");
+  const history = screen.getByRole("menuitem", { name: "History", exact: true });
+  await expect.element(history).toHaveAttribute("aria-current", "true");
+  // Its own row closes it again.
+  await history.click();
+  expect(tools.activeTool()).toBeNull();
 });
 
 test("reduced motion removes the closed stack's visibility delay", async () => {
   const previous = document.documentElement.dataset.reduceMotion;
   const screen = await render(ToolShelf);
-  screen.container.style.paddingBlockStart = "280px";
+  screen.container.style.paddingBlockStart = "420px";
   const stack = screen.container.querySelector<HTMLElement>(".shelf-stack")!;
   const delays = () =>
     getComputedStyle(stack)
@@ -100,47 +115,100 @@ test("reduced motion removes the closed stack's visibility delay", async () => {
   }
 });
 
-test("the profile opens on a switcher of who you are, then the tools", async () => {
+test("the menu opens on who you are, your other profiles, your account, then the tools", async () => {
   native.profiles.mockResolvedValueOnce({ status: "ok" as const, data: ROSTER });
+  native.account.mockResolvedValue(
+    reply(
+      accountFixture({
+        signed_in: true,
+        email: "ada@example.com",
+        name: "Ada Lovelace",
+        plan: "pro",
+        usage: usageFixture({ credit_units: null }),
+      }),
+    ),
+  );
   await page.viewport(1200, 800);
   const screen = await render(ToolShelf);
-  screen.container.style.paddingBlockStart = "480px";
-  const tools = screen.getByRole("button", { name: /^Tools/ });
-  await expect.element(tools).toHaveAttribute("aria-haspopup", "menu");
+  screen.container.style.paddingBlockStart = "520px";
+  const you = screen.getByRole("button", { name: /^Tools/ });
+  await expect.element(you).toHaveAttribute("aria-haspopup", "menu");
   await expect
     .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
     .toBe("Personal");
   expect(names(screen.container)).toEqual([
-    "Ask Zephium",
-    "Notes",
     "Tasks",
-    "Time",
+    "Notes",
+    "AI Chat",
+    "Time & Focus",
     "History",
     "Downloads",
     "Bookmarks",
     "Settings",
   ]);
+  // The things you make, then what you keep, then Settings: two rules apart.
+  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(3);
+  await you.click();
+  const card = screen.getByRole("menuitem", { name: "Account — Ada, Pro" });
+  await expect.element(card).toBeVisible();
+  await expect.element(card).toHaveTextContent("42% used");
   // Nearest the case settles first, so each row's step counts from the foot.
-  const steps = [...screen.container.querySelectorAll<HTMLElement>(".shelf-item, .shelf-head")].map(
-    (item) => Number(item.style.getPropertyValue("--step")),
-  );
-  expect(steps).toEqual([8, 7, 6, 5, 4, 3, 2, 1, 0]);
-  expect(screen.container.textContent).not.toContain("Manage Profiles");
-  // The account is not this profile's: it lives on the New Tab page and in Work.
-  expect(screen.getByRole("menuitem", { name: /^Account|^Sign in/u }).query()).toBeNull();
+  const steps = [
+    ...screen.container.querySelectorAll<HTMLElement>(
+      ".shelf-head, .shelf-chips, .shelf-account, .shelf-item",
+    ),
+  ].map((item) => Number(item.style.getPropertyValue("--step")));
+  expect(steps).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
 
-  await tools.click();
   await screen.getByRole("menuitem", { name: "Switch to Work" }).click();
   expect(native.switchTo).toHaveBeenCalledWith("p2");
-  await tools.click();
-  await screen.getByRole("menuitem", { name: "New Incognito Window" }).click();
+  await you.click();
+  await screen.getByRole("menuitem", { name: "Private window" }).click();
   expect(native.run).toHaveBeenLastCalledWith("window.newPrivate");
-  await tools.click();
-  await screen.getByRole("menuitem", { name: /^Personal — / }).click();
+  await you.click();
+  await screen.getByRole("menuitem", { name: "Personal — Profile Settings" }).click();
   expect(native.run).toHaveBeenLastCalledWith("settings.profiles");
+  await you.click();
+  await card.click();
+  expect(tools.activeTool()).toBe("account");
+  await you.click();
+  await screen.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  expect(native.run).toHaveBeenLastCalledWith("browser.settings");
 
-  await tools.click({ button: "right" });
+  await you.click({ button: "right" });
   expect(native.toolsMenu).toHaveBeenCalledOnce();
+});
+
+test("signed out, the account row is the way in", async () => {
+  const screen = await render(ToolShelf);
+  screen.container.style.paddingBlockStart = "520px";
+  await screen.getByRole("button", { name: /^Tools/ }).click();
+  const card = screen.getByRole("menuitem", { name: "Sign in to Zephium" });
+  await expect.element(card).toHaveTextContent("Cloud, voice and a shared usage pool");
+  await card.click();
+  expect(tools.activeTool()).toBe("account");
+});
+
+test("with the account service away, the menu carries no account row", async () => {
+  native.account.mockResolvedValue(reply(accountFixture({ available: false })));
+  const screen = await render(ToolShelf);
+  await expect.poll(() => native.account.mock.calls.length).toBeGreaterThan(0);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.container.querySelector(".shelf-account")).toBeNull();
+});
+
+test("a private window is Private alone: no profiles, no account", async () => {
+  native.profiles.mockResolvedValueOnce({
+    status: "ok" as const,
+    data: { ...ROSTER, private: true },
+  });
+  const screen = await render(ToolShelf);
+  await expect
+    .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
+    .toBe("Private");
+  expect(screen.container.querySelector(".shelf-chips")).toBeNull();
+  expect(screen.container.querySelector(".shelf-account")).toBeNull();
+  expect(screen.container.querySelector(".shelf-private")).toBeNull();
 });
 
 test("with one profile the head is you alone, and a private window beside you", async () => {
@@ -152,39 +220,88 @@ test("with one profile the head is you alone, and a private window beside you", 
   await expect
     .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
     .toBe("Personal");
-  const chips = [...screen.container.querySelectorAll(".shelf-chip")];
-  expect(chips.map((chip) => chip.getAttribute("aria-label"))).toEqual(["New Incognito Window"]);
+  expect(screen.container.querySelector(".shelf-chips")).toBeNull();
+  expect(screen.container.querySelector(".shelf-private")?.getAttribute("aria-label")).toBe(
+    "Private window",
+  );
 });
 
-test("the private chip becomes the way back while the private window is set aside", async () => {
+test("the private button becomes the way back while the private window is set aside", async () => {
   native.profiles.mockResolvedValueOnce({
     status: "ok" as const,
     data: { ...ROSTER, private_tabs: 2 },
   });
   const screen = await render(ToolShelf);
-  screen.container.style.paddingBlockStart = "480px";
+  screen.container.style.paddingBlockStart = "520px";
   await expect
     .poll(() => screen.container.querySelector(".shelf-private")?.getAttribute("aria-label"))
     .toBe("Back to private window");
   await screen.getByRole("button", { name: /^Tools/ }).click();
-  const chip = screen.getByRole("menuitem", { name: "Back to private window" });
-  await expect.element(chip).toHaveAttribute("data-aside", "true");
-  await chip.click();
+  const back = screen.getByRole("menuitem", { name: "Back to private window" });
+  await expect.element(back).toHaveAttribute("data-aside", "true");
+  await back.click();
   expect(native.run).toHaveBeenLastCalledWith("window.newPrivate");
 });
 
-test("a feature switched off takes its tool out, and an empty group its rule", async () => {
+test("a letter moves to the next row it starts", async () => {
+  const screen = await render(ToolShelf);
+  screen.container.style.paddingBlockStart = "520px";
+  await screen.getByRole("button", { name: /^Tools/ }).click();
+  const history = screen.getByRole("menuitem", { name: "History", exact: true });
+  await expect.element(history).toBeVisible();
+  (history.element() as HTMLElement).focus();
+  (history.element() as HTMLElement).dispatchEvent(
+    new KeyboardEvent("keydown", { key: "b", bubbles: true }),
+  );
+  await expect.element(screen.getByRole("menuitem", { name: "Bookmarks" })).toHaveFocus();
+});
+
+test("a feature switched off takes its row out, and an emptied group its rule", async () => {
   await preferences.init();
   const screen = await render(ToolShelf);
-  for (const feature of ["notes", "tasks", "time"])
+  emitNativeEvent("uiCommand", "preference.time.enabled=false");
+  emitNativeEvent("uiCommand", "preference.ai.enabled=false");
+  await expect
+    .poll(() => names(screen.container))
+    .toEqual(["Tasks", "Notes", "History", "Downloads", "Bookmarks", "Settings"]);
+  for (const feature of ["notes", "tasks"])
     emitNativeEvent("uiCommand", `preference.${feature}.enabled=false`);
   await expect
     .poll(() => names(screen.container))
-    .toEqual(["Ask Zephium", "History", "Downloads", "Bookmarks", "Settings"]);
-  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(3);
-  for (const feature of ["notes", "tasks", "time"])
+    .toEqual(["History", "Downloads", "Bookmarks", "Settings"]);
+  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(2);
+  for (const feature of ["notes", "tasks", "time", "ai"])
     emitNativeEvent("uiCommand", `preference.${feature}.enabled=true`);
   preferences.dispose();
+});
+
+test("each of the things you make opens in the panel from its row", async () => {
+  const screen = await render(ToolShelf);
+  screen.container.style.paddingBlockStart = "520px";
+  const you = screen.getByRole("button", { name: /^Tools/ });
+  for (const [label, kind] of [
+    ["Tasks", "tasks"],
+    ["Notes", "notes"],
+    ["AI Chat", "ai"],
+    ["Time & Focus", "time"],
+  ] as const) {
+    await you.click();
+    await screen.getByRole("menuitem", { name: new RegExp(`^${label}`, "u") }).click();
+    expect(tools.activeTool()).toBe(kind);
+  }
+});
+
+test("a private window offers no AI Chat", async () => {
+  native.profiles.mockResolvedValueOnce({
+    status: "ok" as const,
+    data: { ...ROSTER, private: true },
+  });
+  const screen = await render(ToolShelf);
+  await expect
+    .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
+    .toBe("Private");
+  expect(names(screen.container)).not.toContain("AI Chat");
+  expect(names(screen.container)).toContain("Tasks");
 });
 
 test("at rail width a notice is its glyph on the case, and then it goes", async () => {
@@ -194,10 +311,6 @@ test("at rail width a notice is its glyph on the case, and then it goes", async 
 
   notices.show("Link copied");
   await expect.element(screen.getByRole("status")).toHaveTextContent("Link copied");
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  await page
-    .elementLocator(screen.container)
-    .screenshot({ path: "../../../../../target/time/pip-link.png" });
 
   notices.show("Download started", "download");
   await expect.element(screen.getByRole("status")).toHaveTextContent("Download started");
@@ -213,7 +326,7 @@ test("expanded, the case carries no glyph; the sidebar's own notice speaks", asy
 
 test("a press on the page, which takes focus away, puts the stack away", async () => {
   const screen = await render(ToolShelf);
-  screen.container.style.paddingBlockStart = "280px";
+  screen.container.style.paddingBlockStart = "420px";
   const stack = screen.container.querySelector<HTMLElement>(".shelf-stack")!;
   await screen.getByRole("button", { name: /^Tools/ }).click();
   await expect.poll(() => stack.inert).toBe(false);
