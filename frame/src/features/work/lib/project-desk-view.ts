@@ -39,6 +39,7 @@ export function deskView(
   request: { id: string; at: Rect } | undefined,
   /** How tall each of the person's blocks measured itself, by element. */
   measured?: (id: string) => number | undefined,
+  reserved: readonly Rect[] = [],
 ): CanvasView {
   const ids = new Map(
     snapshot.elements.map(({ id, reference }) => [
@@ -109,5 +110,5 @@ export function deskView(
     positions[id] = { x: point.x, y: point.y };
     taken.push({ ...rect, ...point });
   }
-  return { ...view, positions: ownPlaces(positions, sizes, [], loose), sizes };
+  return { ...view, positions: ownPlaces(positions, sizes, [], loose, null, reserved), sizes };
 }

@@ -836,6 +836,7 @@
   class:multi={selectedItems.length > 1}
   bind:this={host}
   aria-label={m.work_canvas_label()}
+  tabindex="-1"
 >
   {#if valid}
     <CanvasHost
@@ -897,6 +898,7 @@
           event.target.closest(".artifact-body, button, a, input, textarea, select, summary")
         )
           return;
+        if (!host?.contains(document.activeElement)) host?.focus({ preventScroll: true });
         const now = performance.now();
         if (lastClick.id === node.id && now - lastClick.at < 320) {
           lastClick = { id: "", at: 0 };

@@ -128,11 +128,10 @@ test("the production manual environment attaches a real tab, opens it in the pan
     .poll(() => session.snapshot?.elements[0]?.reference)
     .toEqual({ kind: "browser", tab: "retained-tab" });
   expect(onopen).not.toHaveBeenCalled();
-  await screen.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByRole("button", { name: /Open tab/ }).click();
-  await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
-  await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
-  await screen.getByRole("button", { name: "Open", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Open Research tab here", exact: true }))
+    .not.toBeInTheDocument();
+  await screen.getByText("Research tab", { exact: true }).dblClick();
   await expect.poll(() => native.paneShow.mock.calls.length).toBe(1);
   expect(native.paneShow.mock.lastCall?.slice(0, 2)).toEqual([
     id,
@@ -158,9 +157,7 @@ test("the production manual environment attaches a real tab, opens it in the pan
   await expect
     .element(screen.getByRole("region", { name: "Browser pane", exact: true }))
     .not.toBeInTheDocument();
-  await expect
-    .element(screen.getByRole("textbox", { name: "What do you want to do?" }))
-    .not.toBeInTheDocument();
+  expect(native.call.mock.calls.every(([, call]) => call.kind === "environment")).toBe(true);
   await screen.unmount();
   session.dispose();
 });
@@ -209,7 +206,7 @@ test("opening an objective lifts it over the canvas and returns on close", async
   objective.dispose();
 });
 
-test("desk composer submits a scoped Work run and shows clarification in the bottom bar", async () => {
+test("desk composer submits a scoped Work run and shows clarification in its request lane", async () => {
   await page.viewport(1100, 750);
   const { workSession } = await import("$domain/work");
   const { projection, snapshot } = await import("./environment-fixtures");
@@ -324,15 +321,15 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
     },
   ];
   objective.projection = { ...objective.projection!, executions: [asking] };
-  // The question stands in the island as its card, above the bar.
-  await expect
-    .element(screen.getByRole("button", { name: "Under 150", exact: true }))
-    .toBeVisible();
-  await expect.poll(() => composer?.placeholder).toBe("What do you want to do?");
-  expect(screen.container.querySelector(".bar-dock .agent-line .ask")).not.toBeNull();
+  const lane = screen.getByRole("region", { name: "Agent", exact: true });
+  const choice = lane.getByRole("button", { name: "Under 150", exact: true });
+  await expect.element(choice).toBeVisible();
+  await expect.poll(() => composer?.placeholder).toBe("Tell the agent more…");
+  expect(screen.container.querySelector(".work-canvas .inline-line .ask")).not.toBeNull();
+  expect(screen.container.querySelector(".bar-dock .agent-line")).toBeNull();
   expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   const answerStep = vi.spyOn(objective, "answerStep").mockResolvedValue(true);
-  await screen.getByRole("button", { name: "Under 150", exact: true }).click();
+  await choice.click();
   await expect.poll(() => answerStep.mock.calls.length).toBe(1);
   expect(answerStep).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "Under 150");
   expect(planning).toHaveBeenCalledTimes(1);
@@ -391,14 +388,10 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
     .not.toBeInTheDocument();
   expect(screen.container.querySelector(".detail")).toBeNull();
   await screen.getByRole("button", { name: "Back to canvas", exact: true }).click();
-  await expect
-    .poll(() => screen.container.querySelector(".agent-line.settled") !== null)
-    .toBe(true);
-  // The settled line is one cell of the single island, beside its tools.
-  expect(screen.container.querySelectorAll("[data-island]")).toHaveLength(1);
-  await expect
-    .poll(() => screen.container.querySelector("[data-island]")!.getBoundingClientRect().height)
-    .toBeLessThan(60);
+  await expect.element(choice).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Reviewed findings", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  expect(screen.container.querySelector(".bar-dock .agent-line")).toBeNull();
   expect(editEnvironment.mock.calls).toEqual([
     [{ kind: "add", reference: { kind: "objective", objective: "objective" }, area: fixtureArea }],
     [
@@ -454,6 +447,7 @@ test("a desk review opens only the requested approval on the Work surface", asyn
   vi.spyOn(objective, "start").mockResolvedValue();
   const open = vi.spyOn(objective, "open").mockImplementation(async (work) => {
     expect(work).toBe(projection.work.id);
+    objective.selected = work;
     objective.projection = {
       ...projection,
       work: { ...projection.work, profile },

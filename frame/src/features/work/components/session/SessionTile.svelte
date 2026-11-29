@@ -238,6 +238,7 @@
 
   .tail {
     mask-image: var(--mask-fade-above);
+    pointer-events: none;
   }
 
   .line {

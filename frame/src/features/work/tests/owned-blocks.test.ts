@@ -87,6 +87,17 @@ test("a checklist that grows pushes what stood under it clear instead of drawing
   expect(overlaps(rect("list"), rect("table"))).toBe(false);
 });
 
+test("a block without a saved position leaves the task's folded lane clear", () => {
+  const saved = BLOCKS.view.placements[1]!;
+  const current = { ...BLOCKS, view: { ...BLOCKS.view, placements: [saved] } };
+  const owned = lookup(blankObject("checklist").data);
+  const placed = environmentItems(current, [], [], new Map(), new Map(), owned);
+  const chip = { x: 48, y: 104, width: 560, height: 40 };
+  const own = deskView(current, environmentView(current), placed, [], undefined, undefined, [chip]);
+  expect(overlaps({ ...own.positions["list"]!, ...own.sizes!["list"]! }, chip)).toBe(false);
+  expect(own.positions["table"]).toEqual({ x: saved.x, y: saved.y });
+});
+
 test("an answer makes room for a block the person put where it would land", () => {
   const objectives = new Map([["objective", structuredClone(projection)]]);
   const [alone] = environmentStages(snapshot, objectives, {

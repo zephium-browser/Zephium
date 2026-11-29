@@ -2,8 +2,12 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
-import { OwnedObjects } from "$domain/resources";
-import { commands, type ResourceRecord_Serialize } from "$shared/ipc/bindings";
+import type {
+  commands,
+  ResourceRecord_Serialize,
+  WorkEnvironmentEdit_Deserialize,
+  WorkEnvironmentSnapshot,
+} from "$shared/ipc/bindings";
 import { provideSessionSource } from "$domain/sessions";
 import { stage, WorkEnvironmentSession, type DeskComposer } from "$domain/work-environment";
 import { tabFixture } from "$shared/testing/fixtures";
@@ -11,30 +15,40 @@ import Workspace from "../components/WorkEnvironmentWorkspace.svelte";
 import { fixtureSource, sessionTile } from "./session-fixture";
 import SiteCard from "../components/cards/SiteCard.svelte";
 
+const native = vi.hoisted(() => ({
+  workCall: vi.fn<typeof commands.workCall>(),
+  resourceCall: vi.fn<typeof commands.resourceCall>(async (profile) => ({
+    version: 1,
+    profile,
+    response: { kind: "error", error: "unavailable" },
+  })),
+}));
+
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockComposerBindings } = await import("./composer-fixtures");
   return mockComposerBindings({
     faviconProbe: async () => false,
-    workCall: async (profile) => ({
-      version: 1,
-      profile,
-      reply: { kind: "error", error: "unavailable" },
-    }),
+    resourceCall: native.resourceCall,
+    workCall: native.workCall,
   });
 });
 
 afterEach(() => {
   stage.showToday();
   vi.restoreAllMocks();
+  native.resourceCall.mockReset();
+  native.workCall.mockReset();
 });
 
-async function workspace(tiles = fixtureSource()) {
+async function workspace(
+  tiles = fixtureSource(),
+  edit?: (
+    operation: WorkEnvironmentEdit_Deserialize,
+    current: WorkEnvironmentSnapshot,
+  ) => Partial<WorkEnvironmentSnapshot> | null,
+) {
   await page.viewport(1200, 800);
-  stage.focusTask("task-a");
-  const release = provideSessionSource(tiles);
-  const session = new WorkEnvironmentSession("p", "s", "d");
-  vi.spyOn(session, "observing", "get").mockReturnValue(true);
-  session.snapshot = {
+  let snapshot: WorkEnvironmentSnapshot = {
     version: 1,
     id: "d",
     profile: "p",
@@ -50,9 +64,74 @@ async function workspace(tiles = fixtureSource()) {
       { id: "tab-a", area: "task-a", reference: { kind: "browser", tab: "a" } },
       { id: "tab-b", area: "task-b", reference: { kind: "browser", tab: "b" } },
     ],
-    view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
+    view: {
+      revision: "1",
+      x: 0,
+      y: 0,
+      zoom_milli: 1000,
+      placements: tiles.tiles().length
+        ? []
+        : ["tab-a", "tab-b"].map((element) => ({
+            element,
+            x: 80,
+            y: 144,
+            width: 320,
+            height: 248,
+          })),
+    },
   };
-  session.selected = "d";
+  native.workCall.mockImplementation(async (profile, call) => {
+    const base = { version: 1 as const, profile };
+    const refuse = { ...base, reply: { kind: "error", error: "unavailable" } } as const;
+    if (profile !== snapshot.profile || call.kind !== "environment") return refuse;
+    const { request } = call;
+    if (request.kind === "read_selected" && request.id === snapshot.id)
+      return { ...base, reply: { kind: "environment", reply: { kind: "snapshot", snapshot } } };
+    if (request.kind === "checkpoint" && request.id === snapshot.id) {
+      if (request.expected !== snapshot.view.revision) return refuse;
+      snapshot = {
+        ...snapshot,
+        view: { ...request.view, revision: String(BigInt(request.expected) + 1n) },
+      };
+      return {
+        ...base,
+        reply: {
+          kind: "environment",
+          reply: {
+            kind: "checkpointed",
+            expected: request.expected,
+            applied_view_revision: snapshot.view.revision,
+            replayed: false,
+            snapshot,
+          },
+        },
+      };
+    }
+    if (request.kind !== "command" || request.intent.kind !== "edit") return refuse;
+    if (request.intent.id !== snapshot.id || request.intent.expected !== snapshot.revision)
+      return refuse;
+    const change = edit?.(request.intent.edit, snapshot);
+    if (!change) return refuse;
+    snapshot = { ...snapshot, ...change, revision: String(BigInt(snapshot.revision) + 1n) };
+    return {
+      ...base,
+      reply: {
+        kind: "environment",
+        reply: {
+          kind: "applied",
+          command: request.command,
+          applied_revision: snapshot.revision,
+          applied_view_revision: snapshot.view.revision,
+          replayed: false,
+          snapshot,
+        },
+      },
+    };
+  });
+  const session = new WorkEnvironmentSession("p", "s", "d");
+  await session.start("Desk");
+  stage.focusTask("task-a");
+  const release = provideSessionSource(tiles);
   const onfold = vi.fn();
   const oncomposer = vi.fn<(composer: DeskComposer | null) => void>();
   const screen = await render(Workspace, {
@@ -76,15 +155,32 @@ async function workspace(tiles = fixtureSource()) {
     dispose: async () => {
       await screen.unmount();
       release();
+      await session.flushView();
       session.dispose();
     },
   };
 }
 
 test("five session tiles, ask options and a refused answer stay scoped to the displayed task", async () => {
-  const { screen, tiles, onfold, oncomposer, dispose } = await workspace();
+  const source = fixtureSource();
+  const { screen, tiles, onfold, oncomposer, dispose } = await workspace(
+    fixtureSource([...source.tiles()].reverse()),
+  );
   try {
-    await expect.poll(() => screen.container.querySelectorAll(".tile[data-state]").length).toBe(5);
+    await expect
+      .poll(() =>
+        Array.from(
+          screen.container.querySelectorAll<HTMLElement>(".tile [data-canvas-stop]"),
+          (stop) => stop.dataset.canvasStop,
+        ),
+      )
+      .toEqual([
+        "session:boot",
+        "session:work",
+        "session:approval",
+        "session:lit",
+        "session:failure",
+      ]);
     const composer = oncomposer.mock.lastCall?.[0];
     expect(composer).toBeTruthy();
     expect(composer?.chips).toBeUndefined();
@@ -138,16 +234,26 @@ test("leaving an empty new note removes it and Undo restores a removed card befo
   try {
     await screen.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("button", { name: "Note", exact: true }).click();
-    await expect.poll(() => document.activeElement?.tagName).toBe("TEXTAREA");
-    expect((document.activeElement as HTMLTextAreaElement).value).toBe("");
-    (document.activeElement as HTMLTextAreaElement).blur();
+    const note = screen.getByRole("textbox", { name: "Note", exact: true });
+    await expect.element(note).toHaveFocus();
+    await expect.element(note).toHaveValue("");
+    (note.element() as HTMLTextAreaElement).blur();
     await expect.poll(() => screen.container.querySelector("[data-id='draft-note']")).toBeNull();
-    await screen.getByText("Page A", { exact: true }).click();
+    const card = screen.getByRole("article").filter({ hasText: "Page A" });
+    await card.click();
+    await expect
+      .element(screen.getByRole("toolbar", { name: "Page A", exact: true }))
+      .toBeVisible();
     await userEvent.keyboard("{Delete}");
     await expect.poll(() => screen.container.querySelector("[data-id='tab-a']")).toBeNull();
     await screen.getByRole("button", { name: "Undo", exact: true }).click();
-    await expect.element(screen.getByText("Page A", { exact: true })).toBeVisible();
+    await expect.element(card.getByText("Page A", { exact: true })).toBeVisible();
     expect(edit).not.toHaveBeenCalled();
+    expect(
+      native.workCall.mock.calls.some(
+        ([, call]) => call.kind === "environment" && call.request.kind === "command",
+      ),
+    ).toBe(false);
   } finally {
     await dispose();
   }
@@ -174,37 +280,12 @@ test("an unread page uses the quiet fallback even when a picture exists", async 
 
 test("a fresh empty checklist takes typing focus and is removed and trashed on blur", async () => {
   const resource = "checklist-resource";
-  vi.spyOn(OwnedObjects.prototype, "create").mockResolvedValue(resource);
-  vi.spyOn(OwnedObjects.prototype, "get").mockImplementation((id) =>
-    id === resource
-      ? { id, revision: "3", title: "Checklist", data: { kind: "list", style: "todo", items: [] } }
-      : undefined,
-  );
-  const { screen, session, dispose } = await workspace(fixtureSource([]));
-  const edit = vi.spyOn(session, "edit").mockImplementation(async (operation) => {
-    const snapshot = session.snapshot!;
-    if (operation.kind === "add")
-      session.snapshot = {
-        ...snapshot,
-        elements: [
-          ...snapshot.elements,
-          { id: "block", area: operation.area ?? null, reference: operation.reference },
-        ],
-      };
-    else if (operation.kind === "remove")
-      session.snapshot = {
-        ...snapshot,
-        elements: snapshot.elements.filter((e) => e.id !== operation.element),
-      };
-    else return false;
-    return true;
-  });
   const record: ResourceRecord_Serialize = {
     id: resource,
-    revision: "4",
+    revision: "3",
     created_at: "1",
     updated_at: "2",
-    trashed: true,
+    trashed: false,
     draft: {
       title: "Checklist",
       pinned: false,
@@ -215,37 +296,101 @@ test("a fresh empty checklist takes typing focus and is removed and trashed on b
       },
     },
   };
-  const native = vi.spyOn(commands, "resourceCall").mockImplementation(async (profile, call) => ({
-    version: 1,
-    profile,
-    response:
-      call.kind === "mutate"
-        ? { kind: "applied", request_id: call.command.request_id, applied_revision: "4", record }
-        : { kind: "acknowledged" },
-  }));
+  native.resourceCall.mockImplementation(async (profile, call) => {
+    const base = { version: 1 as const, profile };
+    if (call.kind === "acknowledge") return { ...base, response: { kind: "acknowledged" } };
+    if (profile === "p" && call.kind === "mutate") {
+      const { request_id, intent } = call.command;
+      const result =
+        intent.kind === "create"
+          ? record
+          : intent.kind === "trash" && intent.id === resource && intent.expected_revision === "3"
+            ? { ...record, revision: "4", trashed: true }
+            : null;
+      if (result)
+        return {
+          ...base,
+          response: {
+            kind: "applied",
+            request_id,
+            applied_revision: result.revision,
+            record: result,
+          },
+        };
+    }
+    return { ...base, response: { kind: "error", error: "unavailable" } };
+  });
+  let allowRemoval = false;
+  const edit = vi.fn(
+    (operation: WorkEnvironmentEdit_Deserialize, snapshot: WorkEnvironmentSnapshot) => {
+      if (operation.kind === "add")
+        return {
+          elements: [
+            ...snapshot.elements,
+            { id: "block", area: operation.area, reference: operation.reference },
+          ],
+        };
+      if (operation.kind === "remove" && operation.element === "block" && allowRemoval)
+        return {
+          elements: snapshot.elements.filter((e) => e.id !== "block"),
+          view: {
+            ...snapshot.view,
+            revision: String(BigInt(snapshot.view.revision) + 1n),
+            placements: snapshot.view.placements.filter((p) => p.element !== "block"),
+          },
+        };
+      return null;
+    },
+  );
+  const { screen, dispose } = await workspace(fixtureSource([]), edit);
+  const trash = () =>
+    native.resourceCall.mock.calls.flatMap(([, call]) =>
+      call.kind === "mutate" && call.command.intent.kind === "trash" ? [call.command] : [],
+    );
   try {
     await screen.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByRole("button", { name: "Checklist", exact: true }).click();
+    const input = screen.getByPlaceholder("Add an item", { exact: true });
+    await expect.element(input).toHaveFocus();
+    await expect.element(input).toHaveValue("");
+    expect(native.resourceCall.mock.calls).toContainEqual([
+      "p",
+      {
+        kind: "mutate",
+        command: {
+          version: 1,
+          request_id: expect.any(String),
+          intent: { kind: "create", draft: record.draft },
+        },
+      },
+    ]);
+    expect(
+      (input.element() as HTMLInputElement).closest("[data-id]")?.getAttribute("data-id"),
+    ).toBe("block");
+    (input.element() as HTMLInputElement).blur();
+    const retry = screen.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(retry).toBeVisible();
+    const remove = { kind: "remove", element: "block" };
+    expect(edit.mock.calls.map(([operation]) => operation)).toEqual([
+      { kind: "add", area: "task-a", reference: { kind: "resource", resource } },
+      remove,
+    ]);
+    await expect.element(input).toBeInTheDocument();
+    expect(trash()).toEqual([]);
+    allowRemoval = true;
+    await retry.click();
+    await expect.poll(trash).toEqual([
+      {
+        version: 1,
+        request_id: expect.any(String),
+        intent: { kind: "trash", id: resource, expected_revision: "3" },
+      },
+    ]);
     await expect
-      .poll(() => document.activeElement?.closest("[data-id]")?.getAttribute("data-id"))
-      .toBe("block");
-    expect(document.activeElement).toBeInstanceOf(HTMLInputElement);
-    (document.activeElement as HTMLInputElement).blur();
-    await expect
-      .poll(() => edit.mock.calls.some(([op]) => op.kind === "remove" && op.element === "block"))
-      .toBe(true);
-    await expect
-      .poll(() =>
-        native.mock.calls.some(
-          ([, call]) =>
-            call.kind === "mutate" &&
-            call.command.intent.kind === "trash" &&
-            call.command.intent.id === resource &&
-            call.command.intent.expected_revision === "3",
-        ),
-      )
-      .toBe(true);
-    expect(screen.container.querySelector("[data-id='block']")).toBeNull();
+      .poll(() => native.resourceCall.mock.calls)
+      .toContainEqual(["p", { kind: "acknowledge", request_id: trash()[0]!.request_id }]);
+    expect(edit.mock.calls.slice(1).map(([operation]) => operation)).toEqual([remove, remove]);
+    await expect.poll(() => screen.container.querySelector("[data-id='block']")).toBeNull();
   } finally {
     await dispose();
   }

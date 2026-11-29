@@ -1286,6 +1286,7 @@
       groups,
       element && at && { id: element.id, at: at.at },
       (id) => measured.get(measureKey(id, 0, false)),
+      stageObstacles,
     );
   });
   const searchRects = $derived(
@@ -1388,6 +1389,9 @@
       add("draft-note", m.work_block_note(), noteDraft.at.x, noteDraft.at.y, 360, 240);
     return { items, positions };
   });
+  const stageObstacles = $derived(
+    synthetic.items.map((item) => ({ ...synthetic.positions[item.id]!, ...defaultSize(item) })),
+  );
   const stagePOI = $derived.by(() => {
     const askingTile = tiles.find((tile) => tile.ask);
     const liveTile = tiles.find((tile) => tile.state === "working" || tile.state === "starting");
@@ -2320,6 +2324,7 @@
           stages,
           loose,
           near,
+          stageObstacles,
         ),
         ...requests.positions,
         ...agents.positions,
@@ -2440,9 +2445,10 @@
     const objectives = current.elements.flatMap((element) =>
       element.reference.kind === "objective" ? [element.reference.objective] : [],
     );
-    if (!objectives.length || (!linked && objectives.includes(objectiveSession?.selected ?? "")))
-      return;
+    if (!objectives.length) return;
+    let live = true;
     untrack(() => {
+      if (!linked && objectives.includes(objectiveSession?.selected ?? "")) return;
       let resumed;
       try {
         resumed = workSession(session.profile);
@@ -2459,14 +2465,18 @@
               : objectives.at(-1)!;
       objectiveSession = resumed;
       void resumed.start().then(async () => {
-        if (sending) return;
-        if (!inScope() || !(await resumed.open(wanted)) || !inScope()) return;
+        if (!live || sending || !inScope()) return;
+        if (resumed.projection?.work.id !== wanted && !(await resumed.open(wanted))) return;
+        if (!live || !inScope()) return;
         if (linked && wanted === linked.objective) {
           revealObjective = wanted;
           deskObjective.taken(linked);
         }
       });
     });
+    return () => {
+      live = false;
+    };
   });
   const reviewed = $derived(review && session.selected === review.desk ? review.target : null);
   const reviewedStep = $derived.by(() => {
