@@ -8,27 +8,30 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use self::wire::{MapChange, MapOpenRefusal, MapStartRefusal, MapTarget};
 use zephium_app::home::{
-    HomeCommand, HomeMaps, HomeMapsAttachment, HomeMark, HomeRecords, MapKind, MapRefusal,
-    MapRestore, MapStart, PictureKey, PictureRef, Reply,
+    HomeCommand, HomeMaps, HomeMapsAttachment, HomeMark, HomeRecords, MapKind as ShellMapKind,
+    MapRefusal, MapRestore, MapStart, PictureKey, PictureRef, Reply,
 };
 use zephium_core::home::{MapId, SearchId, SearchKind};
 use zephium_core::ids::{ProfileId, WindowId};
 use zephium_core::work::{desk::DeskPictureNode, WorkEnvironmentId};
 use zephium_map::query::Confidence;
 use zephium_map::QueryKind;
-use zephium_map_driver::wire::{self, MapChange, MapOpenRefusal, MapStartRefusal, MapTarget};
 use zephium_map_driver::{Driver, Io, MapRequest, MemoryMemo, PublicIo, SystemClock};
 
 use super::*;
 
+mod cache;
 mod dto;
 mod durable;
 mod link_pictures;
 mod media;
+pub(crate) mod reading;
 mod results;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 pub(crate) use dto::*;
 use media::{Ledger, Log, MapMedia, SearchLine, SlotClass};
@@ -52,6 +55,8 @@ pub(crate) struct Folded {
     first: Option<MapChange>,
     slots: [Option<MapChange>; SLOTS as usize],
     compare: Option<MapChange>,
+    destinations: Option<MapChange>,
+    glances: std::collections::BTreeMap<String, MapChange>,
     end: Option<MapChange>,
 }
 
@@ -62,8 +67,21 @@ impl Folded {
         if self.seq.is_some_and(|held| seq <= held) {
             return false;
         }
+        if let MapChange::Glance { id, .. } | MapChange::GlanceFailed { id, .. } = change {
+            if !self.destination_list().iter().any(|d| &d.id == id) {
+                return false;
+            }
+        }
         self.seq = Some(seq);
         match change {
+            MapChange::Destinations { destinations, .. } => {
+                self.glances
+                    .retain(|id, _| destinations.iter().any(|d| &d.id == id));
+                self.destinations = Some(change.clone());
+            }
+            MapChange::Glance { id, .. } | MapChange::GlanceFailed { id, .. } => {
+                self.glances.insert(id.clone(), change.clone());
+            }
             MapChange::FirstLayer { .. } => self.first = Some(change.clone()),
             MapChange::Place { slot, .. } | MapChange::PlaceFailed { slot, .. } => {
                 if let Some(held) = self.slots.get_mut(usize::from(*slot)) {
@@ -77,6 +95,13 @@ impl Folded {
         true
     }
 
+    fn destination_list(&self) -> &[wire::MapDestination] {
+        match &self.destinations {
+            Some(MapChange::Destinations { destinations, .. }) => destinations,
+            _ => &[],
+        }
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.end.is_some()
     }
@@ -88,6 +113,8 @@ impl Folded {
             .iter()
             .chain(self.slots.iter().flatten())
             .chain(self.compare.iter())
+            .chain(self.destinations.iter())
+            .chain(self.glances.values())
             .chain(self.end.iter())
             .cloned()
             .collect();
@@ -120,6 +147,28 @@ impl Targets {
         lookup: impl Fn(u8, &MapTarget) -> Option<tauri::Url>,
     ) {
         match change {
+            MapChange::Destinations { destinations, .. } => {
+                self.0.retain(|(_, t, _)| {
+                    !matches!(t, MapTarget::Destination { .. } | MapTarget::Sub { .. })
+                });
+                for dest in destinations {
+                    let target = MapTarget::Destination {
+                        id: dest.id.clone(),
+                    };
+                    let targets = std::iter::once(target).chain(dest.subpages.iter().map(|sub| {
+                        MapTarget::Sub {
+                            id: dest.id.clone(),
+                            sub: sub.id.clone(),
+                        }
+                    }));
+                    for target in targets {
+                        if let Some(url) = lookup(0, &target) {
+                            self.0.push((0, target, url));
+                        }
+                    }
+                }
+            }
+            MapChange::Glance { .. } | MapChange::GlanceFailed { .. } => {}
             MapChange::FirstLayer { also, .. } => {
                 self.0
                     .retain(|(_, target, _)| !matches!(target, MapTarget::Also { .. }));
@@ -161,8 +210,13 @@ impl Targets {
     }
 
     fn clear_slot(&mut self, slot: u8) {
-        self.0
-            .retain(|(held, target, _)| *held != slot || matches!(target, MapTarget::Also { .. }));
+        self.0.retain(|(held, target, _)| {
+            *held != slot
+                || matches!(
+                    target,
+                    MapTarget::Also { .. } | MapTarget::Destination { .. } | MapTarget::Sub { .. }
+                )
+        });
     }
 
     pub(crate) fn get(&self, slot: u8, target: &MapTarget) -> Option<tauri::Url> {
@@ -178,6 +232,8 @@ impl Targets {
 /// The row a tab opened from `target` is kept under.
 pub(crate) fn entry_of(target: &MapTarget) -> String {
     match target {
+        MapTarget::Destination { id } => id.clone(),
+        MapTarget::Sub { id, sub } => format!("{id}-{sub}"),
         MapTarget::Entry { id } => id.clone(),
         MapTarget::Site => "site".into(),
         MapTarget::Social { network } => serde_json::to_value(network)
@@ -185,6 +241,121 @@ pub(crate) fn entry_of(target: &MapTarget) -> String {
             .and_then(|value| value.as_str().map(|name| format!("social-{name}")))
             .unwrap_or_else(|| "social".into()),
         MapTarget::Also { index } => format!("also-{index}"),
+    }
+}
+
+struct ProfileMemo {
+    profile: ProfileId,
+    store: Arc<zephium_store::SqliteStore>,
+    memory: Arc<MemoryMemo>,
+    host: std::sync::Weak<Host>,
+}
+
+// Persist only same-host, query-free navigation paths. A memo with external targets
+// stays in the driver's bounded memory cache.
+fn site_memo_bytes(site: &zephium_map::PlaceKey, bytes: &[u8], restore: bool) -> Option<Vec<u8>> {
+    use serde_json::Value;
+    fn visit(value: &mut Value, host: &str, restore: bool) -> Option<()> {
+        match value {
+            Value::Array(values) => {
+                for v in values {
+                    visit(v, host, restore)?;
+                }
+            }
+            Value::Object(fields)
+                if restore && fields.len() == 1 && fields.contains_key("$site_path") =>
+            {
+                let (www, path): (bool, String) =
+                    serde_json::from_value(fields.remove("$site_path")?).ok()?;
+                if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#']) {
+                    return None;
+                }
+                *value = Value::String(format!(
+                    "https://{}{host}{path}",
+                    if www { "www." } else { "" }
+                ));
+            }
+            Value::Object(fields) => {
+                for (key, v) in fields {
+                    // A robots origin is a permitted cache key. A URL with a path is not.
+                    if key.contains("://")
+                        && !tauri::Url::parse(key)
+                            .is_ok_and(|url| url.origin().ascii_serialization() == *key)
+                    {
+                        return None;
+                    }
+                    if key == "$site_path" {
+                        return None;
+                    }
+                    visit(v, host, restore)?;
+                }
+            }
+            Value::String(s) if s.contains("://") => {
+                if restore {
+                    return None;
+                }
+                let url = tauri::Url::parse(s).ok()?;
+                let domain = url.domain()?;
+                let www = domain.strip_prefix("www.") == Some(host);
+                if (!www && domain != host)
+                    || !zephium_public_fetch::guard::public_target(&url)
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || url.path().contains("://")
+                {
+                    return None;
+                }
+                *value = serde_json::json!({"$site_path":[www,url.path()]});
+            }
+            _ => {}
+        }
+        Some(())
+    }
+    let mut value = serde_json::from_slice(bytes).ok()?;
+    visit(&mut value, &site.host, restore)?;
+    serde_json::to_vec(&value).ok()
+}
+impl zephium_map_driver::Memo for ProfileMemo {
+    fn lookup(&self, profile: &str, site: &zephium_map::PlaceKey) -> Option<Vec<u8>> {
+        if profile != self.profile.to_string() {
+            return None;
+        }
+        self.memory.lookup(profile, site).or_else(|| {
+            let stored = self
+                .store
+                .map_site(self.profile, &serde_json::to_string(site).ok()?)?;
+            let bytes = site_memo_bytes(site, &stored, true)?;
+            zephium_map::session::SiteMemo::decode(&bytes, site).ok()?;
+            Some(bytes)
+        })
+    }
+    fn remember(&self, profile: &str, site: &zephium_map::PlaceKey, bytes: Vec<u8>) {
+        if profile != self.profile.to_string() {
+            return;
+        }
+        self.while_current(|| {
+            if let (Ok(key), Some(compact)) = (
+                serde_json::to_string(site),
+                site_memo_bytes(site, &bytes, false),
+            ) {
+                self.store.save_map_site(self.profile, &key, compact);
+            }
+            self.memory.remember(profile, site, bytes);
+        });
+    }
+}
+
+impl ProfileMemo {
+    fn while_current<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let host = self.host.upgrade()?;
+        let memos = host
+            .memos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        memos
+            .get(&self.profile)
+            .filter(|m| Arc::ptr_eq(m, &self.memory))
+            .map(|_| work())
     }
 }
 
@@ -213,9 +384,12 @@ pub(crate) struct Host {
     maps: Mutex<HashMap<MapId, LiveMap>>,
     link_pictures: link_pictures::LinkPictures,
     memos: Mutex<HashMap<ProfileId, Arc<MemoryMemo>>>,
+    store: std::sync::OnceLock<Arc<zephium_store::SqliteStore>>,
     /// Icon and picture reads in flight across every map.
     reads: Arc<tokio::sync::Semaphore>,
     log: Log,
+    reading: reading::Shelf,
+    decodes: Arc<tokio::sync::Semaphore>,
 }
 
 impl Host {
@@ -249,8 +423,11 @@ impl Host {
             maps: Mutex::new(HashMap::new()),
             link_pictures: Default::default(),
             memos: Mutex::new(HashMap::new()),
+            store: Default::default(),
             reads: Arc::new(tokio::sync::Semaphore::new(media::MAX_MEDIA_READS)),
             log,
+            reading: Default::default(),
+            decodes: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
@@ -308,13 +485,28 @@ impl Host {
             if !live.folded.fold(&change) && !matches!(change, MapChange::Opened { .. }) {
                 return;
             }
+            live.ledger.observe(&change);
             let mut job = None;
             if let Some(driver) = &live.driver {
-                live.targets
-                    .resolve(&change, |slot, target| driver.target(slot, target));
+                live.targets.resolve(&change, |slot, target| {
+                    driver.target(slot, &wire::driver_target(target)?)
+                });
                 if let Some(media) = &live.media {
                     job = media::plan(media, driver, &change, &live.ledger)
                         .map(|job| (media.clone(), live.ledger.clone(), job));
+                }
+            }
+            if !live.private {
+                if let (Some(store), MapChange::Glance { id, glance, .. }) =
+                    (self.store.get(), &change)
+                {
+                    if let (Ok(key), Ok(bytes)) =
+                        (u64::from_str_radix(id, 16), serde_json::to_vec(glance))
+                    {
+                        if durable::valid_change(&change) {
+                            store.queue_map_glance(live.profile, key.to_be_bytes(), bytes);
+                        }
+                    }
                 }
             }
             let ended = match &change {
@@ -357,10 +549,16 @@ impl Host {
             (self.dispatch)(Command::Home(Box::new(HomeCommand::Folded {
                 map,
                 body,
-                first_layer: matches!(event.change, MapChange::FirstLayer { .. }),
+                first_layer: matches!(
+                    event.change,
+                    MapChange::FirstLayer { .. } | MapChange::Destinations { .. }
+                ),
             })));
         }
         (self.emit)(EVENT_HOME_MAP_CHANGED, &event);
+        if let MapChange::Destinations { destinations, .. } = &event.change {
+            media::restore_pictures(self, map, destinations);
+        }
         if let Some((media, ledger, job)) = job {
             media::spawn(self, map, media, ledger, job);
         }
@@ -408,36 +606,50 @@ impl Host {
         })
     }
 
-    fn pump(self: &Arc<Self>, map: MapId, mut changes: tokio::sync::mpsc::Receiver<MapChange>) {
+    fn pump(
+        self: &Arc<Self>,
+        map: MapId,
+        mut changes: tokio::sync::mpsc::Receiver<zephium_map_driver::wire::MapChange>,
+    ) {
         let host = Arc::downgrade(self);
         self.runtime.spawn(async move {
             while let Some(change) = changes.recv().await {
                 let Some(host) = host.upgrade() else {
                     return;
                 };
-                host.fold(map, change);
+                if let Ok(change) = change.try_into() {
+                    host.fold(map, change);
+                }
             }
         });
     }
 }
 
-/// Which searches stay on Home as a map: a place read at high confidence,
-/// and every comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapKind {
+    Place,
+    Compare,
+    Destinations,
+}
+
 pub(crate) fn map_kind(query: &str) -> Result<MapKind, MapRefusal> {
+    if !zephium_core::navigation::is_query(query) {
+        return Err(MapRefusal::NotAMap);
+    }
     let read = zephium_map::read_query(query).map_err(|_| MapRefusal::NotAMap)?;
     match read.kind() {
         QueryKind::Place { .. } if read.confidence() == Confidence::High => Ok(MapKind::Place),
         QueryKind::Compare { .. } => Ok(MapKind::Compare),
-        _ => Err(MapRefusal::NotAMap),
+        QueryKind::Instant => Err(MapRefusal::NotAMap),
+        _ => Ok(MapKind::Destinations),
     }
 }
 
 /// The shell's port onto the host.
 pub(crate) struct HostPort(pub(crate) Arc<Host>);
 
-impl HomeMaps for HostPort {
-    fn start(&self, start: MapStart) -> Result<MapKind, MapRefusal> {
-        let kind = map_kind(&start.query)?;
+impl HostPort {
+    fn start_map(&self, start: MapStart, kind: MapKind) -> Result<SearchKind, MapRefusal> {
         let Some(reader) = &self.0.reader else {
             return Err(MapRefusal::Unavailable);
         };
@@ -447,6 +659,27 @@ impl HomeMaps for HostPort {
         }
         let ledger = Arc::new(Ledger::default());
         let public = Arc::new(PublicIo::new(reader));
+        let (fetch, memo): (
+            Arc<dyn zephium_map_driver::Fetcher>,
+            Arc<dyn zephium_map_driver::Memo>,
+        ) = match self.0.store.get().filter(|_| !start.private) {
+            Some(store) => {
+                let memo = Arc::new(ProfileMemo {
+                    profile: start.profile,
+                    store: store.clone(),
+                    memory: self.0.memo(start.profile),
+                    host: Arc::downgrade(&self.0),
+                });
+                (
+                    Arc::new(cache::Rules {
+                        public: public.clone(),
+                        memo: memo.clone(),
+                    }),
+                    memo,
+                )
+            }
+            None => (public.clone(), self.0.memo(start.profile)),
+        };
         let io = Io {
             results: Arc::new(ShellResults {
                 desk: None,
@@ -457,8 +690,8 @@ impl HomeMaps for HostPort {
                 budgets: results::Budgets::default(),
                 stats: ledger.reads.clone(),
             }),
-            fetch: public.clone(),
-            memo: self.0.memo(start.profile),
+            fetch: fetch.clone(),
+            memo,
             clock: Arc::new(SystemClock::new()),
         };
         let request = map_request(&start);
@@ -480,18 +713,28 @@ impl HomeMaps for HostPort {
                 folded: Folded::default(),
                 targets: Targets::default(),
                 ledger,
-                media: Some(Arc::new(MapMedia::new(
-                    public.clone(),
-                    public,
-                    start.private,
-                ))),
+                media: Some(Arc::new(MapMedia::new(fetch, public, start.private))),
             },
         );
         drop(maps);
         self.0.pump(start.map, changes);
-        Ok(kind)
+        Ok(match kind {
+            MapKind::Place => SearchKind::Place,
+            MapKind::Compare => SearchKind::Compare,
+            MapKind::Destinations => SearchKind::Other,
+        })
     }
-
+}
+impl HomeMaps for HostPort {
+    fn start(&self, start: MapStart) -> Result<ShellMapKind, MapRefusal> {
+        let kind = map_kind(&start.query)?;
+        let old = match kind {
+            MapKind::Place => ShellMapKind::Place,
+            MapKind::Compare => ShellMapKind::Compare,
+            MapKind::Destinations => return Err(MapRefusal::NotAMap),
+        };
+        self.start_map(start, kind).map(|_| old)
+    }
     fn restore(&self, start: MapRestore<'_>) -> bool {
         let Some((mut folded, targets)) = durable::decode(start.body) else {
             return false;
@@ -528,11 +771,13 @@ impl HomeMaps for HostPort {
 
     fn forget(&self, map: MapId) {
         self.0.maps().remove(&map);
+        self.0.reading.forget(map);
     }
 
     fn forget_profile(&self, profile: ProfileId) {
         self.0.link_pictures.forget_profile(profile);
         self.0.maps().retain(|_, map| map.profile != profile);
+        self.0.reading.forget_profile(profile);
         self.0
             .memos
             .lock()
@@ -611,6 +856,10 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                             .is_some_and(|row| row.slot == slot && row.entry == entry)
                 })
             };
+            let fetched = search
+                .map
+                .and_then(|map| host.maps().get(&map)?.media.as_ref().map(|m| m.marks()))
+                .unwrap_or_default();
             let views = |held: &[HomeMark], is_place: bool| {
                 let count = if is_place {
                     usize::from(SLOTS)
@@ -647,7 +896,15 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                                 )
                             })
                             .flatten();
+                        let node = if is_place {
+                            zephium_core::home::HomeNode::Place(slot)
+                        } else {
+                            zephium_core::home::HomeNode::Also(index as u8)
+                        };
+                        let fetched = fetched.get(&node);
                         HomeMarkV1 {
+                            colour: fetched.and_then(|m| m.colour.clone()),
+                            card_picture: fetched.and_then(|m| m.card_picture.clone()),
                             icon: mark.and_then(|mark| mark.icon.clone()),
                             picture: named.or_else(|| page.and_then(page_picture)),
                             preview,
@@ -674,7 +931,34 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                     },
                 )
             });
+            let destinations = map.as_ref().and_then(|map| {
+                map.changes.iter().find_map(|change| {
+                    let MapChange::Destinations { destinations, .. } = change else {
+                        return None;
+                    };
+                    Some(
+                        destinations
+                            .iter()
+                            .map(|d| {
+                                let mut mark = fetched
+                                    .get(&zephium_core::home::HomeNode::Destination(d.rank))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                if let Some(picture) = desk_picture(&DeskPictureNode::Row {
+                                    search: search.id,
+                                    slot: 0,
+                                    entry: format!("destination-{}", d.rank),
+                                }) {
+                                    mark.picture = Some(picture);
+                                }
+                                (d.id.clone(), mark)
+                            })
+                            .collect(),
+                    )
+                })
+            });
             HomeSearchV1 {
+                destinations,
                 id: search.id.to_string(),
                 text: wire::text(&search.text),
                 at_ms: search.at_ms,
@@ -821,19 +1105,21 @@ pub(crate) fn shown_host(host: &str) -> String {
 /// Only the main window's chrome asks for Home.
 const HOME_POLICY: CallerPolicy = CallerPolicy::Main;
 
-fn search_id(raw: &str) -> Option<SearchId> {
+pub(super) fn search_id(raw: &str) -> Option<SearchId> {
     (raw.len() == zephium_core::home::ID_HEX_BYTES)
         .then(|| SearchId::parse(raw))
         .flatten()
 }
 
-fn entry_id(raw: &str) -> bool {
+pub(super) fn entry_id(raw: &str) -> bool {
     raw.len() == wire::ID_BYTES && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The search `homeOpenTarget` names, when the request is well formed.
 pub(crate) fn target_request(search: &str, slot: u8, target: &MapTarget) -> Option<SearchId> {
     let entry_ok = match target {
+        MapTarget::Destination { id } => slot == 0 && entry_id(id),
+        MapTarget::Sub { id, sub } => slot == 0 && entry_id(id) && entry_id(sub),
         MapTarget::Entry { id } => entry_id(id),
         MapTarget::Also { index } => usize::from(*index) < wire::MAX_ALSO,
         MapTarget::Site | MapTarget::Social { .. } => true,
@@ -875,12 +1161,50 @@ pub(crate) fn install(
         tauri::async_runtime::handle().inner().clone(),
         reader,
     );
+    let store = app
+        .try_state::<StartupStore>()
+        .and_then(|owner| owner.inner.lock().ok()?.clone());
+    if let Some(store) = &store {
+        let _ = host.store.set(store.clone());
+    }
     if !app.manage(HomeHost(host.clone())) {
         return false;
     }
-    shell.dispatch(Command::Home(Box::new(HomeCommand::Attach(
-        HomeMapsAttachment(Arc::new(HostPort(host))),
-    ))))
+    shell.dispatch(Command::Home(Box::new(HomeCommand::Attach(match store {
+        Some(store) => {
+            let start_host = Arc::downgrade(&host);
+            let icon_host = Arc::downgrade(&host);
+            let destination_host = Arc::downgrade(&host);
+            HomeMapsAttachment::with_cache(
+                Arc::new(HostPort(host)),
+                move |map, origin, rgba| {
+                    if let Some(media) = icon_host
+                        .upgrade()
+                        .and_then(|host| host.maps().get(&map)?.media.clone())
+                    {
+                        media.record_icon(origin, rgba);
+                    }
+                },
+                &store,
+                move |request| {
+                    let kind = map_kind(&request.query)?;
+                    HostPort(start_host.upgrade().ok_or(MapRefusal::Unavailable)?)
+                        .start_map(request, kind)
+                },
+                move |search, id| {
+                    let host = destination_host.upgrade()?;
+                    let maps = host.maps();
+                    let live = maps.values().find(|map| map.search == search)?;
+                    let dest = live.folded.destination_list().iter().find(|d| d.id == id)?;
+                    let url = live
+                        .targets
+                        .get(0, &MapTarget::Destination { id: id.to_owned() })?;
+                    Some((url, dest.title.clone(), dest.host.clone(), dest.rank))
+                },
+            )
+        }
+        None => HomeMapsAttachment(Arc::new(HostPort(host))),
+    }))))
 }
 
 pub(crate) struct HomeHost(Arc<Host>);
@@ -1095,12 +1419,19 @@ fn decode_desk_intent(
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .ok_or(WorkError::Invalid)?;
-    if kind.len() > MAX_KIND_BYTES {
+    if kind != "keep_destination" && kind.len() > MAX_KIND_BYTES {
         return Err(WorkError::Capacity);
     }
     for (name, field) in fields {
         let limit = match name.as_str() {
             "kind" => continue,
+            "id" | "search" if kind == "keep_destination" => {
+                let raw = field.as_str().ok_or(WorkError::Invalid)?;
+                if !entry_id(raw) || (name == "search" && search_id(raw).is_none()) {
+                    return Err(WorkError::Invalid);
+                }
+                continue;
+            }
             "limit" if field.is_u64() => continue,
             "changes" if kind == "place" => {
                 validate_desk_batch(field, true)?;

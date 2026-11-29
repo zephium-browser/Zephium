@@ -279,6 +279,7 @@ impl Drop for ResourcePermit {
 
 enum Cmd {
     Control(Box<dyn FnOnce(&mut Hub) + Send>),
+    BrowserCache(Box<dyn FnOnce(&mut Hub) + Send>),
     AgentSessions(Box<dyn FnOnce(&mut Hub) + Send>),
     WorkDocument(
         ProfileId,
@@ -566,6 +567,25 @@ impl SqliteStore {
         let (tx, rx) = mpsc::channel();
         self.tx.try_send(command(tx)).ok()?;
         rx.recv_timeout(STORE_RPC_TIMEOUT).ok()
+    }
+
+    pub(crate) fn queue_browser_cache(&self, run: impl FnOnce(&mut Hub) + Send + 'static) -> bool {
+        let Ok(lifecycle) = self.lifecycle.try_read() else {
+            return false;
+        };
+        !lifecycle.terminal_admitted && self.tx.try_send(Cmd::BrowserCache(Box::new(run))).is_ok()
+    }
+
+    pub(crate) fn browser_cache_request<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&mut Hub) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (done, reply) = mpsc::channel();
+        self.queue_browser_cache(move |hub| {
+            let _ = done.send(read(hub));
+        })
+        .then_some(())?;
+        reply.recv_timeout(STORE_RPC_TIMEOUT).ok()
     }
 
     pub(crate) fn control_request<T: Send + 'static>(
@@ -1959,7 +1979,12 @@ fn actor(
     let mut visit_retry = WriteRetry::default();
     let mut setting_retry = WriteRetry::default();
     let mut activity = PendingActivityWrites::default();
+    let mut prune_cache_at = Some(Instant::now() + Duration::from_secs(30));
     loop {
+        if prune_cache_at.is_some_and(|at| Instant::now() >= at) {
+            prune_cache_at = None;
+            hub.prune_map_caches();
+        }
         if let Err(error) = hub.prune_expired_session_backup() {
             eprintln!("store: session backup expiration failed: {error}");
         }
@@ -1971,6 +1996,7 @@ fn actor(
             .chain(setting_retry.retry_at)
             .chain(activity.deadline())
             .chain(hub.session_backup_deadline())
+            .chain(prune_cache_at)
             .min();
         let cmd = if let Some(deadline) = deadline {
             let wait = deadline.saturating_duration_since(Instant::now());
@@ -2596,6 +2622,7 @@ fn actor(
             Some(Cmd::AgentWorkArtifact(request, _permit, completion)) => {
                 agent_work::settle_artifact(&mut hub, request, completion);
             }
+            Some(Cmd::BrowserCache(run)) => run(&mut hub),
             Some(Cmd::Control(request)) => request(&mut hub),
             Some(Cmd::AppendAgentAudit(delivery, _permit, completion)) => {
                 if let Some(message) =

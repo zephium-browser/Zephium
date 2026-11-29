@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use super::wire::{MapChange, MapFailure, MapOutcome};
 use zephium_app::home::{HomeCommand, MarkRequests, Reply};
 use zephium_core::home::HomeNode;
 use zephium_map::session::Failure;
@@ -15,14 +16,14 @@ use zephium_map_driver::media::{
     icon_candidates, icon_origin, read_raster, IconAsk, MediaPlan, MediaRefusal, RobotsBook,
     ICON_READ_TIMEOUT, MAX_ICON_BYTES, MAX_PICTURE_BYTES, PICTURE_READ_TIMEOUT,
 };
-use zephium_map_driver::wire::{MapChange, MapFailure, MapOutcome, ResultDelivery};
+use zephium_map_driver::wire::ResultDelivery;
 use zephium_map_driver::{Counts, Driver, Fetcher, RasterFetcher};
 
 use super::{results::ReadStats, Dispatch, Host, RECORDS_TIMEOUT};
 use crate::Command;
 
 /// Icon and picture reads in flight across every map at once.
-pub(crate) const MAX_MEDIA_READS: usize = 4;
+pub(crate) const MAX_MEDIA_READS: usize = 6;
 
 pub(crate) type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -35,9 +36,34 @@ pub(crate) struct MapMedia {
     reads: bool,
     robots: RobotsBook,
     plan: Mutex<MediaPlan>,
+    marks: Mutex<BTreeMap<HomeNode, super::HomeMarkV1>>,
+    origins: Mutex<BTreeMap<HomeNode, String>>,
+    ranks: Mutex<BTreeMap<String, u8>>,
 }
 
 impl MapMedia {
+    pub(super) fn marks(&self) -> BTreeMap<HomeNode, super::HomeMarkV1> {
+        self.marks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+    pub(super) fn record_icon(&self, origin: &str, rgba: &[u8]) {
+        let Some(revision) = zephium_core::icon::revision(rgba) else {
+            return;
+        };
+        let colour = super::super::raster::dominant_colour(rgba);
+        let origins = self.origins.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        for (&node, _) in origins.iter().filter(|(_, o)| o.as_str() == origin) {
+            let mark = marks.entry(node).or_default();
+            mark.colour.clone_from(&colour);
+            mark.icon = Some(zephium_ipc::IconRef {
+                origin: origin.into(),
+                revision: revision.clone(),
+            });
+        }
+    }
     pub(crate) fn new(
         fetch: Arc<dyn Fetcher>,
         rasters: Arc<dyn RasterFetcher>,
@@ -49,6 +75,9 @@ impl MapMedia {
             reads: !private,
             robots: RobotsBook::default(),
             plan: Mutex::default(),
+            marks: Default::default(),
+            origins: Default::default(),
+            ranks: Default::default(),
         }
     }
 }
@@ -58,17 +87,27 @@ impl MapMedia {
 pub(crate) struct MediaJob {
     binds: Vec<(HomeNode, String)>,
     fetch: Vec<IconAsk>,
-    picture: Option<(u8, tauri::Url)>,
+    picture: Option<(HomeNode, tauri::Url)>,
 }
 
 impl MediaJob {
     fn is_empty(&self) -> bool {
-        self.binds.is_empty() && self.picture.is_none()
+        self.binds.is_empty() && self.fetch.is_empty() && self.picture.is_none()
     }
 }
 
 /// What a folded change asks for: the icon of each listed result, or the
 /// icon and picture of a place that was read.
+trait DestinationMedia {
+    fn destination_media(&self, id: &str) -> Option<zephium_map_driver::media::PlaceMedia>;
+}
+// A1 supplies the inherent method on Driver at integration.
+impl DestinationMedia for Driver {
+    fn destination_media(&self, _: &str) -> Option<zephium_map_driver::media::PlaceMedia> {
+        None
+    }
+}
+
 pub(crate) fn plan(
     media: &MapMedia,
     driver: &Driver,
@@ -78,6 +117,60 @@ pub(crate) fn plan(
     let mut asks = Vec::new();
     let mut job = MediaJob::default();
     match change {
+        MapChange::Destinations { destinations, .. } => {
+            let mut ranks = media.ranks.lock().unwrap_or_else(PoisonError::into_inner);
+            ranks.clear();
+            for dest in destinations {
+                ranks.insert(dest.id.clone(), dest.rank);
+                let target = super::MapTarget::Destination {
+                    id: dest.id.clone(),
+                };
+                let Some(page) =
+                    super::wire::driver_target(&target).and_then(|t| driver.target(0, &t))
+                else {
+                    continue;
+                };
+                if let Some(origin) = icon_origin(&page) {
+                    asks.push(IconAsk {
+                        node: HomeNode::Destination(dest.rank),
+                        origin,
+                        candidates: icon_candidates(&page, None),
+                    });
+                }
+            }
+        }
+        MapChange::Glance { id, .. } => {
+            let rank = *media
+                .ranks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(id)?;
+            let place = driver.destination_media(id)?;
+            media.robots.learn(&place.robots);
+            let node = HomeNode::Destination(rank);
+            if let Some(entry) = place.entry.as_ref() {
+                if let Some(origin) = icon_origin(entry) {
+                    asks.push(IconAsk {
+                        node,
+                        origin,
+                        candidates: icon_candidates(entry, place.icon.as_ref()),
+                    });
+                }
+            }
+            if let Some(url) = place.picture {
+                match media
+                    .plan
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .picture(rank + super::SLOTS, &url)
+                {
+                    Ok(true) if media.reads => job.picture = Some((node, url)),
+                    Ok(true) => ledger.picture_outcome(MarkClass::Private),
+                    Err(e) => ledger.picture_outcome(e.into()),
+                    Ok(false) => {}
+                }
+            }
+        }
         MapChange::FirstLayer { .. } => {
             for (index, url) in driver.also().iter().enumerate() {
                 ledger.picture_outcome(MarkClass::NoImageLink);
@@ -109,7 +202,7 @@ pub(crate) fn plan(
             let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
             match place.picture {
                 Some(url) => match plan.picture(*slot, &url) {
-                    Ok(true) if media.reads => job.picture = Some((*slot, url)),
+                    Ok(true) if media.reads => job.picture = Some((HomeNode::Place(*slot), url)),
                     Ok(true) => ledger.picture_outcome(MarkClass::Private),
                     Ok(false) => {}
                     Err(reason) => ledger.picture_outcome(reason.into()),
@@ -130,6 +223,11 @@ pub(crate) fn plan(
             }
         };
         if planned.bind {
+            media
+                .origins
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(ask.node, ask.origin.clone());
             job.binds.push((ask.node, ask.origin.clone()));
         }
         if planned.fetch {
@@ -197,6 +295,9 @@ impl From<MediaRefusal> for MarkClass {
 
 #[derive(Default)]
 struct MarkOutcomes {
+    destinations: usize,
+    glances: usize,
+    failed_glances: usize,
     icons: BTreeMap<MarkClass, u32>,
     pictures: BTreeMap<MarkClass, u32>,
 }
@@ -225,6 +326,7 @@ pub(crate) struct SearchLine {
 
 pub(crate) fn failure_class(failure: MapFailure) -> &'static str {
     match failure {
+        MapFailure::Offline => "offline",
         MapFailure::Cancelled => "cancelled",
         MapFailure::Blocked => "blocked",
         MapFailure::Challenge => "challenge",
@@ -275,7 +377,7 @@ impl SearchLine {
              rereads={} parse_limits={parse_limits} truncated_results={} results_found={} \
              results_sent={} results_dropped=official_site:{},social:{},repeat:{},limit:{},invalid:{} \
              session_ms={} fetches={} bytes={} anonymous_unavailable={} picture_outcomes={picture_outcomes} \
-             icon_outcomes={icon_outcomes} pictures={pictures} icons={icons}",
+             destinations={} glances={} failed_glances={} icon_outcomes={icon_outcomes} pictures={pictures} icons={icons}",
             slot_class(self.slots[0]),
             slot_class(self.slots[1]),
             reads.results_ms,
@@ -296,6 +398,7 @@ impl SearchLine {
             self.counts.fetches,
             self.counts.bytes,
             self.counts.anonymous_unavailable,
+            media.destinations, media.glances, media.failed_glances,
         )
     }
 }
@@ -311,6 +414,29 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
+    pub(super) fn observe(&self, change: &MapChange) {
+        match change {
+            MapChange::Destinations { destinations, .. } => {
+                self.media
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .destinations = destinations.len()
+            }
+            MapChange::Glance { .. } => {
+                self.media
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .glances += 1
+            }
+            MapChange::GlanceFailed { .. } => {
+                self.media
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .failed_glances += 1
+            }
+            _ => {}
+        }
+    }
     fn begin(&self) {
         self.pending.fetch_add(1, Ordering::AcqRel);
     }
@@ -472,6 +598,7 @@ async fn icon(
         if !live.has(map) {
             return MarkClass::Unavailable;
         }
+        let decodes = live.decodes.clone();
         drop(live);
         let read = read_raster(
             media.fetch.as_ref(),
@@ -482,7 +609,6 @@ async fn icon(
             ICON_READ_TIMEOUT,
         )
         .await;
-        drop(permit);
         let bytes = match read {
             Ok(bytes) => bytes,
             Err(reason) => {
@@ -490,17 +616,23 @@ async fn icon(
                 continue;
             }
         };
-        let Some(rgba) = tokio::task::spawn_blocking(move || crate::raster::icon(&bytes))
-            .await
-            .ok()
-            .flatten()
-        else {
+        let Ok(decode) = decodes.acquire_owned().await else {
+            return MarkClass::Unavailable;
+        };
+        let Some(rgba) = tokio::task::spawn_blocking(move || {
+            let _permits = (permit, decode);
+            crate::raster::icon(&bytes)
+        })
+        .await
+        .ok()
+        .flatten() else {
             outcome = MarkClass::Decode;
             continue;
         };
         let Some(live) = host.upgrade().filter(|live| live.has(map)) else {
             return MarkClass::Unavailable;
         };
+        media.record_icon(&ask.origin, &rgba);
         let origin = ask.origin.clone();
         return if send(&live.dispatch, HomeCommand::Icon { map, origin, rgba }) {
             MarkClass::Fetched
@@ -515,7 +647,7 @@ async fn picture(
     host: Weak<Host>,
     map: zephium_core::home::MapId,
     media: &MapMedia,
-    slot: u8,
+    node: HomeNode,
     url: tauri::Url,
 ) -> MarkClass {
     let Some((live, permit)) = permit(&host).await else {
@@ -524,6 +656,7 @@ async fn picture(
     if !live.has(map) {
         return MarkClass::Unavailable;
     }
+    let decodes = live.decodes.clone();
     drop(live);
     let read = read_raster(
         media.fetch.as_ref(),
@@ -538,9 +671,12 @@ async fn picture(
         Ok(bytes) => bytes,
         Err(reason) => return reason.into(),
     };
+    let Ok(decode) = decodes.acquire_owned().await else {
+        return MarkClass::Unavailable;
+    };
     let Some(bytes) = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        crate::raster::picture(&bytes)
+        let _permits = (permit, decode);
+        crate::raster::map_pictures(&bytes)
     })
     .await
     .ok()
@@ -550,12 +686,154 @@ async fn picture(
     let Some(live) = host.upgrade().filter(|live| live.has(map)) else {
         return MarkClass::Unavailable;
     };
-    let node = HomeNode::Place(slot);
-    if send(&live.dispatch, HomeCommand::Picture { map, node, bytes }) {
+    publish_pictures(&live, map, media, node, bytes, true, None)
+}
+
+fn publish_pictures(
+    live: &Host,
+    map: zephium_core::home::MapId,
+    media: &MapMedia,
+    node: HomeNode,
+    bytes: crate::raster::MapPictures,
+    fresh: bool,
+    colour: Option<u32>,
+) -> MarkClass {
+    let card_node = match node {
+        HomeNode::Place(i) => HomeNode::PlaceCard(i),
+        HomeNode::Destination(i) => HomeNode::DestinationCard(i),
+        _ => return MarkClass::Unavailable,
+    };
+    let Some((profile, search)) = live.maps().get(&map).map(|m| (m.profile, m.search)) else {
+        return MarkClass::Unavailable;
+    };
+    let address = |node, jpeg: &[u8]| {
+        crate::tab_previews::home_picture_url(&zephium_app::home::PictureKey {
+            profile,
+            search,
+            node,
+            revision: zephium_core::home::picture_revision(jpeg),
+        })
+    };
+    {
+        let mut marks = media.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mark = marks.entry(node).or_default();
+        if !fresh && mark.card_picture.is_some() {
+            return MarkClass::Held;
+        }
+        if mark.colour.is_none() {
+            mark.colour = colour.map(|rgb| format!("#{rgb:06x}"));
+        }
+        mark.card_picture = Some(address(card_node, &bytes.card));
+        if matches!(node, HomeNode::Destination(_)) {
+            mark.picture = Some(address(node, &bytes.node));
+        }
+    }
+    if let (HomeNode::Destination(rank), Some(store)) = (node, live.store.get().filter(|_| fresh)) {
+        let maps = live.maps();
+        if let Some(destination) = maps
+            .get(&map)
+            .filter(|m| !m.private)
+            .and_then(|m| m.folded.destination_list().get(usize::from(rank)))
+        {
+            if let Ok(key) = u64::from_str_radix(&destination.id, 16) {
+                let colour = media
+                    .marks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&node)
+                    .and_then(|m| {
+                        u32::from_str_radix(m.colour.as_deref()?.strip_prefix('#')?, 16).ok()
+                    });
+                store.queue_map_pictures(
+                    profile,
+                    key.to_be_bytes(),
+                    &bytes.node,
+                    &bytes.card,
+                    colour,
+                );
+            }
+        }
+    }
+    if send(
+        &live.dispatch,
+        HomeCommand::Picture {
+            map,
+            node: card_node,
+            bytes: bytes.card,
+        },
+    ) && send(
+        &live.dispatch,
+        HomeCommand::Picture {
+            map,
+            node,
+            bytes: bytes.node,
+        },
+    ) {
         MarkClass::Fetched
     } else {
         MarkClass::Unavailable
     }
+}
+
+pub(super) fn restore_pictures(
+    host: &Arc<Host>,
+    map: zephium_core::home::MapId,
+    destinations: &[super::wire::MapDestination],
+) {
+    let Some(store) = host.store.get().cloned() else {
+        return;
+    };
+    let Some((profile, media)) = host
+        .maps()
+        .get(&map)
+        .filter(|m| !m.private)
+        .and_then(|m| Some((m.profile, m.media.clone()?)))
+    else {
+        return;
+    };
+    let keys: Vec<_> = destinations
+        .iter()
+        .filter_map(|d| Some((d.rank, u64::from_str_radix(&d.id, 16).ok()?)))
+        .collect();
+    let weak = Arc::downgrade(host);
+    host.runtime.spawn_blocking(move || {
+        for (rank, id) in keys {
+            let Some(host) = weak.upgrade().filter(|h| h.has(map)) else {
+                return;
+            };
+            let Some(cached) = store.map_glance(profile, id.to_be_bytes()) else {
+                continue;
+            };
+            let Some((node, card)) = cached.node_picture.zip(cached.card_picture) else {
+                continue;
+            };
+            let Some(node) = store
+                .map_picture(profile, node)
+                .filter(|b| b.len() <= 28 * 1024)
+            else {
+                continue;
+            };
+            let Some(card) = store.map_picture(profile, card) else {
+                continue;
+            };
+            let still_matches = host
+                .maps()
+                .get(&map)
+                .and_then(|m| m.folded.destination_list().get(usize::from(rank)))
+                .is_some_and(|d| u64::from_str_radix(&d.id, 16) == Ok(id));
+            if still_matches {
+                publish_pictures(
+                    &host,
+                    map,
+                    &media,
+                    HomeNode::Destination(rank),
+                    crate::raster::MapPictures { node, card },
+                    false,
+                    cached.colour,
+                );
+            }
+        }
+    });
 }
 
 #[cfg(test)]

@@ -84,6 +84,7 @@ struct PendingPreview {
 
 #[derive(Default)]
 pub(super) struct TabPreviews {
+    pub(super) store: Option<Arc<zephium_store::SqliteStore>>,
     windows: HashMap<WindowId, Cache>,
     queue: VecDeque<(WindowId, ItemId, TabPreviewTiming)>,
     pending: Option<PendingPreview>,
@@ -100,6 +101,15 @@ impl TabPreviews {
         }
         self.queue.retain(|(_, id, _)| *id != tab);
         self.invalidate_capture(tab);
+    }
+    pub(super) fn clear_window(&mut self, window: WindowId) {
+        self.windows.remove(&window);
+        self.queue.retain(|(w, _, _)| *w != window);
+        for pending in self.pending.iter_mut().chain(self.abandoned.values_mut()) {
+            if pending.window == window {
+                pending.url.clear();
+            }
+        }
     }
     pub(super) fn invalidate_capture(&mut self, tab: ItemId) {
         for capture in self.pending.iter_mut().chain(self.abandoned.values_mut()) {
@@ -218,7 +228,19 @@ impl Shell {
                         && navigation.is_none_or(|generation| p.navigation == Some(generation))
                 })
             })
-            .map(|p| p.bytes.to_vec());
+            .map(|p| p.bytes.to_vec())
+            .or_else(|| {
+                if navigation.is_some()
+                    || self.incognito_profile(profile)
+                    || self.profile_deletion_quarantines(profile)
+                {
+                    return None;
+                }
+                self.tab_previews
+                    .store
+                    .as_ref()?
+                    .saved_tab_preview(profile, id, url)
+            });
         Some(zephium_core::ports::engine::TabRestoreCover {
             url: url.into(),
             title: zephium_core::item::sanitize_page_title(&tab.title),
@@ -418,6 +440,17 @@ impl Shell {
             })
         {
             if let Some(bytes) = bytes {
+                if let Some((store, profile)) = self
+                    .tab_previews
+                    .store
+                    .as_ref()
+                    .zip(self.profile_of_item(tab))
+                    .filter(|(_, p)| {
+                        !self.incognito_profile(*p) && !self.profile_deletion_quarantines(*p)
+                    })
+                {
+                    store.queue_tab_preview(profile, tab, &url, &bytes);
+                }
                 self.home_preview_taken(tab, &bytes);
                 self.tab_previews
                     .windows

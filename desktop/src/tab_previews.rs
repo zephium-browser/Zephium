@@ -22,6 +22,24 @@ pub(crate) fn home_picture_url(key: &PictureKey) -> String {
     )
 }
 
+pub(crate) fn reading_url(search: &str, id: &str, index: u16) -> String {
+    format!("{ORIGIN}/reading/{search}/{id}/{index}")
+}
+fn reading_key(path: &str) -> Option<(&str, &str, u16)> {
+    if path.len() > MAX_PATH_BYTES {
+        return None;
+    }
+    let mut fields = path.strip_prefix("/reading/")?.split('/');
+    let (search, id, index) = (fields.next()?, fields.next()?, fields.next()?);
+    let n = index.parse::<u16>().ok()?;
+    (fields.next().is_none()
+        && super::home::search_id(search).is_some()
+        && super::home::entry_id(id)
+        && n < 12
+        && n.to_string() == index)
+        .then_some((search, id, n))
+}
+
 fn revision(query: Option<&str>) -> Option<u64> {
     let version = query
         .filter(|value| value.len() <= MAX_QUERY_BYTES)?
@@ -98,6 +116,27 @@ pub(crate) fn serve(
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
+    if request.uri().path().starts_with("/reading/") {
+        if context.webview_label() != super::MAIN_LABEL
+            || *request.method() != tauri::http::Method::GET
+            || request.uri().query().is_some()
+        {
+            responder.respond(response(None));
+            return;
+        }
+        let Some((search, id, index)) = reading_key(request.uri().path()) else {
+            responder.respond(response(None));
+            return;
+        };
+        let (search, id) = (search.to_owned(), id.to_owned());
+        let app = context.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            responder.respond(response(
+                super::home::reading::image(&app, &search, &id, index).await,
+            ));
+        });
+        return;
+    }
     if let Some(key) = home_key(
         context.webview_label(),
         request.method(),
@@ -173,6 +212,21 @@ fn serve_home(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_paths_only_accept_canonical_indices_and_destination_ids() {
+        let search = SearchId(1).to_string();
+        let id = "0123456789abcdef";
+        let url = tauri::Url::parse(&reading_url(&search, id, 11)).unwrap();
+        assert_eq!(reading_key(url.path()), Some((search.as_str(), id, 11)));
+        for path in [
+            format!("/reading/{search}/{id}/12"),
+            format!("/reading/{search}/{id}/00"),
+            format!("/reading/{search}/wrong/2"),
+            format!("/reading/{search}/{id}/0/extra"),
+        ] {
+            assert!(reading_key(&path).is_none());
+        }
+    }
     #[test]
     fn only_panel_gets_canonical_preview_keys() {
         let window = 1_u64;

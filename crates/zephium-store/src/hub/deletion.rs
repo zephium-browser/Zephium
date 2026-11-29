@@ -483,7 +483,13 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
     // physical secure erasure on copy-on-write filesystems or SSD media.
     // Notes go first: if erasing them fails, the database and its journal
     // authorization remain and the whole cleanup is retried.
-    for owner in ["notes", "media", "work-frames", "desk-pictures"] {
+    for owner in [
+        "notes",
+        "media",
+        "work-frames",
+        "desk-pictures",
+        "browser-cache",
+    ] {
         remove_profile_directory(dir, profile, owner)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -567,7 +573,11 @@ fn remove_extension_profile_artifacts(dir: &Path, profile: ProfileId) -> rusqlit
 /// Renames a profile-owned content directory aside before removing it, so a
 /// partial removal is never mistaken for a live folder. Links are unlinked,
 /// never traversed, and an aliased owner directory fails closed.
-fn remove_profile_directory(dir: &Path, profile: ProfileId, owner: &str) -> std::io::Result<()> {
+pub(super) fn remove_profile_directory(
+    dir: &Path,
+    profile: ProfileId,
+    owner: &str,
+) -> std::io::Result<()> {
     let notes = dir.join(owner);
     match std::fs::symlink_metadata(&notes) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -625,6 +635,7 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM desk_agent_starts;
          DELETE FROM desk_agent_commands;
          DELETE FROM work_human_waits;
+         DELETE FROM map_glance; DELETE FROM map_robots; DELETE FROM map_site; DELETE FROM map_picture; DELETE FROM tab_preview;
          DELETE FROM desk_pictures;
          DELETE FROM desk_pages;
          DELETE FROM desk_searches;
@@ -712,7 +723,7 @@ mod tests {
     fn profile_erasure_inventory_and_purge_include_external_file_owners() {
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(71);
-        for owner in ["media", "work-frames", "desk-pictures"] {
+        for owner in ["media", "work-frames", "desk-pictures", "browser-cache"] {
             let dir = temp.path().join(owner).join(profile.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("private-content"), b"private").unwrap();
@@ -1009,6 +1020,10 @@ mod tests {
             "history_fts_idx",
             "history_usage",
             "items",
+            "map_glance",
+            "map_picture",
+            "map_robots",
+            "map_site",
             "page_favicons",
             "page_permission_catalog",
             "page_permission_grants",
@@ -1023,6 +1038,7 @@ mod tests {
             "site_zoom",
             "spaces",
             "sqlite_sequence",
+            "tab_preview",
             "task_list_receipts",
             "task_lists",
             "time_batch_receipts",
@@ -1115,6 +1131,11 @@ mod tests {
             "desk_pictures",
             "desk_fts",
             "desk_payload_usage",
+            "map_glance",
+            "map_robots",
+            "map_site",
+            "map_picture",
+            "tab_preview",
             "desk_erasure",
             "desk_erasure_works",
             "desk_fetched_cleanup",

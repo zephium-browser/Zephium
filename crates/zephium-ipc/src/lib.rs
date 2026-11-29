@@ -9,6 +9,7 @@ pub mod agent_session;
 pub mod control;
 pub mod desk;
 pub mod desk_agent;
+pub mod map;
 pub mod onboarding;
 pub mod page_assist;
 mod time;

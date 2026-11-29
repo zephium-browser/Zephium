@@ -5,9 +5,11 @@ use zephium_core::work::desk::DeskSearchBody;
 
 use super::{wire, Folded, MapChange, Targets, SLOTS};
 
-const VERSION: u8 = 1;
-const MAX_CHANGES: usize = 1 + SLOTS as usize + 1 + 1;
-const MAX_TARGETS: usize = wire::MAX_ALSO
+const VERSION: u8 = 2;
+const MAX_BODY: usize = 56 * 1024;
+const MAX_CHANGES: usize = 1 + SLOTS as usize + 1 + 1 + 21;
+const MAX_TARGETS: usize = 20 * 5
+    + wire::MAX_ALSO
     + SLOTS as usize * (1 + wire::MAX_SOCIAL + wire::MAX_SECTIONS * (1 + wire::MAX_CHILDREN));
 
 #[derive(Serialize, Deserialize)]
@@ -19,12 +21,55 @@ struct Body {
 }
 
 pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBody> {
-    let body = Body {
+    let mut body = Body {
         v: VERSION,
         changes: folded.changes(),
         targets: targets.clone(),
     };
-    DeskSearchBody::new(serde_json::to_string(&body).ok()?).ok()
+    for pass in 0..=4 {
+        let json = serde_json::to_string(&body).ok()?;
+        if json.len() <= MAX_BODY {
+            return DeskSearchBody::new(json).ok();
+        }
+        match pass {
+            0 => {
+                for change in &mut body.changes {
+                    if let MapChange::Glance { glance, .. } = change {
+                        glance.text = None;
+                    }
+                }
+            }
+            1 => {
+                for change in &mut body.changes {
+                    if let MapChange::Destinations { destinations, .. } = change {
+                        for d in destinations {
+                            d.snippet = None;
+                        }
+                    }
+                }
+            }
+            2 => {
+                for change in &mut body.changes {
+                    if let MapChange::Destinations { destinations, .. } = change {
+                        for d in destinations {
+                            for dropped in d.subpages.drain(2.min(d.subpages.len())..) {
+                                body.targets.0.retain(|(_,target,_)|!matches!(target,super::MapTarget::Sub{id,sub} if id==&d.id && sub==&dropped.id));
+                            }
+                        }
+                    }
+                }
+            }
+            3 => {
+                for change in &mut body.changes {
+                    if let MapChange::Glance { glance, .. } = change {
+                        glance.facts.truncate(3);
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
@@ -33,7 +78,7 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
         changes,
         targets,
     } = serde_json::from_str(body.as_str()).ok()?;
-    if v != VERSION
+    if !(v == 1 || (v == VERSION && body.as_str().len() <= MAX_BODY))
         || changes.is_empty()
         || changes.len() > MAX_CHANGES
         || targets.0.len() > MAX_TARGETS
@@ -41,8 +86,36 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
         return None;
     }
     let mut folded = Folded::default();
+    // The latest destination listing may have followed a glance that survived a top-up.
+    if let Some(MapChange::Destinations { destinations, .. }) = changes
+        .iter()
+        .find(|c| matches!(c, MapChange::Destinations { .. }))
+    {
+        if !changes.iter().all(|c| match c {
+            MapChange::Glance { id, .. } | MapChange::GlanceFailed { id, .. } => {
+                destinations.iter().any(|d| &d.id == id)
+            }
+            _ => true,
+        }) {
+            return None;
+        }
+        folded.destinations = changes
+            .iter()
+            .find(|c| matches!(c, MapChange::Destinations { .. }))
+            .cloned();
+    }
     for change in &changes {
-        if folded.ended() || !valid_change(change) || !folded.fold(change) {
+        if (v == 1
+            && matches!(
+                change,
+                MapChange::Destinations { .. }
+                    | MapChange::Glance { .. }
+                    | MapChange::GlanceFailed { .. }
+            ))
+            || folded.ended()
+            || !valid_change(change)
+            || !folded.fold(change)
+        {
             return None;
         }
     }
@@ -56,6 +129,13 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
     if allowed.0.len() != targets.0.len()
         || !targets.0.iter().all(|(slot, target, url)| {
             zephium_public_fetch::guard::public_https(url)
+                && match target {
+                    super::MapTarget::Destination { id } => {
+                        destination_id(url).as_ref() == Some(id)
+                    }
+                    super::MapTarget::Sub { sub, .. } => destination_id(url).as_ref() == Some(sub),
+                    _ => true,
+                }
                 && allowed
                     .0
                     .iter()
@@ -64,7 +144,238 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
     {
         return None;
     }
+    if v == 1 {
+        return upgrade(changes, targets);
+    }
     Some((folded, targets))
+}
+
+fn upgrade(changes: Vec<MapChange>, mut targets: Targets) -> Option<(Folded, Targets)> {
+    use super::MapTarget;
+    let mut upgraded = Folded::default();
+    let mut destinations = Vec::new();
+    let mut seen = HashSet::new();
+    let add = |destinations: &mut Vec<wire::MapDestination>,
+               seen: &mut HashSet<String>,
+               targets: &mut Targets,
+               slot: u8,
+               target: MapTarget,
+               title: &str,
+               host: &str,
+               kind: wire::MapKind,
+               subpages: Vec<(String, tauri::Url)>| {
+        let Some(url) = targets.get(slot, &target) else {
+            return;
+        };
+        let Some(id) = destination_id(&url) else {
+            return;
+        };
+        if !seen.insert(id.clone()) {
+            return;
+        }
+        targets
+            .0
+            .push((0, MapTarget::Destination { id: id.clone() }, url));
+        let mut subs = Vec::new();
+        for (label, url) in subpages {
+            let Some(sub) = destination_id(&url) else {
+                continue;
+            };
+            if subs.iter().any(|s: &wire::MapSub| s.id == sub) {
+                continue;
+            }
+            targets.0.push((
+                0,
+                MapTarget::Sub {
+                    id: id.clone(),
+                    sub: sub.clone(),
+                },
+                url,
+            ));
+            subs.push(wire::MapSub { id: sub, label });
+            if subs.len() == 4 {
+                break;
+            }
+        }
+        destinations.push(wire::MapDestination {
+            id,
+            rank: destinations.len() as u8,
+            kind,
+            title: title.to_owned(),
+            host: host.to_owned(),
+            site: host.to_owned(),
+            official: kind == wire::MapKind::Official,
+            snippet: None,
+            subpages: subs,
+        });
+    };
+    for change in &changes {
+        if let MapChange::Place { slot, place, .. } = change {
+            let links = place
+                .sections
+                .iter()
+                .filter_map(|e| {
+                    Some((
+                        e.label.clone(),
+                        targets.get(*slot, &MapTarget::Entry { id: e.id.clone() })?,
+                    ))
+                })
+                .collect();
+            add(
+                &mut destinations,
+                &mut seen,
+                &mut targets,
+                *slot,
+                MapTarget::Site,
+                &place.title,
+                &place.host,
+                wire::MapKind::Official,
+                links,
+            );
+        }
+    }
+    for change in &changes {
+        if let MapChange::FirstLayer { also, .. } = change {
+            for (index, row) in also.iter().enumerate() {
+                let kind = match row.kind {
+                    zephium_map_driver::wire::MapAlsoKind::Discussion => wire::MapKind::Discussion,
+                    zephium_map_driver::wire::MapAlsoKind::Video => wire::MapKind::Video,
+                    _ => wire::MapKind::Page,
+                };
+                add(
+                    &mut destinations,
+                    &mut seen,
+                    &mut targets,
+                    0,
+                    MapTarget::Also { index: index as u8 },
+                    &row.title,
+                    &row.host,
+                    kind,
+                    vec![],
+                );
+            }
+        }
+    }
+    let mut end = None;
+    for c in changes {
+        if matches!(c, MapChange::End { .. }) {
+            end = Some(c);
+        } else {
+            upgraded.fold(&c);
+        }
+    }
+    let seq = upgraded.seq().unwrap_or(0).checked_add(1)?;
+    if !destinations.is_empty() {
+        upgraded.fold(&MapChange::Destinations {
+            seq,
+            destinations,
+            more: false,
+        });
+    }
+    if let Some(MapChange::End {
+        seq,
+        outcome,
+        elapsed_ms,
+    }) = end
+    {
+        let seq = seq.max(upgraded.seq().unwrap_or(0).checked_add(1)?);
+        upgraded.fold(&MapChange::End {
+            seq,
+            outcome,
+            elapsed_ms,
+        });
+    }
+    Some((upgraded, targets))
+}
+
+fn destination_id(url: &tauri::Url) -> Option<String> {
+    let key = zephium_map::PageKey::from_url(url).ok()?;
+    let hash = key
+        .page_match()
+        .as_str()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    Some(format!("{hash:016x}"))
+}
+
+fn display_text(raw: &str, max: usize) -> bool {
+    raw.len() <= max
+        && !raw.is_empty()
+        && !raw.contains("://")
+        && !raw.split_whitespace().any(|word| {
+            let word = word.to_ascii_lowercase();
+            ["www.", "http:", "https:"]
+                .iter()
+                .any(|prefix| word.starts_with(prefix))
+        })
+        && zephium_map::clean_text(raw) == raw
+        && !raw.chars().any(char::is_control)
+        && raw.trim() == raw
+}
+
+fn valid_fact(f: &wire::MapFact) -> bool {
+    use wire::MapFact::*;
+    let currency_ok = |s: &str| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase());
+    let price = |s: &str| {
+        let (integer, fraction) = s.split_once('.').unwrap_or((s, ""));
+        !integer.is_empty()
+            && integer.len() <= 9
+            && fraction.len() <= 4
+            && !s.ends_with('.')
+            && integer
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+            && s.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    };
+    match f {
+        Price { amount, currency } => price(amount) && currency_ok(currency),
+        PriceRange {
+            low,
+            high,
+            currency,
+        } => {
+            price(low)
+                && price(high)
+                && currency_ok(currency)
+                && low.parse::<f64>().ok() <= high.parse::<f64>().ok()
+        }
+        Rating { tenths, .. } => *tenths <= 50,
+        Duration { seconds } => *seconds > 0 && *seconds <= 48 * 3600,
+        Date { date, .. } => valid_date(date),
+        Author { value } | Location { value } | Version { value } => display_text(value, 80),
+        InStock { .. } => true,
+    }
+}
+fn valid_date(s: &str) -> bool {
+    if s.len() != 10 || !s.is_ascii() || &s[4..5] != "-" || &s[7..8] != "-" {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        s[..4].parse::<u16>(),
+        s[5..7].parse::<u8>(),
+        s[8..].parse::<u8>(),
+    ) else {
+        return false;
+    };
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            28 + u8::from(
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)),
+            )
+        }
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    year >= 1990
+        && day > 0
+        && day <= days
+        && s.bytes()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
 }
 
 fn valid_text(text: &str) -> bool {
@@ -79,11 +390,42 @@ fn valid_site(site: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-fn valid_change(change: &MapChange) -> bool {
+pub(super) fn valid_change(change: &MapChange) -> bool {
     if change.seq() == 0 {
         return false;
     }
     match change {
+        MapChange::Destinations { destinations, .. } => {
+            let mut seen = HashSet::new();
+            destinations.len() <= 20
+                && destinations.iter().enumerate().all(|(index, d)| {
+                    let mut subs = HashSet::new();
+                    index == usize::from(d.rank)
+                        && super::entry_id(&d.id)
+                        && seen.insert(&d.id)
+                        && display_text(&d.title, 300)
+                        && valid_site(&d.host)
+                        && display_text(&d.site, 300)
+                        && d.snippet.as_deref().is_none_or(|s| display_text(s, 300))
+                        && d.subpages.len() <= 4
+                        && d.subpages.iter().all(|sub| {
+                            super::entry_id(&sub.id)
+                                && subs.insert(&sub.id)
+                                && display_text(&sub.label, 300)
+                        })
+                })
+        }
+        MapChange::Glance { id, glance, .. } => {
+            super::entry_id(id)
+                && [&glance.title, &glance.site, &glance.text]
+                    .into_iter()
+                    .all(|s| s.as_deref().is_none_or(|s| display_text(s, 300)))
+                && glance.author.as_deref().is_none_or(|s| display_text(s, 80))
+                && glance.published.as_deref().is_none_or(valid_date)
+                && glance.facts.len() <= 6
+                && glance.facts.iter().all(valid_fact)
+        }
+        MapChange::GlanceFailed { id, .. } => super::entry_id(id),
         MapChange::FirstLayer {
             official,
             social,
@@ -152,6 +494,144 @@ fn valid_entry<'a>(entry: &'a wire::MapEntry, seen: &mut HashSet<&'a str>) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_results_upgrade_to_stable_destinations_without_inventing_a_glance() {
+        let legacy = serde_json::json!({"v":1,"changes":[
+            {"type":"first_layer","seq":1,"official":null,"social":[],"organic":1,"also":[{"title":"Guide","host":"example.com","kind":"page"}]},
+            {"type":"end","seq":2,"outcome":{"kind":"done"},"elapsed_ms":40}],
+            "targets":[[0,{"kind":"also","index":0},"https://example.com/guide"]]});
+        let body = DeskSearchBody::new(legacy.to_string()).unwrap();
+        let (folded, targets) = decode(&body).unwrap();
+        let [dest] = folded.destination_list() else {
+            panic!("one destination")
+        };
+        assert_eq!(dest.rank, 0);
+        assert!(folded.glances.is_empty());
+        assert_eq!(
+            targets
+                .get(
+                    0,
+                    &super::super::MapTarget::Destination {
+                        id: dest.id.clone()
+                    }
+                )
+                .unwrap()
+                .path(),
+            "/guide"
+        );
+        assert!(folded.ended());
+        assert_eq!(
+            decode(&encode(&folded, &targets).unwrap()).unwrap().0,
+            folded
+        );
+    }
+
+    #[test]
+    fn latest_listing_can_follow_a_glance_and_still_restore() {
+        let uri = tauri::Url::parse("https://example.com/guide").unwrap();
+        let id = destination_id(&uri).unwrap();
+        let list = |seq| MapChange::Destinations {
+            seq,
+            more: false,
+            destinations: vec![wire::MapDestination {
+                id: id.clone(),
+                rank: 0,
+                title: "Guide".into(),
+                host: "example.com".into(),
+                site: "Example".into(),
+                kind: wire::MapKind::Article,
+                official: false,
+                snippet: None,
+                subpages: vec![],
+            }],
+        };
+        let mut folded = Folded::default();
+        assert!(folded.fold(&list(1)));
+        assert!(folded.fold(&MapChange::GlanceFailed {
+            seq: 2,
+            id: id.clone(),
+            failure: wire::MapFailure::Offline
+        }));
+        assert!(folded.fold(&list(3)));
+        let mut targets = Targets::default();
+        targets.resolve(&list(3), |_, _| Some(uri.clone()));
+        assert_eq!(
+            decode(&encode(&folded, &targets).unwrap()).unwrap().0,
+            folded
+        );
+        targets.0[0].2 = tauri::Url::parse("https://other.org/wrong").unwrap();
+        assert!(decode(&encode(&folded, &targets).unwrap()).is_none());
+    }
+    #[test]
+    fn the_body_budget_removes_lead_text_before_snippets() {
+        let mut destinations = Vec::new();
+        let mut targets = Targets::default();
+        for rank in 0..20 {
+            let url =
+                tauri::Url::parse(&format!("https://example.com/{rank}/{}", "x".repeat(1970)))
+                    .unwrap();
+            let id = destination_id(&url).unwrap();
+            targets.0.push((
+                0,
+                super::super::MapTarget::Destination { id: id.clone() },
+                url,
+            ));
+            destinations.push(wire::MapDestination {
+                id,
+                rank,
+                kind: wire::MapKind::Page,
+                title: "Guide".repeat(20),
+                host: "example.com".into(),
+                site: "Example".into(),
+                official: false,
+                snippet: Some("s".repeat(280)),
+                subpages: vec![],
+            });
+        }
+        let mut folded = Folded::default();
+        folded.fold(&MapChange::Destinations {
+            seq: 1,
+            destinations: destinations.clone(),
+            more: false,
+        });
+        for d in &destinations {
+            folded.fold(&MapChange::Glance {
+                seq: u32::from(d.rank) + 2,
+                id: d.id.clone(),
+                glance: wire::MapGlance {
+                    title: None,
+                    site: None,
+                    text: Some("x".repeat(299)),
+                    text_source: wire::MapTextSource::Lead,
+                    published: None,
+                    author: None,
+                    kind: None,
+                    facts: vec![],
+                    picture: false,
+                    readable: true,
+                },
+            });
+        }
+        let untrimmed = serde_json::to_vec(&Body {
+            v: 2,
+            changes: folded.changes(),
+            targets: targets.clone(),
+        })
+        .unwrap();
+        assert!(untrimmed.len() > MAX_BODY);
+        let body = encode(&folded, &targets).unwrap();
+        assert!(body.as_str().len() <= MAX_BODY);
+        let restored = decode(&body).unwrap().0;
+        assert!(restored
+            .glances
+            .values()
+            .all(|c| matches!(c,MapChange::Glance{glance,..} if glance.text.is_none())));
+        assert!(restored
+            .destination_list()
+            .iter()
+            .all(|d| d.snippet.is_some()));
+    }
 
     #[test]
     fn a_valid_envelope_with_a_bad_wire_body_is_refused() {

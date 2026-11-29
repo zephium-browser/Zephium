@@ -1,7 +1,7 @@
+use super::wire::MapChange;
 use serde::{Deserialize, Serialize};
 use tauri_specta::Event;
 use zephium_core::search::SearchEngine;
-use zephium_map_driver::wire::MapChange;
 
 /// The searches on Home of one profile and space, newest first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -86,6 +86,9 @@ pub(crate) struct HomeSearchV1 {
     #[serde(default)]
     #[specta(optional)]
     pub(crate) places: Option<Vec<HomeMarkV1>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) destinations: Option<std::collections::BTreeMap<String, HomeMarkV1>>,
     /// The marks of the results the map lists, by index.
     #[serde(default)]
     #[specta(optional)]
@@ -99,6 +102,12 @@ pub(crate) struct HomeMarkV1 {
     #[serde(default)]
     #[specta(optional)]
     pub(crate) icon: Option<zephium_ipc::IconRef>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) colour: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) card_picture: Option<String>,
     #[serde(default)]
     #[specta(optional)]
     pub(crate) picture: Option<String>,
@@ -184,4 +193,12 @@ impl HomeInsideAdmissionV1 {
             refusal: Some(refusal),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, Event)]
+pub(crate) struct HomeReadingV1 {
+    pub(crate) search: String,
+    pub(crate) id: String,
+    pub(crate) reading: Option<zephium_ipc::map::MapReading>,
+    pub(crate) failure: Option<zephium_ipc::map::MapFailure>,
 }

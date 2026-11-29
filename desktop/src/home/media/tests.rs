@@ -17,11 +17,9 @@ const HOSTILE: &str = "secret words https://evil.example/?q=leak \u{202e}<script
 
 fn png() -> Vec<u8> {
     let mut bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        96,
-        64,
-        image::Rgba([0, 90, 200, 255]),
-    ))
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(320, 180, |x, y| {
+        image::Rgba([x as u8, y as u8, 200, 255])
+    }))
     .write_to(
         &mut std::io::Cursor::new(&mut bytes),
         image::ImageFormat::Png,
@@ -72,6 +70,9 @@ fn a_finished_search_is_one_line_of_classes_and_counts() {
         ..ReadStats::default()
     };
     let media = MarkOutcomes {
+        destinations: 8,
+        glances: 6,
+        failed_glances: 2,
         icons: [(MarkClass::Held, 9), (MarkClass::Robots, 1)].into(),
         pictures: [(MarkClass::NoImageLink, 1), (MarkClass::Timeout, 1)].into(),
     };
@@ -83,6 +84,7 @@ fn a_finished_search_is_one_line_of_classes_and_counts() {
         " reads_dropped=callback_dropped:1 ",
         " parse_limits=node_text_bytes:1 ",
         " picture_outcomes=timeout:1,no_image_link:1 ",
+        " destinations=8 glances=6 failed_glances=2 ",
         " icon_outcomes=held:9,robots:1 ",
     ] {
         assert!(text.contains(field), "{text}");
@@ -295,6 +297,7 @@ fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
         sent.contains(&("picture", vec!["place-0".into()])),
         "{sent:?}"
     );
+    assert!(sent.contains(&("picture", vec!["place-card-0".into()])));
     assert!(rasters >= 2);
     let line = lines[0].clone();
     assert!(
@@ -330,6 +333,9 @@ fn a_read_place_wears_its_icon_and_picture_and_its_line_carries_no_words() {
             "bytes",
             "anonymous_unavailable",
             "picture_outcomes",
+            "destinations",
+            "glances",
+            "failed_glances",
             "icon_outcomes",
             "pictures",
             "icons"

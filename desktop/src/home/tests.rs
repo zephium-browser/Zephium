@@ -111,6 +111,7 @@ fn every_page_a_map_offers_is_resolved_once_and_outlives_its_driver() {
     let mut targets = Targets::default();
     let lookup = |slot: u8, target: &MapTarget| -> Option<tauri::Url> {
         let path = match target {
+            MapTarget::Destination { .. } | MapTarget::Sub { .. } => return None,
             MapTarget::Entry { id } if id == "bbbbbbbbbbbbbbbb" => return None,
             MapTarget::Entry { id } => format!("entry/{id}"),
             MapTarget::Site => "site".into(),
@@ -267,10 +268,19 @@ fn a_snapshot_names_no_address_whatever_the_pages_call_themselves() {
 }
 
 #[test]
-fn only_a_sure_place_or_a_comparison_starts_a_map() {
+fn all_searches_except_instant_answers_are_maps() {
     assert_eq!(map_kind("stripe"), Ok(MapKind::Place));
     assert_eq!(map_kind("figma versus sketch"), Ok(MapKind::Compare));
-    for words in ["how", "or stripe", "", &"x".repeat(5000)] {
+    for words in ["how", "or stripe", "best books about typography"] {
+        assert_eq!(map_kind(words), Ok(MapKind::Destinations));
+    }
+    for words in [
+        "2 + 2",
+        "example.com/path",
+        "file:///private/test",
+        "",
+        &"x".repeat(5000),
+    ] {
         assert_eq!(map_kind(words), Err(MapRefusal::NotAMap), "{words:?}");
     }
     let host = idle_host();
@@ -1216,4 +1226,44 @@ fn desk_canvas_decoder_bounds_batches_coordinates_and_exclusive_references() {
         &json!({"kind":"remove","desk":desk,"command":work,"element":work})
     ))
     .is_ok());
+}
+
+#[test]
+fn durable_site_payload_uses_relative_paths_and_refuses_private_addresses() {
+    let site = zephium_map::PlaceKey {
+        host: "example.com".into(),
+        tenant: None,
+    };
+    let body = serde_json::json!({"page":"https://example.com/folder","sections":["https://www.example.com/help"]});
+    let cached = site_memo_bytes(&site, &serde_json::to_vec(&body).unwrap(), false).unwrap();
+    assert!(!std::str::from_utf8(&cached).unwrap().contains("https://"));
+    let restored = site_memo_bytes(&site, &cached, true).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&restored).unwrap(),
+        body
+    );
+    for url in [
+        "https://example.com/path?secret",
+        "https://example.com/#token",
+        "https://other.com/path",
+        "https://user@example.com/",
+        "https://example.com:8443/",
+    ] {
+        assert!(
+            site_memo_bytes(&site, &serde_json::to_vec(url).unwrap(), false).is_none(),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn colour_ignores_transparent_pixels_and_blends_the_dominant_bin() {
+    let mut rgba = vec![0; zephium_core::icon::RGBA32_BYTES];
+    assert_eq!(crate::raster::dominant_colour(&rgba), None);
+    rgba[..12].copy_from_slice(&[41, 81, 120, 255, 43, 83, 122, 255, 250, 10, 10, 128]);
+    assert_eq!(
+        crate::raster::dominant_colour(&rgba).as_deref(),
+        Some("#2a5279")
+    );
+    assert!(crate::raster::dominant_colour(&rgba[..4]).is_none());
 }

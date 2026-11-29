@@ -334,6 +334,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
         46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
+        49 => MAX_PROFILE_V46_SCHEMA_OBJECTS + 8,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2897,6 +2898,10 @@ pub static PROFILE: &[Migration] = &[
         },
     },
     crate::hub::agent_sessions::STARTUP_DRAFT,
+    Migration {
+        version: 49,
+        up: |tx| tx.execute_batch(include_str!("map_cache_v49.sql")),
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
