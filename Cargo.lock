@@ -7714,7 +7714,23 @@ dependencies = [
 name = "zephium-control"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "futures-util",
+ "getrandom 0.3.4",
+ "libc",
+ "rmcp",
+ "schemars 1.2.1",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,0 +1,229 @@
+use crate::{
+    auth::Token,
+    ports::ClientRegistry,
+    transport::{native, Discovery},
+    wire::{self, Error},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use ulid::Ulid;
+#[derive(Clone)]
+pub struct ControlFiles {
+    dir: PathBuf,
+    index_lock: Arc<Mutex<()>>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantFile {
+    pub client: String,
+    pub token: Token,
+}
+type Index = BTreeMap<String, String>;
+
+fn valid_id(id: &str) -> Result<(), Error> {
+    if Ulid::from_string(id).is_ok() && id.len() == 26 {
+        Ok(())
+    } else {
+        Err(Error::Invalid)
+    }
+}
+fn read(path: &Path, max: usize) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    native::file(path, false)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > max {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(buf)
+}
+fn atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    let tmp = path.with_file_name(format!(".{}.tmp", Ulid::new()));
+    let mut f = native::file(&tmp, true)?;
+    let result = (|| {
+        f.write_all(content)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+impl ControlFiles {
+    pub fn open(dir: PathBuf, create: bool) -> io::Result<Self> {
+        if !dir.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        native::directory(&dir, create)?;
+        Ok(Self {
+            dir,
+            index_lock: Default::default(),
+        })
+    }
+    fn child(&self, name: &str, create: bool) -> Result<PathBuf, Error> {
+        native::directory(&self.dir, false).map_err(|_| Error::Unauthorized)?;
+        let p = self.dir.join(name);
+        native::directory(&p, create).map_err(|_| Error::Unavailable)?;
+        Ok(p)
+    }
+    pub fn discovery(&self) -> io::Result<Discovery> {
+        native::directory(&self.dir, false)?;
+        Ok(serde_json::from_slice(&read(
+            &self.dir.join("endpoint.json"),
+            wire::REQUEST_BYTES,
+        )?)?)
+    }
+    pub(crate) fn publish(&self, d: &Discovery) -> io::Result<()> {
+        atomic(
+            &self.dir.join("endpoint.json"),
+            &wire::encode(d, wire::REQUEST_BYTES).map_err(io::Error::other)?,
+        )
+    }
+    pub(crate) fn unpublish(&self) {
+        let _ = fs::remove_file(self.dir.join("endpoint.json"));
+    }
+    pub fn read_grant(&self, path: &Path) -> Result<GrantFile, Error> {
+        let parent = self.child("grants", false)?;
+        if path.parent() != Some(&parent) {
+            return Err(Error::Unauthorized);
+        }
+        let id = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(Error::Invalid)?;
+        valid_id(id)?;
+        let grant: GrantFile =
+            serde_json::from_slice(&read(path, 512).map_err(|_| Error::Unauthorized)?)
+                .map_err(|_| Error::Unauthorized)?;
+        if grant.client != id {
+            return Err(Error::Unauthorized);
+        }
+        Ok(grant)
+    }
+    pub(crate) fn write_grant(&self, grant: &GrantFile) -> Result<PathBuf, Error> {
+        valid_id(&grant.client)?;
+        let path = self.child("grants", true)?.join(&grant.client);
+        atomic(&path, &wire::encode(grant, 512)?).map_err(|_| Error::Unavailable)?;
+        Ok(path)
+    }
+    pub(crate) fn delete_grant(&self, id: &str) -> Result<(), Error> {
+        valid_id(id)?;
+        let Some(path) = self.existing_child("grants")? else {
+            return Ok(());
+        };
+        remove(&path.join(id))
+    }
+    fn index(path: &Path) -> Result<Index, Error> {
+        match read(&path.join("index.json"), wire::REQUEST_BYTES) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Invalid),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Index::new()),
+            Err(_) => Err(Error::Unauthorized),
+        }
+    }
+    pub fn key(name: Option<&str>, profile: &str) -> String {
+        match name {
+            None => format!("cli:{profile}"),
+            Some(name) => {
+                let slug = name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_lowercase()
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect::<String>();
+                format!("mcp:{slug}:{profile}")
+            }
+        }
+    }
+    fn existing_child(&self, name: &str) -> Result<Option<PathBuf>, Error> {
+        native::directory(&self.dir, false).map_err(|_| Error::Unauthorized)?;
+        let path = self.dir.join(name);
+        match native::directory(&path, false) {
+            Ok(()) => Ok(Some(path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Error::Unauthorized),
+        }
+    }
+    pub fn paired_token(&self, key: &str) -> Result<Option<Token>, Error> {
+        let Some(path) = self.existing_child("tokens")? else {
+            return Ok(None);
+        };
+        let Some(id) = Self::index(&path)?.remove(key) else {
+            return Ok(None);
+        };
+        self.token_by_id(&id)
+    }
+    pub(crate) fn token_by_id(&self, id: &str) -> Result<Option<Token>, Error> {
+        valid_id(id)?;
+        let path = self.child("tokens", false)?;
+        let bytes = match read(&path.join(id), 57) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Error::Unauthorized),
+        };
+        String::from_utf8(bytes)
+            .map_err(|_| Error::Unauthorized)?
+            .try_into()
+            .map(Some)
+    }
+    pub(crate) fn write_token(
+        &self,
+        registry: &dyn ClientRegistry,
+        key: String,
+        id: &str,
+        token: &Token,
+    ) -> Result<(), Error> {
+        valid_id(id)?;
+        let _guard = self.index_lock.lock().unwrap();
+        let path = self.child("tokens", true)?;
+        let mut index = Self::index(&path)?;
+        if let Some(old) = index.get(&key) {
+            valid_id(old)?;
+            if registry.is_registered(old)? {
+                return Err(Error::Conflict);
+            }
+            remove(&path.join(old))?;
+        }
+        index.insert(key, id.to_owned());
+        let bytes = wire::encode(&index, wire::REQUEST_BYTES)?;
+        let dest = path.join(id);
+        atomic(&dest, token.bytes()).map_err(|_| Error::Unavailable)?;
+        if atomic(&path.join("index.json"), &bytes).is_err() {
+            let _ = remove(&dest);
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+    pub fn delete_token(&self, id: &str) -> Result<(), Error> {
+        valid_id(id)?;
+        let _guard = self.index_lock.lock().unwrap();
+        let Some(path) = self.existing_child("tokens")? else {
+            return Ok(());
+        };
+        remove(&path.join(id))?;
+        let mut index = Self::index(&path)?;
+        index.retain(|_, v| v != id);
+        atomic(
+            &path.join("index.json"),
+            &wire::encode(&index, wire::REQUEST_BYTES)?,
+        )
+        .map_err(|_| Error::Unavailable)
+    }
+}
+fn remove(path: &Path) -> Result<(), Error> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r.map_err(|_| Error::Unavailable),
+    }
+}
