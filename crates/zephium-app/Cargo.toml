@@ -23,6 +23,8 @@ macos-page-permission-prompts = []
 
 [dependencies]
 zephium-agents.workspace = true
+zephium-github.workspace = true
+rusqlite.workspace = true
 socket2 = { version = "=0.6.5", optional = true }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream"], optional = true }
 serde = { workspace = true, optional = true }
@@ -68,6 +70,8 @@ windows-core = "0.61"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
+async-trait = "=0.1.89"
+zeroize = "=1.9.2"
 zephium-control = { workspace = true, features = ["test-support"] }
 zephium-agent-model-catalog.workspace = true
 zephium-credentials.workspace = true
