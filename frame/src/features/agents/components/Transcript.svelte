@@ -152,7 +152,7 @@
     {:else if !ids.length && !transcript.error}
       <p class="empty">{m.agent_no_messages()}</p>
     {/if}
-    {#if ids.length}
+    {#if ids.length && (transcript.cursor || transcript.hasEarlierHistory)}
       <div class="history">
         {#if transcript.cursor}
           <button type="button" disabled={transcript.paging} onclick={() => void older()}>
@@ -162,6 +162,8 @@
           <span>{m.agent_history({ provider })}</span>
         {/if}
       </div>
+    {/if}
+    {#if ids.length}
       <div class="rows">
         <div style:block-size={`${slice.before}px`} aria-hidden="true"></div>
         {#each visible as id, index (id)}

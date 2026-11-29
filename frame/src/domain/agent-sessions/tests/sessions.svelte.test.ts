@@ -121,6 +121,7 @@ test("merges focus and history by full sequence and revision, and settles reques
     await opened.older();
     expect(items).toHaveBeenCalledExactlyOnceWith(agentSession.session, oldItem.seq, 100);
     expect(transcript.ids).toEqual(["item-2", oldItem.id]);
+    expect(transcript.hasEarlierHistory).toBe(true);
     receive({
       kind: "item",
       value: {
@@ -151,6 +152,25 @@ test("merges focus and history by full sequence and revision, and settles reques
     await vi.waitFor(() => expect(focus).toHaveBeenLastCalledWith(null, expect.any(Function)));
     receive({ kind: "item", value: agentItem(100, { kind: "agent", markdown: "late" }) });
     expect(transcript.items.has("item-100")).toBe(false);
+  } finally {
+    opened.close();
+    dispose();
+  }
+});
+
+test("only admitted sequence numbers count as evidence of earlier history", async () => {
+  const first = agentItem(1, { kind: "agent", markdown: "First reply" });
+  const focus = vi.fn<AgentTransport["focus"]>(async (session) => ({
+    items: session ? [first, { ...first, id: "invalid", seq: "001" }] : [],
+    cursor: null,
+  }));
+  const { dispose } = connect({ focus });
+  const opened = openAgentTranscript(agentSession.session);
+  try {
+    expect(opened.transcript.hasEarlierHistory).toBe(false);
+    await vi.waitFor(() => expect(opened.transcript.loading).toBe(false));
+    expect(opened.transcript.ids).toEqual([first.id]);
+    expect(opened.transcript.hasEarlierHistory).toBe(false);
   } finally {
     opened.close();
     dispose();

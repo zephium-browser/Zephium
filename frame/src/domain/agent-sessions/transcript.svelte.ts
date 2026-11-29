@@ -46,6 +46,12 @@ class Transcript {
   error = $state<AgentRefusalV1 | null>(null);
   state = $state.raw<AgentStateV1 | null>(null);
 
+  get hasEarlierHistory() {
+    const first = this.ids[0];
+    const seq = first === undefined ? undefined : this.items.get(first)?.seq;
+    return !this.loading && !this.error && seq !== undefined && seq !== "0" && seq !== "1";
+  }
+
   merge(items: AgentItemV1[]) {
     let changed = false;
     for (const item of items) {
