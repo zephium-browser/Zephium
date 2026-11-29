@@ -82,6 +82,38 @@ struct Weight {
     chars: usize,
 }
 
+pub(crate) fn boilerplate(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let promo = lower.len() <= 240
+        && [
+            "black friday savings",
+            "save $",
+            "save up to ",
+            "sign up for our newsletter",
+            "subscribe to our newsletter",
+            "limited time offer",
+            "free shipping on ",
+        ]
+        .iter()
+        .any(|s| lower.starts_with(s));
+    promo
+        || crate::results::CONSENT.iter().any(|&phrase| match phrase {
+            "cookie" | "consent" => lower.trim() == phrase,
+            _ => lower.contains(phrase),
+        })
+        || [
+            "cookie settings",
+            "cookie preferences",
+            "manage cookies",
+            "manage your consent",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+        || crate::results::CHALLENGE
+            .iter()
+            .any(|word| lower.contains(word))
+}
+
 pub(crate) struct Content {
     keep: Vec<bool>,
     pub chars: usize,
@@ -111,23 +143,7 @@ impl Content {
                         }
                 );
             let allowed = n.parent_index().is_none_or(|p| keep[p]) && !excluded;
-            let lower = n.text.to_ascii_lowercase();
-            let consent = crate::results::CONSENT.iter().any(|&phrase| match phrase {
-                "cookie" | "consent" => lower.trim() == phrase,
-                _ => lower.contains(phrase),
-            }) || [
-                "cookie settings",
-                "cookie preferences",
-                "manage cookies",
-                "manage your consent",
-            ]
-            .iter()
-            .any(|phrase| lower.contains(phrase));
-            let allowed = allowed
-                && !consent
-                && !crate::results::CHALLENGE
-                    .iter()
-                    .any(|word| lower.contains(word));
+            let allowed = allowed && !boilerplate(&n.text);
             keep.push(allowed);
             if !allowed {
                 continue;

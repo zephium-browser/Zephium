@@ -129,11 +129,67 @@ fn reading_threshold_counts_unicode_characters() {
 fn a_cookie_recipe_is_prose_while_consent_controls_are_excluded() {
     let recipe = "Mix the cookie dough before baking. ".repeat(22);
     let r = read(&format!(
-        "<main><p>Manage cookies for this site.</p><p>{recipe}</p></main>"
+        "<main><p>Manage cookies for this site.</p><div class='cookie-recipe'><p>{recipe}</p></div></main>"
     ))
     .unwrap();
     assert_eq!(r.blocks.len(), 1);
     assert!(
         matches!(&r.blocks[0], Block::Paragraph(runs) if runs[0].text.contains("cookie dough"))
     );
+}
+
+#[test]
+fn retail_chrome_is_removed_before_styled_runs_and_reading_targets_are_built() {
+    let fixture = include_str!("fixtures/standing-desk.html");
+    let r = read(&fixture.replace("</main>", &format!("<p>{}</p></main>", paragraph()))).unwrap();
+    let Block::Paragraph(runs) = &r.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        "A standing desk (sit–stand) adjusts in height as needed, so the same surface can serve both sitting and standing work."
+    );
+    assert_eq!(
+        r.image(r.lead_picture.unwrap()).unwrap().path(),
+        "/desk.jpg"
+    );
+    assert!(r.published.is_none());
+    assert!(r.image(1).is_none());
+    let text = format!("{:?}", r.blocks);
+    for dropped in [
+        "Black Friday",
+        "citations",
+        "Related pages",
+        "Subscribe",
+        "Print options",
+        "Catalog housekeeping",
+        "[edit]",
+    ] {
+        assert!(!text.contains(dropped));
+    }
+    let fake = format!(
+        "<main><div role='note'><p>{}</p></div><div class='ambox'><p>{}</p></div></main>",
+        paragraph(),
+        paragraph()
+    );
+    assert!(read(&fake).is_none());
+}
+
+#[test]
+fn punctuation_across_inline_boundaries_preserves_styles_links_and_verbatim_code() {
+    let r = read(&format!("<main><p>One <em>,</em> two ; three : four <strong>!</strong> ( <a href='/five'>five</a> ) ? six .</p><p>{}</p><pre>(  keep  )</pre></main>", paragraph())).unwrap();
+    let Block::Paragraph(runs) = &r.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(
+        runs.iter().map(|run| run.text.as_str()).collect::<String>(),
+        "One, two; three: four! (five)? six."
+    );
+    assert!(runs.iter().any(|r| r.emphasis && r.text == ","));
+    assert!(runs.iter().any(|r| r.strong && r.text == "!"));
+    assert!(runs.iter().any(|r| r.link.is_some() && r.text == "five"));
+    assert!(r
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::Code {text,..} if text == "(  keep  )")));
 }

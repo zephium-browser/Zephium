@@ -44,6 +44,8 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "hreflang",
     "lang",
     "download",
+    "srcset",
+    "sizes",
 ];
 const ATTRIBUTES_PER_ELEMENT_BUDGET: usize = 4;
 
@@ -292,6 +294,11 @@ impl Arena {
             let Some(key) = ATTRIBUTE_NAMES.iter().position(|&k| k == name) else {
                 continue;
             };
+            if (name == "srcset" && (!self.limits.article_content || self.node(id).tag() != "img"))
+                || (name == "sizes" && self.node(id).tag() != "link")
+            {
+                continue;
+            }
             if name == "src"
                 && attr
                     .value
@@ -405,7 +412,9 @@ impl Arena {
             self.lifted = true;
             self.truncations.insert(Truncation::ArenaDepth);
             let lifted = self.node(parent);
-            hidden |= super::hidden(&lifted) || no_text;
+            hidden |= super::hidden(&lifted)
+                || no_text
+                || self.limits.article_content && super::chrome(&lifted);
             let marks = super::marks(&lifted);
             for mark in [Marks::GENERATED, Marks::SPONSORED] {
                 if marks.has(mark) {

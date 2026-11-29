@@ -3,6 +3,7 @@ use arena::NodeRef;
 use std::borrow::Cow;
 mod arena;
 mod decode;
+mod picture;
 mod sink;
 
 const GENERIC_TEXT_CHILDREN: usize = 8;
@@ -83,6 +84,82 @@ fn hidden(n: &NodeRef) -> bool {
         || tag_is(n, "input")
             && n.attr("type")
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
+}
+
+fn chrome(n: &NodeRef) -> bool {
+    n.attr("role").is_some_and(|v| {
+        v.split_ascii_whitespace()
+            .any(|t| t.eq_ignore_ascii_case("note"))
+    }) || ["class", "id"]
+        .into_iter()
+        .filter_map(|a| n.attr(a))
+        .flat_map(str::split_ascii_whitespace)
+        .any(|token| {
+            matches!(
+                token,
+                "ambox" | "hatnote" | "mw-editsection" | "navbox" | "metadata" | "noprint"
+            ) || banner_token(token)
+        })
+}
+
+fn banner_token(token: &str) -> bool {
+    const SUBJECT: &[&str] = &["cookie", "cookies", "consent", "promo", "newsletter"];
+    const WIDGET: &[&str] = &[
+        "banner",
+        "bar",
+        "dialog",
+        "modal",
+        "notice",
+        "overlay",
+        "popup",
+        "message",
+        "signup",
+        "form",
+        "wrapper",
+        "container",
+        "preferences",
+        "consent",
+    ];
+    let parts = token.split(['-', '_']);
+    let has = |words: &[&str]| {
+        parts
+            .clone()
+            .any(|part| words.iter().any(|w| part.eq_ignore_ascii_case(w)))
+    };
+    token.starts_with("onetrust-")
+        || token.eq_ignore_ascii_case("CybotCookiebotDialog")
+        || SUBJECT.iter().any(|word| token.eq_ignore_ascii_case(word))
+        || (has(SUBJECT) && has(WIDGET))
+        || [
+            "cookiebanner",
+            "consentbanner",
+            "promobanner",
+            "newsletterbanner",
+            "cookieconsent",
+        ]
+        .iter()
+        .any(|word| token.eq_ignore_ascii_case(word))
+}
+
+fn prose_space(prev: &str, next: char) -> bool {
+    !prev.ends_with('(') && !matches!(next, '.' | ',' | ';' | ':' | '!' | '?' | ')')
+}
+
+fn icon_size(n: &NodeRef, touch: bool) -> u32 {
+    if !touch || n.clipped("sizes") {
+        return 0;
+    }
+    n.attr("sizes")
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .take(16)
+        .filter_map(|size| {
+            let (w, h) = size.split_once(['x', 'X'])?;
+            let w = w.parse::<u32>().ok()?;
+            (w == h.parse::<u32>().ok()?).then_some(w)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn excluded(marks: Marks) -> bool {
@@ -200,6 +277,13 @@ impl DocBuilder {
         text.to_owned()
     }
 
+    fn head_description(&mut self, raw: &str) -> Option<String> {
+        let text =
+            self.words_with_room(raw.chars(), 1024.min(self.limits.node_text_bytes as usize));
+        self.text_bytes += text.len();
+        crate::shown(&text, 1024)
+    }
+
     fn head_element(&mut self, node: &NodeRef, base: &Url) {
         let limit = self.limits.node_text_bytes as usize;
         if node.loss() {
@@ -306,6 +390,7 @@ impl DocBuilder {
             }
             "meta" => {
                 self.head_image(node, base);
+                self.publication_meta(node, "content");
                 let name = node
                     .attr("property")
                     .or_else(|| node.attr("name"))
@@ -316,23 +401,16 @@ impl DocBuilder {
 
                 match name.to_ascii_lowercase().as_str() {
                     "description" if !self.meta_description => {
-                        if let Some(text) =
-                            crate::shown(&self.head_text(raw, limit.min(1024)), 1024)
-                        {
+                        if let Some(text) = self.head_description(raw) {
                             self.doc.head.description = Some(text);
                             self.meta_description = true;
                         }
                     }
                     "og:description" if self.doc.head.description.is_none() => {
-                        self.doc.head.description =
-                            crate::shown(&self.head_text(raw, limit.min(1024)), 1024)
+                        self.doc.head.description = self.head_description(raw)
                     }
                     "og:type" if self.doc.head.kind.is_none() => {
                         self.doc.head.kind = crate::shown(&self.head_text(raw, limit.min(80)), 80)
-                    }
-                    "article:published_time" if self.doc.head.published.is_none() => {
-                        self.doc.head.published =
-                            crate::shown(&self.head_text(raw, limit.min(80)), 80)
                     }
                     "og:video" | "og:video:url" | "og:video:secure_url" => {
                         self.doc.head.video |= !raw.trim().is_empty()
@@ -350,6 +428,35 @@ impl DocBuilder {
         }
     }
 
+    fn publication_meta(&mut self, n: &NodeRef, attr: &str) {
+        let field = n
+            .attr("itemprop")
+            .or_else(|| n.attr("property"))
+            .unwrap_or_default();
+        let published = field.eq_ignore_ascii_case("datePublished")
+            || field.eq_ignore_ascii_case("article:published_time");
+        let modified = field.eq_ignore_ascii_case("dateModified")
+            || field.eq_ignore_ascii_case("article:modified_time");
+        if !(published && self.doc.head.published.is_none()
+            || modified && self.doc.head.modified.is_none())
+            || n.clipped(attr)
+        {
+            return;
+        }
+        let Some(raw) = n.attr(attr).filter(|s| s.len() <= 80) else {
+            return;
+        };
+        let text = self.head_text(raw, 80.min(self.limits.node_text_bytes as usize));
+        if text.len() == raw.len() {
+            let value = crate::shown(&text, 80);
+            if published {
+                self.doc.head.published = value;
+            } else {
+                self.doc.head.modified = value;
+            }
+        }
+    }
+
     /// An address the head names, resolved without touching the page's
     /// truncation or text budget: HTTPS only, never clipped, never data.
     fn head_address(&self, node: &NodeRef, attr: &str, base: &Url) -> Option<Url> {
@@ -358,13 +465,12 @@ impl DocBuilder {
             return None;
         }
         let url = base.join(raw).ok()?;
-        (url.scheme() == "https" && check_url(&url, self.limits.url_bytes as usize).is_ok())
-            .then_some(url)
+        (url.scheme() == "https"
+            && check_url(&url, self.limits.url_bytes as usize).is_ok()
+            && (!self.limits.article_content || crate::destinations::target_key(&url).is_some()))
+        .then_some(url)
     }
 
-    /// Keeps the best raster icon: a touch icon before a plain one, the
-    /// first of each. Declared sizes are not among the attributes the
-    /// bounded tree keeps, so they cannot rank.
     fn head_icon(&mut self, node: &NodeRef, base: &Url, touch: bool) {
         let svg = node
             .attr("type")
@@ -374,11 +480,13 @@ impl DocBuilder {
                     .next()
                     .is_some_and(|path| path.trim().to_ascii_lowercase().ends_with(".svg"))
             });
-        if svg || self.icon_rank.is_some_and(|held| held || !touch) {
+        let side = icon_size(node, touch);
+        let rank = (touch, side);
+        if svg || self.icon_rank.is_some_and(|held| held >= rank) {
             return;
         }
         if let Some(url) = self.head_address(node, "href", base) {
-            self.icon_rank = Some(touch);
+            self.icon_rank = Some(rank);
             self.doc.head.icon = Some(url);
         }
     }
@@ -388,13 +496,12 @@ impl DocBuilder {
             node.attr(attr)
                 .is_some_and(|value| names.iter().any(|name| value.eq_ignore_ascii_case(name)))
         };
-        let og = named(
-            "property",
-            &["og:image", "og:image:url", "og:image:secure_url"],
-        );
+        let og = named("property", &["og:image", "og:image:url"]);
         let twitter = named("name", &["twitter:image", "twitter:image:src"])
             || named("property", &["twitter:image"]);
         if og {
+            self.head_image_candidate(node, "content", base, 4);
+        } else if named("property", &["og:image:secure_url"]) {
             self.head_image_candidate(node, "content", base, 3);
         } else if twitter {
             self.head_image_candidate(node, "content", base, 2);
@@ -420,7 +527,14 @@ impl DocBuilder {
             - node.text.len()
             - node.name.len()
             - node.element_id.as_deref().map_or(0, str::len);
-        let separator = !verbatim && gap && !node.text.is_empty();
+        let separator = !verbatim
+            && gap
+            && !node.text.is_empty()
+            && (!self.limits.article_content
+                || raw
+                    .chars()
+                    .next()
+                    .is_some_and(|c| prose_space(&node.text, c)));
         let cap = room.min(self.limits.text_bytes as usize - self.text_bytes);
         let extra = usize::from(separator);
         let end = raw.floor_char_boundary(cap.saturating_sub(extra));
@@ -450,6 +564,7 @@ impl DocBuilder {
                 gap = !out.is_empty();
                 continue;
             }
+            gap &= !self.limits.article_content || prose_space(&out, c);
             if out.len() + usize::from(gap) + c.len_utf8() > cap {
                 self.record_text_truncation(room);
                 break;
@@ -543,7 +658,7 @@ impl DocBuilder {
             let marks = self.doc.nodes[at].marks;
             if marks.has(Marks::ANCILLARY)
                 || excluded(marks)
-                || self.limits.reading_runs
+                || self.limits.article_content
                     && matches!(
                         self.doc.nodes[at].role,
                         Role::Dialog
@@ -726,6 +841,9 @@ impl DocBuilder {
                 self.record_truncation(Truncation::Depth);
                 continue;
             }
+            if self.limits.article_content && chrome(&n) {
+                continue;
+            }
             if tag_is(&n, "script")
                 && !hidden(&n)
                 && !excluded(marks(&n))
@@ -760,20 +878,18 @@ impl DocBuilder {
             }
             let mut node_marks = marks(&n);
             node_marks.insert(n.lifted_marks());
-            if n.tag() == "time"
+            if matches!(n.tag(), "meta" | "time")
                 && !excluded(node_marks)
-                && self.doc.head.published.is_none()
-                && !n.clipped("datetime")
-                && parent.is_some_and(|p| {
-                    crate::ancestors(&self.doc.nodes, p).any(|i| {
-                        self.doc.nodes[i].role
-                            == Role::Landmark {
-                                landmark: Some(Landmark::Main),
-                            }
-                    }) && crate::visible(&self.doc.nodes, p)
-                })
+                && parent.is_none_or(|p| crate::visible(&self.doc.nodes, p))
             {
-                self.doc.head.published = n.attr("datetime").and_then(|s| crate::shown(s, 80));
+                self.publication_meta(
+                    &n,
+                    if n.tag() == "time" {
+                        "datetime"
+                    } else {
+                        "content"
+                    },
+                );
             }
             if verbatim && tag_is(&n, "br") && !excluded(node_marks) {
                 self.capture_text(parent, "\n", true, level, style)?;
@@ -829,7 +945,15 @@ impl DocBuilder {
                     node.destination = self.resolve(&n, "href", base);
                 }
                 if role == Role::Image {
-                    node.image_source = self.resolve(&n, "src", base);
+                    if self.limits.article_content {
+                        let (source, large) = picture::image(self, &n, base);
+                        node.image_source = source;
+                        if large {
+                            node.marks.insert(Marks::LARGE_IMAGE);
+                        }
+                    } else {
+                        node.image_source = self.resolve(&n, "src", base);
+                    }
                 }
                 let name = n
                     .attr("aria-label")

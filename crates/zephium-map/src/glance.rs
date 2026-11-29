@@ -1,6 +1,6 @@
 use crate::{
     destinations::{target_key, Kind},
-    doc::Role,
+    doc::{Marks, Role},
     linked::{objects, typed},
     reading::Content,
     Doc,
@@ -256,6 +256,37 @@ fn label(v: &Value) -> Option<String> {
     crate::shown(v.as_str().or_else(|| v["name"].as_str())?, 80)
 }
 
+fn linked_picture(field: &Value, page: &Url) -> Option<Url> {
+    let items = field
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(field));
+    for item in items {
+        for raw in [
+            item.as_str(),
+            item["url"].as_str(),
+            item["contentUrl"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        {
+            if raw.is_empty()
+                || raw.len() > crate::key::MAX_URL_BYTES
+                || raw.chars().any(char::is_control)
+            {
+                continue;
+            }
+            if let Ok(url) = page.join(raw) {
+                if target_key(&url).is_some() {
+                    return Some(url);
+                }
+            }
+        }
+    }
+    None
+}
+
 impl Glance {
     fn add(&mut self, fact: Option<Fact>) {
         if let Some(fact) = fact {
@@ -265,7 +296,7 @@ impl Glance {
         }
     }
 
-    fn object(&mut self, v: &Value, page: &Url, now: u64) {
+    fn object(&mut self, v: &Value, page: &Url, now: u64, modified: &mut Option<Date>) {
         let article = ["Article", "NewsArticle", "BlogPosting"]
             .iter()
             .any(|t| typed(v, t));
@@ -276,7 +307,14 @@ impl Glance {
         let event = typed(v, "Event");
         let place = typed(v, "LocalBusiness") || typed(v, "Place");
         let book = typed(v, "Book");
-        if !(article || video || product || software || recipe || event || place || book) {
+        if self.picture.is_none() {
+            self.picture = ["image", "thumbnailUrl"]
+                .iter()
+                .find_map(|&field| linked_picture(&v[field], page));
+        }
+        let webpage = typed(v, "WebPage");
+        if !(article || video || product || software || recipe || event || place || book || webpage)
+        {
             return;
         }
         let mut priced = false;
@@ -324,23 +362,18 @@ impl Glance {
             }
             self.add(author.map(Fact::Author));
         }
-        if article || video || recipe || book {
-            self.published = self.published.take().or_else(|| {
-                date(
-                    v[if video { "uploadDate" } else { "datePublished" }].as_str()?,
-                    false,
-                    now,
-                )
-            });
-            self.add(
-                v["dateModified"]
-                    .as_str()
-                    .and_then(|s| date(s, false, now))
-                    .map(|date| Fact::Date {
-                        which: DateFact::Updated,
-                        date,
-                    }),
-            );
+        if article || video || recipe || book || product || webpage {
+            self.published = self
+                .published
+                .take()
+                .or_else(|| date(v["datePublished"].as_str()?, false, now));
+            if let Some(date) = v["dateModified"].as_str().and_then(|s| date(s, false, now)) {
+                modified.get_or_insert_with(|| date.clone());
+                self.add(Some(Fact::Date {
+                    which: DateFact::Updated,
+                    date,
+                }));
+            }
         }
         if event {
             self.add(
@@ -378,21 +411,6 @@ impl Glance {
             None
         };
         self.kind = self.kind.or(kind);
-        if self.picture.is_none() {
-            self.picture = ["image", "thumbnailUrl"].into_iter().find_map(|field| {
-                let item = &v[field];
-                let item = item.as_array().and_then(|a| a.first()).unwrap_or(item);
-                let raw = item
-                    .as_str()
-                    .or_else(|| item["url"].as_str())
-                    .or_else(|| item["contentUrl"].as_str())?;
-                if raw.is_empty() || raw.len() > crate::key::MAX_URL_BYTES {
-                    return None;
-                }
-                let url = page.join(raw).ok()?;
-                target_key(&url).map(|_| url)
-            });
-        }
     }
 }
 
@@ -410,20 +428,21 @@ pub fn glance_at(doc: &Doc, now: u64) -> Glance {
 }
 pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
     let head = doc.head();
-    let mut text = head
-        .description
-        .as_deref()
-        .and_then(|s| crate::shown(s, 300));
-    let text_source = if text.is_some() {
-        TextSource::Description
-    } else {
-        text = content.iter(doc).find_map(|(_, n)| {
-            (n.role == Role::Paragraph && n.text.chars().count() >= 80)
-                .then(|| crate::shown(&n.text, 300))
-                .flatten()
-        });
-        TextSource::Lead
-    };
+    let lead = content.iter(doc).find_map(|(_, n)| {
+        (n.role == Role::Paragraph && n.text.chars().nth(79).is_some())
+            .then(|| crate::shown(&n.text, 300))
+            .flatten()
+    });
+    let mut text_source = TextSource::Lead;
+    let text = lead.or_else(|| {
+        let text = head
+            .description
+            .as_deref()
+            .filter(|s| !crate::reading::boilerplate(s))
+            .and_then(|s| crate::shown(s, 300))?;
+        text_source = TextSource::Description;
+        Some(text)
+    });
     let mut glance = Glance {
         title: crate::shown(&head.title, 300).or_else(|| {
             content.iter(doc).find_map(|(_, n)| {
@@ -452,7 +471,22 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
             .cloned(),
         readable: content.chars >= 600 && !crate::site::challenge(doc),
     };
-    objects(head, |obj| glance.object(obj, doc.page(), now));
+    let mut modified = head.modified.as_deref().and_then(|s| date(s, false, now));
+    glance.add(modified.clone().map(|date| Fact::Date {
+        which: DateFact::Updated,
+        date,
+    }));
+    objects(head, |obj| {
+        glance.object(obj, doc.page(), now, &mut modified)
+    });
+    if glance.picture.is_none() {
+        glance.picture = content
+            .iter(doc)
+            .filter(|(_, n)| n.marks.has(Marks::LARGE_IMAGE))
+            .filter_map(|(_, n)| n.image_source.as_ref())
+            .find(|url| target_key(url).is_some())
+            .cloned();
+    }
     if glance.kind.is_none() {
         glance.kind = if head.video {
             Some(Kind::Video)
@@ -470,5 +504,6 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
         which: DateFact::Published,
         date,
     }));
+    glance.published = glance.published.or(modified);
     glance
 }
