@@ -85,9 +85,9 @@ test("Time grows into a sheet over the main view, and Escape folds it before it 
   expect(tools.activeTool()).toBeNull();
 });
 
-test("only Time becomes a sheet", async () => {
+test("only Time and History become a sheet", async () => {
   await render(ToolPanelHost);
-  tools.open("history");
+  tools.open("bookmarks");
   await expect.poll(() => panel()).not.toBeNull();
   panel()!.focus();
   await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
@@ -106,12 +106,33 @@ test("focus goes to the tool's first control, and back to what opened it on clos
   await expect.element(screen.getByRole("textbox", { name: "bookmarks field" })).toHaveFocus();
 
   await userEvent.keyboard("{Escape}");
-  expect(document.activeElement).not.toBeInstanceOf(HTMLInputElement);
-  expect(tools.activeTool()).toBe("bookmarks");
-  await userEvent.keyboard("{Escape}");
   expect(tools.activeTool()).toBeNull();
   await expect.poll(() => panel()).toBeNull();
   await expect.poll(() => document.activeElement).toBe(opener);
+});
+
+test("one Escape closes the panel even where its empty field handles Escape itself", async () => {
+  const screen = await render(ToolPanelHost, { fieldTakesEscape: true });
+  const opener = document.querySelector<HTMLButtonElement>(".opener")!;
+  opener.focus();
+  tools.open("tasks", { opener });
+  await expect.element(screen.getByRole("textbox", { name: "tasks field" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  expect(tools.activeTool()).toBeNull();
+  await expect.poll(() => document.activeElement).toBe(opener);
+});
+
+test("Escape in a field with text leaves the text first", async () => {
+  const screen = await render(ToolPanelHost);
+  tools.open("history");
+  const field = screen.getByRole("textbox", { name: "history field" });
+  await expect.element(field).toHaveFocus();
+  await userEvent.keyboard("news");
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).not.toBeInstanceOf(HTMLInputElement);
+  expect(tools.activeTool()).toBe("history");
+  await userEvent.keyboard("{Escape}");
+  expect(tools.activeTool()).toBeNull();
 });
 
 test("an open menu inside the panel takes Escape first", async () => {

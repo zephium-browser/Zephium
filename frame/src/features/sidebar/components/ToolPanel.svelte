@@ -240,6 +240,39 @@
     else tools.close();
   }
 
+  // An empty field inside the panel holds nothing to leave, so Escape there
+  // goes straight to the panel, ahead of the field's own handler.
+  function escapeEmptyField(event: KeyboardEvent) {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      kind === null ||
+      fullColumnShown() ||
+      !box
+    )
+      return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !box.contains(active)) return;
+    if (box.querySelector('[data-open="true"]')) return;
+    const empty =
+      active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLInputElement && TEXT_INPUTS.has(active.type))
+        ? active.value === ""
+        : active.isContentEditable && (active.textContent ?? "").trim() === "";
+    if (!empty) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (expanded) {
+      box.focus({ preventScroll: true });
+      tools.fold();
+      return;
+    }
+    active.blur();
+    tools.close();
+  }
+  const TEXT_INPUTS = new Set(["text", "search", "url", "email", "tel", "password", "number"]);
+
   function keys(event: KeyboardEvent) {
     if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || shown === null) return;
     if (!tools.expandable(shown)) return;
@@ -266,7 +299,7 @@
   });
 </script>
 
-<svelte:window onkeydown={escape} />
+<svelte:window onkeydown={escape} onkeydowncapture={escapeEmptyField} />
 
 {#if shown !== null}
   <div

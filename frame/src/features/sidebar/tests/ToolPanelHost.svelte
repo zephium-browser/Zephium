@@ -1,7 +1,18 @@
 <script lang="ts">
   import ToolPanel from "../components/ToolPanel.svelte";
 
-  let { overPage = false, menuOpen = false }: { overPage?: boolean; menuOpen?: boolean } = $props();
+  let {
+    overPage = false,
+    menuOpen = false,
+    fieldTakesEscape = false,
+  }: { overPage?: boolean; menuOpen?: boolean; fieldTakesEscape?: boolean } = $props();
+
+  function own(event: KeyboardEvent) {
+    if (!fieldTakesEscape || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.currentTarget as HTMLElement).blur();
+  }
   let column = $state<HTMLElement>();
 </script>
 
@@ -11,7 +22,7 @@
 <button type="button" class="behind">Behind</button>
 <ToolPanel anchor={column} columnWidth={240} {overPage}>
   {#snippet children(kind)}<div>
-      <input aria-label={`${kind} field`} data-tool-focus />
+      <input aria-label={`${kind} field`} data-tool-focus onkeydown={own} />
       {#if menuOpen}<div data-open="true"></div>{/if}
     </div>{/snippet}
 </ToolPanel>
