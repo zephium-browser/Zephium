@@ -26,6 +26,8 @@ const MAX_SCHEMA_OBJECTS: i64 = 192;
 const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
 const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
 const MAX_PROFILE_V46_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V45_SCHEMA_OBJECTS + 13;
+const MAX_PROFILE_V49_SCHEMA_OBJECTS: i64 = 259;
+const MAX_PROFILE_V50_SCHEMA_OBJECTS: i64 = 269;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -333,6 +335,8 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let max_objects = match version {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
+        49 => MAX_PROFILE_V49_SCHEMA_OBJECTS,
+        50 => MAX_PROFILE_V50_SCHEMA_OBJECTS,
         46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
@@ -2897,6 +2901,17 @@ pub static PROFILE: &[Migration] = &[
         },
     },
     crate::hub::agent_sessions::STARTUP_DRAFT,
+    Migration {
+        version: 49,
+        up: |tx| {
+            tx.execute_batch(include_str!("system_model_v49.sql"))?;
+            crate::hub::resources::rewrite_task_bodies_v49(tx)
+        },
+    },
+    Migration {
+        version: 50,
+        up: |tx| tx.execute_batch(include_str!("github_v50.sql")),
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3096,6 +3111,8 @@ mod tests {
         (46, 0xeb52a68fb02d32e9),
         (47, 0x1234f3e2d962276a),
         (48, 0x5ae3a326b7547674),
+        (49, 0x7970ac03ebd93125),
+        (50, 0x0b6b0fae1db84134),
     ];
 
     #[test]
@@ -3692,7 +3709,7 @@ mod tests {
             .unwrap(),
             body.len()
         );
-        for table in ["task_lists", "task_list_receipts", "user_resource_receipts"] {
+        for table in ["projects", "project_receipts", "user_resource_receipts"] {
             assert_eq!(
                 conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
                     .get::<_, i64>(0))
@@ -4831,7 +4848,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(48));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(50));
     }
 
     #[test]
@@ -5783,7 +5800,10 @@ mod tests {
         conn.execute_batch("ANALYZE;").unwrap();
 
         let error = apply(&mut conn, PROFILE).unwrap_err().to_string();
-        assert!(error.contains("sqlite_schema"), "{error}");
+        assert!(
+            error.contains("database schema object count exceeds limit"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -5938,7 +5958,7 @@ mod desk_agent_migration_review {
             reopened
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            48
+            PROFILE.last().unwrap().version
         );
     }
 }

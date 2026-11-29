@@ -1082,7 +1082,9 @@ impl ResourceCall {
             } => {
                 valid_id(task)
                     && (1..=100).contains(limit)
-                    && before.as_deref().is_none_or(|v| revision(v).is_some())
+                    && before
+                        .as_deref()
+                        .is_none_or(|v| !v.is_empty() && v.len() <= 256 && !v.contains('\0'))
             }
             Self::List { query } => {
                 query.search.len() <= 512
@@ -1133,7 +1135,7 @@ impl ResourceCall {
                         }
                         ResourceIntent::Link { task, url, title } => {
                             valid_id(task)
-                                && valid_page_link(url)
+                                && (valid_page_link(url) || crate::areas::local_path(url))
                                 && title
                                     .as_deref()
                                     .is_none_or(|t| t.len() <= 1024 && !t.contains('\0'))

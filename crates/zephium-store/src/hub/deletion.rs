@@ -646,8 +646,16 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM popup_sites;
          DELETE FROM download_sites;
          DELETE FROM app_link_sites;
-         DELETE FROM task_list_receipts;
-         DELETE FROM task_lists;
+         DELETE FROM github_outbox;
+         DELETE FROM github_links;
+         DELETE FROM github_account;
+         DELETE FROM inbox_items;
+         DELETE FROM task_activity;
+         DELETE FROM task_activity_usage;
+         DELETE FROM task_links;
+         DELETE FROM areas;
+         DELETE FROM project_receipts;
+         DELETE FROM projects;
          DELETE FROM user_resource_receipts;
          DELETE FROM user_resources;
          DELETE FROM user_resource_usage;
@@ -900,9 +908,15 @@ mod tests {
                 completed: false,
                 due_date: None,
                 due_time: None,
-                status: zephium_core::resources::TaskStatus::Open,
-                assignee: zephium_core::resources::TaskActor::User,
-                origin: zephium_core::resources::TaskActor::User,
+                status: zephium_core::resources::TaskState::Ready,
+                owner: zephium_core::resources::TaskOwner::You,
+                area: Some(1.into()),
+                project: None,
+                agent: None,
+                repeat: None,
+                reminders: vec![],
+                next_action: None,
+                origin: zephium_core::resources::TaskOrigin::You,
                 context: None,
                 sort_key: None,
                 work: None,
@@ -918,8 +932,8 @@ mod tests {
              INSERT INTO desk_record_media_cleanup VALUES ('0000000000000000000000000D',1);",
         )
         .unwrap();
-        conn.execute("INSERT INTO task_lists(id,title,revision,deleted) VALUES('00000000000000000000000002',?1,1,0)",[PROFILE_SCRUB_MARKER]).unwrap();
-        conn.execute("INSERT INTO task_list_receipts(request_id,digest,list_id,retained) VALUES(?1,?2,'00000000000000000000000002',1)",params![PROFILE_SCRUB_MARKER,vec![2_u8;32]]).unwrap();
+        conn.execute("INSERT INTO projects(id,title,revision,deleted) VALUES('00000000000000000000000002',?1,1,0)",[PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO project_receipts(request_id,digest,project_id,retained) VALUES(?1,?2,'00000000000000000000000002',1)",params![PROFILE_SCRUB_MARKER,vec![2_u8;32]]).unwrap();
         conn.execute(
             "INSERT INTO bookmarks(parent_id,position,title,url,added_at) VALUES(NULL,0,?1,'https://scrub.example/',1)",
             [PROFILE_SCRUB_MARKER],
@@ -950,6 +964,15 @@ mod tests {
             [PROFILE_SCRUB_MARKER],
         )
         .unwrap();
+        conn.execute_batch(
+            "INSERT INTO areas VALUES ('00000000000000000000000001',1,'{}',1);
+             INSERT INTO task_activity(task,at_ms,actor,kind,body) VALUES ('00000000000000000000000001',1,'you','comment','{}');
+             INSERT INTO task_links(task,id,kind,target,created_ms) VALUES ('00000000000000000000000001','00000000000000000000000009','github','https://github.com/x/y/issues/1',1);
+             INSERT INTO github_links(id,task,kind,owner,repo,number) VALUES ('00000000000000000000000009','00000000000000000000000001','issue','x','y',1);
+             INSERT INTO github_outbox(link,field,value,queued_ms,next_ms) VALUES ('00000000000000000000000009','comment','private',1,1);
+             UPDATE github_account SET login='private',state='connected';
+             INSERT INTO inbox_items(id,kind,revision,body,state,created_ms) VALUES ('00000000000000000000000004','result',1,'{}','open',1);"
+        ).unwrap();
         drop(conn);
 
         scrub_profile_database(&path).unwrap();
@@ -974,6 +997,7 @@ mod tests {
             "agent_session_items",
             "agent_sessions",
             "app_link_sites",
+            "areas",
             "blocker_statistics",
             "bookmarks",
             "chats",
@@ -1001,6 +1025,9 @@ mod tests {
             "downloads",
             "favicons",
             "focus",
+            "github_account",
+            "github_links",
+            "github_outbox",
             "history",
             "history_fts",
             "history_fts_config",
@@ -1008,11 +1035,14 @@ mod tests {
             "history_fts_docsize",
             "history_fts_idx",
             "history_usage",
+            "inbox_items",
             "items",
             "page_favicons",
             "page_permission_catalog",
             "page_permission_grants",
             "popup_sites",
+            "project_receipts",
+            "projects",
             "resource_titles_fts",
             "resource_titles_fts_config",
             "resource_titles_fts_data",
@@ -1023,8 +1053,9 @@ mod tests {
             "site_zoom",
             "spaces",
             "sqlite_sequence",
-            "task_list_receipts",
-            "task_lists",
+            "task_activity",
+            "task_activity_usage",
+            "task_links",
             "time_batch_receipts",
             "time_spent",
             "user_resource_receipts",
@@ -1062,6 +1093,14 @@ mod tests {
         );
 
         for table in [
+            "areas",
+            "task_activity",
+            "task_activity_usage",
+            "task_links",
+            "inbox_items",
+            "github_links",
+            "github_outbox",
+            "github_account",
             "agent_folder_trust",
             "blocker_statistics",
             "time_spent",
@@ -1072,8 +1111,8 @@ mod tests {
             "download_preferences",
             "downloads",
             "search_queries",
-            "task_list_receipts",
-            "task_lists",
+            "project_receipts",
+            "projects",
             "user_resource_receipts",
             "user_resources",
             "user_resource_usage",

@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
-#[path = "resources/task_lists.rs"]
-mod task_lists;
+mod migration;
+pub(crate) use migration::rewrite_task_bodies_v49;
 #[path = "resources/task_query.rs"]
 mod task_query;
 use zephium_core::ids::{ProfileId, ResourceId};
@@ -18,6 +18,23 @@ const KEPT_RECEIPTS: i64 = 1000;
 pub(super) const MAX_RESOURCE_RECEIPTS: i64 = 100_000;
 pub(super) const MAX_RESOURCE_BODY_BYTES: usize = 524_288;
 
+const RESOURCE_BYTE_BUDGET: i64 = 64 * 1024 * 1024;
+
+pub(super) fn check_body_budget(db: &Connection) -> rusqlite::Result<()> {
+    let bytes: i64 = db.query_row(
+        "SELECT bytes FROM user_resource_usage WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    if bytes > RESOURCE_BYTE_BUDGET {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some("resource byte budget".into()),
+        ));
+    }
+    Ok(())
+}
+
 fn error(error: ResourceError) -> ResourceResponse {
     ResourceResponse::Error { error }
 }
@@ -33,8 +50,8 @@ pub(super) fn prune_receipts(conn: &Connection) -> rusqlite::Result<()> {
         [KEPT_RECEIPTS],
     )?;
     conn.execute(
-        "DELETE FROM task_list_receipts WHERE rowid <= (
-             SELECT rowid FROM task_list_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
+        "DELETE FROM project_receipts WHERE rowid <= (
+             SELECT rowid FROM project_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
         [KEPT_RECEIPTS],
     )?;
     Ok(())
@@ -50,7 +67,7 @@ fn kind(value: ResourceKind) -> &'static str {
 pub(super) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> {
     conn.query_row(
         "SELECT id,revision,created_at,updated_at,trashed,
-                CASE WHEN length(CAST(body AS BLOB))<=?2 THEN body END
+                CASE WHEN task_unreadable=0 AND length(CAST(body AS BLOB))<=?2 THEN body END
          FROM user_resources WHERE id=?1",
         params![id, MAX_RESOURCE_BODY_BYTES],
         |row| {
@@ -96,22 +113,21 @@ fn existing_fetched_media(conn: &Connection, asset: &MediaAssetV1) -> Option<Res
 }
 /// The listing projection, in one place so every caller reads the same columns
 /// in the same order as `summary_row`.
-const SUMMARY_COLUMNS: &str = "id,revision,title,pinned,updated_at,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time";
-fn task_status(value: Option<String>) -> Option<TaskStatus> {
-    match value.as_deref() {
-        Some("open") => Some(TaskStatus::Open),
-        Some("active") => Some(TaskStatus::Active),
-        Some("blocked") => Some(TaskStatus::Blocked),
-        Some("done") => Some(TaskStatus::Done),
-        _ => None,
-    }
+const SUMMARY_COLUMNS: &str = "id,revision,title,pinned,updated_at,completed,due_date,status,task_owner,origin,context_url,context_title,sort_key,work,due_time";
+pub(super) fn parse<T: serde::de::DeserializeOwned>(value: String) -> rusqlite::Result<T> {
+    T::deserialize(serde_json::Value::String(value)).map_err(|_| rusqlite::Error::InvalidQuery)
 }
-fn task_actor(value: Option<String>) -> Option<TaskActor> {
-    match value.as_deref() {
-        Some("user") => Some(TaskActor::User),
-        Some("agent") => Some(TaskActor::Agent),
-        _ => None,
-    }
+pub(super) fn tag<T: serde::Serialize>(value: T) -> rusqlite::Result<String> {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+pub(super) fn json<T: serde::Serialize>(v: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(v).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+pub(super) fn decode<T: serde::de::DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(s).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 fn summary_row(row: &rusqlite::Row) -> rusqlite::Result<ResourceSummary> {
     Ok(ResourceSummary {
@@ -122,9 +138,20 @@ fn summary_row(row: &rusqlite::Row) -> rusqlite::Result<ResourceSummary> {
         updated_at: row.get::<_, i64>(4)?.to_string(),
         completed: row.get(5)?,
         due_date: row.get(6)?,
-        status: task_status(row.get(7)?),
-        assignee: task_actor(row.get(8)?),
-        origin: task_actor(row.get(9)?),
+        status: row.get::<_, Option<String>>(7)?.map(parse).transpose()?,
+        owner: row.get::<_, Option<String>>(8)?.map(parse).transpose()?,
+        origin: row
+            .get::<_, Option<String>>(9)?
+            .map(|s| {
+                if s == "agent" {
+                    Ok(TaskOrigin::Agent { session: None })
+                } else if s.starts_with('{') {
+                    decode(&s)
+                } else {
+                    parse(s)
+                }
+            })
+            .transpose()?,
         context: match (row.get::<_, Option<String>>(10)?, row.get(11)?) {
             (Some(url), Some(title)) => Some(TaskContext { url, title }),
             _ => None,
@@ -139,28 +166,22 @@ struct TaskProjection<'a> {
     completed: Option<bool>,
     due_date: Option<&'a str>,
     due_time: Option<&'a str>,
-    status: Option<&'static str>,
-    assignee: Option<&'static str>,
-    origin: Option<&'static str>,
+    status: Option<String>,
+    task_owner: Option<String>,
+    origin: Option<String>,
     context_url: Option<&'a str>,
     context_title: Option<&'a str>,
     sort_key: Option<&'a str>,
     work: Option<&'a str>,
 }
-fn actor_name(actor: TaskActor) -> &'static str {
-    match actor {
-        TaskActor::User => "user",
-        TaskActor::Agent => "agent",
-    }
-}
-fn project(draft: &ResourceDraft) -> TaskProjection<'_> {
-    match &draft.content {
+fn project(draft: &ResourceDraft) -> rusqlite::Result<TaskProjection<'_>> {
+    Ok(match &draft.content {
         ResourceContent::Task {
             completed,
             due_date,
             due_time,
             status,
-            assignee,
+            owner,
             origin,
             context,
             sort_key,
@@ -170,14 +191,12 @@ fn project(draft: &ResourceDraft) -> TaskProjection<'_> {
             completed: Some(*completed),
             due_date: due_date.as_deref(),
             due_time: due_time.as_deref(),
-            status: Some(match status {
-                TaskStatus::Open => "open",
-                TaskStatus::Active => "active",
-                TaskStatus::Blocked => "blocked",
-                TaskStatus::Done => "done",
+            status: Some(tag(status)?),
+            task_owner: Some(tag(owner)?),
+            origin: Some(match origin {
+                TaskOrigin::Agent { .. } => json(origin)?,
+                _ => tag(origin)?,
             }),
-            assignee: Some(actor_name(*assignee)),
-            origin: Some(actor_name(*origin)),
             context_url: context.as_ref().map(|c| c.url.as_str()),
             context_title: context.as_ref().map(|c| c.title.as_str()),
             sort_key: sort_key.as_deref(),
@@ -190,25 +209,30 @@ fn project(draft: &ResourceDraft) -> TaskProjection<'_> {
             due_date: None,
             due_time: None,
             status: None,
-            assignee: None,
+            task_owner: None,
             origin: None,
             context_url: None,
             context_title: None,
             sort_key: None,
             work: None,
         },
-    }
+    })
 }
-fn search_text(draft: &ResourceDraft) -> String {
+pub(super) fn search_text(draft: &ResourceDraft) -> String {
     let mut text = draft.title.clone();
     match &draft.content {
         ResourceContent::Task {
             description,
+            next_action,
             details,
             ..
         } => {
             text.push('\n');
             text.push_str(description);
+            if let Some(next) = next_action {
+                text.push('\n');
+                text.push_str(next);
+            }
             for step in &details.steps {
                 text.push('\n');
                 text.push_str(&step.title);
@@ -240,6 +264,38 @@ impl Hub {
         if !self.knows(profile) {
             return error(ResourceError::Unavailable);
         }
+        let owns = |space: SpaceId| self.session_scopes.contains(&(profile, space));
+        let owns_draft = |draft: &ResourceDraft| match &draft.content {
+            ResourceContent::Task {
+                area: Some(area), ..
+            } => owns(*area),
+            _ => true,
+        };
+        let in_scope = match &call {
+            ResourceCall::ListTasks { query } => query.area.is_none_or(owns),
+            ResourceCall::Mutate { command } => match &command.intent {
+                ResourceIntent::CreateProject { draft } => owns(draft.area),
+                ResourceIntent::CreateTasks { drafts, .. } => drafts.iter().all(owns_draft),
+                ResourceIntent::UpdateProject { set, .. } => set.iter().all(|field| match field {
+                    zephium_core::projects::ProjectField::Area { area } => owns(*area),
+                    _ => true,
+                }),
+                ResourceIntent::Create { draft } | ResourceIntent::Replace { draft, .. } => {
+                    owns_draft(draft)
+                }
+                ResourceIntent::UpdateTask { set, .. } => set.iter().all(|field| match field {
+                    TaskField::Home {
+                        area: Some(area), ..
+                    } => owns(*area),
+                    _ => true,
+                }),
+                _ => true,
+            },
+            _ => true,
+        };
+        if !in_scope {
+            return error(ResourceError::NotFound);
+        }
         let protected = self.protected_work_media();
         let Ok(conn) = self.profile_conn(profile) else {
             return error(ResourceError::Unavailable);
@@ -248,7 +304,7 @@ impl Hub {
             ResourceCall::Acknowledge { request_id } => {
                 if conn
                     .execute(
-                        "DELETE FROM task_list_receipts WHERE request_id=?1 AND retained=0",
+                        "DELETE FROM project_receipts WHERE request_id=?1 AND retained=0",
                         [&request_id],
                     )
                     .is_err()
@@ -268,6 +324,15 @@ impl Hub {
                 Ok(None) => error(ResourceError::NotFound),
                 Err(_) => error(ResourceError::Unavailable),
             },
+            ResourceCall::GetTask { id } => {
+                task_query::detail(conn, &id).unwrap_or_else(|_| error(ResourceError::Unavailable))
+            }
+            ResourceCall::TaskActivity {
+                task,
+                before,
+                limit,
+            } => task_activity::page(conn, &task, before.as_deref(), limit)
+                .unwrap_or_else(|_| error(ResourceError::Unavailable)),
             ResourceCall::ListTasks { query } => {
                 task_query::list(conn, query).unwrap_or_else(|_| error(ResourceError::Unavailable))
             }
@@ -278,8 +343,17 @@ impl Hub {
             }
             ResourceCall::Mutate { command } => {
                 let result = mutate_before_commit(conn, profile, *command, protected, |_| Ok(()))
-                    .unwrap_or_else(|_| error(ResourceError::OutcomeUnknown));
-                if matches!(result, ResourceResponse::Applied { .. }) {
+                    .unwrap_or_else(|e| {
+                        error(if areas::sql_error(e) == ResourceError::Capacity {
+                            ResourceError::Capacity
+                        } else {
+                            ResourceError::OutcomeUnknown
+                        })
+                    });
+                if matches!(
+                    result,
+                    ResourceResponse::Applied { .. } | ResourceResponse::TasksCreated { .. }
+                ) {
                     self.resume_desk_works(profile);
                 }
                 result
@@ -439,11 +513,12 @@ pub(super) fn mutate_before_commit(
 ) -> rusqlite::Result<ResourceResponse> {
     if matches!(
         &command.intent,
-        ResourceIntent::CreateTaskList { .. }
-            | ResourceIntent::RenameTaskList { .. }
-            | ResourceIntent::DeleteTaskList { .. }
+        ResourceIntent::CreateProject { .. }
+            | ResourceIntent::UpdateProject { .. }
+            | ResourceIntent::TrashProject { .. }
+            | ResourceIntent::RestoreProject { .. }
     ) {
-        return task_lists::mutate(conn, command);
+        return projects::mutate(conn, command);
     }
     // Notes are Markdown files; the rows left here are only read out by the
     // one-time move and never written again.
@@ -511,6 +586,25 @@ pub(super) fn mutate_before_commit(
         if previous != digest {
             return Ok(error(ResourceError::Conflict));
         }
+        if matches!(command.intent, ResourceIntent::CreateTasks { .. }) {
+            let members: String = tx.query_row(
+                "SELECT batch_ids FROM user_resource_receipts WHERE request_id=?1",
+                [&command.request_id],
+                |r| r.get(0),
+            )?;
+            let ids: Vec<String> = decode(&members)?;
+            let mut records = Vec::new();
+            for id in ids {
+                let Some(record) = get(&tx, &id)? else {
+                    return Ok(error(ResourceError::NotFound));
+                };
+                records.push(record);
+            }
+            return Ok(ResourceResponse::TasksCreated {
+                request_id: command.request_id,
+                records,
+            });
+        }
         let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
         publish(&record.draft.content)?;
         return Ok(ResourceResponse::Applied {
@@ -575,7 +669,7 @@ pub(super) fn mutate_before_commit(
         });
     }
     let now = now_secs();
-    let (id, mut draft, revision, created, trashed) = match command.intent {
+    let (id, draft, revision, created, trashed) = match command.intent {
         ResourceIntent::Create { draft } => {
             let count: i64 =
                 tx.query_row("SELECT count(*) FROM user_resources", [], |r| r.get(0))?;
@@ -583,6 +677,64 @@ pub(super) fn mutate_before_commit(
                 return Ok(error(ResourceError::Capacity));
             }
             (ResourceId::generate().to_string(), draft, 1, now, false)
+        }
+        ResourceIntent::CreateTasks { drafts, source } => {
+            if drafts.is_empty()
+                || drafts.len() > 20
+                || drafts
+                    .iter()
+                    .any(|d| d.kind() != ResourceKind::Task || !d.validate())
+            {
+                return Ok(error(ResourceError::Invalid));
+            }
+            let source_exists = match source {
+                MakeTasksSource::Checklist { resource } => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND trashed=0)",
+                    [resource.to_string()], |r| r.get(0),
+                )?,
+                MakeTasksSource::Agent { task, session } => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE id=?1 AND home_task=?2)",
+                    params![session, task.to_string()], |r| r.get(0),
+                )?,
+                MakeTasksSource::Result { item: zephium_core::inbox::InboxId::Durable(id), task } => tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM inbox_items WHERE id=?1 AND kind='result' AND state='open'
+                     AND task IS ?2 AND (expires_ms IS NULL OR expires_ms>?3))",
+                    params![id.to_string(), task.map(|t| t.to_string()), now_ms()], |r| r.get(0),
+                )?,
+                _ => false,
+            };
+            if !source_exists {
+                return Ok(error(ResourceError::NotFound));
+            }
+            if tx.query_row("SELECT count(*) FROM user_resources", [], |r| {
+                r.get::<_, usize>(0)
+            })? + drafts.len()
+                > MAX_RESOURCES
+            {
+                return Ok(error(ResourceError::Capacity));
+            }
+            let mut records = Vec::with_capacity(drafts.len());
+            for draft in drafts {
+                let write = Write {
+                    id: ResourceId::generate().to_string(),
+                    draft,
+                    revision: 1,
+                    created: now,
+                    now,
+                    trashed: false,
+                };
+                match save_record(&tx, profile, protected, write)? {
+                    Ok(r) => records.push(r),
+                    Err(e) => return Ok(error(e)),
+                }
+            }
+            let ids: Vec<_> = records.iter().map(|r| &r.id).collect();
+            tx.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained,batch_ids) VALUES(?1,?2,?3,1,1,?4)",params![command.request_id,digest,ids[0],json(&ids)?])?;
+            tx.commit()?;
+            return Ok(ResourceResponse::TasksCreated {
+                request_id: command.request_id,
+                records,
+            });
         }
         ResourceIntent::PreserveArtifact {
             objective,
@@ -622,8 +774,11 @@ pub(super) fn mutate_before_commit(
                     id,
                     expected_revision,
                 } => (id, Some(expected_revision)),
-                ResourceIntent::UpdateTask { id, .. } => (id, None),
-                _ => unreachable!(),
+                ResourceIntent::UpdateTask { id, .. }
+                | ResourceIntent::Comment { task: id, .. }
+                | ResourceIntent::Link { task: id, .. }
+                | ResourceIntent::Unlink { task: id, .. } => (id, None),
+                _ => return Ok(error(ResourceError::Invalid)),
             };
             let Some(record) = get(&tx, id)? else {
                 return Ok(error(ResourceError::NotFound));
@@ -634,7 +789,7 @@ pub(super) fn mutate_before_commit(
             let Some(next) = revision(&record.revision).and_then(|n| n.checked_add(1)) else {
                 return Ok(error(ResourceError::Capacity));
             };
-            let mut draft = record.draft;
+            let mut draft = record.draft.clone();
             let trashed = match intent {
                 ResourceIntent::Replace {
                     draft: replacement, ..
@@ -656,10 +811,58 @@ pub(super) fn mutate_before_commit(
                     };
                     false
                 }
+                ResourceIntent::Comment { .. }
+                | ResourceIntent::Link { .. }
+                | ResourceIntent::Unlink { .. } => {
+                    if record.trashed || draft.kind() != ResourceKind::Task {
+                        return Ok(error(ResourceError::NotFound));
+                    }
+                    let kind = match intent {
+                        ResourceIntent::Comment { text, .. } => ActivityKind::Comment {
+                            text,
+                            untrusted: false,
+                        },
+                        ResourceIntent::Link { url, title, .. } => {
+                            match task_links::add(&tx, &record.id, &url, title.as_deref()) {
+                                Ok(Ok(link_kind)) => ActivityKind::Linked { link_kind },
+                                Ok(Err(e)) => return Ok(error(e)),
+                                Err(rusqlite::Error::SqliteFailure(e, _))
+                                    if e.extended_code
+                                        == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                                {
+                                    return Ok(error(ResourceError::Conflict))
+                                }
+                                Err(e) => return Ok(error(areas::sql_error(e))),
+                            }
+                        }
+                        ResourceIntent::Unlink { link, .. } => {
+                            if tx.execute(
+                                "DELETE FROM task_links WHERE task=?1 AND id=?2",
+                                params![record.id, link],
+                            )? == 0
+                            {
+                                return Ok(error(ResourceError::NotFound));
+                            }
+                            ActivityKind::Unlinked { link: parse(link)? }
+                        }
+                        _ => unreachable!(),
+                    };
+                    task_activity::append(
+                        &tx,
+                        &record.id,
+                        &ActivityEntry {
+                            at: now_ms(),
+                            actor: ActivityActor::You,
+                            kind,
+                        },
+                    )?;
+                    false
+                }
                 ResourceIntent::Trash { .. } => true,
                 ResourceIntent::Restore { .. } => false,
-                _ => unreachable!(),
+                _ => return Ok(error(ResourceError::Invalid)),
             };
+            task_activity::changes(&tx, &record.id, &record.draft, &draft)?;
             (
                 record.id,
                 draft,
@@ -672,23 +875,75 @@ pub(super) fn mutate_before_commit(
             )
         }
     };
+    let record = match save_record(
+        &tx,
+        profile,
+        protected,
+        Write {
+            id,
+            draft,
+            revision,
+            created,
+            now,
+            trashed,
+        },
+    )? {
+        Ok(r) => r,
+        Err(e) => return Ok(error(e)),
+    };
+    tx.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,?5)",params![command.request_id,digest,record.id,revision,retained_receipt])?;
+    publish(&record.draft.content)?;
+    tx.commit()?;
+    Ok(ResourceResponse::Applied {
+        request_id: command.request_id,
+        applied_revision: record.revision.clone(),
+        record,
+    })
+}
+
+struct Write {
+    id: String,
+    draft: ResourceDraft,
+    revision: i64,
+    created: i64,
+    now: i64,
+    trashed: bool,
+}
+fn save_record(
+    tx: &rusqlite::Transaction<'_>,
+    profile: ProfileId,
+    protected: bool,
+    write: Write,
+) -> rusqlite::Result<Result<ResourceRecord, ResourceError>> {
+    let Write {
+        id,
+        mut draft,
+        revision,
+        created,
+        now,
+        trashed,
+    } = write;
     if let ResourceContent::Task {
-        details, status, ..
+        details,
+        status,
+        project,
+        area,
+        ..
     } = &mut draft.content
     {
-        if let Some(list) = &details.list {
+        if let Some(project) = project {
             if !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_lists WHERE id=?1 AND deleted=0)",
-                [list],
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND area=?2 AND deleted=0)",
+                params![project.to_string(), area.map(|a| a.to_string())],
                 |r| r.get::<_, bool>(0),
             )? {
-                return Ok(error(ResourceError::NotFound));
+                return Ok(Err(ResourceError::NotFound));
             }
         }
-        details.completed_at = if *status == TaskStatus::Done {
-            match get(&tx, &id)?.map(|record| record.draft.content) {
+        details.completed_at = if *status == TaskState::Done {
+            match get(tx, &id)?.map(|record| record.draft.content) {
                 Some(ResourceContent::Task {
-                    status: TaskStatus::Done,
+                    status: TaskState::Done,
                     details: previous,
                     ..
                 }) => previous.completed_at,
@@ -706,7 +961,7 @@ pub(super) fn mutate_before_commit(
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return Ok(error(ResourceError::NotFound));
+            return Ok(Err(ResourceError::NotFound));
         }
     }
     if let ResourceContent::Note { document } = &draft.content {
@@ -718,59 +973,69 @@ pub(super) fn mutate_before_commit(
                     |r| r.get::<_, bool>(0),
                 )?
             {
-                return Ok(error(ResourceError::NotFound));
+                return Ok(Err(ResourceError::NotFound));
             }
         }
     }
+    if !draft.validate() {
+        return Ok(Err(ResourceError::Invalid));
+    }
     let body = serde_json::to_string(&draft).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let retained:i64=tx.query_row("SELECT bytes-coalesce((SELECT length(CAST(body AS BLOB)) FROM user_resources WHERE id=?1),0) FROM user_resource_usage WHERE id=1",[&id],|r|r.get(0))?;
-    if retained + body.len() as i64 > 64 * 1024 * 1024 {
-        return Ok(error(ResourceError::Capacity));
+    if retained + body.len() as i64 > RESOURCE_BYTE_BUDGET {
+        return Ok(Err(ResourceError::Capacity));
     }
     if revision > 1 {
         if let ResourceContent::Object { object } = &draft.content {
-            let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            let record = get(tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
             let ResourceContent::Object { object: previous } = record.draft.content else {
-                return Ok(error(ResourceError::Conflict));
+                return Ok(Err(ResourceError::Conflict));
             };
             let retained = object.data.record_media_references();
             for media in previous.data.record_media_references() {
                 if media.profile == profile && !retained.contains(&media) {
                     super::work_document::desk_store::record_media_cleanup(
-                        &tx, media.work, protected,
+                        tx, media.work, protected,
                     )?;
                 }
             }
         }
     }
-    let task = project(&draft);
-    tx.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,pinned=excluded.pinned,trashed=excluded.trashed,updated_at=excluded.updated_at,body=excluded.body,search_text=excluded.search_text,completed=excluded.completed,due_date=excluded.due_date,status=excluded.status,assignee=excluded.assignee,origin=excluded.origin,context_url=excluded.context_url,context_title=excluded.context_title,sort_key=excluded.sort_key,work=excluded.work,due_time=excluded.due_time",params![id,kind(draft.kind()),revision,draft.title,draft.pinned,trashed,created,now,body,search_text(&draft),task.completed,task.due_date,task.status,task.assignee,task.origin,task.context_url,task.context_title,task.sort_key,task.work,task.due_time])?;
-    if let ResourceContent::Task { details, .. } = &draft.content {
-        let priority = match details.priority {
-            TaskPriority::None => "none",
-            TaskPriority::Low => "low",
-            TaskPriority::Medium => "medium",
-            TaskPriority::High => "high",
-        };
-        tx.execute("UPDATE user_resources SET task_list=?2,task_inbox=?3,task_priority=?4,task_steps=?5,task_steps_done=?6,task_completed_at=?7,task_deadline=?8,task_duration=?9 WHERE id=?1", params![id,details.list,details.inbox,priority,details.steps.len(),details.steps.iter().filter(|step| step.completed).count(),details.completed_at,details.deadline,details.duration])?;
+    let task = project(&draft)?;
+    tx.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed,due_date,status,task_owner,origin,context_url,context_title,sort_key,work,due_time) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,pinned=excluded.pinned,trashed=excluded.trashed,updated_at=excluded.updated_at,body=excluded.body,search_text=excluded.search_text,completed=excluded.completed,due_date=excluded.due_date,status=excluded.status,task_owner=excluded.task_owner,origin=excluded.origin,context_url=excluded.context_url,context_title=excluded.context_title,sort_key=excluded.sort_key,work=excluded.work,due_time=excluded.due_time",params![id,kind(draft.kind()),revision,draft.title,draft.pinned,trashed,created,now,body,search_text(&draft),task.completed,task.due_date,task.status,task.task_owner,task.origin,task.context_url,task.context_title,task.sort_key,task.work,task.due_time])?;
+    if let ResourceContent::Task {
+        details,
+        status,
+        project,
+        area,
+        next_action,
+        repeat,
+        agent,
+        reminders,
+        origin,
+        ..
+    } = &draft.content
+    {
+        tx.execute("UPDATE user_resources SET task_project=?2,task_area=?3,task_priority=?4,task_steps=?5,task_steps_done=?6,task_completed_at=?7,task_deadline=?8,task_duration=?9,task_next=?10,task_repeat=?11,task_done_by=CASE WHEN ?12='done' THEN coalesce(task_done_by,'you') END,task_agent=?13,task_has_reminders=?14 WHERE id=?1",
+            params![id,project.map(|p|p.to_string()),area.map(|a|a.to_string()),tag(details.priority)?,details.steps.len(),details.steps.iter().filter(|step|step.completed).count(),details.completed_at,details.deadline,details.duration,next_action,repeat.is_some(),tag(status)?,agent.as_ref().map(json).transpose()?,!reminders.is_empty()])?;
+        if revision == 1 {
+            task_activity::created(tx, &id, created, origin)?;
+        }
     }
-    tx.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,?5)",params![command.request_id,digest,id,revision,retained_receipt])?;
-    publish(&draft.content)?;
-    tx.commit()?;
-    Ok(ResourceResponse::Applied {
-        request_id: command.request_id,
-        applied_revision: revision.to_string(),
-        record: ResourceRecord {
-            id,
-            revision: revision.to_string(),
-            created_at: created.to_string(),
-            updated_at: now.to_string(),
-            trashed,
-            draft,
-        },
-    })
+    Ok(Ok(ResourceRecord {
+        id,
+        draft,
+        revision: revision.to_string(),
+        created_at: created.to_string(),
+        updated_at: now.to_string(),
+        trashed,
+    }))
 }
 
 #[cfg(test)]
 #[path = "resources/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "resources/system_tests.rs"]
+mod system_tests;

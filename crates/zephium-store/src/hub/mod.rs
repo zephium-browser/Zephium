@@ -21,14 +21,20 @@ mod favicons;
 mod filesystem;
 mod store_lock;
 pub use store_lock::StoreOpenError;
+mod areas;
+pub mod github;
 mod history;
+mod inbox;
 pub mod media;
 mod page_permissions;
 mod popup_sites;
 pub mod profile_avatars;
-mod resources;
+mod projects;
+pub(crate) mod resources;
 mod session;
 mod settings;
+mod task_activity;
+mod task_links;
 mod time;
 pub(crate) use time::{TimeBatchId, MAX_TIME_BATCH_RECEIPTS};
 mod userscripts;
@@ -572,7 +578,6 @@ impl Hub {
     }
 }
 
-#[cfg(test)]
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

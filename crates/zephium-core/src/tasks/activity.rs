@@ -8,6 +8,7 @@ use crate::{
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ActivityActor {
     You,
+    LegacyAgent,
     Agent {
         session: String,
         provider: AgentProviderKind,
@@ -97,7 +98,7 @@ pub enum FieldValue {
     Pinned(bool),
 }
 impl FieldName {
-    pub(crate) fn value(self, draft: &crate::resources::ResourceDraft) -> Option<FieldValue> {
+    pub fn value(self, draft: &crate::resources::ResourceDraft) -> Option<FieldValue> {
         let crate::resources::ResourceContent::Task {
             description,
             due_date,

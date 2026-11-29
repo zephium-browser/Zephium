@@ -826,7 +826,7 @@ fn reopening_before_erasure_keeps_the_identity_of_an_acknowledged_import() {
     )
     .unwrap();
     sql(&mut hub,P1,"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
-        INSERT INTO user_resource_receipts SELECT printf('fixture-receipt-%05d',i),zeroblob(32),0,?1,i+1 FROM n", &[&record.id]);
+        INSERT INTO user_resource_receipts(request_id,digest,retained,resource_id,revision) SELECT printf('fixture-receipt-%05d',i),zeroblob(32),0,?1,i+1 FROM n", &[&record.id]);
     drop(hub);
     let mut hub = open(temp.path());
     erased(delete_current(&mut hub, &desk));

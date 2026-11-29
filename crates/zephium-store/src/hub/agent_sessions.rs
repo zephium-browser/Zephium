@@ -29,7 +29,8 @@ pub struct Record {
     pub tail: Vec<zephium_ipc::agent_session::AgentTailEntryV1>,
     pub id: String,
     pub space: String,
-    pub task: String,
+    pub desk_area: String,
+    pub home_task: Option<String>,
     pub provider: String,
     pub acp_agent: Option<String>,
     pub program: String,
@@ -124,7 +125,7 @@ impl Database<'_> {
         let mut statement = self.0.prepare(
             "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,
                     folder,title,model,effort,mode,state,browser_access,pair,pair_role,updated_at,
-                    last_turn_at,last_text,attention,created_at,request,tail
+                    last_turn_at,last_text,attention,created_at,request,tail,home_task
              FROM agent_sessions WHERE space=?1 ORDER BY updated_at DESC,id LIMIT 512")?;
         let rows = statement.query_map([space], |r| {
             Ok(Record {
@@ -133,7 +134,8 @@ impl Database<'_> {
                 tail: decode(&r.get::<_, String>(25)?)?,
                 id: r.get(0)?,
                 space: r.get(1)?,
-                task: r.get(2)?,
+                desk_area: r.get(2)?,
+                home_task: r.get(26)?,
                 provider: r.get(3)?,
                 acp_agent: r.get(4)?,
                 program: r.get(5)?,
@@ -184,6 +186,9 @@ impl Database<'_> {
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
+        if let Some(task) = &row.home_task {
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1 AND task_area=?2 AND trashed=0)",params![task,row.space],|r|r.get(0))? { return Ok(false) }
+        }
         if tx.query_row("SELECT count(*) FROM agent_sessions", [], |r| {
             r.get::<_, usize>(0)
         })? >= 512
@@ -201,13 +206,13 @@ impl Database<'_> {
         tx.execute(
             "INSERT INTO agent_sessions(id,space,task,provider,acp_agent,program,version,native_id,
                 origin,origin_native,folder,title,model,effort,mode,state,browser_access,pair,pair_role,
-                created_at,updated_at,request,startup_draft)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+                created_at,updated_at,request,startup_draft,home_task)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
             params![
-                row.id, row.space, row.task, row.provider, row.acp_agent, row.program, row.version,
+                row.id, row.space, row.desk_area, row.provider, row.acp_agent, row.program, row.version,
                 row.native, row.origin, row.origin_native, row.folder, row.title, row.model,
                 row.effort, row.mode, encode(&row.state)?, row.browser_access, row.pair,
-                row.pair_role, row.created_at, row.updated_at, row.request, draft,
+                row.pair_role, row.created_at, row.updated_at, row.request, draft,row.home_task,
             ],
         )?;
         tx.commit()?;
@@ -426,7 +431,8 @@ mod tests {
         Record {
             id: id.clone(),
             space: id.clone(),
-            task: id,
+            desk_area: id,
+            home_task: None,
             provider: "codex".into(),
             acp_agent: None,
             program: "fixture".into(),

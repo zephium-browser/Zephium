@@ -890,7 +890,7 @@ mod tests {
             .blob_path(profile, &conflict_digest)
             .unwrap()
             .exists());
-        hub.profile_conn(profile).unwrap().execute_batch("WITH RECURSIVE fill(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fill WHERE n<9999) INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text) SELECT printf('%026d',n),kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text FROM fill CROSS JOIN (SELECT * FROM user_resources LIMIT 1);").unwrap();
+        hub.profile_conn(profile).unwrap().execute("WITH RECURSIVE fill(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fill WHERE n<?1) INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text) SELECT printf('%026d',n),kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text FROM fill CROSS JOIN (SELECT * FROM user_resources LIMIT 1)", [MAX_RESOURCES - 1]).unwrap();
         for index in 0..3 {
             let bytes = format!("rejected capacity {index}");
             let response = hub.import_media(
@@ -1070,7 +1070,8 @@ mod tests {
         .unwrap();
         assert!(store.reconcile_orphans(other, &conn).is_err());
         assert!(path.is_file());
-        conn.execute_batch("DELETE FROM user_resources; WITH RECURSIVE fill(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fill WHERE n<10001) INSERT INTO user_resources SELECT 'media','{\"content\":{\"asset\":{\"digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}' FROM fill;").unwrap();
+        conn.execute("DELETE FROM user_resources", []).unwrap();
+        conn.execute("WITH RECURSIVE fill(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fill WHERE n<?1) INSERT INTO user_resources SELECT 'media','{\"content\":{\"asset\":{\"digest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}' FROM fill", [MAX_RESOURCES + 1]).unwrap();
         assert!(store.reconcile_orphans(other, &conn).is_err());
         assert!(path.is_file());
     }

@@ -279,6 +279,7 @@ impl Drop for ResourcePermit {
 
 enum Cmd {
     Control(Box<dyn FnOnce(&mut Hub) + Send>),
+    Github(Box<dyn FnOnce(&mut Hub) + Send>),
     AgentSessions(Box<dyn FnOnce(&mut Hub) + Send>),
     WorkDocument(
         ProfileId,
@@ -290,6 +291,12 @@ enum Cmd {
         ProfileId,
         zephium_core::resources::ResourceCall,
         zephium_core::resources::ResourceDone,
+        ResourcePermit,
+    ),
+    SystemCall(
+        ProfileId,
+        zephium_core::ports::store::SystemStoreCall,
+        zephium_core::ports::store::SystemStoreDone,
         ResourcePermit,
     ),
     IssueFetchedRequest(ProfileId, Sender<Option<String>>),
@@ -601,6 +608,27 @@ impl SqliteStore {
         Ok(Self::spawn(hub)?)
     }
 
+    pub fn github<T: Send + 'static>(
+        &self,
+        profile: ProfileId,
+        call: impl FnOnce(&mut hub::github::Database<'_>) -> rusqlite::Result<T> + Send + 'static,
+    ) -> rusqlite::Result<T> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.tx
+            .try_send(Cmd::Github(Box::new(move |hub| {
+                let completed = if hub.knows(profile) {
+                    hub.github_database(profile)
+                        .and_then(|mut db| call(&mut db))
+                } else {
+                    Err(rusqlite::Error::QueryReturnedNoRows)
+                };
+                let _ = reply.send(completed);
+            })))
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // A cold migration may outlive the ordinary query timeout. Return the committed result.
+        result.recv().map_err(|_| rusqlite::Error::InvalidQuery)?
+    }
+
     pub fn agent_sessions<T: Send + 'static>(
         &self,
         profile: ProfileId,
@@ -848,6 +876,42 @@ impl Store for SqliteStore {
         completion: zephium_core::work::port::WorkCompletion,
     ) -> Result<(), zephium_core::work::WorkError> {
         self.dispatch_work_document(profile, request, completion)
+    }
+
+    fn system_call(
+        &self,
+        profile: ProfileId,
+        call: zephium_core::ports::store::SystemStoreCall,
+        done: zephium_core::ports::store::SystemStoreDone,
+    ) {
+        use zephium_core::{ports::store::SystemStoreReply, resources::ResourceError};
+        if !call.validate() {
+            done(SystemStoreReply::Error(ResourceError::Invalid));
+            return;
+        }
+        if self
+            .resource_admission
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < 4).then_some(n + 1)
+            })
+            .is_err()
+        {
+            done(SystemStoreReply::Error(ResourceError::Capacity));
+            return;
+        }
+        if let Err(error) = self.tx.try_send(Cmd::SystemCall(
+            profile,
+            call,
+            done,
+            ResourcePermit(self.resource_admission.clone()),
+        )) {
+            let command = match error {
+                mpsc::TrySendError::Full(c) | mpsc::TrySendError::Disconnected(c) => c,
+            };
+            if let Cmd::SystemCall(_, _, done, _) = command {
+                done(SystemStoreReply::Error(ResourceError::Unavailable));
+            }
+        }
     }
 
     fn resource_call(
@@ -2208,8 +2272,19 @@ fn actor(
             Some(Cmd::ReadSetting(key, reply)) => {
                 let _ = reply.send(hub.app_setting_readback(&key));
             }
+            Some(Cmd::SystemCall(profile, call, done, admission)) => {
+                let result = if !flush(&mut hub, &mut pending) {
+                    zephium_core::ports::store::SystemStoreReply::Error(
+                        zephium_core::resources::ResourceError::Unavailable,
+                    )
+                } else {
+                    hub.system_call(profile, call)
+                };
+                drop(admission);
+                done(result);
+            }
             Some(Cmd::ResourceCall(profile, call, done, admission)) => {
-                let response = if !hub.knows(profile) && !flush(&mut hub, &mut pending) {
+                let response = if !flush(&mut hub, &mut pending) {
                     zephium_core::resources::ResourceResponse::Error {
                         error: zephium_core::resources::ResourceError::Unavailable,
                     }
@@ -2530,7 +2605,7 @@ fn actor(
                 };
                 let _ = reply.send(result);
             }
-            Some(Cmd::AgentSessions(call)) => call(&mut hub),
+            Some(Cmd::AgentSessions(call) | Cmd::Github(call)) => call(&mut hub),
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
                 use zephium_core::work::environment::WorkEnvironmentCall;
                 use zephium_core::work::port::WorkRequest;
