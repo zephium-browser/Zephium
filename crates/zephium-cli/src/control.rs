@@ -138,7 +138,7 @@ impl Connection {
             .ok_or_else(|| refused(Error::Unavailable))?;
         let destination = if let Some(id) = target.get("session") {
             let row = c
-                .call(Name::AgentsRead, json!({"session":id,"last":0}))
+                .call(Name::AgentsRead, session_lookup(id))
                 .await
                 .map_err(refused)?;
             c.call(Name::DeskFocus, json!({"task":row["task"]}))
@@ -163,6 +163,10 @@ impl Connection {
         zephium_control::mcp::serve_stdio(self.identity(), self.profile, self.grant)
             .map_err(|e| failure(e, self.channel.command()))
     }
+}
+
+fn session_lookup(id: &Value) -> Value {
+    json!({"session":id,"last":1})
 }
 
 pub struct Connected {
@@ -213,5 +217,18 @@ fn failure(error: ConnectError, command: &str) -> Failure {
             Failure::new(3, "Something else is listening where Zephium should be.")
         }
         ConnectError::Control(reason) => refused(reason),
+    }
+}
+
+#[cfg(test)]
+mod session_reveal_tests {
+    use super::*;
+
+    #[test]
+    fn reveal_metadata_lookup_is_admitted_by_the_catalog() {
+        assert!(Name::AgentsRead
+            .parse(session_lookup(&json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")))
+            .is_ok());
+        assert!(Name::AgentsRead.parse(session_lookup(&json!(""))).is_err());
     }
 }
