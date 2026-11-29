@@ -1130,7 +1130,7 @@ function mapLane(search: MapSearch, top: number, day: string, view: View): Lane 
             (piece.kind === "sub" &&
               (piece.sub.target.kind === "row"
                 ? piece.sub.target.row
-                : `${piece.sub.target.id}:${piece.sub.target.sub}`) === view.marked!.entry),
+                : `${piece.sub.target.id}-${piece.sub.target.sub}`) === view.marked!.entry),
         )
       : undefined;
   return {

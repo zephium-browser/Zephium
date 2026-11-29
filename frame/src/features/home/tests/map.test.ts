@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fromSnapshot, loadMaps, type MapDestination, type MapSearch } from "$domain/home";
+import { fromSnapshot, loadMaps, type MapSearch } from "$domain/home";
+import type { MapDestination } from "$shared/ipc/bindings";
 import { snapshot } from "$shared/testing/home-wire";
 import { dest, mapSearchWire, TIDES } from "$shared/testing/map-wire";
 import { CARD, IDLE, inCorridor, step, type CardState } from "../lib/map/card";

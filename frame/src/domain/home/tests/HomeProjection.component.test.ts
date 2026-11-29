@@ -21,7 +21,6 @@ vi.mock("$shared/ipc/bindings", async () => {
     }),
     homeOpenInside: vi.fn(async () => harness.inside as never),
     homeOpenResults: vi.fn(async () => ({ accepted: true }) as never),
-    homeFocusSearch: vi.fn(async () => ({ accepted: true }) as never),
     homeForgetSearch: vi.fn(async () => ({ accepted: true }) as never),
   });
 });
@@ -110,7 +109,6 @@ describe("Home's projection", () => {
     harness.settled = settled;
     expect(await home.openResults("q-vercel")).toBe(said);
     expect(await home.forget("q-vercel")).toBe(said);
-    expect(await home.focus("q-vercel")).toBe(said);
   });
 
   it.each([

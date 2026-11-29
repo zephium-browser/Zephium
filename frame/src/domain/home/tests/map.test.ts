@@ -15,12 +15,12 @@ import { mapSearch } from "../admit-map";
 import { EMPTY_MAP, fold, replay } from "../fold";
 import { MAX_DESTINATIONS, MAX_FACTS, MAX_SUBPAGES, type MapSearch } from "../model";
 import { admitReading, READING } from "../reading";
-import type { HomeSearchV2, MapBlock } from "../wire";
+import type { HomeSearchV1_Serialize, MapBlock } from "$shared/ipc/bindings";
 
 admitMapsWith(mapSearch);
 const NOW = Date.now();
 const TABS = new Map(["t1", "t2"].map((id) => [id, tab(id, id)]));
-const drawn = (wire: HomeSearchV2) =>
+const drawn = (wire: HomeSearchV1_Serialize) =>
   fromSnapshot(snapshot([wire]), { tabs: TABS }, NOW).today.entries[0] as MapSearch;
 
 describe("map search admission", () => {
@@ -90,18 +90,18 @@ describe("map search admission", () => {
 
   it("admits glance facts only in their shapes", () => {
     const facts = [
-      { type: "price", amount: "12.50", currency: "EUR" },
-      { type: "price", amount: "-1", currency: "EUR" },
-      { type: "price", amount: "12", currency: "euro" },
-      { type: "rating", tenths: 46, count: 1200 },
-      { type: "rating", tenths: 90, count: 1 },
-      { type: "duration", seconds: 754 },
-      { type: "date", which: "published", date: "2026-02-30" },
-      { type: "date", which: "starts", date: "2026-12-01" },
-      { type: "author", value: "https://a.example" },
-      { type: "location", value: "Lisbon" },
-      { type: "version", value: "2.1" },
-      { type: "in_stock", value: true },
+      { kind: "price", amount: "12.50", currency: "EUR" },
+      { kind: "price", amount: "-1", currency: "EUR" },
+      { kind: "price", amount: "12", currency: "euro" },
+      { kind: "rating", tenths: 46, count: 1200 },
+      { kind: "rating", tenths: 90, count: 1 },
+      { kind: "duration", seconds: 754 },
+      { kind: "date", which: "published", date: "2026-02-30" },
+      { kind: "date", which: "starts", date: "2026-12-01" },
+      { kind: "author", value: "https://a.example" },
+      { kind: "location", value: "Lisbon" },
+      { kind: "version", value: "2.1" },
+      { kind: "in_stock", value: true },
     ] as never;
     const search = drawn(
       mapSearchWire({
@@ -132,19 +132,30 @@ describe("map search admission", () => {
 
   it("joins opened pages to their destination and its subpages", () => {
     const pages = [
-      opened("noaa", "NOAA", "noaa.gov", "t1", null),
-      opened("noaa:s2", "Causes", "noaa.gov", "t2", null),
+      opened("noaa", "NOAA", "noaa.gov", "t1"),
+      opened("noaa-s2", "Causes", "noaa.gov", "t2"),
     ];
     const one = drawn(mapSearchWire({ list: TIDES, pages })).destinations[0]!;
     expect(one.opened).toEqual({ tab: "t1" });
     expect(one.subs.get("s2")).toBe("t2");
   });
 
-  it("takes marks by rank and only well-formed colours", () => {
-    const marks = [
-      { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
-      { colour: "red" },
+  it("leaves pages whose rows name no destination of the map unjoined", () => {
+    const pages = [
+      opened("ghost", "Ghost", "ghost.example", "t1"),
+      opened("ghost-s2", "Ghost", "ghost.example", "t2"),
+      opened("noaa", "NOAA", "noaa.gov", "t1", 1),
     ];
+    const search = drawn(mapSearchWire({ list: TIDES, pages }));
+    expect(search.destinations.every((one) => !one.opened && !one.subs.size)).toBe(true);
+    expect(search.pages.some((one) => one.from?.kind === "destination")).toBe(false);
+  });
+
+  it("takes marks by destination id and only well-formed colours", () => {
+    const marks = {
+      britannica: { colour: "red" },
+      noaa: { colour: "#1A2B3C", card_picture: "zephium-image://card/1" },
+    };
     const [first, second] = drawn(mapSearchWire({ list: TIDES.slice(0, 2), marks })).destinations;
     expect(first!.colour).toBe("#1a2b3c");
     expect(second!.colour).toBeNull();
@@ -196,12 +207,12 @@ describe("quick look reading", () => {
   it("keeps links and images as bounded indexes and drops addresses", () => {
     const blocks: MapBlock[] = [
       {
-        type: "paragraph",
+        kind: "paragraph",
         runs: [run("see", { link: 3 }), run("bad", { link: 9999 }), run("https://x.example")],
       },
-      { type: "image", index: 99, alt: null, caption: null, ratio_milli: 1500 },
-      { type: "image", index: 2, alt: "Tide chart", caption: null, ratio_milli: 1500 },
-      { type: "heading", level: 7, text: "Odd" },
+      { kind: "image", index: 99, alt: null, caption: null, ratio_milli: 1500 },
+      { kind: "image", index: 2, alt: "Tide chart", caption: null, ratio_milli: 1500 },
+      { kind: "heading", level: 7, text: "Odd" },
     ];
     const read = admitReading(reading({ blocks }))!;
     const [paragraph, image, heading] = read.blocks;
@@ -213,7 +224,7 @@ describe("quick look reading", () => {
 
   it("cuts a long reading and says so", () => {
     const blocks: MapBlock[] = Array.from({ length: READING.blocks + 40 }, (_, n) => ({
-      type: "paragraph",
+      kind: "paragraph",
       runs: [run(`Paragraph ${n} `.repeat(60))],
     }));
     const read = admitReading(reading({ blocks }))!;
@@ -230,11 +241,11 @@ describe("quick look reading", () => {
       reading({
         blocks: [
           {
-            type: "table",
+            kind: "table",
             header: ["a"],
             rows: Array.from({ length: 50 }, () => Array(20).fill("x".repeat(300))),
           },
-          { type: "code", text: "let a = 1;\r\n".repeat(2000), language: "js" },
+          { kind: "code", text: "let a = 1;\r\n".repeat(2000), language: "js" },
         ],
       }),
     )!;

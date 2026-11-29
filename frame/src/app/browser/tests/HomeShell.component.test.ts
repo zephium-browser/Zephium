@@ -535,10 +535,10 @@ for (const theme of ["light", "dark"])
             glanced(3, "noaa", { text: "Tide predictions and water levels for every station." }),
             glanced(4, "britannica", {
               text: "Tide, any of the cyclic deformations of one astronomical body.",
-              facts: [{ type: "date", which: "published", date: "2026-03-04" }],
+              facts: [{ kind: "date", which: "published", date: "2026-03-04" }],
             }),
             glanceFailed(5, "khan", "unreadable"),
-            glanced(6, "yt1", { facts: [{ type: "duration", seconds: 754 }] }),
+            glanced(6, "yt1", { facts: [{ kind: "duration", seconds: 754 }] }),
           ],
         }),
       ];

@@ -2,10 +2,10 @@ import type {
   IconRef,
   MapAlsoKind,
   MapFailure,
+  MapKind,
   MapNetwork,
   SearchEngine,
 } from "$shared/ipc/bindings";
-import type { MapFailureV2, MapKind } from "./wire";
 
 export type { MapKind };
 
@@ -29,7 +29,7 @@ export type Section = { id: string; label: string };
  * reason, or "gone" when the search's map has ended and it has to be asked
  * again, or "busy" when too many reads already wait.
  */
-export type Refusal = MapFailureV2 | "gone" | "busy";
+export type Refusal = MapFailure | "gone" | "busy";
 
 /** A row's inside: being read, read, or refused. Absent until the person opens it. */
 export type Inside =

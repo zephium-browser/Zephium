@@ -4121,7 +4121,6 @@
   "home_hover_request": "Search",
   "home_forget": "Remove {text} from Home",
   "home_open_failed": "That could not be opened.",
-  "home_suggestion_kind": "On Home",
   "home_private": "Nothing you search in a private window is remembered.",
   "home_search_group": "Pages from {text}",
   "desk_name": "Desk",

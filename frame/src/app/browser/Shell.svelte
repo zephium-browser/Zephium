@@ -78,7 +78,6 @@
   import { desks, deskRefusalText } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
   import type { FieldAsk } from "$features/newtab";
-  import type { HomeField } from "$domain/home";
   import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
   const loadMenu = () => import("$shared/ui/Menu");
@@ -446,7 +445,6 @@
   let homeSearching = $state(false);
   let homeFresh = $state(false);
   let homeRested = $state(0);
-  let homeHeld = $state<HomeField | null>(null);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
   function selectHome(id: string) {
@@ -868,7 +866,6 @@
             homeSearching = searching;
             homeFresh = fresh;
           }}
-          onheld={(held) => (homeHeld = held)}
           onready={(enter) => (homeEnter = enter)}
           scope={!deskPreview && profile && space ? { profile, space, desk } : undefined}
           integrated={deskPreview || incognito || !activeDesk ? undefined : integrated}
@@ -1130,7 +1127,6 @@
                 tabId={tabs.activeId()}
                 {loadMenu}
                 onsettings={openSearchSettings}
-                home={homeShown ? () => homeHeld : undefined}
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
