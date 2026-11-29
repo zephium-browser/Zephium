@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use types::*;
 
+pub const CATALOG_VERSION: u32 = 2;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
@@ -38,13 +40,22 @@ macro_rules! catalog {
             pub fn parse(self, params: Value) -> Result<Action, Error> {
                 let action = match self { $(Self::$variant => Action::$variant(serde_json::from_value::<$input>(params).map_err(|_| Error::Invalid)?)),* };
                 action.validate()?;
-                Ok(action)
+                Ok(match action {
+                    Action::SpacesList(params) => Action::AreasList(params),
+                    Action::SpacesSwitch(params) => Action::AreasSwitch(SwitchArea { area: params.space }),
+                    Action::NeedsList(_) => Action::InboxList(ListInbox { kind: Some(InboxKind::NeedsYou) }),
+                    action => action,
+                })
             }
             pub fn validate_result(self, value: &Value) -> Result<(), Error> {
                 match self { $(Self::$variant => <$output>::deserialize(value).map(|_| ())),* }.map_err(|_| Error::Unavailable)?;
                 match self {
                     Self::TimeRead if value["sites"].as_array().is_some_and(|s| s.len() > 20) => Err(Error::TooLarge),
                     Self::SearchWeb if value["results"].as_array().is_some_and(|s| s.len() > 10) => Err(Error::TooLarge),
+                    Self::TasksCapture
+                        if value["reading"]["ambiguities"].as_array().is_some_and(|items| items.is_empty())
+                            != value["task"].is_object() => Err(Error::Unavailable),
+                    Self::Whoami if value["catalog_version"].as_u64() != Some(u64::from(CATALOG_VERSION)) => Err(Error::Unavailable),
                     _ => Ok(())
                 }
             }
@@ -58,30 +69,39 @@ catalog! {
     Whoami,"whoami","whoami",Read,[],Empty => Identity,"Show the current client, profile and permissions.";
     ClientsList,"clients.list","clients_list",Read,[],Empty => Vec<ClientSummary>,"List registered clients in this profile.";
     ClientsRevoke,"clients.revoke","clients_revoke",Write,[],ByClient => OkResult,"Revoke a registered client in this profile.";
-    Status,"status","status",Read,[TasksRead],Empty => Status,"Show the current profile, Space and task counts.";
-    Today,"today","today",Read,[DeskRead,TasksRead],Empty => Today,"Read today's tasks, requests and time.";
-    SpacesList,"spaces.list","spaces_list",Read,[DeskRead],Empty => Vec<Space>,"List Spaces in this profile.";
+    Status,"status","status",Read,[TasksRead],Empty => Status,"Show the current profile, area and task counts.";
+    Today,"today","today",Read,[DeskRead,TasksRead],Empty => Today,"Read today's task sections and the count of items needing you.";
+    AreasList,"areas.list","areas_list",Read,[TasksRead],Empty => Vec<Area>,"List areas in this profile.";
+    SpacesList,"spaces.list","spaces_list",Read,[TasksRead],Empty => Vec<Area>,"List areas in this profile.";
+    ProjectsList,"projects.list","projects_list",Read,[TasksRead],ListProjects => Vec<Project>,"List projects, optionally in one area.";
     DeskRead,"desk.read","desk_read",Read,[DeskRead],SelectSpace => Desk,"Read a desk and its staged task.";
     TasksList,"tasks.list","tasks_list",Read,[TasksRead],ListTasks => TaskList,"List tasks matching the filters.";
     TasksRead,"tasks.read","tasks_read",Read,[TasksRead],ByTask => TaskDetail,"Read a task and its related items.";
     NotesList,"notes.list","notes_list",Read,[NotesRead],ListNotes => NoteList,"List notes, optionally for a task.";
     NotesRead,"notes.read","notes_read",Read,[NotesRead],ByNote => Note,"Read a note.";
-    TabsList,"tabs.list","tabs_list",Read,[TabsRead],SelectSpace => Vec<Tab>,"List tabs in a Space.";
+    TabsList,"tabs.list","tabs_list",Read,[TabsRead],SelectSpace => Vec<Tab>,"List tabs in an area.";
     PagesRead,"pages.read","pages_read",Read,[PagesRead],ReadPage => PageContent,"Read untrusted text from the current document of a tab.";
     SearchLocal,"search.local","search_local",Read,[SearchRead],LocalSearch => Vec<Hit>,"Find tasks, notes, tabs and history in this profile.";
     TimeRead,"time.read","time_read",Read,[TimeRead],ReadTime => Time,"Read a daily or weekly time report.";
     AgentsList,"agents.list","agents_list",Read,[AgentsRead],ListAgents => Vec<Session>,"List agent sessions within the grant.";
     AgentsRead,"agents.read","agents_read",Read,[AgentsRead],ReadAgent => SessionDetail,"Read recent items from an agent session.";
-    NeedsList,"needs.list","needs_list",Read,[NeedsRead],Empty => Vec<Need>,"List items needing the person's attention.";
+    InboxList,"inbox.list","inbox_list",Read,[NeedsRead],ListInbox => Vec<InboxEntry>,"List Inbox items. Answer them in Zephium.";
+    NeedsList,"needs.list","needs_list",Read,[NeedsRead],Empty => Vec<InboxEntry>,"List Inbox items needing the person's attention.";
+    ProjectsCreate,"projects.create","projects_create",Write,[TasksWrite],CreateProject => Project,"Create a project in an area.";
+    ProjectsUpdate,"projects.update","projects_update",Write,[TasksWrite],UpdateProject => Project,"Update a project, optionally checking its revision.";
     TasksCreate,"tasks.create","tasks_create",Write,[TasksWrite],CreateTask => Task,"Create a task.";
     TasksUpdate,"tasks.update","tasks_update",Write,[TasksWrite],UpdateTask => Task,"Update a task, optionally checking its revision.";
+    TasksCapture,"tasks.capture","tasks_capture",Write,[TasksWrite],CaptureTask => CaptureResult,"Capture a task from text. Ambiguous readings include candidates without creating a task.";
+    TasksComment,"tasks.comment","tasks_comment",Write,[TasksWrite],CommentTask => OkResult,"Add a comment to a task.";
+    TasksLink,"tasks.link","tasks_link",Write,[TasksWrite],LinkTask => OkResult,"Attach a link to a task.";
     NotesCreate,"notes.create","notes_create",Write,[NotesWrite],CreateNote => Note,"Create a note.";
     NotesAppend,"notes.append","notes_append",Write,[NotesWrite],AppendNote => Note,"Append text to a note.";
     DeskFocus,"desk.focus","desk_focus",Write,[DeskWrite],ByTask => OkResult,"Put a task on stage.";
     DeskAdd,"desk.add","desk_add",Write,[DeskWrite],DeskAdd => IdResult,"Add a page, note or checklist to the desk.";
     TabsOpen,"tabs.open","tabs_open",Write,[TabsWrite],OpenTab => Tab,"Open a tab.";
     TabsFocus,"tabs.focus","tabs_focus",Write,[TabsWrite],ByTab => OkResult,"Focus a tab.";
-    SpacesSwitch,"spaces.switch","spaces_switch",Write,[SpacesWrite],SwitchSpace => OkResult,"Switch to a Space.";
+    AreasSwitch,"areas.switch","areas_switch",Write,[SpacesWrite],SwitchArea => OkResult,"Switch to an area.";
+    SpacesSwitch,"spaces.switch","spaces_switch",Write,[SpacesWrite],SwitchSpace => OkResult,"Switch to an area.";
     SearchWeb,"search.web","search_web",Write,[SearchWeb],SearchWeb => WebSearch,"Search the web and return untrusted results.";
     AgentsSend,"agents.send","agents_send",Write,[AgentsWrite],SendAgent => SendResult,"Send a message to an agent session.";
     AgentsHandoff,"agents.handoff","agents_handoff",Write,[AgentsHandoff],Handoff => Proposal,"Propose a handoff for the person to review.";
@@ -93,6 +113,13 @@ catalog! {
     AgentsStop,"agents.stop","agents_stop",Act,[AgentsLifecycle,Act],BySession => OkResult,"Ask the person to stop an agent.";
 }
 impl Name {
+    fn requires_global_task_write(self) -> bool {
+        matches!(
+            self,
+            Self::TasksCreate | Self::TasksCapture | Self::ProjectsCreate | Self::ProjectsUpdate
+        )
+    }
+
     pub fn visible(self, scopes: &ScopeSet) -> bool {
         self.visible_to(ClientKind::Mcp, scopes)
     }
@@ -116,7 +143,7 @@ impl Name {
         {
             return Err(Error::Scope);
         }
-        if self == Self::TasksCreate && !scopes.allows(Scope::TasksWrite, None) {
+        if self.requires_global_task_write() && !scopes.allows(Scope::TasksWrite, None) {
             return Err(Error::Bound);
         }
         Ok(())
@@ -143,6 +170,16 @@ impl Action {
             Self::SearchLocal(p) if p.kinds.as_ref().is_some_and(|v| v.len() > 4) => {
                 Err(Error::Invalid)
             }
+            Self::TasksCreate(p)
+                if (p.state == Some(InitialTaskState::Inbox)
+                    && (p.area.is_some() || p.project.is_some()))
+                    || (p.owner == Some(Owner::You) && p.agent.is_some()) =>
+            {
+                Err(Error::Invalid)
+            }
+            Self::TasksUpdate(p) if p.owner == Some(Owner::You) && p.agent.is_some() => {
+                Err(Error::Invalid)
+            }
             _ => Ok(()),
         }
     }
@@ -162,10 +199,16 @@ impl Action {
         {
             return Err(Error::Bound);
         }
+        if !caller.scopes.allows(Scope::TasksWrite, None)
+            && matches!(self, Self::TasksUpdate(p) if
+                p.title.is_some() || p.area.is_some() || p.project.is_some() || p.owner.is_some()
+                    || p.agent.is_some() || p.priority.is_some() || !p.due.unchanged()
+                    || p.time.is_some() || p.repeat.is_some()
+                    || p.state == Some(EditableState::Cancelled))
+        {
+            return Err(Error::Bound);
+        }
         if caller.session.is_some() {
-            if matches!(self, Self::TasksUpdate(p) if p.state == Some(EditableState::Done)) {
-                return Err(Error::TaskDone);
-            }
             let targets_session = matches!(self, Self::AgentsSend(_))
                 || matches!(self, Self::AgentsHandoff(p) if matches!(p.to, HandoffTarget::Session(_)));
             if targets_session
