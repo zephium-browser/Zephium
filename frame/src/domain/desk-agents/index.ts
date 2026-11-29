@@ -1,5 +1,4 @@
 export { deskAgents } from "./gate.svelte";
-export type { AgentFailure, DeskAgents } from "./desk-agents.svelte";
 export { live } from "./live";
 export { activeAsk, answerChoices, type AskSelection } from "./asks";
 export type {

@@ -137,8 +137,6 @@
     icon: (ref) => favicons.image(ref),
     mark: (place) => stage.mark?.(place) ?? null,
     saved: (search) => stage.saved?.(search) ?? null,
-    made: null,
-    settling: () => false,
     elements: null,
     measure: () => {},
   };

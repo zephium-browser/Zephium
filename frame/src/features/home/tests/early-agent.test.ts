@@ -3,6 +3,7 @@ import { deskAgents } from "$domain/desk-agents";
 import { fromSnapshot } from "$domain/home";
 import { arrivals, cameNear, type Rect } from "$shared/canvas";
 import type { DeskAgentResponseV1_Serialize } from "$shared/ipc/bindings";
+import { agentPicture } from "$shared/testing/desk-agents";
 import raw from "$shared/testing/fixtures/early-desk-agent-snapshots.json?raw";
 import { first, snapshot, wireSearch } from "$shared/testing/home-wire";
 import { requestSaid } from "../lib/agent";
@@ -34,6 +35,11 @@ const finite = (box: Rect) =>
   [box.x, box.y, box.width, box.height, box.x + box.width, box.y + box.height].every(
     Number.isFinite,
   );
+
+it("leaves foreign and unknown picture addresses to their owners", () => {
+  expect(agentPicture("https://example.invalid/image")).toBeNull();
+  expect(agentPicture("zephium-media://localhost/desk/fixture/unknown/page?v=1")).toBeNull();
+});
 
 it.each([892, 1280])(
   "lays out Rust's early snapshots over an existing search at %i px",

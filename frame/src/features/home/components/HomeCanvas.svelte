@@ -22,8 +22,7 @@
     type DeskPlacements,
     type SearchMark,
   } from "$domain/desks";
-  import type { AgentRequest } from "$domain/desk-agents";
-  import { homeTop, type ElementSources, type HomeTop, type MadeView } from "../lib/context";
+  import { homeTop, type ElementSources, type HomeTop } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
   import { AXIS, agentFit, flowRoot, layout, moved, type Laid, type LaidLane } from "../lib/layout";
   import { canvasGeometry } from "../lib/canvas-geometry";
@@ -51,8 +50,6 @@
 
   let {
     home,
-    settling = () => false,
-    reviewAsk = false,
     open: opened = [],
     lead = null,
     centre = null,
@@ -76,13 +73,6 @@
     placements?: DeskPlacements | null;
     /** Where what the person put on the desk is read from; absent, only its heads stand. */
     elements?: ElementSources | null;
-    /** The requests to the agent on this desk, set among the searches by when they were asked. */
-    agents?: readonly AgentRequest[];
-    reviewAsk?: boolean;
-    /** Draws what the agent made, by what owns its kinds. */
-    made?: MadeView | null;
-    /** A stop or an answer was sent for this request and is not settled yet. */
-    settling?: (request: string) => boolean;
     /** Earlier searches drawn as trees; today's always are. */
     open?: readonly string[];
     /** The search the keyboard and the first view go to. */
@@ -131,7 +121,6 @@
     lines: Lines,
     element: ElementNode,
   };
-  const loadDetail = () => import("./DetailCard.svelte");
 
   const expanded = new SvelteSet<string>();
   // How tall each thing put on the desk drew itself, so the desk makes room for all of it.
@@ -159,7 +148,6 @@
       shown,
       marked,
       beside,
-      reviewAsk,
       placement: (thing) => placements?.position(thing),
       elements: placements?.things ?? [],
       drawnHeight: (element) => heights.get(element),
@@ -510,10 +498,6 @@
     if (opened.includes(search)) return;
     const keyed = !!root?.contains(document.activeElement);
     onopen?.(search);
-    if (search.startsWith("agent:")) {
-      void go(search, keyed);
-      return;
-    }
     void go(search, false).then(() => {
       if (keyed) camera?.focus(`s:${search}`);
     });
@@ -609,39 +593,7 @@
       y: Math.max(8, rect.y * view.zoom + view.y),
     };
   };
-  // One selected part of the agent's work shows what it holds beside it, leaving
-  // the node, the cable it hangs from and what hangs from it in sight.
-  const onScreen = (box: Rect): Rect => {
-    const offset = detail ? offsetOf(detail.node.id) : stationary;
-    return {
-      x: (box.x + offset.x) * view.zoom + view.x,
-      y: (box.y + offset.y) * view.zoom + view.y,
-      width: box.width * view.zoom,
-      height: box.height * view.zoom,
-    };
-  };
-  let detail = $derived.by(() => {
-    if (selected.length !== 1) return null;
-    const stop = originalStops.get(selected[0]!);
-    const node = stop ? byNode.get(stop.node) : undefined;
-    const held =
-      node?.kind === "agent" ||
-      node?.kind === "part" ||
-      (node?.kind === "reply" && node.request.reply);
-    if (!stop || !node || !held) return null;
-    return {
-      node,
-      stop: stop.id,
-      room: {
-        x: 8,
-        y: inset.top + 8,
-        width: width - 16,
-        height: height - inset.top - inset.bottom - 16,
-      },
-    };
-  });
   let tip = $derived.by(() => {
-    if (hovered && hovered === detail?.stop) return null;
     const stop = hovered ? stopAt(hovered) : undefined;
     const node = stop ? byNode.get(stop.node) : undefined;
     const said = stop && node ? tipOf(node, stop.id) : null;
@@ -857,10 +809,6 @@
     icon: (ref) => (ref ? icon(ref) : null),
     mark: (place) => mark(place),
     saved: (search) => saved(search),
-    get made() {
-      return null;
-    },
-    settling: (request) => settling(request),
     get elements() {
       return elements;
     },
@@ -922,13 +870,6 @@
       style:block-size={`${marquee.height}px`}
     ></div>
   {/if}
-  {#if detail}{#await loadDetail() then { default: DetailCard }}<DetailCard
-        node={detail.node}
-        nodes={byNode}
-        parents={laid.parents}
-        room={detail.room}
-        {onScreen}
-      />{/await}{/if}
   {#if tip}<HoverCard tip={tip.tip} x={tip.x} y={tip.y} />{/if}
 </div>
 

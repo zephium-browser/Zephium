@@ -2,7 +2,7 @@
   import { onMount, untrack, type Component, type ComponentProps, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
-  import type { DeskAgentNativeAskV1, MapTarget } from "$shared/ipc/bindings";
+  import type { MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
   import {
     home,
@@ -21,7 +21,7 @@
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
   import type { HomeIntent } from "../lib/intent";
-  import type { ElementView, MadeView } from "../lib/context";
+  import type { ElementView } from "../lib/context";
   import type { DeskResources } from "../lib/desk-resources.svelte";
   // Fetched once the desk holds something of the person's, or they put something on it.
   const loadResources = () => import("../lib/desk-resources.svelte");
@@ -69,20 +69,13 @@
     /** What the field may offer from Home: the rows of the search in front first. */
     onheld?: (held: HomeField | null) => void;
     /** Hands over the way in from the field. */
-    onready?: (enter: () => void) => void;
+    onready?: (enter: (() => void) | null) => void;
     /** Where the desk is seen from, as it pans and zooms. */
     onviewport?: (view: Readonly<Viewport>) => void;
     /** Where what is drawn stands on the desk; null once nothing is. */
     onwork?: (work: Readonly<Rect> | null) => void;
-    /** Draws what the agent made, on the desk and full size, by what owns its kinds. */
-    made?: MadeView | null;
-    /** Opens Settings, where the agent's model is chosen. */
-    onsettings?: () => void;
-    onreview?: (target: DeskAgentNativeAskV1) => Promise<boolean>;
     /** Draws what a thing the person put on the desk holds, by what owns its kind. */
     element?: ElementView | null;
-    /** Hands the desk's tools up to the window that stands them in its foot. */
-    ontools?: (tools: Snippet<[(width: number, rtl: boolean) => void]> | null) => void;
   } = $props();
 
   onMount(() => home.retain());
@@ -349,7 +342,11 @@
     waiting = false;
     next();
   }
-  onMount(() => onready?.(enter));
+  onMount(() => {
+    const report = onready;
+    report?.(enter);
+    return () => report?.(null);
+  });
   onMount(() => {
     onheld?.({
       suggest: (query) => (scoped ? suggest(model, front.lead, query) : []),
