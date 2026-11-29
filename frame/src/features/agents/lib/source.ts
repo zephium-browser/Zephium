@@ -7,7 +7,7 @@ import {
 } from "$domain/agent-sessions";
 import { provideSessionSource, type SessionSource } from "$domain/sessions";
 import { tabs } from "$domain/tabs";
-import { agentKind, secondaryOption, tileState } from "./words";
+import { agentKind, failureLabel, secondaryOption, stateLabel, tileState } from "./words";
 import { textHandoff } from "./handoff";
 
 export function areaTask(profile: string, space: string, area: string) {
@@ -61,7 +61,13 @@ const base: Omit<SessionSource, keyof SessionViews> = {
             : tile.state.kind === "ready" && tile.attention_reason === "finished"
               ? "done"
               : tileState(tile.state),
-          reason: tile.line || null,
+          retryable: tile.state.kind === "failed" && row.failure?.action === "restart",
+          reason:
+            tile.state.kind === "failed"
+              ? failureLabel(tile.state.value)
+              : tile.state.kind === "starting"
+                ? stateLabel(tile.state)
+                : tile.line || null,
           tail: (tile.tail ?? []).map((entry) => ({ ...entry, at: Date.parse(entry.at) || 0 })),
           ask: ask
             ? {
@@ -97,6 +103,9 @@ const base: Omit<SessionSource, keyof SessionViews> = {
         )
       ).kind === "settled"
     );
+  },
+  async retry(session) {
+    return (await agentIntent((client) => client.restart(session), session)).kind === "settled";
   },
   async stop(session) {
     return (await agentIntent((client) => client.stop(session), session)).kind === "settled";

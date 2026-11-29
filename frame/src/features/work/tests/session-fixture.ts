@@ -13,7 +13,8 @@ export function sessionTile(id: string, state: SessionTile["state"], at: number)
     continuity: "new",
     pair: null,
     state,
-    reason: state === "failed" ? "Folder unavailable" : null,
+    retryable: state === "failed",
+    reason: state === "failed" ? "Timed out waiting for the agent handshake." : null,
     tail: [{ id: "entry", kind: "command", text: "cargo check", meta: "0", at }],
     ask:
       state === "needs_you"
@@ -46,6 +47,7 @@ export function fixtureSource(
   return {
     tiles: () => tiles,
     answer: vi.fn(async () => true),
+    retry: vi.fn(async () => true),
     stop: vi.fn(async () => true),
     seen: vi.fn(),
     handoff: vi.fn(async () => true),

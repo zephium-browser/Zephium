@@ -342,6 +342,8 @@ mod tests {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            #[cfg(target_os = "macos")]
+            group_record: None,
             attachments_dir: dir.path().into(),
             env_extra: vec![],
         };

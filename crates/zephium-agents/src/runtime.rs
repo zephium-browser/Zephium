@@ -224,6 +224,7 @@ impl Runtime {
         last_seq: u64,
         custom: Option<Located>,
         images: Vec<StagedImage>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<StartReceipt, StartRefusal> {
         if !valid_spec(&spec)
             || custom
@@ -255,6 +256,9 @@ impl Runtime {
         });
         let slot = {
             let mut reg = self.registry.lock().expect("sessions");
+            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                return Err(StartRefusal::Busy);
+            }
             if reg.closed {
                 return Err(StartRefusal::Unavailable);
             }
@@ -791,13 +795,13 @@ async fn initialize(
 ) -> Result<(), Failure> {
     env.emit(SessionEvent::State(State::Starting(Phase::Launching)))
         .await?;
-    let open = |fallback: bool, native: &NativeId| {
+    let open = async |fallback: bool, native: &NativeId| {
         let args = match spec.provider {
             Provider::Codex => codex::args(spec)?,
             Provider::Claude => claude::args(spec, native, fallback)?,
             Provider::Acp { .. } => vec![],
         };
-        let link = Link::open(loc, spec, args)?;
+        let link = Link::open(loc, spec, args).await?;
         {
             let mut v = env.entry.view.lock().expect("view");
             v.diagnostics.program = Some(loc.program.clone());
@@ -820,7 +824,7 @@ async fn initialize(
     if hide_auto && spec.mode.0 == "auto" {
         return Err(Failure::Protocol);
     }
-    let mut link = transport.insert(open(false, &d.native)?);
+    let mut link = transport.insert(open(false, &d.native).await?);
     env.emit(SessionEvent::State(State::Starting(Phase::Initializing)))
         .await?;
     match spec.provider {
@@ -856,7 +860,7 @@ async fn initialize(
                 }
                 drop(transport.take());
                 d.backlog.clear();
-                link = transport.insert(open(true, &d.native)?);
+                link = transport.insert(open(true, &d.native).await?);
                 claude::start(d, link).await?;
             }
         }
@@ -1118,12 +1122,15 @@ async fn run(
         loop {
             let loc = match &env.custom {
                 Some(loc) => loc.clone(),
-                None => rt
-                    .upgrade()
-                    .ok_or(Failure::Spawn)?
-                    .located(&spec.provider, false)
-                    .await
-                    .ok_or(Failure::NotInstalled)?,
+                None => tokio::time::timeout(
+                    Duration::from_secs(10),
+                    rt.upgrade()
+                        .ok_or(Failure::Spawn)?
+                        .located(&spec.provider, false),
+                )
+                .await
+                .map_err(|_| Failure::SpawnTimeout)?
+                .ok_or(Failure::NotInstalled)?,
             };
             if loc.below_floor {
                 return Err::<(), _>(Failure::BelowFloor);
@@ -1133,11 +1140,17 @@ async fn run(
             }
             d = Driver::new(spec);
             tokio::time::timeout(
-                Duration::from_secs(60),
+                Duration::from_secs(15),
                 initialize(&env, &loc, spec, &mut d, &mut link),
             )
             .await
-            .map_err(|_| Failure::Protocol)??;
+            .map_err(|_| {
+                if link.is_some() {
+                    Failure::HandshakeTimeout
+                } else {
+                    Failure::SpawnTimeout
+                }
+            })??;
             let transport = link.as_mut().expect("initialized");
             if let Some(input) = prompt.take() {
                 env.hold_images(&input, std::mem::take(&mut images), d.turn.as_ref());
@@ -1146,9 +1159,12 @@ async fn run(
                     v.busy = true;
                     v.queued = v.queued.max(1)
                 }
-                let ev = d
-                    .send(transport, spec, &input.input, input.turn, None)
-                    .await?;
+                let ev = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    d.send(transport, spec, &input.input, input.turn, None),
+                )
+                .await
+                .map_err(|_| Failure::FirstMessageTimeout)??;
                 env.apply(&mut d, ev).await?;
             }
             if let Some(reply) = ready.take() {

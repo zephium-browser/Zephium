@@ -49,6 +49,8 @@ impl Server {
             effort: None,
             mode: ModeId("ask".into()),
             mcp: None,
+            #[cfg(target_os = "macos")]
+            group_record: None,
             attachments_dir: PathBuf::new(),
             env_extra: vec![],
         };
@@ -60,7 +62,8 @@ impl Server {
             } else {
                 vec![]
             },
-        )?;
+        )
+        .await?;
         let caps = if loc.provider == Provider::Codex {
             codex::initialize(&mut link, &mut vec![]).await?;
             V::Null

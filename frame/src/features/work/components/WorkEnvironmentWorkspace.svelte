@@ -1008,7 +1008,9 @@
   const cameras = new SvelteMap<string, Viewport>();
   const opened = new SvelteSet<string>();
   let highlighted = $state<string | null>(null);
-  let startSheet = $state.raw<Pick<SessionStartProps, "agent" | "mode"> | null>(null);
+  let startSheet = $state.raw<Pick<SessionStartProps, "agent" | "mode" | "area"> | null>(null);
+  const loadSessionStart = () => sessions.source!.loadStart();
+  const loadSessionView = () => sessions.source!.loadView();
   let pendingSession = $state<string | null>(null);
   $effect(() => {
     if (!pendingSession || !session.snapshot) return;
@@ -1016,8 +1018,12 @@
       .tiles(session.profile, session.snapshot.id)
       .find((t) => t.id === pendingSession);
     if (tile) {
-      pendingSession = null;
-      deskStage.focusTask(tile.area);
+      if (area !== tile.area) {
+        untrack(() => deskStage.focusTask(tile.area));
+      } else {
+        pendingSession = null;
+        untrack(() => openLift("session:" + tile.id));
+      }
     }
   });
   let opening: Promise<string | null> | undefined;
@@ -1053,6 +1059,7 @@
     }
     lifted = null;
     startSheet = {
+      area,
       ...(agent && agent !== "choose" ? { agent } : {}),
       mode: agent ? "new" : "continue",
     };
@@ -1076,7 +1083,8 @@
     deskStage.onfold((old) => {
       if (
         document.activeElement instanceof HTMLElement &&
-        cardHost?.contains(document.activeElement)
+        cardHost?.contains(document.activeElement) &&
+        !document.activeElement.closest("dialog[open]")
       )
         document.activeElement.blur();
       const shown = cardHost?.querySelector<HTMLElement>("[data-task-head]")?.dataset.taskHead;
@@ -1108,7 +1116,6 @@
       closePane();
       endTakeover(true);
       lifted = null;
-      startSheet = null;
       canvasRef = undefined;
       inspected = null;
       selectedIds = [];
@@ -3733,14 +3740,13 @@
   {:else if startSheet && sessions.source}
     {#key startSheet}
       <LazyView
-        loader={() => sessions.source!.loadStart()}
+        loader={loadSessionStart}
         loadingLabel={m.surface_loading()}
         failureLabel={m.surface_render_failed()}
         retryLabel={m.surface_retry()}
         >{#snippet children(Start)}<Start
             profile={session.profile}
             space={session.space}
-            {area}
             {...startSheet!}
             onclose={() => (startSheet = null)}
             onstarted={(id) => {
@@ -3774,7 +3780,7 @@
             >{/if}{/snippet}
       </LiftHeader>
       <LazyView
-        loader={() => sessions.source!.loadView()}
+        loader={loadSessionView}
         loadingLabel={m.surface_loading()}
         failureLabel={m.surface_render_failed()}
         retryLabel={m.surface_retry()}

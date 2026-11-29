@@ -4,7 +4,10 @@ mod login;
 mod process;
 pub use locate::{installed, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
-pub use process::responsibility_disclaimed;
+pub use process::{
+    groups::{install as install_process_groups, shutdown_helpers},
+    responsibility_disclaimed,
+};
 mod acp;
 mod attachments;
 pub use attachments::{save_image, stage_image, StagedImage, STAGED_IMAGE_BYTES};
@@ -42,6 +45,8 @@ pub struct StartSpec {
     pub mode: ModeId,
     pub mcp: Option<ScopedMcpEndpoint>,
     pub attachments_dir: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub group_record: Option<PathBuf>,
     pub env_extra: Vec<(String, String)>,
 }
 
@@ -55,6 +60,7 @@ pub struct SessionDiagnostics {
     pub failure_details: Option<String>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Launch {
     New { prompt: Option<TurnInput> },
     Continue(NativeId),

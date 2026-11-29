@@ -61,6 +61,8 @@ pub struct AgentFolderV1 {
     pub display: String,
     pub trusted: bool,
     pub settings_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -113,6 +115,8 @@ pub struct AgentFoundV1 {
     pub updated_at: String,
     pub running_elsewhere: bool,
     pub folder_exists: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -360,6 +364,8 @@ pub enum AgentRefusalV1 {
     NotFound,
     Folder,
     CreateFolder,
+    FolderTimeout,
+    AdmissionTimeout,
     NeedsTrust,
     Full,
     Provider,

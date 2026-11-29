@@ -18,12 +18,14 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        #[cfg(target_os = "macos")]
+        group_record: None,
         attachments_dir: PathBuf::new(),
         env_extra: vec![],
     };
     match loc.provider {
         Provider::Codex => {
-            let mut link = Link::open(&loc, &spec, codex::args(&spec)?)?;
+            let mut link = Link::open(&loc, &spec, codex::args(&spec)?).await?;
             let mut backlog = vec![];
             codex::initialize(&mut link, &mut backlog).await?;
             let result = link
@@ -66,7 +68,7 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
             drop(url);
             let mut cmd = loc.command(spec.folder);
             cmd.args.extend(["auth".into(), "login".into()]);
-            let (mut process, input, mut output, mut error) = cmd.spawn()?;
+            let (mut process, input, mut output, mut error) = cmd.spawn_bounded().await?;
             drop(input);
             let drain = async move {
                 let mut stdout_sink = tokio::io::sink();

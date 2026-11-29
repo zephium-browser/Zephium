@@ -196,6 +196,45 @@ async fn admitted_start_projects_the_archived_sign_in_recovery() {
 }
 
 #[tokio::test]
+async fn retry_before_a_native_id_replays_the_full_request_in_the_same_session() {
+    let mut f = Fixture::new();
+    f.trust();
+    let text = "original message ".repeat(154);
+    let id = f.s.start(f.start(Some(&text))).await.unwrap();
+    f.s.host.stop(&session_id(&id).unwrap()).await;
+    while let Some(HostEvent::Session { event, .. }) = f.rx.recv().await {
+        if matches!(event, SessionEvent::State(State::Stopped(_))) {
+            break;
+        }
+    }
+    f.s.apply(
+        &id,
+        SessionEvent::State(State::Failed(Failure::HandshakeTimeout)),
+    )
+    .unwrap();
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..f.owner
+    };
+    assert_eq!(f.s.restart(other, &id, false).await, Err(R::NotFound));
+    f.s.restart(f.owner, &id, false).await.unwrap();
+    f.until(|e| matches!(e, SessionEvent::TurnEnded { .. }))
+        .await;
+    assert!(f
+        .s
+        .items(f.owner, &id, None, 10)
+        .unwrap()
+        .iter()
+        .any(|i| matches!(&i.body, ItemBody::User{text: replay, ..} if replay == &text)));
+    let space = f.owner.space.to_string();
+    let replay =
+        f.s.store
+            .agent_sessions(f.owner.profile, move |db| db.startup_draft(&space, &id));
+    assert!(replay.unwrap().is_none());
+    assert_eq!(f.s.sessions(f.owner).unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn normalized_history_and_handoffs_preserve_task_and_provider() {
     let mut f = Fixture::new();
     f.trust();
@@ -341,7 +380,7 @@ async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths()
     let path = f
         .dir
         .path()
-        .join("Zephium/Review_ weather")
+        .join("Zephium/Tasks/Review_ weather")
         .canonicalize()
         .unwrap();
     assert_eq!(Path::new(&old.folder), path);
@@ -364,7 +403,9 @@ async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths()
     f.s.store
         .agent_sessions(f.owner.profile, move |db| {
             db.insert(&latest)?;
+            db.update(&latest)?;
             db.insert(&missing)?;
+            db.update(&missing)?;
             Ok(())
         })
         .unwrap();
@@ -395,7 +436,7 @@ async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths()
 }
 
 #[tokio::test]
-async fn failed_documents_creation_does_not_admit_or_provision_a_session() {
+async fn failed_task_folder_creation_does_not_admit_or_provision_a_session() {
     let f = Fixture::new();
     let base = f.dir.path().join("Zephium");
     std::fs::write(&base, b"occupied").unwrap();

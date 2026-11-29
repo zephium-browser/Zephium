@@ -48,6 +48,8 @@ impl Located {
         let mut env: Vec<_> = env::vars_os().filter(|(k, _)| allowed_env(k)).collect();
         env.push(("PATH".into(), self.path.clone()));
         Command {
+            #[cfg(target_os = "macos")]
+            group_record: None,
             program: self.program.clone(),
             args: self.args.clone(),
             env,
@@ -264,7 +266,7 @@ pub(crate) async fn probe(loc: &Located, flags: &[&str]) -> Option<(bool, Vec<u8
         cmd.args.clear()
     }
     cmd.args.extend(flags.iter().map(OsString::from));
-    let (mut child, input, out, err) = cmd.spawn().ok()?;
+    let (mut child, input, out, err) = cmd.spawn_bounded().await.ok()?;
     drop(input);
     use std::sync::atomic::{AtomicUsize, Ordering};
     let remaining = AtomicUsize::new(bounds::PROBE);
@@ -296,7 +298,19 @@ pub(crate) async fn probe(loc: &Located, flags: &[&str]) -> Option<(bool, Vec<u8
     Some((status.success(), out, err))
 }
 pub(crate) async fn inspect(config: &NativeConfig, p: &Provider) -> Option<Located> {
-    let mut loc = resolve(config, p)?;
+    static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(bounds::LIVE + 2);
+    let slot = LOOKUPS.try_acquire().ok()?;
+    let (config, provider) = (config.clone(), p.clone());
+    let mut loc = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            resolve(&config, &provider)
+        }),
+    )
+    .await
+    .ok()?
+    .ok()??;
     let (ok, out, _) = probe(&loc, &["--version"]).await?;
     if !ok {
         return None;

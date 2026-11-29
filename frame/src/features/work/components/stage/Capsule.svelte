@@ -112,7 +112,14 @@
       side="top"
       align="center"
       sideOffset={8}
+      trapFocus={open}
       preventScroll={false}
+      onCloseAutoFocus={(event) => {
+        if (
+          document.activeElement?.closest("dialog[open], input, textarea, [contenteditable=true]")
+        )
+          event.preventDefault();
+      }}
       onkeydown={keys}
       aria-label={m.desk_add()}
     >

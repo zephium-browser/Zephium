@@ -187,7 +187,11 @@ test("five session tiles, ask options and a refused answer stay scoped to the di
     expect(composer).toBeTruthy();
     expect(composer?.chips).toBeUndefined();
     expect(screen.container.querySelectorAll(".tile .disc i")).toHaveLength(1);
-    await expect.element(screen.getByText("Folder unavailable")).toBeVisible();
+    await expect
+      .element(screen.getByText("Timed out waiting for the agent handshake."))
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(tiles.retry).toHaveBeenCalledExactlyOnceWith("failure");
     tiles.answer.mockResolvedValueOnce(false);
     await screen.getByRole("button", { name: "Approve" }).click();
     expect(tiles.answer).toHaveBeenCalledWith("approval", "ask", "yes");
@@ -469,6 +473,24 @@ test("File and both Add agent actions show a single sheet without a Lift", async
       await sheet.getByRole("button", { name: "Close fixture" }).click();
       await expect.poll(() => sheet.query()).toBeNull();
     }
+  } finally {
+    await dispose();
+  }
+});
+
+test("admission closes the sheet and opens the admitted session on its task", async () => {
+  const { screen, dispose, tiles } = await workspace();
+  try {
+    stage.focusTask("task-b");
+    stage.requestAgentStart();
+    const admit = screen.getByRole("button", { name: "Admit fixture" });
+    await expect.element(admit).toBeVisible();
+    stage.focusTask("empty");
+    await admit.click();
+    await expect.poll(() => screen.container.querySelector("dialog[open]")).toBeNull();
+    await expect.element(screen.getByRole("button", { name: "Close fixture" })).toBeVisible();
+    expect(stage.focus).toEqual({ kind: "task", area: "task-a" });
+    expect(tiles.seen).toHaveBeenCalledWith("boot");
   } finally {
     await dispose();
   }

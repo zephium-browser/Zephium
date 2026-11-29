@@ -232,6 +232,22 @@ impl AgentHost {
         self.native.as_ref()?.diagnostics(id)
     }
 
+    pub async fn provider_status(&self, provider: &Provider) -> Option<ProviderStatus> {
+        if let Some(status) = self.custom_status() {
+            return (status.provider == *provider).then_some(status);
+        }
+        if let Some(rt) = &self.native {
+            return rt
+                .located(provider, false)
+                .await
+                .map(|location| location.status());
+        }
+        self.providers(false)
+            .await
+            .into_iter()
+            .find(|s| s.provider == *provider)
+    }
+
     pub async fn providers(&self, _refresh: bool) -> Vec<ProviderStatus> {
         if let Some(rt) = &self.native {
             return rt.providers(_refresh).await;
@@ -276,13 +292,23 @@ impl AgentHost {
         spec: StartSpec,
         images: Vec<StagedImage>,
     ) -> Result<StartReceipt, StartRefusal> {
+        let last = self
+            .archive
+            .as_ref()
+            .and_then(|a| a.page(&spec.id, None, 1).pop())
+            .map_or(0, |i| i.seq);
+        self.admit_start_after(spec, images, last, None)
+    }
+
+    pub fn admit_start_after(
+        &self,
+        spec: StartSpec,
+        images: Vec<StagedImage>,
+        last: u64,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<StartReceipt, StartRefusal> {
         if let Some(rt) = &self.native {
-            let last = self
-                .archive
-                .as_ref()
-                .and_then(|a| a.page(&spec.id, None, 1).pop())
-                .map_or(0, |i| i.seq);
-            return rt.start(spec, last, self.custom.clone(), images);
+            return rt.start(spec, last, self.custom.clone(), images, deadline);
         }
         let output = self.output.as_ref().ok_or(StartRefusal::Unavailable)?;
         Self::validate_fake_start(&spec)?;

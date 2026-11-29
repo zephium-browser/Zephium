@@ -5,6 +5,55 @@ use zephium_core::{
 };
 use zephium_ipc::work::WorkCallV1;
 
+tokio::task_local! {
+    static DEADLINE: tokio::time::Instant;
+}
+
+pub(super) fn deadline() -> Option<tokio::time::Instant> {
+    DEADLINE.try_with(|deadline| *deadline).ok()
+}
+
+pub(super) fn still_admitting() -> Result<()> {
+    if deadline().is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        Err(R::AdmissionTimeout)
+    } else {
+        Ok(())
+    }
+}
+
+pub async fn bounded<T: Send + 'static>(
+    admit: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    bounded_for(Duration::from_secs(15), admit).await
+}
+
+async fn bounded_for<T: Send + 'static>(
+    budget: Duration,
+    admit: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    // Store commits and filesystem calls may block inside a single future poll.
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(5);
+    let slot = WORKERS.try_acquire().map_err(|_| R::Busy)?;
+    let deadline = tokio::time::Instant::now() + budget;
+    let (cancel, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+    let worker = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        tokio::runtime::Handle::current().block_on(DEADLINE.scope(deadline, async {
+            still_admitting()?;
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => Err(R::AdmissionTimeout),
+                result = admit => result,
+            }
+        }))
+    });
+    let result = tokio::time::timeout_at(deadline, worker).await;
+    drop(cancel);
+    result
+        .map_err(|_| R::AdmissionTimeout)?
+        .map_err(|_| R::Unavailable)?
+}
+
 pub async fn scope(shell: &crate::Handle) -> Result<Scope> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     if !shell.dispatch(crate::Command::ImportDestination {
@@ -45,6 +94,33 @@ pub fn folder(path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+pub fn protected_folder(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && std::env::home_dir().is_some_and(|home| protected_under(&home, path))
+}
+
+fn protected_under(home: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(home) else {
+        return false;
+    };
+    [
+        "Documents",
+        "Desktop",
+        "Downloads",
+        "Library/Mobile Documents",
+        "Library/CloudStorage/iCloud Drive",
+    ]
+    .iter()
+    .any(|root| {
+        let mut parts = relative.components();
+        Path::new(root).components().all(|part| {
+            parts
+                .next()
+                .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+        })
+    })
+}
+
 fn task_folder_name(title: &str) -> String {
     let name: String = clipped(title, 160)
         .chars()
@@ -76,29 +152,69 @@ fn task_folder_name(title: &str) -> String {
     name.into()
 }
 
-pub(super) fn create_task_folder(documents: &Path, title: &str) -> Result<PathBuf> {
+pub(super) struct NewFolder(Option<PathBuf>);
+
+impl NewFolder {
+    pub(super) fn path(&self) -> &Path {
+        self.0.as_deref().expect("new folder")
+    }
+
+    pub(super) fn keep(mut self) -> PathBuf {
+        self.0.take().expect("new folder")
+    }
+}
+
+impl Drop for NewFolder {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            // A late system call may complete after the admission has timed out.
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+}
+
+pub(super) async fn new_folder(home: PathBuf, title: String) -> Result<NewFolder> {
+    create_bounded(Duration::from_secs(5), move || {
+        create_task_folder(&home, &title)
+    })
+    .await
+}
+
+async fn create_bounded(
+    budget: Duration,
+    create: impl FnOnce() -> Result<PathBuf> + Send + 'static,
+) -> Result<NewFolder> {
+    static CREATES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(5);
+    let slot = CREATES.try_acquire().map_err(|_| R::Busy)?;
+    tokio::time::timeout(
+        budget,
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            create().map(|path| NewFolder(Some(path)))
+        }),
+    )
+    .await
+    .map_err(|_| R::FolderTimeout)?
+    .map_err(|_| R::CreateFolder)?
+}
+
+pub(super) fn create_task_folder(home: &Path, title: &str) -> Result<PathBuf> {
     use std::{fs, io::ErrorKind::AlreadyExists};
 
-    let documents = folder(documents).map_err(|_| R::CreateFolder)?;
-    let base = documents.join("Zephium");
-    match fs::create_dir(&base) {
-        Ok(()) => {}
-        Err(error) if error.kind() == AlreadyExists => {}
-        Err(_) => return Err(R::CreateFolder),
-    }
-    if !fs::symlink_metadata(&base)
-        .map_err(|_| R::CreateFolder)?
-        .is_dir()
-    {
-        return Err(R::CreateFolder);
-    }
-    let base = folder(&base).map_err(|_| R::CreateFolder)?;
-    if base.parent() != Some(documents.as_path())
-        || !base
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("Zephium"))
-    {
-        return Err(R::CreateFolder);
+    let mut base = folder(home).map_err(|_| R::CreateFolder)?;
+    for name in ["Zephium", "Tasks"] {
+        let next = base.join(name);
+        match fs::create_dir(&next) {
+            Ok(()) => {}
+            Err(error) if error.kind() == AlreadyExists => {}
+            Err(_) => return Err(R::CreateFolder),
+        }
+        if !fs::symlink_metadata(&next).is_ok_and(|m| m.is_dir())
+            || !folder(&next).is_ok_and(|path| path == next)
+        {
+            return Err(R::CreateFolder);
+        }
+        base = next;
     }
     let name = task_folder_name(title);
     for suffix in 1..=100 {
@@ -224,10 +340,13 @@ async fn resource(
     call: ResourceCall,
 ) -> Result<ResourceResponse> {
     let rx = shell.resource_call(scope.profile, call);
-    let reply = tokio::task::spawn_blocking(move || rx.recv())
+    let reply = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(15)))
         .await
         .map_err(|_| R::Unavailable)?
-        .map_err(|_| R::Unavailable)?;
+        .map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => R::AdmissionTimeout,
+            std::sync::mpsc::RecvTimeoutError::Disconnected => R::Unavailable,
+        })?;
     if reply.profile.as_deref() != Some(&scope.profile.to_string()) {
         return Err(R::NotFound);
     }
@@ -420,6 +539,75 @@ pub async fn task(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn blocking_admission_reports_timeout_and_cannot_launch_late() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (checked, late) = tokio::sync::oneshot::channel();
+        let result = bounded_for(Duration::from_millis(100), async move {
+            blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+            let _ = checked.send(still_admitting());
+            Ok(())
+        })
+        .await;
+        assert_eq!(result, Err(R::AdmissionTimeout));
+        release.send(()).unwrap();
+        assert_eq!(late.await.unwrap(), Err(R::AdmissionTimeout));
+    }
+
+    #[test]
+    fn folder_timeout_cleans_up_only_an_empty_new_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("Slow");
+        let late = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (created, observed) = std::sync::mpsc::channel();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let result = create_bounded(Duration::from_millis(20), move || {
+                rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                std::fs::create_dir(&late).unwrap();
+                created.send(()).unwrap();
+                Ok(late)
+            })
+            .await;
+            assert!(matches!(result, Err(R::FolderTimeout)));
+            tx.send(()).unwrap();
+        });
+        drop(rt);
+        observed.try_recv().unwrap();
+        assert!(!path.exists());
+        let occupied = home.path().join("Occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        std::fs::write(occupied.join("work"), b"keep").unwrap();
+        drop(NewFolder(Some(occupied.clone())));
+        assert!(occupied.join("work").is_file());
+    }
+
+    #[test]
+    fn privacy_warning_matches_directory_components_in_the_chosen_home() {
+        let home = Path::new("/Users/person");
+        for name in [
+            "Documents",
+            "Desktop/task",
+            "downloads/Data",
+            "Library/Mobile Documents/com~apple~CloudDocs/task",
+            "Library/CloudStorage/iCloud Drive/task",
+        ] {
+            assert!(protected_under(home, &home.join(name)), "{name}");
+        }
+        for name in [
+            "Zephium/Tasks/Documents",
+            "Documents-old",
+            "Library/CloudStorage/iCloud Drive-old",
+            "/Users/other/Desktop",
+        ] {
+            assert!(!protected_under(home, &home.join(name)), "{name}");
+        }
+    }
+
     #[test]
     fn task_folder_names_are_portable_and_bounded() {
         assert_eq!(task_folder_name(" .. "), "Task");
@@ -432,13 +620,13 @@ mod tests {
 
     #[test]
     fn task_folder_creation_never_reuses_a_collision() {
-        let documents = tempfile::tempdir().unwrap();
-        let base = documents.path().join("Zephium");
-        std::fs::create_dir(&base).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().join("Zephium/Tasks");
+        std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("Review"), b"occupied").unwrap();
         std::fs::create_dir(base.join("Review (2)")).unwrap();
         assert_eq!(
-            create_task_folder(documents.path(), "Review").unwrap(),
+            create_task_folder(home.path(), "Review").unwrap(),
             base.join("Review (3)").canonicalize().unwrap()
         );
         assert_eq!(std::fs::read(base.join("Review")).unwrap(), b"occupied");
@@ -446,21 +634,21 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn task_folder_creation_refuses_unwritable_documents_and_redirected_base() {
+    fn task_folder_creation_refuses_unwritable_home_and_redirected_base() {
         use std::{
             fs,
             os::unix::fs::{symlink, PermissionsExt},
         };
-        let documents = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let original = fs::metadata(documents.path()).unwrap().permissions();
-        fs::set_permissions(documents.path(), fs::Permissions::from_mode(0o500)).unwrap();
-        let result = create_task_folder(documents.path(), "Review");
-        fs::set_permissions(documents.path(), original).unwrap();
+        let original = fs::metadata(home.path()).unwrap().permissions();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = create_task_folder(home.path(), "Review");
+        fs::set_permissions(home.path(), original).unwrap();
         assert_eq!(result, Err(R::CreateFolder));
-        symlink(outside.path(), documents.path().join("Zephium")).unwrap();
+        symlink(outside.path(), home.path().join("Zephium")).unwrap();
         assert_eq!(
-            create_task_folder(documents.path(), "Review"),
+            create_task_folder(home.path(), "Review"),
             Err(R::CreateFolder)
         );
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);

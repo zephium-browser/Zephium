@@ -77,6 +77,8 @@ impl Fixture {
                 program: self.program.clone(),
                 args: vec![],
             }),
+            #[cfg(target_os = "macos")]
+            group_record: None,
             attachments_dir: self.dir.path().into(),
             env_extra: vec![],
         }
@@ -391,6 +393,35 @@ async fn quitting_an_empty_host_acknowledges_without_waiting_for_eof() {
 }
 
 #[tokio::test]
+async fn admitted_provider_that_never_handshakes_reports_the_startup_step() {
+    let mut f = Fixture::new(
+        Provider::Codex,
+        r#"{"read":{"/method":"initialize"},"sleep":true}"#,
+    );
+    let receipt = f.host.admit_start(f.spec(), Vec::new()).unwrap();
+    while !matches!(
+        f.next().await,
+        SessionEvent::State(State::Starting(Phase::Initializing))
+    ) {}
+    let failed = tokio::time::timeout(Duration::from_secs(21), async {
+        while let Some(event) = f.events.recv().await {
+            if let HostEvent::Session {
+                event: SessionEvent::State(State::Failed(reason)),
+                ..
+            } = event
+            {
+                return reason;
+            }
+        }
+        panic!("no terminal event")
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed, Failure::HandshakeTimeout);
+    assert_eq!(receipt.ready().await, Err(StartRefusal::SessionEnded));
+}
+
+#[tokio::test]
 async fn stop_during_initialization_settles_start() {
     let mut f = Fixture::new(
         Provider::Codex,
@@ -398,14 +429,32 @@ async fn stop_during_initialization_settles_start() {
     );
     let host = f.host.clone();
     let spec = f.spec();
+    #[cfg(target_os = "macos")]
+    let record = f
+        .dir
+        .path()
+        .join(ulid::Ulid::new().to_string())
+        .join(f.id.0.to_string());
+    #[cfg(target_os = "macos")]
+    let spec = StartSpec {
+        group_record: Some(record.clone()),
+        ..spec
+    };
     let starting = tokio::spawn(async move { host.start(spec).await });
     while !matches!(
         f.next().await,
         SessionEvent::State(State::Starting(Phase::Initializing))
     ) {}
+    #[cfg(target_os = "macos")]
+    {
+        let group: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        assert!(group["pid"].as_i64().unwrap() > 1 && group["seconds"].as_u64().unwrap() > 0);
+    }
     tokio::time::timeout(Duration::from_secs(6), f.host.stop(&f.id))
         .await
         .unwrap();
+    #[cfg(target_os = "macos")]
+    assert!(!record.exists());
     assert_eq!(starting.await.unwrap(), Err(StartRefusal::SessionEnded));
     assert_eq!(f.next().await, SessionEvent::State(State::Stopping));
     assert_eq!(
@@ -601,6 +650,70 @@ async fn full_host_and_shutdown_kill_descendant() {
     }
     eprintln!("Five process trees stopped in {elapsed:?}");
 }
+#[cfg(windows)]
+#[tokio::test]
+async fn killing_the_supervisor_closes_the_windows_job() {
+    use std::process::Command;
+    use windows::Win32::{
+        Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+    const MARKER: &str = "ZEPHIUM_JOB_TEST_MARKER";
+    if let Some(marker) = std::env::var_os(MARKER) {
+        let fixture = Fixture::new(
+            Provider::Codex,
+            &format!(
+                "{}\n{}",
+                codex_init(),
+                r#"{"grandchild":true,"sleep":true}"#
+            ),
+        );
+        fixture.start().await;
+        fs::write(
+            marker,
+            fixture.program.with_extension("pid").to_str().unwrap(),
+        )
+        .unwrap();
+        std::future::pending::<()>().await;
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ready");
+    let mut supervisor = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "killing_the_supervisor_closes_the_windows_job"])
+        .env(MARKER, &marker)
+        .env("TEMP", dir.path())
+        .env("TMP", dir.path())
+        .spawn()
+        .unwrap();
+    let handle = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let pid = fs::read_to_string(&marker)
+                .ok()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .and_then(|s| s.parse::<u32>().ok());
+            if let Some(pid) = pid {
+                return unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok();
+            }
+            if supervisor.try_wait().unwrap().is_some() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let running = handle.is_some_and(|h| unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT);
+    let _ = supervisor.kill();
+    supervisor.wait().unwrap();
+    let handle = handle.expect("fixture descendant");
+    let exited = unsafe { WaitForSingleObject(handle, 3000) };
+    unsafe { CloseHandle(handle) }.unwrap();
+    assert!(running);
+    assert_eq!(exited, WAIT_OBJECT_0);
+}
+
 #[tokio::test]
 async fn discovery_reuses_server_and_pages_by_opaque_cursor() {
     let head = CODEX.lines().take(2).collect::<Vec<_>>().join("\n");

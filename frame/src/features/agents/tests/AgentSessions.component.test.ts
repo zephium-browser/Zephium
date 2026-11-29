@@ -265,7 +265,7 @@ test("a new task folder is selected by default and Start waits for native settle
   await expect.element(ui.getByRole("alert")).toHaveTextContent("Couldn't create a task folder");
   expect(onstarted).not.toHaveBeenCalled();
   await button.click();
-  await expect.element(button).toBeDisabled();
+  await expect.element(ui.getByRole("button", { name: "Starting session…" })).toBeDisabled();
   expect(onstarted).not.toHaveBeenCalled();
   settle({ session: "new-session" });
   await expect.poll(() => onstarted.mock.calls[0]?.[0]).toBe("new-session");
@@ -348,5 +348,49 @@ test("the request card in list density does not auto-answer", async () => {
   const ui = await render(RequestCard, { need: agentNeed, density: "list" });
   await expect.element(ui.getByRole("region", { name: "Run a command" })).toBeVisible();
   expect(answer).not.toHaveBeenCalled();
+  await ui.unmount();
+});
+
+test("a provider reply during fast typing preserves the message and its focus", async () => {
+  let finish!: (value: typeof agentCapabilities) => void;
+  useAgentFixture({ launchOptions: () => new Promise((resolve) => (finish = resolve)) });
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  const field = ui.getByRole("textbox", { name: "Message" });
+  await field.click();
+  await userEvent.keyboard("Review these");
+  finish(agentCapabilities);
+  await userEvent.keyboard(" changes while I type.");
+  await expect.element(field).toHaveValue("Review these changes while I type.");
+  await expect.element(field).toHaveFocus();
+  await ui.unmount();
+});
+
+test("choosing a protected folder warns before admission and choosing a safe folder clears it", async () => {
+  const pickFolder = vi
+    .fn<AgentTransport["pickFolder"]>()
+    .mockResolvedValueOnce({ ...agentFolder, trusted: true, protected: true })
+    .mockResolvedValueOnce({ ...agentFolder, trusted: true });
+  const start = vi.fn<AgentTransport["start"]>();
+  useAgentFixture({ pickFolder, start });
+  const ui = await render(StartSheet, {
+    ...agentScope,
+    area: null,
+    mode: "new",
+    onclose: vi.fn(),
+    onstarted: vi.fn(),
+  });
+  const pick = ui.getByRole("button", { name: "Choose folder…" });
+  await pick.click();
+  const warning = ui.getByText("macOS will ask to allow access to this folder.");
+  await expect.element(warning).toBeVisible();
+  expect(start).not.toHaveBeenCalled();
+  await pick.click();
+  await expect.poll(() => warning.query()).toBeNull();
   await ui.unmount();
 });

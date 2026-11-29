@@ -212,6 +212,7 @@ struct PreparedStart {
     owner: Scope,
     row: Record,
     spec: StartSpec,
+    draft: Option<Launch>,
     images: Vec<StagedImage>,
     host: AgentHost,
     restarting: bool,
@@ -262,6 +263,8 @@ impl DeskAdmission for crate::Handle {
     }
 }
 pub struct AgentSessions {
+    #[cfg(target_os = "macos")]
+    group_root: Option<PathBuf>,
     image_budget: Arc<tokio::sync::Semaphore>,
     pub host: AgentHost,
     claude_key: fn() -> Result<Option<String>>,
@@ -311,6 +314,8 @@ impl AgentSessions {
     ) -> Self {
         Self {
             host,
+            #[cfg(target_os = "macos")]
+            group_root: None,
             image_budget: Arc::new(tokio::sync::Semaphore::new(STAGED_IMAGE_BYTES)),
             claude_key,
             desk,
@@ -324,6 +329,11 @@ impl AgentSessions {
             changed: Default::default(),
             lifecycle: Default::default(),
         }
+    }
+    #[cfg(target_os = "macos")]
+    pub fn with_group_records(mut self, root: PathBuf) -> Self {
+        self.group_root = Some(root);
+        self
     }
     pub fn with_durable_archive(mut self) -> Self {
         self.host = self.host.with_archive(Arc::new(SessionArchive {
@@ -359,6 +369,7 @@ impl AgentSessions {
         .filter(|f| path.join(f).is_file())
         .map(str::to_owned)
         .collect();
+        let protected = admission::protected_folder(&path);
         let grant = new_id();
         let display = path.to_str().ok_or(R::Folder)?.to_owned();
         let mut book = self.book();
@@ -371,6 +382,7 @@ impl AgentSessions {
             display,
             trusted,
             settings_files,
+            protected,
         })
     }
     pub async fn default_folder(
@@ -391,6 +403,13 @@ impl AgentSessions {
                 db.recent_folders(&space, task.as_deref())
             }))?;
             for path in paths {
+                if admission::protected_folder(Path::new(&path))
+                    || !Path::new(&path)
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical == Path::new(&path))
+                {
+                    continue;
+                }
                 match sessions.picked(owner, Path::new(&path)) {
                     Err(R::Folder) => continue,
                     result => return result.map(Some),
@@ -558,23 +577,18 @@ impl AgentSessions {
             }
         }
         let host = self.provider_host(owner, p, false).await?;
-        let status = match host.custom_status() {
-            Some(status) => Some(status),
-            None => host
-                .providers(false)
-                .await
-                .into_iter()
-                .find(|status| status.provider == *p),
-        }
-        .filter(|s| s.path.as_ref().is_some_and(|p| p.is_absolute()) && !s.below_floor)
-        .ok_or(R::Provider)?;
+        let status = host
+            .provider_status(p)
+            .await
+            .filter(|s| s.path.as_ref().is_some_and(|p| p.is_absolute()) && !s.below_floor)
+            .ok_or(R::Provider)?;
         Ok((status, host))
     }
     pub async fn start_intent(
         &self,
         owner: Scope,
         input: AgentStartV1,
-        documents: impl FnOnce() -> Option<PathBuf> + Send,
+        home: impl FnOnce() -> Option<PathBuf> + Send,
     ) -> Result<AgentSessionIdV1> {
         let _gate = self.lifecycle.lock().await;
         admission::space_matches(owner, &input.space)?;
@@ -608,20 +622,16 @@ impl AgentSessions {
                 if self.desk.active().await? != owner {
                     return Err(R::NotFound);
                 }
-                let documents = documents().ok_or(R::CreateFolder)?;
+                let home = home().ok_or(R::CreateFolder)?;
                 let folder_title = existing
                     .as_ref()
                     .map_or_else(|| title.clone(), |(_, name)| name.clone());
-                let folder = tokio::task::spawn_blocking(move || {
-                    admission::create_task_folder(&documents, &folder_title)
-                })
-                .await
-                .map_err(|_| R::CreateFolder)??;
+                let created = admission::new_folder(home, folder_title).await?;
                 if self.desk.active().await? != owner {
                     return Err(R::NotFound);
                 }
-                self.trust_path(owner, &folder)?;
-                (folder, existing.map(|(area, _)| area))
+                self.trust_path(owner, created.path())?;
+                (created.keep(), existing.map(|(area, _)| area))
             }
         };
         let area = match existing_area {
@@ -774,6 +784,7 @@ impl AgentSessions {
         row.updated_at = now();
         let id = row.id.clone();
         let sid = session_id(&id)?;
+        let draft = (row.native.is_none() && !restarting).then(|| s.launch.clone());
         let images = if let Launch::New {
             prompt: Some(input),
         } = &mut s.launch
@@ -785,10 +796,16 @@ impl AgentSessions {
         let prepared = PreparedStart {
             owner: s.owner,
             row,
+            draft,
             images,
             host,
             restarting,
             spec: StartSpec {
+                #[cfg(target_os = "macos")]
+                group_record: self
+                    .group_root
+                    .as_ref()
+                    .map(|root| root.join(s.owner.profile.to_string()).join(&id)),
                 id: sid,
                 provider: s.provider,
                 folder: s.folder,
@@ -801,7 +818,7 @@ impl AgentSessions {
                 env_extra,
             },
         };
-        let receipt = match gate {
+        match gate {
             Some((gate, sessions)) => gate
                 .start(Box::new(move |area, permit| {
                     sessions
@@ -812,13 +829,7 @@ impl AgentSessions {
                 .map_err(LaunchFailure::Control)?,
             None => self.admit_start(prepared, area.ok_or(R::Invalid)?, None)?,
         };
-        match receipt.ready().await {
-            Ok(()) | Err(StartRefusal::SessionEnded) => Ok(id),
-            Err(e) => {
-                self.apply(&id, SessionEvent::State(State::Failed(Failure::Spawn)))?;
-                Err(start_refusal(e).into())
-            }
-        }
+        Ok(id)
     }
     fn admit_start(
         &self,
@@ -828,6 +839,7 @@ impl AgentSessions {
     ) -> std::result::Result<StartReceipt, LaunchFailure> {
         let id = ready.row.id.clone();
         ready.row.task = area.to_string();
+        admission::still_admitting()?;
         ready.spec.mcp = self
             .issuer
             .issue(SessionGrantRequest {
@@ -863,12 +875,14 @@ impl AgentSessions {
         let PreparedStart {
             owner,
             mut row,
+            draft,
             spec,
             images,
             host,
             restarting,
         } = ready;
         let id = row.id.clone();
+        admission::still_admitting()?;
         let mut base = if restarting {
             self.page_db(owner, &id, None, 1)?
                 .last()
@@ -880,10 +894,9 @@ impl AgentSessions {
             self.save(owner, &row)?
         } else {
             let new = row.clone();
-            let inserted = saved(
-                self.store
-                    .agent_sessions(owner.profile, move |db| db.insert(&new)),
-            )?;
+            let inserted = saved(self.store.agent_sessions(owner.profile, move |db| {
+                db.insert_start(&new, draft.as_ref())
+            }))?;
             if !inserted {
                 return Err(R::Full);
             }
@@ -926,8 +939,10 @@ impl AgentSessions {
             );
             self.dirty(&mut book, owner, &id);
         }
+        admission::still_admitting()?;
         let _runtime = self.runtime.enter();
-        host.admit_start(spec, images).map_err(start_refusal)
+        host.admit_start_after(spec, images, base, admission::deadline())
+            .map_err(start_refusal)
     }
     pub async fn copy_session(&self, owner: Scope, id: &str) -> Result<String> {
         let row = self.record(owner, id)?;
@@ -968,7 +983,17 @@ impl AgentSessions {
             area: WorkAreaId::parse(&row.task).ok_or(R::Invalid)?,
             folder: row.folder.clone().into(),
             provider: from_row(&row),
-            launch: Launch::Continue(NativeId(row.native.clone().ok_or(R::NotFound)?)),
+            launch: match &row.native {
+                Some(native) => Launch::Continue(NativeId(native.clone())),
+                None => {
+                    let session = id.to_owned();
+                    let space = owner.space.to_string();
+                    saved(self.store.agent_sessions(owner.profile, move |db| {
+                        db.startup_draft(&space, &session)
+                    }))?
+                    .ok_or(R::NotFound)?
+                }
+            },
             title: row.title.clone(),
             model: row.model.clone(),
             effort: row.effort.clone(),

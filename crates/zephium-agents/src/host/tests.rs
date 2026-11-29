@@ -21,6 +21,8 @@ fn spec(n: u128) -> StartSpec {
         effort: None,
         mode: ModeId("ask".into()),
         mcp: None,
+        #[cfg(target_os = "macos")]
+        group_record: None,
         attachments_dir: PathBuf::new(),
         env_extra: Vec::new(),
     }

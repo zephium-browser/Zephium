@@ -12,19 +12,20 @@ export const commands = {
 	agentsRestartInFolder: (session: string, grant: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_restart_in_folder", { session, grant })),
 	agentsRecover: (session: string, action: AgentRecoveryV1) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_recover", { session, action })),
 	agentsAttach: (kind: AttachmentKind, tab: string | null) => typedError<AttachmentRef | null, AgentRefusalV1>(__TAURI_INVOKE("agents_attach", { kind, tab })),
-	agentsPickFolder: () => typedError<AgentFolderV1, AgentRefusalV1>(__TAURI_INVOKE("agents_pick_folder")),
+	agentsPickFolder: () => typedError<AgentFolderV1_Serialize, AgentRefusalV1>(__TAURI_INVOKE("agents_pick_folder")),
 	agentsDefaultFolder: (space: string, task: string | null) => typedError<{
 	grant: string,
 	display: string,
 	trusted: boolean,
 	settings_files: string[],
+	protected?: boolean,
 } | null, AgentRefusalV1>(__TAURI_INVOKE("agents_default_folder", { space, task })),
 	agentsTrustFolder: (grant: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_trust_folder", { grant })),
 	agentsSessions: (space: string) => typedError<AgentSessionV1_Serialize[], AgentRefusalV1>(__TAURI_INVOKE("agents_sessions", { space })),
 	agentsNeeds: (space: string) => typedError<AgentNeedV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_needs", { space })),
 	agentsStart: (input: AgentStartV1) => typedError<AgentSessionIdV1, AgentRefusalV1>(__TAURI_INVOKE("agents_start", { input })),
 	agentsSend: (input: AgentSendInputV1) => typedError<AgentSendV1, AgentRefusalV1>(__TAURI_INVOKE("agents_send", { input })),
-	agentsDiscover: (input: AgentDiscoverV1) => typedError<AgentDiscoverPageV1, AgentRefusalV1>(__TAURI_INVOKE("agents_discover", { input })),
+	agentsDiscover: (input: AgentDiscoverV1) => typedError<AgentDiscoverPageV1_Serialize, AgentRefusalV1>(__TAURI_INVOKE("agents_discover", { input })),
 	agentsPreview: (provider: ProviderSel, native: string) => typedError<AgentItemV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_preview", { provider, native })),
 	agentsContinue: (input: AgentContinueV1) => typedError<AgentSessionIdV1, AgentRefusalV1>(__TAURI_INVOKE("agents_continue", { input })),
 	agentsInterrupt: (session: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_interrupt", { session })),
@@ -1128,8 +1129,15 @@ export type AgentContinueV1 = {
 	folder_override: string | null,
 };
 
-export type AgentDiscoverPageV1 = {
-	rows: AgentFoundV1[],
+export type AgentDiscoverPageV1 = AgentDiscoverPageV1_Serialize | AgentDiscoverPageV1_Deserialize;
+
+export type AgentDiscoverPageV1_Deserialize = {
+	rows: AgentFoundV1_Deserialize[],
+	cursor: string | null,
+};
+
+export type AgentDiscoverPageV1_Serialize = {
+	rows: AgentFoundV1_Serialize[],
 	cursor: string | null,
 };
 
@@ -1146,14 +1154,27 @@ export type AgentFailureV1 = {
 	action: AgentRecoveryV1 | null,
 };
 
-export type AgentFolderV1 = {
+export type AgentFolderV1 = AgentFolderV1_Serialize | AgentFolderV1_Deserialize;
+
+export type AgentFolderV1_Deserialize = {
 	grant: string,
 	display: string,
 	trusted: boolean,
 	settings_files: string[],
+	protected?: boolean,
 };
 
-export type AgentFoundV1 = {
+export type AgentFolderV1_Serialize = {
+	grant: string,
+	display: string,
+	trusted: boolean,
+	settings_files: string[],
+	protected?: boolean,
+};
+
+export type AgentFoundV1 = AgentFoundV1_Serialize | AgentFoundV1_Deserialize;
+
+export type AgentFoundV1_Deserialize = {
 	provider: AgentProviderLabelV1,
 	native: string,
 	title: string,
@@ -1162,6 +1183,19 @@ export type AgentFoundV1 = {
 	updated_at: string,
 	running_elsewhere: boolean,
 	folder_exists: boolean,
+	protected?: boolean,
+};
+
+export type AgentFoundV1_Serialize = {
+	provider: AgentProviderLabelV1,
+	native: string,
+	title: string,
+	folder_display: string,
+	branch: string | null,
+	updated_at: string,
+	running_elsewhere: boolean,
+	folder_exists: boolean,
+	protected?: boolean,
 };
 
 export type AgentHandoffChipV1 = {
@@ -1250,7 +1284,7 @@ export type AgentProviderV1 = {
 
 export type AgentRecoveryV1 = "sign_in" | "update" | "pick_folder" | "restart";
 
-export type AgentRefusalV1 = "private" | "not_found" | "folder" | "create_folder" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
+export type AgentRefusalV1 = "private" | "not_found" | "folder" | "create_folder" | "folder_timeout" | "admission_timeout" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
 
 export type AgentRequestV1 = Request;
 
@@ -2387,7 +2421,7 @@ export type ExtensionButtonChoice = "pin" | "unpin" | "options" | "manage" | "re
  */
 export type ExtensionButtonMenuEntry = { kind: "item"; choice: ExtensionButtonChoice; label: string; enabled: boolean } | { kind: "separator" };
 
-export type Failure = { kind: "not_installed" } | { kind: "below_floor" } | { kind: "signed_out" } | { kind: "usage_limit"; resets_at: string | null } | { kind: "folder_missing" } | { kind: "exited"; code: number | null; signal: number | null } | { kind: "protocol" } | { kind: "spawn" } | { kind: "overloaded" };
+export type Failure = { kind: "not_installed" } | { kind: "below_floor" } | { kind: "signed_out" } | { kind: "usage_limit"; resets_at: string | null } | { kind: "folder_missing" } | { kind: "exited"; code: number | null; signal: number | null } | { kind: "protocol" } | { kind: "spawn" } | { kind: "spawn_timeout" } | { kind: "handshake_timeout" } | { kind: "first_message_timeout" } | { kind: "overloaded" };
 
 /**
  *  One site icon: canonical base64 of exactly 32x32 RGBA bytes. Chrome never

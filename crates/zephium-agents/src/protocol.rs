@@ -244,8 +244,12 @@ pub(crate) struct Link {
     serial: u64,
 }
 impl Link {
-    pub fn open(loc: &Located, spec: &StartSpec, args: Vec<String>) -> Result<Self, Failure> {
+    pub async fn open(loc: &Located, spec: &StartSpec, args: Vec<String>) -> Result<Self, Failure> {
         let mut cmd = loc.command(spec.folder.clone());
+        #[cfg(target_os = "macos")]
+        {
+            cmd.group_record.clone_from(&spec.group_record);
+        }
         cmd.args.extend(args.into_iter().map(Into::into));
         if let Some((_, v)) = spec
             .mcp
@@ -259,7 +263,7 @@ impl Link {
                 .retain(|(k, _)| !k.eq_ignore_ascii_case("ANTHROPIC_API_KEY"));
             cmd.env.push(("ANTHROPIC_API_KEY".into(), v.into()));
         }
-        let (process, input, output, error) = cmd.spawn()?;
+        let (process, input, output, error) = cmd.spawn_bounded().await?;
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR)));
         let (finished, drained) = tokio::sync::watch::channel(false);
         let reader = stderr.clone();

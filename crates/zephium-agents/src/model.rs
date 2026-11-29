@@ -67,6 +67,9 @@ pub enum Failure {
     },
     Protocol,
     Spawn,
+    SpawnTimeout,
+    HandshakeTimeout,
+    FirstMessageTimeout,
     Overloaded,
 }
 

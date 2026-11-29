@@ -10,6 +10,7 @@
 
 {#if "mode" in props}
   <dialog bind:this={dialog} aria-label={props.mode}>
+    <button onclick={() => "onstarted" in props && props.onstarted("boot")}>Admit fixture</button>
     <button onclick={props.onclose}>Close fixture</button>
   </dialog>
 {:else}

@@ -135,3 +135,33 @@ test("disposing a pending installation avoids subscribing to the transport", asy
   expect(subscribe).not.toHaveBeenCalled();
   expect(sessions.source).toBeNull();
 });
+
+test("a handshake timeout projects the failed step and retries only within the current scope", async () => {
+  const restart = vi.fn<AgentTransport["restart"]>().mockResolvedValue();
+  const failed = {
+    ...agentSession,
+    state: { kind: "failed", value: { kind: "handshake_timeout" } },
+    failure: { kind: { kind: "handshake_timeout" }, action: "restart", message: "" },
+  } as const;
+  const client = transportFixture({
+    restart,
+    subscribe(scope, handlers) {
+      handlers.sessions({ space: scope.space, sessions: [failed] });
+      return () => {};
+    },
+  });
+  const dispose = installAgentSessions(client, () => [{ area: "area-one", task: "task-one" }]);
+  try {
+    await vi.dynamicImportSettled();
+    expect(sessions.tiles(agentScope.profile, agentDesk)[0]).toMatchObject({
+      state: "failed",
+      retryable: true,
+      reason: "Timed out waiting for the agent handshake.",
+    });
+    expect(await sessions.source?.retry?.("outside")).toBe(false);
+    expect(await sessions.source?.retry?.(failed.session)).toBe(true);
+    expect(restart).toHaveBeenCalledExactlyOnceWith(failed.session);
+  } finally {
+    dispose?.();
+  }
+});

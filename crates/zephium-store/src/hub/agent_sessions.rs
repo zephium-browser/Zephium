@@ -1,6 +1,13 @@
 use rusqlite::{params, Connection, OptionalExtension, Result};
-use zephium_agents::{Item, ItemBody, ItemStatus, Level, State, StopReason};
+use zephium_agents::{Item, ItemBody, ItemStatus, Launch, Level, State, StopReason};
 use zephium_ipc::agent_session::{AgentAcpV1, AgentAttentionReasonV1, AgentPairV1};
+
+pub(crate) const STARTUP_DRAFT: crate::migrations::Migration = crate::migrations::Migration {
+    version: 48,
+    up: |tx| {
+        tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN startup_draft BLOB CHECK(length(startup_draft)<=2097152)")
+    },
+};
 
 pub struct Database<'a>(&'a mut Connection);
 impl super::Hub {
@@ -156,7 +163,26 @@ impl Database<'_> {
         rows.collect()
     }
 
+    pub fn startup_draft(&self, space: &str, session: &str) -> Result<Option<Launch>> {
+        let bytes: Option<Vec<u8>> = self.0.query_row(
+            "SELECT startup_draft FROM agent_sessions WHERE space=?1 AND id=?2",
+            params![space, session],
+            |r| r.get(0),
+        )?;
+        bytes
+            .map(|data| serde_json::from_slice(&data).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()
+    }
+
     pub fn insert(&mut self, row: &Record) -> Result<bool> {
+        self.insert_start(row, None)
+    }
+
+    pub fn insert_start(&mut self, row: &Record, draft: Option<&Launch>) -> Result<bool> {
+        let draft = draft
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
         if tx.query_row("SELECT count(*) FROM agent_sessions", [], |r| {
             r.get::<_, usize>(0)
@@ -175,13 +201,13 @@ impl Database<'_> {
         tx.execute(
             "INSERT INTO agent_sessions(id,space,task,provider,acp_agent,program,version,native_id,
                 origin,origin_native,folder,title,model,effort,mode,state,browser_access,pair,pair_role,
-                created_at,updated_at,request)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+                created_at,updated_at,request,startup_draft)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 row.id, row.space, row.task, row.provider, row.acp_agent, row.program, row.version,
                 row.native, row.origin, row.origin_native, row.folder, row.title, row.model,
                 row.effort, row.mode, encode(&row.state)?, row.browser_access, row.pair,
-                row.pair_role, row.created_at, row.updated_at, row.request,
+                row.pair_role, row.created_at, row.updated_at, row.request, draft,
             ],
         )?;
         tx.commit()?;
@@ -197,7 +223,8 @@ impl Database<'_> {
         let changed = self.0.execute(
             "UPDATE agent_sessions SET program=?2,version=?3,native_id=?4,title=?5,model=?6,
                 effort=?7,mode=?8,state=?9,failure=?10,browser_access=?11,updated_at=?12,
-                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17,tail=?18,folder=?19 WHERE id=?1",
+                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17,tail=?18,folder=?19,
+                startup_draft=CASE WHEN ?4 IS NULL THEN startup_draft END WHERE id=?1",
             params![
                 row.id,
                 row.program,
@@ -442,6 +469,34 @@ mod tests {
             body: ItemBody::Agent { markdown: text },
         }
     }
+    #[test]
+    fn retry_draft_survives_reconciliation_and_clears_when_a_native_session_is_known() {
+        let mut conn = conn();
+        let mut db = Database(&mut conn);
+        let mut session = row(1);
+        let draft = Launch::New {
+            prompt: Some(zephium_agents::TurnInput {
+                text: "long request".repeat(500),
+                ..Default::default()
+            }),
+        };
+        assert!(db.insert_start(&session, Some(&draft)).unwrap());
+        reconcile(db.0).unwrap();
+        assert!(
+            matches!(db.startup_draft(&session.space, &session.id).unwrap(), Some(Launch::New{prompt:Some(input)}) if input.text.len()==6000)
+        );
+        assert!(db.startup_draft("other", &session.id).is_err());
+        db.0.execute("UPDATE agent_sessions SET startup_draft=x'00'", [])
+            .unwrap();
+        assert!(db.startup_draft(&session.space, &session.id).is_err());
+        session.native = Some("native".into());
+        db.update(&session).unwrap();
+        assert!(db
+            .startup_draft(&session.space, &session.id)
+            .unwrap()
+            .is_none());
+    }
+
     #[test]
     fn migration_reconciles_active_rows_and_bounds_profile_capacity() {
         let mut conn = conn();

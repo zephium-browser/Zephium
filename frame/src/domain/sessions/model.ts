@@ -29,6 +29,7 @@ export type SessionTile = {
   pair: { role: "builder" | "reviewer"; round: number; limit: number } | null;
   state: SessionState;
   reason: string | null;
+  retryable?: boolean;
   tail: readonly SessionEntry[];
   ask: SessionAsk | null;
   lit: boolean;
@@ -53,6 +54,7 @@ export type SessionStartProps = {
 export interface SessionSource {
   tiles(profile: string, desk: string): readonly SessionTile[];
   answer(session: string, ask: string, option: string): Promise<boolean>;
+  retry?(session: string): Promise<boolean>;
   stop(session: string): Promise<boolean>;
   seen(session: string): void;
   loadView(): Promise<{ default: Component<SessionViewProps> }>;

@@ -74,6 +74,9 @@ fn failure(f: &Failure) -> AgentFailureV1 {
         Failure::Protocol => ("Invalid provider response", AgentRecoveryV1::Restart),
         Failure::Overloaded => ("Agent overloaded", AgentRecoveryV1::Restart),
         Failure::UsageLimit { .. } => ("Usage limit reached", AgentRecoveryV1::Restart),
+        Failure::SpawnTimeout | Failure::FirstMessageTimeout | Failure::HandshakeTimeout => {
+            ("", AgentRecoveryV1::Restart)
+        }
         Failure::Spawn => ("Could not start the agent", AgentRecoveryV1::Restart),
     };
     AgentFailureV1 {

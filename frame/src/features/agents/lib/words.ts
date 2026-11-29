@@ -72,6 +72,9 @@ export function failureLabel(failure: Failure) {
         signed_out: m.agent_signed_out,
         folder_missing: m.agent_missing_folder,
         protocol: m.agent_bad_protocol,
+        spawn_timeout: m.agent_spawn_timeout,
+        first_message_timeout: m.agent_first_message_timeout,
+        handshake_timeout: m.agent_handshake_timeout,
         spawn: m.agent_spawn_failed,
         overloaded: m.agent_overloaded,
       }[failure.kind]();
@@ -83,6 +86,8 @@ export function refusalLabel(reason: AgentRefusalV1) {
     private: m.agent_private,
     not_found: m.agent_not_found,
     folder: m.agent_invalid_folder,
+    admission_timeout: m.agent_admission_timeout,
+    folder_timeout: m.agent_folder_timeout,
     create_folder: m.agent_create_folder_failed,
     needs_trust: m.agent_needs_trust,
     full: m.agent_full,

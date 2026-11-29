@@ -75,6 +75,8 @@ const refusals: readonly AgentRefusalV1[] = [
   "not_found",
   "folder",
   "create_folder",
+  "admission_timeout",
+  "folder_timeout",
   "needs_trust",
   "full",
   "provider",

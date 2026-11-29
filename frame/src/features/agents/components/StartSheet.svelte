@@ -59,6 +59,8 @@
   let discovering = $state(false);
   let previewing = $state(false);
   let showProfileNote = $state(false);
+  let admitting = $state(false);
+  let admitted = false;
   let live = true;
   let choicesRevision = 0;
   let discoveryRevision = 0;
@@ -110,8 +112,11 @@
     return () => {
       live = false;
       release();
+      const restore =
+        !admitted &&
+        (element.contains(document.activeElement) || document.activeElement === document.body);
       if (element.open) element.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (restore && opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   });
 
@@ -300,6 +305,7 @@
     }
     pending = true;
     error = null;
+    admitting = true;
     const label = provider.provider;
     const choice = folder;
     const result = await intent((client) =>
@@ -319,6 +325,7 @@
       }),
     );
     if (!live) return false;
+    admitting = false;
     pending = false;
     if (result.kind === "refused") {
       error = result.reason;
@@ -327,6 +334,7 @@
         confirmMode = modeChoice;
       return false;
     }
+    admitted = true;
     onstarted(result.value.session);
     return true;
   }
@@ -364,7 +372,10 @@
     if (result.kind === "refused") {
       error = result.reason;
       if (result.reason === "needs_trust" && override) override = { ...override, trusted: false };
-    } else onstarted(result.value.session);
+    } else {
+      admitted = true;
+      onstarted(result.value.session);
+    }
   }
 
   function close() {
@@ -469,6 +480,7 @@
               {m.agent_pick_folder()}
             </Button>
           </div>
+          {#if folder?.protected}<p class="quiet">{m.agent_protected_folder()}</p>{/if}
           {#if folderTrust && !folderTrust.trusted}
             <FolderTrust folder={folderTrust} {pending} ontrust={() => void trust()} />
           {/if}
@@ -489,7 +501,7 @@
             provider={provider.provider.label}
             images={capabilities?.images ?? false}
             onsend={start}
-            sendLabel={m.agent_start()}
+            sendLabel={admitting ? m.agent_admitting() : m.agent_start()}
             canSend={startable && !confirmMode}
             allowEmpty
             settings={launchPickers}
@@ -590,6 +602,9 @@
                 ontrust={() => void trust()}
               />{/if}
           {/if}
+          {#if override ? override.protected : selected.protected}<p class="quiet">
+              {m.agent_protected_folder()}
+            </p>{/if}
           {#if capabilities?.fork}<p>{m.agent_copy_note()}</p>{/if}
           <div class="continue-actions">
             {#if capabilities?.fork}<Button

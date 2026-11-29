@@ -333,7 +333,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let max_objects = match version {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
-        46 | 47 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
+        46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2896,6 +2896,7 @@ pub static PROFILE: &[Migration] = &[
             ALTER TABLE agent_sessions ADD COLUMN tail TEXT NOT NULL DEFAULT '[]' CHECK(length(CAST(tail AS BLOB))<=16384);")
         },
     },
+    crate::hub::agent_sessions::STARTUP_DRAFT,
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3094,6 +3095,7 @@ mod tests {
         (45, 0x45865edda1411930),
         (46, 0xeb52a68fb02d32e9),
         (47, 0x1234f3e2d962276a),
+        (48, 0x5ae3a326b7547674),
     ];
 
     #[test]
@@ -4829,7 +4831,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(47));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(48));
     }
 
     #[test]
@@ -5936,7 +5938,7 @@ mod desk_agent_migration_review {
             reopened
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            47
+            48
         );
     }
 }

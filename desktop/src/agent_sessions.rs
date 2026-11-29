@@ -188,8 +188,11 @@ fn claude_key() -> Reply<Option<String>> {
     ))
 }
 
+mod termination;
+
 pub(super) fn install(
     app: &AppHandle,
+    _root: &Path,
     store: Arc<zephium_store::SqliteStore>,
     shell: &zephium_app::Handle,
     issuer: Arc<dyn GrantIssuer>,
@@ -202,17 +205,22 @@ pub(super) fn install(
     let rt = tauri::async_runtime::handle();
     let _enter = rt.inner().enter();
     let host = AgentHost::new(HostConfig::Native(native_config()), tx.clone());
-    let sessions = Arc::new(
-        AgentSessions::new(
-            host,
-            store,
-            issuer,
-            attachments.path().to_owned(),
-            claude_key,
-            Arc::new(shell.clone()),
-        )
-        .with_durable_archive(),
-    );
+    let sessions = AgentSessions::new(
+        host,
+        store,
+        issuer,
+        attachments.path().to_owned(),
+        claude_key,
+        Arc::new(shell.clone()),
+    )
+    .with_durable_archive();
+    #[cfg(target_os = "macos")]
+    let sessions = {
+        let root = _root.join("agents");
+        host::install_process_groups(&root)?;
+        sessions.with_group_records(root)
+    };
+    let sessions = Arc::new(sessions);
     let stream = Arc::<Mutex<Stream>>::default();
     let (done, drained) = tokio::sync::watch::channel(false);
     app.manage(Desktop {
@@ -224,6 +232,7 @@ pub(super) fn install(
     });
     app.manage(sessions.clone() as Arc<dyn zephium_app::control::AgentActions>);
     tauri::async_runtime::spawn(observe(app.clone(), sessions.clone(), stream, rx, done));
+    termination::install(app.clone(), shell.clone())?;
     Ok(sessions)
 }
 
@@ -515,6 +524,8 @@ pub(super) async fn context(
     Ok((active(app).await?, s))
 }
 pub(super) async fn shutdown(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    host::shutdown_helpers();
     super::control::shutdown(app);
     let Some(d) = app.try_state::<Desktop>() else {
         return true;
@@ -655,9 +666,12 @@ pub(super) async fn agents_restart_in_folder(
     session: Bounded<String>,
     grant: Bounded<String>,
 ) -> Result<(), AgentRefusalV1> {
-    let (owner, s) = context(&caller, "agents_restart_in_folder").await?;
-    let folder = s.folder(owner, &grant.0?)?;
-    s.restart_at(owner, &session.0?, false, Some(folder)).await
+    admission::bounded(async move {
+        let (owner, s) = context(&caller, "agents_restart_in_folder").await?;
+        let folder = s.folder(owner, &grant.0?)?;
+        s.restart_at(owner, &session.0?, false, Some(folder)).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -941,10 +955,11 @@ pub(super) async fn agents_start(
     caller: WebviewWindow,
     input: Bounded<AgentStartV1>,
 ) -> Result<AgentSessionIdV1, AgentRefusalV1> {
-    let (owner, s) = context(&caller, "agents_start").await?;
-    let input = input.0?;
-    let documents = || caller.app_handle().path().document_dir().ok();
-    s.start_intent(owner, input, documents).await
+    admission::bounded(async move {
+        let (owner, s) = context(&caller, "agents_start").await?;
+        s.start_intent(owner, input.0?, std::env::home_dir).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1000,6 +1015,7 @@ pub(super) async fn agents_discover(
                 updated_at: r.updated_at,
                 running_elsewhere: r.running_elsewhere,
                 folder_exists: r.folder_exists,
+                protected: admission::protected_folder(&r.folder),
             })
             .collect(),
     })
@@ -1031,6 +1047,13 @@ pub(super) async fn agents_continue(
     caller: WebviewWindow,
     input: Bounded<AgentContinueV1>,
 ) -> Result<AgentSessionIdV1, AgentRefusalV1> {
+    admission::bounded(continue_session(caller, input)).await
+}
+
+async fn continue_session(
+    caller: WebviewWindow,
+    input: Bounded<AgentContinueV1>,
+) -> Reply<AgentSessionIdV1> {
     let (owner, s) = context(&caller, "agents_continue").await?;
     let input = input.0?;
     admission::space_matches(owner, &input.space)?;
@@ -1125,9 +1148,12 @@ pub(super) async fn agents_restart(
     session: Bounded<String>,
     confirm_full_access: Option<bool>,
 ) -> Result<(), AgentRefusalV1> {
-    let (owner, s) = context(&caller, "agents_restart").await?;
-    s.restart(owner, &session.0?, confirm_full_access.unwrap_or(false))
-        .await
+    admission::bounded(async move {
+        let (owner, s) = context(&caller, "agents_restart").await?;
+        s.restart(owner, &session.0?, confirm_full_access.unwrap_or(false))
+            .await
+    })
+    .await
 }
 
 #[tauri::command]

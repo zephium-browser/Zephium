@@ -107,7 +107,10 @@
                     >{count}
                   </span>{/each}{:else}{line.meta}{/if}</small
             >{/if}
-        </div>{/each}{#if tile.state === "failed" && tile.reason}<div class="line bad">
+        </div>{/each}{#if (tile.state === "failed" || tile.state === "starting") && tile.reason}<div
+          class="line"
+          class:bad={tile.state === "failed"}
+        >
           {tile.reason}
         </div>{/if}
     </div>{/if}
@@ -117,6 +120,10 @@
         disabled={pending}
         onclick={() => void write(() => sessions.source?.stop(tile.id))}
         ><Icon icon={StopIcon} size={12} /></button
+      >{:else if tile.retryable && sessions.source?.retry}<button
+        disabled={pending}
+        onclick={() => void write(() => sessions.source?.retry?.(tile.id))}
+        >{m.agent_retry_session()}</button
       >{/if}<button aria-label={m.desk_session_open()} onclick={open}
       ><Icon icon={ArrowUpRight01Icon} size={12} /></button
     >
