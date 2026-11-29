@@ -1,3 +1,4 @@
+pub use crate::issuer::FileGrantIssuer;
 use std::path::PathBuf;
 
 pub use crate::scopes::ScopeSet;

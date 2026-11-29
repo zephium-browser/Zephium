@@ -35,6 +35,8 @@ pub enum Scope {
     SearchWeb,
     #[serde(rename = "agents.write")]
     AgentsWrite,
+    #[serde(rename = "agents.lifecycle")]
+    AgentsLifecycle,
     #[serde(rename = "agents.handoff")]
     AgentsHandoff,
     #[serde(rename = "act")]
@@ -77,6 +79,7 @@ impl ScopeSet {
             SpacesWrite,
             SearchWeb,
             AgentsWrite,
+            AgentsLifecycle,
             AgentsHandoff,
             Act,
         ]);
@@ -87,6 +90,8 @@ impl ScopeSet {
         }
     }
 
+    /// “See tabs and read pages” grants browser access. “Ask me to start or stop agents”
+    /// grants agent lifecycle consent. Sending messages requires separate agents.write consent.
     pub fn paired_mcp(preset: McpPreset, browser_access: bool, ask_start_stop: bool) -> Self {
         use Scope::*;
         let mut global = BTreeSet::from(COMMON_READ);
@@ -94,7 +99,7 @@ impl ScopeSet {
             global.extend([TasksWrite, NotesWrite, DeskWrite, AgentsHandoff]);
         }
         if ask_start_stop {
-            global.extend([Act, AgentsWrite]);
+            global.extend([Act, AgentsLifecycle]);
         }
         Self {
             global,
@@ -115,6 +120,44 @@ impl ScopeSet {
             }),
             browser_access: false,
         }
+    }
+
+    pub(crate) fn legacy_agent_preset(&self) -> Option<McpPreset> {
+        if !self.global.contains(&Scope::AgentsWrite)
+            || !self.global.contains(&Scope::Act)
+            || self.global.contains(&Scope::AgentsLifecycle)
+        {
+            return None;
+        }
+        [McpPreset::Read, McpPreset::ReadAndChange]
+            .into_iter()
+            .find(|preset| {
+                let mut legacy = Self::paired_mcp(*preset, self.browser_access, true);
+                legacy.global.remove(&Scope::AgentsLifecycle);
+                legacy.global.insert(Scope::AgentsWrite);
+                self == &legacy
+            })
+    }
+    /// Restore consent only when loading a registration written by the pre-lifecycle schema.
+    pub fn restore_legacy_preset(self, kind: crate::ports::ClientKind) -> Self {
+        use crate::ports::ClientKind;
+        match kind {
+            ClientKind::Mcp => {
+                if let Some(preset) = self.legacy_agent_preset() {
+                    return Self::paired_mcp(preset, self.browser_access, true);
+                }
+            }
+            ClientKind::Cli => {
+                let cli = Self::command_line(self.browser_access);
+                let mut legacy = cli.clone();
+                legacy.global.remove(&Scope::AgentsLifecycle);
+                if self == legacy {
+                    return cli;
+                }
+            }
+            ClientKind::Session => {}
+        }
+        self
     }
 
     pub fn with_browser_access(self, on: bool) -> Self {
@@ -140,6 +183,66 @@ impl ScopeSet {
     pub fn allows(&self, scope: Scope, task: Option<&str>) -> bool {
         self.iter()
             .any(|(granted, bound)| granted == scope && (bound.is_none() || bound == task))
+    }
+}
+
+impl Serialize for ScopeSet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.iter().map(|(scope, bound)| {
+            let serde_json::Value::String(mut label) =
+                serde_json::to_value(scope).expect("scope name")
+            else {
+                unreachable!()
+            };
+            if let Some(task) = bound {
+                label.push_str("@task:");
+                label.push_str(task);
+            }
+            label
+        }))
+    }
+}
+impl<'de> Deserialize<'de> for ScopeSet {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let labels = Vec::<String>::deserialize(d)?;
+        if labels.len() > 19 {
+            return Err(D::Error::custom("Too many scopes"));
+        }
+        let mut set = Self::default();
+        for label in labels {
+            let (name, task) = label
+                .split_once("@task:")
+                .map_or((label.as_str(), None), |(n, t)| (n, Some(t)));
+            let scope: Scope = serde_json::from_value(serde_json::Value::String(name.into()))
+                .map_err(|_| D::Error::custom("Unknown scope"))?;
+            if set.iter().any(|(g, _)| g == scope) {
+                return Err(D::Error::custom("Duplicate scope"));
+            }
+            if let Some(id) = task {
+                if id.is_empty() || id.len() > 128 || id.contains('@') {
+                    return Err(D::Error::custom("Invalid bound"));
+                }
+                let (task, scopes) = set
+                    .bound
+                    .get_or_insert_with(|| (id.into(), BTreeSet::new()));
+                if task != id {
+                    return Err(D::Error::custom("Conflicting bounds"));
+                }
+                scopes.insert(scope);
+            } else {
+                set.global.insert(scope);
+            }
+        }
+        if BROWSER.iter().all(|scope| set.global.contains(scope)) {
+            set.browser_access = true;
+            set.global.remove(&Scope::TabsRead);
+            set.global.remove(&Scope::PagesRead);
+            if !set.global.contains(&Scope::SpacesWrite) {
+                set.global.remove(&Scope::SearchWeb);
+            }
+        }
+        Ok(set)
     }
 }
 
@@ -172,11 +275,11 @@ mod tests {
     #[test]
     fn cli_and_mcp_presets_preserve_independent_opt_ins() {
         let cli = ScopeSet::command_line(false);
-        assert_eq!(cli.iter().count(), 16);
+        assert_eq!(cli.iter().count(), 17);
         assert!(cli.allows(Act, None));
         assert!(cli.allows(SearchWeb, None));
         assert!(!cli.allows(PagesRead, None));
-        assert_eq!(ScopeSet::command_line(true).iter().count(), 18);
+        assert_eq!(ScopeSet::command_line(true).iter().count(), 19);
         let read = ScopeSet::paired_mcp(McpPreset::Read, false, false);
         assert_eq!(read.iter().count(), 7);
         assert!(!read.allows(DeskWrite, None));
@@ -187,11 +290,11 @@ mod tests {
             DeskWrite,
             AgentsHandoff,
             Act,
-            AgentsWrite,
+            AgentsLifecycle,
         ] {
             assert!(change.allows(scope, None));
         }
-        for scope in [TabsRead, PagesRead, SearchWeb, SpacesWrite] {
+        for scope in [TabsRead, PagesRead, SearchWeb, SpacesWrite, AgentsWrite] {
             assert!(!change.allows(scope, None));
         }
         let pages = ScopeSet::paired_mcp(McpPreset::Read, true, false);
