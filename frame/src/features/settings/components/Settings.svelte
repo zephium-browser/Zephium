@@ -1,6 +1,6 @@
 <script lang="ts">
   import LazyView from "$shared/ui/LazyView";
-  import { tick, onMount } from "svelte";
+  import { tick, onMount, type Component } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { preferences } from "$domain/preferences";
   import {
@@ -15,6 +15,7 @@
   import { ArrowRight01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import EmptyState from "$shared/ui/EmptyState";
   import Button from "$shared/ui/Button";
+  let { loadControl }: { loadControl?: () => Promise<{ default: Component }> } = $props();
   const loaders = {
     appearance: () => import("./sections/AppearancePage.svelte"),
     general: () => import("./sections/GeneralPage.svelte"),
@@ -46,7 +47,13 @@
       offered[0]!
     );
   });
-  let loader = $derived(current.id in loaders ? loaders[current.id as keyof typeof loaders] : null);
+  let loader = $derived(
+    current.id === "control"
+      ? loadControl
+      : current.id in loaders
+        ? loaders[current.id as keyof typeof loaders]
+        : null,
+  );
   let results = $derived(searchSettings(state.query()));
   let content: HTMLElement;
   let focusedRevision = -1;

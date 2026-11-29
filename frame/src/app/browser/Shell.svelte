@@ -1065,7 +1065,12 @@
                   loadingLabel={m.surface_loading()}
                   failureLabel={m.surface_render_failed()}
                   retryLabel={m.surface_retry()}
-                  >{#snippet children(View)}<View />{/snippet}</LazyView
+                  >{#snippet children(View)}<View
+                      loadControl={() =>
+                        import("$features/control").then(({ ControlSettingsPage }) => ({
+                          default: ControlSettingsPage,
+                        }))}
+                    />{/snippet}</LazyView
                 >
               {:else if browserPage.currentPage() === "extensions"}
                 <LazyView

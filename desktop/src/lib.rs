@@ -2249,6 +2249,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             time_call,
             zoom_call,
             focus_control,
+            control::control_settings,
+            control::control_set_cli_browser_access,
+            control::control_revoke,
+            control::control_needs,
+            control::control_answer_confirm,
+            control::control_answer_pair,
             page_find,
             browser_import::import_sources,
             browser_import::import_start,
@@ -7161,6 +7167,9 @@ fn build_profile_menu(
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    if matches!(&event, tauri::RunEvent::Exit) {
+        control::shutdown(app);
+    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     if matches!(event, tauri::RunEvent::Exit)
         && tao::event_loop::system_termination_deadline()
@@ -8221,6 +8230,8 @@ fn finish_browser_setup(
     if pending_runtime_update.swap(false, Ordering::AcqRel) {
         engine.notify_runtime_restart_required();
     }
+
+    control::mount(app, store.clone());
 
     let initial = platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
     shell.dispatch(Command::SetWindowSize(initial));

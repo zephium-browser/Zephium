@@ -132,6 +132,13 @@ const allSections = [
     icon: Plug01Icon,
   },
   {
+    id: "control",
+    group: "work",
+    title: m.control_title,
+    description: m.control_description,
+    icon: Plug01Icon,
+  },
+  {
     id: "features",
     group: "app",
     title: m.section_features,

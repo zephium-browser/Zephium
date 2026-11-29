@@ -86,6 +86,7 @@ pub struct ControlCliStatusV1 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct ControlSettingsV1 {
+    pub cli_command: String,
     pub cli: ControlCliStatusV1,
     pub clients: Vec<ControlClientV1>,
     pub recent_actions: Vec<ControlAuditV1>,
@@ -100,6 +101,24 @@ pub enum ControlPairAnswerV1 {
         ask_start_stop: bool,
     },
     Deny,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ControlNeedsV1 {
+    pub confirms: Vec<ControlConfirmV1>,
+    pub pairs: Vec<ControlPairV1>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlUiErrorV1 {
+    Invalid,
+    NotFound,
+    Expired,
+    Private,
+    ProfileClosed,
+    Unavailable,
 }
 
 #[cfg(test)]
