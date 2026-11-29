@@ -4,6 +4,8 @@ import { page, userEvent } from "vitest/browser";
 import { installNativeAgentSessions } from "$features/agents";
 import { agentSession } from "$shared/testing/agent-sessions";
 import { surface } from "$domain/surface";
+import { tabs } from "$domain/tabs";
+import { spaceFixture } from "$shared/testing/fixtures";
 import { workSession } from "$domain/work";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type {
@@ -268,4 +270,53 @@ test("New Agent Session keeps the desk and opens the admitted session in the cen
     await screen.unmount();
     uninstall();
   }
+});
+
+test("back from a full History page the desk is read once native has taken the page down", async () => {
+  await initDeskShell();
+  const desk = deskWithLink("desk", "Desk after History");
+  const environment = mockDeskEnvironment(desk);
+  // Native refuses the desk read while its page is still in front.
+  let pageInFront = false;
+  native.call.mockImplementation(async (owner, call) => {
+    if (call.kind === "environment" && call.request.kind === "read_selected") {
+      if (pageInFront)
+        return { version: 1, profile: owner, reply: { kind: "error", error: "not_found" } };
+    }
+    return environment(owner, call);
+  });
+  projectDesk(811, desk.id, profile, space);
+  const screen = await render(Shell);
+  await expect
+    .element(screen.getByText("Desk after History", { exact: true }).first())
+    .toBeVisible();
+  pageInFront = true;
+  emitNativeEvent("uiCommand", "browser.history");
+  expect(surface.currentPage()).toBe("history");
+  await expect
+    .element(screen.getByText("Desk after History", { exact: true }))
+    .not.toBeInTheDocument();
+  // The chrome restores Browse first; native confirms the page is gone after.
+  const tab = tabs.activeTab()!;
+  emitNativeEvent("browserReturn", {
+    projection_revision: tab.projection_revision,
+    profile: { id: profile, name: "Personal", kind: "default" },
+    spaces: [spaceFixture(space, "Personal")],
+    active_space_id: space,
+    selected_desk_id: desk.id,
+    nodes: [],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+    home: true,
+  });
+  expect(surface.currentPage()).toBeNull();
+  await new Promise((done) => setTimeout(done, 100));
+  pageInFront = false;
+  emitNativeEvent("uiCommand", "browser.return");
+  await expect
+    .element(screen.getByText("Desk after History", { exact: true }).first())
+    .toBeVisible();
+  expect(screen.container.querySelector(".canvas-top .status")).toBeNull();
+  await screen.unmount();
 });
