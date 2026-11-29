@@ -1,4 +1,5 @@
 {
   "identifier": "app.zephium.dev",
-  "productName": "Zephium Dev"
+  "productName": "Zephium Dev",
+  "bundle": { "externalBin": ["binaries/zephium-cli"] }
 }
