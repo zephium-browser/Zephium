@@ -1,13 +1,20 @@
 //! Bounded launcher search and asynchronous history reconciliation.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 use crate::store_reads::{BookmarkHit, Sources};
+use zephium_core::home::{self, SearchId, SearchKind};
 use zephium_core::search::{
-    capacity_group, interleave_bookmarks, kind_capacity, match_quality, result_section,
-    scoped_query, SearchScope, MAX_RESULTS,
+    capacity_group, host_completion, interleave_bookmarks, kind_capacity, match_quality,
+    result_section, scoped_query, SearchScope, MAX_RESULTS,
 };
+use zephium_core::work::desk::{validate_desk_find, DeskCall, DeskReply, MAX_DESK_FIND_RESULTS};
+use zephium_core::work::port::{WorkReply, WorkRequest};
+use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
 
 const MAX_ASYNC_SEARCH_QUERY_BYTES: usize = 4 * 1024;
+const EMPTY_PANEL_TAB_LIMIT: usize = 5;
 
 pub(super) struct PendingSearch {
     pub(super) generation: u64,
@@ -21,6 +28,7 @@ pub(super) struct PendingSearch {
 #[derive(Default)]
 pub(super) struct SearchState {
     pub(super) supplementary_pending: bool,
+    pub(super) desk_pending: Option<Arc<AtomicBool>>,
     pub(super) query: String,
     pub(super) custom_url: String,
     pub(super) engine: zephium_core::search::SearchEngine,
@@ -47,16 +55,28 @@ impl Shell {
                     .map(str::to_owned)
             })
             .flatten();
+        let desk_scope = self.search_desk_scope();
+        results.results.retain(|result| match &result.action {
+            SearchAction::OpenDesk { .. } => desk_scope.is_some(),
+            SearchAction::FocusDeskSearch { desk, .. } => desk_scope
+                .is_some_and(|(profile, space)| self.selected_desk(profile, space) == Some(*desk)),
+            _ => true,
+        });
         if self.search.mini {
             results
                 .results
                 .retain(|result| matches!(result.action, SearchAction::OpenUrl { .. }));
         }
+        let recent_tabs = results.query.trim().is_empty()
+            && self.search.context.is_some()
+            && !self.search_is_newtab();
         let mut identities = std::collections::HashSet::new();
         results.results.retain(|result| {
             identities.insert(match &result.action {
                 SearchAction::OpenNote { id } => format!("note:{id}"),
                 SearchAction::ActivateTab { id } => format!("tab:{id}"),
+                SearchAction::OpenDesk { id } => format!("desk:{id}"),
+                SearchAction::FocusDeskSearch { id, .. } => format!("desk_search:{id}"),
                 SearchAction::OpenUrl { url } => format!("url:{url}"),
                 SearchAction::RunCommand { id } => format!("command:{id}"),
             })
@@ -70,40 +90,192 @@ impl Shell {
         results
             .results
             .sort_by_key(|result| result_section(&result.kind));
-        let mut taken: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        results.completion = self.promote_search_hit(&results.query, &mut results.results);
+        let mut taken = std::collections::HashMap::new();
         results.results.retain(|result| {
             let group = capacity_group(&result.kind);
-            let count = taken.entry(group.to_owned()).or_default();
+            let count = taken.entry(group.to_owned()).or_insert(0);
             *count += 1;
-            *count <= kind_capacity(group)
+            let capacity = if recent_tabs && group == "tab" {
+                EMPTY_PANEL_TAB_LIMIT
+            } else {
+                kind_capacity(group)
+            };
+            *count <= capacity
         });
         results.results.truncate(MAX_RESULTS);
-        results.completion = self.search_completion(&results.query, &results.results);
-        results.pending = self.search.pending.is_some() || self.search.supplementary_pending;
+        results.pending = self.search.pending.is_some()
+            || self.search.supplementary_pending
+            || self
+                .search
+                .desk_pending
+                .as_ref()
+                .is_some_and(|pending| pending.load(Ordering::Relaxed));
         self.search.results = results.results.clone();
         self.publish_icons();
         (self.emit)(Projection::Search(results));
     }
 
-    /// Offered only from destinations the user has actually reached: an open
-    /// tab or a visited address. Nothing a remote provider supplied can steer
-    /// what the field types on the user's behalf.
-    fn search_completion(&self, query: &str, results: &[SearchResult]) -> Option<String> {
+    fn promote_search_hit(&self, query: &str, results: &mut [SearchResult]) -> Option<String> {
         let (scope, typed) = scoped_query(query);
-        if scope != SearchScope::All {
+        if scope != SearchScope::All || self.search.shortcuts.parse(query).shortcut.is_some() {
             return None;
         }
-        results
+        let (index, completion, _) = results
             .iter()
-            .filter(|result| matches!(result.kind.as_str(), "tab" | "history"))
-            .find_map(|result| match &result.action {
-                SearchAction::ActivateTab { .. } => zephium_core::search::host_completion(
-                    typed,
-                    &format!("https://{}", result.detail),
-                ),
-                SearchAction::OpenUrl { url } => zephium_core::search::host_completion(typed, url),
-                _ => None,
+            .enumerate()
+            .filter(|(_, result)| result.kind == "tab")
+            .filter_map(|(index, result)| {
+                let completion = match &result.action {
+                    SearchAction::ActivateTab { id } => {
+                        self.items.tab(ItemId::parse(id)?)?.url.as_ref()?.as_str()
+                    }
+                    SearchAction::OpenUrl { url } => url,
+                    _ => return None,
+                };
+                let quality = match_quality(typed, &result.title, completion);
+                Some((index, host_completion(typed, completion)?, quality))
             })
+            .max_by_key(|(index, _, quality)| (*quality, std::cmp::Reverse(*index)))?;
+        let target = usize::from(
+            results
+                .first()
+                .is_some_and(|result| matches!(result.kind.as_str(), "search" | "url")),
+        );
+        results[target..=index].rotate_right(1);
+        Some(completion)
+    }
+
+    fn search_desk_scope(&self) -> Option<(ProfileId, SpaceId)> {
+        let window = self.windows.focused()?;
+        let (profile, space) = (window.profile, window.space);
+        (self.home_on()
+            && !self.search.mini
+            && self
+                .profiles
+                .get(profile)
+                .is_some_and(|profile| profile.kind != ProfileKind::Incognito)
+            && !self.profile_deletion_quarantines(profile)
+            && !self.degraded_storage_profiles.contains(&profile)
+            && self
+                .spaces
+                .get(space)
+                .is_some_and(|space| space.profile == profile))
+        .then_some((profile, space))
+    }
+
+    fn search_desk_names(&mut self, profile: ProfileId, space: SpaceId, query: &str) {
+        let (Some(queue), Some(context)) = (self.self_queue.clone(), self.search.context.clone())
+        else {
+            return;
+        };
+        let limit = MAX_DESK_FIND_RESULTS as u16;
+        if validate_desk_find(query, limit).is_err() {
+            return;
+        }
+        let query = query.to_owned();
+        let display_query = self.search.query.clone();
+        let pending = Arc::new(AtomicBool::new(true));
+        let settled = pending.clone();
+        if self
+            .store
+            .work_document(
+                profile,
+                WorkRequest::Desk {
+                    call: DeskCall::Find {
+                        space,
+                        query: query.clone(),
+                        limit,
+                    },
+                    space_available: true,
+                },
+                Box::new(move |reply| {
+                    let desks = match reply {
+                        Ok(WorkReply::Desk(
+                            DeskReply::Found(desks)
+                            | DeskReply::FoundWithHeld { matches: desks, .. },
+                        )) => desks,
+                        _ => Vec::new(),
+                    };
+                    let mut matches: Vec<_> = desks
+                        .into_iter()
+                        .take(MAX_DESK_FIND_RESULTS)
+                        .filter(|desk| desk.space == space)
+                        .filter_map(|desk| {
+                            let name = if desk.title.trim().is_empty() {
+                                desk.name.or_else(|| desk.requests.into_iter().next())?
+                            } else {
+                                desk.title
+                            };
+                            let rank = match_quality(&query, &name, "");
+                            (rank > 0).then_some((rank, desk.id, name))
+                        })
+                        .collect();
+                    matches.sort_by_key(|(rank, _, _)| std::cmp::Reverse(*rank));
+                    let results: Vec<_> = matches
+                        .into_iter()
+                        .take(kind_capacity("desk"))
+                        .map(|(_, id, title)| SearchResult {
+                            kind: "desk".into(),
+                            title,
+                            detail: String::new(),
+                            icon: None,
+                            action: SearchAction::OpenDesk { id },
+                        })
+                        .collect();
+                    settled.store(false, Ordering::Relaxed);
+                    let _ = queue.try_push(Command::SearchAdditional {
+                        context: Box::new(context),
+                        query: display_query,
+                        results,
+                    });
+                }),
+            )
+            .is_ok()
+        {
+            self.search.desk_pending = Some(pending);
+        }
+    }
+
+    fn search_desk_queries(
+        &self,
+        profile: ProfileId,
+        space: SpaceId,
+        query: &str,
+    ) -> Vec<SearchResult> {
+        let Some(desk) = self.selected_desk(profile, space) else {
+            return Vec::new();
+        };
+        let normalized = home::normalized(query);
+        let mut matches: Vec<_> = self
+            .home
+            .searches
+            .in_scope(profile, space)
+            .rev()
+            .filter(|search| {
+                search.kind != SearchKind::Address
+                    && self.home_desk_for_search(search.id) == Some(desk)
+            })
+            .filter_map(|search| {
+                let rank = match_quality(query, &search.text, "");
+                (rank > 0 && home::normalized(&search.text) != normalized).then_some((rank, search))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        matches
+            .into_iter()
+            .take(kind_capacity("desk_search"))
+            .map(|(_, search)| SearchResult {
+                kind: "desk_search".into(),
+                title: search.text.clone(),
+                detail: search.at_ms.to_string(),
+                icon: None,
+                action: SearchAction::FocusDeskSearch {
+                    desk,
+                    id: search.id.to_string(),
+                },
+            })
+            .collect()
     }
 
     pub(super) fn search_supplementary_finished(
@@ -140,6 +312,7 @@ impl Shell {
         {
             return;
         }
+        let desk_scope = self.search_desk_scope().is_some();
         let results: Vec<_> = results
             .into_iter()
             .take(6)
@@ -154,6 +327,7 @@ impl Shell {
                         SearchAction::OpenUrl { url } => {
                             result.kind == "suggestion" && navigation::is_allowed_str(url)
                         }
+                        SearchAction::OpenDesk { .. } => result.kind == "desk" && desk_scope,
                         _ => false,
                     }
             })
@@ -239,6 +413,7 @@ impl Shell {
             .is_some_and(|context| context.session_id == session_id)
         {
             self.search.pending = None;
+            self.search.desk_pending = None;
             self.search.supplementary_pending = false;
             self.search.context = None;
             self.search.mini = false;
@@ -265,6 +440,10 @@ impl Shell {
                 .results
                 .iter()
                 .any(|result| result.action == action)
+            || (matches!(
+                action,
+                SearchAction::OpenDesk { .. } | SearchAction::FocusDeskSearch { .. }
+            ) && self.search_desk_scope().is_none())
         {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
         }
@@ -311,6 +490,37 @@ impl Shell {
         }
         self.cancel_scoped_search(&context.session_id);
         match action {
+            SearchAction::OpenDesk { id } => {
+                use zephium_ipc::work::WorkFailureV1;
+                match self.desk_intent(DeskIntentV1::Open { id }) {
+                    DeskResponseV1::Selected { .. } => operation_result(
+                        OperationOutcome::Applied,
+                        OperationReason::MutationApplied,
+                    ),
+                    DeskResponseV1::Error {
+                        error: WorkFailureV1::OutcomeUnknown,
+                    } => operation_result(
+                        OperationOutcome::Deferred,
+                        OperationReason::StoreOutcomeUnknown,
+                    ),
+                    _ => operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::StoreAdmissionRejected,
+                    ),
+                }
+            }
+            SearchAction::FocusDeskSearch { desk, id } => {
+                let search = self.search_desk_scope().and_then(|(profile, space)| {
+                    let id = SearchId::parse(&id)?;
+                    (self.selected_desk(profile, space) == Some(desk)
+                        && self.home_desk_for_search(id) == Some(desk))
+                    .then_some(id)
+                });
+                search.map_or_else(
+                    || operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope),
+                    |search| self.home_intent(crate::home::HomeCommand::FocusSearch { search }),
+                )
+            }
             SearchAction::OpenNote { id } => {
                 (self.emit)(Projection::OpenNote {
                     profile: context.profile_id,
@@ -417,11 +627,14 @@ impl Shell {
             scoped
         };
         let needle = q.to_lowercase();
-        let mut tabs = if matches!(scope, SearchScope::All | SearchScope::Tabs) {
-            self.visible_tab_order(window)
-        } else {
-            Vec::new()
-        };
+        let blank = query.trim().is_empty();
+        let newtab = self.search_is_newtab();
+        let mut tabs =
+            if matches!(scope, SearchScope::All | SearchScope::Tabs) && !(blank && newtab) {
+                self.visible_tab_order(window)
+            } else {
+                Vec::new()
+            };
         // A blank tab is not a site, and it must not use up a row.
         if self.search.mini {
             tabs.retain(|id| {
@@ -439,21 +652,36 @@ impl Shell {
         }
         let generation = self.search.generation;
         self.search.pending = None;
+        self.search.desk_pending = None;
 
         if q.is_empty() && shortcut.is_none() {
+            let desk = self.selected_desk(profile, window.space);
+            let recent_pages = blank
+                && self.search.context.is_some()
+                && tabs
+                    .iter()
+                    .any(|id| self.items.tab(*id).is_some_and(|tab| tab.url.is_some()));
             results.extend(
                 tabs.iter()
-                    .filter_map(|id| {
-                        self.items.tab(*id).map(|t| {
-                            tab_result(
-                                *id,
-                                t,
-                                self.icon_ref(self.search_surface(), t, Some(profile)),
-                                self.search.mini,
-                            )
-                        })
+                    .filter(|id| {
+                        !blank
+                            || desk.is_none()
+                            || self.desk_sidebar_membership(window, **id) == desk
                     })
-                    .take(4),
+                    .filter_map(|id| {
+                        self.items
+                            .tab(*id)
+                            .filter(|tab| !recent_pages || tab.url.is_some())
+                            .map(|t| {
+                                tab_result(
+                                    *id,
+                                    t,
+                                    self.icon_ref(self.search_surface(), t, Some(profile)),
+                                    self.search.mini,
+                                )
+                            })
+                    })
+                    .take(EMPTY_PANEL_TAB_LIMIT),
             );
         } else {
             let matched: Vec<(ItemId, &TabState)> = tabs
@@ -477,7 +705,7 @@ impl Shell {
                 )
             }));
 
-            if let Some(url) = (scope == SearchScope::All)
+            let typed_url = (scope == SearchScope::All)
                 .then(|| {
                     self.search.shortcuts.resolve(
                         query,
@@ -485,8 +713,14 @@ impl Shell {
                         &self.search.custom_url,
                     )
                 })
-                .flatten()
-            {
+                .flatten();
+            let desk_scope = (shortcut.is_none()
+                && typed_url.is_some()
+                && q.len() <= MAX_ASYNC_SEARCH_QUERY_BYTES
+                && !q.chars().any(char::is_control))
+            .then(|| self.search_desk_scope())
+            .flatten();
+            if let Some(url) = typed_url {
                 if shortcut.is_some() || navigation::is_query(q) {
                     results.push(SearchResult {
                         kind: "search".into(),
@@ -518,13 +752,15 @@ impl Shell {
                 }
             }
 
+            if let Some((profile, space)) = desk_scope {
+                results.extend(self.search_desk_queries(profile, space, q));
+                self.search_desk_names(profile, space, q);
+            }
+
             results.extend(
                 commands::REGISTRY
                     .iter()
-                    // New Tab is an address field, not a command palette. Browser
-                    // commands stay in the launcher, which is the surface built
-                    // for them; the field offers only places to go.
-                    .filter(|_| !self.search_is_newtab())
+                    .filter(|_| !newtab || self.home_on())
                     .filter(|_| matches!(scope, SearchScope::All | SearchScope::Commands))
                     .filter(|c| {
                         c.id != "launcher.toggle"
@@ -691,32 +927,41 @@ impl Shell {
             ));
         }
         let mut visited = Vec::new();
+        let mut past_search = None;
         for hit in hits.into_iter().take(10) {
             if !navigation::is_allowed_str(&hit.url) || !seen.insert(hit.url.clone()) {
                 continue;
             }
             let title = zephium_core::item::sanitize_page_title(&hit.title);
-            visited.push((
-                rank(&title, &hit.url),
-                SearchResult {
-                    kind: if zephium_core::search::is_search_url(&hit.url) {
-                        "search_history"
-                    } else {
-                        "history"
-                    }
-                    .into(),
-                    title: if title.is_empty() {
-                        hit.url.clone()
-                    } else {
-                        title
-                    },
-                    detail: hit.url.clone(),
-                    icon: self.icon_ref_for_url(self.search_surface(), profile, &hit.url),
-                    action: SearchAction::OpenUrl { url: hit.url },
+            let quality = rank(&title, &hit.url);
+            let is_search = zephium_core::search::is_search_url(&hit.url);
+            if is_search && past_search.is_some() {
+                continue;
+            }
+            let result = SearchResult {
+                kind: if is_search {
+                    "search_history"
+                } else {
+                    "history"
+                }
+                .into(),
+                title: if title.is_empty() {
+                    hit.url.clone()
+                } else {
+                    title
                 },
-            ));
+                detail: hit.url.clone(),
+                icon: self.icon_ref_for_url(self.search_surface(), profile, &hit.url),
+                action: SearchAction::OpenUrl { url: hit.url },
+            };
+            if is_search {
+                past_search = Some(result);
+            } else {
+                visited.push((quality, result));
+            }
         }
         results.extend(interleave_bookmarks(saved, visited));
+        results.extend(past_search);
         // Only stored hits are asked for icons: a typed address changes with
         // every keystroke and must never reach the network as a probe.
         self.want_icons(
