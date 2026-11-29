@@ -1,4 +1,5 @@
 import { createRawSnippet } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { preferences } from "$domain/preferences";
 import type { DeskComposer } from "$domain/work-environment";
 import { afterEach, expect, test, vi } from "vitest";
@@ -505,17 +506,17 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
 });
 
 async function agentField(refusal: string | null, start: "search" | "agent" = "agent") {
-  let text = "";
+  const draft = new SvelteMap([["text", ""]]);
   const submit = vi.fn(async () => {
-    if (!refusal) text = "";
+    if (!refusal) draft.set("text", "");
     return refusal;
   });
   const change = vi.fn((value: string) => {
-    text = value;
+    draft.set("text", value);
   });
   const composer: DeskComposer = {
     get text() {
-      return text;
+      return draft.get("text")!;
     },
     busy: false,
     disabled: false,
@@ -642,10 +643,14 @@ test("without a desk the field keeps one line and its engine at the start", asyn
 });
 
 test("a search completion leaves a newly focused message field alone", async () => {
-  const screen = await mount({ tabId: "tab" });
+  const { screen } = await agentField(null, "search");
   const field = screen.getByRole("combobox");
   await field.click();
+  const searchEditor = field.element();
   await userEvent.keyboard("rust");
+  await expect.element(field).toHaveValue("rust");
+  expect(document.activeElement).toBe(searchEditor);
+  await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe("rust");
   const editor = document.createElement("textarea");
   screen.container.append(editor);
   editor.focus();
@@ -659,7 +664,7 @@ test("a search completion leaves a newly focused message field alone", async () 
   await field.fill("");
   await userEvent.keyboard("rust documentation and examples");
   await expect.element(field).toHaveValue("rust documentation and examples");
-  await expect.element(field).toHaveFocus();
+  expect(document.activeElement).toBe(searchEditor);
   await screen.unmount();
 });
 

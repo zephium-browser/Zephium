@@ -240,8 +240,9 @@
     if (!field) return;
     field.style.blockSize = "auto";
     const cap = (onDesk ? LINES : 1) * LINE + PAD * 2;
-    field.style.blockSize = `${Math.min(field.scrollHeight, cap)}px`;
-    field.style.overflowY = field.scrollHeight > cap ? "auto" : "hidden";
+    const height = field.scrollHeight;
+    field.style.blockSize = `${Math.min(height, cap)}px`;
+    field.style.overflowY = height > cap ? "auto" : "hidden";
   }
   $effect(() => {
     void value;
@@ -385,7 +386,6 @@
       composer?.change(next);
       refusal = null;
     } else surface.changed(next);
-    fit();
   }
 
   /** The desk's switch, and floating panels the strip opens, keep it open. */
