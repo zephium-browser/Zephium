@@ -524,6 +524,9 @@ fn checkpoint_revision_is_separate_and_cannot_resurrect_removed_elements() {
         },
     );
     let mut view = attached.view.clone();
+    view.focus = Some(WorkStageFocus::Element {
+        element: attached.elements[0].id,
+    });
     view.x = 45;
     view.placements.push(WorkElementPlacement {
         element: attached.elements[0].id,
@@ -549,6 +552,13 @@ fn checkpoint_revision_is_separate_and_cannot_resurrect_removed_elements() {
         attached.view.revision.next().unwrap()
     );
     assert_eq!(checkpoint.view.x, 45);
+    assert_eq!(
+        read(&conn, attached.profile, attached.id)
+            .unwrap()
+            .view
+            .focus,
+        view.focus
+    );
     assert_eq!(checkpoint.view.placements[0].revision, 2);
     // An unrelated semantic edit does not make presentation stale.
     let renamed = edit(
@@ -656,6 +666,7 @@ fn invalid_area_and_view_writes_leave_no_receipts_or_partial_changes() {
         2,
         &initial,
         WorkEnvironmentEdit::CreateArea {
+            task: None,
             title: "Sources".into(),
         },
     );
@@ -1187,4 +1198,29 @@ fn finds_the_current_space_desk_for_an_attached_objective_without_selecting_it()
     assert!(
         matches!(reply, WorkEnvironmentReply::Page { selected: Some(id), .. } if id == selected.id)
     );
+}
+
+#[test]
+fn read_normalizes_stale_persisted_focus_without_rewriting_the_view() {
+    let mut conn = database();
+    let initial = create(&mut conn, 1, 1, 3);
+    let mut view = initial.view.clone();
+    view.focus = Some(WorkStageFocus::Area { area: 99.into() });
+    let json = serde_json::to_string(&view).unwrap();
+    conn.execute(
+        "UPDATE work_environments SET view=?1 WHERE id=?2",
+        params![json, initial.id.to_string()],
+    )
+    .unwrap();
+    let restored = read(&conn, initial.profile, initial.id).unwrap();
+    assert!(restored.view.focus.is_none());
+    assert_eq!(restored.view.revision, initial.view.revision);
+    let stored: String = conn
+        .query_row(
+            "SELECT view FROM work_environments WHERE id=?1",
+            [initial.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, json);
 }

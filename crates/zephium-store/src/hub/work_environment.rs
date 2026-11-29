@@ -59,6 +59,7 @@ fn read_bound(
     let mut snapshot: WorkEnvironmentSnapshot =
         serde_json::from_str(&body).map_err(|_| WorkError::Unavailable)?;
     snapshot.view = serde_json::from_str(&view).map_err(|_| WorkError::Unavailable)?;
+    snapshot.normalize_focus();
     snapshot.validate()?;
     if snapshot.id != id
         || snapshot.profile != profile
@@ -768,6 +769,7 @@ fn checkpoint(
         }
         view.placements.extend(desk.into_values());
         current.view = view;
+        current.normalize_focus();
         current.view.revision = applied;
         record_checkpoint(tx, &current, expected, &digest)?;
     }

@@ -4358,7 +4358,9 @@ export type TaskQuery = {
  *  cannot proceed without a person, so a stalled delegation stays visible
  *  instead of sitting in `Active` forever.
  */
-export type TaskStatus = "open" | "active" | "blocked" | "done";
+export type TaskStatus = "open" | "active" |
+/**  The task waits on something outside the app; the interface calls it Waiting. */
+"blocked" | "done";
 
 export type TaskStep = {
 	id: string,
@@ -4791,10 +4793,7 @@ export type WorkApprovalRequestV1 = {
 	primary: WorkPlanNodeId | null,
 };
 
-export type WorkArea = {
-	id: WorkAreaId,
-	title: string,
-};
+export type WorkArea = WorkArea_Serialize | WorkArea_Deserialize;
 
 /** Named spatial group, never execution authority. */
 export type WorkAreaId = string;
@@ -4806,6 +4805,18 @@ export type WorkAreaPlacement = {
 	y: number,
 	width: number,
 	height: number,
+};
+
+export type WorkArea_Deserialize = {
+	id: WorkAreaId,
+	title: string,
+	task?: ResourceId | null,
+};
+
+export type WorkArea_Serialize = {
+	id: WorkAreaId,
+	title: string,
+	task?: ResourceId | null,
 };
 
 export type WorkArtifactDataV1 = WorkArtifactDataV1_Serialize | WorkArtifactDataV1_Deserialize;
@@ -5961,23 +5972,23 @@ export type WorkEnvironmentChangedV1 = {
 
 export type WorkEnvironmentEdit = WorkEnvironmentEdit_Serialize | WorkEnvironmentEdit_Deserialize;
 
-export type WorkEnvironmentEdit_Deserialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Deserialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; title?: never; to?: never } |
+export type WorkEnvironmentEdit_Deserialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Deserialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string; task?: ResourceId | null }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; task?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; task?: never; title?: never; to?: never } |
 /**  Records or replaces the user's choice about one element. */
-({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } |
+({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } |
 /**
  *  Names a placed link by what its page says it is; a video's title is
  *  followed by its channel on the next line.
  */
-({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never };
+({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never };
 
-export type WorkEnvironmentEdit_Serialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Serialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; title?: never; to?: never } |
+export type WorkEnvironmentEdit_Serialize = ({ kind: "rename"; title: string }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never } | ({ kind: "set_lifecycle"; lifecycle: WorkLifecycle }) & { area?: never; choice?: never; element?: never; from?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "add"; reference: WorkEnvironmentReference_Serialize; area: WorkAreaId | null }) & { choice?: never; element?: never; from?: never; lifecycle?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "remove"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "create_area"; title: string; task?: ResourceId | null }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never } | ({ kind: "rename_area"; area: WorkAreaId; title: string }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never } | ({ kind: "remove_area"; area: WorkAreaId }) & { choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "assign_area"; element: WorkElementId; area: WorkAreaId | null }) & { choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "relate"; from: WorkElementId; to: WorkElementId; relation: WorkRelationKind }) & { area?: never; choice?: never; element?: never; lifecycle?: never; reference?: never; task?: never; title?: never } | ({ kind: "unrelate"; relation: WorkRelationId }) & { area?: never; choice?: never; element?: never; from?: never; lifecycle?: never; reference?: never; task?: never; title?: never; to?: never } |
 /**  Records or replaces the user's choice about one element. */
-({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; title?: never; to?: never } |
+({ kind: "decide"; element: WorkElementId; choice: string }) & { area?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } | ({ kind: "undecide"; element: WorkElementId }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; title?: never; to?: never } |
 /**
  *  Names a placed link by what its page says it is; a video's title is
  *  followed by its channel on the next line.
  */
-({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; to?: never };
+({ kind: "name_link"; element: WorkElementId; title: string }) & { area?: never; choice?: never; from?: never; lifecycle?: never; reference?: never; relation?: never; task?: never; to?: never };
 
 export type WorkEnvironmentElement = WorkEnvironmentElement_Serialize | WorkEnvironmentElement_Deserialize;
 
@@ -6079,7 +6090,7 @@ export type WorkEnvironmentSnapshot_Deserialize = {
 	lifecycle: WorkLifecycle,
 	revision: WorkRevision,
 	elements: WorkEnvironmentElement_Deserialize[],
-	areas: WorkArea[],
+	areas: WorkArea_Deserialize[],
 	relations?: WorkRelation[],
 	decisions?: WorkDecision[],
 	view: WorkEnvironmentView_Deserialize,
@@ -6094,7 +6105,7 @@ export type WorkEnvironmentSnapshot_Serialize = {
 	lifecycle: WorkLifecycle,
 	revision: WorkRevision,
 	elements: WorkEnvironmentElement_Serialize[],
-	areas: WorkArea[],
+	areas: WorkArea_Serialize[],
 	relations?: WorkRelation[],
 	decisions?: WorkDecision[],
 	view: WorkEnvironmentView_Serialize,
@@ -6130,6 +6141,7 @@ export type WorkEnvironmentView_Deserialize = {
 	y: number,
 	zoom_milli: number,
 	placements: WorkElementPlacement_Deserialize[],
+	focus?: WorkStageFocus | null,
 	areas?: WorkAreaPlacement[],
 };
 
@@ -6139,6 +6151,7 @@ export type WorkEnvironmentView_Serialize = {
 	y: number,
 	zoom_milli: number,
 	placements: WorkElementPlacement_Serialize[],
+	focus?: WorkStageFocus | null,
 	areas?: WorkAreaPlacement[],
 };
 
@@ -8396,6 +8409,8 @@ export type WorkSourceEntry_Serialize = {
 	role: string,
 	subject?: number | null,
 };
+
+export type WorkStageFocus = { kind: "area"; area: WorkAreaId } | { kind: "element"; element: WorkElementId };
 
 export type WorkStartRequestV1 = {
 	version: number,
