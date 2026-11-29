@@ -6350,6 +6350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "470dbf6591da1b39d43c14523b2b469c86879a53e8b758c8e090a470fe7b1fbe"
 dependencies = [
  "rand 0.9.4",
+ "serde",
  "web-time",
 ]
 
@@ -7598,6 +7599,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-agents"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "specta",
+ "tokio",
+ "ulid",
+ "zephium-control",
+]
+
+[[package]]
 name = "zephium-app"
 version = "0.1.0"
 dependencies = [
@@ -7632,6 +7644,7 @@ dependencies = [
  "zephium-agent-provider-transport",
  "zephium-agent-runtime",
  "zephium-agentic",
+ "zephium-control",
  "zephium-core",
  "zephium-credentials",
  "zephium-ipc",
@@ -7695,6 +7708,13 @@ dependencies = [
  "zephium-blocker",
  "zephium-core",
  "zephium-update-transport",
+]
+
+[[package]]
+name = "zephium-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -7875,6 +7895,7 @@ dependencies = [
  "specta-serde",
  "specta-typescript",
  "url",
+ "zephium-agents",
  "zephium-core",
 ]
 

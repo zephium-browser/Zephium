@@ -67,12 +67,14 @@ pub use work::{
 
 mod about;
 mod account;
+mod agent_sessions;
 #[cfg(feature = "adblock-qa")]
 mod blocker_bench;
 mod blocker_service;
 mod browser_credentials;
 mod browser_import;
 mod content_fullscreen;
+mod control;
 mod data_export;
 mod default_browser;
 mod desk_agent;
@@ -1982,7 +1984,8 @@ fn record_and_deliver_operation(
 }
 
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = agent_sessions::register_types(tauri_specta::Builder::<tauri::Wry>::new());
+    control::register_types(builder)
         .commands(collect_commands![
             work_product::work_call,
             work_product::work_save_calendar,

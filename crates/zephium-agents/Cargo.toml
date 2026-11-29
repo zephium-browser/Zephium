@@ -1,0 +1,15 @@
+[package]
+name = "zephium-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+ipc-types = ["dep:specta"]
+
+[dependencies]
+ulid = { workspace = true, features = ["serde"] }
+serde.workspace = true
+specta = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time"] }
+zephium-control.workspace = true

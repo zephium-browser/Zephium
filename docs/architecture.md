@@ -41,6 +41,8 @@ These groups locate work; they do not define a dependency graph.
 | Content protection | `zephium-blocker`, `zephium-blocker-service`, `zephium-blocker-update`, `zephium-update-transport` |
 | Extensions | `zephium-webext`, `zephium-webext-macos`, `zephium-webext-windows`, `desktop/src/webext/` |
 | Browser execution contracts | `zephium-agentic`, `zephium-agent-controller`, `zephium-agent-runtime` |
+| Person-started agent sessions and provider model | `zephium-agents` |
+| Control scopes and session grants | `zephium-control` |
 | Work composition | `zephium-work-composition`, `zephium-app/src/work_*`, `desktop/src/work_*` |
 | Provider and decision services | `zephium-agent-provider-transport`, `zephium-agent-model-catalog`, `zephium-decision` |
 | Account and credentials | `zephium-account`, `zephium-credentials` |

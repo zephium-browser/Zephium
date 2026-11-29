@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+pub mod agent_session;
+pub mod control;
 pub mod desk;
 pub mod desk_agent;
 pub mod page_assist;
