@@ -40,7 +40,7 @@ impl Shell {
         }
     }
 
-    fn desk_agent_changed(&mut self, scope: DeskAgentScope, desk: WorkEnvironmentId) {
+    pub(super) fn desk_agent_changed(&mut self, scope: DeskAgentScope, desk: WorkEnvironmentId) {
         if self
             .home
             .desks
@@ -149,6 +149,7 @@ impl Shell {
                 Ok(DeskAgentResult::Read {
                     records,
                     pictures: contents.pictures,
+                    pages: contents.pages,
                     tabs,
                     elsewhere,
                 })

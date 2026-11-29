@@ -45,6 +45,9 @@ pub(crate) struct HomeDeskPageV1 {
     pub(crate) title: String,
     pub(crate) host: String,
     pub(crate) picture: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) preview: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -99,6 +102,9 @@ pub(crate) struct HomeMarkV1 {
     #[serde(default)]
     #[specta(optional)]
     pub(crate) picture: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) preview: Option<String>,
 }
 
 /// A map as folded so far: replaying `changes` in order gives what the
@@ -125,6 +131,9 @@ pub(crate) struct HomePageV1 {
     #[serde(default)]
     #[specta(optional)]
     pub(crate) picture: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub(crate) preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type, Event)]

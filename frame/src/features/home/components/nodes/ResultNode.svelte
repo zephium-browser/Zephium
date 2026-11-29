@@ -45,9 +45,11 @@
       </span>
     </span>
   {/if}
-  {#if also.picture}
+  {#if also.preview || also.picture}
     <span class="thumb">
-      <Sheet picture={also.picture} width={58} height={36}><span></span></Sheet>
+      <Sheet picture={also.picture} preview={also.preview} width={58} height={36}
+        ><span></span></Sheet
+      >
     </span>
   {/if}
 </div>

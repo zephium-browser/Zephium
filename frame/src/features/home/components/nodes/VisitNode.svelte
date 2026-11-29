@@ -49,7 +49,12 @@
   {@attach stop(id)}
 >
   <span class="frame" class:selected={top.selected(id)}>
-    <Sheet picture={visit.picture} width={AGENT.visit.width} height={AGENT.visit.sheet}>
+    <Sheet
+      picture={visit.picture}
+      preview={visit.preview}
+      width={AGENT.visit.width}
+      height={AGENT.visit.sheet}
+    >
       <span class="face"
         >{#if searched && visit.engine}<EngineMark engine={visit.engine} size={20} />{:else}<Mark
             {image}

@@ -254,6 +254,13 @@ impl Shell {
             } => {
                 done.finish(self.desk_agent(scope, *intent, &active, may_start));
             }
+            HomeCommand::DeskPictureScope {
+                profile,
+                desk,
+                done,
+            } => {
+                done.finish(self.desk_in_front(profile, desk));
+            }
             HomeCommand::DeskPicture {
                 profile,
                 desk,
@@ -273,7 +280,18 @@ impl Shell {
                         .then_some(bytes),
                 );
             }
-            HomeCommand::Folded { map, body } => self.desk_folded(map, &body),
+            HomeCommand::Folded {
+                map,
+                body,
+                first_layer,
+            } => {
+                self.desk_folded(map, &body);
+                if first_layer {
+                    if let Some(search) = self.home.searches.by_map(map) {
+                        self.home_changed(search.profile, search.space);
+                    }
+                }
+            }
             HomeCommand::Marks { map, icons, done } => done.finish(self.home_marks(map, icons)),
             HomeCommand::Icon { map, origin, rgba } => self.home_icon(map, &origin, &rgba),
             HomeCommand::Picture { map, node, bytes } => self.home_place_picture(map, node, bytes),
@@ -609,10 +627,13 @@ impl Shell {
         else {
             return;
         };
-        if tab_previews::CAPTURES_ONLY_ON_SCREEN && !self.home_in_front(tab) {
+        if self.home_in_front(tab) {
+            self.queue_tab_preview(window, tab, false);
+        } else if tab_previews::CAPTURES_ONLY_ON_SCREEN {
             return;
+        } else {
+            self.queue_background_tab_preview(window, tab);
         }
-        self.queue_tab_preview(window, tab, false);
         self.capture_tab_preview();
     }
 

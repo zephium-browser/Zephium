@@ -1573,6 +1573,7 @@ export type DeskAgentVisitV1 = {
 	engine: SearchEngine | null,
 	icon: IconRef | null,
 	picture: string | null,
+	preview?: string | null,
 	state: DeskAgentVisitStateV1,
 	tab: ItemId | null,
 };
@@ -2075,6 +2076,7 @@ export type HomeDeskPageV1 = {
 	title: string,
 	host: string,
 	picture: string | null,
+	preview?: string | null,
 };
 
 export type HomeDeskV1 = {
@@ -2147,6 +2149,7 @@ export type HomeMapV1_Serialize = {
 export type HomeMarkV1 = {
 	icon?: IconRef | null,
 	picture?: string | null,
+	preview?: string | null,
 };
 
 export type HomePageV1 = {
@@ -2159,6 +2162,7 @@ export type HomePageV1 = {
 	host: string,
 	/**  The page as its tab was last captured, kept after it closes. */
 	picture?: string | null,
+	preview?: string | null,
 };
 
 export type HomeSearchKindV1 = "place" | "compare" | "other" | "address";

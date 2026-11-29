@@ -268,6 +268,8 @@ pub struct DeskAgentVisitV1 {
     pub engine: Option<SearchEngine>,
     pub icon: Option<crate::IconRef>,
     pub picture: Option<String>,
+    #[specta(optional)]
+    pub preview: Option<String>,
     pub state: DeskAgentVisitStateV1,
     pub tab: Option<ItemId>,
 }

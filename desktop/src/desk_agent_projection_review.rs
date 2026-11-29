@@ -50,6 +50,8 @@ fn project(executions: Vec<WorkExecutionFact>) -> DeskAgentRequestV1 {
             profile,
             desk: WorkEnvironmentId::generate(),
             pictures: &[],
+            pages: &[],
+            home: None,
             tabs: &[],
             live: &[],
         },
@@ -67,6 +69,49 @@ fn actionable(card: &DeskAgentAskV1) -> bool {
         .iter()
         .any(|c| !matches!(c, DeskAgentChoiceV1::Deny))
         || card.options.iter().any(|o| o.index == 0 || o.index == 1)
+}
+
+#[tokio::test]
+async fn an_admission_refused_read_has_no_preview_ticket() {
+    let run = run();
+    let work = WorkId::generate();
+    let home = super::super::home::HomeHost::for_preview_test();
+    let pictures = AgentPictures {
+        profile: ProfileId::generate(),
+        desk: WorkEnvironmentId::generate(),
+        pictures: &[],
+        pages: &[],
+        home: Some(&home),
+        tabs: &[],
+        live: &[],
+    };
+    let mut read = step(
+        json!({"kind": "read", "url": "https://example.com/docs"}),
+        json!({"page_title": "Docs"}),
+    );
+    read.status = WorkStepStatus::Failed;
+    read.measurements = Some(WorkStepMeasurementsV1 {
+        outcome: Some(WorkPageOutcomeV1::Refused {
+            stage: WorkPageFailureStageV1::Admission,
+        }),
+        ..Default::default()
+    });
+    assert!(visit(work, &run, &read, false, &pictures)
+        .unwrap()
+        .preview
+        .is_none());
+
+    read.status = WorkStepStatus::Succeeded;
+    read.measurements.as_mut().unwrap().outcome = Some(WorkPageOutcomeV1::Completed);
+    assert!(visit(work, &run, &read, false, &pictures)
+        .unwrap()
+        .preview
+        .is_some());
+    read.local = None;
+    assert!(visit(work, &run, &read, false, &pictures)
+        .unwrap()
+        .preview
+        .is_none());
 }
 
 #[test]

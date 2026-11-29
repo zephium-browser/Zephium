@@ -264,7 +264,7 @@ pub struct Head {
     pub linked_data: Vec<String>,
     /// The best raster icon the head links, over HTTPS.
     pub icon: Option<Url>,
-    /// The page's `og:image`, else its `twitter:image`, over HTTPS.
+    /// The page's `og:image`, `twitter:image`, or `image_src`, over HTTPS.
     pub image: Option<Url>,
 }
 pub struct Alternate {
@@ -418,7 +418,7 @@ pub struct DocBuilder {
     path: Vec<usize>,
     gap: bool,
     icon_rank: Option<bool>,
-    image_from_og: bool,
+    image_rank: u8,
 }
 impl DocBuilder {
     pub fn new(page: &Url, limits: DocLimits) -> Result<Self, DocError> {
@@ -438,7 +438,7 @@ impl DocBuilder {
             path: Vec::new(),
             gap: false,
             icon_rank: None,
-            image_from_og: false,
+            image_rank: 0,
         })
     }
 

@@ -79,6 +79,7 @@ export type Also = {
   kind: MapAlsoKind;
   icon: IconRef | null;
   picture: Picture | null;
+  preview?: Picture | null;
 };
 
 /** Where on a search's tree a page was opened from. */
@@ -98,6 +99,7 @@ export type Opened = {
   from: Origin | null;
   icon: IconRef | null;
   picture: Picture | null;
+  preview?: Picture | null;
 };
 
 /**
@@ -142,6 +144,7 @@ export type Address = {
   /** The page's tab while it is open. */
   tab: string | null;
   picture: Picture | null;
+  preview?: Picture | null;
 };
 
 export type Entry = Search | Address;
@@ -184,9 +187,14 @@ export function clean(text: string, limit = MAX_TEXT): string {
 export const MAX_PICTURE = 512;
 const MAX_ICON_ORIGIN = 512;
 const MAX_ICON_REVISION = 64;
-// Pictures are served to this frame alone, on the preview scheme, under Home's own path.
 const PICTURE =
-  /^(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/home(?:\/[\w-]+){3}\?v=\d{1,20}$/u;
+  /^(?:(?:zephium-preview:\/\/localhost|http:\/\/zephium-preview\.localhost)\/home|(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/desk)(?:\/[\w-]+){3}\?v=\d{1,20}$/u;
+
+const PREVIEW =
+  /^(?:zephium-media:\/\/localhost|http:\/\/zephium-media\.localhost)\/link\/[\w-]+\/[\w-]+\/[1-9]\d{0,19}$/u;
+
+export const fitPreview = (value: unknown): Picture | null =>
+  typeof value === "string" && value.length <= MAX_PICTURE && PREVIEW.test(value) ? value : null;
 
 /** A picture's address as native wrote it, or null for anything else. */
 export const fitPicture = (value: unknown): Picture | null =>

@@ -190,9 +190,11 @@ async fn apply(
         DeskAgentResult::Read {
             records,
             pictures,
+            pages,
             tabs,
             mut elsewhere,
         } => {
+            let home = app.try_state::<super::home::HomeHost>();
             let requests = records
                 .records
                 .into_iter()
@@ -202,6 +204,8 @@ async fn apply(
                         profile: scope.profile,
                         desk,
                         pictures: &pictures,
+                        pages: &pages,
+                        home: home.as_deref(),
                         tabs: &tabs,
                         live: &frames,
                     };

@@ -12,12 +12,17 @@ use zephium_core::resources::{
 use zephium_core::work::{desk::DeskPictureName, WorkEnvironmentId};
 use zephium_ipc::MediaImportV1;
 
+use super::home::LinkPicture;
+
 pub(crate) const SCHEME: &str = "zephium-media";
 #[cfg(target_os = "windows")]
 const ORIGIN: &str = "http://zephium-media.localhost";
 #[cfg(not(target_os = "windows"))]
 const ORIGIN: &str = "zephium-media://localhost";
 const DESK_PREFIX: &str = "/desk/";
+const LINK_PREFIX: &str = "/link/";
+// A 481×1 PNG, outside the 480-pixel picture bound. Image loads cannot read HTTP status.
+const LINK_PICTURE_RETRY: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x01\xe1\x00\x00\x00\x01\x08\x00\x00\x00\x00\xcc\x12I\xe4\x00\x00\x00\x0eIDATx\x9cc\x60\x18\x05\xc3\x1b\x00\x00\x01\xe2\x00\x01]\x12\xe3\xca\x00\x00\x00\x00IEND\xaeB\x60\x82";
 const FRAME_PREFIX: &str = "/frame/";
 const ROUTE_ID_BYTES: usize = 26;
 const MAX_FRAME_GENERATION_BYTES: usize = 10;
@@ -39,6 +44,75 @@ pub(crate) fn desk_picture_url(
         "{ORIGIN}{DESK_PREFIX}{profile}/{desk}/{}?v={revision}",
         picture.as_str()
     )
+}
+
+pub(crate) fn link_picture_url(profile: ProfileId, desk: WorkEnvironmentId, id: u64) -> String {
+    format!("{ORIGIN}{LINK_PREFIX}{profile}/{desk}/{id}")
+}
+
+fn link_picture_key(
+    label: &str,
+    method: &tauri::http::Method,
+    uri: &tauri::http::Uri,
+) -> Option<(ProfileId, WorkEnvironmentId, u64)> {
+    let path = uri.path();
+    if !picture_request(label, method, uri)
+        || uri.query().is_some()
+        || path.len() > LINK_PREFIX.len() + 2 * ROUTE_ID_BYTES + 22
+    {
+        return None;
+    }
+    let (profile, rest) = path.strip_prefix(LINK_PREFIX)?.split_once('/')?;
+    let (desk, raw) = rest.split_once('/')?;
+    let id = raw.parse::<u64>().ok()?;
+    let desk_id = WorkEnvironmentId::parse(desk)?;
+    (id > 0 && id.to_string() == raw && desk_id.to_string() == desk).then_some((
+        profile_of(profile)?,
+        desk_id,
+        id,
+    ))
+}
+
+async fn link_scope(app: &AppHandle, profile: ProfileId, desk: WorkEnvironmentId) -> Option<()> {
+    use zephium_app::home::{HomeCommand, Reply};
+    if super::shutdown_started(app) {
+        return None;
+    }
+    let shell = app.try_state::<zephium_app::Handle>()?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    if !shell.dispatch(zephium_app::Command::Home(Box::new(
+        HomeCommand::DeskPictureScope {
+            profile,
+            desk,
+            done: Reply::new(move |allowed| {
+                let _ = send.send(allowed);
+            }),
+        },
+    ))) {
+        return None;
+    }
+    tokio::time::timeout(super::home::RECORDS_TIMEOUT, receive)
+        .await
+        .ok()?
+        .ok()?
+        .then_some(())
+}
+
+async fn link_picture_response(
+    app: &AppHandle,
+    (profile, desk, id): (ProfileId, WorkEnvironmentId, u64),
+) -> LinkPicture {
+    if link_scope(app, profile, desk).await.is_none() {
+        return LinkPicture::Missing;
+    }
+    let Some(host) = app.try_state::<super::home::HomeHost>() else {
+        return LinkPicture::Missing;
+    };
+    let picture = host.link_picture(profile, desk, id).await;
+    if matches!(picture, LinkPicture::Ready(_)) && link_scope(app, profile, desk).await.is_none() {
+        return LinkPicture::Missing;
+    }
+    picture
 }
 
 #[cfg(feature = "work-product")]
@@ -461,6 +535,22 @@ pub(crate) fn serve(
         };
         tauri::async_runtime::spawn_blocking(move || {
             responder.respond(serve_page_frame(&app, key));
+        });
+        return;
+    }
+    if uri.path().starts_with(LINK_PREFIX) {
+        let Some(key) = link_picture_key(ctx.webview_label(), request.method(), &uri) else {
+            return responder.respond(picture_response(404, Vec::new(), "text/plain"));
+        };
+        tauri::async_runtime::spawn(async move {
+            let response = match link_picture_response(&app, key).await {
+                LinkPicture::Ready(bytes) => picture_response(200, bytes.to_vec(), "image/jpeg"),
+                LinkPicture::Missing => picture_response(404, Vec::new(), "text/plain"),
+                LinkPicture::Retry => {
+                    picture_response(200, LINK_PICTURE_RETRY.to_vec(), "image/png")
+                }
+            };
+            responder.respond(response);
         });
         return;
     }
@@ -989,6 +1079,40 @@ mod tests {
         for url in invalid {
             assert!(desk_picture_key(main, &get, &url.parse().unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn link_pictures_require_a_canonical_ticket_from_main() {
+        let profile = ProfileId::from(1);
+        let desk = WorkEnvironmentId::from(2);
+        let url =
+            link_picture_url(profile, desk, 12).replacen(ORIGIN, "zephium-media://localhost", 1);
+        let uri = url.parse().unwrap();
+        let get = tauri::http::Method::GET;
+        let main = super::super::MAIN_LABEL;
+        assert_eq!(
+            link_picture_key(main, &get, &uri),
+            Some((profile, desk, 12))
+        );
+        assert!(link_picture_key("panel", &get, &uri).is_none());
+        assert!(link_picture_key(main, &tauri::http::Method::POST, &uri).is_none());
+        for invalid in [
+            format!("{url}?w=480"),
+            format!("{url}/"),
+            url.replace("/12", "/012"),
+            url.replace("/12", "/0"),
+            url.replace("localhost", "remote.example"),
+        ] {
+            assert!(link_picture_key(main, &get, &invalid.parse().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn link_picture_retry_raster_cannot_match_a_preview() {
+        let marker = image::load_from_memory(LINK_PICTURE_RETRY).unwrap();
+        assert_eq!(marker.width(), crate::raster::PICTURE_SIDE + 1);
+        assert_eq!(marker.height(), 1);
+        assert_eq!(LINK_PICTURE_RETRY.len(), 71);
     }
 
     #[test]
