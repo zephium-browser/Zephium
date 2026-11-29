@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "$shared/ui/Icon";
   import { Tick02Icon } from "@hugeicons/core-free-icons";
-  import type { TaskStatus } from "$domain/resources";
+  import type { TaskState as TaskStatus } from "$domain/tasks";
 
   let {
     status,
@@ -37,11 +37,14 @@
   data-size={size}
   {disabled}
   {tabindex}
-  onclick={() => ontoggle(status === "done" ? "open" : "done")}
+  onclick={() => ontoggle(status === "done" ? "ready" : "done")}
 >
   {#if status === "done"}<span class="mark" aria-hidden="true"
       ><Icon icon={Tick02Icon} size={size === "small" ? 10 : 12} strokeWidth={2.6} /></span
-    >{:else if status !== "open"}<span class="state" aria-hidden="true"></span>{/if}
+    >{:else if status === "running" || status === "waiting" || status === "needs_you"}<span
+      class="state"
+      aria-hidden="true"
+    ></span>{/if}
 </button>
 
 <style>
@@ -109,7 +112,7 @@
 
   /* Something is working on it: a filled centre, held still. A list that
      animates forever is a list nobody can read. */
-  .task-check[data-status="active"] .state {
+  .task-check[data-status="running"] .state {
     width: 7px;
     height: 7px;
     border-radius: 2px;
@@ -117,11 +120,19 @@
   }
 
   /* The one place a task list earns colour: it stopped and needs a person. */
-  .task-check[data-status="blocked"] {
+  .task-check[data-status="needs_you"] {
     border-color: var(--color-warning);
   }
 
-  .task-check[data-status="blocked"] .state {
+  /* Waiting on someone or something else: a quiet dot. */
+  .task-check[data-status="waiting"] .state {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-faint);
+  }
+
+  .task-check[data-status="needs_you"] .state {
     width: 7px;
     height: 7px;
     border-radius: var(--radius-capsule);

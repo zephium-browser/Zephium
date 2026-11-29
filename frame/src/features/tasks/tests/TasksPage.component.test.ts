@@ -6,7 +6,7 @@ import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import browserCSS from "../../../styles/browser.css?raw";
 import { resourceTestServer } from "$shared/testing/resources/server";
-import { taskSession } from "$domain/resources";
+import { taskSession } from "$domain/tasks";
 import { dayKey } from "../lib/task-sections";
 import { setPageView } from "../lib/page-view.svelte";
 import PageHost from "./PageHost.svelte";
@@ -23,6 +23,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 vi.mock("$domain/tabs", () => ({
   tabs: {
     profile: () => ({ id: native.profile }),
+    activeSpaceId: () => "area-1",
     activeTab: () => ({ url: "https://github.com/zephium/browser", title: "Zephium on GitHub" }),
   },
 }));
@@ -40,6 +41,8 @@ async function setup(scope: "today" | "all" = "today") {
   native.call.mockImplementation(server.call);
   setPageView({ scope, trashed: false, board: false, list: null }, native.profile);
   const session = taskSession(native.profile, "page");
+  // Lists are projects, and a project lives in an area.
+  session.defaultArea = "area-1";
   await session.create({
     title: "Review the browser task experience",
     dueDate: dayKey(new Date()),

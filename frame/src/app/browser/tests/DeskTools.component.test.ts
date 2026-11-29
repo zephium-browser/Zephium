@@ -156,13 +156,19 @@ function resources(call: ResourceCall_Deserialize): unknown {
     const { intent, request_id } = call.command;
     if (intent.kind === "create") {
       const id = `object-${++made}`;
-      const content = intent.draft.content as { kind: "object"; object: { data: ObjectData } };
+      const content = intent.draft.content as unknown as {
+        kind: "object";
+        object: { data: ObjectData };
+      };
       held.records.set(id, record(id, intent.draft.title, content.object.data));
       return { kind: "applied", request_id, applied_revision: "1", record: held.records.get(id) };
     }
     if (intent.kind === "replace") {
       const id = intent.id;
-      const content = intent.draft.content as { kind: "object"; object: { data: ObjectData } };
+      const content = intent.draft.content as unknown as {
+        kind: "object";
+        object: { data: ObjectData };
+      };
       held.records.set(id, record(id, intent.draft.title, content.object.data));
       return { kind: "applied", request_id, applied_revision: "2", record: held.records.get(id) };
     }

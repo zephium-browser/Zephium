@@ -1,7 +1,7 @@
 <script lang="ts">
   import Button from "$shared/ui/Button";
   import * as m from "$shared/i18n/messages";
-  import type { TaskSession } from "$domain/resources";
+  import type { TaskSession } from "$domain/tasks";
 
   let { session }: { session: TaskSession } = $props();
   let message = $derived(

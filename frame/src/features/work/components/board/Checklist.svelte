@@ -3,7 +3,7 @@
   import Icon from "$shared/ui/Icon";
   import MakeTasks from "./MakeTasks.svelte";
   import { Tick02Icon } from "../../lib/icons";
-  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks";
+  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks.svelte";
   import type { ChecklistBlock } from "../../lib/board/types";
   let { block }: { block: ChecklistBlock } = $props();
   const tasks = getContext<WorkTasks | undefined>(workTasksKey);
@@ -13,9 +13,9 @@
 
 <ol class="list">
   {#each block.items as item, index (index)}{@const task = made[index]}
-    <li class:done={item.completed || !!task?.completedAt}>
+    <li class:done={item.completed || !!task?.completed}>
       <span class="mark" aria-hidden="true"
-        >{#if item.completed || task?.completedAt}<Icon icon={Tick02Icon} size={11} />{/if}</span
+        >{#if item.completed || task?.completed}<Icon icon={Tick02Icon} size={11} />{/if}</span
       >
       {#if task}<button
           type="button"

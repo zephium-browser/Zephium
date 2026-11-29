@@ -26,13 +26,19 @@
   import * as m from "$shared/i18n/messages";
   import { lagging } from "$shared/lib/lag.svelte";
   import { fitTextarea, scrollParent } from "$shared/lib/fit";
-  import type { TaskRow, TaskStatus, TaskList, TaskPriority, TaskStep } from "$domain/resources";
+  import type {
+    TaskItem as TaskRow,
+    TaskState as TaskStatus,
+    TaskList,
+    TaskPriority,
+    TaskStep,
+  } from "$domain/tasks";
   import { dueLabel, dueTone, durationLabel, hostOf } from "../lib/task-sections";
   import { PRIORITY_ICON } from "../lib/priority";
   import TaskSubtasks from "./TaskSubtasks.svelte";
   import TaskCheck from "./TaskCheck.svelte";
   import SiteMark from "./SiteMark.svelte";
-  import { DUE_LABELS, DURATION_LABELS } from "../lib/labels";
+  import { DUE_LABELS, DURATION_LABELS, STATE_LABEL } from "../lib/labels";
   import DueMenu from "./DueMenu.svelte";
 
   let {
@@ -84,12 +90,19 @@
   } = $props();
 
   const STATES: { id: TaskStatus; icon: IconSvgElement; label: () => string }[] = [
-    { id: "open", icon: CircleIcon, label: m.task_state_open },
-    { id: "active", icon: PlayCircleIcon, label: m.task_state_active },
-    { id: "blocked", icon: Alert02Icon, label: m.task_state_blocked },
-    { id: "done", icon: CheckmarkCircle02Icon, label: m.task_state_done },
+    { id: "ready", icon: CircleIcon, label: STATE_LABEL.ready },
+    { id: "waiting", icon: Clock01Icon, label: STATE_LABEL.waiting },
+    { id: "done", icon: CheckmarkCircle02Icon, label: STATE_LABEL.done },
+    { id: "cancelled", icon: Cancel01Icon, label: STATE_LABEL.cancelled },
+  ];
+  /** States only Rust sets: shown, never offered. */
+  const SET_BY_ZEPHIUM: { id: TaskStatus; icon: IconSvgElement; label: () => string }[] = [
+    { id: "inbox", icon: InboxIcon, label: STATE_LABEL.inbox },
+    { id: "running", icon: PlayCircleIcon, label: STATE_LABEL.running },
+    { id: "needs_you", icon: Alert02Icon, label: STATE_LABEL.needs_you },
   ];
   const PRIORITIES: { id: TaskPriority; label: () => string }[] = [
+    { id: "urgent", label: m.task_priority_urgent },
     { id: "high", label: m.task_priority_high },
     { id: "medium", label: m.task_priority_medium },
     { id: "low", label: m.task_priority_low },
@@ -101,7 +114,7 @@
   const slow = lagging(() => saving);
   // Each property is read out of the task on its own, so typing a title
   // rebuilds none of the menus, labels or dates below it.
-  let status = $derived<TaskStatus>(task?.status ?? "open");
+  let status = $derived<TaskStatus>(task?.status ?? "ready");
   let priority = $derived<TaskPriority>(task?.priority ?? "none");
   let duration = $derived(task?.duration ?? null);
   let inbox = $derived(task?.inbox ?? false);
@@ -109,7 +122,9 @@
   let createdAt = $derived(task?.createdAt ?? null);
   let completedAt = $derived(task?.completedAt ?? null);
 
-  let current = $derived(STATES.find((entry) => entry.id === status) ?? STATES[0]!);
+  let current = $derived(
+    [...STATES, ...SET_BY_ZEPHIUM].find((entry) => entry.id === status) ?? STATES[0]!,
+  );
   let listTitle = $derived(
     inbox
       ? m.task_scope_inbox()
@@ -324,10 +339,10 @@
       {@render property(PRIORITY_ICON[row.priority], m.task_priority(), priorityValue)}
     </div>
 
-    {#if row.origin === "agent" || row.assignee === "agent"}<p class="detail-agent">
+    {#if row.origin === "agent" || row.owner !== "you"}<p class="detail-agent">
         <Icon icon={SparklesIcon} size={13} />{[
           row.origin === "agent" ? m.task_from_agent() : "",
-          row.assignee === "agent" ? m.task_assigned_agent() : "",
+          row.owner !== "you" ? m.task_assigned_agent() : "",
         ]
           .filter(Boolean)
           .join(" · ")}
@@ -569,7 +584,7 @@
     color: var(--color-warning);
   }
 
-  .state-value[data-status="blocked"] {
+  .state-value[data-status="needs_you"] {
     color: var(--color-warning);
   }
 

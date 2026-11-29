@@ -2,7 +2,7 @@
   import Icon from "$shared/ui/Icon";
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import type { TaskNotice } from "$domain/resources";
+  import type { TaskNotice } from "$domain/tasks";
 
   let {
     notice,

@@ -8,7 +8,7 @@
  *  Nothing here guesses. A phrase either matches the vocabulary exactly, at a
  *  word boundary, or the line is left alone.
  */
-import type { TaskPriority } from "$domain/resources";
+import type { TaskPriority } from "$domain/tasks";
 import { addDays, nextWeek, nextWeekday, parseDay } from "./task-calendar";
 
 export type Capture = {

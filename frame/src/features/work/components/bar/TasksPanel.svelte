@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import { loadTasks, type TaskScope } from "$features/tasks";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";

@@ -1,11 +1,10 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
-  ResourceCommand_Deserialize as ResourceCommand,
   ResourceRecord_Serialize as ResourceRecord,
-  ResourceResponse_Serialize as ResourceResponse,
   WorkArtifactDataV1_Deserialize as ObjectData,
   WorkArtifactDataV1_Serialize as ObjectRead,
 } from "$shared/ipc/bindings";
+import type { ResourceCommand, ResourceResponse } from "$shared/ipc/resource-wire";
 import { resourceCall } from "./transport";
 import { events } from "$shared/ipc/native-events";
 import { registerCloseTask } from "$shared/lib/close";

@@ -4,7 +4,7 @@
   import { canvasBoard, canvasOpen, type BoardActions } from "../../lib/canvas-context";
   import type { CanvasItem } from "../../lib/canvas-model";
   import type { ObjectActions, ObjectView as View } from "../../lib/board/types";
-  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks";
+  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks.svelte";
 
   let {
     id,
@@ -31,7 +31,7 @@
         : base;
     }
     if (!made.some(Boolean)) return base;
-    const done = (index: number) => !!made[index]?.completedAt;
+    const done = (index: number) => !!made[index]?.completed;
     if (base.kind === "plan")
       return {
         ...base,

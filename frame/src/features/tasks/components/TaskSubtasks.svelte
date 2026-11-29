@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
   import { tick } from "svelte";
-  import type { TaskStep } from "$domain/resources";
+  import type { TaskStep } from "$domain/tasks";
   import Icon from "$shared/ui/Icon";
   import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
@@ -56,7 +56,7 @@
   {#each steps as step (step.id)}<div class="subtask" data-completed={step.completed}>
       <TaskCheck
         size="small"
-        status={step.completed ? "done" : "open"}
+        status={step.completed ? "done" : "ready"}
         label={step.title}
         tabindex={0}
         {disabled}

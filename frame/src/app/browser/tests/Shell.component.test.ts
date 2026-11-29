@@ -32,20 +32,21 @@ vi.mock("$features/search", async (original) => {
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
+  const { frameResource } = await import("$shared/testing/resources/server");
   return mockBindings({
     pagePermissionCardHost: async () => {},
     deskCall: async () => ({ kind: "listed", desks: [], next: null, selected: null, held: 0 }),
     homeSnapshot: async () => ({ ...deskScope, searches: [] }),
     blockerStats: async () => ({ status: "ok", data: { today: 0, last7Days: 0, days: [] } }),
     timeCall: async () => ({ kind: "focus_days", days: [] }),
-    resourceCall: async (profile) => ({
+    resourceCall: frameResource(async (profile) => ({
       profile,
       response: {
         kind: "task_overview",
-        lists: [],
-        counts: { inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, completed: 0, trash: 0 },
+        projects: [],
+        counts: { inbox: 0, today: 0, overdue: 0, needs_you: 0, running: 0, upcoming: 0 },
       },
-    }),
+    })),
     settingGet: async () => null,
     searchShortcutDefaults: async () => [],
     runCommand: async (id) => {

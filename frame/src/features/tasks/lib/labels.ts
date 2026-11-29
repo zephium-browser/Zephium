@@ -1,5 +1,5 @@
 import * as m from "$shared/i18n/messages";
-import type { TaskPriority, TaskStatus } from "$domain/resources";
+import type { TaskPriority, TaskState as TaskStatus } from "$domain/tasks";
 import type { DueLabels, DurationLabels } from "./task-sections";
 
 /** Words every task surface draws, built once rather than once per row. Getters
@@ -23,6 +23,7 @@ export const DURATION_LABELS: DurationLabels = {
 };
 
 export const PRIORITY_LABEL: Record<TaskPriority, () => string> = {
+  urgent: m.task_priority_urgent,
   high: m.task_priority_high,
   medium: m.task_priority_medium,
   low: m.task_priority_low,
@@ -30,8 +31,11 @@ export const PRIORITY_LABEL: Record<TaskPriority, () => string> = {
 };
 
 export const STATE_LABEL: Record<TaskStatus, () => string> = {
-  open: m.task_state_open,
-  active: m.task_state_active,
-  blocked: m.task_state_blocked,
+  inbox: m.task_scope_inbox,
+  ready: m.task_state_open,
+  running: m.task_state_active,
+  waiting: m.task_state_waiting,
+  needs_you: m.task_state_needs_you,
   done: m.task_state_done,
+  cancelled: m.task_state_cancelled,
 };

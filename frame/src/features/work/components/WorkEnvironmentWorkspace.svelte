@@ -11,7 +11,7 @@
     type WorkEnvironmentSession,
   } from "$domain/work-environment";
   import { commandId, workSession, type WorkSession } from "$domain/work";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
   import { setPointerTool } from "../lib/pointer-tool.svelte";
@@ -98,7 +98,7 @@
   import { homePath } from "../lib/work-files";
   import { youtubeId } from "../lib/link-media";
   import { resultPlan } from "../lib/plan-steps";
-  import { stepPlan, WorkTasks, workTasksKey, type StepPlan } from "../lib/work-tasks";
+  import { stepPlan, WorkTasks, workTasksKey, type StepPlan } from "../lib/work-tasks.svelte";
   import { documentMarkdown, resultKey, WorkNotes } from "../lib/work-notes";
   import { isAgentExecution, isLive } from "../lib/agent-steps";
   import { draftSend } from "../lib/draft-send";
@@ -216,20 +216,6 @@
   onMount(() => {
     void notes?.start();
     return () => notes?.stop();
-  });
-  // Steps read their tasks from a session of their own, whose scope never changes.
-  const stepTaskSession = untrack(() => taskSession(session.profile, `work:${session.space}`));
-  onMount(() => {
-    let live = true;
-    void stepTaskSession.start().then(async () => {
-      // A lane's tasks may sit past the first page; a few pages cover a working list.
-      while (live && stepTaskSession.next && stepTaskSession.items.length < 500)
-        await stepTaskSession.reload(true);
-    });
-    return () => {
-      live = false;
-      stepTaskSession.stop();
-    };
   });
   let objectiveSession = $state.raw<WorkSession | null>(null);
   let inspected = $state<string | null>(null);
@@ -1541,10 +1527,13 @@
       }),
     ),
   );
-  const workTasks = untrack(
-    () => new WorkTasks(session.profile, stepTaskSession, () => stepPlans, openTask),
-  );
+  // Steps read their tasks from Rust's listing, whose scope never changes.
+  const workTasks = untrack(() => new WorkTasks(session.profile, () => stepPlans, openTask));
   setContext(workTasksKey, workTasks);
+  onMount(() => {
+    void workTasks.start();
+    return () => workTasks.stop();
+  });
   provideSiteMarks(siteMark);
   // The focus view asks for a site's icon as the canvas does: once per origin.
   const probedOrigins: Record<string, true> = {};

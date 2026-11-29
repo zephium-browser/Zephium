@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import Tasks from "../components/Tasks.svelte";
   import type { TaskScope } from "../lib/task-sections";
 

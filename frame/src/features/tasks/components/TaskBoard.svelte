@@ -19,7 +19,7 @@
     SparklesIcon,
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import type { TaskRow, TaskStatus } from "$domain/resources";
+  import type { TaskItem as TaskRow, TaskState as TaskStatus } from "$domain/tasks";
   import { createPointerDrag } from "$shared/lib/pointer-drag.svelte";
   import { compareRows, dueLabel, dueTone, durationLabel, hostOf } from "../lib/task-sections";
   import { today as currentDay, watchToday } from "../lib/today.svelte";
@@ -47,11 +47,21 @@
   } = $props();
 
   const COLUMNS: { id: TaskStatus; label: () => string; icon: IconSvgElement }[] = [
-    { id: "open", label: m.task_column_open, icon: CircleIcon },
-    { id: "active", label: m.task_column_active, icon: PlayCircleIcon },
-    { id: "blocked", label: m.task_column_blocked, icon: Alert02Icon },
+    { id: "ready", label: m.task_column_open, icon: CircleIcon },
+    { id: "running", label: m.task_column_active, icon: PlayCircleIcon },
+    { id: "waiting", label: m.task_state_waiting, icon: Alert02Icon },
     { id: "done", label: m.task_column_done, icon: CheckmarkCircle02Icon },
   ];
+  /** The column a state is drawn in. Only Zephium starts a task running, so nothing is
+   *  moved into that column by hand. */
+  const columnOf = (status: TaskStatus): TaskStatus =>
+    status === "inbox"
+      ? "ready"
+      : status === "needs_you"
+        ? "waiting"
+        : status === "cancelled"
+          ? "done"
+          : status;
   let today = $derived(currentDay());
   /** Cards whose menu has been reached; a board of many cards builds only those. */
   const armed = new SvelteSet<string>();
@@ -60,7 +70,7 @@
   let columns = $derived(
     COLUMNS.map((column) => ({
       ...column,
-      rows: rows.filter((row) => row.status === column.id).sort(compareRows),
+      rows: rows.filter((row) => columnOf(row.status) === column.id).sort(compareRows),
     })),
   );
 
@@ -72,8 +82,11 @@
       const landing = resolve(target);
       marker = null;
       if (!landing) return;
-      const { status, over, after } = landing;
-      const ids = columns.find((column) => column.id === status)!.rows.map((row) => row.id);
+      const { over, after } = landing;
+      const same = landing.status === columnOf(task.status);
+      if (!same && landing.status === "running") return;
+      const status = same ? task.status : landing.status;
+      const ids = columns.find((column) => column.id === landing.status)!.rows.map((row) => row.id);
       const edges = placement(ids, task.id, over, after);
       const key = orderBetween(
         edges.before === null ? null : keyOf(edges.before),
@@ -95,12 +108,12 @@
       announce?.(
         m.task_announce_moved({
           title: task.title,
-          column: COLUMNS.find((column) => column.id === status)!.label(),
+          column: COLUMNS.find((column) => column.id === columnOf(status))!.label(),
         }),
       );
   }
   function moveBy(task: TaskRow, offset: number) {
-    const column = columns.find((entry) => entry.id === task.status)!;
+    const column = columns.find((entry) => entry.id === columnOf(task.status))!;
     const at = column.rows.findIndex((row) => row.id === task.id);
     const over = column.rows[at + offset];
     if (!over) return;
@@ -214,12 +227,12 @@
                 >{:else}<Menu
                   label={m.task_more()}
                   entries={[
-                    ...COLUMNS.map((entry) => ({
+                    ...COLUMNS.filter((entry) => entry.id !== "running").map((entry) => ({
                       kind: "item" as const,
                       id: entry.id,
                       label: entry.label(),
                       icon: entry.icon,
-                      checked: entry.id === task.status,
+                      checked: entry.id === columnOf(task.status),
                     })),
                     { kind: "separator" },
                     {
@@ -240,7 +253,8 @@
                   triggerClass="board-card-menu"
                   onselect={(id) => {
                     if (id === "up" || id === "down") moveBy(task, id === "up" ? -1 : 1);
-                    else if (id !== task.status) void commitMove(task, id as TaskStatus, null);
+                    else if (id !== columnOf(task.status))
+                      void commitMove(task, id as TaskStatus, null);
                   }}
                 >
                   {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={14} />{/snippet}
@@ -370,7 +384,7 @@
     color: var(--color-faint);
   }
 
-  .board-heading[data-status="blocked"] :global(svg) {
+  .board-heading[data-status="waiting"] :global(svg) {
     color: var(--color-warning);
   }
 

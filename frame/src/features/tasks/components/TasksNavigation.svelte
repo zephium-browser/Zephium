@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import type { TaskSession } from "$domain/resources";
+  import type { TaskSession } from "$domain/tasks";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
   import Menu from "$shared/ui/Menu";
@@ -35,7 +35,8 @@
       id: "today" as const,
       icon: Sun03Icon,
       label: m.task_scope_today(),
-      total: session.counts.today,
+      // Today lists what is overdue too; Rust counts the two apart.
+      total: session.counts.today + session.counts.overdue,
     },
     {
       id: "upcoming" as const,

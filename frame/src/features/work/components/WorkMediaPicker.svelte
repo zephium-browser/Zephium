@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { commands, type ResourceSummary } from "$shared/ipc/bindings";
+  import { resourceCall } from "$domain/resources";
   import { events } from "$shared/ipc/native-events";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -30,7 +31,7 @@
     const read = ++reads;
     const owner = untrack(() => profile);
     try {
-      const reply = await commands.resourceCall(owner, {
+      const response = await resourceCall(owner, {
         kind: "list",
         query: {
           kind: "media",
@@ -41,8 +42,7 @@
           limit: 100,
         },
       });
-      if (read === reads && reply.profile === owner && reply.response.kind === "page")
-        library = reply.response.items;
+      if (read === reads && response.kind === "page") library = response.items;
     } catch {
       // The list stays as it was; an import still attaches directly.
     }

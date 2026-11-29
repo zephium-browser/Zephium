@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
-  import type { TaskList, TaskRow as Row, TaskStatus } from "$domain/resources";
+  import type { TaskList, TaskItem as Row, TaskState as TaskStatus } from "$domain/tasks";
   import { createVirtualWindow } from "$shared/lib/virtual-window.svelte";
   import { createPointerDrag } from "$shared/lib/pointer-drag.svelte";
   import { reorderKeys } from "../lib/task-order";
@@ -296,7 +296,15 @@
   // Reordering happens within what the list already groups by: a task moves
   // among the tasks sharing its section, state and pin, because those still
   // decide the order above any manual position.
-  const RANK: Record<TaskStatus, number> = { blocked: 0, active: 1, open: 2, done: 3 };
+  const RANK: Record<TaskStatus, number> = {
+    needs_you: 0,
+    waiting: 1,
+    running: 2,
+    inbox: 3,
+    ready: 3,
+    done: 4,
+    cancelled: 4,
+  };
   let reorderable = $derived(
     !trashed && !searching && scope !== "completed" && onposition !== undefined,
   );
@@ -450,7 +458,7 @@
             (id) => toggle(id, "done"),
             (count) => m.task_announce_bulk_completed({ count }),
           );
-        else if (row) toggle(row.id, row.status === "done" ? "open" : "done");
+        else if (row) toggle(row.id, row.status === "done" ? "ready" : "done");
         return;
       case "Escape":
         if (marked.size) {

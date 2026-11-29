@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { commands } from "$shared/ipc/bindings";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import { surface as browser } from "$domain/surface";
   import { tabs } from "$domain/tabs";
   import SegmentedControl from "$shared/ui/SegmentedControl";
@@ -110,7 +110,7 @@
   let subtitle = $derived.by(() => {
     if (searching) return m.task_count({ count: session.rows.length });
     const counts = session.counts;
-    if (view.trashed) return m.task_count({ count: counts.trash });
+    if (view.trashed) return m.task_count({ count: counts.trash ?? session.rows.length });
     if (view.list) return m.task_count({ count: list?.count ?? 0 });
     if (view.scope === "today") {
       const [year, month, day] = today().split("-").map(Number);
@@ -125,7 +125,7 @@
       all: counts.all,
       completed: counts.completed,
     }[view.scope];
-    return m.task_count({ count: total });
+    return m.task_count({ count: total ?? session.rows.length });
   });
 
   function compose() {

@@ -1,5 +1,6 @@
+import { Alert02Icon } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/svelte";
-import type { TaskPriority } from "$domain/resources";
+import type { TaskPriority } from "$domain/tasks";
 
 /** Linear's signal: three rising bars, as many lit as the priority is high.
  *  Monochrome on purpose — the browser column beside it already carries every
@@ -26,4 +27,5 @@ export const PRIORITY_ICON: Record<TaskPriority, IconSvgElement> = {
   low: bars(1),
   medium: bars(2),
   high: bars(3),
+  urgent: Alert02Icon,
 };

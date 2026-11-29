@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import { resourceTestServer } from "$shared/testing/resources/server";
+import { resourceTestServer, taskRecord } from "$shared/testing/resources/server";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { ResourceRecord_Serialize } from "$shared/ipc/bindings";
 import TaskHost from "./TaskHost.svelte";
@@ -27,34 +27,10 @@ function server(profile: string) {
 function seed(
   records: Map<string, ResourceRecord_Serialize>,
   title: string,
-  extra: { due_date?: string | null; status?: "open" | "active" | "blocked" | "done" } = {},
+  extra: { due_date?: string | null; status?: "ready" | "running" | "waiting" | "done" } = {},
 ) {
   const id = String(++seq).padStart(26, "0");
-  records.set(id, {
-    id,
-    revision: "1",
-    created_at: "100",
-    updated_at: "100",
-    trashed: false,
-    draft: {
-      title,
-      pinned: false,
-      related: [],
-      content: {
-        kind: "task",
-        details: {},
-        description: "",
-        completed: extra.status === "done",
-        due_date: extra.due_date ?? null,
-        status: extra.status ?? "open",
-        assignee: "user",
-        origin: "user",
-        context: null,
-        sort_key: null,
-        work: null,
-      },
-    },
-  });
+  records.set(id, taskRecord(id, title, extra));
   return id;
 }
 
@@ -257,14 +233,14 @@ test("a change made elsewhere settles into the list instead of raising a conflic
     draft: {
       ...record.draft,
       title: "Confirm the booking with the vendor",
-      content: { ...content, status: "blocked", assignee: "agent" },
+      content: { ...content, status: "needs_you", owner: "agent" },
     },
   });
   emitNativeEvent("resourceChanged", { profile, kind: "task", id, revision: "2" });
 
   await expect.element(screen.getByText("Confirm the booking with the vendor")).toBeVisible();
   // It reads as a task that needs a person, not as a dialog asking about drafts.
-  await expect.element(screen.getByRole("checkbox", { name: /Blocked/u })).toBeVisible();
+  await expect.element(screen.getByRole("checkbox", { name: /Needs you/u })).toBeVisible();
   expect(screen.container.querySelector(".save-status")).toBeNull();
 });
 

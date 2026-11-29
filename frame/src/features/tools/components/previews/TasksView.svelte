@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { ToolHostProps } from "$session/tool-drafts.svelte";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import { surface as browser } from "$domain/surface";
   import { tabs } from "$domain/tabs";
   import { loadTasks, setTaskPageView, type TaskScope } from "$features/tasks";

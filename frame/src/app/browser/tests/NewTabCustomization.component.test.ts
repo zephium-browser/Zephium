@@ -7,7 +7,7 @@ import { preferences } from "$domain/preferences";
 import { retryImage, newTabImage } from "$session/newtab-background.svelte";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { resourceTestServer } from "$shared/testing/resources/server";
-import type { MediaImportV1_Deserialize } from "$shared/ipc/bindings";
+import type { MediaImportV1_Serialize } from "$shared/ipc/bindings";
 import { loadNewTab } from "$features/newtab";
 import { loadSettings, handleNativeSection } from "$features/settings";
 
@@ -56,7 +56,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 const digest = "a".repeat(64);
-function imported(kind: "image" | "pdf" = "image"): MediaImportV1_Deserialize {
+function imported(kind: "image" | "pdf" = "image"): MediaImportV1_Serialize {
   return {
     kind: "imported",
     record: {

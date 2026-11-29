@@ -16,7 +16,11 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({ resourceCall: native.call, browserOpenUrl: native.open });
 });
 vi.mock("$domain/tabs", () => ({
-  tabs: { profile: () => ({ id: native.profile }), activeTab: () => null },
+  tabs: {
+    profile: () => ({ id: native.profile }),
+    activeSpaceId: () => "area-1",
+    activeTab: () => null,
+  },
 }));
 vi.mock("$domain/surface", () => ({ surface: { open: vi.fn() } }));
 

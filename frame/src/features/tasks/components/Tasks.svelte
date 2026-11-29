@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { commands } from "$shared/ipc/bindings";
-  import type { TaskContext, TaskRow, TaskSession } from "$domain/resources";
+  import { tabs } from "$domain/tabs";
+  import type { TaskContext, TaskItem as TaskRow, TaskSession } from "$domain/tasks";
   import EmptyState from "$shared/ui/EmptyState";
   import Icon from "$shared/ui/Icon";
   import Button from "$shared/ui/Button";
@@ -51,6 +52,11 @@
   let spoken = $state("");
   let opened = $state(false);
   let selected = $derived(session.rows.find((row) => row.id === session.selectedId) ?? null);
+  // Where a task or list made outside any list goes: the area of the space shown.
+  $effect(() => {
+    const space = tabs.activeSpaceId();
+    if (space) session.defaultArea = space;
+  });
   let searching = $derived(query.trim().length > 0);
   let concealed = $derived(inlineDetail && opened && selected !== null);
   // Hidden behind the open task, the list keeps the rows it last drew rather

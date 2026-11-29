@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext } from "svelte";
-  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks";
+  import { workTasksKey, type WorkTasks } from "../../lib/work-tasks.svelte";
   import * as m from "$shared/i18n/messages";
   import { canvasOpenTasks } from "../../lib/canvas-context";
   let { id }: { id: string } = $props();

@@ -12,7 +12,7 @@
   import { events } from "$shared/ipc/native-events";
   import { preferences } from "$domain/preferences";
   import { newTabImage, imageFailed } from "$session/newtab-background.svelte";
-  import { taskCounts } from "$domain/resources";
+  import { taskCounts } from "$domain/tasks";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
   import IconButton from "$shared/ui/IconButton";
@@ -227,7 +227,9 @@
     const read = () =>
       void taskCounts(owner, day).then(
         (counts) => {
-          if (live && counts) due = { today: counts.today, overdue: counts.overdue };
+          // Rust counts the day itself and what is overdue apart.
+          if (live && counts)
+            due = { today: counts.today + counts.overdue, overdue: counts.overdue };
         },
         () => {},
       );

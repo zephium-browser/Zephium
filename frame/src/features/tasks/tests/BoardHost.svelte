@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { taskSession } from "$domain/resources";
+  import { taskSession } from "$domain/tasks";
   import TaskBoard from "../components/TaskBoard.svelte";
 
   let { profile, host = "board" }: { profile: string; host?: string } = $props();

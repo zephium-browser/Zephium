@@ -18,7 +18,7 @@
     TextIcon,
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
-  import type { TaskRow, TaskStatus } from "$domain/resources";
+  import type { TaskItem as TaskRow, TaskState as TaskStatus } from "$domain/tasks";
   import {
     dueLabel,
     dueTone,
@@ -92,6 +92,10 @@
   let dueToneValue = $derived(dueTone(task.dueDate, today));
   let deadlineTone = $derived(dueTone(task.deadline, today));
   let range = $derived(matchRange(task.title, query));
+  /** A state worth a word beside the title: one someone else is working on or waiting for. */
+  let shownState = $derived(
+    task.status === "running" || task.status === "waiting" || task.status === "needs_you",
+  );
   let meta = $derived(
     task.pinned ||
       dated ||
@@ -100,8 +104,7 @@
       task.stepCount > 0 ||
       listName !== null ||
       task.context !== null ||
-      task.status === "active" ||
-      task.status === "blocked",
+      shownState,
   );
   // The check's own name carries the state, so a screen reader hears what
   // pressing it would change rather than just the task's title.
@@ -282,9 +285,8 @@
         {#if task.pinned}<span class="task-meta-item" aria-label={m.resource_pinned()}
             ><Icon icon={PinIcon} size={12} /></span
           >{/if}
-        {#if task.status === "blocked" || task.status === "active"}<span
-            class="task-meta-item task-state"
-            data-status={task.status}>{STATE_LABEL[task.status]()}</span
+        {#if shownState}<span class="task-meta-item task-state" data-status={task.status}
+            >{STATE_LABEL[task.status]()}</span
           >{/if}
         {#if dated && !trashed && !armed}{@render dueTrigger({}, false)}{:else if dated && !trashed}
           <DueMenu
@@ -599,12 +601,13 @@
     color: var(--color-warning);
   }
 
-  .task-state[data-status="blocked"] {
+  .task-state[data-status="needs_you"] {
     color: var(--color-warning);
     font-weight: 550;
   }
 
-  .task-state[data-status="active"] {
+  .task-state[data-status="running"],
+  .task-state[data-status="waiting"] {
     color: var(--color-muted);
     font-weight: 550;
   }

@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import { resourceTestServer } from "$shared/testing/resources/server";
+import { resourceTestServer, taskRecord } from "$shared/testing/resources/server";
 import type { ResourceRecord_Serialize } from "$shared/ipc/bindings";
 import BoardHost from "./BoardHost.svelte";
 import { orderValue } from "../lib/task-order";
@@ -17,36 +17,11 @@ let seq = 0;
 function seed(
   records: Map<string, ResourceRecord_Serialize>,
   title: string,
-  status: "open" | "active" | "blocked" | "done",
+  status: "ready" | "running" | "waiting" | "done",
   sortKey: string | null = null,
 ) {
   const id = String(++seq).padStart(26, "0");
-  records.set(id, {
-    id,
-    revision: "1",
-    created_at: "100",
-    updated_at: "100",
-    trashed: false,
-    draft: {
-      title,
-      pinned: false,
-      related: [],
-      content: {
-        kind: "task",
-        details: {},
-        description: "",
-        completed: status === "done",
-        due_date: null,
-        due_time: null,
-        status,
-        assignee: "user",
-        origin: "user",
-        context: null,
-        sort_key: sortKey,
-        work: null,
-      },
-    },
-  });
+  records.set(id, taskRecord(id, title, { status, sort_key: sortKey }));
   return id;
 }
 
@@ -83,17 +58,35 @@ test("dragging a card to another column moves the task into that state", async (
   const profile = "00000000000000000000000031";
   const server = resourceTestServer(profile);
   native.call.mockImplementation(server.call);
-  const id = seed(server.records, "Book the venue", "open");
+  const id = seed(server.records, "Book the venue", "ready");
   const screen = await render(BoardHost, { profile });
 
   await expect.element(screen.getByText("Book the venue")).toBeVisible();
   const card = screen.container.querySelector(`[data-task-card="${id}"]`)!;
-  const target = screen.container.querySelector('[data-task-column="active"]')!;
+  const target = screen.container.querySelector('[data-task-column="waiting"]')!;
   await dragTo(card, target);
 
-  await expect.poll(() => stateOf(server.records, id)?.status).toBe("active");
+  await expect.poll(() => stateOf(server.records, id)?.status).toBe("waiting");
   // Landing in a column also gives the card a place in it.
   await expect.poll(() => orderValue(stateOf(server.records, id)?.sort_key ?? null)).not.toBeNull();
+});
+
+test("only Zephium starts a task running, so a card dropped there stays put", async () => {
+  await page.viewport(1100, 800);
+  const profile = "00000000000000000000000037";
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  const id = seed(server.records, "Draft the plan", "ready");
+  const screen = await render(BoardHost, { profile });
+
+  await expect.element(screen.getByText("Draft the plan")).toBeVisible();
+  await dragTo(
+    screen.container.querySelector(`[data-task-card="${id}"]`)!,
+    screen.container.querySelector('[data-task-column="running"]')!,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(stateOf(server.records, id)?.status).toBe("ready");
+  expect(server.records.get(id)!.revision).toBe("1");
 });
 
 test("a card dropped into Done is completed, not merely filed", async () => {
@@ -101,7 +94,7 @@ test("a card dropped into Done is completed, not merely filed", async () => {
   const profile = "00000000000000000000000032";
   const server = resourceTestServer(profile);
   native.call.mockImplementation(server.call);
-  const id = seed(server.records, "Send the contract", "open");
+  const id = seed(server.records, "Send the contract", "ready");
   const screen = await render(BoardHost, { profile });
 
   await expect.element(screen.getByText("Send the contract")).toBeVisible();
@@ -123,7 +116,7 @@ test("a press that does not travel stays a click, not a drag", async () => {
   const profile = "00000000000000000000000033";
   const server = resourceTestServer(profile);
   native.call.mockImplementation(server.call);
-  const id = seed(server.records, "Review the brief", "open");
+  const id = seed(server.records, "Review the brief", "ready");
   const screen = await render(BoardHost, { profile });
 
   await expect.element(screen.getByText("Review the brief")).toBeVisible();
@@ -146,7 +139,7 @@ test("a press that does not travel stays a click, not a drag", async () => {
     );
 
   // Nothing moved, so nothing was written.
-  await expect.poll(() => stateOf(server.records, id)?.status).toBe("open");
+  await expect.poll(() => stateOf(server.records, id)?.status).toBe("ready");
 });
 
 test("columns order their cards by the place a drag gave them", async () => {
@@ -154,14 +147,14 @@ test("columns order their cards by the place a drag gave them", async () => {
   const profile = "00000000000000000000000034";
   const server = resourceTestServer(profile);
   native.call.mockImplementation(server.call);
-  seed(server.records, "Second", "open", "000000002000");
-  seed(server.records, "First", "open", "000000001000");
+  seed(server.records, "Second", "ready", "000000002000");
+  seed(server.records, "First", "ready", "000000001000");
   const screen = await render(BoardHost, { profile });
 
   await expect.element(screen.getByText("First")).toBeVisible();
   await expect
     .poll(() =>
-      [...screen.container.querySelectorAll('[data-task-column="open"] .board-card-title')].map(
+      [...screen.container.querySelectorAll('[data-task-column="ready"] .board-card-title')].map(
         (node) => node.textContent?.trim(),
       ),
     )
@@ -173,10 +166,10 @@ test("a card can change status through its accessible actions", async () => {
   const profile = "00000000000000000000000036";
   const server = resourceTestServer(profile);
   native.call.mockImplementation(server.call);
-  const id = seed(server.records, "Review the delivery", "open");
+  const id = seed(server.records, "Review the delivery", "ready");
   const screen = await render(BoardHost, { profile });
   await expect.element(screen.getByText("Review the delivery")).toBeVisible();
   await screen.getByRole("button", { name: "More actions", exact: true }).click();
-  await screen.getByRole("menuitemcheckbox", { name: "In progress", exact: true }).click();
-  await expect.poll(() => stateOf(server.records, id)?.status).toBe("active");
+  await screen.getByRole("menuitemcheckbox", { name: "Waiting", exact: true }).click();
+  await expect.poll(() => stateOf(server.records, id)?.status).toBe("waiting");
 });

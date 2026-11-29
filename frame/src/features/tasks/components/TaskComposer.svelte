@@ -13,7 +13,7 @@
     InboxIcon,
     Link01Icon,
   } from "@hugeicons/core-free-icons";
-  import type { TaskContext, TaskList, TaskPriority } from "$domain/resources";
+  import type { TaskContext, TaskList, TaskPriority } from "$domain/tasks";
   import * as m from "$shared/i18n/messages";
   import { dueLabel, durationLabel, hostOf } from "../lib/task-sections";
   import { parseCapture, parseTokens, type TokenKind } from "../lib/task-language";

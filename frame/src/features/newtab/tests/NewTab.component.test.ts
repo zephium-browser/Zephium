@@ -23,6 +23,9 @@ vi.mock("$domain/tabs", () => ({
 vi.mock("$domain/resources", async (original) => ({
   ...(await original<Record<string, unknown>>()),
   mediaUrl: native.media,
+}));
+vi.mock("$domain/tasks", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
   taskCounts: async () => ({ today: 2, overdue: 0 }),
 }));
 vi.mock("$shared/ipc/bindings", async () => {

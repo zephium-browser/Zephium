@@ -11,6 +11,7 @@ import { events } from "$shared/ipc/native-events";
 import { observe } from "$shared/lib/observe";
 import { listenAll } from "$shared/lib/lifecycle";
 import { sameProjection, validRevision } from "$domain/work";
+import type { ResourceReply } from "$shared/ipc/resource-wire";
 
 /** How long the first read of an opening may wait for the others. */
 const PUBLISH_WITHIN = 250;
@@ -327,21 +328,28 @@ export class WorkEnvironmentContext {
       }
     for (const id of others.slice(0, 32)) {
       if (this.media.has(id)) continue;
-      const response = await observe(
-        Promise.resolve().then(() => commands.resourceCall(this.profile, { kind: "get", id })),
+      const result = await observe(
+        // The generated reply is wrapped where the wire is not; see resource-wire.ts.
+        Promise.resolve().then(
+          () =>
+            commands.resourceCall(this.profile, {
+              kind: "get",
+              id,
+            }) as unknown as Promise<ResourceReply>,
+        ),
         9000,
         this.lifetime.signal,
       );
       if (!this.active || read !== this.noteRead) return;
+      const reply = result.state === "received" ? result.value : undefined;
+      const response = reply?.profile === this.profile ? reply.response : undefined;
       if (
-        response.state === "received" &&
-        response.value.profile === this.profile &&
-        response.value.response.kind === "record" &&
-        response.value.response.record.draft.content.kind === "media" &&
-        !response.value.response.record.trashed
+        response?.kind === "record" &&
+        response.record.draft.content.kind === "media" &&
+        !response.record.trashed
       ) {
-        this.media.set(id, response.value.response.record.draft.content.asset);
-        this.mediaRevisions.set(id, response.value.response.record.revision);
+        this.media.set(id, response.record.draft.content.asset);
+        this.mediaRevisions.set(id, response.record.revision);
       }
     }
   }

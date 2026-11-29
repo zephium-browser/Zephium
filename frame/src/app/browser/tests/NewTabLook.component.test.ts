@@ -6,7 +6,7 @@ import { emitNativeEvent } from "$shared/testing/native-events";
 import { resourceTestServer } from "$shared/testing/resources/server";
 import type { SearchResult, SearchShortcut } from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
-import { taskSession } from "$domain/resources";
+import { taskSession } from "$domain/tasks";
 import { loadNewTab } from "$features/newtab";
 import { loadNewTabSearch } from "$features/search";
 import NewTabLook from "./NewTabLook.svelte";

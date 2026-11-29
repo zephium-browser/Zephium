@@ -1,4 +1,4 @@
-import type { TaskRow } from "$domain/resources";
+import type { TaskItem as TaskRow } from "$domain/tasks";
 
 /** What the list is asking about. Scope narrows the day; it never filters by
  *  who holds a task, because a person and an agent share one list. */
@@ -122,7 +122,18 @@ export function durationLabel(minutes: number, labels: DurationLabels): string {
   return rest === 0 ? labels.hours(hours) : labels.mixed(hours, rest);
 }
 
-const RANK: Record<TaskRow["status"], number> = { blocked: 0, active: 1, open: 2, done: 3 };
+const RANK: Record<TaskRow["status"], number> = {
+  needs_you: 0,
+  waiting: 1,
+  running: 2,
+  inbox: 3,
+  ready: 3,
+  done: 4,
+  cancelled: 4,
+};
+
+/** Finished, whether done or let go. */
+const closed = (status: TaskRow["status"]) => status === "done" || status === "cancelled";
 
 /** What decides a row's order, read once per sort rather than once per
  *  comparison. */
@@ -139,7 +150,7 @@ type Placed = {
 
 /** `open`: placed as though it were still open, as a row just completed is. */
 function placedOf(row: TaskRow, open = false): Placed {
-  const status = open ? "open" : row.status;
+  const status = open ? "ready" : row.status;
   return {
     row,
     rank: RANK[status],
@@ -147,7 +158,7 @@ function placedOf(row: TaskRow, open = false): Placed {
     sortKey: row.sortKey,
     day: dayDue(row),
     time: row.dueTime,
-    finished: status === "done" ? BigInt(row.completedAt ?? "0") : null,
+    finished: closed(status) ? BigInt(row.completedAt ?? "0") : null,
   };
 }
 
@@ -181,7 +192,7 @@ function comparePlaced(left: Placed, right: Placed): number {
   return byId(left.row, right.row);
 }
 
-/** Blocked first: a delegated task that stopped needs a person more than
+/** What needs you first: a delegated task that stopped needs a person more than
  *  anything else in the section does. Then pinned, then manual position, then
  *  the nearest date, and newest last so equal rows keep a stable order.
  */
@@ -190,7 +201,7 @@ export function compareRows(left: TaskRow, right: TaskRow): number {
 }
 
 function sectionOf(row: TaskRow, today: string): SectionKey {
-  if (row.status === "done") return "completed";
+  if (closed(row.status)) return "completed";
   const day = dayDue(row);
   const days = day === null ? null : daysUntil(day, today);
   if (days === null) return "anytime";
@@ -232,7 +243,7 @@ export function sections(rows: readonly TaskRow[], options: SectionOptions): Tas
     const held = holding?.has(row.id) ?? false;
     // A held row is placed as though it were still open, so completing it does
     // not move it before its own animation has run.
-    const key = held ? sectionOf({ ...row, status: "open" }, today) : sectionOf(row, today);
+    const key = held ? sectionOf({ ...row, status: "ready" }, today) : sectionOf(row, today);
     if (!allowed.has(key)) continue;
     const bucket = grouped.get(key);
     if (bucket) bucket.push(row);
@@ -346,8 +357,8 @@ export { matchRange } from "$shared/lib/match-range";
  */
 export function inScope(row: TaskRow, scope: TaskScope, today: string): boolean {
   if (scope === "all") return true;
-  if (scope === "inbox") return row.inbox === true && row.status !== "done";
-  if (scope === "completed") return row.status === "done";
+  if (scope === "inbox") return row.inbox === true && !closed(row.status);
+  if (scope === "completed") return closed(row.status);
   const day = dayDue(row);
   const days = day === null ? null : daysUntil(day, today);
   if (scope === "today") return days !== null && days <= 0;

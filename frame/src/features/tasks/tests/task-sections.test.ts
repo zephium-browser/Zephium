@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { TaskRow } from "$domain/resources";
+import type { TaskItem as TaskRow } from "$domain/tasks";
 import {
   compareRows,
   completion,
@@ -35,9 +35,9 @@ function row(patch: Partial<TaskRow> & { id: string }): TaskRow {
     createdAt: null,
     pinned: false,
     updatedAt: "1",
-    status: "open",
-    assignee: "user",
-    origin: "user",
+    status: "ready",
+    owner: "you",
+    origin: "you",
     dueDate: null,
     dueTime: null,
     deadline: null,
@@ -45,7 +45,9 @@ function row(patch: Partial<TaskRow> & { id: string }): TaskRow {
     context: null,
     sortKey: null,
     work: null,
+    nextAction: null,
     pending: false,
+    area: "area-1",
     list: null,
     inbox: false,
     priority: "none",
@@ -86,9 +88,9 @@ test("tone marks only what is late or now", () => {
 
 test("a stalled delegation sorts above everything else in its section", () => {
   const ordered = [
-    row({ id: "c", status: "open", pinned: true }),
-    row({ id: "b", status: "blocked" }),
-    row({ id: "a", status: "active" }),
+    row({ id: "c", status: "ready", pinned: true }),
+    row({ id: "b", status: "needs_you" }),
+    row({ id: "a", status: "running" }),
   ].sort(compareRows);
   expect(ordered.map((entry) => entry.id)).toEqual(["b", "a", "c"]);
 });

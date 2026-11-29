@@ -5,6 +5,7 @@ import { blankObject } from "$domain/resources";
 import { overlaps } from "$shared/canvas";
 import { forgetDrafts } from "$shared/lib/drafts";
 import { emitNativeEvent } from "$shared/testing/native-events";
+import { frameResource } from "$shared/testing/resources/server";
 import { also, ended, failedAt, first, wireSearch } from "$shared/testing/home-wire";
 import type {
   commands,
@@ -261,66 +262,72 @@ async function setup(initial = desk) {
     };
   });
   const created = new Map<string, { title: string; data: ObjectData }>();
-  native.resource.mockImplementation(async (owner, call) => {
-    if (call.kind === "acknowledge") return { profile: owner, response: { kind: "acknowledged" } };
-    if (call.kind === "mutate" && call.command.intent.kind === "create") {
-      const id = `made-${created.size + 1}`;
-      const { draft } = call.command.intent;
-      if (draft.content.kind !== "object")
+  native.resource.mockImplementation(
+    frameResource(async (owner, call) => {
+      if (call.kind === "acknowledge")
+        return { profile: owner, response: { kind: "acknowledged" } };
+      if (call.kind === "mutate" && call.command.intent.kind === "create") {
+        const id = `made-${created.size + 1}`;
+        const { draft } = call.command.intent;
+        if (draft.content.kind !== "object")
+          return { profile: owner, response: { kind: "error", error: "not_found" } };
+        created.set(id, { title: draft.title, data: draft.content.object.data });
+        return {
+          profile: owner,
+          response: {
+            kind: "applied",
+            request_id: call.command.request_id,
+            applied_revision: "1",
+            record: {
+              id,
+              revision: "1",
+              created_at: "1",
+              updated_at: "1",
+              trashed: false,
+              draft: {
+                ...draft,
+                content: {
+                  kind: "object",
+                  object: { version: 1, data: draft.content.object.data },
+                },
+              },
+            },
+          },
+        };
+      }
+      const reference =
+        call.kind === "get" &&
+        desk.elements.find(
+          ({ reference }) => reference.kind === "desk_resource" && reference.resource === call.id,
+        )?.reference;
+      if (!reference || reference.kind !== "desk_resource" || reference.resource_kind === "note")
         return { profile: owner, response: { kind: "error", error: "not_found" } };
-      created.set(id, { title: draft.title, data: draft.content.object.data });
+      const object = blankObject(reference.resource_kind);
+      if (object.data.kind === "list") object.data.items.push({ title: checklistItem });
       return {
         profile: owner,
         response: {
-          kind: "applied",
-          request_id: call.command.request_id,
-          applied_revision: "1",
+          kind: "record",
           record: {
-            id,
+            id: reference.resource,
             revision: "1",
             created_at: "1",
             updated_at: "1",
             trashed: false,
             draft: {
-              ...draft,
-              content: { kind: "object", object: { version: 1, data: draft.content.object.data } },
+              title: object.title,
+              pinned: false,
+              related: [],
+              content: {
+                kind: "object",
+                object: { version: 1, data: object.data },
+              },
             },
           },
         },
       };
-    }
-    const reference =
-      call.kind === "get" &&
-      desk.elements.find(
-        ({ reference }) => reference.kind === "desk_resource" && reference.resource === call.id,
-      )?.reference;
-    if (!reference || reference.kind !== "desk_resource" || reference.resource_kind === "note")
-      return { profile: owner, response: { kind: "error", error: "not_found" } };
-    const object = blankObject(reference.resource_kind);
-    if (object.data.kind === "list") object.data.items.push({ title: checklistItem });
-    return {
-      profile: owner,
-      response: {
-        kind: "record",
-        record: {
-          id: reference.resource,
-          revision: "1",
-          created_at: "1",
-          updated_at: "1",
-          trashed: false,
-          draft: {
-            title: object.title,
-            pinned: false,
-            related: [],
-            content: {
-              kind: "object",
-              object: { version: 1, data: object.data },
-            },
-          },
-        },
-      },
-    };
-  });
+    }),
+  );
   const additions = vi.fn();
   let elements = initial.elements;
   const environment = mockDeskEnvironment(initial, (edit) => {

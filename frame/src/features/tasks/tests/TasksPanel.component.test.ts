@@ -5,7 +5,7 @@ import "$styles/global.css";
 import primitives from "../../../styles/tokens/primitive.css?raw";
 import tokens from "../../../styles/tokens.css?raw";
 import { resourceTestServer } from "$shared/testing/resources/server";
-import { taskSession } from "$domain/resources";
+import { taskSession } from "$domain/tasks";
 import { dayKey } from "../lib/task-sections";
 import { addDays } from "../lib/task-calendar";
 import TaskHost from "./TaskHost.svelte";
@@ -24,10 +24,11 @@ afterEach(() => {
 
 const today = dayKey(new Date());
 
-async function seed(profile: string) {
-  const server = resourceTestServer(profile);
+async function seed(profile: string, server = resourceTestServer(profile)) {
   native.call.mockImplementation(server.call);
   const session = taskSession(profile, "sidebar");
+  // Lists are projects, and a project lives in an area.
+  session.defaultArea = "area-1";
   const work = await session.saveList("Work");
   await session.create({
     title: "Send the investor update before the board meeting on Thursday",
@@ -48,8 +49,12 @@ test("a narrow row keeps every property on one quiet line under its title", asyn
   await page.viewport(900, 800);
   document.documentElement.dataset.theme = "dark";
   const profile = "00000000000000000000000081";
-  await seed(profile);
+  const server = resourceTestServer(profile);
+  native.call.mockImplementation(server.call);
+  // Rust's listing carries no duration or page: the row shows them once the
+  // session has read the task, as it has for one made while it is open.
   const screen = await render(TaskHost, { profile, scope: "today" });
+  await seed(profile, server);
 
   await expect.element(screen.getByText("Renew the domain")).toBeVisible();
   // Owed today by its deadline alone, so Today holds it without a planned day.
@@ -79,7 +84,7 @@ test("completing a task offers to take it back", async () => {
         [...server.records.values()].find((record) => record.draft.title.startsWith("Review"))
           ?.draft.content,
     )
-    .toMatchObject({ status: "open", completed: false });
+    .toMatchObject({ status: "ready", completed: false });
 });
 
 test("choosing from a composer picker keeps the composer open", async () => {
@@ -105,9 +110,9 @@ test("choosing from a composer picker keeps the composer open", async () => {
       const record = [...server.records.values()].find((entry) =>
         entry.draft.title.startsWith("Draft the agenda"),
       );
-      return record?.draft.content.kind === "task" ? record.draft.content.details.list : undefined;
+      return record?.draft.content.kind === "task" ? record.draft.content.project : undefined;
     })
-    .toBe([...server.lists.values()][0]!.id);
+    .toBe([...server.projects.values()][0]!.id);
 });
 
 test("rename from the row menu edits in place and wraps a long title", async () => {

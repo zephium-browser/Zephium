@@ -1,11 +1,9 @@
 import { SvelteSet } from "svelte/reactivity";
-import { commands } from "$shared/ipc/bindings";
-import type {
-  ResourceCall_Deserialize as ResourceCall,
-  ResourceDraft_Deserialize as ResourceDraft,
-  ResourceResponse_Serialize as ResourceResponse,
-} from "$shared/ipc/bindings";
-import type { TaskContext, TaskRow, TaskSession } from "$domain/resources";
+import type { ResourceSummary_Serialize as ResourceSummary } from "$shared/ipc/bindings";
+import { events } from "$shared/ipc/native-events";
+import type { ResourceCall, ResourceDraft, ResourceResponse } from "$shared/ipc/resource-wire";
+import { resourceCall } from "$domain/resources";
+import type { TaskContext } from "$domain/tasks";
 import type { ArtifactView, DocumentNodeView, PlanStep } from "$shared/ui/data/Artifact";
 
 /** A result's plan as tasks would carry it: one title per step, in order. */
@@ -18,7 +16,7 @@ export type StepPlan = {
 };
 
 export const workTasksKey = Symbol("work-tasks");
-/** As `TaskSession.create` bounds a title. */
+/** As Rust bounds a title. */
 const TITLE_LIMIT = 256;
 const WEB = /^https?:\/\//iu;
 
@@ -86,45 +84,103 @@ export function stepPlan(
   };
 }
 
+/** A step's task as the plan draws it. */
+export type StepTask = { id: string; title: string; completed: boolean };
+
+const PAGE = 100;
+/** A few pages cover a working list; a lane's tasks may sit past the first. */
+const MAX_READ = 500;
+const REFRESH_MS = 100;
+
+const madeHere = (summary: ResourceSummary) =>
+  typeof summary.origin === "object" && summary.origin !== null && "agent" in summary.origin;
+
 /**
  * A plan's steps as the person's tasks. Tasks are made only when asked, one per
- * step, through the resource boundary; what they are now is read from a task
- * session, never kept here.
+ * step, through the resource boundary; what they are now is read from Rust's
+ * task listing, never kept here.
  */
 export class WorkTasks {
   readonly profile: string;
-  readonly session: TaskSession;
   #plans: () => ReadonlyMap<string, StepPlan>;
+  #listed = $state.raw<ResourceSummary[]>([]);
   #making = new SvelteSet<string>();
   #failed = new SvelteSet<string>();
   /** Requests whose outcome was never seen, replayed rather than made twice. */
-  #requests = new Map<string, string>();
+  #requests: Record<string, string> = {};
   #open: (id: string) => void;
+  #stop: (() => void) | null = null;
+  #active = false;
+  #reading = 0;
+  #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     profile: string,
-    session: TaskSession,
     plans: () => ReadonlyMap<string, StepPlan>,
     open: (id: string) => void,
   ) {
     this.profile = profile;
-    this.session = session;
     this.#plans = plans;
     this.#open = open;
   }
 
+  /** Reads the task listing and follows its changes until stopped. */
+  async start(): Promise<void> {
+    if (this.#active) return;
+    this.#active = true;
+    const stop = await events.resourceChanged.listen(({ payload }) => {
+      if (payload?.profile !== this.profile || payload.kind !== "task") return;
+      clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => void this.reload(), REFRESH_MS);
+    });
+    if (!this.#active) return stop();
+    this.#stop = stop;
+    await this.reload();
+  }
+
+  stop() {
+    this.#active = false;
+    this.#reading++;
+    clearTimeout(this.#timer);
+    this.#stop?.();
+    this.#stop = null;
+  }
+
+  async reload(): Promise<void> {
+    if (!this.#active) return;
+    const reading = ++this.#reading;
+    let listed: ResourceSummary[] = [];
+    let after: string | null = null;
+    do {
+      const response = await resourceCall(this.profile, {
+        kind: "list",
+        query: { kind: "task", search: "", trashed: false, after, limit: PAGE },
+      });
+      if (reading !== this.#reading) return;
+      if (response.kind !== "page") return;
+      listed = [...listed, ...response.items];
+      after = response.next;
+    } while (after && listed.length < MAX_READ);
+    this.#listed = listed;
+  }
+
   /** Each step's task, by its title in the lane's Work, in the plan's order. */
-  tasks(result: string): (TaskRow | undefined)[] {
+  tasks(result: string): (StepTask | undefined)[] {
     const plan = this.#plans().get(result);
     if (!plan) return [];
-    const mine = this.session.rows
-      .filter((row) => row.work === plan.work && row.origin === "agent")
-      .toSorted((a, b) => (a.sortKey ?? "~").localeCompare(b.sortKey ?? "~"));
-    const taken = new Set<string>();
+    const mine = this.#listed
+      .filter((row) => row.work === plan.work && madeHere(row))
+      .toSorted((a, b) => (a.sort_key ?? "~").localeCompare(b.sort_key ?? "~"));
+    const taken: Record<string, true> = {};
     return plan.steps.map((step) => {
-      const row = mine.find((row) => !taken.has(row.id) && row.title === step.title);
-      if (row) taken.add(row.id);
-      return row;
+      const row = mine.find((row) => !taken[row.id] && row.title === step.title);
+      if (!row) return undefined;
+      taken[row.id] = true;
+      return {
+        id: row.id,
+        title: row.title,
+        completed: row.completed === true || row.status === "done",
+      };
     });
   }
 
@@ -161,8 +217,8 @@ export class WorkTasks {
       for (const index of plan.steps.keys()) {
         if (existing[index]) continue;
         const key = `${plan.work}:${result}:${index}`;
-        const request = this.#requests.get(key) ?? crypto.randomUUID();
-        this.#requests.set(key, request);
+        const request = this.#requests[key] ?? crypto.randomUUID();
+        this.#requests[key] = request;
         const response = await this.#call({
           kind: "mutate",
           command: {
@@ -173,16 +229,16 @@ export class WorkTasks {
         });
         if (response.kind !== "applied" || response.request_id !== request) {
           if (response.kind === "error" && response.error !== "outcome_unknown")
-            this.#requests.delete(key);
+            delete this.#requests[key];
           failed = true;
           break;
         }
-        this.#requests.delete(key);
+        delete this.#requests[key];
         void this.#call({ kind: "acknowledge", request_id: request });
         made++;
       }
-      // One settlement: the session reads the list again; change events cover the rest.
-      if (made) await this.session.reload();
+      // One settlement: the listing is read again; change events cover the rest.
+      if (made) await this.reload();
     } finally {
       this.#making.delete(result);
     }
@@ -192,17 +248,14 @@ export class WorkTasks {
 
   async #call(call: ResourceCall): Promise<ResourceResponse> {
     try {
-      const reply = await commands.resourceCall(this.profile, call);
-      return reply.profile === this.profile || reply.response.kind === "error"
-        ? reply.response
-        : { kind: "error", error: "unavailable" };
+      return await resourceCall(this.profile, call);
     } catch {
       return { kind: "error", error: "outcome_unknown" };
     }
   }
 }
 
-/** Drafted as `TaskSession.create` drafts a capture, with the agent's origin and the Work. */
+/** A step drafted as a task in the Inbox, with the agent's origin and the Work. */
 function draft(plan: StepPlan, index: number): ResourceDraft {
   const step = plan.steps[index]!;
   return {
@@ -212,8 +265,6 @@ function draft(plan: StepPlan, index: number): ResourceDraft {
     content: {
       kind: "task",
       details: {
-        list: null,
-        inbox: true,
         priority: "none",
         steps: [],
         completed_at: null,
@@ -222,9 +273,15 @@ function draft(plan: StepPlan, index: number): ResourceDraft {
       },
       description: step.detail,
       completed: false,
-      status: "open",
-      assignee: "user",
-      origin: "agent",
+      status: "inbox",
+      owner: "you",
+      origin: { agent: { session: null } },
+      area: null,
+      project: null,
+      agent: null,
+      next_action: null,
+      repeat: null,
+      reminders: [],
       due_date: null,
       due_time: null,
       context: step.context,

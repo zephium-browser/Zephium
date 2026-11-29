@@ -2,14 +2,14 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
-import { TaskSession } from "$domain/resources";
+import { TaskSession } from "$domain/tasks";
 import WorkCanvas from "../components/WorkCanvas.svelte";
 // Prepare the lazy renderer before timing task interaction on the canvas.
 import { environmentBoards, environmentItems } from "../lib/project-environment";
 import { environmentStages } from "../lib/project-environment-board";
 import { artifactView } from "../lib/project-work";
 import { resultPlan } from "../lib/plan-steps";
-import { stepPlan, WorkTasks, workTasksKey } from "../lib/work-tasks";
+import { stepPlan, WorkTasks, workTasksKey } from "../lib/work-tasks.svelte";
 import { planScene } from "./environment-fixtures";
 
 const native = vi.hoisted(() => ({ resource: vi.fn() }));
@@ -44,10 +44,9 @@ test("a plan's steps become the person's tasks on request, and a task done in Ta
     ...environmentBoards(stages, (id) => (id === "plan-card" ? view : undefined)),
   ];
   const plan = stepPlan("plan-card", "objective", view, resultPlan(view.content));
-  const session = new TaskSession(profile);
-  await session.start();
   const open = vi.fn();
-  const tasks = new WorkTasks(profile, session, () => new Map([["plan-card", plan]]), open);
+  const tasks = new WorkTasks(profile, () => new Map([["plan-card", plan]]), open);
+  await tasks.start();
   const screen = await render(WorkCanvas, {
     props: {
       items,
@@ -82,9 +81,9 @@ test("a plan's steps become the person's tasks on request, and a task done in Ta
   for (const { task } of made) {
     expect(task).toMatchObject({
       kind: "task",
-      origin: "agent",
-      assignee: "user",
-      status: "open",
+      origin: { agent: { session: null } },
+      owner: "you",
+      status: "inbox",
       work: "objective",
     });
   }
@@ -113,7 +112,7 @@ test("a plan's steps become the person's tasks on request, and a task done in Ta
   cards()[0]!.querySelector<HTMLElement>(".check")!.click();
   expect(open).toHaveBeenCalledExactlyOnceWith(first.id);
   await screen.unmount();
-  session.stop();
+  tasks.stop();
   elsewhere.stop();
 });
 
@@ -131,9 +130,8 @@ test("a step that fails to become a task keeps the ones made and says so once", 
   const view = artifactView(run.artifacts[0]!, run);
   expect(scene.elements.map((element) => element.id)).toContain("plan-card");
   const plan = stepPlan("plan-card", "objective", view, resultPlan(view.content));
-  const session = new TaskSession("profile");
-  await session.start();
-  const tasks = new WorkTasks("profile", session, () => new Map([["plan-card", plan]]), vi.fn());
+  const tasks = new WorkTasks("profile", () => new Map([["plan-card", plan]]), vi.fn());
+  await tasks.start();
   expect(await tasks.make("plan-card")).toBe(false);
   expect(server.records.size).toBe(2);
   expect(tasks.failed).toBe(true);
@@ -143,5 +141,5 @@ test("a step that fails to become a task keeps the ones made and says so once", 
   expect(server.records.size).toBe(4);
   expect(tasks.failed).toBe(false);
   expect(tasks.state("plan-card")).toBe("made");
-  session.stop();
+  tasks.stop();
 });
