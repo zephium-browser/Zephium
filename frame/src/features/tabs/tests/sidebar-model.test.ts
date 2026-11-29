@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { SidebarNodeView, SplitGroupView, TabView } from "$shared/ipc/bindings";
 import {
+  deskFace,
+  groupByDesk,
   homeDisplayUnits,
   homeRailTabs,
   sidebarDisplayUnits,
@@ -185,5 +187,112 @@ describe("the left side while Home is on", () => {
       "later",
     ]);
     expect(homeRailTabs(all, "ar").map((one) => one.id)).toContain("ar");
+  });
+});
+
+describe("pages grouped by desk", () => {
+  const on = (id: string, desk: string | null, extra: Partial<TabView> = {}): TabView => ({
+    ...tab(id),
+    desk_id: desk,
+    ...extra,
+  });
+  const pages = [
+    on("home", null, { url: null, home: true }),
+    on("a1", "desk-a"),
+    on("loose1", null),
+    on("b1", "desk-b"),
+    on("a2", "desk-a"),
+    on("ghost", "desk-gone"),
+    on("pa", "desk-a"),
+    on("pl", null),
+  ];
+  const nodes = pages.map((one) => tabNode(one.id, one.id.startsWith("p") ? "pinned" : "today"));
+  const grouped = (current: string | null, desks = ["desk-a", "desk-b"]) =>
+    groupByDesk(sidebarTree(nodes, pages), desks, current, null);
+  const ids = (list: { entries: { key: string }[] }[]) =>
+    list.map((group) => group.entries.map((entry) => entry.key));
+
+  it("puts each tab in exactly one group, Home in none", () => {
+    const { pinned, groups } = grouped("desk-a");
+    const all = [...pinned, ...groups.flatMap((group) => group.entries)].map((entry) => entry.key);
+    expect(all.sort()).toEqual(
+      ["a1", "a2", "b1", "ghost", "loose1", "pa", "pl"].map((id) => `tab:${id}`).sort(),
+    );
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it("leads with the current desk, then the others in order, loose pages last", () => {
+    expect(grouped("desk-b").groups.map((group) => group.key)).toEqual([
+      "desk:desk-b",
+      "desk:desk-a",
+      "loose",
+    ]);
+    expect(grouped(null).groups.map((group) => group.desk)).toEqual(["desk-a", "desk-b", null]);
+  });
+
+  it("puts a desk's pinned pages first and keeps loose pinned pages in their own list", () => {
+    const { pinned, groups } = grouped("desk-a");
+    expect(ids(groups)[0]).toEqual(["tab:pa", "tab:a1", "tab:a2"]);
+    expect(pinned.map((entry) => entry.key)).toEqual(["tab:pl"]);
+    expect(groups[0]!.count).toBe(3);
+  });
+
+  it("drops a page of a desk it does not know among the loose pages", () => {
+    expect(ids(grouped("desk-a").groups).at(-1)).toEqual(["tab:loose1", "tab:ghost"]);
+    expect(grouped("desk-a", []).groups.map((group) => group.key)).toEqual(["loose"]);
+  });
+
+  it("keeps every entry object as it was when the groups change", () => {
+    const tree = sidebarTree(nodes, pages);
+    const before = groupByDesk(tree, ["desk-a", "desk-b"], "desk-a").groups;
+    const after = groupByDesk(tree, ["desk-a", "desk-b"], "desk-b").groups;
+    const find = (list: typeof before, key: string) =>
+      list.flatMap((group) => group.entries).find((entry) => entry.key === key);
+    for (const key of ["tab:a1", "tab:b1", "tab:loose1"])
+      expect(find(after, key)).toBe(find(before, key));
+    expect(find(before, "tab:a1")).toBe(tree.today.find((entry) => entry.key === "tab:a1"));
+  });
+
+  it("keeps a folder's pages with the folder, loose", () => {
+    const tree = sidebarTree(
+      [
+        { id: "f", parent_id: null, section: "today", kind: { type: "folder", name: "Kept" } },
+        tabNode("a1", "today", "f"),
+      ],
+      [on("a1", "desk-a")],
+    );
+    const { groups } = groupByDesk(tree, ["desk-a"], "desk-a");
+    expect(ids(groups)).toEqual([["folder:f", "tab:a1"]]);
+  });
+
+  it("gives a desk whose only page is a results page behind no group", () => {
+    const results = on("r", "desk-b", { search: { id: "q", text: "q", results: true } });
+    const tree = sidebarTree([tabNode("r")], [results]);
+    expect(groupByDesk(tree, ["desk-b"], null, null).groups).toEqual([]);
+    expect(groupByDesk(tree, ["desk-b"], null, "r").groups[0]?.count).toBe(1);
+  });
+
+  it("keeps a search's pages flush under its head inside a desk", () => {
+    const found = [
+      on("s1", "desk-a", { search: { id: "q", text: "q", results: false } }),
+      on("s2", "desk-a", { search: { id: "q", text: "q", results: false } }),
+    ];
+    const tree = sidebarTree(
+      found.map((one) => tabNode(one.id)),
+      found,
+    );
+    const units = homeDisplayUnits(sidebarDisplayUnits("today", tree.today, null), null, false);
+    expect(units.map(({ key, depth }) => [key, depth])).toEqual([
+      ["search:q", 0],
+      ["tab:s1", 0],
+      ["tab:s2", 0],
+    ]);
+    expect(units[1]).toBe(tree.today[0]);
+  });
+
+  it("shows a desk by its page in front, else its last page", () => {
+    expect(deskFace(pages, "desk-a", null)?.id).toBe("pa");
+    expect(deskFace(pages, "desk-a", "a1")?.id).toBe("a1");
+    expect(deskFace(pages, "desk-c", null)).toBeUndefined();
   });
 });

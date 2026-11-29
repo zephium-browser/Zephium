@@ -32,6 +32,9 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "itemprop",
     "itemtype",
     "datetime",
+    "width",
+    "height",
+    "value",
     "class",
     "data-layout",
     "data-type",
@@ -154,6 +157,10 @@ impl<'a> NodeRef<'a> {
     pub(super) fn lifted_marks(self) -> Marks {
         self.record().lifted_marks
     }
+    pub(super) fn parent(self) -> Option<Self> {
+        let parent = self.record().parent;
+        (parent != 0).then(|| self.arena.node(parent))
+    }
     pub(super) fn sibling(self) -> Option<Self> {
         let next = self.record().next;
         (next != 0).then_some(self.arena.node(next))
@@ -260,11 +267,28 @@ impl Arena {
         if self.stopped || id == IGNORED {
             return;
         }
+        let offset = self.node(id).tag() == "input"
+            && [("name", "s"), ("type", "hidden")]
+                .iter()
+                .all(|&(name, value)| {
+                    attrs.iter().any(|a| {
+                        a.name.ns == ns!()
+                            && a.name.local.as_ref() == name
+                            && a.value.eq_ignore_ascii_case(value)
+                    })
+                });
         for attr in attrs {
             if attr.name.ns != ns!() {
                 continue;
             }
             let name = attr.name.local.as_ref();
+            if name == "value"
+                && (!offset
+                    || attr.value.len() > 3
+                    || !attr.value.bytes().all(|b| b.is_ascii_digit()))
+            {
+                continue;
+            }
             let Some(key) = ATTRIBUTE_NAMES.iter().position(|&k| k == name) else {
                 continue;
             };

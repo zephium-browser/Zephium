@@ -303,7 +303,7 @@ describe("new-tab section reset", () => {
     preferences.dispose();
   });
 
-  it("puts a chosen background back to the one Home ships with", async () => {
+  it("puts a stored sky back to the plain page", async () => {
     const stored: Record<string, string> = { "ui.newtab-background": "sky" };
     native.get.mockImplementation(async (key: string) => stored[key] ?? null);
     native.set.mockImplementation(async (key: string, value: string) => {

@@ -217,7 +217,7 @@ test("Escape restores the mounted tool, its draft and the invoking control", asy
   const input = draft.element() as HTMLInputElement;
   input.value = "Unfinished note";
   input.focus();
-  const panel = input.closest<HTMLElement>(".sidebar-tool-panel")!;
+  const panel = input.closest<HTMLElement>(".tool-panel")!;
   await choose(screen);
   expect(panel.hidden).toBe(true);
   expect(panel.inert).toBe(true);
@@ -248,9 +248,8 @@ test("Escape restores the mounted tool, its draft and the invoking control", asy
   expect(input.value).toBe("Unfinished note");
   expect(panel.inert).toBe(false);
   expect(tools.activeTool()).toBe("notes");
-  expect(screen.container.querySelector("aside")!.style.width).toBe(
-    `${sidebar.COMPACT_WIDTH + sidebar.PANEL_GAP + 336}px`,
-  );
+  // The panel floats beside the column; it never widens it.
+  expect(screen.container.querySelector("aside")!.style.width).toBe(`${sidebar.expanded()}px`);
   await expect.poll(() => document.activeElement).toBe(input);
   expect(native.split).not.toHaveBeenCalled();
 });

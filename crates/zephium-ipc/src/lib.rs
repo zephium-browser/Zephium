@@ -9,6 +9,7 @@ pub mod agent_session;
 pub mod control;
 pub mod desk;
 pub mod desk_agent;
+pub mod map;
 pub mod onboarding;
 pub mod page_assist;
 pub mod system;
@@ -802,6 +803,15 @@ impl PanelLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TabSwitcherAction {
+    Move {
+        dx: i8,
+        dy: i8,
+    },
+    #[serde(skip)]
+    #[specta(skip)]
+    GridColumns {
+        columns: u8,
+    },
     Step {
         reverse: bool,
     },
@@ -1980,6 +1990,22 @@ pub enum Projection {
 pub use zephium_core::resources::ResourceCall;
 pub type ResourceReply = zephium_core::resources::ResourceReply<agent_session::AgentTileV1>;
 pub type ResourceResponse = zephium_core::resources::ResourceResponse<agent_session::AgentTileV1>;
+
+#[cfg(test)]
+mod tab_switcher_tests {
+    use super::TabSwitcherAction;
+
+    #[test]
+    fn the_frame_can_move_the_selection_but_cannot_supply_native_grid_geometry() {
+        let decode = serde_json::from_str::<TabSwitcherAction>;
+        assert_eq!(
+            decode(r#"{"type":"move","dx":0,"dy":-1}"#).unwrap(),
+            TabSwitcherAction::Move { dx: 0, dy: -1 }
+        );
+        assert!(decode(r#"{"type":"move","dx":128,"dy":0}"#).is_err());
+        assert!(decode(r#"{"type":"grid_columns","columns":4}"#).is_err());
+    }
+}
 
 #[cfg(test)]
 mod blocker_status_tests {

@@ -1,0 +1,171 @@
+use serde_json::{json, Value};
+use url::Url;
+use zephium_map::{
+    destinations::Kind,
+    glance::{glance_at, DateFact, Fact, Glance, TextSource},
+    Doc, DocLimits,
+};
+const NOW: u64 = 1_735_689_600; // 2025-01-01 UTC
+fn doc(html: &str) -> Doc {
+    Doc::from_html(
+        &Url::parse("https://example.com/read").unwrap(),
+        html.as_bytes(),
+        None,
+        DocLimits::GLANCE,
+    )
+    .unwrap()
+}
+fn data(value: Value) -> Glance {
+    glance_at(
+        &doc(&format!(
+            "<script type='application/ld+json'>{value}</script>"
+        )),
+        NOW,
+    )
+}
+#[test]
+fn head_precedence_and_visible_lead_are_bounded() {
+    let html="<html lang='pl'><head><title>Atlas</title><meta property='og:description' content='Fallback'><meta name='description' content='Preferred'><meta property='og:type' content='article'><meta property='article:published_time' content='2024-12-31T18:32:01+01:00'><meta property='og:image:width' content='640'><meta property='og:image:height' content='360'><meta property='og:video' content='/play'></head><main><time datetime='2023-01-01'></time></main></html>";
+    let page = doc(html);
+    assert_eq!(page.head().language.as_deref(), Some("pl"));
+    assert_eq!(page.head().image_size, Some((640, 360)));
+    assert!(page.head().video);
+    let g = glance_at(&page, NOW);
+    assert_eq!(g.text_source, TextSource::Description);
+    assert_eq!(g.text.as_deref(), Some("Preferred"));
+    assert_eq!(g.published.unwrap().as_str(), "2024-12-31");
+    let text = "本棚のそばで青い鳥が歌う。".repeat(70);
+    let g=glance_at(&doc(&format!("<p>{}</p><main><time datetime='2024-02-29'></time><p>We use cookies {text}</p><p hidden>{text}</p><p aria-label='Sponsored'>{text}</p><p>{text}</p></main>","Outside ".repeat(30))),NOW);
+    assert_eq!(g.text_source, TextSource::Lead);
+    assert!(text.starts_with(g.text.as_deref().unwrap()));
+    assert!(g.text.unwrap().len() <= 300 && g.readable);
+    assert_eq!(g.published.unwrap().as_str(), "2024-02-29");
+}
+#[test]
+fn typed_facts_and_image_fallback() {
+    let product = data(
+        json!({"@graph":[{"@type":"Product","offers":[{"price":"9.9900","priceCurrency":"EUR","availability":"https://schema.org/InStock"}],"aggregateRating":{"ratingValue":"8.2","bestRating":"10","reviewCount":"32"},"image":{"url":"/product.jpg"}}]}),
+    );
+    assert_eq!(product.kind, Some(Kind::Product));
+    assert!(product.facts.iter().any(|f|matches!(f,Fact::Price{amount,currency} if amount.as_str()=="9.9900" && currency.as_str()=="EUR")));
+    assert!(product.facts.contains(&Fact::Rating {
+        tenths: 41,
+        count: Some(32)
+    }));
+    assert!(product.facts.contains(&Fact::InStock(true)));
+    assert_eq!(product.picture.unwrap().path(), "/product.jpg");
+    let price = data(
+        json!({"@type":"Product","offers":{"lowPrice":"12.20","highPrice":17,"priceCurrency":"USD"}}),
+    );
+    assert!(matches!(&price.facts[..], [Fact::PriceRange { .. }]));
+    for name in ["Article", "BlogPosting", "NewsArticle", "Book"] {
+        let g = data(
+            json!({"@type":name,"author":{"name":"Grace"},"datePublished":"2024-12-31","dateModified":"2025-01-01"}),
+        );
+        assert_eq!(g.author.as_deref(), Some("Grace"));
+        assert!(g.facts.iter().any(|f| matches!(
+            f,
+            Fact::Date {
+                which: DateFact::Published,
+                ..
+            }
+        )));
+        assert_eq!(g.kind, (name != "Book").then_some(Kind::Article));
+    }
+    let video = data(
+        json!({"@type":"VideoObject","duration":"PT2M15S","thumbnailUrl":"/thumb.jpg","uploadDate":"2024-01-02"}),
+    );
+    assert_eq!(video.kind, Some(Kind::Video));
+    assert!(video.facts.contains(&Fact::Duration { seconds: 135 }));
+    assert_eq!(video.picture.unwrap().path(), "/thumb.jpg");
+    let recipe =
+        data(json!({"@type":"Recipe","totalTime":"PT48H","aggregateRating":{"ratingValue":4.6}}));
+    assert_eq!(recipe.kind, Some(Kind::Recipe));
+    assert!(recipe.facts.contains(&Fact::Rating {
+        tenths: 46,
+        count: None
+    }));
+    assert!(recipe.facts.contains(&Fact::Duration { seconds: 172800 }));
+    let event = data(json!({"@type":"Event","startDate":"2027-01-01","location":{"name":"York"}}));
+    assert!(event.facts.contains(&Fact::Location("York".into())));
+    assert!(event.facts.iter().any(|f| matches!(
+        f,
+        Fact::Date {
+            which: DateFact::Starts,
+            ..
+        }
+    )));
+    for name in ["LocalBusiness", "Place"] {
+        let g = data(json!({"@type":name,"address":{"addressLocality":"Paris"}}));
+        assert_eq!(g.kind, Some(Kind::Place));
+        assert!(g.facts.contains(&Fact::Location("Paris".into())));
+    }
+    let software = data(
+        json!({"@type":"SoftwareApplication","softwareVersion":"2.1","offers":{"price":4,"priceCurrency":"GBP"}}),
+    );
+    assert_eq!(software.kind, Some(Kind::Software));
+    assert!(software.facts.contains(&Fact::Version("2.1".into())));
+}
+#[test]
+fn invalid_and_hostile_metadata_cannot_supply_facts() {
+    for (price, code) in [
+        ("1.00001", "USD"),
+        ("999999999999999999999", "USD"),
+        ("10", "ZZZ"),
+        ("-1", "USD"),
+        ("NaN", "EUR"),
+        ("0", "EUR"),
+    ] {
+        let g = data(
+            json!({"@type":"Product","offers":{"price":price,"priceCurrency":code},"aggregateRating":{"ratingValue":"NaN"}}),
+        );
+        assert!(g.facts.is_empty() && g.kind.is_none());
+    }
+    for bad in [
+        "1989-12-31",
+        "2024-02-30",
+        "2025-01-02",
+        "2024-12-01Txx:11",
+        "2024-01-01T20:20:20Zgarbage",
+        "1899-01-01",
+    ] {
+        let g = data(
+            json!({"@type":"Article","author":{"name":"https://example.com/private"},"datePublished":bad}),
+        );
+        assert!(g.published.is_none() && g.author.is_none() && g.facts.is_empty());
+    }
+    let g = data(
+        json!([[{"@type":"Recipe","totalTime":"PT49H","aggregateRating":{"ratingValue":3,"bestRating":0},"image":"data:text/html,no"}]]),
+    );
+    assert!(g.facts.is_empty() && g.picture.is_none());
+    assert!(data(json!({"@type":"Event","startDate":"2027-01-02"}))
+        .facts
+        .is_empty());
+    let raw = format!(
+        "<script type='application/ld+json'>{{\"@type\":\"Book\",\"author\":\"{}\"}}</script>",
+        "x".repeat(10 * 1024 * 1024)
+    );
+    let url = Url::parse("https://example.com").unwrap();
+    assert!(Doc::from_html(&url, raw.as_bytes(), None, DocLimits::GLANCE).is_err());
+    let prefix = Doc::from_html(
+        &url,
+        &raw.as_bytes()[..DocLimits::GLANCE.input_bytes as usize],
+        None,
+        DocLimits::GLANCE,
+    )
+    .unwrap();
+    assert!(glance_at(&prefix, NOW).facts.is_empty());
+}
+
+#[test]
+fn picture_uses_social_then_structured_data_and_never_the_legacy_link() {
+    let json =
+        r#"<script type="application/ld+json">{"@type":"Article","image":"/article.jpg"}</script>"#;
+    for (head, image) in [
+        ("<link rel='image_src' href='/old.jpg'>", "/article.jpg"),
+        ("<meta name='twitter:image' content='/tweet.jpg'>", "/tweet.jpg"),
+        ("<meta property='og:image' content='/og.jpg'><meta name='twitter:image' content='/tweet.jpg'>", "/og.jpg"),
+    ] {
+        assert_eq!(glance_at(&doc(&format!("{head}{json}")),NOW).picture.unwrap().path(),image);
+    }
+}

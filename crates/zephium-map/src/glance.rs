@@ -1,0 +1,467 @@
+use crate::{
+    destinations::{target_key, Kind},
+    doc::Role,
+    linked::{objects, typed},
+    reading::Content,
+    Doc,
+};
+use serde_json::Value;
+use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSource {
+    Description,
+    Lead,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateFact {
+    Published,
+    Starts,
+    Updated,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Date(String);
+impl Date {
+    pub fn parse(raw: &str, which: DateFact, now: u64) -> Option<Self> {
+        date(raw, which == DateFact::Starts, now)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decimal(String);
+impl Decimal {
+    pub fn parse(raw: &str) -> Option<Self> {
+        parse_decimal(raw)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Currency(String);
+impl Currency {
+    pub fn parse(raw: &str) -> Option<Self> {
+        parse_currency(raw)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fact {
+    Price {
+        amount: Decimal,
+        currency: Currency,
+    },
+    PriceRange {
+        low: Decimal,
+        high: Decimal,
+        currency: Currency,
+    },
+    Rating {
+        tenths: u8,
+        count: Option<u32>,
+    },
+    Duration {
+        seconds: u32,
+    },
+    Date {
+        which: DateFact,
+        date: Date,
+    },
+    Location(String),
+    Author(String),
+    InStock(bool),
+    Version(String),
+}
+#[derive(Clone)]
+pub struct Glance {
+    pub title: Option<String>,
+    pub site: Option<String>,
+    pub text: Option<String>,
+    pub text_source: TextSource,
+    pub published: Option<Date>,
+    pub author: Option<String>,
+    pub kind: Option<Kind>,
+    pub facts: Vec<Fact>,
+    pub picture: Option<Url>,
+    pub readable: bool,
+}
+
+fn digits(s: &str) -> Option<u32> {
+    s.bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+fn valid_time(s: &str) -> bool {
+    let Some(s) = s.strip_prefix('T') else {
+        return false;
+    };
+    let clock = if let Some((clock, offset)) = s.split_once(['+', '-']) {
+        if offset.len() != 5
+            || offset.as_bytes()[2] != b':'
+            || digits(&offset[..2]).is_none_or(|n| n >= 24)
+            || digits(&offset[3..]).is_none_or(|n| n >= 60)
+        {
+            return false;
+        }
+        clock
+    } else {
+        s.strip_suffix('Z').unwrap_or(s)
+    };
+    let (clock, fraction) = clock
+        .split_once('.')
+        .map_or((clock, None), |(c, f)| (c, Some(f)));
+    (clock.len() == 5 || clock.len() == 8)
+        && clock.as_bytes()[2] == b':'
+        && digits(&clock[..2]).is_some_and(|n| n < 24)
+        && digits(&clock[3..5]).is_some_and(|n| n < 60)
+        && (clock.len() == 5
+            || clock.as_bytes()[5] == b':' && digits(&clock[6..8]).is_some_and(|n| n <= 59))
+        && fraction.is_none_or(|f| {
+            clock.len() == 8 && !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn days(year: u32, month: u32, day: u32) -> u32 {
+    let year = year - u32::from(month <= 2);
+    let month = if month <= 2 { month + 9 } else { month - 3 };
+    365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1
+}
+fn month_days(year: u32, month: u32) -> u32 {
+    match month {
+        2 => {
+            28 + u32::from(
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)),
+            )
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+fn date(s: &str, event: bool, now: u64) -> Option<Date> {
+    if !s.is_ascii()
+        || s.len() < 10
+        || s.as_bytes()[4] != b'-'
+        || s.as_bytes()[7] != b'-'
+        || s.len() > 10 && !valid_time(&s[10..])
+    {
+        return None;
+    }
+    let (y, m, d) = (digits(&s[..4])?, digits(&s[5..7])?, digits(&s[8..10])?);
+    if y < 1990 || !(1..=12).contains(&m) || !(1..=month_days(y, m)).contains(&d) {
+        return None;
+    }
+    let earliest_year = if event { y - 2 } else { y };
+    let ordinal = days(earliest_year, m, d) - days(1970, 1, 1);
+    (u64::from(ordinal) <= now / 86400).then(|| Date(s[..10].to_owned()))
+}
+
+fn decimal(value: &Value) -> Option<Decimal> {
+    match value {
+        Value::String(s) => parse_decimal(s),
+        Value::Number(n) => parse_decimal(&n.to_string()),
+        _ => None,
+    }
+}
+fn parse_decimal(s: &str) -> Option<Decimal> {
+    let (whole, frac) = s.split_once('.').map_or((s, None), |(w, f)| (w, Some(f)));
+    if whole.len() > 9
+        || digits(whole)? >= 1_000_000_000
+        || frac.is_some_and(|f| f.len() > 4 || digits(f).is_none())
+        || !s.bytes().any(|b| matches!(b, b'1'..=b'9'))
+    {
+        return None;
+    }
+    Some(Decimal(s.to_owned()))
+}
+
+fn currency(v: &Value) -> Option<Currency> {
+    parse_currency(v.as_str()?)
+}
+fn parse_currency(s: &str) -> Option<Currency> {
+    const CODES:&str = "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAF XCD XCG XOF XPF YER ZAR ZMW ZWG";
+    (s.len() == 3 && CODES.split_ascii_whitespace().any(|code| code == s))
+        .then(|| Currency(s.into()))
+}
+
+fn duration(raw: &str) -> Option<u32> {
+    let mut s = raw.strip_prefix('P')?;
+    let mut total = 0u32;
+    if let Some((day, rest)) = s.split_once('D') {
+        total = digits(day)?.checked_mul(86400)?;
+        s = rest;
+    }
+    if !s.is_empty() {
+        s = s.strip_prefix('T')?;
+        if s.is_empty() {
+            return None;
+        }
+        for (unit, multiplier) in [('H', 3600), ('M', 60), ('S', 1)] {
+            if let Some((part, rest)) = s.split_once(unit) {
+                total = total.checked_add(digits(part)?.checked_mul(multiplier)?)?;
+                s = rest;
+            }
+        }
+    }
+    (s.is_empty() && (1..=48 * 3600).contains(&total)).then_some(total)
+}
+fn numeric(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .filter(|n| n.is_finite())
+}
+fn rating(v: &Value) -> Option<Fact> {
+    let value = numeric(&v["ratingValue"])?;
+    let best = match v.get("bestRating") {
+        None => 5.,
+        Some(n) => numeric(n)?,
+    };
+    if best <= 0. || !(0.0..=best).contains(&value) {
+        return None;
+    }
+    let count = v
+        .get("ratingCount")
+        .or_else(|| v.get("reviewCount"))
+        .and_then(|n| {
+            n.as_u64()
+                .and_then(|n| n.try_into().ok())
+                .or_else(|| digits(n.as_str()?))
+        });
+    Some(Fact::Rating {
+        tenths: (value / best * 50.).round() as u8,
+        count,
+    })
+}
+fn price(offer: &Value) -> Option<Fact> {
+    let currency = currency(&offer["priceCurrency"])?;
+    if let Some(amount) = decimal(&offer["price"]) {
+        return Some(Fact::Price { amount, currency });
+    }
+    let low = decimal(&offer["lowPrice"])?;
+    let high = decimal(&offer["highPrice"])?;
+    (numeric(&offer["lowPrice"])? <= numeric(&offer["highPrice"])?).then_some(Fact::PriceRange {
+        low,
+        high,
+        currency,
+    })
+}
+fn label(v: &Value) -> Option<String> {
+    crate::shown(v.as_str().or_else(|| v["name"].as_str())?, 80)
+}
+
+impl Glance {
+    fn add(&mut self, fact: Option<Fact>) {
+        if let Some(fact) = fact {
+            if self.facts.len() < 6 && !self.facts.contains(&fact) {
+                self.facts.push(fact);
+            }
+        }
+    }
+
+    fn object(&mut self, v: &Value, page: &Url, now: u64) {
+        let article = ["Article", "NewsArticle", "BlogPosting"]
+            .iter()
+            .any(|t| typed(v, t));
+        let video = typed(v, "VideoObject");
+        let product = typed(v, "Product");
+        let software = typed(v, "SoftwareApplication");
+        let recipe = typed(v, "Recipe");
+        let event = typed(v, "Event");
+        let place = typed(v, "LocalBusiness") || typed(v, "Place");
+        let book = typed(v, "Book");
+        if !(article || video || product || software || recipe || event || place || book) {
+            return;
+        }
+        let mut priced = false;
+        if product || software {
+            let offers = &v["offers"];
+            for offer in offers
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(std::slice::from_ref(offers))
+            {
+                let fact = price(offer);
+                priced = fact.is_some();
+                self.add(fact);
+                let stock = match offer["availability"]
+                    .as_str()
+                    .and_then(|s| s.rsplit('/').next())
+                {
+                    Some("InStock") => Some(true),
+                    Some("OutOfStock" | "SoldOut") => Some(false),
+                    _ => None,
+                };
+                self.add(stock.map(Fact::InStock));
+                if priced {
+                    break;
+                }
+            }
+        }
+        if product || recipe || software || place {
+            self.add(rating(&v["aggregateRating"]));
+        }
+        if video || recipe {
+            let field = if video { "duration" } else { "totalTime" };
+            self.add(
+                v[field]
+                    .as_str()
+                    .and_then(duration)
+                    .map(|seconds| Fact::Duration { seconds }),
+            );
+        }
+        if article || book || recipe {
+            let v = &v["author"];
+            let author = label(v.as_array().and_then(|a| a.first()).unwrap_or(v));
+            if self.author.is_none() {
+                self.author = author.clone();
+            }
+            self.add(author.map(Fact::Author));
+        }
+        if article || video || recipe || book {
+            self.published = self.published.take().or_else(|| {
+                date(
+                    v[if video { "uploadDate" } else { "datePublished" }].as_str()?,
+                    false,
+                    now,
+                )
+            });
+            self.add(
+                v["dateModified"]
+                    .as_str()
+                    .and_then(|s| date(s, false, now))
+                    .map(|date| Fact::Date {
+                        which: DateFact::Updated,
+                        date,
+                    }),
+            );
+        }
+        if event {
+            self.add(
+                v["startDate"]
+                    .as_str()
+                    .and_then(|s| date(s, true, now))
+                    .map(|date| Fact::Date {
+                        which: DateFact::Starts,
+                        date,
+                    }),
+            );
+            self.add(label(&v["location"]).map(Fact::Location));
+        }
+        if place {
+            self.add(label(&v["address"]["addressLocality"]).map(Fact::Location));
+        }
+        if software {
+            self.add(label(&v["softwareVersion"]).map(Fact::Version));
+        }
+        let kind = if software {
+            Some(Kind::Software)
+        } else if product && priced {
+            Some(Kind::Product)
+        } else if recipe {
+            Some(Kind::Recipe)
+        } else if event {
+            Some(Kind::Event)
+        } else if place {
+            Some(Kind::Place)
+        } else if video {
+            Some(Kind::Video)
+        } else if article {
+            Some(Kind::Article)
+        } else {
+            None
+        };
+        self.kind = self.kind.or(kind);
+        if self.picture.is_none() {
+            self.picture = ["image", "thumbnailUrl"].into_iter().find_map(|field| {
+                let item = &v[field];
+                let item = item.as_array().and_then(|a| a.first()).unwrap_or(item);
+                let raw = item
+                    .as_str()
+                    .or_else(|| item["url"].as_str())
+                    .or_else(|| item["contentUrl"].as_str())?;
+                if raw.is_empty() || raw.len() > crate::key::MAX_URL_BYTES {
+                    return None;
+                }
+                let url = page.join(raw).ok()?;
+                target_key(&url).map(|_| url)
+            });
+        }
+    }
+}
+
+pub fn glance(doc: &Doc) -> Glance {
+    glance_at(doc, unix_now())
+}
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs())
+}
+
+pub fn glance_at(doc: &Doc, now: u64) -> Glance {
+    from_content(doc, now, &Content::new(doc))
+}
+pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
+    let head = doc.head();
+    let mut text = head
+        .description
+        .as_deref()
+        .and_then(|s| crate::shown(s, 300));
+    let text_source = if text.is_some() {
+        TextSource::Description
+    } else {
+        text = content.iter(doc).find_map(|(_, n)| {
+            (n.role == Role::Paragraph && n.text.chars().count() >= 80)
+                .then(|| crate::shown(&n.text, 300))
+                .flatten()
+        });
+        TextSource::Lead
+    };
+    let mut glance = Glance {
+        title: crate::shown(&head.title, 300).or_else(|| {
+            content.iter(doc).find_map(|(_, n)| {
+                matches!(n.role, Role::Heading { level: Some(1) })
+                    .then(|| crate::shown(&n.text, 300))
+                    .flatten()
+            })
+        }),
+        site: crate::shown(&head.site_name, 300),
+        text,
+        text_source,
+        published: head.published.as_deref().and_then(|s| date(s, false, now)),
+        author: None,
+        kind: None,
+        facts: Vec::new(),
+        picture: head
+            .image
+            .as_ref()
+            .filter(|u| head.social_image && target_key(u).is_some())
+            .cloned(),
+        readable: content.chars >= 600 && !crate::site::challenge(doc),
+    };
+    objects(head, |obj| glance.object(obj, doc.page(), now));
+    if glance.kind.is_none() {
+        glance.kind = if head.video {
+            Some(Kind::Video)
+        } else if head
+            .kind
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("article"))
+        {
+            Some(Kind::Article)
+        } else {
+            None
+        };
+    }
+    glance.add(glance.published.clone().map(|date| Fact::Date {
+        which: DateFact::Published,
+        date,
+    }));
+    glance
+}

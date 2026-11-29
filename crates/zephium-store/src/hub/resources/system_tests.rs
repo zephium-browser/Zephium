@@ -64,7 +64,7 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
     desk(&db, 80, 20, 1);
     desk(&db, 81, 21, 2);
     db.execute("INSERT INTO agent_sessions(id,space,task,provider,program,origin,folder,title,mode,state,created_at,updated_at) VALUES(?1,?2,?3,'codex','fixture','new','/tmp','Session','edits','{}','0','0')",params![id(30),id(81),id(121)]).unwrap();
-    migrations::apply(&mut db, &migrations::PROFILE[..49]).unwrap();
+    migrations::apply(&mut db, &migrations::PROFILE[..50]).unwrap();
     for (n, state, area, owner, description, next) in [
         (
             1,
@@ -160,10 +160,10 @@ fn v48_preserves_receipts_bodies_and_desk_identity_through_both_upgrades() {
         })
         .unwrap()
     };
-    let n49 = objects(&db);
-    migrations::apply(&mut db, migrations::PROFILE).unwrap();
     let n50 = objects(&db);
-    assert_eq!((n49, n50), (259, 269));
+    migrations::apply(&mut db, migrations::PROFILE).unwrap();
+    let n51 = objects(&db);
+    assert_eq!((n50, n51), (267, 277));
     assert!(matches!(
         areas::run(
             &mut db,
@@ -250,7 +250,7 @@ fn large_profile_migration_and_indexed_pages() {
     tx.commit().unwrap();
     let start = Instant::now();
     migrations::apply(&mut db, migrations::PROFILE).unwrap();
-    eprintln!("10000-task v48 to v50 {:?}", start.elapsed());
+    eprintln!("10000-task v48 to v51 {:?}", start.elapsed());
     areas::run(
         &mut db,
         Call::Adopt {

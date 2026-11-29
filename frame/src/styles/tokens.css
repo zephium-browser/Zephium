@@ -69,6 +69,7 @@
   --shadow-card: none;
 
   --newtab-image-dim: rgb(0 0 0 / 35%);
+  --newtab-image-ink: rgb(255 255 255);
   --color-border: rgb(255 255 255 / 0.07);
   --color-border-strong: rgb(255 255 255 / 0.13);
 
@@ -399,6 +400,10 @@
   --shadow-raised: 0 1px 2px rgb(0 0 0 / 0.16), 0 0 0 0.5px rgb(255 255 255 / 0.06);
   --shadow-float: 0 6px 22px rgb(0 0 0 / 0.34), 0 0 0 0.5px rgb(255 255 255 / 0.08);
   --shadow-overlay: 0 12px 36px rgb(0 0 0 / 0.3), 0 0 0 0.5px rgb(255 255 255 / 0.08);
+
+  /* What opens in the centre: a wide soft drop and no rim; the desk behind dims under the scrim. */
+  --shadow-panel: 0 18px 48px -12px rgb(0 0 0 / 0.42), 0 2px 8px rgb(0 0 0 / 0.16);
+  --scrim: rgb(0 0 0 / 0.32);
   --shadow-popover: var(--shadow-float);
 
   /* The hidden sidebar's card's own edge, out over the page. */
@@ -820,6 +825,8 @@
   --shadow-raised: 0 1px 2px rgb(24 24 27 / 0.08), 0 0 0 0.5px rgb(24 24 27 / 0.06);
   --shadow-float: 0 6px 22px rgb(24 24 27 / 0.16), 0 0 0 0.5px rgb(24 24 27 / 0.1);
   --shadow-overlay: 0 12px 36px rgb(24 24 27 / 0.14), 0 0 0 0.5px rgb(24 24 27 / 0.1);
+  --shadow-panel: 0 18px 48px -12px rgb(24 24 27 / 0.18), 0 2px 8px rgb(24 24 27 / 0.06);
+  --scrim: rgb(24 24 27 / 0.1);
   --sidebar-card-edge: rgb(24 24 27 / 0.12);
   --sidebar-card: var(--color-chrome);
   --shadow-popover: var(--shadow-float);

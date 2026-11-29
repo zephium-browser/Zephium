@@ -71,6 +71,19 @@ export function untilNextMinute(now: number): number {
   return 60_000 - (now % 60_000);
 }
 
+const dates = new Map<string, Intl.DateTimeFormat>();
+
+/** The day in words, as the date line reads it: "Sunday, 29 November". */
+export function dayDate(at: Date, locale?: string): string {
+  const key = locale ?? "";
+  let found = dates.get(key);
+  if (!found) {
+    found = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" });
+    dates.set(key, found);
+  }
+  return found.format(at);
+}
+
 /** The local calendar day as `YYYY-MM-DD`, the shape a task's due date takes. */
 export function dayKey(at: Date): string {
   return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;

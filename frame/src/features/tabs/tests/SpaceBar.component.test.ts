@@ -1,7 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import { createRawSnippet } from "svelte";
 import "$styles/global.css";
 import type { ItemsState, SidebarNodeView } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
@@ -74,7 +73,7 @@ function project(state: Partial<ItemsState>) {
   });
 }
 
-async function mount(empty = false, head?: ReturnType<typeof createRawSnippet>) {
+async function mount(empty = false) {
   await page.viewport(420, 760);
   await tabs.init();
   await uiCommands.init();
@@ -85,7 +84,6 @@ async function mount(empty = false, head?: ReturnType<typeof createRawSnippet>) 
     today: tree.today,
     splitting: false,
     onSelect: () => {},
-    head,
   });
 }
 
@@ -109,14 +107,12 @@ test("the Space bar plus is hidden only while home is enabled", async () => {
   await expect.element(plus).toBeVisible();
 });
 
-test("the head snippet sits between the Space bar and the scrolling tab list", async () => {
-  const head = createRawSnippet(() => ({ render: () => "<div data-test-head>Desk</div>" }));
-  const screen = await mount(false, head);
-  const heading = screen.container.querySelector("[data-test-head]");
-  expect(heading?.previousElementSibling).toBe(screen.container.querySelector(".space-bar"));
-  expect(heading?.nextElementSibling).toBe(screen.container.querySelector(".space-stage"));
+test("the Space row is the first row, directly above the scrolling list", async () => {
+  const screen = await mount();
+  const bar = screen.container.querySelector(".space-bar");
+  expect(bar?.nextElementSibling).toBe(screen.container.querySelector(".space-stage"));
   expect(
-    heading?.nextElementSibling?.contains(
+    bar?.nextElementSibling?.contains(
       screen.getByRole("button", { name: "Alpha", exact: true }).element(),
     ),
   ).toBe(true);

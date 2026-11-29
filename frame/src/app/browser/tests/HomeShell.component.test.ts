@@ -179,7 +179,7 @@ test("the left side puts the space name before the desk and the desk before the 
     home.compareDocumentPosition(row("wiki")!) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(newTabPlus()).toBeNull();
-  expect(home.closest(".sidebar-head")).not.toBeNull();
+  expect(home.closest(".desks")).not.toBeNull();
   expect(home.querySelector("[data-zephium-tab-label]")!.textContent).toBe("New Tab");
   expect(home.querySelector('[aria-current="page"]')).not.toBeNull();
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
@@ -195,10 +195,10 @@ test("the left side puts the space name before the desk and the desk before the 
   expect(
     list.map((element) => element.dataset.zephiumTabId ?? `head:${element.textContent?.trim()}`),
   ).toEqual(["wiki", "head:stripe pricing", "tab-pricing", "tab-docs", "tab-g1"]);
-  // The outline is a tree: a search's pages hang one step under it.
-  expect(row("tab-pricing")!.classList).toContain("tree-leaf");
-  expect(row("wiki")!.classList).not.toContain("tree-leaf");
-  expect(row("tab-g1")!.classList).not.toContain("tree-leaf");
+  // With the desks listed, a search is a lighter second level whose pages stay flush.
+  expect(document.querySelector(".search-head[data-quiet]")).not.toBeNull();
+  for (const id of ["wiki", "tab-pricing", "tab-g1"])
+    expect(row(id)!.classList).not.toContain("tree-leaf");
   // The results page is listed only while it is the page in front.
   expect(row("tab-results")).toBeNull();
   await canvasDrawn();
@@ -256,15 +256,13 @@ test("with the desk in front the column has no page controls; a page brings them
   expect(document.querySelector(".desk")).toBeNull();
 });
 
-test("the field stays in the top notch when the desk fills and its figures disappear", async () => {
+test("the field stays in the top notch when the desk fills; the empty desk has no name or figures", async () => {
   await page.viewport(1440, 900);
   const screen = await open({ tabs: [TABS[0]!] });
   const desk = () => document.querySelector<HTMLElement>(".desk")!;
   const field = () => desk().querySelector<HTMLElement>(".field")!;
-  await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
-  expect(desk().querySelector(".day-words .figures")?.textContent).toContain(
-    "Ads & trackers blocked",
-  );
+  await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
+  expect(desk().querySelector('.day-words .figure, .day-words [aria-label="Zephium"]')).toBeNull();
   expect(desk().querySelector('.corner, [aria-label="Settings"]')).toBeNull();
   const position = () => {
     const box = field().getBoundingClientRect();
@@ -290,13 +288,15 @@ test("the field stays in the top notch when the desk fills and its figures disap
   expect(getComputedStyle(canvas).maskImage).toMatch(/linear-gradient\(.+30px.+78px\)/u);
 });
 
-test("while the agent is refused, the switch is absent and Tab moves on from the field", async () => {
+test("while the agent is refused, its side of the switch stays quiet and Tab moves on from the field", async () => {
   await page.viewport(1440, 900);
   await open({ tabs: [TABS[0]!] });
   await expect.poll(() => document.querySelector(".desk textarea")).not.toBeNull();
   const input = document.querySelector<HTMLTextAreaElement>(".desk textarea")!;
   expect(input.closest(".field")?.getAttribute("data-mode")).toBe("search");
-  expect(document.querySelector('.desk [role="radiogroup"]')).toBeNull();
+  expect(document.querySelector(".desk [data-field-dock]")?.getAttribute("data-agent")).toBe(
+    "refused",
+  );
   input.focus();
   await userEvent.keyboard("{Tab}");
   await expect.poll(() => document.activeElement).not.toBe(input);
@@ -309,7 +309,8 @@ test.each([false, true])(
     if (withWork) native.searches = fixture.todayWire();
     const screen = await open({ kept: ["wiki"] });
     if (withWork) await canvasDrawn();
-    else await expect.poll(() => document.querySelector(".desk .day-words .day")).not.toBeNull();
+    else
+      await expect.poll(() => document.querySelector(".desk .day-words .measure")).not.toBeNull();
     const kept = () => row("wiki")?.closest(".browser-sidebar footer.dock");
     await expect.poll(kept).not.toBeNull();
     await expect

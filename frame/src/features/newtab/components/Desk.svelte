@@ -7,11 +7,14 @@
   import { IS_MAC } from "$shared/platform";
   import { reducedMotion } from "$shared/lib/motion";
   import SegmentedControl from "$shared/ui/SegmentedControl";
+  import { desks } from "$domain/desks";
   const loadDay = () => import("./DeskDay.svelte");
   import DeskGround from "./DeskGround.svelte";
-  import type { FieldAsk, FieldMode } from "../lib/field";
+  import { fieldWidth as fieldWidthFor, type FieldAsk, type FieldMode } from "../lib/field";
   import type { DeskStage } from "../lib/desk";
-  import { groundPath, notchWidth, tabShape, type Notch } from "../lib/ground";
+  import type { DayFact, DayFacts } from "../lib/day";
+  import { deskRow } from "../lib/layout";
+  import { groundPath, tabShape, type Notch } from "../lib/ground";
 
   let {
     search,
@@ -20,8 +23,9 @@
     fresh = false,
     agentRefusal = m.desk_agent_not_yet(),
     incognito = false,
-    ontasks,
-    ontime,
+    facts = null,
+    onfact,
+    picture,
   }: {
     /** The one field, told whether it asks the agent. */
     search: Snippet<[FieldAsk]>;
@@ -35,12 +39,15 @@
     agentRefusal?: string | null;
     /** A private window keeps nothing, and counts nothing. */
     incognito?: boolean;
-    ontasks?: () => void;
-    ontime?: () => void;
+    /** What the system can truly say about the day; the day's line is silent without it. */
+    facts?: Readonly<DayFacts> | null;
+    onfact?: (fact: DayFact) => void;
+    /** Another desk's most recent page picture, where one is kept. */
+    picture?: (desk: string) => string | null;
   } = $props();
 
   /** The notch the field stands in: the window's own material reaching down into the desk. */
-  const NOTCH: Notch = { width: 600, height: 52, radius: 20, flare: 16 };
+  const NOTCH: Notch = { width: 560, height: 52, radius: 20, flare: 16 };
   /** The dock hanging from the notch: the switch at rest, the strip while the field is in use. */
   const DOCK = { width: 168, height: 30, open: 40, fillet: 10 };
   /** The band at the top that moves the window. */
@@ -50,7 +57,7 @@
 
   let width = $state(0);
   let height = $state(0);
-  let fieldWidth = $derived(notchWidth(width, NOTCH));
+  let fieldWidth = $derived(fieldWidthFor(width));
   /** The field's own height: the notch grows down with its lines. */
   let barHeight = $state(NOTCH.height);
   let open = $state(false);
@@ -71,15 +78,14 @@
   });
   let notch = $derived<Notch>({
     ...NOTCH,
+    width: fieldWidth,
     height: Math.max(NOTCH.height, Math.ceil(barHeight)),
-    tab: offered
-      ? {
-          width: dock.current.width,
-          height: dock.current.height,
-          radius: Math.min(16, dock.current.height * 0.4),
-          fillet: DOCK.fillet,
-        }
-      : undefined,
+    tab: {
+      width: dock.current.width,
+      height: dock.current.height,
+      radius: Math.min(16, dock.current.height * 0.4),
+      fillet: DOCK.fillet,
+    },
   });
   let tint = $derived(tabShape(width, height, notch));
   let tools = $state.raw<Parameters<DeskStage["tools"]>[0]>(null);
@@ -164,19 +170,31 @@
     const off = afar(view, work, start) + (restX === null ? 0 : Math.abs(view.x - restX));
     return Math.max(0, 1 - off / 140);
   });
-  // The dots open round the field and, on an empty desk, round the day's words.
-  let clearWords = $derived(worded && near > 0.5);
+  // The desks an empty desk offers to continue, as the day's words count them.
+  let continuing = $derived(
+    worded && desks.ready && (!desks.current || desks.current.empty)
+      ? desks.all.filter((one) => !one.front && !one.empty && !one.archived).length
+      : 0,
+  );
+  let row = $derived(deskRow(width, height, continuing));
+  // The dots open round the field and, on an empty desk, round its stacks.
   let clear = $derived([
     {
       x: (width - fieldWidth) / 2,
       y: 0,
       width: fieldWidth,
-      height: notch.height + (offered ? dock.current.height : 0),
+      height: notch.height + dock.current.height,
     },
-    ...(clearWords ? [{ x: width / 2 - 240, y: height * 0.34 - 12, width: 480, height: 116 }] : []),
+    ...(near > 0.5 && row.count > 0
+      ? [{ x: row.box.x - 16, y: row.box.y - 16, width: row.box.w + 32, height: row.box.h + 32 }]
+      : []),
   ]);
 
   let mode = $state<FieldMode>("search");
+  let dayWords = $state<HTMLElement>();
+  /** The first desk to continue, where the keyboard goes down from the field. */
+  const firstStack = () =>
+    near > 0.5 ? dayWords?.querySelector<HTMLElement>('[role="group"] button') : null;
   // The agent being taken away never leaves the switch on it.
   $effect(() => {
     if (agentRefusal !== null) untrack(() => (mode = "search"));
@@ -195,6 +213,11 @@
       if (agentRefusal === null) mode = "agent";
     },
     open: (on) => (open = on),
+    leave: () => {
+      const stack = firstStack();
+      stack?.focus();
+      return !!stack;
+    },
   };
   let field = $state<HTMLElement>();
   const pick = (next: string) => ask.set(next === "agent" ? "agent" : "search");
@@ -233,8 +256,21 @@
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}
-    {#if worded}<div class="day-words" style:opacity={near} inert={near < 0.5}>
-        {#await loadDay() then { default: DeskDay }}<DeskDay {ontasks} {ontime} />{/await}
+    {#if worded}<!-- ↑ from the stacks goes back up to the field. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        bind:this={dayWords}
+        class="day-words"
+        style:opacity={near}
+        inert={near < 0.5}
+        onkeydown={(event) => {
+          if (event.key !== "ArrowUp" || !(event.target as Element).closest('[role="group"]'))
+            return;
+          event.preventDefault();
+          typeHere();
+        }}
+      >
+        {#await loadDay() then { default: DeskDay }}<DeskDay {facts} {onfact} {picture} />{/await}
       </div>{/if}
   </div>
 
@@ -256,36 +292,38 @@
     bind:this={field}
     class="field"
     data-mode={mode}
-    data-open={offered && open}
+    data-open={open}
     style:width={`${fieldWidth}px`}
     style:--dock-inset={`${inset}px`}
     style:--dock-switch={`${DOCK.width}px`}
-    style:--dock-height={offered ? `${dock.current.height}px` : undefined}
+    style:--dock-height={`${dock.current.height}px`}
     onkeydowncapture={keydown}
   >
     <div class="row" bind:clientHeight={barHeight}>{@render search(ask)}</div>
-    <!-- The agent is offered only where it can take a request. -->
-    {#if offered}<div
-        class="switch"
-        role="none"
-        data-field-dock
-        style:inset-block-start={`${notch.height}px`}
-        style:block-size={`${dock.current.height}px`}
-        onpointerdown={(event) => event.preventDefault()}
-        onpointerup={typeHere}
-      >
-        <SegmentedControl
-          label={m.desk_field_mode()}
-          options={[
-            { value: "search", label: m.desk_field_search() },
-            { value: "agent", label: m.desk_field_agent() },
-          ]}
-          value={mode}
-          size="compact"
-          full
-          onchange={pick}
-        />
-      </div>{/if}
+    <!-- Where no agent can take a request, its side stays, quiet, and says why. -->
+    <div
+      class="switch"
+      role="none"
+      data-field-dock
+      data-agent={offered ? "offered" : "refused"}
+      title={agentRefusal ?? undefined}
+      style:inset-block-start={`${notch.height}px`}
+      style:block-size={`${dock.current.height}px`}
+      onpointerdown={(event) => event.preventDefault()}
+      onpointerup={typeHere}
+    >
+      <SegmentedControl
+        label={m.desk_field_mode()}
+        options={[
+          { value: "search", label: m.desk_field_search() },
+          { value: "agent", label: m.desk_field_agent(), disabled: !offered },
+        ]}
+        value={mode}
+        size="compact"
+        full
+        onchange={pick}
+      />
+    </div>
   </div>
 </section>
 
@@ -408,6 +446,10 @@
     align-items: center;
     min-inline-size: 0;
     block-size: 100%;
+  }
+
+  .switch[data-agent="refused"] :global(.segment:disabled) {
+    opacity: 0.4;
   }
 
   :global(:root[data-reduce-motion="true"]) .switch :global(.thumb) {

@@ -272,7 +272,6 @@ fn a_tab_is_captured_while_in_front_never_after_the_switch_hides_it() {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
 fn outgoing_preview_is_requested_before_the_switch_layout_and_cached_only_on_completion() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);
@@ -526,4 +525,41 @@ fn explicit_new_tab_selection_survives_closing_an_existing_card() {
     });
     assert!(shell.items.tab(first).is_none());
     assert_ne!(active_id(&screen), second);
+}
+
+#[test]
+fn grid_arrows_respect_edges_and_the_short_last_row() {
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    for name in ["a", "b", "c", "d", "e"] {
+        loaded(&mut shell, &screen, name);
+    }
+    let tabs = shell.recent_tab_order();
+    for (start, dx, dy, expected) in [
+        (0, -1, 0, 0),
+        (2, 1, 0, 2),
+        (1, 1, 0, 2),
+        (2, 0, 1, 4),
+        (4, 0, 1, 4),
+        (4, 0, -1, 1),
+        (0, 1, 1, 0),
+        (0, 0, i8::MIN, 0),
+    ] {
+        shell.begin_tab_switcher(42, false, true);
+        let order = shell.recent_tab_order();
+        for action in [
+            TabSwitcherAction::GridColumns { columns: 3 },
+            TabSwitcherAction::Select { index: start },
+            TabSwitcherAction::Move { dx, dy },
+            TabSwitcherAction::Commit,
+        ] {
+            shell.tab_switcher_action(42, action);
+        }
+        assert_eq!(
+            active_id(&screen),
+            order[expected],
+            "starting at {start}, moving ({dx},{dy})"
+        );
+    }
+    assert_eq!(tabs.len(), 5);
 }

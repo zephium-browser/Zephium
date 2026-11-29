@@ -27,6 +27,21 @@ pub const EVENT_STATE: &str = "zephium:panel-state";
 #[derive(Default)]
 pub struct ContextCache(Mutex<Option<Owner>>);
 impl ContextCache {
+    pub(crate) fn browser_scope(
+        &self,
+    ) -> Option<(
+        u64,
+        zephium_core::ids::ProfileId,
+        zephium_core::ids::SpaceId,
+    )> {
+        let current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = current.as_ref()?;
+        Some((
+            owner.window.parse().ok()?,
+            zephium_core::ids::ProfileId::parse(&owner.profile)?,
+            zephium_core::ids::SpaceId::parse(&owner.space)?,
+        ))
+    }
     /// A provider must match the current browser owner even before the panel exists.
     pub fn search_private(&self, context: &SearchContext) -> Option<bool> {
         let current = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -84,6 +99,7 @@ impl State {
         if self.model.switcher.is_some() {
             self.content_height = geometry::INITIAL_HEIGHT;
         }
+        self.placed_for = None;
         self.model.search();
     }
     /// Holds the launcher for one action until it settles, so a second one
@@ -285,6 +301,7 @@ impl Overlay {
                 if state.model.switcher.is_some() {
                     state.content_height = geometry::INITIAL_HEIGHT;
                 }
+                state.placed_for = None;
                 if mini {
                     state.model.edit_mini(tab, url);
                 } else {
@@ -306,6 +323,9 @@ impl Overlay {
             {
                 let mut state = this.state();
                 state.pending = None;
+                if opening {
+                    state.placed_for = None;
+                }
                 state.model.show_switcher(snapshot);
                 state.content_height = f64::INFINITY;
             }
@@ -777,27 +797,69 @@ impl Overlay {
             .switcher
             .as_ref()
             .map(|s| s.entries.len());
-        self.state().switcher_columns = geometry::switcher_columns(work_width, inset);
+        let columns = geometry::switcher_columns(work_width, inset);
+        self.state().switcher_columns = columns;
+        if let Some(session) = self
+            .state()
+            .model
+            .switcher
+            .as_ref()
+            .and_then(|s| s.session_id.parse().ok())
+        {
+            if let Some(shell) = self.window.try_state::<zephium_app::Handle>() {
+                shell.dispatch(zephium_app::Command::TabSwitcher {
+                    session,
+                    action: zephium_ipc::TabSwitcherAction::GridColumns {
+                        columns: columns as u8,
+                    },
+                });
+            }
+        }
         match cards {
             Some(cards) => geometry::Placement::switcher(work_width, work_height, inset, cards),
             None => geometry::Placement::new(work_width, work_height, inset),
         }
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn page_placement(&self) -> Option<(zephium_core::geometry::Rect, geometry::Placement)> {
+        let window = {
+            let state = self.state();
+            if state.model.mini() || state.model.editing_tab().is_none() {
+                return None;
+            }
+            state.model.owner.as_ref()?.window.parse().ok()?
+        };
+        let bounds = zephium_engine::stage_screen_bounds(window)?;
+        let inset = if animated_shapes() {
+            geometry::SHAPE_INSET
+        } else {
+            0.0
+        };
+        Some((
+            bounds,
+            geometry::Placement::page(bounds.width, bounds.height, inset),
+        ))
+    }
+
     /// Places the launcher on the display under the pointer, where the user is
     /// looking, at the same height every time. Everything is in points: the
     /// pointer, the displays and the frame are AppKit's own, so displays of
     /// different scale are never converted between.
     #[cfg(target_os = "macos")]
     fn place(&self) {
-        let Some(work) = crate::panel::work_area(&self.window) else {
-            return;
+        let (left, top, placement) = if let Some((bounds, placement)) = self.page_placement() {
+            (bounds.x, bounds.y, placement)
+        } else {
+            let Some(work) = crate::panel::work_area(&self.window) else {
+                return;
+            };
+            (work.left, work.top, self.placement(work.width, work.height))
         };
-        let placement = self.placement(work.width, work.height);
         let height = placement.height(self.state().content_height);
         crate::panel::place(
             &self.window,
-            work.left + placement.x,
-            work.top - placement.y,
+            left + placement.x,
+            top - placement.y,
             placement.width,
             height,
         );
@@ -807,6 +869,17 @@ impl Overlay {
     /// looking, at the same height every time.
     #[cfg(not(target_os = "macos"))]
     fn place(&self) {
+        #[cfg(target_os = "windows")]
+        if let Some((bounds, placement)) = self.page_placement() {
+            if let Some(scale) = self
+                .window
+                .get_webview_window(crate::MAIN_LABEL)
+                .and_then(|main| main.scale_factor().ok())
+            {
+                self.place_windows(placement, bounds.x * scale, bounds.y * scale, scale);
+                return;
+            }
+        }
         let monitor = self
             .window
             .app_handle()
@@ -839,31 +912,16 @@ impl Overlay {
             f64::from(work.size.width) / scale,
             f64::from(work.size.height) / scale,
         );
-        let height = placement.height(self.state().content_height);
-        // Windows rescales a window that lands on a display of another scale,
-        // so it moves first and is then sized in that display's own units.
-        // Sized in the previous display's units, its viewport and clip were
-        // wrong after the first crossing.
         #[cfg(target_os = "windows")]
-        {
-            let _ = self.window.set_position(PhysicalPosition::new(
-                f64::from(work.position.x) + placement.x * scale,
-                f64::from(work.position.y) + placement.y * scale,
-            ));
-            let _ = self.window.as_ref().set_bounds(tauri::Rect {
-                position: PhysicalPosition::new(0.0, 0.0).into(),
-                size: PhysicalSize::new(
-                    placement.width * scale,
-                    placement.height(f64::INFINITY) * scale,
-                )
-                .into(),
-            });
-            let _ = self
-                .window
-                .set_size(PhysicalSize::new(placement.width * scale, height * scale));
-        }
+        self.place_windows(
+            placement,
+            f64::from(work.position.x),
+            f64::from(work.position.y),
+            scale,
+        );
         #[cfg(not(target_os = "windows"))]
         {
+            let height = placement.height(self.state().content_height);
             let _ = self
                 .window
                 .set_size(LogicalSize::new(placement.width, height));
@@ -874,6 +932,26 @@ impl Overlay {
                 ));
             }
         }
+        self.state().placement = Some(placement);
+    }
+    #[cfg(target_os = "windows")]
+    fn place_windows(&self, placement: geometry::Placement, left: f64, top: f64, scale: f64) {
+        let height = placement.height(self.state().content_height);
+        let _ = self.window.set_position(PhysicalPosition::new(
+            left + placement.x * scale,
+            top + placement.y * scale,
+        ));
+        let _ = self.window.as_ref().set_bounds(tauri::Rect {
+            position: PhysicalPosition::new(0.0, 0.0).into(),
+            size: PhysicalSize::new(
+                placement.width * scale,
+                placement.height(f64::INFINITY) * scale,
+            )
+            .into(),
+        });
+        let _ = self
+            .window
+            .set_size(PhysicalSize::new(placement.width * scale, height * scale));
         self.state().placement = Some(placement);
     }
     #[cfg(target_os = "windows")]

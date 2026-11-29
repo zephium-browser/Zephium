@@ -88,12 +88,22 @@ async function field(
   return { screen, input };
 }
 
-test("a click on a page's address edits it here, and only the shortcut opens the launcher", async () => {
+test("a click on a page's address opens the one field over the page instead of editing here", async () => {
   const { screen, input } = await field();
   await screen.getByRole("textbox", { name: /address/iu }).click();
-  expect(document.activeElement).toBe(input);
-  await expect.poll(() => input.value).toBe("https://www.wikipedia.org/wiki/Premium");
+  expect(native.edit).toHaveBeenCalledWith(
+    expect.any(String),
+    "https://www.wikipedia.org/wiki/Premium",
+  );
+  expect(document.activeElement).not.toBe(input);
+  expect(input.value).toBe("www.wikipedia.org");
+});
+
+test("with no page to edit, a click types into the field itself", async () => {
+  const { screen, input } = await field({}, { url: "" });
+  await screen.getByRole("textbox", { name: /address/iu }).click();
   expect(native.edit).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
 });
 
 test("a refused page over the last one shows its own address, without the last page's lock", async () => {

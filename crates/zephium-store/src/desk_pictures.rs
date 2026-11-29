@@ -67,7 +67,7 @@ pub(crate) fn real_directory(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn create_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn create_directory(path: &Path) -> std::io::Result<()> {
     if !real_directory(path)? {
         match std::fs::create_dir(path) {
             Ok(()) => {}

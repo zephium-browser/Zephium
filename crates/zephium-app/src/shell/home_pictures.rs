@@ -37,7 +37,7 @@ impl HomePictures {
             return None;
         }
         self.held
-            .retain(|held| held.search != search || held.node != node);
+            .retain(|held| held.profile != profile || held.search != search || held.node != node);
         let mut used: usize = self.used(profile);
         while used + bytes.len() > HOME_PICTURE_BUDGET_BYTES {
             let Some(at) = self.held.iter().position(|held| held.profile == profile) else {
@@ -48,14 +48,20 @@ impl HomePictures {
             }
         }
         self.revision = self.revision.checked_add(1)?;
+        let revision = match node {
+            HomeNode::Destination(_) | HomeNode::DestinationCard(_) | HomeNode::PlaceCard(_) => {
+                zephium_core::home::picture_revision(&bytes)
+            }
+            _ => self.revision,
+        };
         self.held.push_back(Picture {
             profile,
             search,
             node,
-            revision: self.revision,
+            revision,
             bytes: bytes.into_boxed_slice(),
         });
-        Some(self.revision)
+        Some(revision)
     }
 
     fn used(&self, profile: ProfileId) -> usize {
@@ -174,7 +180,7 @@ mod tests {
         let mut pictures = HomePictures::default();
         let (who, other) = (profile(1), profile(2));
         let kept = pictures
-            .keep(other, SearchId(99), HomeNode::Results, vec![9; 16])
+            .keep(other, SearchId(999), HomeNode::Results, vec![9; 16])
             .unwrap();
         let fill = HOME_PICTURE_BUDGET_BYTES / MAX_HOME_PICTURE_BYTES;
         let mut revisions = Vec::new();
@@ -213,7 +219,7 @@ mod tests {
         );
         assert!(pictures.used(who) <= HOME_PICTURE_BUDGET_BYTES);
         assert_eq!(
-            pictures.revision(SearchId(99), HomeNode::Results),
+            pictures.revision(SearchId(999), HomeNode::Results),
             Some(kept)
         );
     }

@@ -2269,6 +2269,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sidebar_set_width,
             sidebar_set_hidden,
             sidebar_peek,
+            chrome_raise,
+            tab_set_desk,
             sidebar_resize,
             sidebar_resize_guide,
             tab_drag_over,
@@ -6397,6 +6399,112 @@ fn sidebar_peek(
     #[cfg(not(target_os = "macos"))]
     let _ = lights;
     shell.dispatch(Command::PeekSidebar { peek, slide });
+}
+
+#[tauri::command]
+#[specta::specta]
+fn tab_set_desk(
+    caller: WebviewWindow,
+    shell: State<'_, Handle>,
+    tab: ItemId,
+    desk: Option<zephium_core::work::WorkEnvironmentId>,
+) -> zephium_ipc::OperationAdmission {
+    if !authorize(&caller, CallerPolicy::Main, "tab_set_desk")
+        || shutdown_started(caller.app_handle())
+    {
+        return rejected_operation();
+    }
+    dispatch_operation(
+        caller.app_handle(),
+        &shell,
+        Command::set_tab_desk(tab, desk),
+    )
+}
+
+fn chrome_surface_rect(rect: zephium_ipc::PanelRect) -> Option<Rect> {
+    (rect.x >= 0.0
+        && rect.y >= 0.0
+        && rect.width > 0.0
+        && rect.height > 0.0
+        && rect.x + rect.width <= MAX_WINDOW_COORDINATE
+        && rect.y + rect.height <= MAX_WINDOW_COORDINATE)
+        .then(|| Rect::new(rect.x, rect.y, rect.width, rect.height))
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn chrome_raise(
+    caller: WebviewWindow,
+    rect: Option<zephium_ipc::PanelRect>,
+    purpose: zephium_core::ports::engine::ChromePurpose,
+) -> bool {
+    if !authorize(&caller, CallerPolicy::Main, "chrome_raise") {
+        return false;
+    }
+    let rect = match rect {
+        Some(rect) => {
+            let Some(rect) = chrome_surface_rect(rect) else {
+                return false;
+            };
+            Some(rect)
+        }
+        None => None,
+    };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let app = caller.app_handle().clone();
+        let scope = |app: &tauri::AppHandle| {
+            app.try_state::<overlay::ContextCache>()
+                .and_then(|cache| cache.browser_scope())
+        };
+        let Some(owner) = scope(&app) else {
+            return false;
+        };
+        let (done, result) = tokio::sync::oneshot::channel();
+        if caller
+            .with_webview(move |_webview| {
+                #[cfg(target_os = "windows")]
+                let chrome = {
+                    let mut hwnd = windows::Win32::Foundation::HWND::default();
+                    if unsafe { _webview.controller().ParentWindow(&mut hwnd) }.is_err() {
+                        let _ = done.send(false);
+                        return;
+                    }
+                    hwnd
+                };
+                let applied = scope(&app) == Some(owner)
+                    && !shutdown_started(&app)
+                    && zephium_engine::raise_chrome_surface(
+                        owner.0,
+                        rect,
+                        purpose,
+                        #[cfg(target_os = "windows")]
+                        chrome,
+                        Box::new(move || {
+                            if scope(&app) != Some(owner) || shutdown_started(&app) {
+                                return;
+                            }
+                            emit_to_privileged(
+                                &app,
+                                MAIN_LABEL,
+                                "zephium:chrome-outside-pointer-down",
+                                &purpose,
+                            );
+                        }),
+                    );
+                let _ = done.send(applied);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        result.await.unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (rect, purpose);
+        false
+    }
 }
 
 #[tauri::command]
@@ -11690,6 +11798,23 @@ mod tests {
             assert!(!command.contains("ProfileId"));
             assert!(!command.contains("profile:"));
         }
+    }
+
+    #[test]
+    fn chrome_cuts_refuse_invalid_dimensions_and_coordinate_overflow() {
+        let rect = |x, y, width, height| {
+            super::chrome_surface_rect(zephium_ipc::PanelRect {
+                x,
+                y,
+                width,
+                height,
+            })
+        };
+        assert!(rect(220.0, 8.0, 360.0, 660.0).is_some());
+        assert!(rect(-1.0, 0.0, 1.0, 1.0).is_none());
+        assert!(rect(0.0, 0.0, f64::NAN, 1.0).is_none());
+        assert!(rect(0.0, 0.0, 1.0, 0.0).is_none());
+        assert!(rect(super::MAX_WINDOW_COORDINATE, 0.0, 1.0, 1.0).is_none());
     }
 
     #[test]

@@ -19,6 +19,7 @@ mod download_sites;
 mod downloads;
 mod favicons;
 mod filesystem;
+pub mod map_cache;
 mod store_lock;
 pub use store_lock::StoreOpenError;
 mod areas;

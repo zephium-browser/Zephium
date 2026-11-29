@@ -174,6 +174,7 @@ impl PublicReader {
             reader: self.clone(),
             client: Mutex::new(None),
             direct_only: None,
+            budget: None,
         }
     }
 
@@ -213,7 +214,12 @@ struct SessionClient {
     generation: u64,
 }
 
+struct MapBudget {
+    remaining: AtomicU64,
+    stopped: Mutex<std::collections::BTreeSet<String>>,
+}
 pub struct ReadSession {
+    budget: Option<MapBudget>,
     reader: PublicReader,
     client: Mutex<Option<SessionClient>>,
     direct_only: Option<fn(&url::Url) -> bool>,
@@ -435,6 +441,29 @@ fn send_refusal(error: &reqwest::Error, probe: &ReadProbe) -> ReadRefusal {
 }
 
 impl ReadSession {
+    pub fn with_map_budget(mut self, bytes: u64) -> Self {
+        self.budget = Some(MapBudget {
+            remaining: AtomicU64::new(bytes),
+            stopped: Mutex::default(),
+        });
+        self
+    }
+
+    fn charge(&self, size: u64) -> Result<(), ReadRefusal> {
+        if let Some(budget) = &self.budget {
+            let before = budget
+                .remaining
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    Some(n.saturating_sub(size))
+                })
+                .unwrap_or(0);
+            if before < size {
+                return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
+            }
+        }
+        Ok(())
+    }
+
     fn admits(&self, url: &url::Url) -> bool {
         self.reader.inner.policy.admits(url) && self.direct_only.is_none_or(|admits| admits(url))
     }
@@ -473,6 +502,14 @@ impl ReadSession {
     }
 
     pub async fn read(&self, request: ReadRequest) -> Result<PublicBody, ReadRefusal> {
+        self.read_with_redirect_policy(request, &|_| true).await
+    }
+
+    pub async fn read_with_redirect_policy(
+        &self,
+        request: ReadRequest,
+        allows: &(dyn Fn(&url::Url) -> bool + Sync),
+    ) -> Result<PublicBody, ReadRefusal> {
         let inner = &self.reader.inner;
         inner.counters.reads.fetch_add(1, Ordering::AcqRel);
         let started = Instant::now();
@@ -489,7 +526,7 @@ impl ReadSession {
                 Ok(()) = changed.changed() => Err(ReadRefusal::RouteChanged),
                 result = tokio::time::timeout_at(
                     tokio::time::Instant::from_std(deadline),
-                    self.attempt(&request, &probe, started, admission),
+                    self.attempt(&request, &probe, started, admission,allows),
                 ) => result.unwrap_or_else(|_| Err(probe.timeout())),
             }
         };
@@ -527,6 +564,7 @@ impl ReadSession {
         probe: &Arc<ReadProbe>,
         started: Instant,
         admission: (u64, Route),
+        allows: &(dyn Fn(&url::Url) -> bool + Sync),
     ) -> Result<PublicBody, ReadRefusal> {
         let inner = &self.reader.inner;
         let limits = inner.limits;
@@ -553,6 +591,18 @@ impl ReadSession {
         let mut hops = 0u8;
         let mut visited = vec![current.clone()];
         let (response, first_byte) = loop {
+            if let Some(budget) = &self.budget {
+                if budget.remaining.load(Ordering::Acquire) == 0 {
+                    return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
+                }
+                let stopped = budget
+                    .stopped
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if stopped.len() >= 64 || stopped.contains(&host_key(&current)) {
+                    return Err(ReadRefusal::Status(StatusRefusal::RateLimited));
+                }
+            }
             probe.first_byte();
             let request = client
                 .get(current.clone())
@@ -586,8 +636,21 @@ impl ReadSession {
             let headers = response.headers();
             let size = header_bytes(headers);
             probe.add_wire(size as u64);
+            self.charge(size as u64)?;
             if size > limits.max_header_bytes {
                 return Err(ReadRefusal::TooLarge(SizeLimit::Headers));
+            }
+            if let Some(budget) = &self.budget {
+                if matches!(response.status().as_u16(), 429 | 503) {
+                    let mut stopped = budget
+                        .stopped
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if stopped.len() < 64 {
+                        stopped.insert(host_key(&current));
+                    }
+                    return Err(ReadRefusal::Status(StatusRefusal::RateLimited));
+                }
             }
             if challenged(headers) {
                 return Err(ReadRefusal::Status(StatusRefusal::Challenge));
@@ -596,6 +659,9 @@ impl ReadSession {
                 200 | 203 => break (response, first_byte),
                 301 | 302 | 303 | 307 | 308 => {
                     let next = self.redirect_target(headers, &current)?;
+                    if !allows(&next) {
+                        return Err(ReadRefusal::RedirectRefused);
+                    }
                     hops += 1;
                     if hops > MAX_REDIRECTS || visited.contains(&next) {
                         return Err(ReadRefusal::TooManyRedirects);
@@ -642,6 +708,7 @@ impl ReadSession {
         })? {
             body_wire = body_wire.saturating_add(chunk.len() as u64);
             probe.add_wire(chunk.len() as u64);
+            self.charge(chunk.len() as u64)?;
             if body_wire > limits.max_wire_bytes {
                 return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
             }
@@ -691,6 +758,19 @@ impl ReadSession {
 #[cfg(test)]
 mod direct_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn map_wire_charges_are_shared_by_reads_and_isolated_by_session() {
+        let reader = PublicReader::fixture(ReaderLimits::default(), Arc::default());
+        let map = reader.session().with_map_budget(10);
+        assert_eq!(map.charge(6), Ok(()));
+        assert_eq!(map.charge(4), Ok(()));
+        assert_eq!(map.charge(1), Err(ReadRefusal::TooLarge(SizeLimit::Wire)));
+        let other = reader.session().with_map_budget(2);
+        assert_eq!(other.charge(3), Err(ReadRefusal::TooLarge(SizeLimit::Wire)));
+        assert_eq!(other.charge(1), Err(ReadRefusal::TooLarge(SizeLimit::Wire)));
+        assert_eq!(reader.session().charge(11), Ok(()));
+    }
 
     #[tokio::test]
     async fn direct_only_reads_refuse_the_proxy_route_without_connecting() {

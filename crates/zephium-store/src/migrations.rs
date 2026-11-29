@@ -26,8 +26,9 @@ const MAX_SCHEMA_OBJECTS: i64 = 192;
 const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
 const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
 const MAX_PROFILE_V46_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V45_SCHEMA_OBJECTS + 13;
-const MAX_PROFILE_V49_SCHEMA_OBJECTS: i64 = 259;
-const MAX_PROFILE_V50_SCHEMA_OBJECTS: i64 = 269;
+const MAX_PROFILE_V49_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V46_SCHEMA_OBJECTS + 8;
+const MAX_PROFILE_V50_SCHEMA_OBJECTS: i64 = 259 + 8;
+const MAX_PROFILE_V51_SCHEMA_OBJECTS: i64 = 269 + 8;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -335,9 +336,10 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let max_objects = match version {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
+        46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
         49 => MAX_PROFILE_V49_SCHEMA_OBJECTS,
         50 => MAX_PROFILE_V50_SCHEMA_OBJECTS,
-        46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
+        51 => MAX_PROFILE_V51_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2903,14 +2905,18 @@ pub static PROFILE: &[Migration] = &[
     crate::hub::agent_sessions::STARTUP_DRAFT,
     Migration {
         version: 49,
-        up: |tx| {
-            tx.execute_batch(include_str!("system_model_v49.sql"))?;
-            crate::hub::resources::rewrite_task_bodies_v49(tx)
-        },
+        up: |tx| tx.execute_batch(include_str!("map_cache_v49.sql")),
     },
     Migration {
         version: 50,
-        up: |tx| tx.execute_batch(include_str!("github_v50.sql")),
+        up: |tx| {
+            tx.execute_batch(include_str!("system_model_v50.sql"))?;
+            crate::hub::resources::rewrite_task_bodies_v50(tx)
+        },
+    },
+    Migration {
+        version: 51,
+        up: |tx| tx.execute_batch(include_str!("github_v51.sql")),
     },
 ];
 
@@ -3111,8 +3117,9 @@ mod tests {
         (46, 0xeb52a68fb02d32e9),
         (47, 0x1234f3e2d962276a),
         (48, 0x5ae3a326b7547674),
-        (49, 0x7970ac03ebd93125),
-        (50, 0x0b6b0fae1db84134),
+        (49, 0x1c908370f29602a2),
+        (50, 0x0a9dbd3bd49f4d5f),
+        (51, 0xe4202847f9fda7b0),
     ];
 
     #[test]
@@ -4848,7 +4855,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(50));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(51));
     }
 
     #[test]

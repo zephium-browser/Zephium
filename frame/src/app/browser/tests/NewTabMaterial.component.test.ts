@@ -120,7 +120,7 @@ test("the Classic New Tab control replays a caption revealed before mount and fo
   expect(control().style.transitionDuration).toBe(`${CAPTION_DURATION}ms`);
 });
 
-test("custom images remove sky light, and failure restores it; the hidden card wears no picture", async () => {
+test("the window takes no light from the new tab; a failed picture falls back to the plain page", async () => {
   await preferences.init();
   await surface.init();
   await tabs.init();
@@ -143,14 +143,16 @@ test("custom images remove sky light, and failure restores it; the hidden card w
   const screen = await render(Shell);
   await expect.element(screen.getByRole("region", { name: "New tab", exact: true })).toBeVisible();
   const sidebar = () => screen.container.querySelector<HTMLElement>(".browser-sidebar")!;
-  await expect.poll(() => screen.container.querySelector(".sky-light")).not.toBeNull();
+  await expect.poll(() => screen.container.querySelector(".newtab.plain")).not.toBeNull();
+  expect(screen.container.querySelector(".sky-light")).toBeNull();
   expect(sidebar().style.getPropertyValue("--sidebar-frost")).toBe("");
   emitNativeEvent("uiCommand", `preference.ui.newtab-image=${"a".repeat(64)}`);
   emitNativeEvent("uiCommand", "preference.ui.newtab-background=image");
-  await expect.poll(() => screen.container.querySelector(".sky-light")).toBeNull();
-  expect(document.documentElement.dataset.material).toBe("mica");
   await expect.poll(() => screen.container.querySelector(".newtab img")).not.toBeNull();
+  expect(sidebar().style.getPropertyValue("--sidebar-frost")).toBe("");
+  expect(document.documentElement.dataset.material).toBe("mica");
   screen.container.querySelector(".newtab img")!.dispatchEvent(new Event("error"));
-  await expect.poll(() => screen.container.querySelector(".sky-light")).not.toBeNull();
+  await expect.poll(() => screen.container.querySelector(".newtab.plain")).not.toBeNull();
+  expect(screen.container.querySelector(".sky-light")).toBeNull();
   expect(document.documentElement.dataset.material).toBe("mica");
 });

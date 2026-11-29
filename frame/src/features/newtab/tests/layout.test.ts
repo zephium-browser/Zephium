@@ -1,55 +1,84 @@
 import { describe, expect, it } from "vitest";
-import { layout } from "../lib/layout";
+import { deskRow, layout, STACK } from "../lib/layout";
 
-const FULL = { controls: [32, 32], clock: true };
+const FULL = { controls: [32, 28], clock: true, line: true };
 
 describe("layout", () => {
-  it("stands the name low in the open sky with the time and the date under it", () => {
-    const page = layout(1200, 800, FULL);
-    expect(page.horizon).toBe(480);
-    expect(page.mark.w).toBe(432);
-    expect(page.mark.x + page.mark.w / 2).toBeCloseTo(600, 0);
-    expect(page.when).toBe(page.mark.y + page.mark.h + 16);
-    expect(page.when! + 20).toBeLessThan(page.horizon - 40);
+  it.each([
+    [720, 800, 532],
+    [1280, 800, 560],
+    [1920, 1080, 560],
+  ])("centres the time block at 40 percent of a %i by %i page", (w, h, notch) => {
+    const page = layout(w, h, FULL);
+    expect(page.notch.width).toBe(notch);
+    expect(page.notch.height).toBe(52);
+    expect(page.time?.size).toBe(36);
+    const bottom = page.line! + 18;
+    expect(Math.abs((page.time!.y + bottom) / 2 - h * 0.4)).toBeLessThanOrEqual(1);
+    expect(page.line).toBe(page.time!.y + 43 + 6);
   });
 
-  it("gives each control its own round button in the top corner", () => {
-    const page = layout(700, 800, FULL);
-    expect(page.notch.width).toBe(480);
+  it("sets the time smaller on a narrow page and keeps the block clear of the notch", () => {
+    const page = layout(700, 300, FULL);
+    expect(page.time?.size).toBe(28);
+    expect(page.time!.y).toBeGreaterThanOrEqual(page.notch.height + 32);
+    expect(page.notch.width).toBe(700 - 2 * (12 + 32 + 6 + 28 + 16));
+  });
+
+  it("puts the small name beside the notch's leading foot, and drops it without room", () => {
+    const page = layout(1280, 800, FULL);
+    expect(page.mark).toEqual({ x: 1280 / 2 - 280 - 16 - 14 - 98, y: 19, w: 98, h: 14 });
+    expect(layout(720, 800, FULL).mark).toBeNull();
+    expect(layout(1280, 800, { ...FULL, wordmark: false }).mark).toBeNull();
+  });
+
+  it("gives each control its place in the top corner, level with the field", () => {
+    const page = layout(1280, 800, FULL);
     expect(page.controls).toEqual([
-      { x: 700 - 14 - 32 - 38, y: 9, w: 32, h: 32 },
-      { x: 700 - 14 - 32, y: 9, w: 32, h: 32 },
+      { x: 1280 - 12 - 28 - 6 - 32, y: 12, w: 32, h: 28 },
+      { x: 1280 - 12 - 28, y: 12, w: 28, h: 28 },
     ]);
   });
 
-  it("gives words a capsule as wide as they are, and keeps the corner where it was", () => {
-    const page = layout(700, 800, { ...FULL, controls: [64, 32] });
-    // The notch gives up what the wider control needs, on both sides.
-    expect(page.notch.width).toBe(480 - 2 * 32);
-    expect(page.controls).toEqual([
-      { x: 700 - 14 - 32 - 6 - 64, y: 9, w: 64, h: 32 },
-      { x: 700 - 14 - 32, y: 9, w: 32, h: 32 },
-    ]);
+  it("narrows the notch on both sides when a control holds words", () => {
+    const page = layout(800, 800, { ...FULL, controls: [140, 28] });
+    expect(page.notch.width).toBe(800 - 2 * (12 + 140 + 6 + 28 + 16));
   });
 
-  it("closes up around what is not shown", () => {
-    const page = layout(1200, 800, { controls: [], clock: false });
-    expect(page.controls).toEqual([]);
-    expect(page.when).toBeNull();
+  it("grows the notch with the field's lines", () => {
+    expect(layout(1280, 800, { ...FULL, field: 96.4 }).notch.height).toBe(97);
+    expect(layout(1280, 800, { ...FULL, field: 0 }).notch.height).toBe(52);
   });
 
-  it("never lets the name ride up under the notch on a short page", () => {
-    expect(layout(1200, 300, FULL).mark.y).toBeGreaterThanOrEqual(82);
+  it("closes up round what is not shown", () => {
+    const greetingOnly = layout(1280, 800, { controls: [], clock: false, line: true });
+    expect(greetingOnly.time).toBeNull();
+    expect(greetingOnly.line).toBe(Math.round(800 * 0.4 - 9));
+    const nothing = layout(1280, 800, { controls: [], clock: false, line: false });
+    expect(nothing.time).toBeNull();
+    expect(nothing.line).toBeNull();
+    expect(nothing.controls).toEqual([]);
   });
 });
 
-it("removes the wordmark's height and clock gap and leaves the controls where they were", () => {
-  const normal = layout(1200, 800, FULL);
-  const hidden = layout(1200, 800, { ...FULL, wordmark: false });
-  expect(hidden.mark.h).toBe(0);
-  expect(hidden.when).toBe(hidden.mark.y);
-  expect(hidden.when).toBeLessThan(normal.when!);
-  expect(hidden.controls).toEqual(normal.controls);
-  expect(hidden.notch).toEqual(normal.notch);
-  expect(layout(1200, 800, { ...FULL, wordmark: false, clock: false }).when).toBeNull();
+describe("deskRow", () => {
+  const tall = STACK.height + 2 * STACK.step + STACK.label;
+
+  it.each([
+    [720, 2],
+    [1280, 3],
+    [1920, 3],
+  ])("fits as many stacks as a %ipx desk has room for, up to three", (width, count) => {
+    const row = deskRow(width, 800, 5);
+    expect(row.count).toBe(count);
+    expect(row.box.w).toBe(count * STACK.width + (count - 1) * STACK.gap);
+    expect(Math.abs(row.box.x + row.box.w / 2 - width / 2)).toBeLessThanOrEqual(1);
+    expect(Math.abs(row.box.y + tall / 2 - 800 * 0.42)).toBeLessThanOrEqual(1);
+  });
+
+  it("shows nothing without other desks or before the desk has a size", () => {
+    expect(deskRow(1280, 800, 0).count).toBe(0);
+    expect(deskRow(0, 0, 3).count).toBe(0);
+    expect(deskRow(1280, 800, 1).box.w).toBe(STACK.width);
+  });
 });

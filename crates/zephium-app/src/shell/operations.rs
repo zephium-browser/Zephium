@@ -2,6 +2,19 @@
 
 use super::*;
 
+use zephium_core::work::WorkEnvironmentId;
+
+const SET_TAB_DESK: &str = "tab.desk=";
+
+impl Command {
+    pub fn set_tab_desk(tab: ItemId, desk: Option<WorkEnvironmentId>) -> Self {
+        Self::Run(format!(
+            "{SET_TAB_DESK}{tab}/{}",
+            desk.map(|id| id.to_string()).unwrap_or_default()
+        ))
+    }
+}
+
 impl Shell {
     pub(super) fn handle_operation(&mut self, command: Command) -> OperationDisposition {
         match command {
@@ -621,6 +634,12 @@ impl Shell {
             self.touch(id);
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         }
+        #[cfg(target_os = "windows")]
+        if let Some(previous) = active.filter(|previous| *previous != id) {
+            let window = self.windows.focused().expect("item is in focused scope").id;
+            self.queue_departing_tab_preview(window, previous);
+            self.capture_tab_preview();
+        }
         let effects = self.focus_tab(id);
         let native = self.commit(effects);
         if discard_closing {
@@ -1100,6 +1119,32 @@ impl Shell {
                 || operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged),
                 |id| self.operation_work_pane_open_tab(id),
             ),
+            id if id.starts_with(SET_TAB_DESK) => {
+                let Some((tab, desk)) = id[SET_TAB_DESK.len()..].split_once('/') else {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::InvalidInput,
+                    );
+                };
+                let Some(tab) = ItemId::parse(tab) else {
+                    return operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::InvalidInput,
+                    );
+                };
+                let desk = if desk.is_empty() {
+                    None
+                } else {
+                    let Some(id) = WorkEnvironmentId::parse(desk) else {
+                        return operation_result(
+                            OperationOutcome::Rejected,
+                            OperationReason::InvalidInput,
+                        );
+                    };
+                    Some(id)
+                };
+                self.operation_set_tab_desk(tab, desk)
+            }
             "tab.reopen" => self.operation_reopen_closed_tab(None),
             _ if id.starts_with("tab.reopen=") => {
                 match zephium_core::ids::ClosedSessionId::parse(&id["tab.reopen=".len()..]) {
@@ -1210,6 +1255,125 @@ impl Shell {
         }
     }
 
+    fn operation_set_tab_desk(
+        &mut self,
+        tab: ItemId,
+        desk: Option<WorkEnvironmentId>,
+    ) -> OperationDisposition {
+        use zephium_core::home::clipped;
+        use zephium_core::work::{
+            desk::{
+                DeskCall, DeskPage, DeskReply, TabDesk, MAX_DESK_PAGE_HOST_BYTES,
+                MAX_DESK_PAGE_TITLE_BYTES,
+            },
+            port::{WorkReply, WorkRequest},
+            DeskPageId, WorkError,
+        };
+        let refused = |reason| operation_result(OperationOutcome::Rejected, reason);
+        let Some(win) = self.windows.focused() else {
+            return refused(OperationReason::NoFocusedWindow);
+        };
+        let (profile, space) = (win.profile, win.space);
+        if win.kind == WindowKind::Mini
+            || self.selected_desk(profile, space).is_none()
+            || !self.item_in_scope(tab, profile, space)
+        {
+            return refused(OperationReason::InvalidScope);
+        }
+        let Some(page) = self
+            .items
+            .tab(tab)
+            .filter(|p| p.content == zephium_core::item::TabContent::Web)
+        else {
+            return refused(OperationReason::InvalidScope);
+        };
+        let prior = self.desk_current_binding(tab);
+        if page.desk.as_deref() != prior.as_ref() {
+            return refused(OperationReason::StoreConflict);
+        }
+        if prior.map(|p| p.desk) == desk {
+            if desk.is_none() {
+                self.items.take_desk_admission(tab);
+            }
+            return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
+        }
+        let now = tabs::unix_millis().unwrap_or(0);
+        let (call, binding) = if let Some(desk) = desk {
+            let Some(url) = page.url.as_ref() else {
+                return refused(OperationReason::InvalidInput);
+            };
+            let id = DeskPageId::generate();
+            let mut title = clipped(&page.title, MAX_DESK_PAGE_TITLE_BYTES);
+            title.retain(|c| !c.is_control());
+            let page = DeskPage {
+                id,
+                tab: Some(tab),
+                url: url.to_string(),
+                title,
+                host: clipped(url.host_str().unwrap_or_default(), MAX_DESK_PAGE_HOST_BYTES),
+                opened_ms: now,
+                closed_ms: None,
+                search: None,
+                parent: None,
+                row: None,
+                agent: None,
+            };
+            (
+                DeskCall::PageBind {
+                    space,
+                    environment: desk,
+                    page,
+                    existing: false,
+                },
+                Some(TabDesk {
+                    profile,
+                    space,
+                    desk,
+                    page: id,
+                }),
+            )
+        } else if let Some(prior) = prior {
+            (
+                DeskCall::PageDetach {
+                    environment: prior.desk,
+                    page: prior.page,
+                    tab,
+                    closed_ms: now,
+                },
+                None,
+            )
+        } else {
+            return refused(OperationReason::InvalidScope);
+        };
+        let result = self.desk_store(
+            profile,
+            WorkRequest::Desk {
+                call,
+                space_available: true,
+            },
+        );
+        self.desk_observe_store(profile, &result);
+        match result {
+            Ok(WorkReply::Desk(DeskReply::Saved)) => {}
+            Err(WorkError::OutcomeUnknown) => {
+                return operation_result(
+                    OperationOutcome::Deferred,
+                    OperationReason::StoreOutcomeUnknown,
+                )
+            }
+            Err(WorkError::Capacity) => return refused(OperationReason::ItemLimitReached),
+            Err(WorkError::NotFound) => return refused(OperationReason::InvalidScope),
+            Err(WorkError::Conflict) => return refused(OperationReason::StoreConflict),
+            _ => return refused(OperationReason::StoreAdmissionRejected),
+        }
+        self.home_detach_search_tab(tab, prior);
+        self.items.take_desk_admission(tab);
+        self.items.set_tab_desk(tab, binding);
+        self.desk_reconcile(profile);
+        self.schedule_persist();
+        operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+    }
+
     /// Reopens the newest closed tab of the focused profile, or the one named,
     /// in the space it came from. Nothing to restore is a no-op, not a
     /// failure.
@@ -1261,9 +1425,16 @@ impl Shell {
             return operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow);
         };
         let tabs = self.visible_tab_order(win);
+        let kept = self.items.roots(Placement::Favorites { space: win.space });
+        let mut numbered = kept
+            .iter()
+            .filter(|id| tabs.contains(id))
+            .chain(tabs.iter().filter(|id| !kept.contains(id)));
         let target = match position {
-            Some(position) => position.checked_sub(1).and_then(|index| tabs.get(index)),
-            None => tabs.last(),
+            Some(position) => position
+                .checked_sub(1)
+                .and_then(|index| numbered.nth(index)),
+            None => numbered.rfind(|id| !self.is_home_tab(**id)),
         };
         match target {
             Some(id) if win.active != Some(*id) => self.operation_activate_visible(*id),

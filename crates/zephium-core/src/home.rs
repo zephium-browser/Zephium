@@ -20,6 +20,7 @@ pub const MAX_PAGE_TITLE_BYTES: usize = 1024;
 pub const MAX_PAGE_HOST_BYTES: usize = 253;
 pub const ID_HEX_BYTES: usize = 16;
 /// Places a map reads: its node numbers on Home.
+pub const MAX_HOME_DESTINATIONS: u8 = 20;
 pub const HOME_PLACE_SLOTS: u8 = 2;
 /// Results a map lists beside its places.
 pub const MAX_HOME_ALSO: u8 = 8;
@@ -27,7 +28,7 @@ pub const MAX_HOME_ALSO: u8 = 8;
 pub const MAX_HOME_PICTURE_BYTES: usize = 80 * 1024;
 /// Pictures the searches of one profile keep in memory; past it the oldest
 /// goes first.
-pub const HOME_PICTURE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+pub const HOME_PICTURE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -181,6 +182,9 @@ pub enum HomeNode {
     Results,
     Place(u8),
     Also(u8),
+    Destination(u8),
+    DestinationCard(u8),
+    PlaceCard(u8),
     Page(ItemId),
 }
 
@@ -195,8 +199,14 @@ impl HomeNode {
         };
         let node = if value == "results" {
             Self::Results
+        } else if let Some(at) = value.strip_prefix("place-card-") {
+            Self::PlaceCard(index(at, HOME_PLACE_SLOTS)?)
         } else if let Some(slot) = value.strip_prefix("place-") {
             Self::Place(index(slot, HOME_PLACE_SLOTS)?)
+        } else if let Some(at) = value.strip_prefix("destination-card-") {
+            Self::DestinationCard(index(at, MAX_HOME_DESTINATIONS)?)
+        } else if let Some(at) = value.strip_prefix("destination-") {
+            Self::Destination(index(at, MAX_HOME_DESTINATIONS)?)
         } else if let Some(at) = value.strip_prefix("also-") {
             Self::Also(index(at, MAX_HOME_ALSO)?)
         } else {
@@ -213,9 +223,20 @@ impl fmt::Display for HomeNode {
             Self::Results => f.write_str("results"),
             Self::Place(slot) => write!(f, "place-{slot}"),
             Self::Also(index) => write!(f, "also-{index}"),
+            Self::Destination(at) => write!(f, "destination-{at}"),
+            Self::DestinationCard(at) => write!(f, "destination-card-{at}"),
+            Self::PlaceCard(at) => write!(f, "place-card-{at}"),
             Self::Page(tab) => write!(f, "page-{tab}"),
         }
     }
+}
+
+pub fn picture_revision(jpeg: &[u8]) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(jpeg);
+    let mut prefix = [0; 8];
+    prefix.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(prefix)
 }
 
 /// Where a tab opened from Home came from.
@@ -392,6 +413,9 @@ mod tests {
             HomeNode::Place(HOME_PLACE_SLOTS - 1),
             HomeNode::Also(0),
             HomeNode::Also(MAX_HOME_ALSO - 1),
+            HomeNode::PlaceCard(1),
+            HomeNode::Destination(19),
+            HomeNode::DestinationCard(19),
             HomeNode::Page(tab),
         ] {
             assert_eq!(HomeNode::parse(&node.to_string()), Some(node));
@@ -404,6 +428,8 @@ mod tests {
             "place-",
             &format!("place-{HOME_PLACE_SLOTS}"),
             "place-01",
+            "destination-20",
+            "destination-card-019",
             "place--1",
             "place-+1",
             &format!("also-{MAX_HOME_ALSO}"),

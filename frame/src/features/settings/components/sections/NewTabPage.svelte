@@ -124,14 +124,13 @@
       bind:value={newTabBackground, chooseBackground}
       disabled={busy}
       options={[
-        { value: "sky", label: m.ntp_sky() },
         { value: "plain", label: m.ntp_plain() },
-        { value: "image", label: m.ntp_own_image() },
+        { value: "image", label: m.newtab_picture() },
       ]}
     />
   </SettingsRow>
   {#if ownImage}
-    <SettingsRow title={m.ntp_own_image()}>
+    <SettingsRow title={m.newtab_picture()}>
       <Button size="compact" disabled={busy} onclick={() => void importImage()}
         >{m.ntp_choose_image()}</Button
       >
@@ -152,7 +151,7 @@
   <SettingsRow
     settingId="ntp.wordmark"
     title={m.ntp_wordmark()}
-    description={m.ntp_wordmark_help()}
+    description={m.newtab_wordmark_help()}
   >
     <Switch
       label={m.ntp_wordmark()}
@@ -165,7 +164,7 @@
   <SettingsRow
     settingId="ntp.greeting"
     title={m.pref_ntp_greeting()}
-    description={m.pref_ntp_greeting_help()}
+    description={m.newtab_greeting_help()}
     ><Switch
       label={m.pref_ntp_greeting()}
       labelHidden
@@ -174,22 +173,7 @@
       onchange={(v) => set("ui.newtab-greeting", String(v))}
     /></SettingsRow
   >
-  <SettingsRow
-    settingId="ntp.personalize"
-    title={m.pref_ntp_personalize()}
-    description={m.pref_ntp_personalize_help()}
-    ><Switch
-      label={m.pref_ntp_personalize()}
-      labelHidden
-      checked={preferences.value("ui.newtab-name") === "true"}
-      disabled={busy || !greeting}
-      onchange={(v) => set("ui.newtab-name", String(v))}
-    /></SettingsRow
-  >
-  <SettingsRow
-    settingId="ntp.clock"
-    title={m.pref_ntp_clock()}
-    description={m.pref_ntp_clock_help()}
+  <SettingsRow settingId="ntp.clock" title={m.pref_ntp_clock()} description={m.newtab_clock_help()}
     ><Switch
       label={m.pref_ntp_clock()}
       labelHidden
@@ -253,7 +237,7 @@
 </SettingsGroup>
 
 <SettingsGroup title={m.ntp_reset()}>
-  <SettingsRow title={m.ntp_reset()} description={m.ntp_reset_help()}>
+  <SettingsRow title={m.ntp_reset()} description={m.newtab_reset_help()}>
     <Button size="compact" disabled={busy} onclick={() => void reset()}>{m.ntp_reset()}</Button>
   </SettingsRow>
 </SettingsGroup>

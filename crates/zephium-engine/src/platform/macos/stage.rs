@@ -403,6 +403,10 @@ pub struct StageIvars {
     pointer_cover: RefCell<Option<PointerCover>>,
     /// The pages, parked while a hidden sidebar's chrome is over them.
     under_chrome: RefCell<Option<Parked>>,
+    sidebar_raised: Cell<bool>,
+    surface: Cell<Option<zephium_core::ports::engine::ChromePurpose>>,
+    surface_chrome: RefCell<Option<Retained<NSView>>>,
+    sidebar_frame: Cell<Option<(f64, objc2_app_kit::NSAutoresizingMaskOptions)>>,
     covers: RefCell<HashMap<ItemId, PaintCover>>,
     indicator: RefCell<Option<Retained<NSView>>>,
     /// A drop target the pointer has reached but not yet rested on.
@@ -824,6 +828,20 @@ impl ContentStage {
             .max(1);
         self.ivars().content_update_epoch.set(epoch);
         self.ivars().desired_container_visible.set(visible);
+        if let Some(purpose) = self.ivars().surface.get() {
+            if !visible {
+                self.ivars().sidebar_frame.take();
+                self.raise_surface(None, purpose);
+            } else {
+                let chrome = self.ivars().surface_chrome.borrow().clone();
+                if let (Some(chrome), Some(parent)) = (chrome, unsafe { self.superview() }) {
+                    self.fit_surface(&chrome, &parent);
+                }
+            }
+        }
+        if !self.content_update_is_current(epoch) {
+            return Some(epoch);
+        }
         if !visible {
             // Native capture can disappear on hide/minimize without mouseUp.
             self.cancel_split_drag(false);
@@ -1124,25 +1142,98 @@ impl ContentStage {
         *self.ivars().pointer_cover.borrow_mut() = cover;
     }
 
+    pub(crate) fn screen_bounds(&self) -> Option<Rect> {
+        if self.isHidden() {
+            return None;
+        }
+        let window = self.window()?;
+        let frame = window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
+        Some(Rect::new(
+            frame.origin.x,
+            frame.origin.y + frame.size.height,
+            frame.size.width,
+            frame.size.height,
+        ))
+    }
+
+    pub(crate) fn raise_surface(
+        &self,
+        rect: Option<Rect>,
+        purpose: zephium_core::ports::engine::ChromePurpose,
+    ) -> bool {
+        if rect.is_none() && self.ivars().surface.get() != Some(purpose) {
+            return true;
+        }
+        if rect.is_some() && self.isHidden() {
+            return false;
+        }
+        if rect.is_some() && self.ivars().surface.get() == Some(purpose) {
+            return true;
+        }
+        let previous = self.ivars().surface.replace(rect.map(|_| purpose));
+        if self.stack_chrome(self.ivars().sidebar_raised.get() || rect.is_some()) {
+            true
+        } else {
+            self.ivars().surface.set(previous);
+            false
+        }
+    }
+
+    fn fit_surface(&self, chrome: &NSView, parent: &NSView) {
+        use objc2_app_kit::NSAutoresizingMaskOptions as Mask;
+        let mut frame = chrome.frame();
+        if self.ivars().surface.get().is_some() {
+            let width = parent.bounds().size.width;
+            if self.ivars().sidebar_frame.get().is_none()
+                || !chrome.autoresizingMask().contains(Mask::ViewWidthSizable)
+            {
+                self.ivars()
+                    .sidebar_frame
+                    .set(Some((frame.size.width, chrome.autoresizingMask())));
+            }
+            chrome.setAutoresizingMask(Mask::ViewWidthSizable | Mask::ViewHeightSizable);
+            if frame.size.width != width {
+                frame.size.width = width;
+                chrome.setFrame(frame);
+            }
+        } else if let Some((width, mask)) = self.ivars().sidebar_frame.take() {
+            chrome.setAutoresizingMask(mask);
+            frame.size.width = if mask.contains(Mask::ViewWidthSizable) {
+                parent.bounds().size.width
+            } else {
+                width
+            };
+            chrome.setFrame(frame);
+        }
+    }
+
     /// Stacks the chrome over this stage while a hidden sidebar is shown, or
     /// back beneath it. The views are reordered where they are, never taken
     /// out of the window, so no page sees itself leave it; and the pages stop
     /// setting the cursor while the chrome is over them.
     pub fn raise_chrome(&self, raised: bool) {
+        self.ivars().sidebar_raised.set(raised);
+        self.stack_chrome(raised || self.ivars().surface.get().is_some());
+    }
+
+    fn stack_chrome(&self, raised: bool) -> bool {
         // SAFETY: retained parent access on the AppKit main thread.
         let Some(parent) = (unsafe { self.superview() }) else {
-            return;
+            return false;
         };
         let mut order: Vec<Retained<NSView>> = parent.subviews().to_vec();
         let Some(chrome) = order
             .iter()
             .position(|view| view.downcast_ref::<wry::WryWebView>().is_some())
         else {
-            return;
+            return false;
         };
         let Some(stage) = order.iter().position(|view| std::ptr::eq(&**view, &**self)) else {
-            return;
+            return false;
         };
+        self.fit_surface(&order[chrome], &parent);
+        *self.ivars().surface_chrome.borrow_mut() =
+            self.ivars().surface.get().map(|_| order[chrome].clone());
         if (chrome > stage) != raised {
             let view = order.remove(chrome);
             let stage = order
@@ -1184,6 +1275,7 @@ impl ContentStage {
         });
         drop(self.ivars().under_chrome.replace(parked));
         self.sync_pointer_cover();
+        true
     }
 
     fn sync_pointer_cover(&self) {

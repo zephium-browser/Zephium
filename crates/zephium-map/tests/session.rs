@@ -23,6 +23,7 @@ fn doc(url: &str, markup: &str) -> Doc {
 fn cfg() -> Config {
     Config {
         session_id: 42,
+        destinations: false,
         now: 100,
         concurrent: 1,
         host_concurrent: 1,
@@ -64,6 +65,9 @@ fn name(e: &Effect) -> String {
             )
         ),
         Effect::Emit { event, .. } => match event {
+            MapEvent::Destinations { .. } => "destinations",
+            MapEvent::Glance { .. } => "glance",
+            MapEvent::GlanceFailed { .. } => "glance_failed",
             MapEvent::Kind { kind: _, .. } => "kind",
             MapEvent::FirstLayer { layer: _, .. } => "layer",
             MapEvent::Place { complete: true, .. } => "complete",
@@ -2191,6 +2195,10 @@ fn total_bytes_stops_new_reads_at_the_boundary_and_preserves_focus_order() {
         |_| None,
     );
     assert_eq!(above.stats.phases[&Phase::Section].started, 2);
+    assert_eq!(
+        above.stats.phases.values().map(|p| p.bytes).sum::<u64>(),
+        boundary + 1
+    );
     let zero = run(
         Config {
             total_bytes: 0,
@@ -2200,15 +2208,15 @@ fn total_bytes_stops_new_reads_at_the_boundary_and_preserves_focus_order() {
         RESULT,
         |_| None,
     );
-    assert_eq!(zero.stats.phases[&Phase::Entry].completed, 1);
-    assert_eq!(zero.stats.phases[&Phase::Robots].completed, 1);
-    for phase in [Phase::Section, Phase::Llms, Phase::Sitemap] {
-        assert_eq!(zero.stats.phases[&phase].started, 0);
-    }
+    assert!(zero
+        .stats
+        .phases
+        .iter()
+        .all(|(phase, counts)| *phase == Phase::Results || counts.started == 0));
 }
 
 #[test]
-fn reads_already_in_flight_finish_after_the_total_byte_limit() {
+fn in_flight_reads_reserve_the_remaining_byte_budget() {
     let result = run(
         Config {
             total_bytes: NAV.len() as u64 + 1,
@@ -2220,7 +2228,7 @@ fn reads_already_in_flight_finish_after_the_total_byte_limit() {
         RESULT,
         |_| None,
     );
-    assert_eq!(result.stats.phases[&Phase::Section].completed, 2);
+    assert_eq!(result.stats.phases[&Phase::Section].completed, 1);
     assert_eq!(result.stats.phases[&Phase::Llms].started, 0);
     assert!(result.stats.budgets.contains(&Budget::TotalBytes));
 }
@@ -2270,10 +2278,13 @@ fn a_passage_read_observes_the_decoded_size_of_robots() {
 }
 
 #[test]
-fn unusable_bodies_still_spend_the_default_six_mib() {
-    assert_eq!(cfg().total_bytes, MAX_TOTAL_BYTES);
-    let mut remaining = MAX_TOTAL_BYTES as usize - NAV.len();
-    let result = run(cfg(), "acme news", RESULT, |effect| {
+fn unusable_bodies_still_spend_the_byte_budget() {
+    let config = Config {
+        total_bytes: 6 * 1024 * 1024,
+        ..cfg()
+    };
+    let mut remaining = config.total_bytes as usize - NAV.len();
+    let result = run(config, "acme news", RESULT, |effect| {
         if let Effect::Fetch { id, url, .. } = effect {
             if matches!(url.path(), "/news" | "/pricing") {
                 let bytes = remaining.min(MAX_HTML_BYTES);
@@ -2418,4 +2429,322 @@ fn asked_probes_one_affine_section_and_focuses_only_observed_content() {
             assert_eq!(p.focus.as_ref(), Some(&found.id));
         }
     }
+}
+
+#[test]
+fn top_up_uses_only_the_configured_engine_and_settles_even_on_failure() {
+    use zephium_core::search::SearchEngine::*;
+    for (engine, offset) in [
+        (Google, Some(("start", "10"))),
+        (Bing, Some(("first", "11"))),
+        (Brave, Some(("offset", "1"))),
+        (DuckDuckGo, Some(("s", "30"))),
+        (Custom, None),
+    ] {
+        let cfg = Config {
+            engine,
+            custom_template: "https://search.example.org/?q={searchTerms}".into(),
+            ..Default::default()
+        };
+        let (mut s, start) = Session::start(cfg, "best walking routes").unwrap();
+        let Effect::LoadResults { id, url } = &start[1] else {
+            panic!()
+        };
+        let html=format!("{RESULT}<form action='https://foreign.com/steal'><input type='hidden' name='s' value='30'></form>");
+        let effects = s.handle(Input::Results {
+            id: *id,
+            result: Ok(doc(url.as_str(), &html)),
+        });
+        let next = effects.iter().find_map(|e| match e {
+            Effect::LoadResults { id, url } => Some((*id, url)),
+            _ => None,
+        });
+        assert!(effects.iter().any(|e|matches!(e,Effect::Emit{event:MapEvent::Destinations{list,more},..} if !list.is_empty() && *more==offset.is_some())));
+        if let Some((k, v)) = offset {
+            let (id, next) = next.unwrap();
+            if engine == DuckDuckGo {
+                assert_eq!(next.host_str(), Some("html.duckduckgo.com"));
+                assert_eq!(next.path(), "/html/");
+            } else {
+                assert_eq!(next.origin(), url.origin());
+            }
+            assert!(next
+                .query_pairs()
+                .any(|(key, value)| key == k && value == v));
+            for ok in [false, true] {
+                let effects = s.handle(Input::Results {
+                    id,
+                    result: if ok {
+                        Ok(doc(url.as_str(), RESULT))
+                    } else {
+                        Err(Failure::Timeout)
+                    },
+                });
+                if ok {
+                    assert!(effects.is_empty());
+                } else {
+                    assert!(effects.iter().any(|e| matches!(
+                        e,
+                        Effect::Emit {
+                            event: MapEvent::Destinations { more: false, .. },
+                            ..
+                        }
+                    )));
+                }
+                assert!(!effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::LoadResults { .. })));
+            }
+        } else {
+            assert!(next.is_none());
+        }
+    }
+}
+
+#[test]
+fn top_up_appends_new_ids_without_restarting_glances() {
+    let cfg = Config {
+        engine: zephium_core::search::SearchEngine::Google,
+        ..Config::default()
+    };
+    let (mut s, start) = Session::start(cfg, "best walking routes").unwrap();
+    let Effect::LoadResults { id, url } = &start[1] else {
+        panic!()
+    };
+    let effects = s.handle(Input::Results {
+        id: *id,
+        result: Ok(doc(url.as_str(), RESULT)),
+    });
+    let (id, next) = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::LoadResults { id, url } => Some((*id, url)),
+            _ => None,
+        })
+        .unwrap();
+    let first = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Emit {
+                event: MapEvent::Destinations { list, .. },
+                ..
+            } => Some(list),
+            _ => None,
+        })
+        .unwrap();
+    let page = RESULT.replace("acme.com", "newplace.net");
+    let effects = s.handle(Input::Results {
+        id,
+        result: Ok(doc(next.as_str(), &page)),
+    });
+    let list = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Emit {
+                event: MapEvent::Destinations { list, more: false },
+                ..
+            } => Some(list),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(list.len(), first.len() + 1);
+    assert_eq!(list[0].id, first[0].id);
+    assert_eq!(list.last().unwrap().rank, first.len() as u8);
+}
+
+#[test]
+fn backoff_stops_dispatch_to_that_host_and_a_truncated_glance_still_settles() {
+    let html="<main><article><h2><a href='https://one.net/a'>First</a></h2></article><article><h2><a href='https://one.net/b'>Second</a></h2></article><article><h2><a href='https://two.org/c'>Third</a></h2></article></main>";
+    let cfg = Config {
+        destinations: true,
+        ..cfg()
+    };
+    let (mut s, begin) = Session::start(cfg, "best walking routes").unwrap();
+    let mut queue: VecDeque<_> = begin.into();
+    let mut calls = Vec::new();
+    let mut failed = Vec::new();
+    let mut success = 0;
+    while let Some(e) = queue.pop_front() {
+        let id = e.id();
+        let input = match e {
+            Effect::LoadResults { url, .. } => Input::Results {
+                id,
+                result: Ok(doc(url.as_str(), html)),
+            },
+            Effect::Fetch { url, max_bytes, .. } => {
+                calls.push((url.host_str().unwrap().to_owned(), url.path().to_owned()));
+                if url.path() == "/robots.txt" {
+                    Input::Fetch {
+                        id,
+                        result: Err(Failure::Missing),
+                    }
+                } else if url.host_str() == Some("one.net") {
+                    Input::Fetch {
+                        id,
+                        result: Err(Failure::Backoff),
+                    }
+                } else {
+                    assert_eq!(max_bytes, MAX_GLANCE_BYTES as u32);
+                    Input::Fetch{id,result:Ok(FetchResult{final_url:url,content_type:"text/html".into(),charset:None,
+                        bytes:b"<title>Walks</title><meta name='description' content='A quiet path by the river'>".to_vec(),truncated:true})}
+                }
+            }
+            Effect::Emit {
+                event: MapEvent::GlanceFailed { id, failure },
+                ..
+            } => {
+                assert_eq!(failure, Failure::Backoff);
+                failed.push(id);
+                continue;
+            }
+            Effect::Emit {
+                event: MapEvent::Glance { .. },
+                ..
+            } => {
+                success += 1;
+                continue;
+            }
+            Effect::Emit {
+                event: MapEvent::End { stats, .. },
+                ..
+            } => {
+                assert_eq!(
+                    (
+                        stats.destination.destinations,
+                        stats.destination.glance_success,
+                        stats.destination.declared_pictures
+                    ),
+                    (3, 1, 0)
+                );
+                continue;
+            }
+            Effect::Emit { .. } => continue,
+            _ => panic!("unexpected destination work"),
+        };
+        queue.extend(s.handle(input));
+    }
+    assert_eq!(success, 1);
+    assert_eq!(failed.len(), 2);
+    assert_ne!(failed[0], failed[1]);
+    assert_eq!(
+        calls.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
+        ["/robots.txt", "/robots.txt", "/a", "/c"]
+    );
+}
+
+#[test]
+fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
+    use std::sync::Arc;
+    use zephium_map::{
+        destinations::DestinationId,
+        glance::{glance_at, Glance},
+        robots::Robots,
+    };
+    struct Cache(u64);
+    impl DestinationCache for Cache {
+        fn robots(&self, _: &str) -> Option<(u64, Robots)> {
+            Some((self.0, Robots::unavailable(true)))
+        }
+        fn glance(&self, _: &DestinationId) -> Option<(u64, Glance)> {
+            Some((
+                self.0,
+                glance_at(
+                    &doc(
+                        "https://one.net",
+                        "<title>Cached</title><meta name=description content='Local text'>",
+                    ),
+                    self.0,
+                ),
+            ))
+        }
+        fn remember_robots(&self, _: &str, _: u64, _: &Robots) {}
+        fn remember_glance(&self, _: &DestinationId, _: u64, _: &Glance) {}
+    }
+    for age in [0, MEMO_TTL - 1, MEMO_TTL, 7 * MEMO_TTL - 1, 7 * MEMO_TTL] {
+        let cfg = Config {
+            destinations: true,
+            now: 100 + age,
+            ..cfg()
+        };
+        let (mut session, start) = Session::start(cfg, "best walking routes").unwrap();
+        session.set_destination_cache(Some(Arc::new(Cache(100))));
+        let effects = session.handle(Input::Results {
+            id: start[1].id(),
+            result: Ok(doc(ENGINE, RESULT)),
+        });
+        assert_eq!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::Emit {
+                    event: MapEvent::Glance { .. },
+                    ..
+                }
+            )),
+            age < 7 * MEMO_TTL
+        );
+        assert_eq!(
+            effects.iter().any(|e| matches!(e, Effect::Fetch { .. })),
+            age >= MEMO_TTL
+        );
+        if age < MEMO_TTL {
+            assert!(
+                matches!(effects.last(),Some(Effect::Emit{event:MapEvent::End{stats,..},..}) if stats.destination.glance_success==1)
+            );
+        }
+    }
+}
+
+#[test]
+fn top_eight_robots_and_glances_precede_lead_and_lower_destinations() {
+    let mut html = String::from(
+        "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>",
+    );
+    for i in 1..12 {
+        html.push_str(&format!(
+            "<article><h2><a href='https://journal{i}.net/story'>Source {i}</a></h2></article>"
+        ));
+    }
+    html.push_str("</main>");
+    let mut phases = Vec::new();
+    let result = run(
+        Config {
+            destinations: true,
+            ..Config::default()
+        },
+        "acme news",
+        &html,
+        |effect| {
+            let Effect::Fetch { url, max_bytes, .. } = effect else {
+                return None;
+            };
+            let host = url.host_str().unwrap();
+            let index = host
+                .strip_prefix("journal")
+                .and_then(|s| s.strip_suffix(".net"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            if matches!(
+                url.path(),
+                "/llms.txt" | "/sitemap.xml" | "/sitemap_index.xml"
+            ) {
+                return None;
+            }
+            let phase = if index >= 8 {
+                3
+            } else if url.path() == "/robots.txt" {
+                0
+            } else if *max_bytes as usize == MAX_GLANCE_BYTES {
+                1
+            } else {
+                2
+            };
+            phases.push(phase);
+            None
+        },
+    );
+    assert_eq!(result.stats.destination.destinations, 12);
+    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 8);
+    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 8);
+    assert!(phases.contains(&2) && phases.contains(&3));
+    assert!(phases.is_sorted(), "{phases:?}");
 }

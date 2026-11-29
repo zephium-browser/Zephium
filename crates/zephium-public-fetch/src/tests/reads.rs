@@ -86,12 +86,20 @@ async fn a_page_is_read_with_its_shape_and_timings() {
 async fn every_request_carries_only_the_fixed_product_identity() {
     let server = Server::start(|_| ok("text/plain", b"User-agent: *\n"));
     let (reader, _) = reader();
-    for expect in [Expect::Html, Expect::Xml, Expect::Text] {
-        let _ = reader
-            .read(request(server.url("/robots.txt"), expect))
-            .await;
+    let session = reader.session().with_map_budget(14 * 1024 * 1024);
+    for (path, expect) in [
+        ("/glance", Expect::Html),
+        ("/robots.txt", Expect::Text),
+        ("/sitemap", Expect::Xml),
+        ("/photo", Expect::Raster),
+        ("/article", Expect::Html),
+        ("/article/image", Expect::Raster),
+    ] {
+        let _ = session.read(request(server.url(path), expect)).await;
     }
-    for seen in server.seen() {
+    let seen = server.seen();
+    assert_eq!(seen.len(), 6);
+    for seen in seen {
         let mut names: Vec<&str> = seen.headers.iter().map(|(name, _)| name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -1141,4 +1149,22 @@ async fn cross_host_redirect_releases_global_capacity_before_waiting() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn map_backoff_stops_only_the_responding_host_in_this_session() {
+    for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+        let server = Server::start(move |_| Reply::Keep(response(status, &[], b"")));
+        let (reader, _) = reader();
+        let session = reader.session().with_map_budget(1024 * 1024);
+        for path in ["/first", "/again"] {
+            assert!(matches!(
+                session.read(html(server.url(path))).await,
+                Err(ReadRefusal::Status(StatusRefusal::RateLimited))
+            ));
+        }
+        assert_eq!(server.seen().len(), 1);
+        let _ = reader.read(html(server.url("/new"))).await;
+        assert_eq!(server.seen().len(), 2);
+    }
 }

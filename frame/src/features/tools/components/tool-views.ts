@@ -1,6 +1,9 @@
-import type { ToolKind } from "$shared/ipc/bindings";
+import type { ToolKind } from "$session/tools.svelte";
+import type { ToolHostProps } from "$session/tool-drafts.svelte";
 import * as m from "$shared/i18n/messages";
 import {
+  InboxIcon,
+  UserCircleIcon,
   Note01Icon,
   CheckListIcon,
   HourglassIcon,
@@ -9,6 +12,10 @@ import {
   Bookmark02Icon,
   BubbleChatIcon,
 } from "@hugeicons/core-free-icons";
+
+/** What a view in the panel is given; Account and Inbox keep no drafts of their own. */
+export type PanelHostProps = Omit<ToolHostProps, "tool"> & { tool: ToolKind };
+
 export const tools = {
   notes: {
     title: m.tool_notes,
@@ -58,5 +65,19 @@ export const tools = {
     empty: m.tool_time_empty,
     icon: HourglassIcon,
     load: () => import("./previews/TimeView.svelte"),
+  },
+  account: {
+    title: m.account_menu,
+    description: m.account_panel_signed_out_line,
+    empty: m.account_menu,
+    icon: UserCircleIcon,
+    load: () => import("./previews/AccountView.svelte"),
+  },
+  inbox: {
+    title: m.tool_inbox,
+    description: m.tool_inbox_empty_help,
+    empty: m.tool_inbox_empty,
+    icon: InboxIcon,
+    load: () => import("./previews/InboxView.svelte"),
   },
 } satisfies Record<ToolKind, unknown>;

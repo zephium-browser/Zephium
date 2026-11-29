@@ -26,6 +26,7 @@
   import * as shapeMorph from "../lib/shape-morph";
   import { duration, reducedMotion } from "$shared/lib/motion";
   import SidebarResizeHandle from "./SidebarResizeHandle.svelte";
+  import ToolPanel from "./ToolPanel.svelte";
 
   let {
     settingsNavigation,
@@ -41,44 +42,12 @@
   let settings = $derived(browserPage.currentPage() === "settings");
   let tool = $derived(tools.activeTool());
   let navigating = $derived(settings);
-  let paneled = $derived(settings || tool !== null);
-  // Escape leaves a field typed in first, then the tool; whatever is open
-  // inside the tool (a menu, a sheet) takes it before either.
-  function escape(event: KeyboardEvent) {
-    if (
-      event.key !== "Escape" ||
-      event.defaultPrevented ||
-      event.isComposing ||
-      fullColumnShown() ||
-      tool === null
-    )
-      return;
-    if (
-      !aside ||
-      aside.querySelector(
-        '.sidebar-tool-panel [data-open="true"], .ui-disclosure-panel[data-open="true"]',
-      )
-    )
-      return;
-    const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      aside.contains(active) &&
-      (active.isContentEditable ||
-        active instanceof HTMLInputElement ||
-        active instanceof HTMLTextAreaElement)
-    ) {
-      event.preventDefault();
-      active.blur();
-      return;
-    }
-    event.preventDefault();
-    tools.close();
-  }
+  let paneled = $derived(settings);
   // A tool in full keeps the column as Work does, as the rail beside it;
   // put away, the column stays put away.
   let railed = $derived(!fullColumnShown() && browserPage.toolPage() && !isHidden());
-  let compact = $derived(!fullColumnShown() && (railed || tool !== null || isCompact()));
+  // A tool floats beside the column; it never turns the column into a rail.
+  let compact = $derived(!fullColumnShown() && (railed || isCompact()));
   // Work's rail and Settings' sections want the column in view; a tool opened
   // while the column is put away comes out on the card instead.
   $effect(() => {
@@ -303,7 +272,7 @@
     const openPanel = !!aside.querySelector(
       '.ui-disclosure-panel[data-open="true"], .capture[data-open="true"]',
     );
-    return focused || openPanel || toolWaiting;
+    return focused || openPanel || tool !== null;
   };
   function release() {
     clearTimeout(linger);
@@ -344,16 +313,12 @@
     window.addEventListener("zephium:sidebar-edge", edge);
     return () => window.removeEventListener("zephium:sidebar-edge", edge);
   });
-  // A tool opened while the column is put away comes out on the card, and
-  // from then on the card keeps its own rules: it stays while the pointer is
-  // on it or something in it is being typed in, and goes when they leave.
-  // Opened from the keyboard, it waits for the pointer's first visit.
-  let toolWaiting = false;
+  // A tool opened while the column is put away brings the card out, and the
+  // card stays beside the panel for as long as the panel is open.
   $effect(() => {
     const open = tool !== null;
     if (!away) return;
     untrack(() => {
-      toolWaiting = open && !pointerIn;
       if (open) peek();
       else if (peeking && !pointerIn && !atEdge) release();
     });
@@ -467,7 +432,7 @@
     tabs.homeOn() && !!tabs.activeTab()?.home && browserPage.currentPage() === null,
   );
   // Icons only, as the person's own width, offers the way back to the full side.
-  let chosenCompact = $derived(isCompact() && !railed && tool === null && !fullColumnShown());
+  let chosenCompact = $derived(isCompact() && !railed && !fullColumnShown());
 
   // Dispatch runs untracked and behind a sequence guard. Handlers read the
   // state they mutate (the sidebar shape, the tab projection), so a tracked
@@ -481,7 +446,6 @@
   let pointerIn = $state(false);
   function entered() {
     pointerIn = true;
-    toolWaiting = false;
     // Back on the card as it leaves, it comes back.
     if (away && !peeking && lowered !== undefined) peek();
     else if (away) clearTimeout(linger);
@@ -525,8 +489,6 @@
   }
 </script>
 
-<svelte:window onkeydown={escape} />
-
 <aside
   bind:this={aside}
   data-hidden={away || undefined}
@@ -565,15 +527,10 @@
   }}
   class="browser-sidebar relative flex shrink-0 flex-col text-text select-none"
 >
-  {#if !navigating && !railed && tool === null}<SidebarResizeHandle
-      {width}
-      disabled={reshaping}
-    />{/if}
-  <!-- Settings runs the column's full height under the lights' row. A tool
-       keeps the window's row across the rail and its panel. -->
+  {#if !navigating && !railed}<SidebarResizeHandle {width} disabled={reshaping} />{/if}
+  <!-- Settings runs the column's full height under the lights' row. -->
   {#if !settings}<SidebarHeader
       compact={headerCompact}
-      launcher={tool !== null && !fullColumnShown()}
       ontoggle={toggleShape}
       pageControls={!railed && !deskInFront}
       search={!railed}
@@ -590,23 +547,20 @@
           {@render settingsNavigation()}
         </div>
       </div>
-    {:else}{#key compact}<div
-          class="sidebar-browser-column"
-          class:sidebar-tool-rail={tool !== null && !fullColumnShown()}
-        >
+    {:else}{#key compact}<div class="sidebar-browser-column">
           {@render browserBody(compact)}
           {@render dock(compact)}
-        </div>{/key}
-      {#if tool !== null}{#key tool}<div
-            class="sidebar-tool-host sidebar-tool-panel"
-            data-sheet={tool}
-            hidden={fullColumnShown()}
-            inert={fullColumnShown()}
-          >
-            {@render toolPanel(tool)}
-          </div>{/key}{/if}{/if}
+        </div>{/key}{/if}
   </div>
 </aside>
+<!-- Tools float beside the column, over the main view, which never moves for them. -->
+{#if !settings}<ToolPanel
+    anchor={aside}
+    {away}
+    columnWidth={width}
+    overPage={browserPage.currentPage() === null && !!tabs.activeTab()?.url && !deskInFront}
+    children={toolPanel}
+  />{/if}
 
 <style>
   /* A panel open in the column (the space switcher, the tray on the address,

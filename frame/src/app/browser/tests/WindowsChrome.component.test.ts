@@ -42,18 +42,13 @@ test("acrylic retains its color wash through the transparent material reset", ()
   expect(getComputedStyle(document.body).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 });
 
-test("the Windows tool rail puts mode above search without reserving a page title band", async () => {
+test("the Windows Settings rail keeps search at the top without reserving a page title band", async () => {
   await surface.init();
   await tabs.init();
-  tools.open("downloads");
+  void surface.open("settings");
   const screen = await render(Shell);
-  const browse = screen.getByRole("button", { name: "Browse", exact: true });
   const search = screen.getByRole("button", { name: "Search or enter an address", exact: true });
-  await expect.element(browse).toBeVisible();
   await expect.element(search).toBeVisible();
-  const modeRect = browse.element().getBoundingClientRect();
-  const searchRect = search.element().getBoundingClientRect();
-  expect(modeRect.bottom).toBeLessThanOrEqual(searchRect.top);
   expect(screen.container.querySelector(".title-band")).toBeNull();
   const stage = screen.container.querySelector(".stage-column")!;
   expect(stage.getBoundingClientRect().top).toBe(8);

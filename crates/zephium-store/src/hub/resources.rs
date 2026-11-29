@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 mod migration;
-pub(crate) use migration::rewrite_task_bodies_v49;
+pub(crate) use migration::rewrite_task_bodies_v50;
 #[path = "resources/task_query.rs"]
 mod task_query;
 use zephium_core::ids::{ProfileId, ResourceId};

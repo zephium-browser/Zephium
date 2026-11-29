@@ -63,6 +63,7 @@ impl AgentChanges {
 #[derive(Default)]
 pub(super) struct Desks {
     active: Option<(ProfileId, SpaceId, WorkEnvironmentId)>,
+    closing: Option<(ItemId, TabDesk, Option<ItemId>)>,
     verified: HashMap<ProfileId, VerifiedDesks>,
     searches: HashMap<SearchId, WorkEnvironmentId>,
     failed: HashSet<SearchId>,
@@ -286,7 +287,7 @@ impl Shell {
         )
     }
 
-    fn desk_select(
+    pub(super) fn desk_select(
         &mut self,
         profile: ProfileId,
         space: SpaceId,
@@ -431,7 +432,9 @@ impl Shell {
                 results_seen: false,
                 pages: Vec::new(),
             };
-            if matches!(stored.kind, SearchKind::Other | SearchKind::Address) {
+            if stored.kind == SearchKind::Address
+                || (stored.kind == SearchKind::Other && stored.body.as_str() == PLAIN_BODY)
+            {
                 if stored.kind == SearchKind::Other {
                     search.results_url = search
                         .engine
@@ -441,7 +444,7 @@ impl Shell {
                 if stored.body.as_str() != PLAIN_BODY {
                     self.home.desks.failed.insert(search.id);
                 }
-            } else if matches!(stored.kind, SearchKind::Place | SearchKind::Compare) {
+            } else {
                 let map = MapId(self.home.next());
                 if self.home.maps.as_ref().is_some_and(|maps| {
                     maps.restore(MapRestore {
@@ -1209,6 +1212,117 @@ impl Shell {
                     note: Ok(false),
                 },
             ),
+            Intent::KeepDestination { search, id } => {
+                let search = SearchId::parse(&search).ok_or(WorkError::Invalid)?;
+                let desk = self
+                    .home_desk_for_search(search)
+                    .ok_or(WorkError::NotFound)?;
+                self.desk_canvas_scope(desk)?;
+                let (url, title, host, rank) = self
+                    .home
+                    .services
+                    .as_ref()
+                    .and_then(|s| (s.destination)(search, &id))
+                    .ok_or(WorkError::NotFound)?;
+                let page_id = DeskPageId::from(u128::from_be_bytes({
+                    use sha2::{Digest, Sha256};
+                    let mut hash = Sha256::new();
+                    hash.update(desk.bytes());
+                    hash.update(search.0.to_be_bytes());
+                    hash.update(id.as_bytes());
+                    let digest = hash.finalize();
+                    let mut bytes = [0; 16];
+                    bytes.copy_from_slice(&digest[..16]);
+                    bytes
+                }));
+                let contents = self.desk_contents(profile, space, desk)?;
+                if !contents.pages.iter().any(|p| p.id == page_id) {
+                    let now = super::tabs::unix_millis().unwrap_or(0);
+                    let page = DeskPage {
+                        id: page_id,
+                        search: None,
+                        parent: None,
+                        agent: None,
+                        row: None,
+                        tab: None,
+                        url: url.into(),
+                        title,
+                        host,
+                        opened_ms: now,
+                        closed_ms: Some(now),
+                    };
+                    if !matches!(
+                        self.desk_call(
+                            profile,
+                            DeskCall::PageSave {
+                                environment: desk,
+                                page
+                            }
+                        )?,
+                        DeskReply::Saved
+                    ) {
+                        return Err(WorkError::Unavailable);
+                    }
+                }
+                let node = DeskPictureNode::Row {
+                    search,
+                    slot: 0,
+                    entry: format!("destination-{rank}"),
+                };
+                if let Some(picture) = contents.pictures.iter().find(|p| p.node == node) {
+                    let (_, bytes) = self
+                        .desk_read_picture(profile, desk, picture.name.clone())
+                        .ok_or(WorkError::Unavailable)?;
+                    if !self.desk_put_picture(
+                        profile,
+                        desk,
+                        DeskPictureNode::Page { page: page_id },
+                        bytes,
+                    ) {
+                        return Err(WorkError::Unavailable);
+                    }
+                }
+                let DeskReply::Canvas(canvas) =
+                    self.desk_call(profile, DeskCall::Canvas { id: desk, space })?
+                else {
+                    return Err(WorkError::Unavailable);
+                };
+                if canvas
+                    .pages
+                    .iter()
+                    .any(|p| p.page == page_id && p.placement.is_none())
+                {
+                    let origin = canvas
+                        .searches
+                        .iter()
+                        .find(|s| s.search == search)
+                        .and_then(|s| s.placement);
+                    let x = origin.map_or(0, |p| p.x).saturating_add(420);
+                    let y = origin
+                        .map_or(0, |p| p.y)
+                        .saturating_add(i32::from(rank) * 180);
+                    self.desk_canvas_write(
+                        profile,
+                        space,
+                        DeskCall::CanvasView {
+                            id: desk,
+                            space,
+                            expected: canvas.view_revision,
+                            edit: DeskViewChange::Place {
+                                changes: vec![zephium_core::work::desk::DeskPlacementChange {
+                                    thing: zephium_core::work::desk::DeskThingRef::Page {
+                                        page: page_id,
+                                    },
+                                    x,
+                                    y,
+                                }],
+                            },
+                        },
+                    )?;
+                }
+                self.home_changed(profile, space);
+                Ok(Response::Applied)
+            }
             Intent::OpenPage { desk, page } => self.desk_open_page(profile, space, desk, page),
         }
     }
@@ -1803,7 +1917,56 @@ impl Shell {
         record
     }
 
+    pub(super) fn desk_return_after_close(&mut self, tab: ItemId) -> Option<Vec<Effect>> {
+        let (closed, binding, opener) = self.home.desks.closing.take()?;
+        let window = self.windows.focused()?;
+        if closed != tab
+            || !self.home_on()
+            || (binding.profile, binding.space) != (window.profile, window.space)
+        {
+            return None;
+        }
+        if let Some(opener) = opener.filter(|opener| {
+            self.desk_current_binding(*opener)
+                .is_some_and(|b| b.desk == binding.desk)
+        }) {
+            return Some(self.focus_tab(opener));
+        }
+        self.desk_select(binding.profile, binding.space, binding.desk)
+            .ok()?;
+        self.show_home()
+    }
     pub(super) fn desk_leave_tab(&mut self, tab: ItemId) {
+        if self.home_on()
+            && self
+                .windows
+                .focused()
+                .is_some_and(|w| w.active == Some(tab))
+        {
+            self.home.desks.closing = self.desk_current_binding(tab).and_then(|binding| {
+                let parent = self.desk_binding(tab)?.page.parent;
+                let opener = parent.and_then(|page| {
+                    self.home
+                        .desks
+                        .verified
+                        .get(&binding.profile)?
+                        .tabs
+                        .iter()
+                        .find(|(_, b)| b.desk == binding.desk && b.page == page)
+                        .map(|(t, _)| *t)
+                });
+                Some((tab, binding, opener))
+            });
+        }
+        if let Some((store, profile)) = self
+            .tab_previews
+            .store
+            .as_ref()
+            .zip(self.profile_of_item(tab))
+            .filter(|(_, profile)| !self.incognito_profile(*profile))
+        {
+            store.forget_tab_preview(profile, tab);
+        }
         let eligible = self
             .items
             .tab(tab)
@@ -2141,6 +2304,75 @@ mod visibility_tests {
     use crate::home::MapKind;
     use crate::shell::tests::home::home_shell;
     use zephium_core::work::DeskPageId;
+
+    #[test]
+    fn a_kept_destination_is_independent_and_back_returns_without_closing_its_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(zephium_store::SqliteStore::open(dir.path()).unwrap());
+        let (mut shell, _, maps, _) = home_shell(Ok(MapKind::Place));
+        shell.store = store.clone();
+        shell.publish_current_session();
+        assert!(shell.store.flush());
+        let search = SearchId(101);
+        let id = "0123456789abcdef";
+        let url = url::Url::parse("https://example.org/guide").unwrap();
+        let target = url.clone();
+        let attachment = crate::home::HomeMapsAttachment::with_cache(
+            maps,
+            |_, _, _| {},
+            &store,
+            |_| Ok(SearchKind::Other),
+            move |s, d| {
+                (s == search && d == id)
+                    .then(|| (target.clone(), "Guide".into(), "example.org".into(), 1))
+            },
+        );
+        shell.handle(Command::Home(Box::new(HomeCommand::Attach(attachment))));
+        let w = shell.windows.focused().unwrap();
+        let (profile, space, home) = (w.profile, w.space, w.active.unwrap());
+        let desk = shell.desk_create(profile, space, "Reading".into()).unwrap();
+        shell.home.searches.record(Search {
+            id: search,
+            text: "guide".into(),
+            at_ms: 123,
+            kind: SearchKind::Other,
+            engine: Default::default(),
+            profile,
+            space,
+            map: Some(MapId(1)),
+            results: None,
+            results_url: None,
+            results_seen: false,
+            pages: vec![],
+        });
+        shell.desk_save_new_search(search, true).unwrap();
+        let intent = |id: &str| DeskIntentV1::KeepDestination {
+            search: search.to_string(),
+            id: id.into(),
+        };
+        assert!(matches!(
+            shell.desk_intent(intent("ffffffffffffffff")),
+            DeskResponseV1::Error { .. }
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                shell.desk_intent(intent(id)),
+                DeskResponseV1::Applied
+            ));
+        }
+        let record = shell.desk_contents(profile, space, desk).unwrap();
+        assert_eq!(record.pages.len(), 1);
+        let page = &record.pages[0];
+        assert!(page.search.is_none());
+        assert_eq!(page.url, url.as_str());
+        assert!(shell.back_to_desk_at_history_start(home).is_none());
+        shell.desk_open_page(profile, space, desk, page.id).unwrap();
+        let tab = shell.windows.focused().unwrap().active.unwrap();
+        assert_ne!(tab, home);
+        assert!(shell.back_to_desk_at_history_start(tab).is_some());
+        assert_eq!(shell.windows.focused().unwrap().active, Some(home));
+        assert!(shell.items.tab(tab).is_some());
+    }
 
     #[test]
     fn a_tab_has_sidebar_membership_only_with_a_known_selection_and_binding() {

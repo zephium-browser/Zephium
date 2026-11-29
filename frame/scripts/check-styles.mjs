@@ -21,6 +21,7 @@ for (const file of files) {
         "--shadow-overlay",
         "--shadow-sheet",
         "--shadow-float",
+        "--shadow-panel",
         "--shadow-thumb",
         "--shadow-thumb-grab",
       ].includes(prop)

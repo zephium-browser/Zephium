@@ -232,18 +232,17 @@ export const fields = {
     section: "newtab",
     label: m.ntp_background,
     description: m.ntp_background_help,
-    initial: "sky",
+    initial: "plain",
     options: [
-      { value: "sky", label: m.ntp_sky },
       { value: "plain", label: m.ntp_plain },
-      { value: "image", label: m.ntp_own_image },
+      { value: "image", label: m.newtab_picture },
     ],
   },
   "ntp.dim": { section: "newtab", label: m.ntp_dim, description: m.ntp_dim_help, initial: false },
   "ntp.wordmark": {
     section: "newtab",
     label: m.ntp_wordmark,
-    description: m.ntp_wordmark_help,
+    description: m.newtab_wordmark_help,
     initial: true,
   },
   "ntp.trackers": {
@@ -261,19 +260,13 @@ export const fields = {
   "ntp.greeting": {
     section: "newtab",
     label: m.pref_ntp_greeting,
-    description: m.pref_ntp_greeting_help,
+    description: m.newtab_greeting_help,
     initial: true,
-  },
-  "ntp.personalize": {
-    section: "newtab",
-    label: m.pref_ntp_personalize,
-    description: m.pref_ntp_personalize_help,
-    initial: false,
   },
   "ntp.clock": {
     section: "newtab",
     label: m.pref_ntp_clock,
-    description: m.pref_ntp_clock_help,
+    description: m.newtab_clock_help,
     initial: true,
   },
   "ntp.clock-format": {

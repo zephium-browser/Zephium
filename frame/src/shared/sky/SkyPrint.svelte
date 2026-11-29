@@ -2,7 +2,7 @@
   import { frameFor, type Quiet, type SkyFrame } from "./dither";
   import type { Box } from "./place";
   import { loadPicture } from "./picture";
-  import { frostFrom, printed } from "./print.svelte";
+  import { printed } from "./print.svelte";
   import type { Scene } from "./scenes";
 
   let {
@@ -65,7 +65,6 @@
         if (target.width !== wanted.columns) target.width = wanted.columns;
         if (target.height !== wanted.rows) target.height = wanted.rows;
         target.getContext("2d")?.putImageData(pixels, 0, 0);
-        frostFrom(wantedScene, target);
         onready?.(wantedScene);
       },
       () => {

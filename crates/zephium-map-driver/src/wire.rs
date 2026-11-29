@@ -59,6 +59,12 @@ macro_rules! mirror {
     };
 }
 
+pub(crate) mod destination;
+pub(crate) use destination::destination;
+pub use destination::{
+    MapDateFact, MapDestination, MapFact, MapGlance, MapKind, MapSub, MapTextSource,
+};
+
 mirror!(MapRole from SectionRole {
     News, Product, Features, Solutions, Enterprise, Customers, Community, Security, Legal,
     Contact, SignUp, Learn, Examples, Playground, Integrations, Home, Pricing, Documentation,
@@ -104,6 +110,7 @@ impl From<session::OpenRefusal> for OpenRefusal {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum MapFailure {
+    Offline,
     Cancelled,
     Blocked,
     Challenge,
@@ -120,6 +127,8 @@ impl From<session::Failure> for Failure {
     fn from(failure: session::Failure) -> Self {
         use session::Failure as F;
         match failure {
+            F::Offline => Self::Offline,
+            F::Backoff => Self::Unavailable,
             F::Cancelled => Self::Cancelled,
             F::Missing | F::Client => Self::Missing,
             F::Server | F::Unavailable => Self::Unavailable,
@@ -270,6 +279,21 @@ pub enum MapOpenResult {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MapChange {
+    Destinations {
+        seq: u32,
+        destinations: Vec<MapDestination>,
+        more: bool,
+    },
+    Glance {
+        seq: u32,
+        id: String,
+        glance: MapGlance,
+    },
+    GlanceFailed {
+        seq: u32,
+        id: String,
+        failure: Failure,
+    },
     FirstLayer {
         seq: u32,
         official: Option<Official>,
@@ -310,7 +334,10 @@ pub enum MapChange {
 impl Change {
     pub fn seq(&self) -> u32 {
         match self {
-            Self::FirstLayer { seq, .. }
+            Self::Destinations { seq, .. }
+            | Self::Glance { seq, .. }
+            | Self::GlanceFailed { seq, .. }
+            | Self::FirstLayer { seq, .. }
             | Self::Place { seq, .. }
             | Self::PlaceFailed { seq, .. }
             | Self::Compare { seq, .. }
@@ -324,6 +351,8 @@ impl Change {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MapTarget {
+    Destination { id: String },
+    Sub { id: String, sub: String },
     Entry { id: String },
     Site,
     Social { network: Network },
@@ -343,7 +372,7 @@ impl Targets {
             Target::Entry { id } => self.entries.get(id)?.as_ref(),
             Target::Site => self.site.as_ref(),
             Target::Social { network } => self.social.get(network),
-            Target::Also { .. } => None,
+            Target::Also { .. } | Target::Destination { .. } | Target::Sub { .. } => None,
         }?;
         (url.scheme() == "https").then(|| url.clone())
     }
@@ -385,8 +414,7 @@ fn address_shaped(text: &str) -> bool {
 
 /// `text`, or nothing when that is empty or reads as an address.
 pub fn shown(raw: &str) -> Option<String> {
-    let text = text(raw);
-    (!text.is_empty() && !address_shaped(&text)).then_some(text)
+    zephium_map::shown(raw, MAX_TEXT_BYTES)
 }
 
 fn valid_id(id: &str) -> bool {

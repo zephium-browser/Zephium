@@ -372,11 +372,16 @@ for (const theme of ["light", "dark"])
     }, 120_000);
 
 const SHELF = "Desks in Personal";
-const TOGGLE = "Desks in this Space";
 const find = () => page.getByRole("searchbox", { name: "Find a desk" });
-const deskRow = (name: string) => page.getByRole("button", { name: new RegExp(`^${name} `) });
-const deskHead = (name: string) =>
-  page.getByRole("list", { name: "Desk", exact: true }).getByRole("button", { name, exact: true });
+const deskRow = (name: string) =>
+  page
+    .getByRole("region", { name: "Desks", exact: true })
+    .getByRole("button", { name, exact: true })
+    .first();
+const groupHeads = () =>
+  [...document.querySelectorAll(".group-head button")].map((head) =>
+    head.getAttribute("aria-label"),
+  );
 
 function useShelf() {
   const scene = deskScene(undefined, undefined, { space: "space-a" });
@@ -420,17 +425,13 @@ test("New desk with no name becomes the desk in front after native creates it", 
     return reply;
   });
   await open({ selected: initial.desks[0].id });
-  const toggle = page.getByRole("button", { name: TOGGLE });
-  await toggle.click();
+  await expect.element(deskRow(initial.desks[0].title)).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "New desk", exact: true }).click();
-  await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
-  await expect.element(deskHead("Empty desk")).toBeVisible();
+  await expect.element(deskRow("Empty desk")).toHaveAttribute("aria-current", "page");
   expect(native.deskCall).toHaveBeenCalledWith({ kind: "create", title: "" });
-  await toggle.click();
-  await expect.element(deskRow("Empty desk").first()).toHaveAttribute("aria-current", "true");
 });
 
-test("the first saved search names the desk and its results survive opening and closing the shelf", async () => {
+test("the first saved search names the desk and its results stay while the list lags", async () => {
   const query = "louvre opening hours";
   const scene = deskScene([{ ago: 0 }, { title: "Older desk", ago: 1000 }], [], {
     space: "space-a",
@@ -454,8 +455,7 @@ test("the first saved search names the desk and its results survive opening and 
     return { accepted: true, operation_id: null };
   });
   await open({ selected: front.id, tabs: [TABS[0]!, ordinary] });
-  const shelf = page.getByRole("group", { name: SHELF });
-  await expect.element(deskHead("Empty desk")).toBeVisible();
+  await expect.element(deskRow("Empty desk")).toBeVisible();
   const field = page.getByRole("combobox", { name: "Search the web or enter an address" });
   await field.fill(query);
   await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe(query);
@@ -480,8 +480,7 @@ test("the first saved search names the desk and its results survive opening and 
   // ⌘Enter hands the words to the agent; ⌘ on the row is the plain results page.
   await page.getByRole("option", { name: new RegExp(query, "u") }).click({ modifiers: ["Meta"] });
   await expect.poll(() => native.run.mock.calls.length).toBe(1);
-  await expect.element(deskHead(query)).toBeVisible();
-  await expect.element(shelf).not.toBeInTheDocument();
+  await expect.element(deskRow(query)).toHaveAttribute("aria-current", "page");
   await expect
     .poll(() => document.querySelector(".desk")?.getAttribute("data-docked"))
     .toBe("true");
@@ -492,42 +491,23 @@ test("the first saved search names the desk and its results survive opening and 
   changedHome();
   const resultTab = page.getByRole("button", { name: "Search results", exact: true });
   await expect.element(resultTab).toBeVisible();
-  await page.getByRole("button", { name: TOGGLE }).click();
-  await expect.element(shelf).toBeVisible();
-  await expect.element(deskRow(query)).toBeVisible();
-  await expect.element(resultTab).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(shelf).not.toBeInTheDocument();
-  await expect.element(resultTab).toBeVisible();
+  await expect.element(deskRow(query)).toHaveAttribute("aria-current", "page");
+  await expect.element(deskRow("Older desk")).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Ordinary tab", exact: true }))
     .toBeVisible();
 });
 
-test("uses the desk shelf by keyboard to find, rename, and ask again only on request", async () => {
+test("renames and deletes a desk in the left side by keyboard, asking again only on request", async () => {
   useShelf();
   await page.viewport(1440, 900);
   await open();
-  await expect
-    .element(page.getByRole("button", { name: "Lisbon in March", exact: true }))
-    .toBeVisible();
+  await expect.element(deskRow("Lisbon in March")).toBeVisible();
   await expect
     .element(page.getByRole("combobox", { name: "Search the web or enter an address" }))
     .toHaveFocus();
-  const toggle = page.getByRole("button", { name: TOGGLE });
-  toggle.element().focus();
-  await expect.element(toggle).toHaveFocus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect.element(find()).toHaveFocus();
-
-  await userEvent.keyboard("hob");
-  await expect
-    .poll(() => native.deskCall.mock.calls.some(([intent]) => intent.kind === "find"))
-    .toBe(true);
   const kitchen = deskRow("Kitchen");
-  await expect.element(kitchen).toBeVisible();
-  await userEvent.keyboard("{ArrowDown}");
+  kitchen.element().focus();
   await expect.element(kitchen).toHaveFocus();
   await userEvent.keyboard("{F2}");
   const rename = page.getByRole("textbox", { name: "Name of this desk" });
@@ -572,7 +552,6 @@ test("uses the desk shelf by keyboard to find, rename, and ask again only on req
 test("shows held desks and keeps a running refusal distinct from a changed confirmation", async () => {
   const scene = useShelf();
   await open();
-  await page.getByRole("button", { name: TOGGLE }).click();
   await page.getByRole("button", { name: "2 desks to sort out" }).click();
   await expect.element(page.getByText("Reading list", { exact: true })).toBeVisible();
   await expect.element(page.getByText("A desk without a name", { exact: true })).toBeVisible();
@@ -612,7 +591,7 @@ test("shows held desks and keeps a running refusal distinct from a changed confi
   await expect.element(desk).toBeVisible();
 });
 
-test("draws the new desk snapshot and hides tabs from the desk left behind", async () => {
+test("draws the new desk snapshot and keeps every desk's pages under their desk", async () => {
   const scene = useShelf();
   const roster = await scene.call({ kind: "list", after: null, limit: 2 });
   assert(roster.kind === "listed" && roster.selected && roster.desks[1]);
@@ -645,17 +624,22 @@ test("draws the new desk snapshot and hides tabs from the desk left behind", asy
   const newTab = page.getByRole("button", { name: "New tab", exact: true });
   const ordinaryTab = page.getByRole("button", { name: "Ordinary tab", exact: true });
   await expect.element(oldTab).toBeVisible();
+  await expect.element(newTab).toBeVisible();
   await expect.element(ordinaryTab).toBeVisible();
-  await expect.poll(() => document.querySelector('[data-zephium-tab-id="new"]')).toBeNull();
+  await expect
+    .poll(groupHeads)
+    .toEqual(["Lisbon in March, 1 page", "standing desk under 400, 1 page"]);
   const oldSearch = page.getByText("Old search", { exact: true }).first();
   await expect.element(oldSearch).toBeVisible();
-  await page.getByRole("button", { name: TOGGLE }).click();
   await deskRow("standing desk under 400").click();
   await expect.element(page.getByText("New search", { exact: true }).first()).toBeVisible();
   await expect.element(oldSearch).not.toBeInTheDocument();
-  await expect.element(newTab).toBeVisible();
-  await expect.element(ordinaryTab).toBeVisible();
-  await expect.poll(() => document.querySelector('[data-zephium-tab-id="old"]')).toBeNull();
+  await expect
+    .poll(groupHeads)
+    .toEqual(["standing desk under 400, 1 page", "Lisbon in March, 1 page"]);
+  for (const tab of [oldTab, newTab, ordinaryTab]) await expect.element(tab).toBeVisible();
+  for (const id of ["old", "new", "loose"])
+    expect(document.querySelectorAll(`[data-zephium-tab-id="${id}"]`)).toHaveLength(1);
   expect(tabs.tabs().map((tab) => tab.id)).toEqual(["home", "old", "new", "loose"]);
 });
 
@@ -663,27 +647,24 @@ test("private Home has no desk shelf and sends no desk commands", async () => {
   useShelf();
   await open({ private: true, tabs: [TABS[0]!] });
   await expect.element(page.getByRole("button", { name: "Desk", exact: true })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: TOGGLE })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "New desk" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "All desks" })).not.toBeInTheDocument();
   expect(native.deskCall).not.toHaveBeenCalled();
 });
 
 for (const theme of ["light", "dark"])
   for (const width of [1100, 1440])
-    test(`shelf and rail popover, ${theme}, ${width}`, async () => {
+    test(`desk list and rail popover, ${theme}, ${width}`, async () => {
       useShelf();
       document.documentElement.dataset.theme = theme;
       document.documentElement.dataset.material = "none";
       await page.viewport(width, 850);
       await open();
-      const toggle = page.getByRole("button", { name: TOGGLE });
-      await toggle.click();
       await expect.element(deskRow("Lisbon in March")).toBeVisible();
-      await snap("desk-shelf", theme, width);
-      await userEvent.keyboard("{Escape}");
+      await snap("desk-list", theme, width);
 
       sidebar.adoptMode("compact");
-      await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
+      const toggle = page.getByRole("button", { name: "All desks", exact: true });
       await toggle.click();
       await expect.element(find()).toHaveFocus();
       const panel = document.querySelector<HTMLElement>("[popover]:popover-open")!;
@@ -697,12 +678,13 @@ for (const theme of ["light", "dark"])
       await expect.poll(() => native.chromeModal.mock.calls).toContainEqual([false]);
     });
 
-test("native menu intents open the shelf and create a desk once", async () => {
+test("native menu intents show every desk and create a desk once", async () => {
   useShelf();
   await open();
+  await expect.element(deskRow("Lisbon in March")).toBeVisible();
   emitNativeEvent("uiCommand", "desk.switch");
-  await expect.element(page.getByRole("group", { name: SHELF })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
+  await expect.element(deskRow("standing desk under 400")).toHaveFocus();
+  await expect.element(deskRow("Show fewer desks")).toBeVisible();
 
   sidebar.adoptMode("compact");
   emitNativeEvent("uiCommand", "desk.new");
@@ -711,7 +693,7 @@ test("native menu intents open the shelf and create a desk once", async () => {
     .toEqual([[{ kind: "create", title: "" }]]);
   await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
   sidebar.adoptMode("default");
-  await expect.element(page.getByRole("button", { name: "Empty desk", exact: true })).toBeVisible();
+  await expect.element(deskRow("Empty desk")).toBeVisible();
   expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
 });
 

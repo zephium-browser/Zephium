@@ -7,7 +7,7 @@
   import Evidence, { type EvidenceView } from "$shared/ui/data/Evidence";
   import Compare from "./compare/Compare.svelte";
   import Button from "$shared/ui/Button";
-  import LiftHeader, { type LiftAction } from "./LiftHeader.svelte";
+  import { FocusHeader, type FocusAction } from "$shared/ui/Focus";
   import SourcesRail from "./SourcesRail.svelte";
   import LazyView from "$shared/ui/LazyView";
   import { DiagramDrawing } from "$features/objects";
@@ -48,9 +48,9 @@
     /** A cited file opens where the run recorded it, not in the pane. */
     onfile?: (record: string) => void;
     /** Make tasks for a plan, Save as note for a document. */
-    primary?: LiftAction;
+    primary?: FocusAction;
     /** Save as note beside a plan's Make tasks. */
-    secondary?: LiftAction;
+    secondary?: FocusAction;
   } = $props();
   const execution = $derived(
     session.projection?.work.id === reference.objective
@@ -157,7 +157,7 @@
   });
   let copied = $state<"idle" | "copied" | "failed">("idle");
   /** Code's primary action copies the whole text; an answer's copies its Markdown. */
-  const copy = $derived.by((): LiftAction | undefined => {
+  const copy = $derived.by((): FocusAction | undefined => {
     const content = view?.content;
     if (content?.kind !== "code" && content?.kind !== "answer") return undefined;
     const text = content.kind === "code" ? content.text : content.markdown;
@@ -230,7 +230,7 @@
 
 {#if view}
   <section class="result">
-    <LiftHeader {kind} title={view.title} {meta} {icon} primary={primary ?? copy}>
+    <FocusHeader {kind} title={view.title} {meta} {icon} primary={primary ?? copy}>
       {#snippet actions()}{#if answer && primary && copy}<Button
             size="compact"
             onclick={copy.onclick}>{copy.label}</Button
@@ -240,7 +240,7 @@
             title={secondary.title}
             onclick={secondary.onclick}>{secondary.label}</Button
           >{/if}{/snippet}
-    </LiftHeader>
+    </FocusHeader>
     {#if compare}<Compare
         model={compare}
         correctable={settled}

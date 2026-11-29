@@ -7,7 +7,7 @@ mod essentials;
 mod hub;
 pub use hub::media::{admit as admit_media, MediaAdmissionError, MediaStore};
 pub use hub::profile_avatars::prepare_avatar_photo;
-pub use hub::{agent_sessions, github};
+pub use hub::{agent_sessions, github, map_cache};
 mod legacy;
 mod migrations;
 mod pane;

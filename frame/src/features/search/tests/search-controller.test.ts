@@ -63,6 +63,28 @@ describe("search request lifecycle", () => {
     controller.dispose();
   });
 
+  it("asks at the first key of each burst and 40 ms after the last key inside one", async () => {
+    const send = vi.fn(async () => true);
+    const controller = createSearchController({ owner, send, update: () => {} });
+    controller.change("g");
+    controller.change("gi");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(39);
+    expect(send).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenLastCalledWith("gi", expect.any(String));
+
+    // A pause longer than the burst window: the next key is a leading edge.
+    await vi.advanceTimersByTimeAsync(100);
+    controller.change("git");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith("git", expect.any(String));
+    controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps the previous rows visible but unsettled while a replacement is in flight", async () => {
     const snapshots: SearchSnapshot[] = [];
     let id = 0;

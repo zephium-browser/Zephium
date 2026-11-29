@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(crate) fn rewrite_task_bodies_v49(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+pub(crate) fn rewrite_task_bodies_v50(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     let mut select = tx.prepare("SELECT id,body,status,task_area,created_at,origin FROM user_resources NOT INDEXED WHERE kind='task' ORDER BY rowid")?;
     let mut rows = select.query([])?;
     let mut write = tx.prepare("UPDATE user_resources SET body=?2,search_text=?3,revision=revision+1,task_next=?4 WHERE id=?1")?;

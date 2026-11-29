@@ -183,7 +183,7 @@ fn a_search_asks_each_host_once_and_no_more_than_its_bound() {
     };
     let nodes: Vec<HomeNode> = (0..HOME_PLACE_SLOTS)
         .map(HomeNode::Place)
-        .chain((0..MAX_HOME_ALSO).map(HomeNode::Also))
+        .chain((0..zephium_map::destinations::MAX_DESTINATIONS as u8).map(HomeNode::Also))
         .collect();
     assert_eq!(nodes.len(), MAX_ICON_HOSTS_PER_SEARCH);
     for (host, node) in nodes.iter().enumerate() {
@@ -225,7 +225,7 @@ fn a_search_reads_one_picture_per_place_and_never_an_inward_one() {
         assert_eq!(plan.picture(slot, &at), Ok(false));
     }
     assert_eq!(
-        plan.picture(9, &url("https://example.com/9.jpg")),
+        plan.picture(24, &url("https://example.com/24.jpg")),
         Err(MediaRefusal::Bound)
     );
     for inward in [
@@ -450,4 +450,85 @@ async fn a_search_holds_no_more_robots_rules_than_its_bound() {
             .await
     );
     assert_eq!(web.asked().len(), MAX_ROBOTS_ORIGINS);
+}
+
+#[tokio::test]
+async fn quick_look_checks_the_page_and_each_requested_image() {
+    struct Article(&'static str);
+    impl Fetcher for Article {
+        fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+            assert_eq!(request.expect, Expect::Html);
+            assert_eq!(
+                request.max_bytes,
+                zephium_map::DocLimits::ARTICLE.input_bytes
+            );
+            let content_type = self.0.to_owned();
+            Box::pin(async move {
+                Ok(FetchResult {
+                    final_url: request.url,
+                    bytes: format!(
+                        "<main><p>{}</p><img src='/private.png'><img src='/fox.png'></main>",
+                        "Foxes live here. ".repeat(45)
+                    )
+                    .into_bytes(),
+                    content_type,
+                    charset: None,
+                    truncated: false,
+                })
+            })
+        }
+    }
+    let book = RobotsBook::default();
+    let page = url("https://guide.com/article");
+    book.learn_origin(&page, &Robots::parse("User-agent: *\nDisallow: /private"));
+    assert!(!book.permits_redirect(&url("https://guide.com/private.png")));
+    assert!(!book.permits_redirect(&url("https://cdn.guide.com/fox.png")));
+    assert!(book.permits_redirect(&url("https://guide.com/fox.png")));
+    assert!(matches!(
+        read_article(
+            &Article("text/html"),
+            &book,
+            &url("http://guide.com/article")
+        )
+        .await,
+        Err(Failure::External)
+    ));
+    assert!(matches!(
+        read_article(
+            &Article("text/html"),
+            &book,
+            &url("https://guide.com/private")
+        )
+        .await,
+        Err(Failure::Robots)
+    ));
+    assert!(matches!(
+        read_article(&Article("image/png"), &book, &page).await,
+        Err(Failure::ContentType)
+    ));
+    let reading = read_article(&Article("text/html"), &book, &page)
+        .await
+        .unwrap();
+    let web = web(
+        &[],
+        &[("https://guide.com/fox.png", "https://guide.com/fox.png", 10)],
+    );
+    let fetch = Pages(web.clone());
+    let images = Images(web.clone());
+    assert_eq!(
+        read_article_image(&fetch, &images, &book, &reading, 7).await,
+        Err(MediaRefusal::Bound)
+    );
+    assert_eq!(
+        read_article_image(&fetch, &images, &book, &reading, 0).await,
+        Err(MediaRefusal::Robots)
+    );
+    assert_eq!(
+        read_article_image(&fetch, &images, &book, &reading, 1)
+            .await
+            .unwrap()
+            .len(),
+        10
+    );
+    assert_eq!(web.asked(), ["https://guide.com/fox.png"]);
 }

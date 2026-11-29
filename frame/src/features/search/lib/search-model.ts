@@ -1,10 +1,13 @@
 import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { SearchResult, SearchContext } from "$shared/ipc/bindings";
+import { actionOf } from "./kinds";
 
 /** Canonical identity of the action a row runs. Selection follows this, not
  *  list position, so an incremental update cannot move the highlight. */
 export function resultIdentity(result: SearchResult): string {
-  const action = result.action;
+  const action = actionOf(result);
+  if (action.type === "OpenDesk") return `desk:${action.id}`;
+  if (action.type === "RunDeskSearch") return `desk_search:${action.search}`;
   if (action.type === "OpenNote") return `note:${action.id}`;
   if (action.type === "ActivateTab") return `tab:${action.id}`;
   if (action.type === "OpenUrl") return `url:${action.url}`;
@@ -26,6 +29,9 @@ export function sameSearch(expected: SearchContext | null, actual: SearchContext
 export type ResultSection =
   | "search"
   | "tabs"
+  | "desks"
+  /** Searches made earlier on desks. */
+  | "desk_searches"
   | "history"
   | "notes"
   | "commands"
@@ -38,11 +44,69 @@ export type ResultSection =
  *  in section order, so this only names the run a row belongs to. */
 export function resultSection(result: SearchResult): ResultSection {
   if (result.kind === "tab") return "tabs";
+  if (result.kind === "desk") return "desks";
+  if (result.kind === "desk_search") return "desk_searches";
   if (result.kind === "note") return "notes";
   if (result.kind === "history" || result.kind === "bookmark" || result.kind === "search_history")
     return "history";
   if (result.kind === "command") return "commands";
   return "search";
+}
+
+/** The field's fixed section order: a late answer extends its own section and
+ *  never reshuffles the rows above it. */
+const ORDER: readonly ResultSection[] = [
+  "search",
+  "tabs",
+  "desks",
+  "desk_searches",
+  "history",
+  "notes",
+  "commands",
+];
+
+/** Rows a strong match may be promoted from: a page open or often visited. */
+const PROMOTED = new Set(["tab", "history", "bookmark"]);
+
+/**
+ * Native's rows in the field's section order, with the one promotion: the
+ * row native is confident enough to complete the field to (an open page or
+ * a page visited often) stands second, under what was typed, as the top hit.
+ * The sort is stable, so native's ranking inside a section is kept.
+ */
+export function arrange(results: readonly SearchResult[], completion: string | null) {
+  const rank = (result: SearchResult) => ORDER.indexOf(resultSection(result));
+  const rows = results
+    .map((result, at) => ({ result, at }))
+    .sort((a, b) => rank(a.result) - rank(b.result) || a.at - b.at)
+    .map(({ result }) => result);
+  if (!completion || (rows[0]?.kind !== "search" && rows[0]?.kind !== "url")) return rows;
+  const top = rows.findIndex(
+    (result, at) => at > 0 && PROMOTED.has(result.kind) && resultHost(result) === completion,
+  );
+  if (top > 1) rows.splice(1, 0, ...rows.splice(top, 1));
+  return rows;
+}
+
+/** What Enter does on a row, said at its edge while it is selected. */
+export type RowAction = "switch" | "open" | "search" | "desk" | "run";
+
+export function rowAction(result: SearchResult): RowAction {
+  switch (result.kind) {
+    case "tab":
+      return "switch";
+    case "desk":
+      return "desk";
+    case "search":
+    case "suggestion":
+    case "search_history":
+    case "desk_search":
+      return "search";
+    case "command":
+      return "run";
+    default:
+      return "open";
+  }
 }
 
 /** Groups adjacent rows. Native owns the order, so grouping never reorders:
@@ -61,7 +125,13 @@ export function groupRows<T extends { section: ResultSection }>(rows: readonly T
 /** Secondary text: the host, never the whole address. Search rows carry the
  *  engine name instead, and a note the line that explains why it matched. */
 export function resultDetail(result: SearchResult): string {
-  if (result.kind === "search" || result.kind === "suggestion" || result.kind === "note")
+  if (
+    result.kind === "search" ||
+    result.kind === "suggestion" ||
+    result.kind === "note" ||
+    result.kind === "desk" ||
+    result.kind === "desk_search"
+  )
     return result.detail;
   if (
     result.kind !== "tab" &&
@@ -71,6 +141,17 @@ export function resultDetail(result: SearchResult): string {
   )
     return "";
   return hostOf(result.detail);
+}
+
+/** A visited page's host and path, never its query: the place, not the address. */
+export function placeOf(value: string): string {
+  try {
+    const url = new URL(value);
+    const path = url.pathname.replace(/\/+$/u, "");
+    return url.host.replace(/^www\./u, "") + (path.length > 1 ? path : "");
+  } catch {
+    return hostOf(value);
+  }
 }
 
 const lowercase = (value: string) => value.toLowerCase();

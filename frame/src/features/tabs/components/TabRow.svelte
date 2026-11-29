@@ -32,6 +32,7 @@
     home = false,
     name,
     trailing,
+    drop,
     splitCandidate,
     onSelect,
     onClose,
@@ -57,6 +58,8 @@
     name?: string;
     /** Set at the row's end, beside the button that opens it. */
     trailing?: Snippet;
+    /** A desk a page dropped on this row moves to. */
+    drop?: string;
     splitCandidate: boolean;
     onSelect: (id: string, event: MouseEvent) => void;
     onClose: (id: string) => void;
@@ -89,6 +92,7 @@
   data-zephium-tab-url={tab.url ?? ""}
   data-zephium-projection-revision={tab.projection_revision}
   data-audio-host
+  data-desk-drop={drop}
   class={["browse-tab", grouped && "browse-tab-grouped", className]}
   data-selected={active}
   data-multi-selected={selected || undefined}

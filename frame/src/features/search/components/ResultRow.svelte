@@ -13,6 +13,7 @@
     Clock01Icon,
     Note01Icon,
     StarIcon,
+    DeskIcon,
   } from "@hugeicons/core-free-icons";
   import type { IconSvgElement } from "@hugeicons/svelte";
   import * as m from "$shared/i18n/messages";
@@ -22,7 +23,14 @@
   import { favicons } from "$domain/favicons";
   import { IS_MAC } from "$shared/platform";
   import { acceleratorKeys } from "$shared/lib/accelerator";
-  import { matchRange, resultDetail } from "../lib/search-model";
+  import {
+    matchRange,
+    placeOf,
+    resultDetail,
+    resultHost,
+    rowAction,
+    type RowAction,
+  } from "../lib/search-model";
   import type { Calculation } from "../lib/calculator";
 
   const line = (d: string, key: string) =>
@@ -64,6 +72,8 @@
     onhover,
     onrun,
     variant = "compact",
+    dense = false,
+    disabled = false,
   }: {
     result?: SearchResult | null;
     title: string;
@@ -85,8 +95,19 @@
     /** The launcher is a place to read a list, not a dropdown under a field:
      *  its rows are taller, name what kind of thing each one is at the far
      *  edge, and leave selection to the list's own moving highlight. */
-    variant?: "compact" | "launcher";
+    variant?: "compact" | "launcher" | "field";
+    /** The field's rows in the page's panel, a step shorter than on a desk. */
+    dense?: boolean;
+    disabled?: boolean;
   } = $props();
+
+  const DOES: Record<RowAction, () => string> = {
+    switch: m.field_do_switch,
+    open: m.field_do_open,
+    search: m.field_do_search,
+    desk: m.field_do_desk,
+    run: m.field_do_run,
+  };
 
   function pointermove(event: PointerEvent) {
     if (pointerAt?.[0] === event.screenX && pointerAt[1] === event.screenY) return;
@@ -95,7 +116,26 @@
   }
 
   let launcher = $derived(variant === "launcher");
-  let detail = $derived(result ? resultDetail(result) : (given ?? ""));
+  let field = $derived(variant === "field");
+  // The field says where a row leads in a few words: an open page as one, a
+  // visited page by its place, a desk row in native's own words.
+  let detail = $derived.by(() => {
+    if (!result) return given ?? "";
+    if (!field) return resultDetail(result);
+    if (result.kind === "tab") return m.field_open_page({ place: resultHost(result) });
+    if (
+      (result.kind === "history" || result.kind === "bookmark") &&
+      result.action.type === "OpenUrl"
+    )
+      return placeOf(result.action.url);
+    return resultDetail(result);
+  });
+  /** What Enter does, said on the selected row only. */
+  let does = $derived(
+    field && selected && !disabled
+      ? DOES[result ? rowAction(result) : icon === Search01Icon ? "search" : "open"]()
+      : null,
+  );
   let range = $derived(matchRange(title, query));
   // A site the user has reached is shown by its own mark. The clock belongs to
   // a recorded search, not to every visited page.
@@ -116,7 +156,10 @@
       case "suggestion":
         return Search01Icon;
       case "search_history":
+      case "desk_search":
         return Clock01Icon;
+      case "desk":
+        return DeskIcon;
       case "bookmark":
         return StarIcon;
       case "note":
@@ -163,11 +206,14 @@
   {id}
   class="row"
   class:launcher
+  class:field
+  class:dense
   class:calculation={!!calculation}
   class:selected
   tabindex="-1"
   role="option"
   aria-selected={selected}
+  aria-disabled={disabled || undefined}
   aria-posinset={index + 1}
   aria-setsize={setsize}
   aria-keyshortcuts={shortcut.length ? shortcut.join("+") : undefined}
@@ -194,7 +240,8 @@
           >{title.slice(range[1])}{:else}{title}{/if}</span
       >{#if detail}<span class="detail">{detail}</span>{/if}</span
     >{/if}
-  {#if shortcut.length}<span class="keys" aria-hidden="true"
+  {#if does}<span class="does" aria-hidden="true">{does}<kbd>↩</kbd></span
+    >{:else if shortcut.length && !field}<span class="keys" aria-hidden="true"
       >{#each shortcut as key, i (i)}<kbd>{key}</kbd>{/each}</span
     >{:else if launcher && kind}<span class="kind">{kind}</span>{/if}
 </button>
@@ -390,6 +437,75 @@
   .kind {
     flex: none;
     font-size: 12.5px;
+    color: var(--color-faint);
+  }
+
+  /* The field's rows: a fixed height, so the list changes height only when
+     its count does, one plate on the selected row and what Enter does said
+     at its edge. */
+  .row.field {
+    gap: 10px;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: var(--radius-row);
+    transition: none;
+  }
+
+  .row.field.dense {
+    height: 36px;
+  }
+
+  .row.field.selected,
+  :global(:root[data-theme="light"]) .row.field.selected {
+    background: var(--row-active);
+  }
+
+  .row.field .glyph {
+    width: 16px;
+    height: 16px;
+  }
+
+  .row.field .text {
+    gap: 8px;
+  }
+
+  .row.field .title {
+    color: var(--color-text);
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .row.field mark {
+    font-weight: 600;
+  }
+
+  .row.field .detail {
+    flex: 0 100 auto;
+    max-width: none;
+    margin-inline-start: 0;
+    color: var(--color-muted);
+    font-size: 12px;
+    text-align: start;
+  }
+
+  .row.field[aria-disabled="true"] .title {
+    color: var(--color-faint);
+  }
+
+  .does {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-muted);
+    font-size: 12px;
+  }
+
+  .does kbd {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 3px;
+    background: transparent;
     color: var(--color-faint);
   }
 

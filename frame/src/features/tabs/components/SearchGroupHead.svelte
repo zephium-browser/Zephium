@@ -9,14 +9,22 @@
     search,
     text,
     motionKey,
+    quiet = false,
     class: className = "",
-  }: { search: string; text: string; motionKey?: string; class?: string } = $props();
+  }: {
+    search: string;
+    text: string;
+    motionKey?: string;
+    /** Under a desk's name it is the second level, and drawn a step lighter. */
+    quiet?: boolean;
+    class?: string;
+  } = $props();
 </script>
 
 <!-- A branch of the desk's outline: the search, with the pages found by it
      hanging under it. It takes nothing dropped on it; it shows the desk at
      that search, which native settles. -->
-<li class={["search-head", className]} data-motion-key={motionKey}>
+<li class={["search-head", className]} data-motion-key={motionKey} data-quiet={quiet || undefined}>
   <button
     type="button"
     aria-label={m.home_search_group({ text })}
@@ -61,6 +69,12 @@
       background-color var(--motion-fast) var(--ease-out);
   }
 
+  [data-quiet] button {
+    height: 26px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
   button:hover {
     background: var(--row-hover);
     color: var(--color-text);
@@ -72,6 +86,10 @@
     place-items: center;
     inline-size: 14px;
     color: var(--color-faint);
+  }
+
+  [data-quiet] .glyph {
+    inline-size: 16px;
   }
 
   button:focus-visible {

@@ -12,13 +12,11 @@
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
-  import { newTabBackground, newTabImage } from "$session/newtab-background.svelte";
   import { controlTarget } from "$session/control-reveal.svelte";
   import { settle } from "$domain/operations";
   import type { ControlNeedsSession } from "$domain/control";
   const loadControlNeeds = () =>
     import("$features/control").then(({ ControlNeeds: component }) => ({ default: component }));
-  import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
   import { loadClearSiteData, loadSettings } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
@@ -35,7 +33,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, HomeEntry, loadDeskAgents } from "$features/tabs";
+  import { TabRail, loadDeskAgents } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
   import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -81,7 +79,7 @@
   import { deskAgents } from "$domain/desk-agents";
   import type { FieldAsk } from "$features/newtab";
   import type { HomeField } from "$domain/home";
-  import { preferences } from "$domain/preferences";
+  import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
   const loadMenu = () => import("$shared/ui/Menu");
   /** New Note, from the menu or its shortcut: a note starts where notes are open. */
@@ -495,9 +493,7 @@
     list[(next + list.length) % list.length]!.enter();
   }
   // Settings stands beside the rail the way a tool panel does.
-  let paneled = $derived(
-    toolHost.activeTool() !== null || browserPage.currentPage() === "settings",
-  );
+  let paneled = $derived(browserPage.currentPage() === "settings");
   // A tool in full keeps the same rail beside its page, under the window's
   // own head, as Work does.
   let toolPage = $derived(browserPage.toolPage());
@@ -517,12 +513,7 @@
   }
   // The desk's agents in the left side, while an agent may work on it.
   const runsShown = $derived(
-    !!deskSpace &&
-      !!deskProfile &&
-      !!activeDesk &&
-      !deskPreview &&
-      preferences.value("ai.enabled") !== "false" &&
-      preferences.enabled("work"),
+    !!deskSpace && !!deskProfile && !!activeDesk && !deskPreview && agentsOn(),
   );
   function bringDesk() {
     const home = tabs.tabs().find((tab) => tab.home);
@@ -609,13 +600,17 @@
       shownSpace = space;
     });
   });
-  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.listedTabs()));
+  // With the system on the left side draws every desk's pages, each under its desk.
+  const everyDesk = $derived(systemOn() && homeOn && !incognito);
+  let tree = $derived(
+    sidebarTree(tabs.sidebarNodes(), everyDesk ? tabs.tabs() : tabs.listedTabs()),
+  );
   const favorites = $derived(tree.favorites);
   const keptBeside = $derived(favorites.slice(0, beside));
   const keptAbove = $derived(favorites.slice(beside));
   const hiddenActive = $derived.by(() => {
     const active = tabs.activeTab();
-    return active && !tabs.isListed(active) ? active : null;
+    return active && !everyDesk && !tabs.isListed(active) ? active : null;
   });
   const capacityTab = $derived.by(() => {
     const active = tabs.activeTab();
@@ -628,8 +623,12 @@
   });
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
+  // The rail keeps the current desk's pages, and the page in front wherever it belongs.
   let railTabs = $derived(
-    tabs.listedTabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
+    (everyDesk
+      ? tabs.tabs().filter((tab) => tabs.isListed(tab) || tab.id === tabs.activeId())
+      : tabs.listedTabs()
+    ).filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
   );
   let railEssentials = $derived(
     favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
@@ -697,14 +696,10 @@
   let newTabShown = $derived.by(() => {
     const tab = tabs.activeTab();
     if (!tab || tab.url || (tab.content ?? "web") !== "web") return false;
-    // A first load that failed stands in the pane instead, and the sky's
-    // glass over the window would wash it out.
+    // A first load that failed stands in the pane instead.
     if (failedPane(tab)) return false;
     return browserPage.currentPage() === null && (!tab.loading || newTabLoad === tab.id);
   });
-  // Beside a new tab the window, whatever it is made of, takes on the
-  // sky's light; it gives it back as a page arrives.
-  let skyShown = $derived(newTabShown && newTabBackground() === "sky");
 
   $effect(() => {
     const tab = tabs.activeTab();
@@ -754,15 +749,29 @@
     sidebarBody?.clearSelection();
     selectTab(id);
   }
-  function selectTab(id: string) {
+  let selecting = 0;
+  async function selectTab(id: string) {
     if (splitting) {
       if (id === tabs.activeId()) return;
       tabs.split(id);
       finishSplit();
       return;
     }
+    // A page of another desk brings its desk in front first.
+    const desk = tabs.tabs().find((tab) => tab.id === id)?.desk_id;
+    const request = ++selecting;
+    if (desk && desk !== tabs.selectedDeskId()) {
+      const opened = await desks.open(desk);
+      if (!opened.ok || request !== selecting) return;
+    }
     tabs.activate(id);
   }
+  const inbox = {
+    get current() {
+      return toolHost.activeTool() === "inbox";
+    },
+    open: () => toolHost.toggle("inbox", { opener: document.activeElement as HTMLElement | null }),
+  };
 </script>
 
 <svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
@@ -872,6 +881,14 @@
   {/key}
 {/snippet}
 
+{#snippet deskRuns()}{#if deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
+        profile={deskProfile}
+        space={deskSpace}
+        desk={activeDesk}
+        onbring={bringDesk}
+        onnew={newAgent}
+      />{/await}{/if}{/snippet}
+
 {#snippet player(
   compact: boolean,
 )}{#if mediaPlayer.view()}{#await loadMediaPlayer() then { default: MediaPlayer }}<MediaPlayer
@@ -897,7 +914,6 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   <Sidebar
     >{#snippet browserBody(compact)}
       {#if compact && besideRail}
@@ -920,6 +936,8 @@
             onSelect={selectTab}
             switcher={besideRail ? openSwitcher : undefined}
             roomy={besideRail}
+            system={everyDesk}
+            inbox={everyDesk ? inbox : undefined}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -946,18 +964,14 @@
             today={tree.today}
             {splitting}
             onSelect={selectTab}
+            system={everyDesk}
+            {inbox}
+            {deskRequest}
+            onDeskClose={closeDeskMenu}
+            onDeskSelect={selectHome}
+            agents={runsShown ? deskRuns : undefined}
           >
             {#snippet extras()}<PinnedExtensions />{/snippet}
-            {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
-                  <HomeEntry onSelect={selectHome} request={deskRequest} onclose={closeDeskMenu} />
-                </div>
-                {#if runsShown && deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
-                      profile={deskProfile}
-                      space={deskSpace}
-                      desk={activeDesk}
-                      onbring={bringDesk}
-                      onnew={newAgent}
-                    />{/await}{/if}{/if}{/snippet}
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
@@ -988,7 +1002,6 @@
             profile={tabs.profile()?.id ?? ""}
           />{/if}<PrivateReturn compact /><UpdateNotice view="glyph" onabout={openAbout} /><Dock
           compact
-          roomy={besideRail}
         >
           {#snippet sites()}<EssentialsRail
               entries={railEssentials}
@@ -1141,8 +1154,6 @@
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
-                  ontasks={() => void browserPage.open("tasks")}
-                  ontime={() => void browserPage.open("time")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
