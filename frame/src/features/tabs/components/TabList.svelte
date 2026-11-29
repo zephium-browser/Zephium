@@ -24,6 +24,7 @@
   import { IS_MAC } from "$shared/platform";
   import type { TabSelection } from "../lib/tab-selection.svelte";
   import { isSelectionModifier } from "../lib/tab-selection";
+  import { moveToDesk } from "../lib/desk-moves";
 
   let {
     entries,
@@ -40,6 +41,8 @@
     rangeOrder,
     onVisibleOrder,
     selectionEscapeBlocked = false,
+    desk,
+    collapsed = false,
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
@@ -58,17 +61,36 @@
     label: string;
     splitting: boolean;
     onSelect: (id: string) => void;
+    /** A desk's group in the left side, or "" for loose pages: every desk's
+     *  pages are drawn, and a page dropped here joins it. */
+    desk?: string;
+    /** The group is folded: only the page in front still shows. */
+    collapsed?: boolean;
   } = $props();
 
+  const grouped = $derived(desk !== undefined);
   // While Home is on, today's pages gather under the searches they came from.
   let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
   let displayUnits = $derived.by(() => {
-    const visible = entries.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab));
+    const visible = grouped
+      ? entries
+      : entries.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab));
     const units = sidebarDisplayUnits(section, visible, tabs.splitGroup());
-    return homed ? homeDisplayUnits(units, tabs.activeId()) : units;
+    return homed ? homeDisplayUnits(units, tabs.activeId(), !grouped) : units;
   });
   const folded = new SvelteSet<string>();
-  let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
+  let hiddenUnits = $derived.by(() => {
+    const active = tabs.activeId();
+    const hidden = collapsedSidebarUnits(displayUnits, folded, active);
+    if (collapsed)
+      for (const unit of displayUnits)
+        if (
+          !(unit.kind === "tab" && unit.tab.id === active) &&
+          !(unit.kind === "split" && unit.tabs.some((entry) => entry.tab.id === active))
+        )
+          hidden.add(unit.key);
+    return hidden;
+  });
 
   const selectable = $derived(selection !== undefined && variant === "list" && !splitting);
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
@@ -117,7 +139,11 @@
 
   const drag = new RowDrag({
     list: () => list,
-    region: () => list?.closest<HTMLElement>("[data-tabs-drop]") ?? undefined,
+    // A desk's group reorders only within itself; past it, a drop moves the page.
+    region: () =>
+      (desk ? list?.closest<HTMLElement>("[data-desk-drop]") : null) ??
+      list?.closest<HTMLElement>("[data-tabs-drop]") ??
+      undefined,
     // Only open tabs reorder in place; native places anything dropped in
     // this list among them.
     reorder: () => (variant === "list" && section === "today" ? { essential: false } : null),
@@ -133,6 +159,14 @@
       }
       if (over?.closest("[data-essentials-drop]")) {
         void tabDrag.move(id, true, before);
+        return;
+      }
+      // Onto another desk, or among the loose pages: native moves it, or it stays.
+      const onto = grouped ? over?.closest<HTMLElement>("[data-desk-drop]") : null;
+      const target = onto ? onto.dataset.deskDrop || null : undefined;
+      const tab = tabs.tabs().find((candidate) => candidate.id === id);
+      if (target !== undefined && tab && (tab.desk_id ?? null) !== target) {
+        void moveToDesk(id, target);
         return;
       }
       // Dropped among the open tabs from anywhere else: it joins them there.
@@ -171,7 +205,7 @@
     untrack(() => {
       motion.capture(list);
       const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
-      if (dragged && !tabs.isListed(dragged)) drag.abandon();
+      if (dragged && !grouped && !tabs.isListed(dragged)) drag.abandon();
       // A drop's rows are held where they were drawn until the reordered
       // list arrives; the capture above has just recorded exactly that, so
       // the list's own motion lands them from there.
@@ -233,6 +267,7 @@
   class={["tab-list", variant === "essentials" && "tab-list-flush"]}
   aria-label={label}
   hidden={displayUnits.length === 0}
+  data-desk-drop={section === "today" ? desk : undefined}
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
 >
@@ -266,6 +301,7 @@
           motionKey={unit.key}
           search={unit.search}
           text={unit.text}
+          quiet={grouped}
           class={hiddenUnits.has(unit.key) ? "hidden" : ""}
         />
       {:else if unit.kind === "split"}
@@ -308,7 +344,7 @@
           selected={selectedIds.includes(unit.tab.id)}
           multiSelecting={selectedIds.length >= 2}
           depth={unit.depth}
-          closable={section === "today" && !tabs.loneNewTab(unit.tab.id)}
+          closable={unit.node.section === "today" && !tabs.loneNewTab(unit.tab.id)}
           class={[
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
@@ -388,6 +424,11 @@
     inline-size: 1px;
     background: var(--color-border);
     pointer-events: none;
+  }
+
+  /* A folded row leaves the flow; its own display would otherwise outrank the utility. */
+  ul > :global(li.hidden) {
+    display: none;
   }
 
   /* One pixel between rows read as a stack of stripes rather than a list. */

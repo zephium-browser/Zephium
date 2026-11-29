@@ -78,8 +78,8 @@
 </script>
 
 <!--
-  The head of the tab list names the space it holds: its name, with its mark
-  when it has one, opens the switcher, and the plus opens a tab in it.
+  The first row under the head names the space the left side holds: the whole
+  row opens the switcher, and the plus beside it opens a tab in it.
 -->
 <div class="space-bar" data-cascade data-under-panel style:--cascade={0} role="presentation">
   <button
@@ -94,7 +94,7 @@
     onfocus={load}
     onclick={() => (flow.open ? flow.dismiss() : flow.show())}
   >
-    {#if flow.active}<SpaceGlyph icon={flow.active.icon} color={flow.active.color} />{/if}
+    {#if flow.active}<SpaceGlyph icon={flow.active.icon} color={flow.active.color} size={18} />{/if}
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
@@ -136,12 +136,12 @@
 
   .space-chip {
     display: flex;
-    flex: 0 1 auto;
+    flex: 1;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
     min-width: 0;
-    height: 30px;
-    padding-inline: 10px 7px;
+    height: var(--row-sidebar);
+    padding-inline: 7px 10px;
     border: 0;
     border-radius: var(--radius-row);
     background: transparent;
@@ -157,15 +157,22 @@
       color var(--motion-fast) var(--ease-out);
   }
 
-  .space-chip:hover,
-  .space-chip:focus-visible,
-  .space-chip[data-state="open"] {
+  .space-chip:hover {
     background: var(--row-hover);
     color: var(--color-text);
   }
 
+  .space-chip:active {
+    background: var(--row-pressed);
+  }
+
+  .space-chip[data-state="open"] {
+    background: var(--row-active);
+    color: var(--color-text);
+  }
+
   .space-chip:focus-visible {
-    box-shadow: var(--row-rim);
+    outline-offset: -2px;
   }
 
   .space-name {
@@ -178,10 +185,10 @@
   .space-chevron {
     display: grid;
     flex: none;
-    margin-inline-start: -3px;
+    margin-inline-start: auto;
     color: var(--color-faint);
     place-items: center;
-    transition: rotate var(--motion-base) var(--ease-out);
+    transition: rotate var(--motion-fast) var(--ease-out);
   }
 
   .space-chip[data-state="open"] .space-chevron {
@@ -193,7 +200,10 @@
     flex: none;
     align-items: center;
     gap: 2px;
-    margin-inline-start: auto;
+  }
+
+  .space-end:empty {
+    display: none;
   }
 
   .space-new-tab {

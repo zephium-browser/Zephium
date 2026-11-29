@@ -22,6 +22,7 @@
     onclose,
     createOnOpen,
     modal = false,
+    held = false,
   }: {
     /** The Space's name, for the list's own name. */
     space: string;
@@ -30,6 +31,8 @@
     onclose: (restore: boolean, opened?: boolean) => void;
     createOnOpen?: () => boolean;
     modal?: boolean;
+    /** Opens on the desks set apart. */
+    held?: boolean;
   } = $props();
 
   $effect(() => {
@@ -64,7 +67,16 @@
   export function enter() {
     step(1, null);
   }
-  onMount(() => void tick().then(enter));
+  // Opened on the desks set apart, leaving them is leaving the shelf.
+  let sorting = $state(false);
+  onMount(() => {
+    if (!held) return void tick().then(enter);
+    sorting = true;
+    void shelf.showHeld().then(() => tick().then(enter));
+  });
+  $effect(() => {
+    if (sorting && shelf.view === "desks") untrack(() => onclose(true));
+  });
 
   function keys(event: KeyboardEvent) {
     if (event.isComposing || event.defaultPrevented) return;

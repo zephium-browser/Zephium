@@ -35,7 +35,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, HomeEntry, loadDeskAgents } from "$features/tabs";
+  import { TabRail, loadDeskAgents } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
   import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -81,7 +81,7 @@
   import { deskAgents } from "$domain/desk-agents";
   import type { FieldAsk } from "$features/newtab";
   import type { HomeField } from "$domain/home";
-  import { preferences } from "$domain/preferences";
+  import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
   const loadMenu = () => import("$shared/ui/Menu");
   /** New Note, from the menu or its shortcut: a note starts where notes are open. */
@@ -517,12 +517,7 @@
   }
   // The desk's agents in the left side, while an agent may work on it.
   const runsShown = $derived(
-    !!deskSpace &&
-      !!deskProfile &&
-      !!activeDesk &&
-      !deskPreview &&
-      preferences.value("ai.enabled") !== "false" &&
-      preferences.enabled("work"),
+    !!deskSpace && !!deskProfile && !!activeDesk && !deskPreview && agentsOn(),
   );
   function bringDesk() {
     const home = tabs.tabs().find((tab) => tab.home);
@@ -609,13 +604,17 @@
       shownSpace = space;
     });
   });
-  let tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.listedTabs()));
+  // With the system on the left side draws every desk's pages, each under its desk.
+  const everyDesk = $derived(systemOn() && homeOn && !incognito);
+  let tree = $derived(
+    sidebarTree(tabs.sidebarNodes(), everyDesk ? tabs.tabs() : tabs.listedTabs()),
+  );
   const favorites = $derived(tree.favorites);
   const keptBeside = $derived(favorites.slice(0, beside));
   const keptAbove = $derived(favorites.slice(beside));
   const hiddenActive = $derived.by(() => {
     const active = tabs.activeTab();
-    return active && !tabs.isListed(active) ? active : null;
+    return active && !everyDesk && !tabs.isListed(active) ? active : null;
   });
   const capacityTab = $derived.by(() => {
     const active = tabs.activeTab();
@@ -628,8 +627,12 @@
   });
   // The rail shows one flat list. Folders and split grouping are shapes that
   // need labels, so they stay in the expanded body.
+  // The rail keeps the current desk's pages, and the page in front wherever it belongs.
   let railTabs = $derived(
-    tabs.listedTabs().filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
+    (everyDesk
+      ? tabs.tabs().filter((tab) => tabs.isListed(tab) || tab.id === tabs.activeId())
+      : tabs.listedTabs()
+    ).filter((tab) => !railEssentials.some((essential) => essential.id === tab.id)),
   );
   let railEssentials = $derived(
     favorites.flatMap((entry) => (entry.kind === "tab" ? [entry.tab] : [])),
@@ -754,15 +757,34 @@
     sidebarBody?.clearSelection();
     selectTab(id);
   }
-  function selectTab(id: string) {
+  // The Inbox opens in the tool panel; its kind arrives with the panel's own lane.
+  const INBOX: string = "inbox";
+  let selecting = 0;
+  async function selectTab(id: string) {
     if (splitting) {
       if (id === tabs.activeId()) return;
       tabs.split(id);
       finishSplit();
       return;
     }
+    // A page of another desk brings its desk in front first.
+    const desk = tabs.tabs().find((tab) => tab.id === id)?.desk_id;
+    const request = ++selecting;
+    if (desk && desk !== tabs.selectedDeskId()) {
+      const opened = await desks.open(desk);
+      if (!opened.ok || request !== selecting) return;
+    }
     tabs.activate(id);
   }
+  const inbox = {
+    get current() {
+      return toolHost.activeTool() === INBOX;
+    },
+    open: () =>
+      toolHost.activeTool() === INBOX
+        ? toolHost.close()
+        : toolHost.open(INBOX as toolHost.ToolKind),
+  };
 </script>
 
 <svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
@@ -872,6 +894,14 @@
   {/key}
 {/snippet}
 
+{#snippet deskRuns()}{#if deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
+        profile={deskProfile}
+        space={deskSpace}
+        desk={activeDesk}
+        onbring={bringDesk}
+        onnew={newAgent}
+      />{/await}{/if}{/snippet}
+
 {#snippet player(
   compact: boolean,
 )}{#if mediaPlayer.view()}{#await loadMediaPlayer() then { default: MediaPlayer }}<MediaPlayer
@@ -920,6 +950,8 @@
             onSelect={selectTab}
             switcher={besideRail ? openSwitcher : undefined}
             roomy={besideRail}
+            system={everyDesk}
+            inbox={everyDesk ? inbox : undefined}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -946,18 +978,14 @@
             today={tree.today}
             {splitting}
             onSelect={selectTab}
+            system={everyDesk}
+            {inbox}
+            {deskRequest}
+            onDeskClose={closeDeskMenu}
+            onDeskSelect={selectHome}
+            agents={runsShown ? deskRuns : undefined}
           >
             {#snippet extras()}<PinnedExtensions />{/snippet}
-            {#snippet head()}{#if homeOn}<div class="sidebar-head desk-head">
-                  <HomeEntry onSelect={selectHome} request={deskRequest} onclose={closeDeskMenu} />
-                </div>
-                {#if runsShown && deskProfile && deskSpace && activeDesk}{#await loadDeskAgents() then { default: DeskAgents }}<DeskAgents
-                      profile={deskProfile}
-                      space={deskSpace}
-                      desk={activeDesk}
-                      onbring={bringDesk}
-                      onnew={newAgent}
-                    />{/await}{/if}{/if}{/snippet}
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
           <SidebarNotice />
