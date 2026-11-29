@@ -8,7 +8,7 @@
   import TabList from "./TabList.svelte";
   import TabSelectionBar from "./TabSelectionBar.svelte";
   import { TabSelection } from "../lib/tab-selection.svelte";
-  import SpaceBar from "./SpaceBar.svelte";
+
   import SpacePeek from "./SpacePeek.svelte";
   import { remember } from "../lib/space-memory";
   import { arrive, spaceSwipe, stepSpace } from "../lib/space-swipe";
@@ -22,6 +22,7 @@
     onSelect,
     extras,
     head,
+    spacePanelOpen = false,
   }: {
     pinned: SidebarEntry[];
     today: SidebarEntry[];
@@ -31,6 +32,7 @@
     extras?: Snippet;
     /** What heads the list under the space's name and stays put as it scrolls. */
     head?: Snippet;
+    spacePanelOpen?: boolean;
   } = $props();
 
   const selection = new TabSelection();
@@ -45,7 +47,6 @@
   const visiblePinned = $derived(
     pinned.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab)),
   );
-  let spacePanelOpen = $state(false);
 
   // Private browsing keeps one space, so it has no switcher.
   const spaced = $derived(tabs.profile()?.kind !== "incognito" && tabs.activeSpace() !== undefined);
@@ -93,21 +94,6 @@
   "these stay" without spending a row on a word, and the rows themselves carry
   the difference by having no close control.
 -->
-<!-- Opening a tab never scrolls away with the tabs it adds to. -->
-{#if spaced}<SpaceBar {extras} onOpenChange={(open) => (spacePanelOpen = open)} />{:else}<div
-    class="new-tab-slot"
-    data-cascade
-    style:--cascade={0}
-  >
-    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
-    {#if !tabs.homeOn()}<button type="button" class="new-tab" onclick={tabs.open}>
-        <Icon icon={Add01Icon} size={16} />
-        <span>{m.new_tab()}</span>
-      </button>{/if}
-    {@render extras?.()}
-  </div>{/if}
-{@render head?.()}
-
 <div
   bind:this={stage}
   class="space-stage"
@@ -124,6 +110,29 @@
       data-glide-scroller
       {...backgroundClick}
     >
+      {@render head?.()}
+      {#if tabs.homeOn()}
+        <div class="tabs-head">
+          <span>{m.desk_tabs()}</span>
+          {@render extras?.()}
+          <button
+            type="button"
+            class="tab-add"
+            aria-label={m.new_tab()}
+            title={m.new_tab()}
+            onclick={tabs.open}
+          >
+            <Icon icon={Add01Icon} size={16} />
+          </button>
+        </div>
+      {:else}
+        <div class="new-tab-slot">
+          <button type="button" class="new-tab" onclick={tabs.open}>
+            <Icon icon={Add01Icon} size={16} /><span>{m.new_tab()}</span>
+          </button>
+          {@render extras?.()}
+        </div>
+      {/if}
       <TabList
         {selection}
         {rangeOrder}
@@ -190,6 +199,41 @@
     height: 1px;
     margin: 5px calc(var(--sidebar-inset) + 8px);
     background: var(--color-border);
+  }
+
+  .tabs-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    block-size: 28px;
+    padding-inline: calc(var(--sidebar-inset) + 8px) var(--sidebar-inset);
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+    font-weight: 600;
+  }
+
+  .tabs-head > span {
+    flex: 1;
+  }
+
+  .tab-add {
+    display: grid;
+    place-items: center;
+    inline-size: 24px;
+    block-size: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+  }
+
+  .tab-add:hover {
+    background: var(--row-hover);
+  }
+
+  :is(.tab-add, .new-tab):focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
   }
 
   .new-tab-slot {

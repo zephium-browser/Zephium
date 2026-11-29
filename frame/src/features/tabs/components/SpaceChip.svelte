@@ -1,33 +1,44 @@
 <script lang="ts">
   import "$shared/ui/Menu/surface.css";
   import * as m from "$shared/i18n/messages";
-  import { Add01Icon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
-  import { tabs } from "$domain/tabs";
+  import { ArrowDown01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
   import { uiCommands as ui } from "$domain/ui-commands";
   import Icon from "$shared/ui/Icon";
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack } from "svelte";
   import SpaceGlyph from "./SpaceGlyph.svelte";
   import SpaceFlowBody from "./SpaceFlowBody.svelte";
   import * as requests from "../lib/space-requests.svelte";
   import { SpaceFlow } from "../lib/space-flow.svelte";
 
-  /** What the browser sets beside the plus: pinned extensions. */
-  let { extras, onOpenChange }: { extras?: Snippet; onOpenChange?: (open: boolean) => void } =
-    $props();
+  let {
+    glyphOnly = false,
+    compact = false,
+    onOpenChange,
+  }: {
+    glyphOnly?: boolean;
+    compact?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  } = $props();
 
-  // The switcher loads the first time the chip is approached or opened, and
-  // stays, so reopening is the panel's motion alone.
   let loaded = $state(false);
   const load = () => (loaded = true);
   $effect(() => {
-    if (flow.open) load();
+    if (!compact && flow.open) load();
   });
 
   let panel = $state<HTMLElement>();
   let chip = $state<HTMLButtonElement>();
-  const flow = new SpaceFlow((restore) => {
-    if (restore) chip?.focus();
-  });
+  const flow = new SpaceFlow(
+    (restore) => {
+      if (!restore) return;
+      chip?.focus();
+      void tick().then(() => {
+        if (!chip?.isConnected)
+          document.querySelector<HTMLElement>(".browser-sidebar .space-chip")?.focus();
+      });
+    },
+    () => !compact,
+  );
   $effect(() => {
     onOpenChange?.(flow.open);
     return () => onOpenChange?.(false);
@@ -37,7 +48,10 @@
     const command = ui.uiCommand();
     if (command.id !== "space.new" && command.id !== "space.edit") return;
     untrack(() => {
-      if (requests.claim(command.seq)) requests.ask(command.id === "space.new" ? "new" : "edit");
+      if (!requests.claim(command.seq)) return;
+      const kind = command.id === "space.new" ? "new" : "edit";
+      if (compact) requests.openInColumn(kind);
+      else requests.ask(kind);
     });
   });
 
@@ -77,11 +91,7 @@
   });
 </script>
 
-<!--
-  The head of the tab list names the space it holds: its name, with its mark
-  when it has one, opens the switcher, and the plus opens a tab in it.
--->
-<div class="space-bar" data-cascade data-under-panel style:--cascade={0} role="presentation">
+<div class="space-corner" data-under-panel role="presentation">
   <button
     bind:this={chip}
     type="button"
@@ -90,48 +100,48 @@
     aria-expanded={flow.open}
     aria-label={m.space_open_switcher({ name: flow.active?.name ?? "" })}
     data-state={flow.open ? "open" : "closed"}
+    title={flow.active?.name}
+    data-glyph-only={glyphOnly}
     onpointerenter={load}
     onfocus={load}
-    onclick={() => (flow.open ? flow.dismiss() : flow.show())}
+    onclick={async () => {
+      if (compact) return requests.openInColumn("list");
+      if (flow.open) return flow.dismiss();
+      flow.show();
+      await tick();
+      panel?.focus();
+    }}
   >
-    {#if flow.active}<SpaceGlyph icon={flow.active.icon} color={flow.active.color} />{/if}
-    <span class="space-name">{flow.active?.name ?? ""}</span>
-    <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
-  </button>
-  <div class="space-end">
-    {@render extras?.()}
-    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
-    {#if !tabs.homeOn()}<button
-        type="button"
-        class="space-new-tab"
-        title={m.new_tab()}
-        aria-label={m.new_tab()}
-        onclick={tabs.open}><Icon icon={Add01Icon} size={16} /></button
+    {#if flow.active?.icon}<SpaceGlyph
+        icon={flow.active.icon}
+        color={flow.active.color}
+        size={18}
+      />{:else}<Icon icon={Layers01Icon} size={18} />{/if}
+    {#if !glyphOnly}<span class="space-name">{flow.active?.name ?? ""}</span>
+      <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span
       >{/if}
-  </div>
-  <div
-    bind:this={panel}
-    class="ui-menu ui-disclosure-panel ui-popover space-panel sidebar-softens"
-    role="dialog"
-    aria-label={flow.editing ? m.space_edit_label({ name: flow.editing.name }) : m.space_switcher()}
-    data-open={flow.open}
-    data-editing={flow.editing !== null || undefined}
-    inert={!flow.open}
-  >
-    {#if loaded}<div class="space-panel-body"><SpaceFlowBody {flow} /></div>{/if}
-  </div>
+  </button>
+  {#if !compact}<div
+      bind:this={panel}
+      class="ui-menu ui-disclosure-panel ui-popover space-panel sidebar-softens"
+      role="dialog"
+      tabindex="-1"
+      aria-label={flow.editing
+        ? m.space_edit_label({ name: flow.editing.name })
+        : m.space_switcher()}
+      data-open={flow.open}
+      data-editing={flow.editing !== null || undefined}
+      inert={!flow.open}
+    >
+      {#if loaded}<div class="space-panel-body"><SpaceFlowBody {flow} /></div>{/if}
+    </div>{/if}
 </div>
 
 <style>
-  .space-bar {
+  .space-corner {
     position: relative;
-    z-index: 30;
-    display: flex;
+    z-index: 21;
     flex: none;
-    align-items: center;
-    gap: 4px;
-    padding-inline: var(--sidebar-inset);
-    padding-block: 2px calc(var(--sidebar-row-gap) + 2px);
   }
 
   .space-chip {
@@ -140,7 +150,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-    height: 30px;
+    height: 36px;
     padding-inline: 10px 7px;
     border: 0;
     border-radius: var(--radius-row);
@@ -169,6 +179,7 @@
   }
 
   .space-name {
+    max-inline-size: 112px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -181,58 +192,22 @@
     margin-inline-start: -3px;
     color: var(--color-faint);
     place-items: center;
-    transition: rotate var(--motion-base) var(--ease-out);
-  }
-
-  .space-chip[data-state="open"] .space-chevron {
     rotate: 180deg;
   }
 
-  .space-end {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    margin-inline-start: auto;
-  }
-
-  .space-new-tab {
-    display: grid;
-    flex: none;
-    width: 30px;
-    height: 30px;
+  .space-chip[data-glyph-only="true"] {
+    justify-content: center;
+    inline-size: 36px;
     padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--color-muted);
-    cursor: default;
-    place-items: center;
-    transition:
-      background-color var(--motion-fast) var(--ease-out),
-      color var(--motion-fast) var(--ease-out),
-      scale var(--motion-slow) var(--ease-spring);
   }
 
-  .space-new-tab:hover,
-  .space-new-tab:focus-visible {
-    outline: none;
-    background: var(--row-hover);
-    color: var(--color-text);
-  }
-
-  .space-new-tab:active {
-    scale: 0.92;
-  }
-
-  /* Opens out of the chip it hangs from. */
   .space-panel {
-    inset-inline: var(--sidebar-inset);
+    inset-block: auto calc(100% + 8px);
+    inset-inline: -52px auto;
+    inline-size: calc(var(--sidebar-width, 320px) - 16px);
     min-width: 0;
     padding: 0;
-    transform-origin: 44px -10px;
-
-    /* It lies over the list's text: solid, so nothing under it reads. */
+    transform-origin: bottom center;
     background: var(--color-float);
     backdrop-filter: none;
   }
@@ -251,11 +226,5 @@
   .space-panel[data-editing] .space-panel-body {
     overflow: hidden;
     padding: 0;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .space-chevron {
-      transition: none;
-    }
   }
 </style>

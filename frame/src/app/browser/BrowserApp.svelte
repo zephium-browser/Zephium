@@ -115,6 +115,8 @@
   }
 
   onMount(installCloseService);
+  const installAgentSessions = () => {};
+  onMount(installAgentSessions);
   // The startup read can land before the session has a profile, which lists
   // nothing; read again once the profile is known, and when it changes.
   let extensionProfile = $derived(tabs.profile()?.id);

@@ -13,7 +13,7 @@ const search = createRawSnippet(() => ({
 }));
 
 async function mount(agentRefusal: string | null) {
-  const screen = await render(Desk, { search, agentRefusal, docked: true });
+  const screen = await render(Desk, { search, agentRefusal, showingToday: false });
   screen.container.style.blockSize = "600px";
   return screen;
 }
@@ -23,16 +23,16 @@ const asking = () =>
 const flip = IS_MAC ? "{Meta>}/{/Meta}" : "{Control>}/{/Control}";
 const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
 
-async function mountWithStage({ fresh = false } = {}) {
+async function mountWithStage() {
   await page.viewport(1100, 700);
   let stage: DeskStage | undefined;
   const canvas = createRawSnippet((given: () => DeskStage) => ({
-    render: () => "<div></div>",
+    render: () => '<div class="work-canvas"><button>Stage stop</button></div>',
     setup: () => {
       stage = given();
     },
   }));
-  const screen = await render(Desk, { search, canvas, docked: true, fresh, agentRefusal: null });
+  const screen = await render(Desk, { search, canvas, showingToday: false, agentRefusal: null });
   screen.container.style.blockSize = "600px";
   await expect.poll(() => stage?.rest ?? 0).toBeGreaterThan(0);
   return { screen, stage: stage! };
@@ -100,7 +100,7 @@ test("the field opens its dock into a strip and the notch follows its lines down
       ask = given();
     },
   }));
-  const screen = await render(Desk, { search: tall, agentRefusal: null, docked: true });
+  const screen = await render(Desk, { search: tall, agentRefusal: null, showingToday: false });
   screen.container.style.blockSize = "600px";
   const tab = () => screen.container.querySelector<HTMLElement>(".tab")!.style.clipPath;
   const switcher = () => screen.container.querySelector<HTMLElement>(".switch")!;
@@ -157,74 +157,16 @@ test("the ground follows the camera the canvas reports, and a still desk draws n
   draws.mockRestore();
 });
 
-test("the day's words and their clearing fade as the fresh desk leaves rest", async () => {
-  const { screen, stage } = await mountWithStage({ fresh: true });
-  const desk = screen.container.querySelector<HTMLElement>(".desk")!;
-  const words = desk.querySelector<HTMLElement>(".day-words")!;
-  expect(words.querySelector(".day")).not.toBeNull();
-  const rest = Math.round(desk.clientHeight * 0.34 + 156);
-  expect(stage.rest).toBe(rest);
-
-  const ground = desk.querySelector<HTMLCanvasElement>(".ground canvas")!;
-  const dotsUnderWords = () => {
-    const scale = ground.width / desk.clientWidth;
-    const pixels = ground
-      .getContext("2d")!
-      .getImageData(
-        Math.round((desk.clientWidth / 2 - 80) * scale),
-        Math.round((rest - 132) * scale),
-        Math.round(160 * scale),
-        Math.round(64 * scale),
-      ).data;
-    return pixels.some((value, index) => index % 4 === 3 && value > 0);
-  };
-
-  const work = { x: 0, y: 120, width: 448, height: 200 };
-  const view = { x: desk.clientWidth / 2 - 192, y: rest - work.y, zoom: 1 };
-  stage.onwork(work);
-  stage.onviewport(view);
-  await expect.poll(() => words.style.opacity).toBe("1");
-  expect(words.inert).toBe(false);
-  await frame();
-  expect(dotsUnderWords()).toBe(false);
-
-  stage.onwork({ ...work, y: work.y + 35 });
-  await expect.poll(() => words.style.opacity).toBe("0.75");
-  stage.onwork(work);
-  stage.onviewport({ ...view, y: view.y - 70 });
-  await expect.poll(() => words.style.opacity).toBe("0.5");
-  expect(words.inert).toBe(false);
-
-  stage.onviewport({ ...view, y: view.y - 71 });
-  await expect.poll(() => words.inert).toBe(true);
-  await expect.poll(dotsUnderWords).toBe(true);
-
-  stage.onviewport({ ...view, y: view.y - 140 });
-  await expect.poll(() => words.style.opacity).toBe("0");
-
-  await screen.rerender({ fresh: false });
-  expect(desk.querySelector(".day-words")).toBeNull();
-  await screen.rerender({ docked: false });
-  const empty = desk.querySelector<HTMLElement>(".day-words")!;
-  expect(empty.style.opacity).toBe("1");
-  expect(empty.inert).toBe(false);
-});
-
-test.each([
-  { motion: "a 140px horizontal pan", dx: 140, zoom: 1 },
-  { motion: "a 10 percent zoom", dx: 0, zoom: 1.1 },
-])("a fresh desk hides the day's words after $motion", async ({ dx, zoom }) => {
-  const { screen, stage } = await mountWithStage({ fresh: true });
-  const words = screen.container.querySelector<HTMLElement>(".day-words")!;
-  const x = screen.container.querySelector<HTMLElement>(".desk")!.clientWidth / 2 - 192;
-  const rest = stage.rest!;
-  stage.onwork({ x: 0, y: 0, width: 448, height: 200 });
-  stage.onviewport({ x, y: rest, zoom: 1 });
-  await expect.poll(() => words.style.opacity).toBe("1");
-
-  stage.onviewport({ x: x + dx, y: rest, zoom });
-  await expect.poll(() => words.style.opacity).toBe("0");
-  expect(words.inert).toBe(true);
+test("Today keeps the canvas mounted and makes its controls inert", async () => {
+  const { screen, stage } = await mountWithStage();
+  stage.onwork({ x: 0, y: 0, width: 340, height: 200 });
+  const canvas = screen.container.querySelector<HTMLElement>(".work-canvas")!;
+  expect(canvas.inert).toBe(false);
+  await screen.rerender({ showingToday: true });
+  expect(screen.container.querySelector(".work-canvas")).toBe(canvas);
+  expect(canvas.inert).toBe(true);
+  await screen.rerender({ showingToday: false });
+  expect(canvas.inert).toBe(false);
 });
 
 test("the ground shows soft pools of same-size dots without a separate radial glow", async () => {
