@@ -278,6 +278,7 @@ impl Drop for ResourcePermit {
 }
 
 enum Cmd {
+    AgentSessions(Box<dyn FnOnce(&mut Hub) + Send>),
     WorkDocument(
         ProfileId,
         Box<zephium_core::work::port::WorkRequest>,
@@ -579,6 +580,26 @@ impl SqliteStore {
             }
         }
         Ok(Self::spawn(hub)?)
+    }
+
+    pub fn agent_sessions<T: Send + 'static>(
+        &self,
+        profile: ProfileId,
+        call: impl FnOnce(&mut hub::agent_sessions::Database<'_>) -> rusqlite::Result<T>
+            + Send
+            + 'static,
+    ) -> rusqlite::Result<T> {
+        let (reply, result) = mpsc::sync_channel(1);
+        self.tx
+            .try_send(Cmd::AgentSessions(Box::new(move |hub| {
+                let completed = hub
+                    .session_database(profile)
+                    .and_then(|mut db| call(&mut db));
+                let _ = reply.send(completed);
+            })))
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // A cold migration may outlive the ordinary query timeout. Return the committed result.
+        result.recv().map_err(|_| rusqlite::Error::InvalidQuery)?
     }
 
     pub fn issue_fetched_request(&self, profile: ProfileId) -> Option<String> {
@@ -2490,6 +2511,7 @@ fn actor(
                 };
                 let _ = reply.send(result);
             }
+            Some(Cmd::AgentSessions(call)) => call(&mut hub),
             Some(Cmd::WorkDocument(profile, request, _permit, completion)) => {
                 use zephium_core::work::environment::WorkEnvironmentCall;
                 use zephium_core::work::port::WorkRequest;

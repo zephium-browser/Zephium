@@ -25,6 +25,7 @@ pub struct Migration {
 const MAX_SCHEMA_OBJECTS: i64 = 192;
 const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
 const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
+const MAX_PROFILE_V46_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V45_SCHEMA_OBJECTS + 13;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -316,6 +317,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let max_objects = match version {
         44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
         45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
+        46 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2863,6 +2865,10 @@ pub static PROFILE: &[Migration] = &[
         version: 45,
         up: desk_agents_v45,
     },
+    Migration {
+        version: 46,
+        up: |tx| tx.execute_batch(include_str!("agent_sessions_v46.sql")),
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3058,6 +3064,7 @@ mod tests {
         (43, 0x0bf3bbb551d0ab21),
         (44, 0xe128a91a56c8feb2),
         (45, 0x45865edda1411930),
+        (46, 0xeb52a68fb02d32e9),
     ];
 
     #[test]
@@ -4793,7 +4800,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(45));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(46));
     }
 
     #[test]
@@ -5870,7 +5877,7 @@ mod desk_agent_migration_review {
             reopened
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            45
+            46
         );
     }
 }

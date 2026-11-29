@@ -1,0 +1,527 @@
+use rusqlite::{params, Connection, OptionalExtension, Result};
+use zephium_agents::{Item, ItemBody, ItemStatus, Level, State, StopReason};
+use zephium_ipc::agent_session::{AgentAcpV1, AgentAttentionReasonV1, AgentPairV1};
+
+pub struct Database<'a>(&'a mut Connection);
+impl super::Hub {
+    pub(crate) fn session_database(
+        &mut self,
+        profile: zephium_core::ids::ProfileId,
+    ) -> Result<Database<'_>> {
+        if !self.knows(profile) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.profile_conn(profile).map(Database)
+    }
+}
+
+#[derive(Clone)]
+pub struct Record {
+    pub id: String,
+    pub space: String,
+    pub task: String,
+    pub provider: String,
+    pub acp_agent: Option<String>,
+    pub program: String,
+    pub version: Option<String>,
+    pub native: Option<String>,
+    pub origin: String,
+    pub origin_native: Option<String>,
+    pub folder: String,
+    pub title: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: String,
+    pub state: State,
+    pub browser_access: bool,
+    pub pair: Option<String>,
+    pub pair_role: Option<String>,
+    pub updated_at: String,
+    pub last_turn_at: Option<String>,
+    pub last_text: String,
+    pub attention: Option<AgentAttentionReasonV1>,
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
+    serde_json::from_str(s).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+pub(super) fn reconcile(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE agent_sessions SET state=?1, attention=NULL, browser_access=0,
+            updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE json_extract(state,'$.kind') NOT IN ('stopped','failed')",
+        [encode(&State::Stopped(StopReason::AppClosed))?],
+    )?;
+    tx.execute(
+        "UPDATE agent_sessions SET browser_access=0 WHERE browser_access<>0",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_session_items WHERE session IN (
+            SELECT id FROM agent_sessions WHERE json_extract(state,'$.kind')='stopped'
+            AND julianday(updated_at)<julianday('now','-30 days'))",
+        [],
+    )?;
+    tx.commit()
+}
+
+#[derive(Clone)]
+pub struct FinishedItem {
+    seq: u64,
+    id: String,
+    status: &'static str,
+    body: std::sync::Arc<[u8]>,
+}
+impl FinishedItem {
+    pub fn new(mut item: Item) -> Result<Self> {
+        let status = match item.status {
+            ItemStatus::Running => return Err(rusqlite::Error::InvalidQuery),
+            ItemStatus::Done => "done",
+            ItemStatus::Failed => "failed",
+            ItemStatus::Declined => "declined",
+            ItemStatus::Interrupted => "interrupted",
+        };
+        let body = bounded_item(&mut item)?.into();
+        Ok(Self {
+            seq: item.seq,
+            id: item.id.0,
+            status,
+            body,
+        })
+    }
+}
+
+impl Database<'_> {
+    pub fn list(&self, space: &str) -> Result<Vec<Record>> {
+        let mut statement = self.0.prepare(
+            "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,
+                    folder,title,model,effort,mode,state,browser_access,pair,pair_role,updated_at,
+                    last_turn_at,last_text,attention
+             FROM agent_sessions WHERE space=?1 ORDER BY updated_at DESC,id LIMIT 512")?;
+        let rows = statement.query_map([space], |r| {
+            Ok(Record {
+                id: r.get(0)?,
+                space: r.get(1)?,
+                task: r.get(2)?,
+                provider: r.get(3)?,
+                acp_agent: r.get(4)?,
+                program: r.get(5)?,
+                version: r.get(6)?,
+                native: r.get(7)?,
+                origin: r.get(8)?,
+                origin_native: r.get(9)?,
+                folder: r.get(10)?,
+                title: r.get(11)?,
+                model: r.get(12)?,
+                effort: r.get(13)?,
+                mode: r.get(14)?,
+                state: decode(&r.get::<_, String>(15)?)?,
+                browser_access: r.get(16)?,
+                pair: r.get(17)?,
+                pair_role: r.get(18)?,
+                updated_at: r.get(19)?,
+                last_turn_at: r.get(20)?,
+                last_text: r.get(21)?,
+                attention: r
+                    .get::<_, Option<String>>(22)?
+                    .as_deref()
+                    .map(decode)
+                    .transpose()?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn insert(&mut self, row: &Record) -> Result<bool> {
+        let tx = self.0.transaction()?;
+        if tx.query_row("SELECT count(*) FROM agent_sessions", [], |r| {
+            r.get::<_, usize>(0)
+        })? >= 512
+        {
+            let removed = tx.execute(
+                "DELETE FROM agent_sessions WHERE id=(
+                    SELECT id FROM agent_sessions WHERE json_extract(state,'$.kind') IN ('stopped','failed')
+                    ORDER BY updated_at,id LIMIT 1)",
+                [],
+            )?;
+            if removed == 0 {
+                return Ok(false);
+            }
+        }
+        tx.execute(
+            "INSERT INTO agent_sessions(id,space,task,provider,acp_agent,program,version,native_id,
+                origin,origin_native,folder,title,model,effort,mode,state,browser_access,pair,pair_role,
+                created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?20)",
+            params![
+                row.id, row.space, row.task, row.provider, row.acp_agent, row.program, row.version,
+                row.native, row.origin, row.origin_native, row.folder, row.title, row.model,
+                row.effort, row.mode, encode(&row.state)?, row.browser_access, row.pair,
+                row.pair_role, row.updated_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn update(&self, row: &Record) -> Result<()> {
+        let failure = if let State::Failed(f) = &row.state {
+            Some(encode(f)?)
+        } else {
+            None
+        };
+        let changed = self.0.execute(
+            "UPDATE agent_sessions SET program=?2,version=?3,native_id=?4,title=?5,model=?6,
+                effort=?7,mode=?8,state=?9,failure=?10,browser_access=?11,updated_at=?12,
+                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17 WHERE id=?1",
+            params![
+                row.id,
+                row.program,
+                row.version,
+                row.native,
+                row.title,
+                row.model,
+                row.effort,
+                row.mode,
+                encode(&row.state)?,
+                failure,
+                row.browser_access,
+                row.updated_at,
+                row.last_turn_at,
+                row.pair,
+                row.pair_role,
+                row.last_text,
+                row.attention.as_ref().map(encode).transpose()?,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    pub fn trust(&self, folder: &str) -> Result<()> {
+        self.0.execute("INSERT OR IGNORE INTO agent_folder_trust VALUES(?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",[folder])?;
+        Ok(())
+    }
+    pub fn trusted(&self, folder: &str) -> Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_folder_trust WHERE folder=?1)",
+            [folder],
+            |r| r.get(0),
+        )
+    }
+    pub fn write_items(&mut self, session: &str, items: Vec<Item>) -> Result<()> {
+        if items.len() > 32 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let rows = items
+            .into_iter()
+            .map(FinishedItem::new)
+            .collect::<Result<Vec<_>>>()?;
+        self.write_finished(session, &rows)
+    }
+
+    pub fn write_finished(&mut self, session: &str, rows: &[FinishedItem]) -> Result<()> {
+        if rows.len() > 32 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let tx = self.0.transaction()?;
+        for row in rows {
+            tx.execute("INSERT INTO agent_session_items VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT(session,seq) DO UPDATE SET body=excluded.body,status=excluded.status
+                WHERE item_id=excluded.item_id AND json_extract(CAST(excluded.body AS TEXT),'$.rev')>=json_extract(CAST(body AS TEXT),'$.rev')",
+                params![session,row.seq,row.id,row.status,&*row.body])?;
+        }
+        tx.execute(
+            "DELETE FROM agent_session_items WHERE session=?1 AND seq<=(
+                SELECT max(seq) FROM (
+                    SELECT seq,row_number() OVER recent AS n,sum(length(body)) OVER recent AS bytes
+                    FROM agent_session_items WHERE session=?1 WINDOW recent AS (ORDER BY seq DESC)
+                ) WHERE n>500 OR bytes>4194304)",
+            [session],
+        )?;
+        tx.commit()
+    }
+    pub fn items(&self, session: &str, before: Option<u64>, limit: usize) -> Result<Vec<Item>> {
+        if limit > 100 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let mut query = self.0.prepare(
+            "SELECT body FROM agent_session_items WHERE session=?1 AND (?2 IS NULL OR seq<?2)
+             ORDER BY seq DESC LIMIT ?3",
+        )?;
+        let mut rows = query
+            .query_map(params![session, before, limit], |r| {
+                serde_json::from_slice(&r.get::<_, Vec<u8>>(0)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+    pub fn pairs(&self) -> Result<Vec<AgentPairV1>> {
+        let mut query = self.0.prepare(
+            "SELECT id,name,builder,reviewer,prompt,max_rounds FROM agent_pairs ORDER BY name,id",
+        )?;
+        let rows = query.query_map([], |r| {
+            Ok(AgentPairV1 {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                builder: decode(&r.get::<_, String>(2)?)?,
+                reviewer: decode(&r.get::<_, String>(3)?)?,
+                prompt: r.get(4)?,
+                max_rounds: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+    pub fn save_pair(&self, p: &AgentPairV1) -> Result<()> {
+        self.0.execute("INSERT INTO agent_pairs VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,builder=excluded.builder,reviewer=excluded.reviewer,prompt=excluded.prompt,max_rounds=excluded.max_rounds", params![p.id,p.name,encode(&p.builder)?,encode(&p.reviewer)?,p.prompt,p.max_rounds])?;
+        Ok(())
+    }
+    pub fn acp(&self, id: &str) -> Result<Option<AgentAcpV1>> {
+        self.0
+            .query_row(
+                "SELECT name,program,args FROM agent_acp_agents WHERE id=?1",
+                [id],
+                |r| {
+                    Ok(AgentAcpV1 {
+                        id: id.into(),
+                        name: r.get(0)?,
+                        program: r.get(1)?,
+                        args: decode(&r.get::<_, String>(2)?)?,
+                    })
+                },
+            )
+            .optional()
+    }
+    pub fn acp_labels(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self
+            .0
+            .prepare("SELECT id,name FROM agent_acp_agents ORDER BY name,id LIMIT 64")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+    pub fn save_acp(&self, a: &AgentAcpV1) -> Result<()> {
+        if self.acp(&a.id)?.is_none()
+            && self
+                .0
+                .query_row("SELECT count(*) FROM agent_acp_agents", [], |r| {
+                    r.get::<_, usize>(0)
+                })?
+                >= 64
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.0.execute("INSERT INTO agent_acp_agents VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET name=excluded.name,program=excluded.program,args=excluded.args",params![a.id,a.name,a.program,encode(&a.args)?])?;
+        Ok(())
+    }
+    pub fn remove_acp(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .execute("DELETE FROM agent_acp_agents WHERE id=?1", [id])?
+            == 1)
+    }
+}
+
+fn bounded_item(item: &mut Item) -> Result<Vec<u8>> {
+    let mut bytes = encode(item)?.into_bytes();
+    while bytes.len() > 65536 {
+        let tail = matches!(item.body, ItemBody::Command { .. });
+        let text = match &mut item.body {
+            ItemBody::Agent { markdown } => Some(markdown),
+            ItemBody::Reasoning { summary } => Some(summary),
+            ItemBody::Command { output_tail, .. } => Some(output_tail),
+            ItemBody::User { text, .. } | ItemBody::Notice { text, .. } => Some(text),
+            ItemBody::FileChange { files } => files
+                .iter_mut()
+                .max_by_key(|f| f.diff.len())
+                .map(|f| &mut f.diff),
+            _ => None,
+        };
+        if let Some(text) = text.filter(|s| s.len() > 16) {
+            let keep = text.len().saturating_sub((bytes.len() - 65536).max(16));
+            if tail {
+                let at = text.ceil_char_boundary(text.len() - keep);
+                text.replace_range(..at, "…(trimmed)");
+            } else {
+                text.truncate(text.floor_char_boundary(keep));
+                text.push_str("…(trimmed)");
+            }
+        } else {
+            if matches!(&item.body,ItemBody::Notice{text,..} if text=="…(trimmed)") {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            item.body = ItemBody::Notice {
+                level: Level::Info,
+                text: "…(trimmed)".into(),
+            };
+        }
+        bytes = encode(item)?.into_bytes();
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zephium_agents::{ItemId, Phase, TurnId};
+    fn row(i: u128) -> Record {
+        let id = ulid::Ulid::from(i).to_string();
+        let stamp = "2026-11-29T12:00:00Z".to_owned();
+        Record {
+            id: id.clone(),
+            space: id.clone(),
+            task: id,
+            provider: "codex".into(),
+            acp_agent: None,
+            program: "fixture".into(),
+            version: None,
+            native: None,
+            origin: "new".into(),
+            origin_native: None,
+            folder: "fixture".into(),
+            title: "session".into(),
+            model: None,
+            effort: None,
+            mode: "ask".into(),
+            state: State::Starting(Phase::Launching),
+            browser_access: true,
+            pair: None,
+            pair_role: None,
+            updated_at: stamp,
+            last_turn_at: None,
+            last_text: String::new(),
+            attention: None,
+        }
+    }
+    fn conn() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        crate::migrations::apply(&mut conn, &crate::migrations::PROFILE[..45]).unwrap();
+        crate::migrations::apply(&mut conn, crate::migrations::PROFILE).unwrap();
+        conn
+    }
+    fn item(seq: u64, text: String) -> Item {
+        Item {
+            id: ItemId(seq.to_string()),
+            turn: TurnId("turn".into()),
+            seq,
+            rev: 1,
+            status: ItemStatus::Done,
+            body: ItemBody::Agent { markdown: text },
+        }
+    }
+    #[test]
+    fn migration_reconciles_active_rows_and_bounds_profile_capacity() {
+        let mut conn = conn();
+        let mut db = Database(&mut conn);
+        for i in 1..=512 {
+            assert!(db.insert(&row(i)).unwrap())
+        }
+        assert!(!db.insert(&row(513)).unwrap());
+        reconcile(db.0).unwrap();
+        assert!(db
+            .list(&row(1).space)
+            .unwrap()
+            .iter()
+            .all(|r| r.state == State::Stopped(StopReason::AppClosed) && !r.browser_access));
+        assert!(db.insert(&row(513)).unwrap());
+        assert_eq!(
+            db.0.query_row("SELECT count(*) FROM agent_sessions", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            512
+        );
+    }
+    #[test]
+    fn recovery_prunes_old_stopped_items_and_preserves_recent_and_live_history() {
+        let mut conn = conn();
+        let mut db = Database(&mut conn);
+        let mut old = row(1);
+        old.state = State::Stopped(StopReason::Person);
+        old.updated_at = "2000-01-01T00:00:00Z".into();
+        let recent = row(2);
+        for session in [&old, &recent] {
+            db.insert(session).unwrap();
+            db.write_items(&session.id, vec![item(1, "saved".into())])
+                .unwrap();
+        }
+        reconcile(db.0).unwrap();
+        assert!(db.items(&old.id, None, 5).unwrap().is_empty());
+        assert_eq!(db.items(&recent.id, None, 5).unwrap().len(), 1);
+        assert!(matches!(
+            db.list(&recent.space).unwrap()[0].state,
+            State::Stopped(StopReason::AppClosed)
+        ));
+    }
+    #[test]
+    fn native_identity_uniqueness_includes_providers_without_an_acp_id() {
+        let mut conn = conn();
+        let mut db = Database(&mut conn);
+        let mut first = row(1);
+        first.native = Some("native-session".into());
+        db.insert(&first).unwrap();
+        let mut second = row(2);
+        second.native = first.native.clone();
+        assert!(db.insert(&second).is_err());
+        second.provider = "claude".into();
+        assert!(db.insert(&second).unwrap());
+    }
+    #[test]
+    fn transaction_retains_newest_items_and_bounds_encoded_bytes() {
+        let mut conn = conn();
+        let mut db = Database(&mut conn);
+        let r = row(1);
+        db.insert(&r).unwrap();
+        for start in (0..512).step_by(32) {
+            db.write_items(
+                &r.id,
+                (start..start + 32).map(|i| item(i, "a".into())).collect(),
+            )
+            .unwrap()
+        }
+        let first: usize =
+            db.0.query_row("SELECT min(seq) FROM agent_session_items", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(first, 12);
+        let mut invalid = item(513, "running".into());
+        invalid.status = ItemStatus::Running;
+        assert!(db
+            .write_items(&r.id, vec![item(512, "done".into()), invalid])
+            .is_err());
+        assert_eq!(db.items(&r.id, None, 1).unwrap()[0].seq, 511);
+        for start in (512..608).step_by(32) {
+            db.write_items(
+                &r.id,
+                (start..start + 32)
+                    .map(|i| item(i, "🦀".repeat(21000)))
+                    .collect(),
+            )
+            .unwrap();
+        }
+        let (rows, bytes, max): (usize, usize, usize) =
+            db.0.query_row(
+                "SELECT count(*),sum(length(body)),max(length(body)) FROM agent_session_items",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        println!("retained rows={rows} body_bytes={bytes} largest_item={max}");
+        assert!(bytes <= 4194304 && max <= 65536);
+        assert!((64..100).contains(&rows));
+        let got = db.items(&r.id, Some(607), 2).unwrap();
+        assert_eq!([got[0].seq, got[1].seq], [605, 606]);
+        assert!(
+            matches!(&got[1].body,ItemBody::Agent{markdown} if markdown.ends_with("…(trimmed)"))
+        );
+        assert!(db.items(&r.id, None, 101).is_err());
+    }
+}
