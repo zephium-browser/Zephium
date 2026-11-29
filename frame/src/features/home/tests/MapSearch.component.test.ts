@@ -36,12 +36,10 @@ vi.mock("$shared/ipc/bindings", async () => {
     homeOpenResults: call("results"),
     homeFocusSearch: call("focus"),
     homeForgetSearch: call("forget"),
-    ...({
-      homeOpenTargetBehind: call("behind"),
-      homeMapRead: call("read"),
-      homeMapReadingImage: call("image", null),
-      homeKeepDestination: call("keep"),
-    } as object),
+    homeOpenTargetBehind: call("behind"),
+    homeMapRead: call("read"),
+    homeMapReadingImage: call("image", null),
+    homeKeepDestination: call("keep", { kind: "applied" }),
   });
 });
 vi.mock("$domain/operations", async (actual) => ({
@@ -97,17 +95,17 @@ const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
     glances: [
       glanced(3, "noaa", { text: "Tide predictions and water levels for every station." }),
       glanced(4, "britannica", {
-        facts: [{ type: "date", which: "published", date: "2026-03-04" }],
+        facts: [{ kind: "date", which: "published", date: "2026-03-04" }],
       }),
       glanceFailed(5, "khan", "unreadable"),
-      glanced(6, "yt1", { picture: true, facts: [{ type: "duration", seconds: 754 }] }),
+      glanced(6, "yt1", { picture: true, facts: [{ kind: "duration", seconds: 754 }] }),
     ],
-    marks: TIDES.map((_, n) => (n === 3 ? { picture: "zephium-image://yt1" } : {})),
+    marks: { yt1: { picture: "zephium-image://yt1" } },
     ...shape,
   });
 
 test("destinations draw their states and screen reader names", async () => {
-  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
   const lead = stop(d("noaa"))!;
   expect(lead.classList.contains("lead")).toBe(true);
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
@@ -192,7 +190,7 @@ test("a quick look that cannot be read says so and still opens the page", async 
 });
 
 test("an open destination comes to the front instead of opening twice", async () => {
-  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1", null)] })]);
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
   stop(d("noaa"))!.click();
   await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
   expect(named("open")).toHaveLength(0);

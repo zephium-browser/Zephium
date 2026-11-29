@@ -133,14 +133,14 @@ const desk = (id: string): SearchResult => ({
   title: id,
   detail: "Desk",
   icon: null,
-  action: { type: "OpenDesk", id } as unknown as SearchResult["action"],
+  action: { type: "OpenDesk", id },
 });
 const earlier = (search: string): SearchResult => ({
   kind: "desk_search",
   title: search,
   detail: "Search on Lisbon desk",
   icon: null,
-  action: { type: "RunDeskSearch", desk: "d", search } as unknown as SearchResult["action"],
+  action: { type: "FocusDeskSearch", desk: "d", id: search },
 });
 
 describe("field sections", () => {

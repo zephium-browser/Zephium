@@ -1,6 +1,6 @@
 import { addressShaped, fitDate } from "./admit-map";
 import { clean, MAX_LABEL, MAX_TEXT } from "./model";
-import type { MapBlock, MapReading, MapRun } from "./wire";
+import type { MapBlock, MapReading, MapRun } from "$shared/ipc/bindings";
 
 export type Run = {
   text: string;
@@ -119,7 +119,7 @@ function admitBlock(
   runs: (wire: readonly MapRun[] | undefined) => Run[],
 ): Block | null {
   if (!block || typeof block !== "object") return null;
-  switch (block.type) {
+  switch (block.kind) {
     case "heading": {
       const level = block.level === 2 || block.level === 3 || block.level === 4 ? block.level : 4;
       const text = take(block.text, MAX_TEXT);
@@ -128,7 +128,7 @@ function admitBlock(
     case "paragraph":
     case "quote": {
       const held = runs(block.runs);
-      return held.length ? { kind: block.type, runs: held } : null;
+      return held.length ? { kind: block.kind, runs: held } : null;
     }
     case "list": {
       const items = (Array.isArray(block.items) ? block.items : [])
