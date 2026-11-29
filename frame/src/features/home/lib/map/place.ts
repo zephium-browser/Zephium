@@ -1,37 +1,69 @@
 import type { Rect } from "$shared/canvas";
 import { MAP } from "./size";
 
-export type CardPlace = { x: number; y: number; side: "right" | "left"; maxHeight: number };
+export type CardPlace = {
+  x: number;
+  y: number;
+  width: number;
+  side: "right" | "left";
+  maxHeight: number;
+};
+
+type Card = { width: number; least: number; maxHeight: number; margin: number; gap: number };
+
+const area = (a: Rect, b: Rect) =>
+  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
+  Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
 /**
- * Where a destination's card stands, in screen space: beside its node on the
- * side with room, right first, top-aligned to it and held inside `room`, the
- * part of the desk clear of the field, the island and the left side. Where
- * neither side has the whole card's width it takes the roomier one. It never
- * grows past the room's height.
+ * Where a destination's card stands, in screen space, held inside `room`:
+ * top-aligned to its node and beside it, on whichever side hides none of
+ * `others`, the map's other nodes. Right of the node comes first, then left
+ * of it, then clear of the whole run of nodes level with it, right then
+ * left. It narrows to `least` to fit a free side; where no side is free it
+ * takes the one hiding least.
  */
 export function placeCard(
   node: Rect,
   room: Rect,
   height: number,
-  card: { width: number; maxHeight: number; margin: number; gap: number } = MAP.card,
+  others: readonly Rect[] = [],
+  card: Card = MAP.card,
 ): CardPlace {
-  const { width, margin, gap } = card;
+  const { margin, gap } = card;
   const top = room.y + margin;
   const bottom = room.y + room.height - margin;
   const start = room.x + margin;
   const end = room.x + room.width - margin;
-  const right = node.x + node.width + gap;
-  const left = node.x - gap - width;
-  const fitsRight = right + width <= end;
-  const fitsLeft = left >= start;
-  const side = fitsRight || (!fitsLeft && end - right >= node.x - gap - start) ? "right" : "left";
-  const x =
-    side === "right"
-      ? Math.max(start, Math.min(right, end - width))
-      : Math.min(Math.max(start, left), end - width);
   const maxHeight = Math.max(0, Math.min(card.maxHeight, bottom - top));
   const tall = Math.min(Math.max(0, height), maxHeight);
   const y = Math.max(top, Math.min(node.y, bottom - tall));
-  return { x, y, side, maxHeight };
+  const level = others.filter((one) => one.y < y + tall && one.y + one.height > y);
+  const right = Math.max(node.x + node.width, ...level.map((one) => one.x + one.width));
+  const left = Math.min(node.x, ...level.map((one) => one.x));
+  const sides: { side: "right" | "left"; edge: number }[] = [
+    { side: "right", edge: node.x + node.width + gap },
+    { side: "left", edge: node.x - gap },
+    { side: "right", edge: right + gap },
+    { side: "left", edge: left - gap },
+  ];
+  let best: (CardPlace & { hidden: number }) | null = null;
+  for (const { side, edge } of sides) {
+    const free = side === "right" ? end - edge : edge - start;
+    if (free < card.least) continue;
+    const width = Math.min(card.width, free);
+    const x = side === "right" ? edge : edge - width;
+    const hidden = others.reduce((sum, one) => sum + area({ x, y, width, height: tall }, one), 0);
+    if (!best || hidden < best.hidden) best = { x, y, width, side, maxHeight, hidden };
+    if (hidden === 0) break;
+  }
+  if (best) return { x: best.x, y: best.y, width: best.width, side: best.side, maxHeight };
+  const width = Math.min(card.width, Math.max(0, end - start));
+  const after = node.x + node.width + gap;
+  const side = end - after >= node.x - gap - start ? "right" : "left";
+  const x =
+    side === "right"
+      ? Math.max(start, Math.min(after, end - width))
+      : Math.min(Math.max(start, node.x - gap - width), end - width);
+  return { x, y, width, side, maxHeight };
 }

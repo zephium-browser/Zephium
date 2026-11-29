@@ -17,6 +17,7 @@
     destination,
     x,
     y,
+    width = MAP.card.width,
     side,
     maxHeight = MAP.card.maxHeight,
     icon,
@@ -27,6 +28,7 @@
     destination: Destination;
     x: number;
     y: number;
+    width?: number;
     /** The side of the node it stands on, so it grows from there. */
     side: "right" | "left";
     /** The most the room lets it grow to. */
@@ -78,7 +80,7 @@
   aria-label={m.map_card_name({ title: destination.title })}
   style:left={`${x}px`}
   style:top={`${y}px`}
-  style:inline-size={`${MAP.card.width}px`}
+  style:inline-size={`${width}px`}
   style:max-block-size={`${maxHeight}px`}
   bind:offsetHeight={height}
   onpointerenter={() => host.onCard(true)}
@@ -190,8 +192,8 @@
     position: relative;
     display: block;
     flex: none;
-    inline-size: 296px;
-    block-size: 166px;
+    inline-size: 100%;
+    aspect-ratio: 296 / 166;
     overflow: hidden;
     border-radius: var(--radius-row);
   }

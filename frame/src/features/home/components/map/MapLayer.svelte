@@ -31,9 +31,13 @@
   let found = $derived(card ? host.find(card.search, card.id) : null);
   let height = $state<number>(MAP.card.maxHeight);
   // Where the card stands is fixed by its node as it shows, never by the pointer.
-  let anchor = $state.raw<{ key: string; node: DOMRect; room: DOMRect; layer: DOMRect } | null>(
-    null,
-  );
+  let anchor = $state.raw<{
+    key: string;
+    node: DOMRect;
+    others: DOMRect[];
+    room: DOMRect;
+    layer: DOMRect;
+  } | null>(null);
   /** The room less what stands at the desk's foot: its tools, the island. */
   function clearOfFoot(room: DOMRect): DOMRect {
     let bottom = room.bottom;
@@ -54,9 +58,14 @@
       const node = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(key)}"]`);
       if (!node) return host.hide();
       height = MAP.card.maxHeight;
+      const piece = node.closest(".map-piece") ?? node;
+      const others = [...(node.closest(".map")?.querySelectorAll(".map-piece, .plate") ?? [])]
+        .filter((one) => one !== piece)
+        .map((one) => one.getBoundingClientRect());
       anchor = {
         key,
         node: node.getBoundingClientRect(),
+        others,
         room: clearOfFoot(room ?? bounds),
         layer: layer.getBoundingClientRect(),
       };
@@ -64,9 +73,11 @@
   });
   let place = $derived.by(() => {
     if (!anchor) return null;
-    const { node, room: clear, layer: at } = anchor;
-    const placed = placeCard(node, clear, height);
-    return { ...placed, x: placed.x - at.left, y: placed.y - at.top };
+    const { node, others, room: clear, layer: at } = anchor;
+    // The side is chosen for the tallest card, so learning its height never moves it across.
+    const side = placeCard(node, clear, MAP.card.maxHeight, others);
+    const placed = placeCard(node, clear, height, others);
+    return { ...side, x: side.x - at.left, y: placed.y - at.top, maxHeight: placed.maxHeight };
   });
   // The desk moving under it lets it go; crossing toward it keeps it.
   $effect(() => {
@@ -104,6 +115,7 @@
         destination={found.destination}
         x={place.x}
         y={place.y}
+        width={place.width}
         side={place.side}
         maxHeight={place.maxHeight}
         {icon}
