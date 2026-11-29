@@ -395,6 +395,7 @@ fn document(html: &str) -> Result<ResultsDocument, ResultsRefusal> {
 
 fn source(dispatch: Dispatch, timeout: Duration) -> ShellResults {
     ShellResults {
+        desk: None,
         dispatch,
         map: MapId(3),
         engine: SearchEngine::DuckDuckGo,

@@ -50,6 +50,7 @@ pub(super) struct ReadStats {
 #[derive(Clone)]
 pub(super) struct ShellResults {
     pub(super) dispatch: Dispatch,
+    pub(super) desk: Option<(zephium_core::home::SearchId, zephium_app::ImportDestination)>,
     pub(super) map: MapId,
     pub(super) engine: SearchEngine,
     pub(super) query: String,
@@ -131,18 +132,34 @@ impl ShellResults {
         }
     }
 
-    async fn first_reply(&self, url: tauri::Url) -> Result<oneshot::Receiver<Answer>, Failure> {
+    async fn first_reply(
+        &self,
+        url: tauri::Url,
+        reread: bool,
+    ) -> Result<oneshot::Receiver<Answer>, Failure> {
         let (done, mut answer) = reply();
         let (ready, loaded) = oneshot::channel();
         let ready = Reply::new(move |()| {
             let _ = ready.send(());
         });
-        if !(self.dispatch)(Command::Home(Box::new(HomeCommand::ReadResults {
-            map: self.map,
-            url,
-            ready,
-            done,
-        }))) {
+        let command = match self.desk {
+            Some((search, owner)) => HomeCommand::ReadDeskResults {
+                reread,
+                search,
+                owner,
+                map: self.map,
+                url,
+                ready,
+                done,
+            },
+            None => HomeCommand::ReadResults {
+                map: self.map,
+                url,
+                ready,
+                done,
+            },
+        };
+        if !(self.dispatch)(Command::Home(Box::new(command))) {
             return Err(self.dropped("load_dispatch", Failure::Unavailable));
         }
         let load = async {
@@ -164,7 +181,7 @@ impl ShellResults {
     }
 
     async fn read(&self, url: tauri::Url, started: Instant) -> Result<ResultsPage, Failure> {
-        let first = self.first_reply(url).await;
+        let first = self.first_reply(url.clone(), false).await;
         self.stats().load_ms = spent(started);
         let mut answer = first?;
         let first_read = Instant::now();
@@ -212,8 +229,12 @@ impl ShellResults {
             time::timeout_at(deadline, time::sleep(self.budgets.interval))
                 .await
                 .map_err(|_| self.dropped("retry_timeout", Failure::Timeout))?;
-            let (done, receive) = reply();
             rereads += 1;
+            if self.desk.is_some() {
+                answer = self.first_reply(url.clone(), true).await?;
+                continue;
+            }
+            let (done, receive) = reply();
             if !(self.dispatch)(Command::Home(Box::new(HomeCommand::ReadAgain {
                 map: self.map,
                 done,

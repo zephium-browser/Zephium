@@ -449,6 +449,7 @@ impl HomeMaps for HostPort {
         let public = Arc::new(PublicIo::new(reader));
         let io = Io {
             results: Arc::new(ShellResults {
+                desk: None,
                 dispatch: self.0.dispatch.clone(),
                 map: start.map,
                 engine: start.engine,
@@ -890,7 +891,69 @@ pub(crate) enum LinkPicture {
     Retry,
 }
 
+#[cfg(feature = "work-product")]
+#[derive(Default)]
+pub(crate) struct LinkDescription {
+    pub(crate) title: Option<String>,
+    pub(crate) has_picture: bool,
+}
+
 impl HomeHost {
+    pub(crate) async fn control_results(
+        &self,
+        map: MapId,
+        search: SearchId,
+        owner: zephium_app::ImportDestination,
+        engine: zephium_core::search::SearchEngine,
+        query: String,
+    ) -> Option<Vec<serde_json::Value>> {
+        use zephium_map::{read_query, read_results, ResultsRead, Wall};
+        use zephium_map_driver::ResultsSource;
+        let url = engine.search(&query)?;
+        let words = read_query(&query).ok()?;
+        let source = ShellResults {
+            map,
+            desk: Some((search, owner)),
+            dispatch: self.0.dispatch.clone(),
+            engine,
+            query,
+            budgets: Default::default(),
+            stats: Default::default(),
+        };
+        let read = async move {
+            let page = source.load(url).await.ok()?;
+            tokio::task::spawn_blocking(move || {
+                let doc = zephium_map_driver::parse_results_page(&page).ok()?;
+                match read_results(engine, None, &words, &doc) {
+                    ResultsRead::Wall {
+                        wall: Wall::NoResults,
+                    } => Some(Vec::new()),
+                    ResultsRead::Wall { .. } => None,
+                    ResultsRead::FirstLayer { layer } => Some(
+                        layer
+                            .organic
+                            .into_iter()
+                            .take(10)
+                            .map(|row| {
+                                serde_json::json!({
+                                    "url": row.url.as_str(),
+                                    "host": row.url.host_str().unwrap_or_default(),
+                                    "title": row.title,
+                                    "snippet": row.snippet.unwrap_or_default(),
+                                })
+                            })
+                            .collect(),
+                    ),
+                }
+            })
+            .await
+            .ok()?
+        };
+        tokio::time::timeout(Duration::from_secs(15), read)
+            .await
+            .ok()?
+    }
+
     #[cfg(all(test, feature = "work-product"))]
     pub(crate) fn for_preview_test() -> Self {
         Self(Host::logged(
@@ -911,6 +974,19 @@ impl HomeHost {
         self.0
             .link_pictures
             .read(&self.0, (profile, desk), id)
+            .await
+    }
+
+    #[cfg(feature = "work-product")]
+    pub(crate) async fn link_description(
+        &self,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+        url: &str,
+    ) -> LinkDescription {
+        self.0
+            .link_pictures
+            .describe(&self.0, (profile, desk), url)
             .await
     }
 

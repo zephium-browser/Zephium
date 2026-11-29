@@ -214,6 +214,17 @@ impl DocBuilder {
                 self.doc.head.title = self.head_text(&value, limit);
             }
             "meta"
+                if self.doc.head.title.is_empty()
+                    && node
+                        .attr("property")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("og:title")) =>
+            {
+                if let Some(value) = node.attr("content").filter(|_| !node.clipped("content")) {
+                    let text = self.words(value.chars());
+                    self.doc.head.title = self.head_text(&text, limit);
+                }
+            }
+            "meta"
                 if self.doc.head.site_name.is_empty()
                     && node
                         .attr("property")
@@ -1013,3 +1024,22 @@ fn classify(n: &NodeRef, tag: &str, in_sink: bool) -> Option<Role> {
 #[cfg(test)]
 mod tests;
 pub use decode::MAX_CHARSET_LABEL_BYTES;
+
+#[cfg(test)]
+mod link_title_tests {
+    use super::*;
+    #[test]
+    fn open_graph_title_uses_the_bounded_document_parser() {
+        let url = Url::parse("https://example.com/").unwrap();
+        let page = br#"<head><meta property="og:title" content="North &amp; South"></head>"#;
+        let doc = Doc::from_html(&url, page, None, DocLimits::default()).unwrap();
+        assert_eq!(doc.head().title, "North & South");
+        let empty =
+            br#"<head><meta property="og:title"><meta property="og:title" content=" "></head>"#;
+        assert!(Doc::from_html(&url, empty, None, DocLimits::default())
+            .unwrap()
+            .head()
+            .title
+            .is_empty());
+    }
+}

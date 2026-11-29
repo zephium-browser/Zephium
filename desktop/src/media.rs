@@ -1481,7 +1481,11 @@ pub(crate) async fn media_admit_remote(
         Ok(MediaAdmitV1::Refused { error }) => Some(*error),
         _ => None,
     };
-    super::work_provider::record_diagnostic(format_args!(
+    #[cfg(feature = "work-product")]
+    use super::work_provider::record_diagnostic;
+    #[cfg(not(feature = "work-product"))]
+    use super::write_diagnostic as record_diagnostic;
+    record_diagnostic(format_args!(
         "work: phase=media_admit outcome={outcome} error={error:?} fetch={:?} bytes={} elapsed_ms={}",
         trace.fetch,
         trace.bytes,
@@ -1490,9 +1494,6 @@ pub(crate) async fn media_admit_remote(
     result
 }
 
-/// Names a pasted YouTube link by its video's real title and channel. One
-/// anonymous lookup from here, kept with the item; false when nothing was
-/// learned, so the card keeps its plain caption.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn link_describe(
@@ -1541,24 +1542,46 @@ pub(crate) async fn link_describe(
             .ok()
             .and_then(|parsed| parsed.host_str().map(str::to_owned))
             .unwrap_or_default();
-        // Only a title still as pasted (the bare host) is replaced.
-        if title.trim_start_matches("www.") != host.trim_start_matches("www.") {
-            return Ok(false);
-        }
-        let Some(routes) = app.try_state::<zephium_agentic::public_asset::RouteSource>() else {
-            return Ok(false);
+        let bare = title.trim_start_matches("www.") == host.trim_start_matches("www.");
+        let original = title;
+        let title = if zephium_agentic::youtube_oembed::video_id(url).is_some() {
+            if !bare {
+                return Ok(false);
+            }
+            let Some(routes) = app.try_state::<zephium_agentic::public_asset::RouteSource>() else {
+                return Ok(false);
+            };
+            let Ok(details) = zephium_agentic::youtube_oembed::fetch(&routes, url).await else {
+                return Ok(false);
+            };
+            format!("{}\n{}", details.title, details.channel)
+        } else {
+            let Some(home) = app.try_state::<super::home::HomeHost>() else {
+                return Ok(false);
+            };
+            let description = home.link_description(profile, environment, url).await;
+            let Some(title) = description.title.filter(|title| bare && title != original) else {
+                return Ok(description.has_picture
+                    && environment_snapshot(&shell, profile, environment)
+                        .await
+                        .is_ok_and(|fresh| {
+                            fresh.elements.iter().any(|e| {
+                                e.id == element
+                                    && matches!(&e.reference,
+                            WorkEnvironmentReference::Link { url: current, .. } if current == url)
+                            })
+                        }));
+            };
+            title
         };
-        let Ok(details) = zephium_agentic::youtube_oembed::fetch(&routes, url).await else {
-            return Ok(false);
-        };
-        let title = format!("{}\n{}", details.title, details.channel);
         // The first read may be stale by now; one fresh read settles it.
         for attempt in 0..2 {
             let revision = if attempt == 0 {
                 snapshot.revision
             } else {
                 match environment_snapshot(&shell, profile, environment).await {
-                    Ok(fresh) => fresh.revision,
+                    Ok(fresh) if fresh.elements.iter().any(|e| e.id == element && matches!(&e.reference, WorkEnvironmentReference::Link { url: current, title } if current == url && title == original)) => fresh.revision,
+                    Ok(_) => return Ok(false),
                     Err(_) => return Ok(false),
                 }
             };

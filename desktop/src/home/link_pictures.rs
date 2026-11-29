@@ -23,7 +23,7 @@ use super::{Host, LinkPicture};
 const ENTRIES: usize = 512;
 const BYTES: usize = 1024 * 1024;
 const REQUESTS: usize = 32;
-const PAGE_BYTES: u32 = 512 * 1024;
+const PAGE_BYTES: u32 = 256 * 1024;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -39,6 +39,7 @@ struct Entry {
     url: tauri::Url,
     flight: Arc<tokio::sync::Mutex<()>>,
     result: Option<Picture>,
+    title: Option<String>,
 }
 
 #[derive(Default)]
@@ -69,6 +70,7 @@ impl Cache {
             url,
             flight: Arc::default(),
             result: None,
+            title: None,
         });
         Some(self.revision)
     }
@@ -77,6 +79,15 @@ impl Cache {
         self.entries
             .iter()
             .find(|entry| entry.scope == scope && entry.id == id)
+    }
+
+    #[cfg(feature = "work-product")]
+    fn description(&self, scope: Scope, id: u64) -> super::LinkDescription {
+        self.entry(scope, id)
+            .map_or_else(Default::default, |entry| super::LinkDescription {
+                title: entry.title.clone(),
+                has_picture: matches!(entry.result, Some(Some(_))),
+            })
     }
 
     fn keep(&mut self, scope: Scope, id: u64, picture: Picture) {
@@ -127,6 +138,11 @@ impl LinkPictures {
     }
 
     pub(super) fn name(&self, scope: Scope, raw: &str) -> Option<String> {
+        let id = self.ticket(scope, raw)?;
+        Some(crate::media::link_picture_url(scope.0, scope.1, id))
+    }
+
+    fn ticket(&self, scope: Scope, raw: &str) -> Option<u64> {
         if raw.len() > zephium_map::key::MAX_URL_BYTES {
             return None;
         }
@@ -135,8 +151,7 @@ impl LinkPictures {
         if !eligible(&url) {
             return None;
         }
-        let id = self.cache().name(scope, url)?;
-        Some(crate::media::link_picture_url(scope.0, scope.1, id))
+        self.cache().name(scope, url)
     }
 
     pub(super) fn forget_profile(&self, profile: ProfileId) {
@@ -148,7 +163,17 @@ impl LinkPictures {
     pub(super) async fn read(&self, host: &Host, scope: Scope, id: u64) -> LinkPicture {
         match self
             .resolve(scope, id, async |url, deadline| {
-                load(host, url, deadline).await
+                load(host, url, deadline, |title| {
+                    if let Some(entry) = self
+                        .cache()
+                        .entries
+                        .iter_mut()
+                        .find(|entry| entry.scope == scope && entry.id == id)
+                    {
+                        entry.title = Some(title);
+                    }
+                })
+                .await
             })
             .await
         {
@@ -156,6 +181,24 @@ impl LinkPictures {
             Ok(None) => LinkPicture::Missing,
             Err(Retry) => LinkPicture::Retry,
         }
+    }
+
+    #[cfg(feature = "work-product")]
+    pub(super) async fn describe(
+        &self,
+        host: &Host,
+        scope: Scope,
+        url: &str,
+    ) -> super::LinkDescription {
+        let Some(id) = self.ticket(scope, url) else {
+            return Default::default();
+        };
+        let cached = self.cache().description(scope, id);
+        if cached.title.is_some() || cached.has_picture {
+            return cached;
+        }
+        self.read(host, scope, id).await;
+        self.cache().description(scope, id)
     }
 
     async fn resolve(
@@ -213,7 +256,12 @@ fn eligible(url: &tauri::Url) -> bool {
     true
 }
 
-async fn load(host: &Host, url: tauri::Url, deadline: Instant) -> Result<Picture, Retry> {
+async fn load(
+    host: &Host,
+    url: tauri::Url,
+    deadline: Instant,
+    title: impl FnOnce(String),
+) -> Result<Picture, Retry> {
     let reader = host.reader.as_ref().ok_or(Retry)?;
     let permit = timeout_at(deadline, host.reads.clone().acquire_owned())
         .await
@@ -223,7 +271,7 @@ async fn load(host: &Host, url: tauri::Url, deadline: Instant) -> Result<Picture
         public: PublicIo::direct(reader, eligible),
         transient: Arc::default(),
     };
-    let Some(bytes) = timeout_at(deadline, page_image(&io, &url))
+    let Some(bytes) = timeout_at(deadline, page_image(&io, &url, title))
         .await
         .map_err(|_| Retry)?
     else {
@@ -287,7 +335,11 @@ impl RasterFetcher for PreviewIo {
     }
 }
 
-async fn page_image(io: &PreviewIo, url: &tauri::Url) -> Option<Vec<u8>> {
+async fn page_image(
+    io: &PreviewIo,
+    url: &tauri::Url,
+    title: impl FnOnce(String),
+) -> Option<Vec<u8>> {
     let robots = media::RobotsBook::default();
     if !robots.allows(io, url).await {
         return None;
@@ -304,16 +356,19 @@ async fn page_image(io: &PreviewIo, url: &tauri::Url) -> Option<Vec<u8>> {
     if page.final_url != *url && !robots.allows(io, &page.final_url).await {
         return None;
     }
-    let image = Doc::from_html(
+    let doc = Doc::from_html(
         &page.final_url,
         &page.bytes,
         page.charset.as_deref(),
         DocLimits::SITE_PAGE,
     )
-    .ok()?
-    .head()
-    .image
-    .clone()?;
+    .ok()?;
+    let name = doc.head().title.trim();
+    if !name.is_empty() {
+        title(name[..name.floor_char_boundary(name.len().min(512))].to_owned());
+    }
+    let image = doc.head().image.clone()?;
+    drop(doc);
     drop(page);
     if !eligible(&image) {
         return None;
@@ -333,6 +388,25 @@ async fn page_image(io: &PreviewIo, url: &tauri::Url) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "work-product")]
+    #[test]
+    fn picture_only_description_is_scoped_to_its_desk() {
+        let mut cache = Cache::default();
+        let scope = (ProfileId::generate(), WorkEnvironmentId::generate());
+        let id = cache
+            .name(scope, tauri::Url::parse("https://example.com").unwrap())
+            .unwrap();
+        cache.keep(scope, id, Some(vec![1].into()));
+        let learned = cache.description(scope, id);
+        assert!(learned.has_picture);
+        assert!(learned.title.is_none());
+        assert!(
+            !cache
+                .description((scope.0, WorkEnvironmentId::generate()), id)
+                .has_picture
+        );
+    }
 
     #[test]
     fn tickets_are_scoped_and_preview_bytes_are_bounded() {
