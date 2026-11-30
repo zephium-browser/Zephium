@@ -2486,11 +2486,21 @@ fn validate_engine_windows_semantic_protocol(module: &str, source: &str) -> Resu
     if source.contains("\"userGesture\":true") {
         return Err("production Windows semantic CDP protocol grants user activation".to_owned());
     }
+    if source.contains("Network.enable")
+        && !production.contains(
+            r##"parameters:r#"{"maxTotalBufferSize":0,"maxResourceBufferSize":0,"maxPostDataSize":0}"#"##,
+        )
+    {
+        return Err(
+            "production Windows semantic CDP protocol enables Network with buffered bodies"
+                .to_owned(),
+        );
+    }
     if production.contains("expect(")
         || production.contains("unwrap(")
         || production.contains("panic!")
         || production.contains("unreachable!")
-        || production.matches("empty_control_command(").count() != 4
+        || production.matches("empty_control_command(").count() != 5
     {
         return Err(
             "production Windows semantic CDP protocol regained an invariant abort or non-fixed empty command"
