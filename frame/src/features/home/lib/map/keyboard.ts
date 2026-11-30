@@ -32,7 +32,7 @@ const take = (event: KeyboardEvent) => {
 
 /**
  * The keys a map's stop takes before the canvas does: Space looks, ⌘↩ asks,
- * A keeps, Home and End go to either end, ⇧ and an arrow choose along the way,
+ * A keeps, W watches, Home and End go to either end, ⇧ and an arrow choose along the way,
  * → opens subpages, and Esc steps back through what is open.
  */
 export function mapKey(event: KeyboardEvent, where: Where) {
@@ -53,6 +53,11 @@ export function mapKey(event: KeyboardEvent, where: Where) {
   if ((event.key === "a" || event.key === "A") && !event.shiftKey && destination) {
     take(event);
     host.keep(search, destination);
+    return;
+  }
+  if ((event.key === "w" || event.key === "W") && !event.shiftKey && destination) {
+    take(event);
+    host.watch(search, destination);
     return;
   }
   if (event.key === "Home" || event.key === "End") {

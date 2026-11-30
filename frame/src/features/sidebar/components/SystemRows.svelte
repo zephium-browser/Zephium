@@ -3,7 +3,7 @@
   import * as m from "$shared/i18n/messages";
   import { CheckListIcon, ZapIcon } from "@hugeicons/core-free-icons";
   import type { IconSvgElement } from "@hugeicons/svelte";
-  import type { InboxBadge } from "$domain/inbox";
+  import type { InboxBadge, InboxSession } from "$domain/inbox";
   import type { TodayCounts } from "$domain/tasks";
   import { tabs } from "$domain/tabs";
   import Icon from "$shared/ui/Icon";
@@ -62,6 +62,33 @@
   // tasks the quiet count.
   const needs = $derived(badge?.value?.needs_you ?? 0);
   const due = $derived(today?.value ? today.value.today + today.value.overdue : 0);
+  // Which of those decisions are automations', read only while there are any.
+  const anyNeeds = $derived(needs > 0);
+  let held = $state.raw<InboxSession | null>(null);
+  $effect(() => {
+    const profile = owner;
+    if (!profile || !anyNeeds) return;
+    return untrack(() => {
+      let live = true;
+      let session: InboxSession | null = null;
+      void import("$domain/inbox")
+        .then(({ InboxSession }) => {
+          if (!live) return;
+          session = new InboxSession(profile, "needs_you");
+          held = session;
+          void session.start();
+        })
+        .catch(() => {});
+      return () => {
+        live = false;
+        session?.dispose();
+        held = null;
+      };
+    });
+  });
+  const automationsWait = $derived(
+    automations.needs || !!held?.items.some((item) => item.reason?.kind === "automation_run"),
+  );
   const tasksLabel = $derived(
     [
       m.left_tasks(),
@@ -74,7 +101,7 @@
   const automationsLabel = $derived(
     [
       m.left_automations(),
-      automations.needs ? m.left_automation_needs() : "",
+      automationsWait ? m.left_automation_needs() : "",
       automations.count ? m.left_automations_count({ count: String(automations.count) }) : "",
     ]
       .filter(Boolean)
@@ -136,7 +163,7 @@
     m.left_automations(),
     automationsLabel,
     automations.count,
-    automations.needs,
+    automationsWait,
     onautomations,
   )}
 </div>

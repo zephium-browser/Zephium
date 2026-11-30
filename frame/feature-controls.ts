@@ -16,6 +16,7 @@ export const CONTROLLED = [
   "areas",
   "capture",
   "agents",
+  "automations",
 ];
 
 /** What makes a button a plate rather than a layout box. */

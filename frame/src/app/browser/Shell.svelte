@@ -76,7 +76,8 @@
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
-  import { desks, deskRefusalText } from "$domain/desks";
+  import { desks, deskLabel, deskRefusalText } from "$domain/desks";
+  import { automationWatch } from "$session/automation-watch.svelte";
   import { deskAgents } from "$domain/desk-agents";
   import type { DayFacts, FieldAsk } from "$features/newtab";
   import type { InboxBadge } from "$domain/inbox";
@@ -568,6 +569,10 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  // "Watch this" anywhere opens Automations, where the watch is reviewed before it runs.
+  $effect(() => {
+    if (automationWatch.asked && !incognito) untrack(() => void openSystem("automations"));
+  });
   // `task: …` in the field saves a task, as the launcher's Task mode does.
   let fieldTask = $derived.by(() => {
     const profile = deskProfile;
@@ -1323,7 +1328,12 @@
                   failureLabel={m.surface_render_failed()}
                   retryLabel={m.surface_retry()}
                   >{#snippet children(View)}<View
+                      profile={incognito ? null : (tabs.profile()?.id ?? null)}
+                      area={tabs.activeSpaceId() ?? null}
+                      desks={desks.all.map((one) => ({ id: one.id, label: deskLabel(one) }))}
+                      desk={desks.current?.id ?? null}
                       onback={() => void browserPage.close()}
+                      onwaiting={() => void openSystem("tasks")}
                     />{/snippet}</LazyView
                 >
               {:else if browserPage.currentPage() === "tasks"}

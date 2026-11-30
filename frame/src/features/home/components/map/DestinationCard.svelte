@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { Add01Icon, SparklesIcon, ViewIcon } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Radar01Icon, SparklesIcon, ViewIcon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
   import IconButton from "$shared/ui/IconButton";
   import ListRow from "$shared/ui/ListRow";
@@ -163,6 +163,15 @@
       shortcut="A"
       aria-keyshortcuts="A"
       onclick={() => host.keep(search.id, destination.id)}
+    />
+    <IconButton
+      icon={Radar01Icon}
+      buttonSize={24}
+      tabindex={-1}
+      label={m.automation_watch_this()}
+      shortcut="W"
+      aria-keyshortcuts="W"
+      onclick={() => host.watch(search.id, destination.id)}
     />
     {#if host.canAsk()}<IconButton
         icon={SparklesIcon}

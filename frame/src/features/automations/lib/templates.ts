@@ -8,10 +8,6 @@ import {
 import type { IconSvgElement } from "@hugeicons/svelte";
 import * as m from "$shared/i18n/messages";
 
-/**
- * Frame-local until native owns automations: replace with the generated
- * automation and template records when `browser.automations` lands.
- */
 export type AutomationCategory = "watch" | "research" | "reports" | "day" | "dev";
 export type AutomationTemplate = {
   id: string;
@@ -19,7 +15,6 @@ export type AutomationTemplate = {
   title: () => string;
   detail: () => string;
 };
-export type Automation = { id: string; title: string; schedule: string; needsYou: boolean };
 
 export const CATEGORIES: readonly {
   id: AutomationCategory;

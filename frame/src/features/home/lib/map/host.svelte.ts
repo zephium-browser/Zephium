@@ -1,5 +1,7 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { Destination, Entry, HomeMaps, MapSearch } from "$domain/home";
+import { automationWatch } from "$session/automation-watch.svelte";
+import * as m from "$shared/i18n/messages";
 import type { HomeIntent } from "../intent";
 import { CARD, due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
 import { folds, touch, touchedAt } from "./fold";
@@ -170,6 +172,18 @@ export class MapHost {
   keep(search: string, id: string) {
     this.touch(search);
     this.ports.intent({ kind: "keep", search, id });
+  }
+
+  /** "Watch this": the destination's site, handed to Automations to review as a page watch. */
+  watch(search: string, id: string) {
+    const destination = this.find(search, id)?.destination;
+    if (!destination || !/^[a-z0-9.-]+\.[a-z]{2,}$/iu.test(destination.host)) return;
+    this.touch(search);
+    automationWatch.ask(
+      `https://${destination.host}/`,
+      destination.title,
+      m.automation_watch_instruction({ site: destination.site || destination.host }),
+    );
   }
 
   /** Asks about what is chosen on this map, or the one in hand when nothing is. */

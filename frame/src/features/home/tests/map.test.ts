@@ -7,6 +7,7 @@ import { CARD, IDLE, inCorridor, step, type CardState } from "../lib/map/card";
 import { FOLD_AFTER_MS, folds, touch, touchedAt } from "../lib/map/fold";
 import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
+import { mapKey } from "../lib/map/keyboard";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
 import { MAP, PITCH } from "../lib/map/size";
 import { layout } from "../lib/layout";
@@ -430,4 +431,33 @@ it("removing a map drops its fold, expansion and layout state without changing i
   expect(births.of(loaded)).toEqual(held);
   births.forget(loaded.id);
   expect(births.of(loaded).trunk).toBe(0);
+});
+
+it("W on a destination watches it; with a modifier or off a destination it does nothing", () => {
+  const watch = vi.fn();
+  const where = {
+    host: { watch } as unknown as MapHost,
+    search: "s",
+    stop: "d:s/a",
+    moves: {},
+    destination: "a",
+  };
+  const key = (over: Partial<KeyboardEvent>) =>
+    ({
+      key: "w",
+      defaultPrevented: false,
+      isComposing: false,
+      altKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      preventDefault() {},
+      stopPropagation() {},
+      ...over,
+    }) as KeyboardEvent;
+  mapKey(key({}), where);
+  expect(watch).toHaveBeenCalledExactlyOnceWith("s", "a");
+  mapKey(key({ metaKey: true, ctrlKey: true }), where);
+  mapKey(key({}), { ...where, destination: null });
+  expect(watch).toHaveBeenCalledOnce();
 });

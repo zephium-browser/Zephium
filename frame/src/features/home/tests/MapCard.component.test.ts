@@ -7,6 +7,7 @@ import { glanced, mapSearchWire, TIDES } from "$shared/testing/map-wire";
 import DestinationCard from "../components/map/DestinationCard.svelte";
 import type { HomeIntent } from "../lib/intent";
 import { MapHost } from "../lib/map/host.svelte";
+import { automationWatch } from "$session/automation-watch.svelte";
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -80,14 +81,22 @@ test("the card says what the glance knows, its facts and how to act", () => {
   const facts = [...element.querySelectorAll("dt")].map((one) => one.textContent);
   expect(facts).toHaveLength(3);
   const actions = [...element.querySelectorAll<HTMLButtonElement>(".actions button")];
-  expect(actions).toHaveLength(3);
+  expect(actions).toHaveLength(4);
   const open = actions.at(-1)!;
   expect(open.dataset.variant).toBe("primary");
   expect(open.getAttribute("aria-keyshortcuts")).toBe("Enter");
   const quiet = actions.slice(0, -1);
   expect(quiet.every((one) => one.classList.contains("icon-button"))).toBe(true);
-  expect(quiet.map((one) => one.title)).toEqual(["Quick look (Space)", "Add to desk (A)"]);
-  expect(quiet.map((one) => one.getAttribute("aria-label"))).toEqual(["Quick look", "Add to desk"]);
+  expect(quiet.map((one) => one.title)).toEqual([
+    "Quick look (Space)",
+    "Add to desk (A)",
+    "Watch this (W)",
+  ]);
+  expect(quiet.map((one) => one.getAttribute("aria-label"))).toEqual([
+    "Quick look",
+    "Add to desk",
+    "Watch this",
+  ]);
   expect(open.classList.contains("ui-button")).toBe(true);
   expect(actions.every((one) => one.tabIndex === -1)).toBe(true);
   open.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -172,7 +181,7 @@ test("the actions stand on one row, Open at the end, even at the narrowest card"
     flushSync();
     const row = target.querySelector<HTMLElement>(".actions")!;
     const buttons = [...row.querySelectorAll("button")];
-    expect(buttons).toHaveLength(4);
+    expect(buttons).toHaveLength(5);
     const tops = new Set(buttons.map((one) => Math.round(one.getBoundingClientRect().top)));
     expect(tops.size).toBe(1);
     const open = buttons.at(-1)!.getBoundingClientRect();
@@ -183,7 +192,20 @@ test("the actions stand on one row, Open at the end, even at the narrowest card"
 });
 
 test("Ask shows only when the agent can be asked", () => {
-  expect(place("nasa", true).element.querySelectorAll(".actions button")).toHaveLength(4);
+  expect(place("nasa", true).element.querySelectorAll(".actions button")).toHaveLength(5);
+});
+
+test("Watch this hands the destination's site to Automations to review, never to run", () => {
+  const { element, intents } = place("britannica");
+  const watch = element.querySelector<HTMLButtonElement>('[aria-label="Watch this"]')!;
+  watch.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const asked = automationWatch.take();
+  expect(asked?.url).toBe(`https://${destination("britannica").host}/`);
+  expect(asked?.title).toBe(destination("britannica").title);
+  expect(intents).toEqual([]);
+
+  host().held.watch(search.id, "gone");
+  expect(automationWatch.take()).toBeNull();
 });
 
 test("the card renders inside its budget", () => {
