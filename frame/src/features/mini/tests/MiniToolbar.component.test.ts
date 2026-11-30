@@ -69,7 +69,7 @@ test("a page that can go to another space offers the choice", async () => {
   expect(one.container.querySelector('[aria-haspopup="menu"]')).toBeNull();
   one.unmount();
   const screen = await render(MiniToolbar, { ...props(), tab, spaces: 2, onSpaceMenu });
-  await screen.getByRole("button", { name: "Choose a space" }).click();
+  await screen.getByRole("button", { name: "Choose an area" }).click();
   expect(onSpaceMenu).toHaveBeenCalledOnce();
 });
 

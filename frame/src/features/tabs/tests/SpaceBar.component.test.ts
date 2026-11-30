@@ -96,7 +96,7 @@ afterEach(() => {
 test("the Space bar plus is hidden only while home is enabled", async () => {
   const screen = await mount();
   const plus = screen.getByRole("button", { name: "New tab", exact: true });
-  const space = screen.getByRole("button", { name: "Spaces — Home" });
+  const space = screen.getByRole("button", { name: "Areas: Home" });
   await expect.element(plus).toBeVisible();
 
   project({ home: true });
@@ -120,7 +120,7 @@ test("the Space row is the first row, directly above the scrolling list", async 
 
 test("the row names the space and its plus opens a tab, with no pager beside them", async () => {
   const screen = await mount();
-  await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Areas: Home" })).toBeVisible();
   await screen.getByRole("button", { name: "New tab", exact: true }).click();
   expect(native.open).toHaveBeenCalledOnce();
   expect(screen.container.querySelector(".space-dots, .space-dot")).toBeNull();
@@ -180,7 +180,7 @@ test("middle-clicking the padding beneath the last tab opens a tab", async () =>
 
 test("a space press released outside its row cannot become a drag", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   const first = screen.getByRole("menuitemradio").first();
   await expect.element(first).toBeVisible();
   const row = first.element() as HTMLButtonElement;
@@ -209,7 +209,7 @@ test("a space press released outside its row cannot become a drag", async () => 
 
 test("Enter switches spaces after a drag loses pointer capture", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   const studio = screen.getByRole("menuitemradio", { name: "Studio" });
   await expect.element(studio).toBeVisible();
   const row = studio.element() as HTMLButtonElement;
@@ -228,7 +228,7 @@ test("Enter switches spaces after a drag loses pointer capture", async () => {
 
 test("the switcher lists every space, checks the one shown and moves to another", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   const rows = screen.getByRole("menuitemradio");
   await expect.element(rows.first()).toHaveAttribute("aria-checked", "true");
   await expect.element(rows.nth(1)).toHaveTextContent("Studio");
@@ -248,7 +248,7 @@ test("a row is a name, with the icons of its first tabs and a count of the rest,
       spaceFixture("blank", "Blank"),
     ],
   });
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await expect.element(screen.getByRole("menuitemradio", { name: "Busy" })).toBeVisible();
   const rows = [...screen.container.querySelectorAll<HTMLElement>("[data-space-row]")];
   expect(rows).toHaveLength(3);
@@ -262,7 +262,7 @@ test("a row is a name, with the icons of its first tabs and a count of the rest,
 
 test("holding Control names the keys on every row", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   const list = screen.container.querySelector<HTMLElement>(".switcher")!;
   expect(list.dataset.keys).toBeUndefined();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
@@ -273,7 +273,7 @@ test("holding Control names the keys on every row", async () => {
 
 test("a right-click on a row opens its name to be typed over", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), {
     button: "right",
   });
@@ -284,7 +284,7 @@ test("a right-click on a row opens its name to be typed over", async () => {
 
 test("a space changes as it is edited, and Done keeps it", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
   const look = {
     icon: { kind: "emoji", text: "🎨" },
@@ -306,13 +306,13 @@ test("a space changes as it is edited, and Done keeps it", async () => {
     .toEqual(["studio", "Atelier", { icon: null, color: 6, theme: null }]);
   await screen.getByRole("button", { name: "Done" }).click();
   await expect
-    .element(screen.getByRole("button", { name: "Spaces — Home" }))
+    .element(screen.getByRole("button", { name: "Areas: Home" }))
     .toHaveAttribute("aria-expanded", "false");
 });
 
 test("Escape puts the space back as it was", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
   await screen.getByRole("radio", { name: "Color 7" }).click();
   await screen.getByRole("radio", { name: "No icon" }).click();
@@ -330,7 +330,7 @@ test("Escape puts the space back as it was", async () => {
 
 test("an IME Escape leaves the space editor open", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await userEvent.click(screen.getByRole("menuitemradio", { name: "Studio" }), {
     button: "right",
   });
@@ -354,7 +354,7 @@ test("an IME Escape leaves the space editor open", async () => {
 
 test("deleting asks first, says what closes and waits for a place for its work", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   await screen.getByRole("button", { name: "Edit Studio" }).click();
   await screen.getByRole("button", { name: "Delete…" }).click();
   await expect.element(screen.getByText("It holds 3 pages.")).toBeVisible();
@@ -365,17 +365,17 @@ test("deleting asks first, says what closes and waits for a place for its work",
   expect(native.remove).toHaveBeenCalledExactlyOnceWith("studio", { move_to: "home" });
 });
 
-test("New Space makes one at once, with no icon, and opens it to be named", async () => {
+test("New area makes one at once, with no icon, and opens it to be named", async () => {
   const screen = await mount();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
+  await screen.getByRole("menuitem", { name: "New area…" }).click();
   expect(native.create).toHaveBeenCalledWith("", { icon: null, color: 0, theme: null });
   project({
-    spaces: [HOME, STUDIO, spaceFixture("made", "Space 3", { tabs: 1 })],
+    spaces: [HOME, STUDIO, spaceFixture("made", "Area 3", { tabs: 1 })],
     active_space_id: "made",
   });
   const name = screen.getByRole("textbox", { name: "Name" });
-  await expect.element(name).toHaveValue("Space 3");
+  await expect.element(name).toHaveValue("Area 3");
   await expect.element(name).toHaveFocus();
   await userEvent.keyboard("Reading{Enter}");
   await expect.poll(() => native.update.mock.calls.at(-1)?.[1]).toBe("Reading");
@@ -383,12 +383,12 @@ test("New Space makes one at once, with no icon, and opens it to be named", asyn
   await screen.getByRole("button", { name: "Skip" }).click();
 
   emitNativeEvent("uiCommand", "space.edit");
-  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Space 3");
+  await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Area 3");
 });
 
 test("a space with nothing listed draws no empty state; the row's plus still opens a tab", async () => {
   const screen = await mount(true);
-  await expect.element(screen.getByRole("button", { name: "Spaces — Home" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Areas: Home" })).toBeVisible();
   expect(screen.container.textContent).not.toContain("Nothing open");
   await screen.getByRole("button", { name: "New tab", exact: true }).click();
   expect(native.open).toHaveBeenCalledOnce();

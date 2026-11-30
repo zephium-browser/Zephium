@@ -142,7 +142,7 @@ pub(crate) fn parse_pinned(session: &Value) -> Vec<ImportNode> {
                 .get(id)
                 .filter(|name| !name.trim().is_empty())
                 .copied()
-                .unwrap_or("Space")
+                .unwrap_or("Area")
                 .to_owned(),
             children: space.into_nodes(&folders),
         })

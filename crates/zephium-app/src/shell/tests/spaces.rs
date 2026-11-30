@@ -59,7 +59,7 @@ fn a_new_space_is_drawn_switched_to_and_opens_a_tab_of_its_own() {
         .iter()
         .map(|view| (view.name.as_str(), view.tabs, view.color))
         .collect();
-    assert_eq!(views, vec![("Space", 1, 0), ("Studio", 1, 5)]);
+    assert_eq!(views, vec![("Area", 1, 0), ("Studio", 1, 5)]);
     assert_eq!(
         state.spaces[1].icon,
         Some(zephium_ipc::SpaceIconView::Emoji {
@@ -79,7 +79,7 @@ fn a_new_space_is_drawn_switched_to_and_opens_a_tab_of_its_own() {
         },
     );
     assert_ne!(blank.outcome, OperationOutcome::Rejected);
-    assert_eq!(shell.spaces.get(current(&shell)).unwrap().name, "Space 3");
+    assert_eq!(shell.spaces.get(current(&shell)).unwrap().name, "Area 3");
     let bad = space_op(
         &mut shell,
         SpaceCommand::Create {
@@ -206,7 +206,7 @@ fn spaces_are_edited_reordered_and_kept_across_a_restart() {
     );
     assert_eq!(moved.outcome, OperationOutcome::Applied);
     let names: Vec<_> = last(&screen).spaces.into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["Atelier", "Space"]);
+    assert_eq!(names, ["Atelier", "Area"]);
 
     shell.persist();
     let saved = store.saved.lock().unwrap().clone().unwrap();

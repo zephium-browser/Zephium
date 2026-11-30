@@ -860,7 +860,7 @@ fn list_tabs(reply: &Reply) -> String {
         })
         .collect();
     if lines.is_empty() {
-        "No tabs are open in this Space.".to_owned()
+        "No tabs are open in this area.".to_owned()
     } else {
         lines.join("\n")
     }

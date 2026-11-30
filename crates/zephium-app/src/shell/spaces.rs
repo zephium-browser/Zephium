@@ -257,8 +257,8 @@ impl Shell {
         if count >= zephium_core::spaces::MAX_PROFILE_SPACES {
             return rejected(OperationReason::ItemLimitReached);
         }
-        let name = zephium_core::spaces::space_name(name)
-            .unwrap_or_else(|| format!("Space {}", count + 1));
+        let name =
+            zephium_core::spaces::space_name(name).unwrap_or_else(|| format!("Area {}", count + 1));
         let Some(space) = (0..8)
             .map(|_| SpaceId::generate())
             .find(|id| self.spaces.create(*id, profile, &name, look.clone()))

@@ -284,7 +284,7 @@
       onclick={() => onedit(here)}
     >
       <Icon icon={PencilEdit02Icon} size={15} />
-      <span class="switch-name">{m.area_edit_current({ name: here.name })}</span>
+      <span class="switch-name">{m.area_edit_current()}</span>
     </button>{/if}
   {#if failed}<p class="switch-error" role="alert">{m.space_new_failed()}</p>{/if}
 </div>
