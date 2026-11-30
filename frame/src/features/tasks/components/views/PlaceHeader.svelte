@@ -232,7 +232,7 @@
   .sub {
     margin: 0;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .link {
@@ -244,7 +244,7 @@
     background: transparent;
     color: var(--color-warning);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
     cursor: default;
   }
@@ -267,7 +267,7 @@
     border-radius: var(--radius-capsule);
     background: var(--color-fill);
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .projects {
@@ -285,7 +285,7 @@
   h3 {
     margin: 0;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
   }
 
@@ -322,7 +322,7 @@
     box-shadow: var(--shadow-field);
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     outline: none;
   }
 
@@ -341,7 +341,7 @@
     background: transparent;
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     text-align: start;
     cursor: default;
   }
@@ -365,7 +365,7 @@
   .project-meta {
     flex: none;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .ring {
@@ -397,14 +397,14 @@
     margin: 0;
     padding: 0 10px 0 36px;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .badge {
     padding: 0 6px;
     border-radius: var(--radius-capsule);
     background: var(--color-fill);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .crumb {
@@ -419,7 +419,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -446,7 +446,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 

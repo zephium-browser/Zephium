@@ -4,12 +4,15 @@
     label,
     selected,
     disabled = false,
+    size = "regular",
     leading,
     onclick,
   }: {
     label: string;
     selected?: boolean;
     disabled?: boolean;
+    /** Compact is a small tag in a line of text, such as a suggestion under a field. */
+    size?: "regular" | "compact";
     leading?: Snippet;
     onclick?: () => void;
   } = $props();
@@ -18,6 +21,7 @@
 <button
   type="button"
   class="ui-chip"
+  data-size={size}
   aria-pressed={selected === undefined ? undefined : selected}
   {disabled}
   {onclick}
@@ -55,6 +59,20 @@
       background-color var(--motion-instant) var(--ease-smooth),
       box-shadow var(--motion-instant) var(--ease-smooth),
       scale var(--motion-slow) var(--ease-smooth);
+  }
+
+  .ui-chip[data-size="compact"] {
+    max-inline-size: 100%;
+    min-height: 22px;
+    padding: 0 8px;
+    overflow: hidden;
+    font-size: var(--text-caption);
+    text-overflow: ellipsis;
+  }
+
+  .ui-chip:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
   }
 
   .ui-chip:disabled {

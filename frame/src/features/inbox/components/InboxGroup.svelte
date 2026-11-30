@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
-  import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import { keyOf, optionFor, verbsFor, type Row } from "../lib/model";
   import type { InboxTriage } from "../lib/triage.svelte";
@@ -54,17 +54,17 @@
   onfocusin={() => triage.point(row.key)}
   onpointerdown={() => triage.point(row.key)}
 >
-  <button
-    type="button"
-    class="fold"
-    aria-expanded={row.open}
-    aria-label={row.open ? m.inbox_group_collapse() : m.inbox_group_expand()}
-    onclick={() => triage.fold(row)}
-  >
-    <span class="chevron" data-open={row.open || undefined}
-      ><Icon icon={ArrowRight01Icon} size={13} /></span
-    >
-  </button>
+  <span class="fold" data-open={row.open || undefined}>
+    <IconButton
+      icon={ArrowRight01Icon}
+      size={13}
+      buttonSize={24}
+      shape="circle"
+      expanded={row.open}
+      label={row.open ? m.inbox_group_collapse() : m.inbox_group_expand()}
+      onclick={() => triage.fold(row)}
+    />
+  </span>
   <div class="body">
     <h4 class="title" id="{uid}-title">{title}</h4>
     {#if about}<p class="source">{about}</p>{/if}
@@ -119,39 +119,19 @@
   }
 
   .fold {
-    display: grid;
-    place-items: center;
-    inline-size: 24px;
-    block-size: 24px;
+    display: flex;
     margin-block-start: -2px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: var(--color-fill);
-    color: var(--color-muted);
-    cursor: default;
   }
 
-  .fold:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .fold:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
-  }
-
-  .chevron {
-    display: grid;
+  .fold :global(svg) {
     transition: rotate var(--motion-fast) var(--ease-out);
   }
 
-  .chevron[data-open] {
+  .fold[data-open] :global(svg) {
     rotate: 90deg;
   }
 
-  .chevron:dir(rtl) {
+  .fold:dir(rtl) {
     scale: -1 1;
   }
 
@@ -198,7 +178,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .group,
-    .chevron {
+    .fold :global(svg) {
       transition: none;
     }
   }

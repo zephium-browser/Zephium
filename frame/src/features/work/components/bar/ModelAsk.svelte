@@ -81,7 +81,7 @@
   .title {
     margin: 4px 0 -4px;
     color: var(--color-text);
-    font-size: 15px;
+    font-size: var(--text-card-title);
     font-weight: 600;
     letter-spacing: -0.012em;
   }

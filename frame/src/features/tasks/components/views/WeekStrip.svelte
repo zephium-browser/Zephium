@@ -132,7 +132,7 @@
 
   .name {
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .number {

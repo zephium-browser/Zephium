@@ -3,6 +3,7 @@
   import { Shield01Icon } from "@hugeicons/core-free-icons";
   import type { AgentModeRule, AreaV1_Serialize as Area } from "$shared/ipc/bindings";
   import type { AreasSession } from "$domain/areas";
+  import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import Switch from "$shared/ui/Switch";
@@ -124,8 +125,8 @@
 <div class="view-body" aria-busy={!area || undefined}>
   {#if !area}
     <p class="quiet">{session?.error ? m.area_unavailable() : m.area_loading()}</p>
-    {#if session?.error}<button type="button" class="link" onclick={() => void session.refresh()}
-        >{m.area_try_again()}</button
+    {#if session?.error}<Button variant="link" class="link" onclick={() => void session.refresh()}
+        >{m.area_try_again()}</Button
       >{/if}
   {:else}
     <div class="block">
@@ -150,7 +151,7 @@
           >{/if}
       </p>
       <WriteNote state={writes?.state("text") ?? null}
-        >{#if mine !== null}<button type="button" onclick={useMine}>{m.area_use_mine()}</button
+        >{#if mine !== null}<Button variant="link" onclick={useMine}>{m.area_use_mine()}</Button
           >{/if}</WriteNote
       >
     </div>
@@ -304,15 +305,9 @@
     font-size: var(--text-label);
   }
 
-  .link {
+  .view-body :global(.ui-button.link) {
     align-self: flex-start;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--color-text);
-    font: inherit;
     font-size: var(--text-label);
-    text-decoration: underline;
   }
 
   @media (prefers-reduced-motion: reduce) {

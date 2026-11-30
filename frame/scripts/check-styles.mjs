@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import postcss from "postcss";
+import { CONTROLLED, DEBT, scanControls } from "../feature-controls.ts";
 
 const dist = new URL("../dist/", import.meta.url);
 const files = (await readdir(dist, { recursive: true })).filter((path) => path.endsWith(".css"));
@@ -55,5 +56,25 @@ for (const file of await readdir(source, { recursive: true })) {
     if (match) failures.push(`src/${file}:${index + 1}: size-named radius ${match[0]}`);
   });
 }
+// Product surfaces draw their controls from shared/ui; see feature-controls.ts.
+const features = new URL("../src/features/", import.meta.url);
+const counted = new Map();
+for (const folder of CONTROLLED) {
+  for (const file of await readdir(new URL(`${folder}/`, features), { recursive: true })) {
+    if (!file.endsWith(".svelte") || /(?:^|\/)tests\//u.test(file)) continue;
+    const path = `${folder}/${file}`;
+    const found = scanControls(path, await readFile(new URL(path, features), "utf8"));
+    if (!found.length) continue;
+    counted.set(path, found.length);
+    if (found.length > (DEBT[path] ?? 0))
+      for (const one of found)
+        failures.push(`src/features/${path}:${one.line}: ${one.rule}: ${one.detail}`);
+  }
+}
+for (const [path, allowed] of Object.entries(DEBT))
+  if ((counted.get(path) ?? 0) < allowed)
+    failures.push(
+      `feature-controls.ts: ${path} now has ${counted.get(path) ?? 0} findings; lower its debt from ${allowed}`,
+    );
 if (failures.length) throw new Error(failures.join("\n"));
 process.stdout.write(`Checked ${files.length} emitted CSS files in ${fileURLToPath(dist)}\n`);

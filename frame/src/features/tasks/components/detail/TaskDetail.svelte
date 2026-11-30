@@ -605,7 +605,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -691,7 +691,7 @@
 
   .field-label {
     color: var(--color-faint);
-    font-size: 11px;
+    font-size: var(--text-caption);
     font-weight: 550;
   }
 
@@ -728,7 +728,7 @@
     background: var(--color-fill);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -772,7 +772,7 @@
     box-shadow: var(--shadow-field);
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     outline: none;
   }
 
@@ -791,7 +791,7 @@
     box-shadow: var(--shadow-field);
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 19px;
     resize: vertical;
     outline: none;
@@ -812,7 +812,7 @@
     background: transparent;
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     text-align: start;
     cursor: text;
   }
@@ -829,7 +829,7 @@
     background: var(--color-fill);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -852,7 +852,7 @@
     align-items: center;
     gap: 6px;
     color: var(--color-danger);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .mark button {
@@ -870,7 +870,7 @@
     justify-items: start;
     padding: 24px 16px;
     color: var(--color-muted);
-    font-size: 13px;
+    font-size: var(--text-body);
   }
 
   .state p {

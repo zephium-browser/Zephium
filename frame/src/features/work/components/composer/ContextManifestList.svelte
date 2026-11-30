@@ -60,7 +60,7 @@
     border-radius: var(--radius-inset);
     background: var(--color-fill);
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
     text-transform: capitalize;
   }
 
@@ -90,7 +90,7 @@
   .total {
     margin: 6px 0 0;
     color: var(--color-faint);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .compact li {

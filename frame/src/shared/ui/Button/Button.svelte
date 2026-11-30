@@ -2,6 +2,7 @@
   import "../Shine/shine.css";
   import "./control.css";
   import type { Snippet } from "svelte";
+  import KeyHint from "../KeyHint/KeyHint.svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
   let {
     children,
@@ -10,22 +11,27 @@
     shape = "rounded",
     pending = false,
     disabled = false,
+    shortcut,
     ref = $bindable(),
     class: className = "",
     ...rest
   }: HTMLButtonAttributes & {
     children: Snippet;
     ref?: HTMLButtonElement;
-    /** Primary is the accent fill; secondary is the shine plate; ghost and
-     *  danger are quiet and red. */
-    variant?: "primary" | "secondary" | "ghost" | "danger";
+    /** Primary is the accent fill; secondary is the shine plate; quiet is a
+     *  flat fill for a card or a canvas; ghost is bare until hovered; danger
+     *  is red; link is text in a sentence. */
+    variant?: "primary" | "secondary" | "quiet" | "ghost" | "danger" | "link";
     /** Compact and regular are the one control size. Large is for a page's
      *  single call to action, such as onboarding. */
     size?: "compact" | "regular" | "large";
     /** Capsule applies to large only. */
     shape?: "rounded" | "capsule";
     pending?: boolean;
+    /** Keys that do the same, drawn after the label; name them with aria-keyshortcuts. */
+    shortcut?: readonly string[];
   } = $props();
+  let link = $derived(variant === "link");
 </script>
 
 <button
@@ -34,13 +40,21 @@
   {...rest}
   disabled={disabled || pending}
   aria-busy={pending || undefined}
-  class={["ui-button ui-control", variant === "secondary" && "ui-shine ui-shine-press", className]}
+  class={[
+    "ui-button",
+    !link && "ui-control",
+    variant === "secondary" && "ui-shine ui-shine-press",
+    className,
+  ]}
   data-variant={variant}
   data-size={size === "large" ? "large" : "regular"}
   data-shape={shape}
 >
   {#if pending}<span class="pending" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
   {@render children()}
+  {#if shortcut?.length}<span class="shortcut" aria-hidden="true"
+      ><KeyHint keys={[...shortcut]} tone="inherit" /></span
+    >{/if}
 </button>
 
 <style>
@@ -80,6 +94,19 @@
     background: var(--color-lit);
   }
 
+  .ui-button[data-variant="quiet"] {
+    background: var(--color-fill);
+    color: var(--color-text);
+  }
+
+  .ui-button[data-variant="quiet"]:hover:not(:disabled) {
+    background: var(--color-fill-hover);
+  }
+
+  .ui-button[data-variant="quiet"]:active:not(:disabled) {
+    background: var(--color-fill-pressed);
+  }
+
   .ui-button[data-variant="ghost"] {
     background: transparent;
     color: var(--color-muted);
@@ -105,6 +132,35 @@
 
   .ui-button[data-variant="danger"]:active:not(:disabled) {
     background: color-mix(in srgb, var(--color-danger) 24%, transparent);
+  }
+
+  /* Text in a sentence: it takes the sentence's type and only the underline says it acts. */
+  .ui-button[data-variant="link"] {
+    display: inline;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentcolor 40%, transparent);
+    text-underline-offset: 2px;
+    cursor: default;
+  }
+
+  .ui-button[data-variant="link"]:hover:not(:disabled) {
+    text-decoration-color: currentcolor;
+  }
+
+  .ui-button[data-variant="link"]:active:not(:disabled) {
+    scale: 1;
+  }
+
+  .shortcut {
+    display: inline-flex;
+    margin-inline-end: -4px;
   }
 
   .ui-button[data-size="large"] {

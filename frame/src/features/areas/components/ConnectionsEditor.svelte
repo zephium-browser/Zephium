@@ -10,6 +10,7 @@
   import type { AreasSession } from "$domain/areas";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import GithubConnect from "./GithubConnect.svelte";
   import WriteNote from "./WriteNote.svelte";
   import type { AreaWrites } from "../lib/area-writes.svelte";
@@ -145,15 +146,15 @@
           {#each connections.repos as repo (repo.id)}
             <li class="item" aria-busy={removing === repo.id || undefined}>
               <span class="item-name">{repo.owner}/<b>{repo.repo}</b></span>
-              <button
-                type="button"
+              <IconButton
                 class="item-remove"
-                aria-label={m.area_remove_label({ name: `${repo.owner}/${repo.repo}` })}
-                title={m.area_remove_label({ name: `${repo.owner}/${repo.repo}` })}
+                icon={Cancel01Icon}
+                size={12}
+                buttonSize={24}
+                label={m.area_remove_label({ name: `${repo.owner}/${repo.repo}` })}
                 disabled={removing !== null}
                 onclick={() => void remove(repo.id)}
-                ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
-              >
+              />
             </li>
           {/each}
         </ul>
@@ -187,7 +188,7 @@
           {REPO_WORDS[problem]()}
         </p>{/if}
       <WriteNote state={writes?.state("repos") ?? null}
-        >{#if retry}<button type="button" onclick={() => retry?.()}>{m.area_try_again()}</button
+        >{#if retry}<Button variant="link" onclick={() => retry?.()}>{m.area_try_again()}</Button
           >{/if}</WriteNote
       >
     </div>
@@ -200,22 +201,22 @@
             <li class="item" aria-busy={removing === folder.id || undefined}>
               <Icon icon={Folder01Icon} size={14} />
               <span class="item-name" title={folder.path}>{folder.name}</span>
-              <button
-                type="button"
+              <IconButton
                 class="item-remove"
-                aria-label={m.area_remove_label({ name: folder.name })}
-                title={m.area_remove_label({ name: folder.name })}
+                icon={Cancel01Icon}
+                size={12}
+                buttonSize={24}
+                label={m.area_remove_label({ name: folder.name })}
                 disabled={removing !== null}
                 onclick={() => void removeFolder(folder.id)}
-                ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
-              >
+              />
             </li>
           {/each}
         </ul>
       {/if}
       {#if connections.folders.length < MAX_AREA_FOLDERS}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
           class="add-folder"
           aria-busy={picking || writes?.saving("folders") || undefined}
           disabled={!writes || picking}
@@ -223,7 +224,7 @@
         >
           <Icon icon={FolderAddIcon} size={14} />
           <span>{m.area_folder_add()}</span>
-        </button>
+        </Button>
       {:else}
         <p class="quiet">{m.area_folders_full()}</p>
       {/if}
@@ -354,32 +355,13 @@
     font-weight: 550;
   }
 
-  .item-remove {
-    display: grid;
+  .item :global(.item-remove) {
     flex: none;
-    inline-size: 22px;
-    block-size: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-faint);
     opacity: 0;
-    place-items: center;
-    transition:
-      opacity var(--motion-fast) var(--ease-out),
-      background-color var(--motion-instant) var(--ease-out);
+    transition: opacity var(--motion-fast) var(--ease-out);
   }
 
-  .item-remove:hover,
-  .item-remove:focus-visible {
-    outline: none;
-    background: var(--row-pressed);
-    color: var(--color-text);
-    opacity: 1;
-  }
-
-  .item:is(:hover, :focus-within) .item-remove {
+  .item:is(:hover, :focus-within) :global(.item-remove) {
     opacity: 1;
   }
 
@@ -415,39 +397,6 @@
     box-shadow: var(--shadow-field-focus);
   }
 
-  .add-folder {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-block-size: 28px;
-    padding-inline: 6px;
-    border: 0;
-    border-radius: var(--radius-inset);
-    background: transparent;
-    color: var(--color-muted);
-    font: inherit;
-    font-size: var(--text-body);
-    text-align: start;
-    transition:
-      background-color var(--motion-instant) var(--ease-out),
-      color var(--motion-instant) var(--ease-out);
-  }
-
-  .add-folder:hover,
-  .add-folder:focus-visible {
-    outline: none;
-    background: var(--row-hover);
-    color: var(--color-text);
-  }
-
-  .add-folder:active {
-    background: var(--row-pressed);
-  }
-
-  .add-folder[aria-busy] {
-    opacity: 0.6;
-  }
-
   .problem {
     padding-inline: 2px;
     color: var(--color-danger);
@@ -463,9 +412,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .item,
-    .item-remove,
-    .add-field,
-    .add-folder {
+    .item :global(.item-remove),
+    .add-field {
       transition: none;
     }
   }

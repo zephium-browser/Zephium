@@ -5,7 +5,9 @@
   import * as m from "$shared/i18n/messages";
   import type { AgentRefusalV1, AttachmentV1, HandoffRef } from "$shared/ipc/bindings";
   import { isComposing } from "$shared/lib/keyboard";
+  import { Add01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import { ATTACHMENT_LIMIT } from "../lib/content";
   import { refusalLabel } from "../lib/words";
   import Diff from "./Diff.svelte";
@@ -146,26 +148,25 @@
           {#if handoff.kind === "result" && folder && folder !== handoff.chip.folder_display}
             <span>{m.agent_different_folder({ folder: handoff.chip.folder_display })}</span>
           {/if}
-          <button
-            type="button"
-            class="remove"
-            aria-label={m.agent_handoff_remove()}
+          <IconButton
+            icon={Cancel01Icon}
+            size={14}
+            label={m.agent_handoff_remove()}
             disabled={sending}
-            onclick={() => handoff && onremovehandoff?.(handoff)}>×</button
-          >
+            onclick={() => handoff && onremovehandoff?.(handoff)}
+          />
         </div>
       {/if}
       {#each attachments as attachment (attachment.id)}
         <div class="chip">
           <span>{attachment.label}</span>
-          <button
-            type="button"
-            class="remove"
+          <IconButton
+            icon={Cancel01Icon}
+            size={14}
             disabled={sending}
-            aria-label={m.agent_attachment_remove({ label: attachment.label })}
+            label={m.agent_attachment_remove({ label: attachment.label })}
             onclick={() => (attachments = attachments.filter((item) => item.id !== attachment.id))}
-            >×</button
-          >
+          />
         </div>
       {/each}
     </div>
@@ -181,18 +182,17 @@
   </div>
   <div class="actions">
     <div class="attachment">
-      <button
-        type="button"
-        class="plus"
-        aria-label={m.agent_attach()}
-        aria-expanded={menu}
+      <IconButton
+        icon={Add01Icon}
+        label={m.agent_attach()}
         title={attachments.length >= ATTACHMENT_LIMIT
           ? m.agent_attachment_limit()
           : m.agent_attach()}
-        aria-controls={menu ? uid : undefined}
+        expanded={menu}
+        controls={menu ? uid : undefined}
         disabled={sending || attaching || attachments.length >= ATTACHMENT_LIMIT}
-        onclick={() => (menu = !menu)}>+</button
-      >
+        onclick={() => (menu = !menu)}
+      />
       {#if menu}
         <div class="choices" id={uid}>
           {#each choices as choice (choice.kind)}
@@ -303,27 +303,6 @@
 
   summary {
     cursor: pointer;
-  }
-
-  .remove,
-  .plus {
-    display: grid;
-    place-items: center;
-    inline-size: 28px;
-    block-size: 28px;
-    border-radius: var(--radius-inset);
-    color: var(--color-muted);
-    font-size: var(--text-title);
-  }
-
-  .remove:hover,
-  .plus:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .plus:disabled {
-    opacity: 0.45;
   }
 
   .attachment {

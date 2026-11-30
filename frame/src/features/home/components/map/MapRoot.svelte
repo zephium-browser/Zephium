@@ -2,6 +2,7 @@
   import { getContext, onMount, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { focusStop } from "$shared/canvas";
+  import Button from "$shared/ui/Button";
   import EngineMark from "$shared/ui/EngineMark";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import * as m from "$shared/i18n/messages";
@@ -299,12 +300,12 @@
       {:else if status}<span class="state">{status}</span>{/if}
     </div>
     {#if action}
-      <button type="button" class="action" onclick={() => act(action)}
+      <Button variant="quiet" class="action" onclick={() => act(action)}
         >{action === "results"
           ? m.map_open_results()
           : action === "engine"
             ? m.map_try_engine()
-            : m.map_retry()}</button
+            : m.map_retry()}</Button
       >
     {/if}
   </div>
@@ -379,6 +380,10 @@
     pointer-events: auto;
   }
 
+  .root > :global(.action) {
+    align-self: flex-start;
+  }
+
   .plate {
     display: flex;
     flex-direction: column;
@@ -434,28 +439,6 @@
     color: var(--color-muted);
     font-size: var(--text-label);
     line-height: 16px;
-  }
-
-  .action {
-    align-self: flex-start;
-    block-size: 28px;
-    padding-inline: 12px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-    cursor: default;
-  }
-
-  .action:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .action:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 
   .label {

@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { on } from "svelte/events";
   import { SvelteMap } from "svelte/reactivity";
+  import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
   import {
     agentIntent,
     agentSessions,
@@ -20,6 +21,7 @@
   } from "$shared/ipc/bindings";
   import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import LazyView from "$shared/ui/LazyView";
   import ProviderMark from "$shared/ui/ProviderMark";
   import { acceptsResult, resultDrop } from "../lib/handoff";
@@ -308,16 +310,15 @@
           />{m.agent_browser_access()}
         </label>
         <div class="more">
-          <button
-            class="actions-button"
-            type="button"
-            aria-expanded={menu}
-            aria-label={m.agent_more()}
+          <IconButton
+            icon={MoreHorizontalIcon}
+            expanded={menu}
+            label={m.agent_more()}
             onclick={() => {
               menu = !menu;
               handing = false;
-            }}>⋯</button
-          >
+            }}
+          />
           {#if menu}
             <div class="menu">
               <Button variant="ghost" onclick={edit}>{m.agent_rename()}</Button>
@@ -561,22 +562,10 @@
     margin-inline-start: auto;
   }
 
-  .actions-button {
-    padding: 4px 8px;
-    border-radius: var(--radius-inset);
-    color: var(--color-muted);
-  }
-
-  .actions-button,
   .access,
   .notice,
   .version {
     font-size: var(--text-label);
-  }
-
-  .actions-button:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
   }
 
   .menu {

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import Icon from "$shared/ui/Icon";
+  import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import type { TasksModel } from "../lib/model.svelte";
@@ -29,18 +30,16 @@
 {#if prompt}<div class="notice prompt" role="alertdialog" aria-label={prompt.title}>
     <p>{prompt.title}</p>
     <div class="actions">
-      <button type="button" class="action" onclick={() => (model.prompt = null)}
-        >{m.task_cancel()}</button
-      ><button
-        bind:this={confirm}
-        type="button"
-        class="action strong"
+      <Button variant="quiet" onclick={() => (model.prompt = null)}>{m.task_cancel()}</Button
+      ><Button
+        bind:ref={confirm}
+        variant="primary"
         onclick={prompt.confirm}
         onkeydown={(event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();
           model.prompt = null;
-        }}>{prompt.action}</button
+        }}>{prompt.action}</Button
       >
     </div>
   </div>{:else if notice}<div
@@ -49,21 +48,20 @@
     role={notice.kind === "refused" ? "alert" : "status"}
   >
     <p>{notice.text}</p>
-    {#if notice.kind === "done" && notice.undo}<button
-        type="button"
-        class="action"
-        onclick={notice.undo}>{m.task_undo()}</button
-      >{:else if notice.kind === "refused" && notice.retry}<button
-        type="button"
-        class="action"
-        onclick={notice.retry}>{m.tasks_try_again()}</button
+    {#if notice.kind === "done" && notice.undo}<Button variant="quiet" onclick={notice.undo}
+        >{m.task_undo()}</Button
+      >{:else if notice.kind === "refused" && notice.retry}<Button
+        variant="quiet"
+        onclick={notice.retry}>{m.tasks_try_again()}</Button
       >{/if}
-    <button
-      type="button"
-      class="close"
-      aria-label={m.task_notice_dismiss()}
-      onclick={() => model.dismiss()}><Icon icon={Cancel01Icon} size={11} /></button
-    >
+    <IconButton
+      icon={Cancel01Icon}
+      size={11}
+      buttonSize={22}
+      shape="circle"
+      label={m.task_notice_dismiss()}
+      onclick={() => model.dismiss()}
+    />
   </div>{/if}
 
 <style>
@@ -77,7 +75,7 @@
     background: var(--color-float);
     box-shadow: var(--shadow-float);
     color: var(--color-text);
-    font-size: 12px;
+    font-size: var(--text-label);
     animation: notice-in var(--motion-base) var(--ease-emphasized);
   }
 
@@ -107,61 +105,6 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
-  }
-
-  .action {
-    flex: none;
-    block-size: 24px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-weight: 550;
-    cursor: default;
-  }
-
-  .action:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .action:active {
-    background: var(--color-fill-pressed);
-  }
-
-  .strong {
-    background: var(--color-accent);
-    color: var(--color-on-accent);
-  }
-
-  .strong:hover {
-    background: var(--color-accent-hover);
-  }
-
-  .close {
-    display: grid;
-    flex: none;
-    place-items: center;
-    inline-size: 22px;
-    block-size: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: transparent;
-    color: var(--color-faint);
-    cursor: default;
-  }
-
-  .close:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .action:focus-visible,
-  .close:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 1px;
   }
 
   @keyframes notice-in {

@@ -142,7 +142,7 @@
   h3 {
     margin: 0;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
   }
 
@@ -153,7 +153,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -181,7 +181,7 @@
     background: transparent;
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     text-align: start;
     cursor: default;
   }
@@ -205,7 +205,7 @@
 
   small {
     color: var(--color-faint);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   small[data-state="open"] {
@@ -242,7 +242,7 @@
     box-shadow: var(--shadow-field);
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     outline: none;
   }
 
@@ -270,6 +270,6 @@
   .failure {
     margin: 0;
     color: var(--color-danger);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 </style>

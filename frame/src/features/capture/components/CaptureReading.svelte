@@ -3,7 +3,10 @@
   import { Cancel01Icon, Link01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
+  import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
+  import ListRow from "$shared/ui/ListRow";
   import type { CaptureLine } from "../lib/capture-line.svelte";
   import { readingParts, sourceOf } from "../lib/tokens";
   import { failureWords, readingWords } from "../lib/words";
@@ -92,15 +95,16 @@
       <span class="mark" aria-hidden="true"><Icon icon={Link01Icon} size={13} /></span>
       <span class="site">{m.capture_source({ site: source.site })}</span>
       {#if source.title}<span class="title">{source.title}</span>{/if}
-      <button
-        type="button"
-        class="drop"
-        aria-label={m.capture_source_remove()}
-        title={m.capture_source_remove()}
+      <IconButton
+        icon={Cancel01Icon}
+        size={12}
+        buttonSize={22}
+        shape="circle"
+        label={m.capture_source_remove()}
         disabled={line.saving}
-        onpointerdown={(event) => event.preventDefault()}
-        onclick={() => line.dropSource()}><Icon icon={Cancel01Icon} size={12} /></button
-      >
+        onmousedown={(event) => event.preventDefault()}
+        onclick={() => line.dropSource()}
+      />
     </div>
     {#if selection}<p class="selection">{selection}</p>{/if}
   {/if}
@@ -114,19 +118,20 @@
       </p>
       <div id={ids.list} class="places" role="listbox" aria-labelledby={`${ids.list}-label`}>
         {#each ambiguity.candidates as candidate, index (candidate.id)}
-          <button
-            type="button"
+          <ListRow
+            size="compact"
+            label={candidate.label}
             id={ids.option(index)}
             role="option"
-            tabindex="-1"
+            tabindex={-1}
             aria-selected={index === line.aim}
             onpointerdown={(event) => event.preventDefault()}
             onpointermove={() => (line.aim = index)}
             onclick={() => {
               line.choose(index);
               onreturn?.();
-            }}>{candidate.label}</button
-          >
+            }}
+          />
         {/each}
       </div>
     </div>
@@ -164,21 +169,19 @@
 
   <div class="status" role="status" aria-live="polite">
     {#if status.kind === "saving"}<span>{m.capture_saving()}</span>
-    {:else if saved}<span class="done">{saved}</span>{#if line.undoable}<button
-          type="button"
-          class="act"
-          onclick={() => void line.undo()}>{m.capture_undo()}</button
+    {:else if saved}<span class="done">{saved}</span>{#if line.undoable}<Button
+          variant="quiet"
+          onclick={() => void line.undo()}>{m.capture_undo()}</Button
         >{/if}
     {:else if status.kind === "undone"}<span>{m.capture_undone()}</span>
     {:else if status.kind === "unconfirmed"}<span>{m.capture_unconfirmed()}</span>
     {:else if status.kind === "failed"}<span class="warn"
         >{stale ? m.capture_source_stale() : failureWords(status.error)}</span
-      >{#if stale}<button type="button" class="act" onclick={() => void withoutPage()}
-          >{m.capture_without_page()}</button
-        >{:else if status.error !== "tasks_off" && status.error !== "outcome_unknown"}<button
-          type="button"
-          class="act"
-          onclick={() => void commit(false)}>{m.capture_retry()}</button
+      >{#if stale}<Button variant="quiet" onclick={() => void withoutPage()}
+          >{m.capture_without_page()}</Button
+        >{:else if status.error !== "tasks_off" && status.error !== "outcome_unknown"}<Button
+          variant="quiet"
+          onclick={() => void commit(false)}>{m.capture_retry()}</Button
         >{/if}
     {/if}
   </div>
@@ -191,7 +194,7 @@
     gap: 2px;
     padding: 4px 6px 6px;
     color: var(--color-muted);
-    font-size: 13px;
+    font-size: var(--text-body);
   }
 
   .source {
@@ -228,25 +231,6 @@
     text-overflow: ellipsis;
   }
 
-  .drop {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: transparent;
-    color: var(--color-faint);
-    transition: background-color var(--motion-instant) var(--ease-smooth);
-  }
-
-  .drop:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
   .selection {
     display: -webkit-box;
     margin: 4px 0 2px;
@@ -275,21 +259,7 @@
     flex-direction: column;
   }
 
-  .places button {
-    display: flex;
-    align-items: center;
-    height: 34px;
-    padding: 0 12px;
-    border-radius: var(--row-radius, var(--radius-card));
-    border: 0;
-    background: transparent;
-    color: var(--color-text);
-    font: inherit;
-    text-align: start;
-    cursor: default;
-  }
-
-  .places button[aria-selected="true"] {
+  .places :global(.ui-list-row[aria-selected="true"]) {
     background: var(--color-fill-hover);
   }
 
@@ -352,36 +322,13 @@
     color: var(--color-text);
   }
 
-  .act {
-    height: 24px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font-size: 12.5px;
-    transition: background-color var(--motion-instant) var(--ease-smooth);
-  }
-
-  .act:hover {
-    background: var(--color-fill-hover);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .drop,
-    .act {
-      transition: none;
-    }
-  }
-
   @media (forced-colors: active) {
     .source,
-    .notes,
-    .act {
+    .notes {
       border: 1px solid CanvasText;
     }
 
-    .places button[aria-selected="true"] {
+    .places :global([aria-selected="true"]) {
       outline: 1px solid Highlight;
     }
   }

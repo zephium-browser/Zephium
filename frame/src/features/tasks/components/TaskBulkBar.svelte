@@ -86,7 +86,7 @@
     border-radius: var(--radius-control-large);
     background: var(--color-float);
     box-shadow: var(--shadow-float);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .count {

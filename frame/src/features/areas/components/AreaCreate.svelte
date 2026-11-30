@@ -5,6 +5,7 @@
   import type { AreasSession } from "$domain/areas";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import type { AreaWrites, WriteState } from "../lib/area-writes.svelte";
   import {
     MAX_AREA_FOLDERS,
@@ -120,13 +121,14 @@
         {#each repos as repo, index (`${repo.owner}/${repo.repo}`)}
           <li class="item">
             <span class="item-name">{repo.owner}/<b>{repo.repo}</b></span>
-            <button
-              type="button"
+            <IconButton
               class="item-remove"
-              aria-label={m.area_remove_label({ name: `${repo.owner}/${repo.repo}` })}
+              icon={Cancel01Icon}
+              size={12}
+              buttonSize={24}
+              label={m.area_remove_label({ name: `${repo.owner}/${repo.repo}` })}
               onclick={() => (repos = repos.filter((_, at) => at !== index))}
-              ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
-            >
+            />
           </li>
         {/each}
       </ul>
@@ -161,20 +163,21 @@
           <li class="item">
             <Icon icon={Folder01Icon} size={14} />
             <span class="item-name" title={folder.path}>{folder.name}</span>
-            <button
-              type="button"
+            <IconButton
               class="item-remove"
-              aria-label={m.area_remove_label({ name: folder.name })}
+              icon={Cancel01Icon}
+              size={12}
+              buttonSize={24}
+              label={m.area_remove_label({ name: folder.name })}
               onclick={() => (folders = folders.filter((one) => one.id !== folder.id))}
-              ><Icon icon={Cancel01Icon} size={12} strokeWidth={2} /></button
-            >
+            />
           </li>
         {/each}
       </ul>
     {/if}
     {#if folders.length < MAX_AREA_FOLDERS}
-      <button
-        type="button"
+      <Button
+        variant="ghost"
         class="add-folder"
         aria-busy={picking || undefined}
         disabled={!area || picking}
@@ -182,7 +185,7 @@
       >
         <Icon icon={FolderAddIcon} size={14} />
         <span>{m.area_folder_add()}</span>
-      </button>
+      </Button>
     {/if}
     {#if folderProblem}<p class="problem" role="alert">{folderProblem}</p>{/if}
   </div>
@@ -285,26 +288,6 @@
     font-weight: 550;
   }
 
-  .item-remove {
-    display: grid;
-    flex: none;
-    inline-size: 22px;
-    block-size: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-faint);
-    place-items: center;
-  }
-
-  .item-remove:hover,
-  .item-remove:focus-visible {
-    outline: none;
-    background: var(--row-pressed);
-    color: var(--color-text);
-  }
-
   .add {
     display: flex;
     gap: 6px;
@@ -343,36 +326,6 @@
   .field:focus {
     background: var(--row-active);
     box-shadow: var(--shadow-field-focus);
-  }
-
-  .add-folder {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-block-size: 28px;
-    padding-inline: 6px;
-    border: 0;
-    border-radius: var(--radius-inset);
-    background: transparent;
-    color: var(--color-muted);
-    font: inherit;
-    font-size: var(--text-body);
-    text-align: start;
-  }
-
-  .add-folder:hover,
-  .add-folder:focus-visible {
-    outline: none;
-    background: var(--row-hover);
-    color: var(--color-text);
-  }
-
-  .add-folder:active {
-    background: var(--row-pressed);
-  }
-
-  .add-folder[aria-busy] {
-    opacity: 0.6;
   }
 
   .problem {

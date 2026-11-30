@@ -3,6 +3,7 @@
   import { SvelteMap } from "svelte/reactivity";
   import type { openAgentTranscript } from "$domain/agent-sessions";
   import * as m from "$shared/i18n/messages";
+  import Button from "$shared/ui/Button";
   import { offsetsOf, rowAt, totalHeight } from "$shared/lib/virtual-window.svelte";
   import { transcriptWindow } from "../lib/content";
   import { writeResult } from "../lib/handoff";
@@ -155,9 +156,9 @@
     {#if ids.length && (transcript.cursor || transcript.hasEarlierHistory)}
       <div class="history">
         {#if transcript.cursor}
-          <button type="button" disabled={transcript.paging} onclick={() => void older()}>
+          <Button variant="ghost" disabled={transcript.paging} onclick={() => void older()}>
             {transcript.paging ? m.agent_loading() : m.agent_earlier()}
-          </button>
+          </Button>
         {:else}
           <span>{m.agent_history({ provider })}</span>
         {/if}
@@ -228,11 +229,6 @@
     color: var(--color-muted);
     text-align: center;
     font-size: var(--text-label);
-  }
-
-  .history button {
-    padding: 4px 8px;
-    color: var(--color-accent);
   }
 
   .row {

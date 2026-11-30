@@ -108,23 +108,33 @@
     return () => window.removeEventListener("pointermove", follow);
   });
 
-  // Space looks at the destination the pointer rests on, as its card says; a focused one takes its own key.
-  function space(event: KeyboardEvent) {
-    if (event.key !== " " || event.defaultPrevented || event.repeat || event.isComposing) return;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || host.look) return;
+  // The card's keys reach the destination the pointer rests on: Enter opens it, Space looks at
+  // it and Esc lets the card go. A focused node takes its own keys first.
+  function keys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.repeat || event.isComposing || host.look) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (event.key !== " " && event.key !== "Enter" && event.key !== "Escape") return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(TYPING)) return;
     const aimed = host.aimed();
     if (!aimed || !host.find(aimed.search, aimed.id)) return;
-    event.preventDefault();
-    host.toggleLook(aimed.search, aimed.id);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      host.hide();
+    } else if (event.key === " ") {
+      event.preventDefault();
+      host.toggleLook(aimed.search, aimed.id);
+    } else if (host.shown()) {
+      event.preventDefault();
+      host.open(aimed.search, aimed.id);
+    }
   }
 
   let look = $derived(host.look ? host.find(host.look.search, host.look.id) : null);
   let reading = $derived(look ? host.domain.reading(look.map.id, look.destination.id) : null);
 </script>
 
-<svelte:window onkeydown={space} />
+<svelte:window onkeydown={keys} />
 
 <div class="map-layer" bind:this={cardElement}>
   {#if found && place}

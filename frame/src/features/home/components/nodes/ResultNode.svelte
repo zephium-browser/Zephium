@@ -84,7 +84,7 @@
 
   .title {
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--text-body);
     font-weight: 550;
     line-height: 17px;
     text-overflow: ellipsis;

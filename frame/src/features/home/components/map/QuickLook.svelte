@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import Button from "$shared/ui/Button";
   import { FocusHeader, FocusView } from "$shared/ui/Focus";
   import * as m from "$shared/i18n/messages";
   import type { IconRef } from "$shared/ipc/bindings";
@@ -134,12 +135,11 @@
   }
 </script>
 
-{#snippet runs(list: readonly Run[])}{#each list as run, n (n)}{#if run.link !== null}<button
-        type="button"
-        class="link"
-        class:strong={run.strong}
-        class:em={run.emphasis}
-        onclick={(event) => link(run, event)}>{run.text}</button
+{#snippet runs(list: readonly Run[])}{#each list as run, n (n)}{#if run.link !== null}<Button
+        variant="link"
+        onclick={(event) => link(run, event)}
+        >{#if run.strong}<strong>{run.text}</strong>{:else if run.emphasis}<em>{run.text}</em
+          >{:else}{run.text}{/if}</Button
       >{:else if run.code}<code>{run.text}</code>{:else if run.strong}<strong>{run.text}</strong
       >{:else if run.emphasis}<em>{run.text}</em>{:else}{run.text}{/if}{/each}{/snippet}
 
@@ -246,11 +246,11 @@
       {/each}
       {#if read.truncated}
         <p class="end">{m.map_rest_on_page()}</p>
-        <button type="button" class="open" onclick={open}>{m.map_open()}</button>
+        <Button variant="quiet" onclick={open}>{m.map_open()}</Button>
       {/if}
     {:else if refused}
       <p class="said">{m.map_cant_show()}</p>
-      <button type="button" class="open" onclick={open}>{m.map_open()}</button>
+      <Button variant="quiet" onclick={open}>{m.map_open()}</Button>
     {:else if offline}
       <p class="said">{m.map_offline()}</p>
     {:else}
@@ -321,9 +321,9 @@
     padding: 12px 14px;
     overflow-x: auto;
     border-radius: var(--radius-row);
-    background: var(--color-surface-raised, var(--color-fill));
+    background: var(--color-fill);
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 1.5;
   }
 
@@ -391,49 +391,10 @@
     border-block-start: 1px solid var(--color-border);
   }
 
-  .link {
-    display: inline;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
-    text-decoration-color: color-mix(in oklab, currentcolor 40%, transparent);
-    text-underline-offset: 2px;
-    cursor: default;
-  }
-
-  .link:hover {
-    text-decoration-color: currentcolor;
-  }
-
-  .link:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
-    border-radius: 2px;
-  }
-
   .said,
   .end {
     color: var(--color-muted);
     font-size: var(--text-body);
-  }
-
-  .open {
-    block-size: 30px;
-    padding-inline: 14px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-    cursor: default;
-  }
-
-  .open:hover {
-    background: var(--color-fill-hover);
   }
 
   .placeholder {

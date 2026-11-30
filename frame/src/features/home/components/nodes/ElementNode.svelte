@@ -8,6 +8,7 @@
     GridTableIcon,
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
@@ -88,13 +89,15 @@
       >
       <span class="title" dir="auto">{title}</span>
     </div>
-    <button
-      type="button"
+    <IconButton
       class="off"
-      aria-label={m.desk_element_remove({ title })}
-      title={m.desk_tool_remove()}
-      onclick={detach}><Icon icon={Cancel01Icon} size={13} strokeWidth={1.8} /></button
-    >
+      icon={Cancel01Icon}
+      size={13}
+      buttonSize={26}
+      shape="circle"
+      label={m.desk_element_remove({ title })}
+      onclick={detach}
+    />
   </header>
   <div class="body">
     {#if sources && loading}{#await loading then { default: Body }}<Body
@@ -152,37 +155,14 @@
     white-space: nowrap;
   }
 
-  .off {
-    display: grid;
+  .element :global(.off) {
     flex: none;
-    place-items: center;
-    inline-size: 26px;
-    block-size: 26px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: transparent;
-    color: var(--color-faint);
     opacity: 0;
-    cursor: default;
-    transition:
-      opacity var(--motion-fast) var(--ease-out),
-      background-color var(--motion-fast) var(--ease-out),
-      color var(--motion-fast) var(--ease-out);
+    transition: opacity var(--motion-fast) var(--ease-out);
   }
 
-  .off:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
-  }
-
-  .off:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: -2px;
-    opacity: 1;
-  }
-
-  .element:hover .off {
+  .element:hover :global(.off),
+  .element :global(.off:focus-visible) {
     opacity: 1;
   }
 
@@ -191,7 +171,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .off {
+    .element :global(.off) {
       transition: none;
     }
   }

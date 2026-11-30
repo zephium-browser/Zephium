@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack, type Component, type ComponentProps, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import Button from "$shared/ui/Button";
   import * as m from "$shared/i18n/messages";
   import type { MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
@@ -670,20 +671,20 @@
   {#if failed}
     <p class="status" role="status">
       <span>{m.home_canvas_failed()}</span>
-      <button
-        type="button"
+      <Button
+        variant="quiet"
         onclick={() => {
           failed = false;
           attempt++;
-        }}>{m.home_try_again()}</button
+        }}>{m.home_try_again()}</Button
       >
     </p>
   {:else if toolNotice}
     <p class="status" role="status">
       <span>{TOOL_NOTICE[toolNotice]()}</span>
-      {#if toolNotice === "added" && placements?.unattached}<button
-          type="button"
-          onclick={() => void retryAdd()}>{m.home_try_again()}</button
+      {#if toolNotice === "added" && placements?.unattached}<Button
+          variant="quiet"
+          onclick={() => void retryAdd()}>{m.home_try_again()}</Button
         >{/if}
     </p>
   {:else if placements?.failure}
@@ -748,20 +749,5 @@
   .quiet {
     color: var(--color-faint);
     pointer-events: none;
-  }
-
-  .status button {
-    block-size: 26px;
-    padding-inline: 10px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    cursor: default;
-  }
-
-  .status button:hover {
-    background: var(--color-fill-hover);
   }
 </style>

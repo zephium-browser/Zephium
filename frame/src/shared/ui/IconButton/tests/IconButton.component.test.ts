@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { createAttachmentKey } from "svelte/attachments";
 import { render } from "vitest-browser-svelte";
 import { userEvent } from "vitest/browser";
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
@@ -76,4 +77,32 @@ test("without a menu the button is only a button", async () => {
   await target.click();
 
   expect(onclick).toHaveBeenCalledTimes(1);
+});
+
+test("attributes and attachments pass through, the shortcut joins the tooltip and expanded stands alone", async () => {
+  const attached = vi.fn();
+  const screen = await render(
+    IconButton,
+    props({
+      tabindex: -1,
+      shortcut: "Esc",
+      expanded: true,
+      "data-probe": "yes",
+      [createAttachmentKey()]: attached,
+    }),
+  );
+  const button = screen.getByRole("button", { name: "Back" }).element() as HTMLButtonElement;
+  expect(button.tabIndex).toBe(-1);
+  expect(button.title).toBe("Back (Esc)");
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(button.hasAttribute("aria-haspopup")).toBe(false);
+  expect(button.dataset.probe).toBe("yes");
+  expect(attached).toHaveBeenCalledWith(button);
+});
+
+test("an explicit title says more than the name", async () => {
+  const screen = await render(IconButton, props({ title: "Five at most" }));
+  expect(screen.getByRole("button", { name: "Back" }).element().getAttribute("title")).toBe(
+    "Five at most",
+  );
 });

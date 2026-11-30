@@ -261,7 +261,7 @@
   .empty {
     margin: 0 0 10px;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .canvas {
@@ -297,7 +297,7 @@
     padding: 8px 8px 0;
     border-inline-start: 1px solid var(--color-border);
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
     white-space: nowrap;
   }
 
@@ -331,7 +331,7 @@
     );
     box-shadow: var(--shadow-card);
     color: var(--color-text);
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -357,7 +357,7 @@
     inset-block-start: 30px;
     margin: 0;
     color: var(--color-danger);
-    font-size: 11px;
+    font-size: var(--text-caption);
   }
 
   .undated {
@@ -371,7 +371,7 @@
   h3 {
     margin: 0 6px 0 0;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
   }
 
@@ -383,7 +383,7 @@
     background: var(--color-fill);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 

@@ -3,6 +3,7 @@
   import { ArrowRight01Icon, ArrowUpRight01Icon, PlayIcon } from "@hugeicons/core-free-icons";
   import { focusStop } from "$shared/canvas";
   import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import type { MapSearch } from "$domain/home";
   import { homeTop, type HomeTop } from "../../lib/context";
@@ -145,18 +146,21 @@
   </span>
 </div>
 {#if piece.expandable && !piece.lead}
-  <button
-    type="button"
-    class="chevron"
-    class:open={piece.expanded}
-    tabindex="-1"
-    aria-expanded={piece.expanded}
-    aria-label={piece.expanded
-      ? m.map_hide_subpages({ site: destination.site })
-      : m.map_show_subpages({ site: destination.site })}
-    onclick={() => host.expand(search.id, destination.id)}
-    ><Icon icon={ArrowRight01Icon} size={14} /></button
-  >
+  <span class="chevron" class:open={piece.expanded}>
+    <IconButton
+      icon={ArrowRight01Icon}
+      variant="glass"
+      shape="circle"
+      size={14}
+      buttonSize={24}
+      tabindex={-1}
+      expanded={piece.expanded}
+      label={piece.expanded
+        ? m.map_hide_subpages({ site: destination.site })
+        : m.map_show_subpages({ site: destination.site })}
+      onclick={() => host.expand(search.id, destination.id)}
+    />
+  </span>
 {/if}
 
 <style>
@@ -357,33 +361,18 @@
     position: absolute;
     inset-block-start: calc(50% - 12px);
     inset-inline-end: -12px;
-    display: grid;
-    place-items: center;
-    inline-size: 24px;
-    block-size: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
-    color: var(--color-muted);
+    display: flex;
     opacity: 0;
     transition: opacity var(--motion-fast) var(--ease-out);
   }
 
-  .chevron:hover {
-    color: var(--color-text);
-  }
-
-  .chevron:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
-    opacity: 1;
-  }
-
+  .chevron:focus-within,
   .chevron.open {
-    rotate: 180deg;
     opacity: 1;
+  }
+
+  .chevron.open :global(svg) {
+    rotate: 180deg;
   }
 
   :global(.map-piece:hover) .chevron,

@@ -193,7 +193,7 @@
     padding: 9px 8px 0 10px;
     border-radius: var(--radius-row);
     color: var(--color-text);
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
     cursor: default;
     contain: layout style;
@@ -263,7 +263,7 @@
     gap: 6px;
     max-inline-size: 60%;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .chip {
@@ -314,7 +314,7 @@
     margin: 2px 0 0;
     overflow: hidden;
     color: var(--color-label-secondary);
-    font-size: 12px;
+    font-size: var(--text-label);
     line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
