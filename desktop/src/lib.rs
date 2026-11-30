@@ -4332,7 +4332,12 @@ fn toggle_window_fullscreen(window: &WebviewWindow) {
     let _ = changed;
 }
 
+fn shell_command_id(id: &str) -> &str {
+    zephium_core::commands::runs_as(id)
+}
+
 fn execute_command(app: &tauri::AppHandle, id: &str) -> zephium_ipc::OperationAdmission {
+    let id = shell_command_id(id);
     execute_command_or(app, id, || {
         app.try_state::<Handle>()
             .map_or_else(rejected_operation, |shell| {
@@ -4341,7 +4346,7 @@ fn execute_command(app: &tauri::AppHandle, id: &str) -> zephium_ipc::OperationAd
     })
 }
 
-/// Runs a command the app owns itself, handing one the shell owns to `shell`.
+/// Runs a canonical command the app owns, handing one the shell owns to `shell`.
 fn execute_command_or(
     app: &tauri::AppHandle,
     id: &str,
@@ -4354,7 +4359,6 @@ fn execute_command_or(
     if shutdown_started(app) {
         return rejected_operation();
     }
-    let id = zephium_core::commands::runs_as(id);
     if id == "tab.close" && tab_switcher::close_selected(app) {
         return accepted_ui_operation();
     }
@@ -4917,6 +4921,7 @@ fn launcher_run(
             background,
         );
     };
+    let id = shell_command_id(id);
     let (admission, settlement) = route_launcher_command(
         |to_shell| execute_command_or(&app, id, to_shell),
         || {
@@ -11799,6 +11804,14 @@ mod tests {
         assert_eq!(super::appearance_code("light"), super::APPEARANCE_LIGHT);
         assert_eq!(super::appearance_code("dark"), super::APPEARANCE_DARK);
         assert_eq!(super::appearance_code("invalid"), super::APPEARANCE_SYSTEM);
+    }
+
+    #[test]
+    fn shell_command_ids_resolve_alternate_shortcuts() {
+        assert_eq!(super::shell_command_id("nav.reload.alt"), "nav.reload");
+        assert_eq!(super::shell_command_id("tab.next.alt"), "tab.next");
+        assert_eq!(super::shell_command_id("url.focus"), "url.focus");
+        assert_eq!(super::shell_command_id("nope"), "nope");
     }
 
     fn launcher_admitted() -> zephium_ipc::OperationAdmission {
