@@ -87,7 +87,7 @@ test("a checklist that grows pushes what stood under it clear instead of drawing
   expect(overlaps(rect("list"), rect("table"))).toBe(false);
 });
 
-test("an answer makes room for a block the person put where it would land", () => {
+test("a run makes room for a block the person put where its answer would land, as one shape", () => {
   const objectives = new Map([["objective", structuredClone(projection)]]);
   const [alone] = environmentStages(snapshot, objectives, {
     deskPositions: { "objective-card": { x: 0, y: 0 } },
@@ -99,6 +99,14 @@ test("an answer makes room for a block the person put where it would land", () =
     deskPositions: { "objective-card": { x: 0, y: 0 } },
   });
   for (const [id, rect] of Object.entries(stage!.lane.rects))
-    if (id !== "objective-card") expect(touches(rect, [block], 0), id).toBe(false);
-  expect(stage!.lane.rects["objective-card"]).toMatchObject({ x: 0, y: 0 });
+    expect(touches(rect, [block], 0), id).toBe(false);
+  const request = stage!.lane.rects["objective-card"]!;
+  const answer = stage!.lane.rects["result-card"]!;
+  expect(request.x).toBe(0);
+  expect(request.y).toBeGreaterThanOrEqual(block.y + block.height);
+  const asked = alone!.lane.rects["objective-card"]!;
+  expect({ x: answer.x - request.x, y: answer.y - request.y }).toEqual({
+    x: result.x - asked.x,
+    y: result.y - asked.y,
+  });
 });

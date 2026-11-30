@@ -1,16 +1,18 @@
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
-  import { SvelteMap, SvelteSet } from "svelte/reactivity";
+  import type { Snippet } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import type { CanvasKeyboard } from "$shared/canvas/host";
   import { type CanvasSearchGroup, type Viewport } from "$shared/canvas";
-  import { deskThingKey, type DeskPlacement } from "$domain/desks";
+  import { deskThingKey } from "$domain/desks";
   import { favicons } from "$domain/favicons";
   import * as m from "$shared/i18n/messages";
   import type { HomeSearchStage } from "../lib/search-stage";
   import type { HomeTop } from "../lib/context";
   import { choose } from "../lib/selection";
-  import { layout, type HomeNode } from "../lib/layout";
+  import type { HomeNode } from "../lib/layout";
+  import { spine } from "../lib/spine";
   import LazyView from "$shared/ui/LazyView";
+  import EdgePills from "./EdgePills.svelte";
   const loadGroup = () => import("./HomeSearchGroup.svelte");
 
   let {
@@ -33,56 +35,26 @@
   } = $props();
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
-  const anchors = new SvelteMap<string, DeskPlacement>();
-  const tidying = new SvelteSet<string>();
+  /** Moments the person moved by hand while the desk is open: only these leave their place. */
+  const moved = new SvelteSet<string>();
   let selected = $state<string[]>([]);
-  let innerHeight = $state(0);
   const laid = $derived(
-    layout([stage.home.today, ...stage.home.earlier], stage.home.today.key, {
+    spine([stage.home.today, ...stage.home.earlier], {
       expanded,
       shown,
       open: stage.open ?? [],
       lead: stage.lead ?? null,
       marked: stage.marked ?? null,
       ...(stage.map ? { map: stage.map } : {}),
-      ...(innerHeight > 0 && camera
-        ? { stackFoot: (innerHeight - bottom - camera.y) / camera.zoom }
-        : {}),
-      placement: (thing) => {
-        const key = deskThingKey(thing);
-        if (tidying.has(key)) return undefined;
-        return stage.placements?.position(thing) ?? anchors.get(key);
-      },
+      threads: stage.threads,
+      current: stage.current,
+      overview: stage.overview,
+      placement: (thing) => stage.placements?.position(thing),
+      pinned: (thing) =>
+        moved.has(deskThingKey(thing)) ? stage.placements?.position(thing) : undefined,
     }),
   );
-  // A new search re-flows the desk newest first: it stands in front and every
-  // older map folds into the column under it.
-  let newestSeen: string | null | undefined;
-  $effect.pre(() => {
-    const newest = stage.home.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
-    untrack(() => {
-      if (newestSeen !== undefined && newest !== null && newest !== newestSeen) anchors.clear();
-      newestSeen = newest;
-    });
-  });
   const nodes = $derived(new Map(laid.nodes.map((node) => [node.id, node])));
-  $effect(() => {
-    const current = laid;
-    const known = nodes;
-    untrack(() => {
-      const retained = new SvelteSet<string>();
-      for (const { thing, root } of Object.values(current.lanes)) {
-        const head = root ? known.get(root) : undefined;
-        // A folded search stands in the column with the others, never where it once stood open.
-        if (!thing || !head || head.kind === "chip" || head.kind === "folded") continue;
-        const key = deskThingKey(thing);
-        retained.add(key);
-        if (!anchors.has(key) && !tidying.has(key) && !stage.placements?.position(thing))
-          anchors.set(key, { x: head.box.x, y: head.box.y });
-      }
-      for (const key of anchors.keys()) if (!retained.has(key)) anchors.delete(key);
-    });
-  });
   const stops = $derived(new Map(laid.stops.map((stop) => [stop.id, stop])));
   // What a map draws, in canvas space: the view frames this rather than the room it keeps.
   const contentOf = (entry: string) => {
@@ -95,7 +67,8 @@
   const byId = $derived(
     new Map(Object.entries(laid.lanes).map(([entry, lane]) => [idFor(entry), lane])),
   );
-  const folded = (head: HomeNode | "" | undefined) => !!head && head.kind === "chip";
+  const settled = (head: HomeNode | "" | undefined) =>
+    !head || head.kind === "trail" || head.kind === "address";
   const flip = (set: SvelteSet<string>, key: string) => {
     if (!set.delete(key)) set.add(key);
   };
@@ -166,6 +139,7 @@
     get map() {
       return stage.map;
     },
+    ledger: (moment) => stage.ledger(moment),
   };
   $effect(() => {
     const host = stage.map;
@@ -173,48 +147,71 @@
     host.focusWith(focus);
     return () => host.focusWith(null);
   });
-  const groups = $derived.by(() =>
-    [stage.home.today, ...stage.home.earlier].flatMap((day) =>
-      day.entries.flatMap((entry): CanvasSearchGroup[] => {
-        const lane = laid.lanes[entry.id];
-        if (!lane) return [];
-        const head = lane.root && nodes.get(lane.root);
-        const { thing, box } = lane;
-        const drawn = new Set(lane.nodes);
-        const placement = stage.placements;
-        return [
-          {
-            id: idFor(entry.id),
-            label: entry.kind === "address" ? entry.title || entry.host : entry.text,
-            box,
-            head: lane.head,
-            ...(entry.kind === "map" && (stage.open ?? []).includes(entry.id)
-              ? { map: { born: entry.state !== "reading", content: contentOf(entry.id) } }
-              : {}),
-            stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
-            draw: group,
-            draggable: !!(placement && thing && head) && !folded(head),
-            place: async (x, y) =>
-              placement && thing && head
-                ? placement.place([{ thing, x: x + head.box.x - box.x, y: y + head.box.y - box.y }])
-                : false,
-            tidy: async () => {
-              if (!placement || !thing) return false;
-              const key = deskThingKey(thing);
-              tidying.add(key);
-              try {
-                const applied = await placement.tidy([thing]);
-                if (applied) anchors.delete(key);
-                return applied;
-              } finally {
-                tidying.delete(key);
-              }
-            },
-          },
-        ];
-      }),
+  const entries = $derived(
+    new Map(
+      [stage.home.today, ...stage.home.earlier].flatMap((day) =>
+        day.entries.map((entry) => [entry.id, entry] as const),
+      ),
     ),
   );
+  const groups = $derived(
+    Object.entries(laid.lanes).map(([key, lane]): CanvasSearchGroup => {
+      const head = lane.root ? nodes.get(lane.root) : nodes.get(lane.nodes.at(-1) ?? "");
+      const entry = entries.get(key);
+      const { thing, box } = lane;
+      const drawn = new Set(lane.nodes);
+      const placement = stage.placements;
+      return {
+        id: idFor(key),
+        label:
+          head?.kind === "trail"
+            ? head.thread.title
+            : !entry
+              ? ""
+              : entry.kind === "address"
+                ? entry.title || entry.host
+                : entry.text,
+        box,
+        head: lane.head,
+        ...(entry?.kind === "map" && head?.kind === "map"
+          ? { map: { born: entry.state !== "reading", content: contentOf(entry.id) } }
+          : {}),
+        stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
+        draw: group,
+        draggable: !!(placement && thing && head) && !settled(head),
+        place: async (x, y) => {
+          if (!placement || !thing || !head) return false;
+          moved.add(deskThingKey(thing));
+          return placement.place([{ thing, x: x + head.box.x - box.x, y: y + head.box.y - box.y }]);
+        },
+        tidy: async () => {
+          if (!placement || !thing) return false;
+          const applied = await placement.tidy([thing]);
+          if (applied) moved.delete(deskThingKey(thing));
+          return applied;
+        },
+      };
+    }),
+  );
+  const order = $derived(
+    stage.threads.flatMap((thread) => thread.moments.map((moment) => moment.id)),
+  );
+  function keys(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+    if (!(event.metaKey || event.ctrlKey) || !order.length) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))
+      return;
+    if (!(host?.checkVisibility?.() ?? true)) return;
+    if (event.key === "[" || event.key === "]") {
+      event.preventDefault();
+      stage.onstep(event.key === "[" ? -1 : 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      stage.onoverview(!stage.overview);
+    }
+  }
+  let host = $state<HTMLElement>();
 </script>
 
 {#snippet group(id: string)}
@@ -236,6 +233,26 @@
   {/if}
 {/snippet}
 
-<svelte:window bind:innerHeight />
+<svelte:window onkeydown={keys} />
 
 {@render children(groups, keyboard, laid.first)}
+<div class="edges" bind:this={host}>
+  <EdgePills
+    {groups}
+    {camera}
+    {top}
+    {bottom}
+    onreveal={(group) => {
+      const stop = groups.find((one) => one.id === group)?.stops[0];
+      if (stop) focus(stop);
+    }}
+  />
+</div>
+
+<style>
+  .edges {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+</style>

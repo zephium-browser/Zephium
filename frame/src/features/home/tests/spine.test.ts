@@ -1,0 +1,149 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { overlaps } from "$shared/canvas";
+import { threads, type HomeModel } from "$domain/home";
+import { spine, trailStop, type SpineView } from "../lib/spine";
+import type { HomeNode } from "../lib/layout";
+import * as fixture from "./fixtures";
+
+const empty = fixture.home([]);
+afterEach(() => void threads.deskThreads(empty));
+
+function desk(model: HomeModel, view: Partial<SpineView> = {}) {
+  const { threads: all } = threads.deskThreads(model);
+  const laid = spine([model.today, ...model.earlier], {
+    expanded: new Set(),
+    shown: new Set(),
+    open: [],
+    lead: null,
+    marked: null,
+    threads: all,
+    current: null,
+    overview: false,
+    ...view,
+  });
+  return { threads: all, laid };
+}
+const trails = (nodes: readonly HomeNode[]) =>
+  nodes.filter((node): node is Extract<HomeNode, { kind: "trail" }> => node.kind === "trail");
+
+describe("the desk's time spine", () => {
+  it("stands every thread on one row, oldest at the left, ending just above the open thread's root", () => {
+    const { threads: all, laid } = desk(fixture.today());
+    const cards = trails(laid.nodes);
+    expect(cards.map((card) => card.thread.id)).toEqual(all.map((thread) => thread.id));
+    expect(new Set(cards.map((card) => card.box.y)).size).toBe(1);
+    for (let index = 1; index < cards.length; index++)
+      expect(cards[index]!.box.x).toBeGreaterThan(
+        cards[index - 1]!.box.x + cards[index - 1]!.box.width,
+      );
+    const newest = all.at(-1)!;
+    expect(cards.find((card) => card.current)?.thread.id).toBe(newest.id);
+    const root = laid.lanes[newest.moments[0]!.id]!.head;
+    const card = cards.find((one) => one.current)!;
+    expect(card.box.x + card.box.width).toBe(root.x + root.width);
+    expect(card.box.y + card.box.height).toBeLessThan(root.y);
+    expect(laid.nodes.some((node) => node.kind === "chip" || node.kind === "folded")).toBe(false);
+  });
+
+  it("slides the row as one when another thread opens, its card then above that root", () => {
+    const model = fixture.today();
+    const before = desk(model);
+    const after = desk(model, { current: before.threads[0]!.id });
+    const spacing = (nodes: readonly HomeNode[]) =>
+      trails(nodes).map((card, _, all) => card.box.x - all[0]!.box.x);
+    expect(spacing(after.laid.nodes)).toEqual(spacing(before.laid.nodes));
+    const root = after.laid.lanes[before.threads[0]!.moments[0]!.id]!.head;
+    const card = trails(after.laid.nodes).find((one) => one.current)!;
+    expect(card.box.x + card.box.width).toBe(root.x + root.width);
+    expect(after.laid.lanes[before.threads[0]!.moments[0]!.id]).toBeDefined();
+    expect(after.laid.lanes[before.threads.at(-1)!.moments[0]!.id]).toBeUndefined();
+  });
+
+  it("never lays two things over each other, whichever thread is open", () => {
+    const model = fixture.today();
+    for (const thread of desk(model).threads) {
+      const { laid } = desk(model, { current: thread.id });
+      const cards = trails(laid.nodes).map((card) => card.box);
+      const placed = laid.stops
+        .filter((stop) => !stop.id.startsWith("tr:"))
+        .map((stop) => stop.rect);
+      for (const card of cards)
+        for (const rect of placed)
+          expect(overlaps(card, rect), `${thread.id} card over a place`).toBe(false);
+    }
+  });
+
+  it("keeps a moment the person moved by hand exactly where they put it, the row above it", () => {
+    const model = fixture.today();
+    const { threads: all } = desk(model);
+    const moment = all.at(-1)!.moments[0]!.id;
+    const free = desk(model).laid;
+    const put = { x: 4000, y: 900 };
+    const { laid } = desk(model, {
+      pinned: (thing) => (thing.search === moment ? put : undefined),
+    });
+    expect(laid.nodes.find((node) => node.id === `s:${moment}`)?.box).toMatchObject(put);
+    const head = laid.lanes[moment]!.head;
+    const card = trails(laid.nodes).find((one) => one.current)!;
+    expect(card.box.x + card.box.width).toBe(head.x + head.width);
+    expect(trails(laid.nodes).map((one) => one.box.x - card.box.x)).toEqual(
+      trails(free.nodes).map((one) => one.box.x - trails(free.nodes).at(-1)!.box.x),
+    );
+  });
+
+  it("grows a follow-up right of everything before it, level with the node it was asked from", () => {
+    const model = fixture.home([fixture.raycast(), fixture.stripe()]);
+    const [older, newer] = threads
+      .deskThreads(model)
+      .threads.map((thread) => thread.moments[0]!.id);
+    threads.join(newer!, { moment: older!, node: `s:${older}` });
+    const { threads: all, laid } = desk(model);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.moments.map((one) => one.from?.moment ?? null)).toEqual([null, older]);
+    expect(trails(laid.nodes)).toEqual([]);
+    const first = laid.lanes[older!]!;
+    const source = laid.stops.find((stop) => stop.id === `s:${older}`)!.rect;
+    const head = laid.nodes.find((node) => node.id === `s:${newer}`)!.box;
+    expect(head.x).toBeGreaterThan(first.box.x + first.box.width);
+    expect(Math.abs(head.y + head.height / 2 - (source.y + source.height / 2))).toBeLessThanOrEqual(
+      8,
+    );
+    expect(laid.nodes.some((node) => node.id === `f:${newer}` && node.kind === "lines")).toBe(true);
+  });
+
+  it("stands every thread as its card in the overview, the current one marked", () => {
+    const { threads: all, laid } = desk(fixture.today(), { overview: true });
+    const cards = trails(laid.nodes);
+    expect(cards).toHaveLength(all.length);
+    expect(laid.nodes.some((node) => node.kind === "request")).toBe(false);
+    const marked = desk(fixture.today(), { overview: true, current: all[1]!.id }).laid;
+    expect(
+      trails(marked.nodes)
+        .filter((card) => card.current)
+        .map((card) => card.thread.id),
+    ).toEqual([all[1]!.id]);
+    expect(laid.first).toBe(trailStop(all.at(-1)!.id));
+  });
+
+  it("draws one search alone with no spine at all", () => {
+    const { laid } = desk(fixture.home([fixture.raycast()]));
+    expect(trails(laid.nodes)).toEqual([]);
+    expect(laid.lanes["q-raycast"]!.box.y).toBe(0);
+  });
+
+  it("walks the spine with the arrows and steps down into the thread open under it", () => {
+    const { threads: all, laid } = desk(fixture.today());
+    const stop = (id: string) => laid.stops.find((one) => one.id === id)!;
+    const newest = trailStop(all.at(-1)!.id);
+    expect(stop(newest).moves.down).toBe(`s:${all.at(-1)!.moments[0]!.id}`);
+    expect(stop(trailStop(all[0]!.id)).moves.left).toBeUndefined();
+    expect(stop(trailStop(all[0]!.id)).moves.right).toBeDefined();
+  });
+
+  it("starts its own thread when a follow-up names a moment the desk no longer holds", () => {
+    const model = fixture.home([fixture.raycast(), fixture.stripe()]);
+    threads.join("q-payments", { moment: "q-gone", node: "s:q-gone" });
+    threads.join("q-raycast", { moment: "q-raycast", node: "s:q-raycast" });
+    expect(threads.deskThreads(model).threads).toHaveLength(2);
+  });
+});

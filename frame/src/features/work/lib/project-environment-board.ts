@@ -616,14 +616,16 @@ export function environmentStages(
       const fixed = draft.card === element.id ? options.deskPositions?.[element.id] : undefined;
       const previous = options.deskPositions ? stages.at(-1) : undefined;
       const column = draft.card !== element.id ? previous?.place.x : undefined;
-      const placeAt = (y: number) =>
-        placeRun(y, run, fixed ?? (column === undefined ? undefined : { x: column, y }));
+      // The whole run moves as one, context, ask, sources and result left to right:
+      // clearing what is in its way never leaves the request behind.
+      const x = fixed?.x ?? column;
+      const placeAt = (y: number) => placeRun(y, run, x === undefined ? undefined : { x, y });
       const taken = around.flatMap(([id, box]) => (fixed && id === draft.card ? [] : [box]));
       if (options.deskPositions)
         for (const stage of stages) taken.push(...Object.values(stage.lane.rects));
       let lane = placeAt(fixed?.y ?? top);
       for (let left = taken.length; left > 0; left -= 1) {
-        const below = clearBelow(lane.rects, pinSizes, taken, fixed && draft.card);
+        const below = clearBelow(lane.rects, pinSizes, taken);
         if (below === null) break;
         lane = placeAt(below);
       }
@@ -707,11 +709,10 @@ function clearBelow(
   rects: Readonly<Record<string, Box>>,
   pins: ReadonlyMap<string, unknown>,
   around: readonly Box[],
-  request?: string,
 ): number | null {
   let below: number | null = null;
   for (const [id, rect] of Object.entries(rects)) {
-    if (id === request || pins.has(id)) continue;
+    if (pins.has(id)) continue;
     for (const thing of around)
       if (touches(rect, [thing]))
         below = Math.max(below ?? -Infinity, thing.y + thing.height + RUN.gutter);

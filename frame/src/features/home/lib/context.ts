@@ -1,6 +1,6 @@
 import type { Component } from "svelte";
 import type { IconRef } from "$shared/ipc/bindings";
-import type { Place } from "$domain/home";
+import type { LedgerEntry, Place } from "$domain/home";
 import type { DeskElement, SearchMark } from "$domain/desks";
 import type { NoteSession } from "$domain/notes";
 import type { OwnedObjects } from "$domain/resources";
@@ -56,4 +56,6 @@ export type HomeTop = {
   measure(element: string, height: number): void;
   /** What the desk's maps share: their card, quick look, choice and folding. */
   map?: MapHost | null;
+  /** The hosts a moment contacted, all without cookies; null until native answers. */
+  ledger?: (moment: string) => Promise<readonly LedgerEntry[] | null>;
 };

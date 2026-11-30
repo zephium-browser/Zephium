@@ -151,6 +151,7 @@
     keyboard,
     firstSearch = null,
     revealSearch = null,
+    fitRequest = 0,
     insetTop = 72,
     onenteragent,
     oncomposer,
@@ -180,6 +181,8 @@
     keyboard?: CanvasKeyboard;
     firstSearch?: string | null;
     revealSearch?: { search: string; serial: number } | null;
+    /** Counted each time the whole desk should be framed. */
+    fitRequest?: number;
     insetTop?: number;
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
@@ -236,6 +239,7 @@
   let canvasRef = $state<{
     focusStop: (id: string) => void;
     revealSearch: (id: string) => boolean;
+    fit: () => void;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
     selectionBounds: (only?: readonly string[]) => {
@@ -2637,6 +2641,14 @@
       session.delivery === "conflict" ||
       session.delivery === "rejected",
   );
+  let fitted = untrack(() => fitRequest);
+  $effect(() => {
+    const next = fitRequest;
+    const canvas = canvasRef;
+    if (!canvas || next === fitted) return;
+    fitted = next;
+    canvas.fit();
+  });
   let revealed = 0;
   $effect(() => {
     const next = revealSearch;

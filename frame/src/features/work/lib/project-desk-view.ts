@@ -67,21 +67,13 @@ export function deskView(
     }
     wanted.set(item.id, place ?? requested);
   }
-  for (const group of groups) {
-    const element = ids.get(group.id);
-    const place = element && saved.get(element.id);
-    const offset = searchHeadOffset(group);
+  // The desk's searches stand where its spine lays them, hand-moved ones included;
+  // the person's own things keep where they were put.
+  for (const group of groups)
     sizes[group.id] = { width: group.box.width, height: group.box.height };
-    wanted.set(
-      group.id,
-      place
-        ? place.revision === DESK_ABSOLUTE
-          ? { x: place.x - offset.x, y: place.y - offset.y }
-          : place
-        : group.box,
-    );
-  }
-  const positions: CanvasView["positions"] = {};
+  const positions: CanvasView["positions"] = Object.fromEntries(
+    groups.map((group) => [group.id, { x: group.box.x, y: group.box.y }]),
+  );
   const taken: Rect[] = [];
   const collisions: [string, Rect][] = [];
   const loose: string[] = [];

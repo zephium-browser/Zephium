@@ -7,6 +7,8 @@
   import type { Rect, Viewport } from "$shared/canvas";
   import {
     home,
+    threads,
+    type MomentSource,
     type Entry,
     type HomeModel,
     type Place,
@@ -167,7 +169,13 @@
         newestAsked = Math.max(newestAsked, at);
         if (fresh && entry.kind !== "address") arrived ??= entry.id;
       }
-      if (arrived) host.foldUnder(arrived, front);
+      if (arrived) {
+        const from = source && Date.now() - source.at < FOLLOW_MS ? source : null;
+        if (from && from.moment !== arrived) threads.join(arrived, from);
+        const joined = from && threadOf.get(from.moment);
+        host.foldUnder(arrived, front, (search) => !!joined && threadOf.get(search) === joined);
+        overview = false;
+      }
       host.sweep((entry) => arrivals.get(entry.id) ?? 0, front);
     });
   });
@@ -181,6 +189,43 @@
   let searched = $derived(entries.length > 0 || things.length > 0);
   // Said once native has answered, so the welcome does not flash back while Home is read again.
   const front = new Front();
+  // The desk's threads: the one in front open, every other settled on the spine.
+  const spine = $derived(threads.deskThreads(model));
+  const threadOf = $derived(
+    new Map(
+      spine.threads.flatMap((thread) => thread.moments.map((one) => [one.id, thread.id] as const)),
+    ),
+  );
+  const current = $derived(
+    (front.lead && threadOf.get(front.lead)) || spine.threads.at(-1)?.id || null,
+  );
+  let overview = $state(false);
+  let fit = $state(0);
+  /** The node last in the person's hand: a search asked soon after grows from it. */
+  let source: (MomentSource & { at: number }) | null = null;
+  const FOLLOW_MS = 30_000;
+  const hold = (moment: string, node: string) => (source = { moment, node, at: Date.now() });
+  $effect(() => {
+    const aimed = maps?.aimed();
+    if (aimed) hold(aimed.search, `d:${aimed.search}/${aimed.id}`);
+  });
+  function openThread(id: string, moment?: string) {
+    const thread = spine.threads.find((one) => one.id === id);
+    if (!thread) return;
+    overview = false;
+    marked = null;
+    for (const one of spine.threads)
+      for (const { id: search } of one.moments)
+        if (one.id === id) maps?.unfold(search);
+        else if (!maps?.held(search, tabs.activeId())) maps?.fold(search);
+    front.show(moment ?? thread.moments.at(-1)!.id);
+  }
+  function step(by: -1 | 1) {
+    const order = spine.threads.flatMap((thread) => thread.moments).toSorted((a, b) => a.at - b.at);
+    const at = order.findIndex((one) => one.id === front.lead);
+    const next = order[at < 0 ? order.length - 1 : at + by];
+    if (next) openThread(next.thread, next.id);
+  }
   $effect(() => {
     if (home.ready())
       onsearching?.(searched, model.today.entries.length === 0 && front.lead === null);
@@ -211,6 +256,8 @@
         reopenSerial++;
         reopening = false;
         toolNotice = null;
+        overview = false;
+        source = null;
         resulted.clear();
       }
       if (front.follow(newest, held) && newest) {
@@ -289,6 +336,10 @@
   function act(intent: HomeIntent) {
     notice = null;
     pageRefusal = null;
+    if (intent.kind === "destination" || intent.kind === "sub" || intent.kind === "keep")
+      hold(intent.search, `d:${intent.search}/${intent.id}`);
+    else if (intent.kind === "ask" && intent.ids[0])
+      hold(intent.search, `d:${intent.search}/${intent.ids[0]}`);
     switch (intent.kind) {
       case "row":
         return opening(intent.search, { kind: "entry", id: intent.row });
@@ -364,6 +415,8 @@
         return front.show(intent.search);
       case "mapCard":
         return maps?.show(intent.search, intent.id);
+      case "thread":
+        return openThread(intent.thread);
     }
   }
   const destinationOf = (search: string, id: string) => {
@@ -630,6 +683,20 @@
         },
         mark,
         saved: home.searchMark,
+        threads: spine.threads,
+        current,
+        overview,
+        fit,
+        onoverview: (next) => {
+          overview = next;
+          if (next) fit++;
+          else if (current) openThread(current, front.lead ?? undefined);
+        },
+        onstep: step,
+        ledger: async (moment) => {
+          const answer = await threads.threadCommands.momentLedger(moment);
+          return answer.ok ? answer.value : null;
+        },
       })}
     </div>
   {:else if searched}

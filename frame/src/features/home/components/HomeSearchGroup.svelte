@@ -15,6 +15,7 @@
   import ResultsNode from "./nodes/ResultsNode.svelte";
   import SectionNode from "./nodes/SectionNode.svelte";
   import SiteNode from "./nodes/SiteNode.svelte";
+  import TrailCard from "./nodes/TrailCard.svelte";
   import MapLazy from "./map/MapLazy.svelte";
   let {
     nodes,
@@ -36,7 +37,7 @@
 {#each nodes as item (item.id)}
   <div
     class="search-node"
-    class:work-drag-handle={item.id === head && item.kind !== "map"}
+    class:work-drag-handle={item.id === head && item.kind !== "map" && item.kind !== "trail"}
     class:lines={item.kind === "lines" || item.kind === "map"}
     style:left={`${item.box.x - box.x}px`}
     style:top={`${item.box.y - box.y}px`}
@@ -55,6 +56,7 @@
     {:else if item.kind === "results"}<ResultsNode id={item.id} data={{ item }} />
     {:else if item.kind === "section"}<SectionNode id={item.id} data={{ item }} />
     {:else if item.kind === "site"}<SiteNode id={item.id} data={{ item }} />
+    {:else if item.kind === "trail"}<TrailCard id={item.id} data={{ item }} />
     {:else if item.kind === "map" || item.kind === "chip"}<MapLazy id={item.id} data={{ item }} />
     {/if}
   </div>

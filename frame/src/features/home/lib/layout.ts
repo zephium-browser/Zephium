@@ -11,6 +11,7 @@ import type {
   ResultsPage,
   Row,
   Search,
+  ThreadView,
 } from "$domain/home";
 import { ELEMENT } from "./elements";
 import { fan, type Kid, type Line, type LineState } from "./fan";
@@ -55,7 +56,7 @@ const GROUP_GAP = 16;
 /** A menu's first children before the rest of what it holds. */
 export const MENU_FIRST = 7;
 
-type Box = { x: number; y: number; width: number; height: number };
+export type Box = { x: number; y: number; width: number; height: number };
 
 /** Where a trail's words end and its marks begin; a day's name stands on it. */
 export const AXIS = SIZE.request.width + 8;
@@ -99,7 +100,8 @@ export type HomeNode =
   | { kind: "lines"; id: string; box: Box; lines: readonly Line[] }
   | { kind: "element"; id: string; box: Box; element: DeskElement }
   | { kind: "map"; id: string; box: Box; search: MapSearch; laid: MapLaid }
-  | { kind: "chip"; id: string; box: Box; search: MapSearch; day: string };
+  | { kind: "chip"; id: string; box: Box; search: MapSearch; day: string }
+  | { kind: "trail"; id: string; box: Box; thread: ThreadView; current: boolean };
 
 export type DeskDay = { key: string; entries: readonly Entry[] };
 
@@ -114,7 +116,7 @@ type Activate =
   | null;
 
 /** What a stop is, for the keyboard: what Enter does, and where each arrow goes along the tree. */
-type Stop = FocusStop & {
+export type Stop = FocusStop & {
   activate: Activate;
   /** The node the stop is drawn on. */
   node: string;
@@ -497,7 +499,7 @@ function searchTree(search: Search, day: string, view: View): Branch {
   };
 }
 
-type Lane = {
+export type Lane = {
   nodes: HomeNode[];
   stops: Stop[];
   lines: Line[];
@@ -716,7 +718,7 @@ function mapLane(search: MapSearch, top: number, day: string, view: View): Lane 
   };
 }
 
-function laidEntry(entry: Entry, top: number, day: string, view: View): Lane {
+export function laidEntry(entry: Entry, top: number, day: string, view: View): Lane {
   if (entry.kind === "map") return mapLane(entry, top, day, view);
   if (entry.kind === "address") {
     const id = `t:${entry.id}`;
@@ -740,7 +742,7 @@ function laidEntry(entry: Entry, top: number, day: string, view: View): Lane {
   return placeTree(searchTree(entry, day, view), top);
 }
 
-function laidElement(element: DeskElement, view: View): Lane {
+export function laidElement(element: DeskElement, view: View): Lane {
   const id = `el:${element.element}`;
   const size = ELEMENT[element.kind];
   const drawn = view.drawnHeight?.(element.element);
@@ -1000,7 +1002,7 @@ export function moved<T extends Point>(point: T, delta: Point): T {
 }
 
 /** A path moved so that `origin` is its zero. */
-function shift(d: string, origin: Point): string {
+export function shift(d: string, origin: Point): string {
   let axis = 0;
   return d.replace(/-?\d+(?:\.\d+)?/gu, (value) => {
     const moved = Number(value) - (axis++ % 2 === 0 ? origin.x : origin.y);
