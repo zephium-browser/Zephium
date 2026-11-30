@@ -1000,14 +1000,6 @@
     });
   });
   const FIT_COMMAND = "desk.fit";
-  /** Fit to Content: its menu command, or ⌘9 (Ctrl+9) while nothing else holds that key. */
-  const fitKey = (event: KeyboardEvent, command: string | null) =>
-    command === FIT_COMMAND ||
-    (command === null &&
-      event.key === "9" &&
-      !event.altKey &&
-      !event.shiftKey &&
-      (IS_MAC ? event.metaKey : event.ctrlKey));
   let handledCommand = untrack(() => uiCommands.uiCommand().seq);
   $effect(() => {
     const command = uiCommands.uiCommand();
@@ -1026,7 +1018,7 @@
     if (!canvasWidth) return;
     const pressed = acceleratorFrom(event, IS_MAC);
     const command = pressed === null ? null : keymap.commandFor(event, IS_MAC, pressed);
-    if (deskLayout && fitKey(event, command)) {
+    if (deskLayout && command === FIT_COMMAND) {
       event.preventDefault();
       frameFit();
       return;

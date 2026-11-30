@@ -7,7 +7,7 @@
   },
   "browser-panel-mini": {
     "browser": {
-      "js": 560196,
+      "js": 576961,
       "css": 161234
     },
     "lazy:app/browser/DeskWorkspace.svelte": {

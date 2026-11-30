@@ -1,11 +1,6 @@
 <script lang="ts">
   import { loadDeskElement } from "$features/objects/desk";
-  const previewViews = import.meta.env.DEV
-    ? {
-        loadMade: () => import("./DeskMade.svelte"),
-        loadElement: loadDeskElement,
-      }
-    : null;
+  const previewElement = import.meta.env.DEV ? loadDeskElement : null;
   const loadDeskWorkspace = () => import("./DeskWorkspace.svelte");
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
@@ -75,7 +70,8 @@
   import { tabs } from "$domain/tabs";
   import { desks, deskRefusalText } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
-  import type { FieldAsk } from "$features/newtab";
+  import type { DayFacts, FieldAsk } from "$features/newtab";
+  import type { InboxBadge } from "$domain/inbox";
   import { isTaskCommand } from "$shared/lib/task-command";
   import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
@@ -420,6 +416,33 @@
       current() && desks.observe(disposition) !== null;
   }
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
+  // The day's line says what waits in the Inbox, read only while the desk is in front.
+  let dayBadge = $state.raw<InboxBadge | null>(null);
+  $effect(() => {
+    const profile = homeShown && !incognito ? deskProfile : null;
+    if (!profile) return;
+    return untrack(() => {
+      let live = true;
+      let current: InboxBadge | null = null;
+      void import("$domain/inbox").then(
+        ({ InboxBadge }) => {
+          if (!live) return;
+          current = dayBadge = new InboxBadge(profile);
+          void current.start();
+        },
+        () => {},
+      );
+      return () => {
+        live = false;
+        current?.dispose();
+        if (dayBadge === current) dayBadge = null;
+      };
+    });
+  });
+  const dayFacts = $derived.by<DayFacts | null>(() => {
+    const counts = dayBadge?.value;
+    return counts ? { decisions: counts.needs_you, results: counts.results } : null;
+  });
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
@@ -495,7 +518,9 @@
   let agentRefusal = $derived(
     incognito || (deskPreview ? !deskAgents.available : !activeDesk)
       ? m.desk_agent_not_yet()
-      : null,
+      : !preferences.aiEnabled()
+        ? m.desk_agent_refused_ai_off()
+        : null,
   );
   let agentFocus = $state(0);
   let dictation = $state(0);
@@ -645,8 +670,8 @@
       void loadClearSiteData().then((module) => (ClearSiteData = module.default));
   });
 
-  // The launcher's Task line opens over the window: the field steps back until
-  // the launcher goes and the window has the keyboard again.
+  // The launcher opens over the window with a field of its own: this one steps
+  // back until the launcher goes and the window has the keyboard again.
   let launcherOver = $state(false);
   let handledCommand = 0;
   $effect(() => {
@@ -660,8 +685,8 @@
       if (command.id === "desk.switch" || command.id === "desk.new")
         void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
       if (command.id === "split.choose") chooseSplit();
-      if (command.id === "launcher.task") launcherOver = true;
-      if (command.id === "launcher.hidden") launcherOver = false;
+      if (command.id === "launcher.presented") launcherOver = true;
+      if (command.id === "launcher.dismissed") launcherOver = false;
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
@@ -877,10 +902,8 @@
           onready={(enter) => (homeEnter = enter)}
           scope={!deskPreview && profile && space ? { profile, space, desk } : undefined}
           integrated={deskPreview || incognito || !activeDesk ? undefined : integrated}
-          made={deskPreview ? (previewViews?.loadMade ?? null) : null}
-          element={deskPreview ? (previewViews?.loadElement ?? null) : null}
+          element={deskPreview ? previewElement : null}
           ontools={deskPreview ? stage.tools : undefined}
-          onsettings={() => void browserPage.open("settings")}
         />{/snippet}
     </LazyView>
   {/key}
@@ -1148,6 +1171,8 @@
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
+                  facts={dayFacts}
+                  onfact={() => toolHost.open("inbox")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}

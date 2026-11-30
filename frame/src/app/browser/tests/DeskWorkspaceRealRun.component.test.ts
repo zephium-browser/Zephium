@@ -493,11 +493,26 @@ test("selecting a request or answer deliberately targets its objective", async (
   await screen.unmount();
 });
 
-test("legacy desk cards are readable at 20 percent and fit without overlapping", async () => {
+test("legacy desk cards open framed on the latest run and fit, readable and apart, with the whole desk in view", async () => {
   await page.viewport(1440, 900);
   const { screen } = await setup();
   const zoom = screen.getByRole("button", { name: "Fit view", exact: true });
-  await expect.element(zoom).toHaveTextContent(/^20%$/u);
+  const level = () => Number(/^(\d+)%$/u.exec(zoom.element().textContent ?? "")?.[1]);
+  // More than fits at a readable level: the desk opens on its latest run, near actual size.
+  await expect
+    .poll(
+      () => {
+        const canvas = canvasBounds(screen.container);
+        return ["request:schedule-request:schedule-run-2", "old-follow-up-answer"].every((id) =>
+          inside(card(screen.container, id), canvas),
+        );
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  const opened = level();
+  expect(opened).toBeGreaterThanOrEqual(50);
+  expect(opened).toBeLessThanOrEqual(100);
   await expect.element(screen.getByText(noteTitle, { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Sample references", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Sample A", exact: true })).toBeVisible();
@@ -549,6 +564,9 @@ test("legacy desk cards are readable at 20 percent and fit without overlapping",
   };
   await zoom.click();
   await expect.poll(allInside).toEqual([]);
+  // The whole desk in view is further out than it opened, never past the canvas's least zoom.
+  expect(level()).toBeLessThan(opened);
+  expect(level()).toBeGreaterThanOrEqual(20);
   const checklist = card(screen.container, "sample-checklist");
   const item = checklist?.querySelector<HTMLInputElement>("input[data-item]");
   const add = checklist?.querySelector<HTMLInputElement>("input[placeholder]");
