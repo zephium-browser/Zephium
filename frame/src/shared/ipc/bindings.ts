@@ -631,7 +631,9 @@ export const commands = {
 	openSettingsSection: (expectedProfile: string, section: string) => typedError<OperationAdmission, ResourceError>(__TAURI_INVOKE("open_settings_section", { expectedProfile, section })),
 	inboxCall: (expectedProfile: string, call: InboxCallV1) => __TAURI_INVOKE<InboxReplyV1_Serialize>("inbox_call", { expectedProfile, call }),
 	githubCall: (expectedProfile: string, call: GithubCallV1) => __TAURI_INVOKE<GithubReplyV1>("github_call", { expectedProfile, call }),
-	captureParse: (expectedProfile: string, input: CaptureParseV1) => typedError<CaptureReading_Serialize, ResourceError>(__TAURI_INVOKE("capture_parse", { expectedProfile, input })),
+	undoLauncherCapture: (expectedProfile: string, task: ResourceId) => typedError<LauncherUndoV1, ResourceError>(__TAURI_INVOKE("undo_launcher_capture", { expectedProfile, task })),
+	captureParse: (expectedProfile: string, input: CaptureParseV1) => typedError<CaptureReadingV1_Serialize, ResourceError>(__TAURI_INVOKE("capture_parse", { expectedProfile, input })),
+	extractItems: (expectedProfile: string, input: ExtractItemsV1) => typedError<ExtractedItemV1[], ResourceError>(__TAURI_INVOKE("extract_items", { expectedProfile, input })),
 	noteCall: (expectedProfile: string, call: NoteCall) => __TAURI_INVOKE<NoteReply>("note_call", { expectedProfile, call }),
 	historyCall: (expectedProfile: string, call: HistoryCall) => __TAURI_INVOKE<HistoryResponse>("history_call", { expectedProfile, call }),
 	/**
@@ -1916,6 +1918,18 @@ export type CapturePrefill = {
 
 export type CaptureReading = CaptureReading_Serialize | CaptureReading_Deserialize;
 
+export type CaptureReadingV1 = CaptureReadingV1_Serialize | CaptureReadingV1_Deserialize;
+
+export type CaptureReadingV1_Deserialize = {
+	area_name: string | null,
+	project_name: string | null,
+} & CaptureReading_Deserialize;
+
+export type CaptureReadingV1_Serialize = {
+	area_name: string | null,
+	project_name: string | null,
+} & CaptureReading_Serialize;
+
 export type CaptureReading_Deserialize = {
 	title: string,
 	notes: string,
@@ -2658,6 +2672,16 @@ export type ExtensionButtonChoice = "pin" | "unpin" | "options" | "manage" | "re
  *  the same on every platform; native only draws it and relays the choice.
  */
 export type ExtensionButtonMenuEntry = { kind: "item"; choice: ExtensionButtonChoice; label: string; enabled: boolean } | { kind: "separator" };
+
+export type ExtractItemsV1 = {
+	text: string,
+	today: Date,
+};
+
+export type ExtractedItemV1 = {
+	title: string,
+	date: Date | null,
+};
 
 export type Failure = { kind: "not_installed" } | { kind: "below_floor" } | { kind: "signed_out" } | { kind: "usage_limit"; resets_at: string | null } | { kind: "folder_missing" } | { kind: "exited"; code: number | null; signal: number | null } | { kind: "protocol" } | { kind: "spawn" } | { kind: "spawn_timeout" } | { kind: "handshake_timeout" } | { kind: "first_message_timeout" } | { kind: "overloaded" };
 
@@ -3409,6 +3433,8 @@ export type LauncherTrigger_Serialize = {
 	 */
 	accessibility: boolean,
 };
+
+export type LauncherUndoV1 = { kind: "trashed" } | { kind: "deferred"; operation: string };
 
 export type LayoutChanged = LayoutState;
 

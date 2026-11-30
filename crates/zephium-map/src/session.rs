@@ -773,6 +773,7 @@ impl Session {
                             r.allows(&url[Position::BeforePath..Position::AfterQuery])
                         })
                 })
+                .and_then(|(age, g)| Some((age, g.into_cached_preview()?)))
             {
                 self.glanced(index, glance, out);
                 if age < MEMO_TTL {

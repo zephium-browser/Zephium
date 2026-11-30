@@ -1,7 +1,7 @@
 use super::*;
 use zephium_core::{
     areas::AreaRules,
-    capture::{self, CaptureAgent, CaptureCatalog, CaptureContext, CaptureReading, HomeCandidate},
+    capture::{CaptureAgent, CaptureContext, CaptureReading, HomeCandidate},
     ids::{ResourceId, SpaceId},
     ports::store::{SystemStoreCall, SystemStoreReply, TaskCommit, TaskStoreCall, TaskWrite},
     projects::ProjectSummary,
@@ -111,8 +111,12 @@ impl ProfileSystem<'_> {
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectSummary>, ResourceError> {
+        self.projects_on(today())
+    }
+
+    fn projects_on(&self, day: Date) -> Result<Vec<ProjectSummary>, ResourceError> {
         match self.resource(ResourceCall::TaskOverview {
-            today: today().to_string(),
+            today: day.to_string(),
         })? {
             ResourceResponse::TaskOverview { projects, .. } => Ok(projects),
             _ => Err(ResourceError::Unavailable),
@@ -124,16 +128,26 @@ impl ProfileSystem<'_> {
         input: &zephium_ipc::system::CaptureParseV1,
         names: impl IntoIterator<Item = (SpaceId, String)>,
         acp: Vec<String>,
-    ) -> Result<CaptureReading, ResourceError> {
+    ) -> Result<zephium_ipc::system::CaptureReadingV1, ResourceError> {
         if !input.validate() {
             return Err(ResourceError::Invalid);
+        }
+        let line = input.text.lines().next().unwrap_or("");
+        let home_token = line.split_whitespace().any(|w| w.starts_with(['#', '+']));
+        if !home_token && input.context.area.is_none() {
+            return super::capture::read(input, vec![], Default::default(), acp);
         }
         let mut homes: Vec<_> = names
             .into_iter()
             .map(|(id, label)| HomeCandidate::Area { id, label })
             .collect();
-        let SystemStoreReply::Areas(areas) = self.system(SystemStoreCall::ListAreas)? else {
-            return Err(ResourceError::Unavailable);
+        let areas = if input.context.area.is_some() || line.contains('@') {
+            let SystemStoreReply::Areas(areas) = self.system(SystemStoreCall::ListAreas)? else {
+                return Err(ResourceError::Unavailable);
+            };
+            areas
+        } else {
+            vec![]
         };
         if input
             .context
@@ -142,7 +156,11 @@ impl ProfileSystem<'_> {
         {
             return Err(ResourceError::NotFound);
         }
-        let projects = self.projects()?;
+        let projects = if home_token || input.context.project.is_some() {
+            self.projects_on(input.today)?
+        } else {
+            vec![]
+        };
         if input.context.project.is_some_and(|id| {
             !projects
                 .iter()
@@ -159,13 +177,7 @@ impl ProfileSystem<'_> {
             .into_iter()
             .filter_map(|a| Some((a.space, a.default_agent?)))
             .collect();
-        Ok(capture::parse(
-            &input.text,
-            input.today,
-            input.now.parse().map_err(|_| ResourceError::Invalid)?,
-            &input.context,
-            &CaptureCatalog::new(homes, defaults, acp),
-        )?)
+        super::capture::read(input, homes, defaults, acp)
     }
 
     pub fn record(&self, id: &str) -> Result<ResourceRecord, ResourceError> {
@@ -264,7 +276,7 @@ impl ProfileSystem<'_> {
             };
             let reading = self.capture_parse(&input, names.iter().cloned(), vec![])?;
             command.intent = Create {
-                draft: capture_draft(&reading, context)?,
+                draft: capture_draft(&reading.reading, context)?,
             };
         }
         let mut record = None;

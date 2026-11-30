@@ -20,7 +20,7 @@ pub enum DateFact {
     Starts,
     Updated,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date(String);
 impl Date {
     pub fn parse(raw: &str, which: DateFact, now: u64) -> Option<Self> {
@@ -288,6 +288,25 @@ fn linked_picture(field: &Value, page: &Url) -> Option<Url> {
 }
 
 impl Glance {
+    pub(crate) fn into_cached_preview(mut self) -> Option<Self> {
+        if self.text.as_deref().is_some_and(boilerplate) {
+            return None;
+        }
+        self.facts.retain(|fact| match fact {
+            Fact::Date {
+                which: DateFact::Published | DateFact::Updated,
+                date,
+            } => {
+                if self.published.as_ref().is_none_or(|shown| shown < date) {
+                    self.published = Some(date.clone());
+                }
+                false
+            }
+            _ => true,
+        });
+        Some(self)
+    }
+
     fn add(&mut self, fact: Option<Fact>) {
         if let Some(fact) = fact {
             if self.facts.len() < 6 && !self.facts.contains(&fact) {
@@ -296,7 +315,7 @@ impl Glance {
         }
     }
 
-    fn object(&mut self, v: &Value, page: &Url, now: u64, modified: &mut Option<Date>) {
+    fn object(&mut self, v: &Value, page: &Url, now: u64) {
         let article = ["Article", "NewsArticle", "BlogPosting"]
             .iter()
             .any(|t| typed(v, t));
@@ -363,16 +382,10 @@ impl Glance {
             self.add(author.map(Fact::Author));
         }
         if article || video || recipe || book || product || webpage {
-            self.published = self
-                .published
-                .take()
-                .or_else(|| date(v["datePublished"].as_str()?, false, now));
-            if let Some(date) = v["dateModified"].as_str().and_then(|s| date(s, false, now)) {
-                modified.get_or_insert_with(|| date.clone());
-                self.add(Some(Fact::Date {
-                    which: DateFact::Updated,
-                    date,
-                }));
+            for field in ["datePublished", "dateModified"] {
+                if let Some(day) = v[field].as_str().and_then(|s| date(s, false, now)) {
+                    self.published = self.published.take().max(Some(day));
+                }
             }
         }
         if event {
@@ -414,6 +427,46 @@ impl Glance {
     }
 }
 
+fn boilerplate(text: &str) -> bool {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    [
+        "reader-supported",
+        "reader supported",
+        "reader‑supported",
+        "affiliate links",
+        "affiliate commission",
+        "we may earn a commission",
+        "we may receive compensation",
+        "we may receive a commission",
+        "earn from qualifying purchases",
+        "we independently evaluate all",
+        "when you purchase through links",
+        "this website uses cookies",
+        "subscribe to our newsletter",
+        "sign up for our newsletter",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+        || lower.starts_with("last updated")
+        || lower.starts_with("updated on ")
+        || lower.starts_with("written by ")
+        || lower.starts_with("by ") && {
+            let mut names = text[3..]
+                .split([',', '|', '•', '–'])
+                .next()
+                .unwrap_or("")
+                .split_whitespace();
+            names
+                .next()
+                .is_some_and(|s| s.starts_with(char::is_uppercase))
+                && names
+                    .next()
+                    .is_some_and(|s| s.starts_with(char::is_uppercase))
+                && names.count() <= 4
+        }
+}
+
 pub fn glance(doc: &Doc) -> Glance {
     glance_at(doc, unix_now())
 }
@@ -428,21 +481,31 @@ pub fn glance_at(doc: &Doc, now: u64) -> Glance {
 }
 pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
     let head = doc.head();
+    let mut short_lead = None;
     let lead = content.iter(doc).find_map(|(_, n)| {
-        (n.role == Role::Paragraph && n.text.chars().nth(79).is_some())
-            .then(|| crate::shown(&n.text, 300))
-            .flatten()
+        if n.role != Role::Paragraph || boilerplate(&n.text) {
+            return None;
+        }
+        if n.text.chars().nth(79).is_some() {
+            return crate::shown(&n.text, 300);
+        }
+        if short_lead.is_none() && n.text.ends_with(['.', '!', '?', '。', '！', '？']) {
+            short_lead = crate::shown(&n.text, 300);
+        }
+        None
     });
     let mut text_source = TextSource::Lead;
-    let text = lead.or_else(|| {
-        let text = head
-            .description
-            .as_deref()
-            .filter(|s| !crate::reading::boilerplate(s))
-            .and_then(|s| crate::shown(s, 300))?;
-        text_source = TextSource::Description;
-        Some(text)
-    });
+    let text = lead
+        .or_else(|| {
+            let text = head
+                .description
+                .as_deref()
+                .filter(|s| !crate::reading::boilerplate(s) && !boilerplate(s))
+                .and_then(|s| crate::shown(s, 300))?;
+            text_source = TextSource::Description;
+            Some(text)
+        })
+        .or(short_lead);
     let mut glance = Glance {
         title: crate::shown(&head.title, 300).or_else(|| {
             content.iter(doc).find_map(|(_, n)| {
@@ -454,7 +517,10 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
         site: crate::shown(&head.site_name, 300),
         text,
         text_source,
-        published: head.published.as_deref().and_then(|s| date(s, false, now)),
+        published: [&head.published, &head.modified]
+            .into_iter()
+            .filter_map(|v| date(v.as_deref()?, false, now))
+            .max(),
         author: None,
         kind: None,
         facts: Vec::new(),
@@ -471,14 +537,7 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
             .cloned(),
         readable: content.chars >= 600 && !crate::site::challenge(doc),
     };
-    let mut modified = head.modified.as_deref().and_then(|s| date(s, false, now));
-    glance.add(modified.clone().map(|date| Fact::Date {
-        which: DateFact::Updated,
-        date,
-    }));
-    objects(head, |obj| {
-        glance.object(obj, doc.page(), now, &mut modified)
-    });
+    objects(head, |obj| glance.object(obj, doc.page(), now));
     if glance.picture.is_none() {
         glance.picture = content
             .iter(doc)
@@ -500,10 +559,5 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
             None
         };
     }
-    glance.add(glance.published.clone().map(|date| Fact::Date {
-        which: DateFact::Published,
-        date,
-    }));
-    glance.published = glance.published.or(modified);
     glance
 }
