@@ -106,15 +106,17 @@
     onclick={(event) => onSelect(tab.id, event)}
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
-    <FavIcon
-      image={favicons.image(tab.icon)}
-      tone={favicons.tone(tab.icon)}
-      loading={tab.loading}
-      size={16}
-      lit={active}
-      {fallback}
-      notched={!!tab.audio}
-    />
+    <span class="tab-mark">
+      <FavIcon
+        image={favicons.image(tab.icon)}
+        tone={favicons.tone(tab.icon)}
+        loading={tab.loading}
+        size={16}
+        lit={active}
+        {fallback}
+        notched={!!tab.audio}
+      />
+    </span>
     <span data-zephium-tab-label class="tab-label">{tab.title}</span>
   </button>
   {#if tab.audio}
@@ -186,6 +188,42 @@
     background: var(--space-hue);
     content: "";
     pointer-events: none;
+  }
+
+  .tab-mark {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .browse-tab[data-container-indicator="dots"]::after,
+  .browse-tab[data-container-indicator="halo"]::after {
+    display: none;
+  }
+
+  .browse-tab[data-container-indicator="dots"] .tab-mark::after,
+  .browse-tab[data-container-indicator="halo"] .tab-mark::after {
+    position: absolute;
+    inset-inline-end: -3px;
+    inset-block-end: -3px;
+    z-index: 1;
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--color-canvas);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .browse-tab[data-container-indicator="halo"] .tab-mark::after {
+    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
+      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
   }
 
   .browse-tab[data-container-indicator="lines"]::after {

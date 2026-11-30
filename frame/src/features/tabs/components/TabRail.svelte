@@ -200,15 +200,17 @@
               onclick={() => !drag.swallowClick() && onSelect(tab.id)}
               {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
             >
-              <FavIcon
-                image={favicons.image(tab.icon)}
-                tone={favicons.tone(tab.icon)}
-                loading={tab.loading}
-                lit={active}
-                size={16}
-                fallback={tabFallbackIcon(tab.content)}
-                notched={!!tab.audio}
-              />
+              <span class="rail-mark">
+                <FavIcon
+                  image={favicons.image(tab.icon)}
+                  tone={favicons.tone(tab.icon)}
+                  loading={tab.loading}
+                  lit={active}
+                  size={16}
+                  fallback={tabFallbackIcon(tab.content)}
+                  notched={!!tab.audio}
+                />
+              </span>
               <span data-zephium-tab-label class="sr-only">{tab.title}</span>
             </button>
             {#if tab.capture}<span class="rail-capture"
@@ -295,6 +297,41 @@
     background: var(--space-hue);
     content: "";
     pointer-events: none;
+  }
+
+  .rail-mark {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+
+  .rail-entry[data-container-indicator="dots"]::after,
+  .rail-entry[data-container-indicator="halo"]::after {
+    display: none;
+  }
+
+  .rail-entry[data-container-indicator="dots"] .rail-mark::after,
+  .rail-entry[data-container-indicator="halo"] .rail-mark::after {
+    position: absolute;
+    inset-inline-end: -3px;
+    inset-block-end: -3px;
+    z-index: 1;
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--color-canvas);
+    border-radius: 50%;
+    background: var(--space-hue);
+    content: "";
+    pointer-events: none;
+  }
+
+  .rail-entry[data-container-indicator="halo"] .rail-mark::after {
+    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
+      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
   }
 
   .rail-entry[data-container-indicator="lines"]::after {
