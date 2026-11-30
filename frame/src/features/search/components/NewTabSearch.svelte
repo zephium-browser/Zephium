@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import { fade } from "svelte/transition";
   import { reducedMotion } from "$shared/lib/motion";
   import { isComposing } from "$shared/lib/keyboard";
@@ -58,9 +58,9 @@
     /**
      * Set on the desk: its switch between a search and the agent, and the
      * agent's composer, which takes the words on Enter while the switch is on
-     * Agent and on ⌘Enter always.
+     * Agent and on ⌘Enter always. The picker chooses which agent that is.
      */
-    desk?: { ask: DeskAsk; composer: FieldComposer | null } | null;
+    desk?: { ask: DeskAsk; composer: FieldComposer | null; picker?: Snippet } | null;
     agentFocus?: number;
     dictation?: number;
     /** `task: …` saves the words as a task; resolves to the title saved, or null. */
@@ -591,7 +591,7 @@
       <!-- The engine or the model at the start, the switch between, the voice
            at the end. -->
       <div class="side start">
-        {#if asking}{#if composer && !composer.disabled}{@render (
+        {#if asking}{@render desk?.picker?.()}{#if composer && !composer.disabled}{@render (
               composer.model ?? composer.lead
             )?.()}{/if}{:else}<EngineMenu
             query={surface.query}
@@ -760,6 +760,7 @@
   .side {
     display: flex;
     align-items: center;
+    gap: 2px;
     min-inline-size: 0;
   }
 

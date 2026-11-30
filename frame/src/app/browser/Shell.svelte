@@ -5,6 +5,12 @@
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
   const loadNotesPage = () => import("$features/notes").then((notes) => notes.loadNotesPage());
+  const loadWaitingOnYou = () =>
+    import("$features/inbox").then((inbox) => inbox.loadWaitingOnYou());
+  const loadAutomationsPage = () =>
+    import("$features/automations").then((automations) => automations.loadAutomationsPage());
+  const loadAgents = () => import("$features/agents");
+  const loadAgentPicker = () => loadAgents().then((agents) => agents.loadAgentPicker());
   import LazyView from "$shared/ui/LazyView";
   import { commands, type OperationDisposition, type TabView } from "$shared/ipc/bindings";
   import { controlTarget } from "$session/control-reveal.svelte";
@@ -25,7 +31,7 @@
   import { sidebarTree } from "$features/tabs";
   import { SidebarBody } from "$features/tabs";
   import { TabList } from "$features/tabs";
-  import { TabRail, loadDeskAgents } from "$features/tabs";
+  import { SpaceBar, TabRail, loadDeskAgents } from "$features/tabs";
   import { loadHome, type HomeSearchStage } from "$features/home";
   import type { DeskComposer } from "$domain/work-environment";
   import { loadNavigationError, loadTabCapacityState } from "$features/tabs";
@@ -51,7 +57,8 @@
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
   import { bookmarkReveal } from "$features/bookmarks";
-  import { loadTasksPage } from "$features/tasks";
+  import { loadTasksPage, revealTask } from "$features/tasks";
+  import type { SessionAgent, SessionStartAsk } from "$domain/sessions";
   import { followReminders } from "./reminders";
   import { loadFocusCover, loadTimePage } from "$features/time";
   import { focus } from "$domain/time";
@@ -63,6 +70,7 @@
     Sidebar,
     SidebarSearch,
     SidebarNotice,
+    SystemRows,
     UtilityTray,
   } from "$features/sidebar";
   import { IS_WINDOWS } from "$shared/platform";
@@ -274,6 +282,8 @@
   const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   let startOnDesk = $state<string | null>(null);
+  let areaOpen = $state(false);
+  let startAsk = $state.raw<SessionStartAsk | null>(null);
   /** A session whose working view opens on the desk once it is in front. */
   let sessionOnDesk = $state<{ scope: string; session: string } | null>(null);
   $effect(() => {
@@ -296,8 +306,9 @@
     return scope === deskIdentity && result.outcome !== "failed" && result.outcome !== "rejected";
   }
   let agentRequest = 0;
-  async function startAgentSession() {
+  async function startAgentSession(ask: SessionStartAsk | null = null) {
     const request = ++agentRequest;
+    startAsk = ask;
     const scope = deskIdentity;
     const opened = await revealTab(tabs.tabs().find((tab) => tab.home)?.id, scope);
     if (scope !== deskIdentity || request !== agentRequest || !preferences.aiEnabled()) return;
@@ -312,9 +323,9 @@
         tabs.activeSpaceId(),
       );
       if (!target) return;
-      // What waits on the person is answered in the Inbox.
+      // What waits on the person heads the Tasks page.
       if (target.kind === "needs") {
-        toolHost.open("inbox");
+        void openSystem("tasks");
         return;
       }
       const scope = deskIdentity;
@@ -344,6 +355,47 @@
   const currentComposer = $derived(
     deskPreview ? previewComposer : composer?.scope === deskIdentity ? composer.value : null,
   );
+  // The field's Agent mode asks the agent last chosen; a coding agent takes the
+  // words to its start sheet instead of the desk's own agent.
+  let fieldAgent = $state<SessionAgent>("zephium");
+  onMount(() => {
+    let live = true;
+    void loadAgents().then(
+      (agents) => {
+        if (live) fieldAgent = agents.rememberedAgent();
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  });
+  function chooseAgent(agent: SessionAgent) {
+    fieldAgent = agent;
+    void loadAgents().then(
+      (agents) => agents.rememberAgent(agent),
+      () => {},
+    );
+  }
+  const fieldComposer = $derived.by((): DeskComposer | null => {
+    const base = currentComposer;
+    const agent = fieldAgent;
+    if (!base || agent === "zephium" || deskPreview) return base;
+    return Object.create(base, {
+      model: { value: undefined },
+      lead: { value: undefined },
+      attach: { value: undefined },
+      submit: {
+        value: async () => {
+          const text = base.text.trim();
+          if (!text) return null;
+          base.change("");
+          await startAgentSession({ agent, text });
+          return null;
+        },
+      },
+    }) as DeskComposer;
+  });
 
   $effect(() => {
     void preferences.value("ai.enabled");
@@ -493,6 +545,22 @@
     const next = at === -1 ? (step > 0 ? 0 : list.length - 1) : at + step;
     list[(next + list.length) % list.length]!.enter();
   }
+  // Tasks and Automations open from the left side as pages. Automations rides
+  // the Tasks page until native has a page of its own: replace with `browser.automations`.
+  let systemView = $state<"tasks" | "automations">("tasks");
+  const systemPage = $derived(browserPage.currentPage() === "tasks" ? systemView : null);
+  async function openSystem(view: "tasks" | "automations") {
+    systemView = view;
+    if (browserPage.currentPage() !== "tasks") await browserPage.open("tasks");
+  }
+  let leftPage: string | null = null;
+  $effect(() => {
+    const page = browserPage.currentPage();
+    untrack(() => {
+      if (leftPage === "tasks" && page !== "tasks") systemView = "tasks";
+      leftPage = page;
+    });
+  });
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(browserPage.currentPage() === "settings");
   // A tool in full keeps the same rail beside its page, under the window's
@@ -538,22 +606,6 @@
     if (browserPage.currentPage() !== null) void browserPage.open(null);
     if (home && tabs.activeId() !== home.id) tabs.activate(home.id);
   }
-  let agentWanted = $state<string | null>(null);
-  function newAgent() {
-    if (deskShown && enterAgent) {
-      enterAgent();
-      return;
-    }
-    agentWanted = deskIdentity;
-    bringDesk();
-  }
-  $effect(() => {
-    if (!agentWanted || !deskShown || !currentComposer) return;
-    untrack(() => {
-      if (agentWanted === deskIdentity) enterAgent?.();
-      agentWanted = null;
-    });
-  });
   $effect(() => {
     const command = ui.uiCommand();
     if (
@@ -576,9 +628,9 @@
   // rows of even columns above it. The floor is the narrowest a tile may get
   // before a row gives one up; the lead is the shelf, its rule and their gaps
   // (--dock-tile, --dock-shelf-gap), which the row beside it does not have.
-  const TILE_FLOOR = 48;
+  const TILE_FLOOR = 40;
   const TILE_GAP = 6;
-  const SHELF_LEAD = 65;
+  const SHELF_LEAD = 57;
   let sitesWidth = $state(0);
   // Until the row has been measured, the column's own width stands in for
   // it, so the first frame is already split the way the measured one will be.
@@ -626,6 +678,9 @@
   const favorites = $derived(tree.favorites);
   const keptBeside = $derived(favorites.slice(0, beside));
   const keptAbove = $derived(favorites.slice(beside));
+  const keptShown = $derived(
+    favorites.length > 0 || tabDrag.draggedId() !== null || tabDrag.moveFailed(),
+  );
   const hiddenActive = $derived.by(() => {
     const active = tabs.activeTab();
     return active && !everyDesk && !tabs.isListed(active) ? active : null;
@@ -789,12 +844,6 @@
     }
     tabs.activate(id);
   }
-  const inbox = {
-    get current() {
-      return toolHost.activeTool() === "inbox";
-    },
-    open: () => toolHost.toggle("inbox", { opener: document.activeElement as HTMLElement | null }),
-  };
 </script>
 
 <svelte:window
@@ -850,8 +899,11 @@
               {space}
               {desk}
               {search}
-              startAgent={deskShown && startOnDesk === scope}
-              onstarttaken={() => (startOnDesk = null)}
+              startAgent={deskShown && startOnDesk === scope ? (startAsk ?? true) : false}
+              onstarttaken={() => {
+                startOnDesk = null;
+                startAsk = null;
+              }}
               openSession={deskShown && sessionOnDesk?.scope === scope
                 ? sessionOnDesk.session
                 : null}
@@ -914,8 +966,59 @@
         space={deskSpace}
         desk={activeDesk}
         onbring={bringDesk}
-        onnew={newAgent}
       />{/await}{/if}{/snippet}
+
+<!-- The kept apps beside the profile; with none kept, a place to keep one only while a tab is dragged. -->
+{#snippet keptSites()}
+  <div
+    class="dock-sites"
+    bind:clientWidth={sitesWidth}
+    data-essentials-drop
+    data-over={tabDrag.overEssentials()}
+    data-empty={tree.favorites.length === 0}
+  >
+    {#if tree.favorites.length === 0}<span class="dock-sites-hint">{m.essential_drop_hint()}</span
+      >{/if}
+    <TabList
+      entries={keptBeside}
+      section="favorites"
+      variant="essentials"
+      label={m.essentials()}
+      {splitting}
+      onSelect={selectEssential}
+      >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
+    >
+  </div>
+  {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
+      {m.essential_move_failed()}
+    </p>{/if}
+{/snippet}
+
+{#snippet agentPicker()}{#if deskProfile && deskSpace}{#await loadAgentPicker() then { default: AgentPicker }}<AgentPicker
+        profile={deskProfile}
+        space={deskSpace}
+        chosen={fieldAgent}
+        onchoose={chooseAgent}
+      />{/await}{/if}{/snippet}
+
+<!-- Tasks and Automations under the area: two rows, or two icons when folded. -->
+{#snippet systemRows(rail: boolean)}{#if !incognito}<SystemRows
+      {rail}
+      current={systemPage}
+      tasks={preferences.enabled("tasks")}
+      ontasks={() => void openSystem("tasks")}
+      onautomations={() => void openSystem("automations")}
+    />{/if}{/snippet}
+{#snippet systemList()}{@render systemRows(false)}{/snippet}
+{#snippet systemRail()}{@render systemRows(true)}{/snippet}
+
+{#snippet waitingOnYou()}{#if tabs.profile()?.id && !incognito}{@const profile =
+      tabs.profile()!.id}{#await loadWaitingOnYou() then { default: WaitingOnYou }}<WaitingOnYou
+        {profile}
+        onopentask={(task) => revealTask(profile, task)}
+      />{/await}{/if}{/snippet}
+
+{#snippet areaSwitch()}<SpaceBar inline onOpenChange={(open) => (areaOpen = open)} />{/snippet}
 
 {#snippet player(
   compact: boolean,
@@ -942,8 +1045,8 @@
       ><span data-zephium-tab-label>{hiddenActive.title}</span></span
     >
   {/if}
-  <Sidebar
-    >{#snippet browserBody(compact)}
+  <Sidebar area={!incognito && tabs.activeSpace() ? areaSwitch : undefined}
+    >{#snippet browserBody(compact, folded)}
       {#if compact && besideRail}
         {#if !(toolPage && !paneled)}<div class="address-slot" hidden={deskShown} inert={deskShown}>
             <AddressField {compact} /><StoreInstallRail />
@@ -959,13 +1062,13 @@
       <div class="sidebar-mode-body">
         {#if compact}
           <TabRail
-            entries={besideRail ? railCurrent : railTabs}
+            entries={besideRail || folded ? railCurrent : railTabs}
             closable={railClosable}
             onSelect={selectTab}
-            switcher={besideRail ? openSwitcher : undefined}
+            switcher={besideRail || folded ? openSwitcher : undefined}
             roomy={besideRail}
             system={everyDesk}
-            inbox={everyDesk ? inbox : undefined}
+            lead={systemRail}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -993,7 +1096,9 @@
             {splitting}
             onSelect={selectTab}
             system={everyDesk}
-            {inbox}
+            lead={systemList}
+            areaInHead={!incognito && !!tabs.activeSpace()}
+            {areaOpen}
             {deskRequest}
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
@@ -1026,7 +1131,7 @@
         </Dock>{:else if incognito}
         <!-- A private window keeps nothing, so it has no tools or kept sites;
              its foot names the scope and closes it. -->
-        <PrivateBar />{:else}<Dock>
+        <PrivateBar />{:else}<Dock sites={keptShown ? keptSites : undefined}>
           {#snippet above()}
             <div
               class="dock-sites"
@@ -1045,31 +1150,6 @@
                 >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
               >
             </div>
-          {/snippet}
-          {#snippet sites()}
-            <div
-              class="dock-sites"
-              bind:clientWidth={sitesWidth}
-              data-essentials-drop
-              data-over={tabDrag.overEssentials()}
-              data-empty={tree.favorites.length === 0}
-            >
-              {#if tree.favorites.length === 0}<span class="dock-sites-hint"
-                  >{m.essential_drop_hint()}</span
-                >{/if}
-              <TabList
-                entries={keptBeside}
-                section="favorites"
-                variant="essentials"
-                label={m.essentials()}
-                {splitting}
-                onSelect={selectEssential}
-                >{#snippet essentialTile(props)}<EssentialTile {...props} />{/snippet}</TabList
-              >
-            </div>
-            {#if tabDrag.moveFailed()}<p class="sidebar-move-error" role="alert">
-                {m.essential_move_failed()}
-              </p>{/if}
           {/snippet}
         </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
       />{/snippet}{#snippet toolPanel(kind)}<LazyView
@@ -1149,7 +1229,13 @@
                 watchDesk={homeShown ? watchDeskResult : undefined}
                 onleave={homeShown ? () => homeEnter?.() : undefined}
                 onready={(next) => (homeField = next)}
-                desk={ask ? { ask, composer: currentComposer } : null}
+                desk={ask
+                  ? {
+                      ask,
+                      composer: fieldComposer,
+                      picker: incognito || deskPreview || !agentsOn() ? undefined : agentPicker,
+                    }
+                  : null}
                 {agentFocus}
                 {dictation}
                 task={fieldTask}
@@ -1172,7 +1258,7 @@
                   {incognito}
                   {agentRefusal}
                   facts={dayFacts}
-                  onfact={() => toolHost.open("inbox")}
+                  onfact={() => void openSystem("tasks")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
@@ -1230,13 +1316,23 @@
                         onclose={() => void browserPage.close()}
                       />{/snippet}</LazyView
                   >{/key}
+              {:else if systemPage === "automations"}
+                <LazyView
+                  loader={loadAutomationsPage}
+                  loadingLabel={m.surface_loading()}
+                  failureLabel={m.surface_render_failed()}
+                  retryLabel={m.surface_retry()}
+                  >{#snippet children(View)}<View
+                      onback={() => void browserPage.close()}
+                    />{/snippet}</LazyView
+                >
               {:else if browserPage.currentPage() === "tasks"}
                 <LazyView
                   loader={loadTasksPage}
                   loadingLabel={m.surface_loading()}
                   failureLabel={m.surface_render_failed()}
                   retryLabel={m.surface_retry()}
-                  >{#snippet children(View)}<View />{/snippet}</LazyView
+                  >{#snippet children(View)}<View lead={waitingOnYou} />{/snippet}</LazyView
                 >
               {:else if browserPage.currentPage() === "time"}
                 {#key tabs.profile()?.id}<LazyView

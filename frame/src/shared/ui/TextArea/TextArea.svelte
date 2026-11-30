@@ -1,30 +1,39 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { HTMLTextareaAttributes } from "svelte/elements";
   let {
     label,
+    labelHidden = false,
     hint,
     error,
     value = $bindable(""),
+    action,
     ...rest
   }: Omit<HTMLTextareaAttributes, "value"> & {
     label: string;
+    labelHidden?: boolean;
     hint?: string;
     error?: string;
     value?: string;
+    /** A control that sits inside the field's trailing bottom corner. */
+    action?: Snippet;
   } = $props();
   const uid = $props.id();
 </script>
 
 <div class="ui-field">
-  <label for={uid}>{label}</label>
-  <textarea
-    rows="3"
-    {...rest}
-    id={uid}
-    bind:value
-    class="ui-input"
-    aria-invalid={error ? true : undefined}
-    aria-describedby={error || hint ? `${uid}-help` : undefined}></textarea>
+  <label for={uid} class:sr-only={labelHidden}>{label}</label>
+  <div class="ui-area" data-action={action ? true : undefined}>
+    <textarea
+      rows="3"
+      {...rest}
+      id={uid}
+      bind:value
+      class="ui-input"
+      aria-invalid={error ? true : undefined}
+      aria-describedby={error || hint ? `${uid}-help` : undefined}></textarea>
+    {#if action}<div class="ui-area-action">{@render action()}</div>{/if}
+  </div>
   {#if error || hint}<p id={`${uid}-help`} class="ui-help" data-error={!!error}>
       {error || hint}
     </p>{/if}
@@ -65,6 +74,19 @@
       box-shadow var(--motion-instant) var(--ease-smooth);
   }
 
+  .ui-area {
+    position: relative;
+    min-width: 0;
+  }
+
+  .ui-area-action {
+    position: absolute;
+    inset-block-end: 10px;
+    inset-inline-end: 10px;
+    display: flex;
+    gap: 6px;
+  }
+
   .ui-input::placeholder {
     color: var(--color-faint);
   }
@@ -85,6 +107,12 @@
 
   .ui-input[aria-invalid="true"] {
     box-shadow: inset 0 0 0 1px var(--color-danger);
+  }
+
+  .ui-area[data-action] .ui-input {
+    min-height: 0;
+    padding: 12px 14px 52px;
+    resize: none;
   }
 
   .ui-help {

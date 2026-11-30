@@ -6,7 +6,8 @@
 
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Cancel01Icon, DeskIcon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import type { TabView } from "$shared/ipc/bindings";
   import FavIcon from "$shared/ui/FavIcon";
@@ -31,6 +32,7 @@
     class: className = "",
     home = false,
     name,
+    mark,
     trailing,
     drop,
     splitCandidate,
@@ -56,6 +58,8 @@
     home?: boolean;
     /** What the desk in front is called, for the space's Home. */
     name?: string;
+    /** The desk's own glyph, drawn where Home's mark would be. */
+    mark?: Snippet;
     /** Set at the row's end, beside the button that opens it. */
     trailing?: Snippet;
     /** A desk a page dropped on this row moves to. */
@@ -117,10 +121,14 @@
     onclick={(event) => onSelect(tab.id, event)}
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
-    {#if home}<span class="home-mark"><Icon icon={DeskIcon} size={16} /></span><span
-        class="tab-label"
-        aria-hidden="true">{name ?? m.desk_name()}</span
-      >{:else}<span class="icon"
+    {#if home}<span class="home-mark"
+        >{#if mark}{@render mark()}{:else}<AreaGlyph
+            icon={null}
+            color={0}
+            tile={tileLetter(name ?? m.desk_name())}
+          />{/if}</span
+      ><span class="tab-label" aria-hidden="true">{name ?? m.desk_name()}</span>{:else}<span
+        class="icon"
         ><FavIcon
           image={favicons.image(tab.icon)}
           tone={favicons.tone(tab.icon)}
@@ -185,7 +193,6 @@
     letter-spacing: -0.005em;
     transition:
       background-color var(--motion-fast) var(--ease-out),
-      box-shadow var(--motion-fast) var(--ease-out),
       color var(--motion-base) var(--ease-out);
   }
 
@@ -206,23 +213,18 @@
     font-weight: var(--sidebar-row-weight-current);
   }
 
-  .browse-tab[data-selected="true"]:not(.browse-tab-grouped) {
-    box-shadow: var(--row-rim);
-  }
-
   .browse-tab[data-split-candidate="true"] {
-    box-shadow: inset 0 0 0 1px var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 14%, var(--row-hover));
   }
 
   .browse-tab[data-multi-selected="true"],
   .browse-tab[data-multi-selected="true"]:hover {
     background: color-mix(in srgb, var(--color-accent) 16%, var(--row-active));
-    box-shadow: inset 0 0 0 1px var(--color-accent);
     color: var(--color-text);
   }
 
   .browse-tab[data-multi-selected="true"][data-selected="true"] {
-    box-shadow: inset 0 0 0 2px var(--color-accent);
+    background: color-mix(in srgb, var(--color-accent) 26%, var(--row-active));
   }
 
   .tab-open {

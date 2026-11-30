@@ -846,7 +846,7 @@
   }
 }
 :root[data-density="compact"] .browser-sidebar {
-  --row-sidebar: 32px;
+  --row-sidebar: 30px;
 }
 :root[data-contrast="true"] :is(.browser-sidebar, .settings-shell) {
   --color-muted: var(--color-text);

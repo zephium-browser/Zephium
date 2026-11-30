@@ -28,3 +28,6 @@ export function installNativeAgentSessions() {
     dispose?.();
   };
 }
+
+export { rememberAgent, rememberedAgent } from "./lib/field-agent";
+export const loadAgentPicker = () => import("./components/AgentPicker.svelte");

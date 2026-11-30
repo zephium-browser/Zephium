@@ -6,11 +6,8 @@
   import Icon from "$shared/ui/Icon";
   import { deskLabel, desks } from "$domain/desks";
   import { groupByDesk, type SidebarEntry } from "../lib/sidebar-model";
-  import { deskFolds } from "../lib/desk-folds.svelte";
   import TabList from "./TabList.svelte";
-  import InboxRow from "./InboxRow.svelte";
   import DeskHome from "./DeskHome.svelte";
-  import DeskGroupHead from "./DeskGroupHead.svelte";
   import TabSelectionBar from "./TabSelectionBar.svelte";
   import { TabSelection } from "../lib/tab-selection.svelte";
   import SpaceBar from "./SpaceBar.svelte";
@@ -27,7 +24,9 @@
     onSelect,
     extras,
     system = false,
-    inbox,
+    lead,
+    areaInHead = false,
+    areaOpen = false,
     deskRequest,
     onDeskClose,
     onDeskSelect,
@@ -39,14 +38,19 @@
     onSelect: (id: string) => void;
     /** Set beside the way to open a tab: pinned extensions. */
     extras?: Snippet;
-    /** Desks, Inbox and pages grouped by desk; off, the left side is the browser's alone. */
+    /** Desks and pages under their desks; off, the left side is the browser's alone. */
     system?: boolean;
-    inbox?: { current: boolean; open: () => void };
+    /** What stands over the desks and stays while the list scrolls: Tasks and Automations. */
+    lead?: Snippet;
+    /** The area switcher stands in the head's row, beside the window's controls. */
+    areaInHead?: boolean;
+    /** That switcher's panel is open, and owns Escape. */
+    areaOpen?: boolean;
     deskRequest?: { serial: number; create?: () => boolean } | null;
     onDeskClose?: (opened?: boolean) => void;
     /** Shows the desk in front. */
     onDeskSelect?: (id: string) => void;
-    /** The current desk's agents, under its row. */
+    /** What the agents were asked on the desk in front, under its row. */
     agents?: Snippet;
   } = $props();
 
@@ -61,6 +65,7 @@
   const kept = $derived(tabs.profile()?.kind !== "incognito");
   // Every desk's pages, each under its desk; private browsing keeps no desks.
   const grouped = $derived(system && kept && tabs.homeOn());
+  const ROW = ".tab-open, .desks .open, [data-left-row]";
   const deskGroups = $derived(
     grouped
       ? groupByDesk(
@@ -72,6 +77,23 @@
       : null,
   );
   const deskName = (id: string) => deskLabel(desks.all.find((desk) => desk.id === id) ?? null);
+
+  /** ↑ and ↓ walk the column's rows, whichever list they belong to. */
+  function walk(event: KeyboardEvent) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
+    const from = event.target;
+    if (!(from instanceof HTMLButtonElement) || !from.matches(ROW)) return;
+    const rows = [
+      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(ROW),
+    ].filter((row) => row.getClientRects().length > 0 && !row.closest("[inert], [hidden]"));
+    const at = rows.indexOf(from);
+    const next = rows[at + (event.key === "ArrowDown" ? 1 : -1)];
+    if (at === -1 || !next) return;
+    event.preventDefault();
+    next.focus();
+    next.scrollIntoView({ block: "nearest" });
+  }
 
   let pinnedOrder = $state.raw<string[]>([]);
   let todayOrder = $state.raw<string[]>([]);
@@ -88,7 +110,11 @@
     deskGroups?.pinned ??
       pinned.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab)),
   );
-  let spacePanelOpen = $state(false);
+  let barOpen = $state(false);
+  const spacePanelOpen = $derived(barOpen || areaOpen);
+  const deskCount = (desk: string) =>
+    deskGroups?.groups.find((group) => group.desk === desk)?.count ?? 0;
+  const loose = $derived(deskGroups?.groups.find((group) => group.desk === null) ?? null);
 
   // Private browsing keeps one space, so it has no switcher.
   const spaced = $derived(kept && tabs.activeSpace() !== undefined);
@@ -128,135 +154,134 @@
   });
 </script>
 
+{#snippet deskPages(desk: string, open: boolean)}
+  {@const group = deskGroups?.groups.find((one) => one.desk === desk)}
+  {#if group}<TabList
+      {selection}
+      {rangeOrder}
+      onVisibleOrder={(order) => keepOrder(group.key, order)}
+      selectionEscapeBlocked={spacePanelOpen}
+      entries={group.entries}
+      section="today"
+      label={m.left_desk_pages({ name: deskName(desk) })}
+      cascadeFrom={2}
+      {desk}
+      nested
+      collapsed={!open}
+      {splitting}
+      {onSelect}
+    />{/if}
+{/snippet}
+
 <!--
-  The only scrolling region in the chrome. Everything above it is pinned so a
-  long tab list can never push a scrollbar up alongside the navigation row.
-
-  Pinned tabs are separated by a rule rather than a heading: the rule says
-  "these stay" without spending a row on a word, and the rows themselves carry
-  the difference by having no close control.
+  The only scrolling region in the chrome. Tasks and Automations stand over it,
+  so a long list never pushes them out of reach; desks lead the list, each with
+  its pages, and pages that belong to no desk close it.
 -->
-<!-- Opening a tab never scrolls away with the tabs it adds to. -->
-{#if spaced}<SpaceBar {extras} onOpenChange={(open) => (spacePanelOpen = open)} />{:else}<div
-    class="new-tab-slot"
-    data-cascade
-    style:--cascade={0}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="left-rows" onkeydown={walk}>
+  {#if spaced && !areaInHead}<SpaceBar
+      {extras}
+      onOpenChange={(open) => (barOpen = open)}
+    />{:else}<div class="new-tab-slot" data-cascade style:--cascade={0}>
+      <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
+      {#if !tabs.homeOn()}<button type="button" class="new-tab" data-left-row onclick={tabs.open}>
+          <Icon icon={Add01Icon} size={16} />
+          <span>{m.new_tab()}</span>
+        </button>{/if}
+      {@render extras?.()}
+    </div>{/if}
+  {#if lead}<div class="lead" data-cascade style:--cascade={1}>{@render lead()}</div>{/if}
+
+  <div
+    bind:this={stage}
+    class="space-stage"
+    use:spaceSwipe={{ canStep, step: stepSpace, sheet: () => sheet, peek: (on) => (peeking = on) }}
   >
-    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
-    {#if !tabs.homeOn()}<button type="button" class="new-tab" onclick={tabs.open}>
-        <Icon icon={Add01Icon} size={16} />
-        <span>{m.new_tab()}</span>
-      </button>{/if}
-    {@render extras?.()}
-  </div>{/if}
-
-<div
-  bind:this={stage}
-  class="space-stage"
-  use:spaceSwipe={{ canStep, step: stepSpace, sheet: () => sheet, peek: (on) => (peeking = on) }}
->
-  <div bind:this={sheet} class="space-sheet">
-    {#if peeking && before}<SpacePeek space={before} side="prev" />{/if}
-    <div
-      data-sheet="current"
-      data-tabs-drop
-      data-under-panel
-      use:rememberScroll={`${tabs.profile()?.id}/${tabs.activeSpaceId()}/tabs`}
-      class="tab-scroller scroll-edges"
-      data-glide-scroller
-      {...backgroundClick}
-    >
-      {#if system && kept && inbox}<div class="lead" data-cascade style:--cascade={1}>
-          <InboxRow current={inbox.current} onopen={inbox.open} />
-        </div>{/if}
-      {#if tabs.homeOn()}{#await loadDesks()}<DeskHome
-            onSelect={onDeskSelect ?? onSelect}
-          />{:then { default: DeskList }}<DeskList
-            onSelect={onDeskSelect ?? onSelect}
-            request={deskRequest}
-            onclose={onDeskClose}
-            {agents}
-          />{:catch}<DeskHome onSelect={onDeskSelect ?? onSelect} />{/await}{/if}
-      <TabList
-        {selection}
-        {rangeOrder}
-        onVisibleOrder={(order) => (pinnedOrder = order)}
-        selectionEscapeBlocked={spacePanelOpen}
-        entries={visiblePinned}
-        section="pinned"
-        label={m.pinned_tabs()}
-        cascadeFrom={1}
-        desk={grouped ? "" : undefined}
-        {splitting}
-        {onSelect}
-      />
-
-      {#if visiblePinned.length > 0}
-        <div class="tab-divider" aria-hidden="true"></div>
-      {/if}
-
-      {#if deskGroups}
-        {#each deskGroups.groups as group (group.key)}
-          {#if group.desk}
-            {@const name = deskName(group.desk)}
-            {@const desk = group.desk}
-            <DeskGroupHead
-              {desk}
-              {name}
-              count={group.count}
-              collapsed={deskFolds.has(desk)}
-              controls={`left-${group.key}`}
-              ontoggle={() => (deskFolds.has(desk) ? deskFolds.delete(desk) : deskFolds.add(desk))}
-            />
-            <div id={`left-${group.key}`} class="desk-pages">
-              <TabList
-                {selection}
-                {rangeOrder}
-                onVisibleOrder={(order) => keepOrder(group.key, order)}
-                selectionEscapeBlocked={spacePanelOpen}
-                entries={group.entries}
-                section="today"
-                label={m.left_desk_pages({ name })}
-                cascadeFrom={visiblePinned.length + 1}
-                {desk}
-                collapsed={deskFolds.has(desk)}
-                {splitting}
-                {onSelect}
-              />
-            </div>
-          {:else}
-            <TabList
+    <div bind:this={sheet} class="space-sheet">
+      {#if peeking && before}<SpacePeek space={before} side="prev" />{/if}
+      <div
+        data-sheet="current"
+        data-tabs-drop
+        data-under-panel
+        use:rememberScroll={`${tabs.profile()?.id}/${tabs.activeSpaceId()}/tabs`}
+        class="tab-scroller scroll-edges"
+        data-glide-scroller
+        {...backgroundClick}
+      >
+        {#if tabs.homeOn()}{#await loadDesks()}<DeskHome
+              onSelect={onDeskSelect ?? onSelect}
+            />{:then { default: DeskList }}<DeskList
+              onSelect={onDeskSelect ?? onSelect}
+              request={deskRequest}
+              onclose={onDeskClose}
+              pages={deskGroups ? deskPages : undefined}
+              count={deskGroups ? deskCount : undefined}
+              {agents}
+            />{:catch}<DeskHome onSelect={onDeskSelect ?? onSelect} />{/await}{/if}
+        {#if deskGroups}
+          {#if visiblePinned.length > 0 || (loose && loose.count > 0)}<h2 class="pages-head">
+              {m.left_pages()}
+            </h2>{/if}
+          <TabList
+            {selection}
+            {rangeOrder}
+            onVisibleOrder={(order) => (pinnedOrder = order)}
+            selectionEscapeBlocked={spacePanelOpen}
+            entries={visiblePinned}
+            section="pinned"
+            label={m.pinned_tabs()}
+            cascadeFrom={3}
+            desk=""
+            {splitting}
+            {onSelect}
+          />
+          {#if loose}<TabList
               {selection}
               {rangeOrder}
-              onVisibleOrder={(order) => keepOrder(group.key, order)}
+              onVisibleOrder={(order) => keepOrder(loose.key, order)}
               selectionEscapeBlocked={spacePanelOpen}
-              entries={group.entries}
+              entries={loose.entries}
               section="today"
-              label={deskGroups.groups.length > 1 ? m.left_loose_pages() : m.open_tabs()}
-              cascadeFrom={visiblePinned.length + 1}
+              label={m.left_pages()}
+              cascadeFrom={visiblePinned.length + 3}
               desk=""
               {splitting}
               {onSelect}
-            />
+            />{/if}
+        {:else}
+          <TabList
+            {selection}
+            {rangeOrder}
+            onVisibleOrder={(order) => (pinnedOrder = order)}
+            selectionEscapeBlocked={spacePanelOpen}
+            entries={visiblePinned}
+            section="pinned"
+            label={m.pinned_tabs()}
+            cascadeFrom={1}
+            {splitting}
+            {onSelect}
+          />
+          {#if visiblePinned.length > 0}
+            <div class="tab-divider" aria-hidden="true"></div>
           {/if}
-        {/each}
-      {:else}
-        <TabList
-          {selection}
-          {rangeOrder}
-          onVisibleOrder={(order) => (todayOrder = order)}
-          selectionEscapeBlocked={spacePanelOpen}
-          entries={today}
-          section="today"
-          label={m.open_tabs()}
-          cascadeFrom={visiblePinned.length + 1}
-          {splitting}
-          {onSelect}
-        />
-      {/if}
+          <TabList
+            {selection}
+            {rangeOrder}
+            onVisibleOrder={(order) => (todayOrder = order)}
+            selectionEscapeBlocked={spacePanelOpen}
+            entries={today}
+            section="today"
+            label={m.open_tabs()}
+            cascadeFrom={visiblePinned.length + 1}
+            {splitting}
+            {onSelect}
+          />
+        {/if}
+      </div>
+      <TabSelectionBar {selection} />
+      {#if peeking && after}<SpacePeek space={after} side="next" />{/if}
     </div>
-    <TabSelectionBar {selection} />
-    {#if peeking && after}<SpacePeek space={after} side="next" />{/if}
   </div>
 </div>
 
@@ -287,14 +312,26 @@
     padding-block-end: 4px;
   }
 
-  .lead {
-    padding-inline: var(--sidebar-inset);
-    padding-block: 2px 0;
+  .left-rows {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
   }
 
-  /* A desk's head sits flush on its pages, as a heading does on its text. */
-  .desk-pages > :global(.tab-list) {
-    padding-block-start: 0;
+  .lead {
+    flex: none;
+    padding-inline: var(--sidebar-inset);
+    padding-block: 2px 4px;
+  }
+
+  .pages-head {
+    margin: 0;
+    padding: 12px calc(var(--sidebar-inset) + 8px) 2px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    line-height: 20px;
   }
 
   .tab-divider {
@@ -310,6 +347,10 @@
     gap: 2px;
     padding-inline: var(--sidebar-inset);
     padding-block: 2px calc(var(--sidebar-row-gap) + 2px);
+  }
+
+  .new-tab-slot:not(:has(*)) {
+    display: none;
   }
 
   .new-tab {
@@ -333,6 +374,11 @@
     transition:
       background-color var(--motion-fast) var(--ease-out),
       color var(--motion-fast) var(--ease-out);
+  }
+
+  .new-tab:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
   }
 
   .new-tab:hover {

@@ -330,17 +330,6 @@ export function groupByDesk(
   return { pinned: loosePinned, groups };
 }
 
-/** The page a desk shows for itself: the one in front, else its last in order. */
-export function deskFace(entries: readonly TabView[], desk: string, activeId: string | null) {
-  let face: TabView | undefined;
-  for (const tab of entries) {
-    if (tab.desk_id !== desk || tab.home) continue;
-    if (tab.id === activeId) return tab;
-    face = tab;
-  }
-  return face;
-}
-
 /**
  * The rail's flat list while Home is on: Home first, then the rest in order,
  * with the pages of one search kept together where the first of them stood

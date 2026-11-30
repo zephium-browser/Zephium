@@ -195,7 +195,7 @@
   >
     {#snippet trigger()}{#if foot.face}<ProfileAvatar
           view={foot.face}
-          size={compact ? 36 : 40}
+          size={compact ? 36 : 32}
         />{:else}<Icon
           icon={UserIcon}
           size={compact ? 16 : 17}
@@ -302,8 +302,8 @@
     position: relative;
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
+    width: 32px;
+    height: 32px;
     margin-inline: 2px;
     border: 0;
     border-radius: var(--radius-capsule);

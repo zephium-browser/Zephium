@@ -32,9 +32,12 @@
     profile,
     onopentask,
     onmaketasks,
+    embedded = false,
   }: {
     session: InboxSession;
     profile: string;
+    /** Set at the head of the Tasks page: only what waits on the person, and nothing while none does. */
+    embedded?: boolean;
     onopentask?: (task: string) => void;
     /** "Make these tasks" from a result: its text, where it came from and its home. */
     onmaketasks?: (request: {
@@ -49,11 +52,11 @@
       new InboxTriage(session, new LazyTaskWrites(profile), {
         openTask(task) {
           onopentask?.(task);
-          tools.open("tasks");
+          if (!embedded) tools.open("tasks");
         },
         openPage(url) {
           void commands.browserOpenUrl(url, true).catch(() => {});
-          tools.close();
+          if (!embedded) tools.close();
         },
         openSettings() {
           void surface.open("settings");
@@ -77,7 +80,7 @@
   });
 
   $effect(() => {
-    triage.needsOnly = !preferences.enabled("tasks");
+    triage.needsOnly = embedded || !preferences.enabled("tasks");
   });
 
   // What the Inbox has heard: until the first page or refusal, nothing is said about it.
@@ -190,8 +193,10 @@
 <svelte:window ononline={() => (online = true)} onoffline={() => (online = false)} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="inbox" onkeydown={keydown}>
-  {#if privateWindow}
+<div class="inbox" data-embedded={embedded || undefined} onkeydown={keydown}>
+  {#if embedded && (!heard || !rows.length)}
+    <!-- Nothing waits: the page starts with its tasks. -->
+  {:else if privateWindow}
     <p class="state" role="status" tabindex="-1" data-tool-focus>{m.inbox_private()}</p>
   {:else if failed}
     <div class="state" role="alert">
@@ -221,7 +226,11 @@
           <li data-motion-key={row.key} data-row={row.key} class:heading={row.kind === "section"}>
             {#if row.kind === "section"}
               <h3 class="section" data-kind={row.section}>
-                <span>{SECTION[row.section]()}</span>
+                <span
+                  >{embedded && row.section === "needs_you"
+                    ? m.tasks_waiting_on_you()
+                    : SECTION[row.section]()}</span
+                >
                 <span class="count">{row.count}</span>
                 {#if row.section === "update" && !online}<span class="offline"
                     >{m.inbox_offline()}</span
@@ -274,6 +283,11 @@
     overflow: auto;
     padding: 0 6px 12px;
     overscroll-behavior: contain;
+  }
+
+  .inbox[data-embedded],
+  .inbox[data-embedded] .scroller {
+    flex: 0 1 auto;
   }
 
   .rows {

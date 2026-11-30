@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { DeskRun } from "$domain/desk-runs";
@@ -37,10 +37,9 @@ afterEach(() => {
 
 test("each run says where it stands, and opening one names it", async () => {
   const onopen = vi.fn();
-  const onnew = vi.fn();
   await render(DeskAgentList, {
     target: host("light"),
-    props: { runs: RUNS, seed: "desk", onopen, onnew },
+    props: { runs: RUNS, seed: "desk", onopen },
   });
   const rows = page.getByRole("list").first().getByRole("button");
   await expect
@@ -58,34 +57,16 @@ test("each run says where it stands, and opening one names it", async () => {
     .toBeVisible();
   await page.getByRole("button", { name: "Show fewer" }).click();
   expect(document.querySelectorAll(".run")).toHaveLength(4);
-
-  await page.getByRole("button", { name: "New agent" }).click();
-  expect(onnew).toHaveBeenCalledOnce();
+  await expect.element(page.getByRole("button", { name: "New agent" })).not.toBeInTheDocument();
 });
 
-test("the other agents say they are not connected and start nothing", async () => {
-  const onopen = vi.fn();
-  const onnew = vi.fn();
+test("with nothing asked the list draws nothing", async () => {
   await render(DeskAgentList, {
     target: host("light"),
-    props: { runs: [], seed: "d", onopen, onnew },
+    props: { runs: [], seed: "d", onopen: () => {} },
   });
   expect(document.querySelector(".runs")).toBeNull();
-  const claude = page.getByRole("button", { name: "Claude Code, not connected yet" });
-  await claude.click();
-  await expect
-    .element(page.getByRole("status"))
-    .toHaveTextContent("Claude Code isn’t connected yet");
-  await expect.element(claude).toHaveAttribute("aria-expanded", "true");
-  await claude.click();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
-  (claude.element() as HTMLElement).focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByRole("status")).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
-  expect(onopen).not.toHaveBeenCalled();
-  expect(onnew).not.toHaveBeenCalled();
+  expect(document.body.querySelector("button")).toBeNull();
 });
 
 for (const theme of ["light", "dark"] as const)
@@ -93,9 +74,8 @@ for (const theme of ["light", "dark"] as const)
     await page.viewport(300, 340);
     await render(DeskAgentList, {
       target: host(theme),
-      props: { runs: RUNS, seed: "desk", onopen: () => {}, onnew: () => {} },
+      props: { runs: RUNS, seed: "desk", onopen: () => {} },
     });
-    await page.getByRole("button", { name: "Codex, not connected yet" }).click();
     await new Promise((resolve) => setTimeout(resolve, 300));
     await page.screenshot({ path: `../../../../../target/look/desk-agents/list-${theme}.png` });
   });

@@ -3,6 +3,7 @@
   import { tabs } from "$domain/tabs";
   import { surface } from "$domain/surface";
   import { preferences } from "$domain/preferences";
+  import type { SessionStartAsk } from "$domain/sessions";
   import { environmentSession, type DeskComposer } from "$domain/work-environment";
   import { loadWorkEnvironmentWorkspace } from "$features/work";
   import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
@@ -29,7 +30,7 @@
     space: string;
     desk: string;
     search: HomeSearchStage;
-    startAgent?: boolean;
+    startAgent?: boolean | SessionStartAsk;
     onstarttaken?: () => void;
     /** A session whose working view opens over the desk. */
     openSession?: string | null;

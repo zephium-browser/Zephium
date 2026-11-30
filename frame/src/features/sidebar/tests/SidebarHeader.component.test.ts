@@ -91,21 +91,15 @@ test("the header leaves switching tabs to its keys", async () => {
   expect(native.switcher).not.toHaveBeenCalled();
 });
 
-test.each([true, false])(
-  "tab search follows the shape toggle when enabled = %s",
-  async (search) => {
-    const screen = await render(SidebarHeader, {
-      compact: false,
-      ontoggle: () => {},
-      pageControls: false,
-      search,
-    });
-    const toggle = screen.container.querySelector('[aria-label="Toggle sidebar"]')!;
-    expect(toggle.nextElementSibling?.getAttribute("aria-label")).toBe(
-      search ? "Search or enter an address" : null,
-    );
-    const button = screen.getByRole("button", { name: "Search or enter an address" });
-    if (search) await expect.element(button).toBeVisible();
-    else await expect.element(button).not.toBeInTheDocument();
-  },
-);
+test("the head row ends with the toggle and leaves search to the field", async () => {
+  const screen = await render(SidebarHeader, {
+    compact: false,
+    ontoggle: () => {},
+    pageControls: false,
+  });
+  const toggle = screen.getByRole("button", { name: "Toggle sidebar" });
+  await expect.element(toggle).toBeVisible();
+  const buttons = [...screen.container.querySelectorAll("header button")];
+  expect(buttons.at(-1)).toBe(toggle.element());
+  expect(screen.container.querySelector('[aria-label="Search or enter an address"]')).toBeNull();
+});
