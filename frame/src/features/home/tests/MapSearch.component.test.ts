@@ -4,6 +4,7 @@ import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import { init as showing } from "$session/home-show.svelte";
 import { opened } from "$shared/testing/home-wire";
+import { emitNativeEvent } from "$shared/testing/native-events";
 import {
   dest,
   glanced,
@@ -211,6 +212,27 @@ test("an open destination comes to the front instead of opening twice", async ()
   stop(d("noaa"))!.click();
   await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
   expect(named("open")).toHaveLength(0);
+});
+
+test("a map left for the field folds when the search asked there arrives the same minute", async () => {
+  const older = settled({ id: "q-left", at: NOW - 5 * 60_000 });
+  await mount([older]);
+  await userEvent.hover(stop(d("britannica", "q-left"))!);
+  await userEvent.hover(document.body, { position: { x: 4, y: 880 } });
+  harness.searches = [
+    mapSearchWire({
+      id: "q-asked",
+      text: "spring tides",
+      at: Date.now(),
+      list: [dest("moon", 0, { official: true })],
+    }),
+    older,
+  ];
+  emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
+  await expect
+    .poll(() => stop("s:q-left")?.getAttribute("aria-label"), { timeout: 3000 })
+    .toBe("how tides work, folded map. Open to unfold.");
+  expect(stop("s:q-asked")?.getAttribute("aria-label")).not.toMatch(/folded map/u);
 });
 
 test("an older map folds to a chip under a newer search and unfolds when asked", async () => {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, type Component, type ComponentProps, type Snippet } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
   import type { MapTarget } from "$shared/ipc/bindings";
   import type { Rect, Viewport } from "$shared/canvas";
@@ -134,12 +134,31 @@
     );
   });
   onMount(() => () => maps?.dispose());
+  // A search that arrives while the desk is drawn counts from that moment: its
+  // asked minute alone would fall behind a touch on the older map that minute.
+  const arrivals = new SvelteMap<string, number>();
+  let arrivalsFor: string | null | undefined;
+  let newestAsked = -Infinity;
   $effect(() => {
     const host = maps;
     if (!host) return;
     void [entries, host.pointer, host.look, host.shown(), tabs.activeId()];
     const front = tabs.activeId();
-    untrack(() => host.sweep((entry) => started.get(entry.id) ?? 0, front));
+    untrack(() => {
+      if (arrivalsFor !== desk) {
+        arrivalsFor = desk;
+        arrivals.clear();
+        newestAsked = -Infinity;
+      }
+      const first = arrivals.size === 0;
+      for (const entry of entries) {
+        if (arrivals.has(entry.id)) continue;
+        const at = started.get(entry.id) ?? 0;
+        arrivals.set(entry.id, !first && at >= newestAsked ? Math.max(at, Date.now()) : at);
+        newestAsked = Math.max(newestAsked, at);
+      }
+      host.sweep((entry) => arrivals.get(entry.id) ?? 0, front);
+    });
   });
   let days = $derived(deskDays(model));
   let desk = $derived(scope ? scope.desk : home.deskId());

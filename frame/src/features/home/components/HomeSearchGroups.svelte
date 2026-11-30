@@ -2,7 +2,7 @@
   import { untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import type { CanvasKeyboard } from "$shared/canvas/host";
-  import { type CanvasSearchGroup } from "$shared/canvas";
+  import { type CanvasSearchGroup, type Viewport } from "$shared/canvas";
   import { deskThingKey, type DeskPlacement } from "$domain/desks";
   import { favicons } from "$domain/favicons";
   import * as m from "$shared/i18n/messages";
@@ -20,6 +20,7 @@
     focus,
     top,
     bottom,
+    camera = null,
   }: {
     stage: HomeSearchStage;
     children: Snippet<[readonly CanvasSearchGroup[], CanvasKeyboard, string | null]>;
@@ -27,6 +28,8 @@
     focus: (id: string) => void;
     top: number;
     bottom: number;
+    /** Where the canvas the groups are drawn on is seen from, once it has settled. */
+    camera?: Viewport | null;
   } = $props();
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
@@ -42,7 +45,9 @@
       lead: stage.lead ?? null,
       marked: stage.marked ?? null,
       ...(stage.map ? { map: stage.map } : {}),
-      ...(innerHeight > 0 ? { stackRoom: Math.max(0, innerHeight - top - bottom) } : {}),
+      ...(innerHeight > 0 && camera
+        ? { stackFoot: (innerHeight - bottom - camera.y) / camera.zoom }
+        : {}),
       placement: (thing) => {
         const key = deskThingKey(thing);
         if (tidying.has(key)) return undefined;
@@ -50,6 +55,16 @@
       },
     }),
   );
+  // A new search re-flows the desk newest first: it stands in front and every
+  // older map folds into the column under it.
+  let newestSeen: string | null | undefined;
+  $effect.pre(() => {
+    const newest = stage.home.today.entries.find((entry) => entry.kind !== "address")?.id ?? null;
+    untrack(() => {
+      if (newestSeen !== undefined && newest !== null && newest !== newestSeen) anchors.clear();
+      newestSeen = newest;
+    });
+  });
   const nodes = $derived(new Map(laid.nodes.map((node) => [node.id, node])));
   $effect(() => {
     const current = laid;
