@@ -313,3 +313,16 @@ test("the ground shows soft pools of same-size dots without a separate radial gl
     arcs.mockRestore();
   }
 });
+
+test("hiding and removing the desk releases the ground backing", async () => {
+  const screen = await mount(null);
+  const canvas = screen.container.querySelector<HTMLCanvasElement>(".ground canvas")!;
+  await expect.poll(() => canvas.height).toBeGreaterThan(0);
+  screen.container.style.display = "none";
+  await expect.poll(() => canvas.width).toBe(0);
+  expect(canvas.height).toBe(0);
+  screen.container.style.display = "";
+  await expect.poll(() => canvas.width).toBeGreaterThan(0);
+  await screen.unmount();
+  expect([canvas.width, canvas.height]).toEqual([0, 0]);
+});

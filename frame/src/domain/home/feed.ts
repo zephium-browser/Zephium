@@ -5,6 +5,7 @@ import type {
   HomeSearchV1_Serialize,
   HomeSnapshotV1_Serialize,
 } from "$shared/ipc/bindings";
+import { createLifecycle, listenAll } from "$shared/lib/lifecycle";
 import { fold, replay, type MapState } from "./fold";
 import { fitId, MAX_SEARCHES } from "./model";
 
@@ -24,6 +25,8 @@ export type FeedState = {
   unavailable: boolean;
 };
 
+const MAX_PENDING_CHANGES = 64;
+
 const EMPTY: FeedState = { scope: null, searches: [], maps: new Map(), unavailable: false };
 
 /**
@@ -35,6 +38,8 @@ const EMPTY: FeedState = { scope: null, searches: [], maps: new Map(), unavailab
 export class HomeFeed {
   state: FeedState = EMPTY;
   private generation = 0;
+  private readonly registration = createLifecycle();
+  private reread = false;
   private queue: HomeMapChangedV1_Serialize[] | null = null;
   private stops: (() => void)[] = [];
   private active = false;
@@ -51,14 +56,28 @@ export class HomeFeed {
   async start() {
     if (this.active) return;
     this.active = true;
-    const stops = await Promise.all([
-      this.ports.onMap((change) => this.receive(change)),
-      this.ports.onChanged((event) => {
-        if (this.want && event.profile === this.want.profile && event.space === this.want.space)
-          void this.read();
-      }),
-    ]);
-    if (!this.active) {
+    const cycle = this.registration.begin();
+    const current = () => this.registration.isCurrent(cycle);
+    let stops: (() => void)[];
+    try {
+      stops = await listenAll([
+        this.ports.onMap((change) => {
+          if (current()) this.receive(change);
+        }),
+        this.ports.onChanged((event) => {
+          if (current() && this.want?.profile === event.profile && this.want.space === event.space)
+            this.refresh();
+        }),
+      ]);
+    } catch {
+      if (current()) {
+        this.registration.end();
+        this.active = false;
+        this.publish({ ...EMPTY, scope: this.want, unavailable: true }, null);
+      }
+      return;
+    }
+    if (!current()) {
       for (const stop of stops) stop();
       return;
     }
@@ -68,6 +87,7 @@ export class HomeFeed {
 
   stop() {
     this.active = false;
+    this.registration.end();
     this.generation++;
     for (const stop of this.stops) stop();
     this.stops = [];
@@ -84,18 +104,23 @@ export class HomeFeed {
     this.generation++;
     this.queue = null;
     this.publish(EMPTY, null);
-    if (next && this.active) void this.read();
+    if (next && this.stops.length) void this.read();
   }
 
   refresh() {
-    if (this.want && this.active) void this.read();
+    if (!this.active && this.want) void this.start();
+    else if (this.queue) {
+      this.reread = true;
+      this.queue.length = 0;
+    } else if (this.want && this.stops.length) void this.read();
   }
 
   private async read() {
     const want = this.want;
     if (!want) return;
     const generation = ++this.generation;
-    this.queue ??= [];
+    this.queue = [];
+    this.reread = false;
     let snapshot: HomeSnapshotV1_Serialize | null;
     try {
       snapshot = await this.ports.snapshot();
@@ -103,6 +128,10 @@ export class HomeFeed {
       snapshot = null;
     }
     if (generation !== this.generation) return;
+    if (this.reread) {
+      void this.read();
+      return;
+    }
     const queued = this.queue ?? [];
     this.queue = null;
     if (snapshot && (snapshot.profile !== want.profile || snapshot.space !== want.space)) return;
@@ -110,12 +139,16 @@ export class HomeFeed {
       this.publish({ ...this.state, scope: want, unavailable: true }, null);
       return;
     }
-    const searches = snapshot.searches.filter((search) => fitId(search.id)).slice(0, MAX_SEARCHES);
+    const searches: HomeSearchV1_Serialize[] = [];
     const maps = new Map<string, MapState>();
-    for (const search of searches) {
-      if (!search.map) continue;
-      const map = replay(search.map.changes, search.map.live);
-      maps.set(search.id, { ...map, seq: Math.max(map.seq, search.map.seq ?? -1) });
+    for (const search of snapshot.searches) {
+      if (!fitId(search.id)) continue;
+      if (search.map) {
+        const map = replay(search.map.changes, search.map.live);
+        maps.set(search.id, { ...map, seq: Math.max(map.seq, search.map.seq ?? -1) });
+        searches.push({ ...search, map: { ...search.map, changes: [] } });
+      } else searches.push(search);
+      if (searches.length === MAX_SEARCHES) break;
     }
     this.publish({ scope: want, desk: snapshot.desk, searches, maps, unavailable: false }, null);
     for (const change of queued) this.receive(change);
@@ -123,7 +156,10 @@ export class HomeFeed {
 
   private receive(change: HomeMapChangedV1_Serialize) {
     if (this.queue) {
-      this.queue.push(change);
+      if (!this.reread) {
+        if (this.queue.length === MAX_PENDING_CHANGES) this.refresh();
+        else this.queue.push(change);
+      }
       return;
     }
     const search = this.state.searches.find((one) => one.id === change.search);

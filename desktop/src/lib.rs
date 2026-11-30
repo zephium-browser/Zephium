@@ -89,6 +89,8 @@ mod external_links;
 #[cfg(feature = "work-product")]
 mod favicon_probe;
 mod focus_alerts;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod frame_memory_probe;
 mod haptics;
 mod help;
 mod history_menu;
@@ -8888,7 +8890,10 @@ fn finish_browser_setup(
         });
         app.manage(overlay);
         #[cfg(all(debug_assertions, target_os = "macos"))]
-        log_webview_processes(&window, &panel_window);
+        {
+            log_webview_processes(&window, &panel_window);
+            frame_memory_probe::start(&window);
+        }
 
         apply_native_theme(
             app,

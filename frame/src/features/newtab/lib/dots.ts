@@ -36,6 +36,18 @@ export const MAX_SIDE = 8192;
 /** Alpha is drawn in this many steps, so a redraw is a handful of fills. */
 export const ALPHA_STEPS = 32;
 
+const MAX_PIXELS = 2 * 1024 * 1024;
+
+export function groundScale(width: number, height: number, density: number): number {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return 0;
+  return Math.min(
+    Number.isFinite(density) && density > 0 ? density : 1,
+    1,
+    MAX_SIDE / Math.max(width, height),
+    Math.sqrt(MAX_PIXELS / width / height),
+  );
+}
+
 const IDENTITY: GroundView = { x: 0, y: 0, zoom: 1 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);

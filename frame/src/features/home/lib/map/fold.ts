@@ -1,8 +1,13 @@
+const MAX_TOUCHES = 256;
 const touches = new Map<string, number>();
 
-/** When each map was last touched, kept for the document's life so a desk opened again knows. */
+/** Recent touches survive closing and reopening a desk. */
 export const touchedAt = (search: string) => touches.get(search);
-export const touch = (search: string, at = Date.now()) => void touches.set(search, at);
+export function touch(search: string, at = Date.now()) {
+  touches.delete(search);
+  touches.set(search, at);
+  if (touches.size > MAX_TOUCHES) touches.delete(touches.keys().next().value!);
+}
 
 /** A map left alone this long folds when its desk is opened again. */
 export const FOLD_AFTER_MS = 30 * 60_000;

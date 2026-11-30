@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { flushSync } from "svelte";
 import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
@@ -319,4 +320,56 @@ test("an older map folds to a chip under a newer search and unfolds when asked",
   expect(stop(d("noaa", "q-old"))).toBeNull();
   chip.click();
   await expect.poll(() => stop(d("noaa", "q-old")), { timeout: 3000 }).not.toBeNull();
+});
+
+test("a map tile requests pixels only between entering and leaving the observed area", async () => {
+  const callbacks = new Map<Element, (visible: boolean) => void>();
+  const Original = IntersectionObserver;
+  class Observer extends Original {
+    constructor(
+      private callback: IntersectionObserverCallback,
+      options?: IntersectionObserverInit,
+    ) {
+      super(callback, options);
+    }
+    override observe(target: Element) {
+      if (!target.hasAttribute("data-piece")) return super.observe(target);
+      callbacks.set(target, (isIntersecting) => {
+        const bounds = target.getBoundingClientRect();
+        this.callback(
+          [
+            {
+              target,
+              isIntersecting,
+              time: performance.now(),
+              rootBounds: null,
+              boundingClientRect: bounds,
+              intersectionRect: isIntersecting ? bounds : new DOMRect(),
+              intersectionRatio: isIntersecting ? 1 : 0,
+            },
+          ],
+          this,
+        );
+      });
+    }
+  }
+  vi.stubGlobal("IntersectionObserver", Observer);
+  try {
+    await mount([
+      settled({
+        list: [dest("tile", 0)],
+        marks: { tile: { picture: "zephium-preview://localhost/home/profile/search/dest?v=1" } },
+      }),
+    ]);
+    const piece = stop(d("tile"))!.closest<HTMLElement>("[data-piece]")!;
+    expect(piece.querySelector(".picture")).not.toBeNull();
+    expect(piece.querySelector(".picture img")).toBeNull();
+    for (const isIntersecting of [true, false]) {
+      flushSync(() => callbacks.get(piece)!(isIntersecting));
+      expect(!!piece.querySelector(".picture img")).toBe(isIntersecting);
+    }
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
 });

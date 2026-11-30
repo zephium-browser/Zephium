@@ -146,12 +146,18 @@
     void [entries, host.pointer, host.look, host.shown(), tabs.activeId()];
     const front = tabs.activeId();
     untrack(() => {
-      if (arrivalsFor !== desk) {
+      const switched = arrivalsFor !== desk;
+      const first = switched || arrivals.size === 0;
+      for (const id of arrivals.keys()) {
+        if (switched || !started.has(id)) {
+          host.forget(id);
+          arrivals.delete(id);
+        }
+      }
+      if (switched) {
         arrivalsFor = desk;
-        arrivals.clear();
         newestAsked = -Infinity;
       }
-      const first = arrivals.size === 0;
       let arrived: string | null = null;
       for (const entry of entries) {
         if (arrivals.has(entry.id)) continue;
