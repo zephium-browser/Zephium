@@ -1313,6 +1313,10 @@ pub enum WorkExecutionAuthorization {
     UserDirectedPublicRead,
     /// The user sent an objective; the routine public envelope is the grant.
     UserDirectedAgent,
+    Automation {
+        id: crate::ids::ResourceId,
+        grant: [u8; 32],
+    },
 }
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -2281,6 +2285,13 @@ impl WorkExecutionFact {
         plan: &WorkPlanRevision,
         revision: WorkRevision,
     ) -> Result<(), WorkError> {
+        // Automation attempts are admitted against their live profile store.
+        if matches!(
+            self.authorization,
+            WorkExecutionAuthorization::Automation { .. }
+        ) {
+            return Err(WorkError::Invalid);
+        }
         self.spec.validate(plan)?;
         if self.authorization == WorkExecutionAuthorization::UserDirectedPublicRead {
             let [node] = self.spec.nodes.as_slice() else {

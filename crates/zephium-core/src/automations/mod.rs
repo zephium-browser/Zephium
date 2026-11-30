@@ -74,6 +74,7 @@ pub enum RunLocation {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationScope {
+    PublicRead,
     SignedInRead,
 }
 
@@ -96,6 +97,8 @@ pub enum Access {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(deny_unknown_fields)]
 pub struct AutomationDraft {
+    #[serde(default)]
+    pub summary: String,
     pub name: String,
     pub enabled: bool,
     pub trigger: AutomationTrigger,
@@ -165,7 +168,8 @@ impl AutomationDraft {
     pub fn validate(&self) -> bool {
         let AutomationRecipe::V1 { instruction, .. } = &self.recipe;
         let AutomationTrigger::V1(trigger) = &self.trigger;
-        bounded(&self.name, 160)
+        (self.summary.is_empty() || bounded(&self.summary, 1024))
+            && bounded(&self.name, 160)
             && !self.name.chars().any(char::is_control)
             && bounded(instruction, 4096)
             && self.grants.len() <= 16
@@ -193,18 +197,22 @@ impl AutomationDraft {
             .ok_or(AutomationRefusal::Invalid)?
             .origin()
             .ascii_serialization();
+        let granted = |scope| {
+            self.grants
+                .iter()
+                .any(|g| g.origin == origin && g.scope == scope)
+        };
+        let watched = matches!(&self.trigger, AutomationTrigger::V1(TriggerV1::PageChange { url, .. })
+            if https(url).is_some_and(|url| url.origin().ascii_serialization() == origin));
         match access {
-            Access::PublicRead => Ok(()),
-            Access::SignedInRead
-                if self
-                    .grants
-                    .iter()
-                    .any(|g| g.origin == origin && g.scope == AutomationScope::SignedInRead) =>
+            Access::PublicRead if watched || granted(AutomationScope::PublicRead) => Ok(()),
+            Access::SignedInRead if granted(AutomationScope::SignedInRead) => Ok(()),
+            Access::Outward | Access::Irreversible
+                if watched || self.grants.iter().any(|g| g.origin == origin) =>
             {
-                Ok(())
+                Err(AutomationRefusal::ApprovalRequired)
             }
-            Access::SignedInRead => Err(AutomationRefusal::GrantRequired),
-            Access::Outward | Access::Irreversible => Err(AutomationRefusal::ApprovalRequired),
+            _ => Err(AutomationRefusal::GrantRequired),
         }
     }
 }
@@ -226,6 +234,9 @@ pub enum AutomationRefusal {
     GrantRequired,
     ApprovalRequired,
     ExecutorUnavailable,
+    ModelRefused,
+    TimeLimit,
+    Denied,
     ReadRefused,
     RobotsDenied,
     SelectorMissing,
@@ -269,6 +280,7 @@ pub enum AutomationStatus {
     Queued,
     Running,
     WaitingOnYou,
+    Cancelled,
     Done,
     Failed,
     Skipped,
@@ -284,6 +296,8 @@ pub struct AutomationDiff {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 pub struct AutomationResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<crate::work::artifact::WorkArtifactDataV1>,
     pub object: ResourceId,
     pub version: u32,
     pub text: String,
@@ -392,6 +406,61 @@ pub enum AutomationReply {
     Error {
         error: AutomationRefusal,
     },
+}
+
+pub fn difference(old: &str, new: &str, threshold: u8) -> Option<AutomationDiff> {
+    if old.split_whitespace().eq(new.split_whitespace()) {
+        return None;
+    }
+    let left: Vec<_> = old.split_whitespace().collect();
+    let right: Vec<_> = new.split_whitespace().collect();
+    let front = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+    let back = left[front..]
+        .iter()
+        .rev()
+        .zip(right[front..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = &left[front..left.len() - back];
+    let added = &right[front..right.len() - back];
+    let total = left.len().max(right.len());
+    if threshold > 0 {
+        let mut counts = std::collections::HashMap::new();
+        for word in removed {
+            *counts.entry(*word).or_insert(0usize) += 1;
+        }
+        let mut common = 0;
+        for word in added {
+            if let Some(n) = counts.get_mut(word) {
+                if *n > 0 {
+                    *n -= 1;
+                    common += 1;
+                }
+            }
+        }
+        let changed = (removed.len().max(added.len()) - common).max(1);
+        if changed * 100 < usize::from(threshold) * total {
+            return None;
+        }
+    }
+    let excerpt = |words: &[&str]| {
+        let mut s = String::new();
+        for word in words {
+            if !s.is_empty() && s.len() < MAX_TEXT {
+                s.push(' ');
+            }
+            let room = MAX_TEXT - s.len();
+            s.push_str(&word[..word.floor_char_boundary(room.min(word.len()))]);
+            if s.len() == MAX_TEXT || room < word.len() {
+                break;
+            }
+        }
+        s
+    };
+    Some(AutomationDiff {
+        removed: excerpt(removed),
+        added: excerpt(added),
+    })
 }
 
 #[cfg(test)]

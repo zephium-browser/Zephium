@@ -45,6 +45,8 @@ impl Hub {
         let permitted = match &call {
             Call::Automation(op) => match op.as_ref() {
                 zephium_core::automations::port::Operation::User { area, .. }
+                | zephium_core::automations::port::Operation::DraftDesk { area }
+                | zephium_core::automations::port::Operation::Check { area, .. }
                 | zephium_core::automations::port::Operation::Claim { area, .. }
                 | zephium_core::automations::port::Operation::Finish { area, .. }
                 | zephium_core::automations::port::Operation::Baseline { area, .. } => owns(*area),

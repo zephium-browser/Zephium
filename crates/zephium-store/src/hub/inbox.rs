@@ -74,6 +74,7 @@ pub(super) fn run(db: &Connection, call: Call) -> rusqlite::Result<Reply> {
                 InboxClose::Expired => "expired",
             };
             if db.execute("UPDATE inbox_items SET revision=revision+1,closed_ms=?4,state=?3 WHERE id=?1 AND revision=?2 AND state='open' AND (?3='expired' OR expires_ms IS NULL OR expires_ms>?4)", params![id, expected_revision, state, now_ms()])? == 1 {
+                super::automations::answer_waiting(db, &id, state == "answered", now_ms())?;
                 return Ok(Reply::Applied);
             }
             Ok(Reply::Error(if db.query_row("SELECT EXISTS(SELECT 1 FROM inbox_items WHERE id=?1)", [id], |r| r.get(0))? { ResourceError::Conflict } else { ResourceError::NotFound }))

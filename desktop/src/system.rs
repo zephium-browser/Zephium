@@ -881,6 +881,17 @@ pub(super) async fn inbox_call(
             let mut reply =
                 runtime.block_on(system.inbox_call(call, &control.needs, &control.agents));
             receipts::project_inbox(&reservations, &mut reply);
+            if matches!(
+                reply,
+                InboxReplyV1::Answered { .. } | InboxReplyV1::Batch { .. }
+            ) {
+                workers::automation_changed(&app, scope.profile);
+                invalidate(
+                    &app,
+                    scope.profile,
+                    &[SystemTopicV1::Automations, SystemTopicV1::Inbox],
+                );
+            }
             current_scope(&app, scope.profile).map_err(inbox_error)?;
             within_budget(&reply)
                 .then_some(reply)

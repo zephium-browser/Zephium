@@ -79,6 +79,10 @@ fn site_grants_are_exact_and_never_approve_outward_effects() {
         "https://example.com:8443",
     ] {
         assert_eq!(
+            d.authorize(site, Access::PublicRead),
+            Err(AutomationRefusal::GrantRequired)
+        );
+        assert_eq!(
             d.authorize(site, Access::SignedInRead),
             Err(AutomationRefusal::GrantRequired)
         );
@@ -92,6 +96,14 @@ fn site_grants_are_exact_and_never_approve_outward_effects() {
     assert_eq!(
         d.authorize("file:///example.com", Access::PublicRead),
         Err(AutomationRefusal::Invalid)
+    );
+    d.grants.push(AutomationGrant {
+        origin: "https://private.example.com".into(),
+        scope: AutomationScope::SignedInRead,
+    });
+    assert_eq!(
+        d.authorize("https://private.example.com/", Access::PublicRead),
+        Err(AutomationRefusal::GrantRequired)
     );
     d.grants.push(d.grants[0].clone());
     assert!(!d.validate());

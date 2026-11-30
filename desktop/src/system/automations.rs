@@ -1,6 +1,10 @@
+#[cfg(feature = "work-product")]
+mod executor;
+#[cfg(feature = "work-product")]
+mod model;
 use super::*;
 use std::time::Duration;
-use zephium_app::system::automations::{self, Job, UnavailableExecutor, WatchReader};
+use zephium_app::system::automations::{self, Job, WatchReader};
 use zephium_core::automations::{
     port::{Operation, Response},
     *,
@@ -19,8 +23,9 @@ impl WatchReader for Reader {
                 .0
                 .try_state::<zephium_public_fetch::PublicReader>()
                 .ok_or(AutomationRefusal::Unavailable)?;
-            let io = PublicIo::new(&reader);
-            read_page(&io, public_url(raw)?, selector).await
+            let url = public_url(raw)?;
+            let io = PublicIo::for_origin(&reader, &url);
+            read_page(&io, url, selector).await
         })
     }
 }
@@ -77,13 +82,27 @@ pub(super) async fn worker(
     signals: tokio::sync::watch::Receiver<zephium_app::system::github_sync::Environment>,
 ) {
     let Some(store) = store() else { return };
+    #[cfg(feature = "work-product")]
+    let executor = executor::Executor {
+        reader: Reader(app.clone()),
+        profile,
+    };
+    #[cfg(not(feature = "work-product"))]
+    let executor = automations::UnavailableExecutor;
     automations::run(
         store,
         profile,
         signals,
         Reader(app.clone()),
-        UnavailableExecutor,
-        |inbox| {
+        executor,
+        |inbox, notice| {
+            if let Some(a) = notice {
+                crate::focus_alerts::notify(
+                    &format!("automation-{}", a.id),
+                    &crate::menu_text::message("left_automations", "Automations"),
+                    &a.draft.name,
+                );
+            }
             use SystemTopicV1::*;
             invalidate(
                 &app,
@@ -97,6 +116,66 @@ pub(super) async fn worker(
         },
     )
     .await;
+}
+
+#[cfg(feature = "work-product")]
+fn enabled(app: &AppHandle) -> Result<(), AutomationRefusal> {
+    if app
+        .try_state::<crate::keymap::Keymap>()
+        .is_some_and(|k| k.ai_enabled())
+    {
+        Ok(())
+    } else {
+        Err(AutomationRefusal::ExecutorUnavailable)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn automation_draft(
+    caller: WebviewWindow,
+    text: String,
+    area: SpaceId,
+) -> Result<AutomationDraft, AutomationRefusal> {
+    if !authorize(&caller, CallerPolicy::Main, "automation_draft") {
+        return Err(AutomationRefusal::Unavailable);
+    }
+    let profile = caller
+        .state::<SystemState>()
+        .scope()
+        .ok_or(AutomationRefusal::Unavailable)?
+        .profile;
+    let scope = current_scope(caller.app_handle(), profile)?;
+    checked_request(&text, bounded(&text, 4096))?;
+    if !scope.spaces.iter().any(|s| s.id == area.to_string()) {
+        return Err(AutomationRefusal::NotFound);
+    }
+    #[cfg(not(feature = "work-product"))]
+    return Err(AutomationRefusal::ExecutorUnavailable);
+    #[cfg(feature = "work-product")]
+    {
+        enabled(caller.app_handle())?;
+        let _permit = permit()?;
+        let db = store().ok_or(AutomationRefusal::Unavailable)?;
+        let desk = match automations::operation(&db, scope.profile, Operation::DraftDesk { area })
+            .await?
+        {
+            Response::Desk(desk) => desk,
+            Response::User(AutomationReply::Error { error }) => return Err(error),
+            _ => return Err(AutomationRefusal::Unavailable),
+        };
+        let draft = tokio::time::timeout(
+            Duration::from_secs(30),
+            model::draft(scope.profile, text, desk),
+        )
+        .await
+        .map_err(|_| AutomationRefusal::TimeLimit)??;
+        let current = current_scope(caller.app_handle(), scope.profile)?;
+        if !current.spaces.iter().any(|s| s.id == area.to_string()) {
+            return Err(AutomationRefusal::NotFound);
+        }
+        Ok(draft)
+    }
 }
 
 #[tauri::command]
