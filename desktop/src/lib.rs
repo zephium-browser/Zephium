@@ -4524,6 +4524,14 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
+        "container.default" => dispatch_operation(
+            app,
+            &shell,
+            Command::Container(Box::new(zephium_app::ContainerCommand::AssignTab {
+                tab: id,
+                container: None,
+            })),
+        ),
         value if value.starts_with("container.") => {
             let Some(container) = value
                 .strip_prefix("container.")
@@ -6978,6 +6986,11 @@ fn build_tab_menu(
     } else {
         item(4, "Add to Essentials", context.page)?
     };
+    let default_browsing = MenuItemBuilder::with_id(
+        "tabmenu.container.default",
+        menu_text::label("Default Browsing"),
+    )
+    .build(handle)?;
     let containers = context
         .containers
         .iter()
@@ -6989,13 +7002,14 @@ fn build_tab_menu(
             .build(handle)
         })
         .collect::<tauri::Result<Vec<_>>>()?;
-    let container_refs = containers
-        .iter()
-        .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
-        .collect::<Vec<_>>();
-    let add_to_container = SubmenuBuilder::new(handle, menu_text::label("Add to Container"))
+    let mut container_refs = vec![&default_browsing as &dyn tauri::menu::IsMenuItem<tauri::Wry>];
+    container_refs.extend(
+        containers
+            .iter()
+            .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>),
+    );
+    let add_to_container = SubmenuBuilder::new(handle, menu_text::label("Move to Container"))
         .items(&container_refs)
-        .enabled(!container_refs.is_empty())
         .build()?;
     let split = item(6, "Open in Split View", context.can_split)?;
     let mute = if !zephium_engine::page_mute_supported() {
