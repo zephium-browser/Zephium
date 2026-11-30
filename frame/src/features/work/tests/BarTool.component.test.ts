@@ -19,6 +19,7 @@ test("a closing panel leaves the tree at once and paints nothing after its exit"
   const closing = panel()!;
   expect(closing.dataset.state).toBe("closed");
   expect(closing.inert).toBe(true);
+  expect(closing.textContent).not.toContain("not their contents");
   await Promise.all(closing.getAnimations().map((animation) => animation.finished));
   expect(!closing.isConnected || getComputedStyle(closing).visibility === "hidden").toBe(true);
   await expect.poll(panel).toBeNull();

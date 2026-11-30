@@ -123,10 +123,6 @@
     primaryWidth = primary;
     rtl = rightToLeft;
   }
-  // The frame the grain's pools stand in: the desk's own middle.
-  const focus = { x: 0.5, y: 0.5, rx: 0.5, ry: 0.5 };
-  // The dots are the desk's: they follow the camera the canvas reports, and
-  // only a change is taken, so a still desk draws nothing.
   let view = $state.raw<Viewport | null>(null);
   let work = $state.raw<Rect | null>(null);
   const stage: DeskStage = {
@@ -153,7 +149,7 @@
       if (!next) primaryWidth = 0;
     },
   };
-  let camera = $derived(docked && work ? view : null);
+  let camera = $derived(canvas ? view : null);
   // The day's words stand on an empty desk, and over the trail of earlier
   // days until the person travels into it.
   let worded = $derived(!incognito && (!docked || fresh));
@@ -181,6 +177,7 @@
   );
   let row = $derived(deskRow(width, height, continuing));
   // The dots open round the field and, on an empty desk, round its stacks.
+  const clearStacks = $derived(near > 0.5 && row.count > 0);
   let clear = $derived([
     {
       x: (width - fieldWidth) / 2,
@@ -188,7 +185,7 @@
       width: fieldWidth,
       height: notch.height + dock.current.height,
     },
-    ...(near > 0.5 && row.count > 0
+    ...(clearStacks
       ? [{ x: row.box.x - 16, y: row.box.y - 16, width: row.box.w + 32, height: row.box.h + 32 }]
       : []),
   ]);
@@ -255,7 +252,7 @@
   bind:clientHeight={height}
 >
   <div class="sheet" style:clip-path={sheet ? `path(evenodd, "${sheet}")` : undefined}>
-    <DeskGround {focus} {clear} {camera} />
+    <DeskGround {clear} {camera} />
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}

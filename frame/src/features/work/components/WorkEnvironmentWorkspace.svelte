@@ -157,6 +157,7 @@
     onfocusstop,
     oncanvasready,
     onviewport,
+    onviewrest,
     onwork,
     review = null,
     onreviewclose,
@@ -184,7 +185,8 @@
     oncomposer?: (composer: DeskComposer | null) => void;
     onfocusstop?: (focus: (id: string) => void) => void;
     oncanvasready?: (enter: () => void) => void;
-    onviewport?: (view: Viewport) => void;
+    onviewport?: (view: Viewport, local: boolean) => void;
+    onviewrest?: (view: Viewport) => void;
     onwork?: (rect: Rect | null) => void;
     review?: { desk: string; target: DeskAgentNativeAskV1 } | null;
     onreviewclose?: () => void;
@@ -1999,20 +2001,16 @@
       },
     };
   });
-  const remoteView = $derived(
-    session.remoteView
-      ? {
-          sequence: session.remoteView.sequence,
-          view: session.desk
-            ? {
-                ...environmentView({ ...snapshot!, view: session.remoteView.view }),
-                positions: {},
-                sizes: {},
-              }
-            : environmentView({ ...snapshot!, view: session.remoteView.view }),
-        }
-      : undefined,
-  );
+  const remoteView = $derived.by(() => {
+    const remote = session.remoteView;
+    if (!snapshot || !remote || remote.view.revision !== snapshot.view.revision) return undefined;
+    const view = environmentView(session.desk ? snapshot : { ...snapshot, view: remote.view });
+    return {
+      sequence: remote.sequence,
+      revision: remote.view.revision,
+      view: session.desk ? { ...view, positions: {}, sizes: {} } : view,
+    };
+  });
   async function saveResult(id: string) {
     const reference = results.references.get(id);
     const position = planGeometry.positions[id];
@@ -2500,9 +2498,25 @@
       objectivePending = false;
     }
   }
-  function checkpoint(view: CanvasView) {
-    camera = view.viewport ?? camera;
-    onviewport?.(view.viewport);
+  let zooming = $state(false);
+  function cameraRest(view: Viewport, persist: boolean) {
+    camera = view;
+    onviewrest?.(view);
+    const saved = session.viewDraft?.view ?? snapshot?.view;
+    if (!persist || !saved || !inScope() || !validViewport(view)) return;
+    session.checkpoint({
+      ...saved,
+      x: Math.round(view.x),
+      y: Math.round(view.y),
+      zoom_milli: Math.round(view.zoom * 1000),
+    });
+    void session.flushView();
+  }
+  function checkpoint(view: CanvasView, local: boolean) {
+    if (!local) {
+      camera = view.viewport;
+      onviewrest?.(view.viewport);
+    }
     if (!snapshot || session.loading) return;
     const ids = Object.keys(view.positions).filter(
       (id) => results.references.has(id) && !snapshot.elements.some((element) => element.id === id),
@@ -2524,11 +2538,12 @@
       JSON.stringify(sizes) !== JSON.stringify(planGeometry.sizes)
     )
       planGeometry = { ...view, positions, sizes };
+    const saved = session.viewDraft?.view ?? snapshot.view;
     const next = {
       revision: snapshot.view.revision,
-      x: Math.round(view.viewport.x),
-      y: Math.round(view.viewport.y),
-      zoom_milli: Math.round(view.viewport.zoom * 1000),
+      x: local ? saved.x : Math.round(view.viewport.x),
+      y: local ? saved.y : Math.round(view.viewport.y),
+      zoom_milli: local ? saved.zoom_milli : Math.round(view.viewport.zoom * 1000),
       areas: snapshot.areas.flatMap((area) => {
         const place = view.areas?.[area.id];
         const previous = snapshot.view.areas?.find((entry) => entry.area === area.id);
@@ -2626,13 +2641,7 @@
   $effect(() => {
     const next = revealSearch;
     const canvas = canvasRef;
-    if (
-      !next ||
-      !canvas ||
-      next.serial === revealed ||
-      !groups.some((group) => group.id === searchGroupId(next.search))
-    )
-      return;
+    if (!next || !canvas || next.serial === revealed) return;
     if (canvas.revealSearch(searchGroupId(next.search))) revealed = next.serial;
   });
   $effect(() => {
@@ -2737,6 +2746,12 @@
       onback={back}
     />{/if}{/snippet}
 {#snippet barTools()}
+  <div
+    class="zoom-slot"
+    class:hidden-level={session.desk && !zooming}
+    inert={!!session.desk && !zooming}
+    data-work-zoom-slot
+  ></div>
   <BarTool
     icon={Cursor01Icon}
     label={m.work_tool_pointer()}
@@ -2906,6 +2921,7 @@
                 ...canvasView,
                 viewport:
                   session.desk &&
+                  !session.viewDraft &&
                   snapshot.view.revision === "1" &&
                   snapshot.view.x === 0 &&
                   snapshot.view.y === 0 &&
@@ -2914,6 +2930,10 @@
                     : canvasView.viewport,
               }}
               {remoteView}
+              viewRevision={snapshot.view.revision}
+              {onviewport}
+              oncamerasettle={session.desk ? cameraRest : undefined}
+              onzooming={(visible) => (zooming = visible)}
               {authoritative}
               deskLayout={!!session.desk}
               expose={(api) => (canvasRef = api)}
@@ -3043,8 +3063,6 @@
               >{m.work_env_reload()}</Button
             >{/if}
         </div>{/if}
-      <!-- The zoom level reads in the top-right corner, a quiet counterpart to the work's name. -->
-      <div class="zoom-slot" data-work-zoom-slot></div>
     </div>
   </div>
   {#if agentSheet === "start" && sessions.source}
@@ -3531,9 +3549,31 @@
   }
 
   .zoom-slot {
-    display: flex;
-    flex: none;
+    position: absolute;
+    inset-block-end: calc(100% + 8px);
+    inset-inline: 0;
+    inline-size: max-content;
+    margin-inline: auto;
+    border-radius: var(--radius-capsule);
+    background: var(--color-float);
+    box-shadow: var(--shadow-float);
+    transition: opacity var(--motion-fast) var(--ease-out);
     pointer-events: auto;
+  }
+
+  .hidden-level {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .zoom-slot {
+      transition: none;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .zoom-slot {
+    transition: none;
   }
 
   .bar-dock {

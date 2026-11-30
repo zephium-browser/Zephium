@@ -1,6 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
+import { IS_MAC } from "$shared/platform";
 import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession, type DeskComposer } from "$domain/work-environment";
 import { AGENT_GRANT, AGENT_LIMITS } from "$domain/work";
@@ -267,7 +268,21 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   root.style.height = "600px";
   root.style.width = "1100px";
   await expect.poll(() => composer).not.toBeNull();
-  await expect.element(screen.getByRole("button", { name: "Fit view", exact: true })).toBeVisible();
+  const level = root.querySelector<HTMLElement>("[data-island] [data-work-zoom-slot]")!;
+  expect(level.inert).toBe(true);
+  await expect.poll(() => level.querySelector("button")).not.toBeNull();
+  root.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "0",
+      code: "Digit0",
+      metaKey: IS_MAC,
+      ctrlKey: !IS_MAC,
+    }),
+  );
+  await expect.poll(() => level.inert).toBe(false);
+  await expect.poll(() => level.inert).toBe(true);
   const longObjective =
     "Find a keyboard with quiet switches and compare available options, delivery dates, prices, and compatibility for my workspace.";
   const field = () => composer!;
@@ -367,6 +382,16 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   // The zoom reads at the canvas's bottom edge; the canvas draws no top toolbar.
   expect(screen.container.querySelector("[data-work-zoom-slot] [role='group']")).not.toBeNull();
   expect(screen.container.querySelector("[data-zephium-work-chrome]")).toBeNull();
+  root.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "0",
+      code: "Digit0",
+      metaKey: IS_MAC,
+      ctrlKey: !IS_MAC,
+    }),
+  );
   await screen.getByRole("button", { name: "Fit view", exact: true }).click();
   await expect.element(screen.getByText("Reviewed findings", { exact: true })).toBeVisible();
   expect(screen.container.querySelector(".detail")).toBeNull();

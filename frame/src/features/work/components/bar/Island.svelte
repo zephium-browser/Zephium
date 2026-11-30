@@ -27,6 +27,7 @@
 
 <style>
   .island {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, max-content) max-content max-content;
     grid-template-areas:
