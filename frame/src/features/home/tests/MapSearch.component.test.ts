@@ -14,11 +14,13 @@ import {
   readingEvent,
   TIDES,
 } from "$shared/testing/map-wire";
+import { desks } from "$domain/desks";
 import HomeFrame from "../components/HomeFrame.svelte";
 
 const harness = vi.hoisted(() => ({
   searches: [] as unknown[],
   calls: [] as unknown[][],
+  desk: null as unknown,
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -32,7 +34,8 @@ vi.mock("$shared/ipc/bindings", async () => {
     };
   return mockBindings({
     workReleaseMemory: async () => true,
-    homeSnapshot: async () => snapshot(harness.searches as never) as never,
+    homeSnapshot: async () =>
+      ({ ...snapshot(harness.searches as never), desk: harness.desk }) as never,
     homeOpenTarget: call("open"),
     homeOpenResults: call("results"),
     homeFocusSearch: call("focus"),
@@ -65,6 +68,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   harness.searches = [];
+  harness.desk = null;
   harness.calls = [];
 });
 afterEach(() => cleanup());
@@ -233,6 +237,55 @@ test("a map left for the field folds when the search asked there arrives the sam
     .poll(() => stop("s:q-left")?.getAttribute("aria-label"), { timeout: 3000 })
     .toBe("how tides work, folded map. Open to unfold.");
   expect(stop("s:q-asked")?.getAttribute("aria-label")).not.toMatch(/folded map/u);
+});
+
+test("a placed map folds into the column under a newer search and unfolds back to its place", async () => {
+  const placed = { x: 640, y: 480 };
+  desks.connectPlacement(() => ({
+    placement: (thing) => ("search" in thing && thing.search === "q-placed" ? placed : undefined),
+    things: () => [],
+    place: async () => ({ ok: true }),
+    tidy: async () => ({ ok: true }),
+    add: async () => ({ ok: true }),
+    remove: async () => ({ ok: true }),
+  }));
+  harness.desk = {
+    id: "desk-a",
+    pages: [],
+    pictures_dropped: false,
+    held: 0,
+    unreadable: 0,
+    assets: [],
+  };
+  try {
+    const older = settled({ id: "q-placed", at: NOW - 5 * 60_000 });
+    await mount([older]);
+    const at = (id: string) => {
+      const node = stop(id)?.closest<HTMLElement>(".svelte-flow__node");
+      if (!node) return null;
+      const position = new DOMMatrix(getComputedStyle(node).transform);
+      return { x: position.m41, y: position.m42 };
+    };
+    await expect.poll(() => at(d("noaa", "q-placed")), { timeout: 3000 }).toEqual(placed);
+    harness.searches = [
+      mapSearchWire({
+        id: "q-frother",
+        text: "milk frother reviews",
+        at: Date.now(),
+        list: [dest("moon", 0, { official: true })],
+      }),
+      older,
+    ];
+    emitNativeEvent("homeChanged", { profile: "profile-a", space: "space-a" });
+    await expect
+      .poll(() => stop("s:q-placed")?.getAttribute("aria-label"), { timeout: 3000 })
+      .toBe("how tides work, folded map. Open to unfold.");
+    expect(at("s:q-placed")).not.toEqual(placed);
+    stop("s:q-placed")!.click();
+    await expect.poll(() => at(d("noaa", "q-placed")), { timeout: 3000 }).toEqual(placed);
+  } finally {
+    desks.connectPlacement(undefined);
+  }
 });
 
 test("an older map folds to a chip under a newer search and unfolds when asked", async () => {

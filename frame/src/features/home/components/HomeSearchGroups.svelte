@@ -9,7 +9,7 @@
   import type { HomeSearchStage } from "../lib/search-stage";
   import type { HomeTop } from "../lib/context";
   import { choose } from "../lib/selection";
-  import { layout } from "../lib/layout";
+  import { layout, type HomeNode } from "../lib/layout";
   import LazyView from "$shared/ui/LazyView";
   const loadGroup = () => import("./HomeSearchGroup.svelte");
 
@@ -95,6 +95,7 @@
   const byId = $derived(
     new Map(Object.entries(laid.lanes).map(([entry, lane]) => [idFor(entry), lane])),
   );
+  const folded = (head: HomeNode | "" | undefined) => !!head && head.kind === "chip";
   const flip = (set: SvelteSet<string>, key: string) => {
     if (!set.delete(key)) set.add(key);
   };
@@ -192,7 +193,7 @@
               : {}),
             stops: laid.stops.filter((stop) => drawn.has(stop.node)).map((stop) => stop.id),
             draw: group,
-            draggable: !!(placement && thing && head),
+            draggable: !!(placement && thing && head) && !folded(head),
             place: async (x, y) =>
               placement && thing && head
                 ? placement.place([{ thing, x: x + head.box.x - box.x, y: y + head.box.y - box.y }])

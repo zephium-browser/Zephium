@@ -151,12 +151,16 @@
         newestAsked = -Infinity;
       }
       const first = arrivals.size === 0;
+      let arrived: string | null = null;
       for (const entry of entries) {
         if (arrivals.has(entry.id)) continue;
         const at = started.get(entry.id) ?? 0;
-        arrivals.set(entry.id, !first && at >= newestAsked ? Math.max(at, Date.now()) : at);
+        const fresh = !first && at >= newestAsked;
+        arrivals.set(entry.id, fresh ? Math.max(at, Date.now()) : at);
         newestAsked = Math.max(newestAsked, at);
+        if (fresh && entry.kind !== "address") arrived ??= entry.id;
       }
+      if (arrived) host.foldUnder(arrived, front);
       host.sweep((entry) => arrivals.get(entry.id) ?? 0, front);
     });
   });
