@@ -2636,37 +2636,51 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
     use std::sync::Arc;
     use zephium_map::{
         destinations::DestinationId,
-        glance::{glance_at, Glance},
+        glance::{glance_at, Date, DateFact, Fact, Glance},
         robots::Robots,
     };
-    struct Cache(u64);
+    struct Cache(u64, bool);
     impl DestinationCache for Cache {
         fn robots(&self, _: &str) -> Option<(u64, Robots)> {
             Some((self.0, Robots::unavailable(true)))
         }
         fn glance(&self, _: &DestinationId) -> Option<(u64, Glance)> {
-            Some((
-                self.0,
-                glance_at(
-                    &doc(
-                        "https://one.net",
-                        "<title>Cached</title><meta name=description content='Local text'>",
-                    ),
-                    self.0,
+            let mut glance = glance_at(
+                &doc(
+                    "https://one.net",
+                    "<title>Cached</title><meta name=description content='Local text'>",
                 ),
-            ))
+                self.0,
+            );
+            if self.1 {
+                glance.text = Some("Our site is reader-supported.".into());
+            }
+            let date = Date::parse("2024-02-01", DateFact::Updated, self.0).unwrap();
+            glance.facts.push(Fact::Date {
+                which: DateFact::Updated,
+                date,
+            });
+            Some((self.0, glance))
         }
         fn remember_robots(&self, _: &str, _: u64, _: &Robots) {}
         fn remember_glance(&self, _: &DestinationId, _: u64, _: &Glance) {}
     }
-    for age in [0, MEMO_TTL - 1, MEMO_TTL, 7 * MEMO_TTL - 1, 7 * MEMO_TTL] {
+    let at = 1_735_689_600;
+    for (age, disclosure) in [
+        (0, false),
+        (0, true),
+        (MEMO_TTL - 1, false),
+        (MEMO_TTL, false),
+        (7 * MEMO_TTL - 1, false),
+        (7 * MEMO_TTL, false),
+    ] {
         let cfg = Config {
             destinations: true,
-            now: 100 + age,
+            now: at + age,
             ..cfg()
         };
         let (mut session, start) = Session::start(cfg, "best walking routes").unwrap();
-        session.set_destination_cache(Some(Arc::new(Cache(100))));
+        session.set_destination_cache(Some(Arc::new(Cache(at, disclosure))));
         let effects = session.handle(Input::Results {
             id: start[1].id(),
             result: Ok(doc(ENGINE, RESULT)),
@@ -2679,13 +2693,23 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
                     ..
                 }
             )),
-            age < 7 * MEMO_TTL
+            !disclosure && age < 7 * MEMO_TTL
         );
         assert_eq!(
             effects.iter().any(|e| matches!(e, Effect::Fetch { .. })),
-            age >= MEMO_TTL
+            disclosure || age >= MEMO_TTL
         );
-        if age < MEMO_TTL {
+        for effect in &effects {
+            if let Effect::Emit {
+                event: MapEvent::Glance { glance, .. },
+                ..
+            } = effect
+            {
+                assert_eq!(glance.published.as_ref().unwrap().as_str(), "2024-02-01");
+                assert!(glance.facts.is_empty());
+            }
+        }
+        if !disclosure && age < MEMO_TTL {
             assert!(
                 matches!(effects.last(),Some(Effect::Emit{event:MapEvent::End{stats,..},..}) if stats.destination.glance_success==1)
             );

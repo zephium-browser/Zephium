@@ -15,10 +15,7 @@ use zephium_core::{
 
 use crate::SpaceView;
 
-pub use zephium_core::{
-    areas::AreaField as AreaFieldV1, capture::CaptureReading as CaptureReadingV1,
-    inbox::InboxCounts as InboxCountsV1,
-};
+pub use zephium_core::{areas::AreaField as AreaFieldV1, inbox::InboxCounts as InboxCountsV1};
 
 pub const MAX_SYSTEM_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_SYSTEM_PAGE_ROWS: usize = 100;
@@ -427,6 +424,44 @@ impl CaptureParseV1 {
             && valid_input(&self.text)
             && self.context.validate()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CaptureReadingV1 {
+    #[serde(flatten)]
+    pub reading: zephium_core::capture::CaptureReading,
+    pub area_name: Option<String>,
+    pub project_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LauncherUndoV1 {
+    Trashed,
+    Deferred { operation: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractItemsV1 {
+    pub text: String,
+    pub today: Date,
+}
+
+impl ExtractItemsV1 {
+    pub fn validate(&self) -> bool {
+        self.text.len() <= 16 * 1024
+            && !self
+                .text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ExtractedItemV1 {
+    pub title: String,
+    pub date: Option<Date>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

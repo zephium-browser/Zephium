@@ -591,10 +591,11 @@ impl Context<'_> {
                 let reading = sys
                     .capture_parse(&input, self.names(), vec![])
                     .map_err(err)?;
-                if !reading.ambiguities.is_empty() {
+                if !reading.reading.ambiguities.is_empty() {
                     return Ok(json!({"reading":reading}));
                 }
-                let draft = system::tasks::capture_draft(&reading, &input.context).map_err(err)?;
+                let draft =
+                    system::tasks::capture_draft(&reading.reading, &input.context).map_err(err)?;
                 let task = self.task_result(ResourceIntent::Create { draft })?;
                 Ok(json!({"task":task,"reading":reading}))
             }

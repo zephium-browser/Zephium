@@ -63,13 +63,8 @@ fn typed_facts_and_image_fallback() {
             json!({"@type":name,"author":{"name":"Grace"},"datePublished":"2024-12-31","dateModified":"2025-01-01"}),
         );
         assert_eq!(g.author.as_deref(), Some("Grace"));
-        assert!(g.facts.iter().any(|f| matches!(
-            f,
-            Fact::Date {
-                which: DateFact::Published,
-                ..
-            }
-        )));
+        assert_eq!(g.published.unwrap().as_str(), "2025-01-01");
+        assert!(!g.facts.iter().any(|f| matches!(f, Fact::Date { .. })));
         assert_eq!(g.kind, (name != "Book").then_some(Kind::Article));
     }
     let video = data(
@@ -200,7 +195,7 @@ fn dates_require_publication_or_modification_metadata() {
     ] {
         let g = glance_at(&doc(body), NOW);
         assert_eq!(g.published.unwrap().as_str(), "2024-12-12");
-        assert!(matches!(&g.facts[..], [Fact::Date { which: DateFact::Updated, .. }]));
+        assert!(g.facts.is_empty());
     }
 }
 
@@ -245,4 +240,39 @@ fn source_set_work_is_bounded_and_clipped_descriptors_never_supply_a_target() {
     let g = glance_at(&doc(head), NOW);
     assert_eq!(g.text.as_deref(), Some("Desk (guide)."));
     assert_eq!(g.picture.unwrap().path(), "/main");
+}
+
+#[test]
+fn review_cards_skip_disclosures_byline_and_promotional_copy() {
+    let boilerplate = [
+        "Gear Lab is reader-supported. When you purchase through links on our site, we may earn an affiliate commission.",
+        "We independently evaluate all of our recommendations. If you click on links we provide, we may receive compensation.",
+        "To receive the latest gear reviews and exclusive subscriber offers, sign up for our newsletter today.",
+        "This website uses cookies to remember your preferences and help us improve your experience.",
+        "Last updated November 18, 2024 by the consumer electronics writers and editors on our testing team.",
+        "By Jane Evans, senior editor for home electronics and a member of our independent testing team.",
+    ];
+    let lead = "By the end of our two-week test, the smaller drill had driven twice as many screws on a single charge.";
+    let paragraphs = boilerplate.map(|s| format!("<p>{s}</p>")).join("");
+    for text in [None, Some(lead), Some("The smaller drill lasted longer.")] {
+        let page = doc(&format!(
+            "<meta name='description' content='{}'><main>{paragraphs}<p>{}",
+            boilerplate[0],
+            text.unwrap_or("")
+        ));
+        assert_eq!(glance_at(&page, NOW).text.as_deref(), text);
+    }
+}
+
+#[test]
+fn newest_valid_article_date_across_sources_is_shown_once() {
+    for modified in ["2024-02-01", "2024-99-40", "tomorrow", "2025-02-01"] {
+        let page = doc(&format!(
+            r#"<meta property="article:modified_time" content="{modified}">
+            <script type="application/ld+json">{{"@type":"Article","datePublished":"2024-12-01"}}</script>"#
+        ));
+        let g = glance_at(&page, NOW);
+        assert_eq!(g.published.unwrap().as_str(), "2024-12-01");
+        assert!(g.facts.is_empty());
+    }
 }

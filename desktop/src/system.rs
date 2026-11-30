@@ -17,7 +17,10 @@ use zephium_app::{system::ProfileSystem, SharedStore};
 use zephium_core::{
     areas::FolderConnection,
     ids::{ProfileId, ResourceId, SpaceId},
-    resources::{ResourceCall, ResourceError, ResourceIntent, ResourceReply, ResourceResponse},
+    resources::{
+        ResourceCall, ResourceCommand, ResourceError, ResourceIntent, ResourceReply,
+        ResourceResponse,
+    },
     tasks::{SystemEvent, TaskDetail},
 };
 use zephium_ipc::{system::*, ItemsState, ProfileKindView, SpaceView};
@@ -48,6 +51,36 @@ struct Projection {
     last_regular: Option<Arc<Scope>>,
     topics: u8,
     badge: crate::taskbar_badge::Badge,
+    launcher_capture: Option<LauncherCapture>,
+}
+
+#[derive(Clone, Copy)]
+struct LauncherCapture {
+    profile: ProfileId,
+    task: ResourceId,
+    revision: i64,
+    session: u64,
+}
+
+impl LauncherCapture {
+    fn trash(
+        self,
+        profile: ProfileId,
+        task: ResourceId,
+        session: u64,
+    ) -> Result<ResourceCommand, ResourceError> {
+        if (self.profile, self.task, self.session) != (profile, task, session) {
+            return Err(ResourceError::NotFound);
+        }
+        Ok(ResourceCommand {
+            version: 1,
+            request_id: format!("launcher-undo-{task}"),
+            intent: ResourceIntent::Trash {
+                id: task.to_string(),
+                expected_revision: self.revision.to_string(),
+            },
+        })
+    }
 }
 
 struct Scope {
@@ -57,6 +90,34 @@ struct Scope {
 }
 
 impl SystemState {
+    pub(super) fn remember_capture(&self, profile: ProfileId, session: u64, reply: &ResourceReply) {
+        let ResourceResponse::Applied {
+            record,
+            applied_revision,
+            ..
+        } = &reply.response
+        else {
+            return;
+        };
+        if record.trashed
+            || &record.revision != applied_revision
+            || record.draft.kind() != zephium_core::resources::ResourceKind::Task
+        {
+            return;
+        }
+        if let (Some(task), Some(revision)) = (
+            ResourceId::parse(&record.id),
+            zephium_core::resources::revision(applied_revision),
+        ) {
+            self.inner.lock().unwrap().launcher_capture = Some(LauncherCapture {
+                profile,
+                task,
+                session,
+                revision,
+            });
+        }
+    }
+
     fn scope(&self) -> Option<Arc<Scope>> {
         self.inner.lock().unwrap().current.clone()
     }
@@ -147,6 +208,15 @@ fn area_topics(old: &[SpaceView], new: &[SpaceView]) -> u8 {
         return topic_bit(Areas) | topic_bit(Tasks) | topic_bit(Projects) | topic_bit(Inbox);
     }
     topic_bit(Areas)
+}
+
+pub(super) fn reminder_for_window(
+    target: &zephium_ipc::ReminderTarget,
+    owner: Option<(u64, ProfileId, SpaceId)>,
+) -> bool {
+    owner.is_some_and(|(window, profile, _)| {
+        profile == target.profile && window.to_string() == target.window_id
+    })
 }
 
 pub(super) fn requests_reminder(call: &ResourceCall) -> bool {
@@ -837,6 +907,124 @@ pub(super) async fn github_call(
     result.unwrap_or_else(|error| GithubReplyV1::Error { error })
 }
 
+pub(super) fn launcher_session(app: &AppHandle) -> Option<u64> {
+    u64::from_str_radix(
+        &app.try_state::<super::overlay::Overlay>()?
+            .snapshot()
+            .session_id,
+        16,
+    )
+    .ok()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn undo_launcher_capture(
+    caller: WebviewWindow,
+    expected_profile: String,
+    task: ResourceId,
+) -> Result<LauncherUndoV1, ResourceError> {
+    caller_scope(
+        &caller,
+        CallerPolicy::Panel,
+        "undo_launcher_capture",
+        &expected_profile,
+    )?;
+    let permit = permit()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        let scope = caller_scope(
+            &caller,
+            CallerPolicy::Panel,
+            "undo_launcher_capture",
+            &expected_profile,
+        )?;
+        let app = caller.app_handle();
+        if !crate::resource_close::touch(app, caller.label()) {
+            return Err(ResourceError::Unavailable);
+        }
+        let capture = app
+            .state::<SystemState>()
+            .inner
+            .lock()
+            .unwrap()
+            .launcher_capture
+            .ok_or(ResourceError::NotFound)?;
+        let session = launcher_session(app).ok_or(ResourceError::Unavailable)?;
+        let command = capture.trash(scope.profile, task, session)?;
+        let reservation = receipts::Reservation::new(
+            &app.state::<super::OperationLedger>(),
+            scope.profile,
+            &command.request_id,
+        )?;
+        let store = store().ok_or(ResourceError::Unavailable)?;
+        let system = ProfileSystem {
+            store: &store,
+            profile: scope.profile,
+        };
+        let response = system.admit(
+            command,
+            zephium_app::system::tasks::Authority::person(),
+            &[],
+        )?;
+        let mut reply = ResourceReply {
+            profile: Some(expected_profile),
+            response,
+        };
+        receipts::project_resource(Some(&reservation), &mut reply);
+        if let ResourceResponse::Applied { record, .. } = &reply.response {
+            let changed = super::ResourceChanged {
+                profile: scope.profile.to_string(),
+                kind: super::ResourceChangeKind::Task,
+                id: record.id.clone(),
+                revision: record.revision.clone(),
+            };
+            super::emit_to_privileged(app, MAIN_LABEL, "zephium:resource-changed", &changed);
+            invalidate(
+                app,
+                scope.profile,
+                &[
+                    SystemTopicV1::Tasks,
+                    SystemTopicV1::Areas,
+                    SystemTopicV1::Inbox,
+                ],
+            );
+        }
+        match reply.response {
+            ResourceResponse::Applied { .. } => Ok(LauncherUndoV1::Trashed),
+            ResourceResponse::Deferred { operation } => Ok(LauncherUndoV1::Deferred { operation }),
+            ResourceResponse::Error { error } => Err(error),
+            _ => Err(ResourceError::OutcomeUnknown),
+        }
+    })
+    .await
+    .map_err(|_| ResourceError::Unavailable)?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn extract_items(
+    caller: WebviewWindow,
+    expected_profile: String,
+    input: ExtractItemsV1,
+) -> Result<Vec<ExtractedItemV1>, ResourceError> {
+    caller_scope(
+        &caller,
+        CallerPolicy::Main,
+        "extract_items",
+        &expected_profile,
+    )?;
+    let _permit = permit()?;
+    let items = zephium_app::system::extract::extract_items(&input)?;
+    caller_scope(
+        &caller,
+        CallerPolicy::Main,
+        "extract_items",
+        &expected_profile,
+    )?;
+    Ok(items)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(super) async fn capture_parse(
@@ -1088,6 +1276,49 @@ mod tests {
         );
         assert_eq!(open(4.into(), None), Err(ResourceError::NotFound));
         assert_eq!(open(space, Some("malformed")), Err(ResourceError::Invalid));
+    }
+
+    #[test]
+    fn reminder_requires_the_frontmost_window_and_its_profile() {
+        let mut target = zephium_ipc::ReminderTarget {
+            profile: 2.into(),
+            task: 3.into(),
+            window_id: "5".into(),
+        };
+        let owner = Some((5, 2.into(), 1.into()));
+        assert!(reminder_for_window(&target, owner));
+        assert!(!reminder_for_window(&target, Some((6, 2.into(), 1.into()))));
+        assert!(!reminder_for_window(&target, Some((5, 4.into(), 1.into()))));
+        assert!(!reminder_for_window(&target, None));
+        target.window_id = "05".into();
+        assert!(!reminder_for_window(&target, owner));
+    }
+
+    #[test]
+    fn launcher_undo_binds_the_created_task_revision_and_profile() {
+        let capture = LauncherCapture {
+            profile: 1.into(),
+            task: 2.into(),
+            revision: 4,
+            session: 7,
+        };
+        assert!(matches!(
+            capture.trash(2.into(), 2.into(), 7),
+            Err(ResourceError::NotFound)
+        ));
+        assert!(matches!(
+            capture.trash(1.into(), 3.into(), 7),
+            Err(ResourceError::NotFound)
+        ));
+        assert!(matches!(
+            capture.trash(1.into(), 2.into(), 8),
+            Err(ResourceError::NotFound)
+        ));
+        let command = capture.trash(1.into(), 2.into(), 7).unwrap();
+        assert!(
+            matches!(&command.intent, ResourceIntent::Trash {id, expected_revision}
+            if id == &capture.task.to_string() && expected_revision == "4")
+        );
     }
 
     #[test]
