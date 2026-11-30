@@ -29,7 +29,7 @@
   import SessionOptions from "./SessionOptions.svelte";
   const loadPreviewItem = () => import("./TranscriptItem.svelte");
 
-  let { profile, space, area, agent, mode, onclose, onstarted }: SessionStartProps = $props();
+  let { profile, space, area, agent, text, mode, onclose, onstarted }: SessionStartProps = $props();
   const uid = $props.id();
   const noteKey = "zephium:agent-profile-note";
   let dialog: HTMLDialogElement;
@@ -510,6 +510,7 @@
             provider={provider?.provider.label}
             images={capabilities?.images ?? false}
             onsend={start}
+            initial={text}
             sendLabel={admitting ? m.agent_admitting() : m.agent_start()}
             canSend={startable && !confirmMode}
             allowEmpty

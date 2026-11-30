@@ -1,11 +1,11 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
-  import { DeskIcon } from "@hugeicons/core-free-icons";
-  import Icon from "$shared/ui/Icon";
+  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
   import { tabs } from "$domain/tabs";
   import { deskLabel, desks, type DeskNotice } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
+  import { deskLook } from "../lib/desk-look.svelte";
 
   let { onSelect }: { onSelect: (id: string) => void } = $props();
   const home = $derived(tabs.tabs().find((tab) => tab.home) ?? null);
@@ -41,6 +41,10 @@
   const agents = $derived(kept ? deskAgents.current : null);
   const away = $derived(!!agents?.elsewhere.length);
   const loadAway = () => import("./AgentAway.svelte");
+  const look = $derived.by(() => {
+    const desk = tabs.selectedDeskId();
+    return desk ? deskLook(tabs.profile()?.id, desk) : null;
+  });
 </script>
 
 <!-- The desk in front, as the rail draws it: its glyph shows it. -->
@@ -52,9 +56,10 @@
   aria-label={name}
   aria-current={home?.id === tabs.activeId() ? "page" : undefined}
   onclick={() => (home ? onSelect(home.id) : tabs.open())}
-  ><Icon
-    icon={DeskIcon}
-    size={16}
+  ><AreaGlyph
+    icon={look?.icon ?? null}
+    color={look?.color ?? 0}
+    tile={tileLetter(name)}
   />{#if agents && away}{#await loadAway() then { default: AgentAway }}<AgentAway
         {agents}
         rail

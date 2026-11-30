@@ -135,7 +135,7 @@
   import type { CanvasView, CanvasItem, CanvasPosition } from "../lib/canvas-model";
   import * as m from "$shared/i18n/messages";
   import type { DeskAgentNativeAskV1 } from "$shared/ipc/bindings";
-  import { sessions } from "$domain/sessions";
+  import { sessions, type SessionStartAsk } from "$domain/sessions";
   let {
     session,
     startAgent = false,
@@ -164,7 +164,7 @@
     onnewtab,
   }: {
     session: WorkEnvironmentSession;
-    startAgent?: boolean;
+    startAgent?: boolean | SessionStartAsk;
     onstarttaken?: () => void;
     /** A session whose working view opens over the desk, as a reveal from control asks. */
     openSession?: string | null;
@@ -1601,12 +1601,15 @@
     };
   }
   let agentSheet = $state<"start" | { session: string } | null>(null);
+  let startAsk = $state.raw<SessionStartAsk>({});
   const loadSessionStart = () => sessions.source!.loadStart();
   const loadSessionView = () => sessions.source!.loadView();
   $effect(() => {
     if (!aiEnabled) agentSheet = null;
     else if (startAgent && sessions.source) {
+      const asked = startAgent;
       untrack(() => {
+        startAsk = typeof asked === "object" ? asked : {};
         if (pane) closePane();
         if (takeover) endTakeover(true);
         lifted = null;
@@ -3055,6 +3058,8 @@
           profile={session.profile}
           space={session.space}
           area={null}
+          agent={startAsk.agent}
+          text={startAsk.text}
           mode="new"
           onclose={() => (agentSheet = null)}
           onstarted={(id) => (agentSheet = { session: id })}

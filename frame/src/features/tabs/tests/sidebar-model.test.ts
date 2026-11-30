@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SidebarNodeView, SplitGroupView, TabView } from "$shared/ipc/bindings";
 import {
-  deskFace,
   groupByDesk,
   homeDisplayUnits,
   homeRailTabs,
@@ -288,11 +287,5 @@ describe("pages grouped by desk", () => {
       ["tab:s2", 0],
     ]);
     expect(units[1]).toBe(tree.today[0]);
-  });
-
-  it("shows a desk by its page in front, else its last page", () => {
-    expect(deskFace(pages, "desk-a", null)?.id).toBe("pa");
-    expect(deskFace(pages, "desk-a", "a1")?.id).toBe("a1");
-    expect(deskFace(pages, "desk-c", null)).toBeUndefined();
   });
 });

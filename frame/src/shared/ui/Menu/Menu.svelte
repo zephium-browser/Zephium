@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { IconSvgElement } from "@hugeicons/svelte";
+  import type { Snippet as MarkSnippet } from "svelte";
   export type MenuEntry =
     | {
         kind: "item";
@@ -10,6 +11,8 @@
         site?: { image: ImageData | null; tone?: "dark" | "light" | "mid" };
         /** A mark shipped with the app, drawn in place of `icon`. */
         image?: string;
+        /** A mark the caller draws, such as a provider's, in place of `icon`. */
+        mark?: MarkSnippet;
         hint?: string;
         checked?: boolean;
         danger?: boolean;
@@ -87,7 +90,9 @@
 </script>
 
 {#snippet lead(entry: Extract<MenuEntry, { kind: "item" | "submenu" }>)}
-  {#if "image" in entry && entry.image}
+  {#if "mark" in entry && entry.mark}
+    <span class="ui-menu-icon" aria-hidden="true">{@render entry.mark()}</span>
+  {:else if "image" in entry && entry.image}
     <span class="ui-menu-icon" aria-hidden="true"
       ><img src={entry.image} width="16" height="16" alt="" draggable="false" /></span
     >

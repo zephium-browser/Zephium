@@ -1,13 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
-  import { DeskIcon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+  import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
-  import FavIcon from "$shared/ui/FavIcon";
+  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
   import { tabs } from "$domain/tabs";
-  import { favicons } from "$domain/favicons";
+  import { deskAgents } from "$domain/desk-agents";
   import { deskLabel, desks } from "$domain/desks";
-  import { deskFace } from "../lib/sidebar-model";
+  import { deskLook } from "../lib/desk-look.svelte";
 
   let {
     request,
@@ -20,8 +20,14 @@
   const OTHERS = 3;
   const kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
   const others = $derived(
-    kept ? desks.all.filter((desk) => desk.id !== tabs.selectedDeskId()).slice(0, OTHERS) : [],
+    kept
+      ? desks.all
+          .filter((desk) => desk.id !== tabs.selectedDeskId() && !desk.archived)
+          .slice(0, OTHERS)
+      : [],
   );
+  const waiting = (id: string) =>
+    !!deskAgents.current?.elsewhere.some((one) => one.desk === id && one.waiting > 0);
   const scope = $derived(JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]));
 
   let open = $state(false);
@@ -91,7 +97,7 @@
 
 <!-- The Space's other desks, a few by their glyph and the rest in the shelf. -->
 {#each others as desk (desk.id)}
-  {@const face = deskFace(tabs.tabs(), desk.id, tabs.activeId())}
+  {@const look = deskLook(tabs.profile()?.id, desk.id)}
   <li data-desk-drop={desk.id}>
     <button
       type="button"
@@ -100,11 +106,11 @@
       title={deskLabel(desk)}
       aria-label={deskLabel(desk)}
       onclick={() => show(desk.id)}
-      >{#if face}<FavIcon
-          image={favicons.image(face.icon)}
-          tone={favicons.tone(face.icon)}
-          size={16}
-        />{:else}<Icon icon={DeskIcon} size={16} />{/if}</button
+      ><AreaGlyph
+        icon={look.icon}
+        color={look.color}
+        tile={tileLetter(deskLabel(desk))}
+      />{#if waiting(desk.id)}<span class="waiting" aria-hidden="true"></span>{/if}</button
     >
   </li>
 {/each}
@@ -140,6 +146,16 @@
   </li>{/if}
 
 <style>
+  .waiting {
+    position: absolute;
+    inset-block-start: 7px;
+    inset-inline-end: 7px;
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
   .rail-shelf {
     position: fixed;
     inset: auto;

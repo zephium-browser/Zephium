@@ -8,14 +8,12 @@
     space,
     desk,
     onbring,
-    onnew,
   }: {
     profile: string;
     space: string;
     desk: string;
     /** Puts the desk in front, so the canvas can show what was asked for. */
     onbring: () => void;
-    onnew: () => void;
   } = $props();
 
   $effect(() => {
@@ -37,8 +35,5 @@
   seed={desk}
   onopen={async (objective) => {
     if (await deskRuns.open(objective)) onbring();
-  }}
-  onnew={async () => {
-    if (await deskRuns.release()) onnew();
   }}
 />

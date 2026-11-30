@@ -71,16 +71,14 @@ async function mount({
   if (!incognito) desks.follow(JSON.stringify(["profile-a", "space-a"]), "space-a");
   await page.viewport(420, 900);
   const tree = sidebarTree(tabs.sidebarNodes(), system ? tabs.tabs() : tabs.listedTabs());
-  const open = vi.fn();
   const screen = render(SidebarBody, {
     pinned: tree.pinned,
     today: tree.today,
     splitting: false,
     onSelect: () => {},
     system,
-    inbox: { current: false, open },
   });
-  return { screen, open };
+  return { screen };
 }
 
 const sentinels = (id: string) => document.querySelectorAll(`[data-zephium-tab-id="${id}"]`).length;
@@ -94,12 +92,16 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("with the system on: Space, Inbox, Desks, then each desk's pages and loose ones last", async () => {
-  const { open } = await mount();
-  await expect.element(page.getByRole("button", { name: "Kitchen, 1 page" })).toBeVisible();
+const LISBON_FOLD = "Hide the pages of Lisbon";
+
+test("with the system on: the area, Desks, each desk with its pages, then loose Pages", async () => {
+  await mount();
+  await expect
+    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
+    .toBeVisible();
   const order = [
     ...document.querySelectorAll<HTMLElement>(
-      ".space-chip, .inbox, #left-desks-title, .group-head button, [data-zephium-tab-id]",
+      ".space-chip, #left-desks-title, .desks .open, .fold, .pages-head, [data-zephium-tab-id]",
     ),
   ].map((node) =>
     node.matches("[data-zephium-tab-id]")
@@ -108,53 +110,79 @@ test("with the system on: Space, Inbox, Desks, then each desk's pages and loose 
   );
   expect(order).toEqual([
     "Areas: Personal",
-    "Inbox",
     "Desks",
     "tab:home",
-    "Lisbon, 2 pages",
+    LISBON_FOLD,
     "tab:a1",
     "tab:a2",
-    "Kitchen, 1 page",
+    "Kitchen",
+    "Show the pages of Kitchen",
     "tab:k1",
+    "Pages",
     "tab:loose",
   ]);
   for (const id of ["home", "a1", "a2", "k1", "loose"]) expect(sentinels(id)).toBe(1);
-  await page.getByRole("button", { name: "Inbox" }).click();
-  expect(open).toHaveBeenCalledOnce();
+  expect(document.querySelector(".inbox")).toBeNull();
 });
 
-test("with the system off the list is the browser's own: no Inbox, desks or groups", async () => {
+test("with the system off the list is the browser's own: no desks or groups", async () => {
   await mount({ system: false });
   await expect.element(page.getByRole("button", { name: "Weather", exact: true })).toBeVisible();
-  expect(document.querySelector(".inbox")).toBeNull();
-  expect(document.querySelector(".group-head")).toBeNull();
+  expect(document.querySelector(".pages-head")).toBeNull();
+  expect(document.querySelector(".fold")).toBeNull();
   expect(sentinels("k1")).toBe(0);
 });
 
-test("a private window shows its desk alone, with no Inbox, list of desks or groups", async () => {
+test("a private window shows its desk alone, with no list of desks or groups", async () => {
   await mount({ incognito: true, active: "home" });
   await expect.element(page.getByRole("button", { name: "Desk", exact: true })).toBeVisible();
-  expect(document.querySelector(".inbox")).toBeNull();
-  expect(document.querySelector(".group-head")).toBeNull();
+  expect(document.querySelector(".pages-head")).toBeNull();
   expect(page.getByRole("button", { name: "New desk" }).elements()).toHaveLength(0);
 });
 
 test("folding a desk keeps only its page in front, and its sentinels stay", async () => {
   await mount();
-  const head = page.getByRole("button", { name: "Lisbon, 2 pages" });
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`);
-  await head.click();
-  await expect.element(head).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: LISBON_FOLD }).click();
+  const fold = page.getByRole("button", { name: "Show the pages of Lisbon" });
+  await expect.element(fold).toHaveAttribute("aria-expanded", "false");
   await expect.poll(() => row("a2")?.checkVisibility()).toBe(false);
   expect(row("a1")?.checkVisibility()).toBe(true);
   expect(sentinels("a2")).toBe(1);
-  await head.click();
+  await fold.click();
   await expect.poll(() => row("a2")?.checkVisibility()).toBe(true);
 });
 
-test("Tab walks the Space row, Inbox, the desks, then the pages", async () => {
+test("another desk opens its pages from its count, and the arrows fold it too", async () => {
   await mount();
-  await expect.element(page.getByRole("button", { name: "Kitchen, 1 page" })).toBeVisible();
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`);
+  await page.getByRole("button", { name: "Show the pages of Kitchen" }).click();
+  await expect.poll(() => row("k1")?.checkVisibility()).toBe(true);
+  page.getByRole("button", { name: "Kitchen", exact: true }).element().focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => row("k1")?.checkVisibility()).toBe(false);
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => row("k1")?.checkVisibility()).toBe(true);
+});
+
+test("the arrows walk the rows: the desks, then their pages", async () => {
+  await mount();
+  await expect
+    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
+    .toBeVisible();
+  page.getByRole("button", { name: "Kitchen", exact: true }).element().focus();
+  await userEvent.keyboard("{ArrowUp}");
+  expect(document.activeElement?.textContent).toContain("Hotels");
+  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{ArrowDown}");
+  expect(document.activeElement?.textContent).toContain("Weather");
+});
+
+test("Tab walks the area row, the desk in front and its options, then its pages", async () => {
+  await mount();
+  await expect
+    .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
+    .toBeVisible();
   page.getByRole("button", { name: "Areas: Personal" }).element().focus();
   const reached: string[] = [];
   for (let step = 0; step < 6; step++) {
@@ -162,5 +190,13 @@ test("Tab walks the Space row, Inbox, the desks, then the pages", async () => {
     const focused = document.activeElement;
     reached.push(focused?.getAttribute("aria-label") ?? focused?.textContent?.trim() ?? "");
   }
-  expect(reached).toEqual(["Inbox", "New desk", "Lisbon", "Kitchen", "Lisbon, 2 pages", "Flights"]);
+  // The count is a pointer's way in; the arrows fold from the row itself.
+  expect(reached).toEqual([
+    "New desk",
+    "Lisbon",
+    "Options for Lisbon",
+    "Flights",
+    "Close Flights",
+    "Hotels",
+  ]);
 });

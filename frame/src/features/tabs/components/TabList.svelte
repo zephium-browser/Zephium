@@ -43,6 +43,7 @@
     selectionEscapeBlocked = false,
     desk,
     collapsed = false,
+    nested = false,
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
@@ -66,6 +67,8 @@
     desk?: string;
     /** The group is folded: only the page in front still shows. */
     collapsed?: boolean;
+    /** The pages of a desk, stepped in under its row. */
+    nested?: boolean;
   } = $props();
 
   const grouped = $derived(desk !== undefined);
@@ -270,6 +273,7 @@
   data-desk-drop={section === "today" ? desk : undefined}
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
+  data-nested={nested || undefined}
 >
   <ul
     bind:this={list}
@@ -378,6 +382,11 @@
   .tab-list {
     padding-inline: var(--sidebar-inset);
     padding-block: 2px;
+  }
+
+  .tab-list[data-nested] {
+    padding-block: 0;
+    padding-inline-start: calc(var(--sidebar-inset) + 14px);
   }
 
   /* The dock owns the band's inset, so its site row adds none of its own. */

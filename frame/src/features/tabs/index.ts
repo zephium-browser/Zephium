@@ -1,4 +1,5 @@
 export { default as SidebarBody } from "./components/SidebarBody.svelte";
+export { default as SpaceBar } from "./components/SpaceBar.svelte";
 export { default as TabList } from "./components/TabList.svelte";
 export { default as TabRail } from "./components/TabRail.svelte";
 export const loadTabCapacityState = () => import("./components/TabCapacityState.svelte");

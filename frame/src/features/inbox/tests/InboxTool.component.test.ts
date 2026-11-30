@@ -285,3 +285,37 @@ test("a tool asking to connect reads as one plain question, and one item needs n
     .element(page.getByRole("textbox", { name: "Answer several at once" }))
     .not.toBeInTheDocument();
 });
+
+test("at the head of Tasks only what waits on you shows, and nothing while none does", async () => {
+  shown = [
+    item({ live: "a" }, { title: "Run the tests?" }),
+    item(
+      { task: "t" },
+      {
+        kind: "capture",
+        source: { kind: "you" },
+        task: "t",
+        title: "Call the dentist",
+        options: [dismiss],
+      },
+    ),
+  ];
+  await page.viewport(400, 800);
+  session = new InboxSession(profile);
+  await session.start();
+  const screen = await render(InboxTool, { session, profile, embedded: true });
+  const headings = page.getByRole("heading", { level: 3 });
+  await expect.element(headings.first()).toHaveTextContent("Waiting on you 1");
+  expect(headings.elements()).toHaveLength(1);
+  await expect.element(page.getByText("Call the dentist")).not.toBeInTheDocument();
+  await screen.unmount();
+  session.dispose();
+
+  shown = [];
+  session = new InboxSession(profile);
+  await session.start();
+  render(InboxTool, { session, profile, embedded: true });
+  await expect.poll(() => calls.some((call) => call.kind === "page")).toBe(true);
+  expect(document.querySelector(".inbox")?.textContent?.trim()).toBe("");
+  expect(document.querySelector('[role="status"], [role="alert"]')).toBeNull();
+});

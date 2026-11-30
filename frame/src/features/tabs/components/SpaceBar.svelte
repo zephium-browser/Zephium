@@ -12,8 +12,16 @@
   import { SpaceFlow } from "../lib/space-flow.svelte";
 
   /** What the browser sets beside the plus: pinned extensions. */
-  let { extras, onOpenChange }: { extras?: Snippet; onOpenChange?: (open: boolean) => void } =
-    $props();
+  let {
+    extras,
+    inline = false,
+    onOpenChange,
+  }: {
+    extras?: Snippet;
+    /** In the head's row beside the window's controls: the chip alone, its panel over the column. */
+    inline?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  } = $props();
 
   // The switcher loads the first time the chip is approached or opened, and
   // stays, so reopening is the panel's motion alone.
@@ -81,7 +89,14 @@
   The first row under the head names the space the left side holds: the whole
   row opens the switcher, and the plus beside it opens a tab in it.
 -->
-<div class="space-bar" data-cascade data-under-panel style:--cascade={0} role="presentation">
+<div
+  class="space-bar"
+  data-inline={inline || undefined}
+  data-cascade
+  data-under-panel
+  style:--cascade={0}
+  role="presentation"
+>
   <button
     bind:this={chip}
     type="button"
@@ -107,17 +122,17 @@
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
-  <div class="space-end">
-    {@render extras?.()}
-    <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
-    {#if !tabs.homeOn()}<button
-        type="button"
-        class="space-new-tab"
-        title={m.new_tab()}
-        aria-label={m.new_tab()}
-        onclick={tabs.open}><Icon icon={Add01Icon} size={16} /></button
-      >{/if}
-  </div>
+  {#if !inline}<div class="space-end">
+      {@render extras?.()}
+      <!-- With a desk, a new page starts there: the desk's own row is the way to it. -->
+      {#if !tabs.homeOn()}<button
+          type="button"
+          class="space-new-tab"
+          title={m.new_tab()}
+          aria-label={m.new_tab()}
+          onclick={tabs.open}><Icon icon={Add01Icon} size={16} /></button
+        >{/if}
+    </div>{/if}
   <div
     bind:this={panel}
     class="ui-menu ui-disclosure-panel ui-popover space-panel sidebar-softens"
@@ -298,5 +313,29 @@
     .space-chevron {
       transition: none;
     }
+  }
+
+  /* In the head, the chip hugs its name and the panel hangs from the head
+     across the column's width. */
+  .space-bar[data-inline] {
+    position: static;
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 0;
+  }
+
+  .space-bar[data-inline] .space-chip {
+    flex: 0 1 auto;
+    gap: 7px;
+    height: 28px;
+    padding-inline: 6px 7px;
+    border-radius: var(--radius-control-compact);
+    color: var(--color-text);
+    font-size: var(--sidebar-row-text);
+  }
+
+  .space-bar[data-inline] .space-panel {
+    inset-block-start: calc(100% + 2px);
+    inset-inline: calc(var(--sidebar-inset) + 6px);
   }
 </style>

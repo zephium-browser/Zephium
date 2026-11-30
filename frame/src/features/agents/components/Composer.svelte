@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { agentIntent, type HandoffDraft } from "$domain/agent-sessions";
   import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
@@ -23,6 +23,7 @@
     settings,
     focusEditor = $bindable(),
     allowEmpty = false,
+    initial = "",
   }: {
     provider?: string;
     folder?: string;
@@ -40,10 +41,12 @@
     settings?: Snippet;
     focusEditor?: HTMLTextAreaElement;
     allowEmpty?: boolean;
+    /** Words that arrive already written. */
+    initial?: string;
   } = $props();
 
   const uid = $props.id();
-  let text = $state("");
+  let text = $state(untrack(() => initial));
   let attachments = $state.raw<AttachmentV1[]>([]);
   let menu = $state(false);
   let showingHandoff = $state(false);
@@ -176,6 +179,7 @@
       aria-label={m.agent_message()}
       placeholder={provider ? m.agent_message_placeholder({ provider }) : undefined}
       bind:this={focusEditor}
+      value={initial}
       oninput={(event) => (text = event.currentTarget.value)}
       onkeydown={keydown}></textarea>
   </div>

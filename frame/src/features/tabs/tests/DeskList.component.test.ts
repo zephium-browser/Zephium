@@ -49,9 +49,10 @@ async function mount(seeds?: Parameters<typeof deskScene>[0]) {
   column.style.cssText = "inline-size:260px";
   document.body.append(column);
   const screen = render(DeskList, { target: column, props: { onSelect, onclose } });
+  // Until the list is read the desk in front goes by its Space's name.
   await expect
-    .element(page.getByRole("button", { name: "Lisbon in March", exact: true }))
-    .toBeVisible();
+    .poll(() => !rows().includes("Personal") && rows().length)
+    .toBe(Math.min(seeds?.length ?? 6, 7));
   return { screen, onSelect, onclose };
 }
 
@@ -68,7 +69,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-test("the current desk leads, five rows show and the rest open in place", async () => {
+test("the current desk leads, every desk shows while few, and a desk opens in place", async () => {
   const { onSelect } = await mount();
   await expect
     .element(page.getByRole("button", { name: "standing desk under 400", exact: true }))
@@ -79,16 +80,51 @@ test("the current desk leads, five rows show and the rest open in place", async 
     "Kitchen",
     "typescript satisfies operator",
     "Taxes 2026",
-    "Show all desks",
+    "Desk",
   ]);
-  await page.getByRole("button", { name: "Show all desks", exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "Desk", exact: true })).toBeVisible();
-  expect(rows().at(-1)).toBe("Show fewer desks");
 
   await page.getByRole("button", { name: "Lisbon in March", exact: true }).click();
   expect(onSelect.mock.calls.map(([id]) => id)).toEqual(["home"]);
   await page.getByRole("button", { name: "Kitchen", exact: true }).click();
   await expect.poll(() => calls.filter((intent) => intent.kind === "open")).toHaveLength(1);
+});
+
+test("past seven desks the rest wait behind Show all", async () => {
+  await mount(
+    Array.from({ length: 9 }, (_, at) => ({ title: `Desk ${at + 1}`, ago: at * 60_000 })),
+  );
+  expect(rows()).toHaveLength(7);
+  expect(rows().at(-1)).toBe("Show all desks");
+  await page.getByRole("button", { name: "Show all desks", exact: true }).click();
+  await expect.poll(() => rows().at(-1)).toBe("Show fewer desks");
+  expect(rows()).toHaveLength(10);
+});
+
+test("a desk's options rename it, give it a look, and keep Archive for later", async () => {
+  await mount();
+  const kitchen = page.getByRole("button", { name: "Kitchen", exact: true });
+  await kitchen.hover();
+  await page.getByRole("button", { name: "Options for Kitchen" }).click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Archive/ }))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: /Glyph and color/ }).click();
+  const picker = page.getByRole("group", { name: "Glyph and color of Kitchen" });
+  await expect.element(picker).toBeVisible();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await expect.poll(() => picker.element().contains(document.activeElement)).toBe(true);
+  const glyph = () =>
+    kitchen.element().querySelector<HTMLElement>(".space-glyph")?.dataset.spaceHue ?? "";
+  const before = glyph();
+  const next = before === "3" ? "Color 5" : "Color 4";
+  await page.getByRole("radio", { name: next }).click();
+  await expect.poll(glyph).toBe(next === "Color 5" ? "4" : "3");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(picker).not.toBeInTheDocument();
+  await expect.element(kitchen).toHaveFocus();
+
+  await kitchen.dblClick();
+  await expect.element(page.getByRole("textbox", { name: "Name of this desk" })).toHaveFocus();
 });
 
 test("a rename shows the new name only once native has it, and a refusal keeps the old", async () => {

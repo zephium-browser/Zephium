@@ -3,7 +3,6 @@
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
   import HomeEntry from "./HomeEntry.svelte";
-  import InboxRow from "./InboxRow.svelte";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
@@ -11,7 +10,7 @@
   import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { ListMotion } from "$shared/lib/list-motion";
   import * as tabDrag from "$session/tab-drag.svelte";
   import { RowDrag } from "$session/row-drag.svelte";
@@ -34,7 +33,7 @@
     spaces = true,
     roomy = false,
     system = false,
-    inbox,
+    lead,
     deskRequest,
     onDeskClose,
     onDeskSelect,
@@ -50,9 +49,10 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
-    /** Desks and Inbox lead the rail; the page in front is listed wherever it belongs. */
+    /** Desks lead the rail; the page in front is listed wherever it belongs. */
     system?: boolean;
-    inbox?: { current: boolean; open: () => void };
+    /** Under the area: Tasks and Automations, as icons. */
+    lead?: Snippet;
     deskRequest?: { serial: number; create?: () => boolean } | null;
     onDeskClose?: (opened?: boolean) => void;
     onDeskSelect?: (id: string) => void;
@@ -232,7 +232,7 @@
 
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
-    {#if inbox}<InboxRow rail current={inbox.current} onopen={inbox.open} />{/if}
+    {@render lead?.()}
   </div>{/if}
 
 <div
@@ -368,6 +368,7 @@
   /* The expanded row with its label taken away: the same plate, corner, rim
      and fills, never a disc of its own, and square at the row's height. */
   :global(.rail-item) {
+    position: relative;
     display: grid;
     place-items: center;
     width: var(--row-sidebar);
@@ -397,7 +398,6 @@
 
   :global(.rail-item[aria-current="page"]) {
     background: var(--row-active);
-    box-shadow: var(--row-rim);
   }
 
   .rail-list > li {

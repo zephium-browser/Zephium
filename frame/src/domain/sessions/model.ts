@@ -43,11 +43,15 @@ export type SessionViewProps = {
   insetTop: number;
   onclose: () => void;
 };
+/** A start asked from outside the desk: the agent chosen and the words already written. */
+export type SessionStartAsk = { agent?: SessionAgent; text?: string };
 export type SessionStartProps = {
   profile: string;
   space: string;
   area: string | null;
   agent?: SessionAgent;
+  /** Words the person already wrote for the agent, set in its composer. */
+  text?: string;
   mode: "new" | "continue";
   onclose: () => void;
   onstarted: (session: string) => void;

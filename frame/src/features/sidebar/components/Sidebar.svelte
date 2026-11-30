@@ -33,11 +33,15 @@
     toolPanel,
     browserBody,
     dock,
+    area,
   }: {
     settingsNavigation: Snippet;
     toolPanel: Snippet<[tools.ToolKind]>;
-    browserBody: Snippet<[boolean]>;
+    /** The column's body: compact, and folded beside a tool's panel. */
+    browserBody: Snippet<[boolean, boolean]>;
     dock: Snippet<[boolean]>;
+    /** The area switcher, set in the head's row. */
+    area?: Snippet;
   } = $props();
   let settings = $derived(browserPage.currentPage() === "settings");
   let tool = $derived(tools.activeTool());
@@ -46,8 +50,12 @@
   // A tool in full keeps the column as Work does, as the rail beside it;
   // put away, the column stays put away.
   let railed = $derived(!fullColumnShown() && browserPage.toolPage() && !isHidden());
-  // A tool floats beside the column; it never turns the column into a rail.
-  let compact = $derived(!fullColumnShown() && (railed || isCompact()));
+  // A tool's panel folds the column to its icons and floats over what the column
+  // gave up, so the main view never moves for it.
+  let folded = $derived(
+    tool !== null && !railed && !isCompact() && !isHidden() && !fullColumnShown() && !settings,
+  );
+  let compact = $derived(!fullColumnShown() && (railed || isCompact() || folded));
   // Work's rail and Settings' sections want the column in view; a tool opened
   // while the column is put away comes out on the card instead.
   $effect(() => {
@@ -507,6 +515,7 @@
   style:--sidebar-width={`${width}px`}
   data-menu-material={IS_WINDOWS && !settings ? "opaque" : undefined}
   data-reshaping={reshaping}
+  data-folded={folded || undefined}
   data-sidebar-resize-settling={resizeSettling}
   data-header-fresh={headerFresh}
   data-pointer-in={pointerIn || attention.wanted()}
@@ -527,13 +536,13 @@
   }}
   class="browser-sidebar relative flex shrink-0 flex-col text-text select-none"
 >
-  {#if !navigating && !railed}<SidebarResizeHandle {width} disabled={reshaping} />{/if}
+  {#if !navigating && !railed && !folded}<SidebarResizeHandle {width} disabled={reshaping} />{/if}
   <!-- Settings runs the column's full height under the lights' row. -->
   {#if !settings}<SidebarHeader
       compact={headerCompact}
       ontoggle={toggleShape}
-      pageControls={!railed && !deskInFront}
-      search={!railed}
+      pageControls={!railed && !deskInFront && !folded}
+      {area}
       onexpand={chosenCompact ? () => setMode("default") : undefined}
     />{/if}
   <div
@@ -548,14 +557,14 @@
         </div>
       </div>
     {:else}{#key compact}<div class="sidebar-browser-column">
-          {@render browserBody(compact)}
+          {@render browserBody(compact, folded)}
           {@render dock(compact)}
         </div>{/key}{/if}
   </div>
 </aside>
 <!-- Tools float beside the column, over the main view, which never moves for them. -->
 {#if !settings}<ToolPanel
-    anchor={aside}
+    anchor={folded ? columns : aside}
     {away}
     columnWidth={width}
     overPage={browserPage.currentPage() === null && !!tabs.activeTab()?.url && !deskInFront}
@@ -563,6 +572,19 @@
   />{/if}
 
 <style>
+  .browser-sidebar {
+    --row-sidebar: 32px;
+    --sidebar-row-gap: 2px;
+    --dock-tile: 36px;
+  }
+
+  /* Folded beside a tool's panel: the column's own width stays with the
+     window, and its icons stand in the first 52px of it. */
+  .browser-sidebar[data-folded] > :global(header),
+  .browser-sidebar[data-folded] > .sidebar-columns {
+    inline-size: 52px;
+  }
+
   /* A panel open in the column (the space switcher, the tray on the address,
      the profile's stack) is the one thing to read: whatever it lies over
      steps back under it, and comes forward again when it closes. */

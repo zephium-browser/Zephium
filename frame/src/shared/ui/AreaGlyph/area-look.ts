@@ -49,3 +49,8 @@ export const AREA_COLORS = 10;
 
 /** The mark a person gave an area: one of the symbols, or an emoji. */
 export type AreaIcon = { kind: "symbol"; index: number } | { kind: "emoji"; text: string };
+
+/** The first letter of a name, as a tile carries it. */
+export function tileLetter(name: string | undefined): string {
+  return Array.from(name?.trim() ?? "")[0]?.toLocaleUpperCase() ?? "";
+}

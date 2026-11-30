@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import LazyView from "$shared/ui/LazyView";
   import EmptyLine from "$shared/ui/EmptyLine";
   import {
@@ -40,6 +40,7 @@
     onsearch,
     oninbox,
     onexpand,
+    lead,
   }: {
     model: TasksModel;
     /** Grown into the sheet over the main view: places beside the list, the task beside both. */
@@ -51,6 +52,8 @@
     oninbox: () => void;
     /** Asks the host to grow into the sheet, where the board and timeline live. */
     onexpand: () => void;
+    /** Above the list: what waits on the person, set by the page. */
+    lead?: Snippet;
   } = $props();
 
   $effect(() => watchToday());
@@ -219,6 +222,7 @@
     )
       return;
     if (detail?.contains(event.target as Node)) return;
+    if ((event.target as Element).closest?.("[data-tasks-lead]")) return;
     const action = actionOf(event, IS_MAC);
     if (action === null) return;
     const active = model.selection.active;
@@ -350,6 +354,9 @@
   {:else}
     {#if sheet}<TasksNav {model} {oninbox} />{/if}
     {#if showList}<div class="main">
+        {#if lead && !board && !timeline && !searching}<div class="lead" data-tasks-lead>
+            {@render lead()}
+          </div>{/if}
         {#if board}<LazyView
             loader={loadBoard}
             loadingLabel={m.panel_loading()}
@@ -415,6 +422,19 @@
     flex-direction: column;
     min-inline-size: 0;
     min-block-size: 0;
+  }
+
+  .lead {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    max-block-size: 40%;
+    min-block-size: 0;
+  }
+
+  .lead:has(:global(li)) {
+    padding-block: 10px 8px;
+    border-block-end: 1px solid var(--color-border);
   }
 
   .detail {
