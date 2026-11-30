@@ -4019,6 +4019,5 @@
   "tabs_container_indicator_help": "Choose how container tabs are marked in the sidebar.",
   "tabs_container_indicator_dots": "Dots",
   "tabs_container_indicator_lines": "Lines",
-  "tabs_container_indicator_halo": "Halo",
   "tabs_container_indicator_tint": "Tint"
 }

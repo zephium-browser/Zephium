@@ -255,7 +255,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         // How long a Today tab may sit unused before it closes into History.
         "tabs.archive" => matches!(value, "never" | "12h" | "1d" | "7d"),
         "tabs.close-button" => matches!(value, "hover" | "always"),
-        "tabs.container-indicator" => matches!(value, "dots" | "tint" | "lines" | "halo"),
+        "tabs.container-indicator" => matches!(value, "dots" | "tint" | "lines"),
         "tabs.after-close" => matches!(value, "next" | "previous" | "recent"),
         // A new tab in front at launch; everything restored stays in the sidebar.
         "tabs.startup" => matches!(value, "continue" | "new-tab" | "pages"),

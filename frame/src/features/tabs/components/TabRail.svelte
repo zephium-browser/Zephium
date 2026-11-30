@@ -307,13 +307,11 @@
     height: 16px;
   }
 
-  .rail-entry[data-container-indicator="dots"]::after,
-  .rail-entry[data-container-indicator="halo"]::after {
+  .rail-entry[data-container-indicator="dots"]::after {
     display: none;
   }
 
-  .rail-entry[data-container-indicator="dots"] .rail-mark::after,
-  .rail-entry[data-container-indicator="halo"] .rail-mark::after {
+  .rail-entry[data-container-indicator="dots"] .rail-mark::after {
     position: absolute;
     inset-inline-end: -3px;
     inset-block-end: -3px;
@@ -327,24 +325,10 @@
     pointer-events: none;
   }
 
-  .rail-entry[data-container-indicator="halo"] .rail-mark::after {
-    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
-      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
-  }
-
   .rail-entry[data-container-indicator="lines"]::after {
     width: 2px;
     height: 14px;
     border-radius: 3px;
-  }
-
-  .rail-entry[data-container-indicator="halo"]::after {
-    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
-      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
   }
 
   .rail-entry[data-container-indicator="tint"]::after {

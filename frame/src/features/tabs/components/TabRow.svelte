@@ -199,13 +199,11 @@
     height: 16px;
   }
 
-  .browse-tab[data-container-indicator="dots"]::after,
-  .browse-tab[data-container-indicator="halo"]::after {
+  .browse-tab[data-container-indicator="dots"]::after {
     display: none;
   }
 
-  .browse-tab[data-container-indicator="dots"] .tab-mark::after,
-  .browse-tab[data-container-indicator="halo"] .tab-mark::after {
+  .browse-tab[data-container-indicator="dots"] .tab-mark::after {
     position: absolute;
     inset-inline-end: -3px;
     inset-block-end: -3px;
@@ -219,24 +217,10 @@
     pointer-events: none;
   }
 
-  .browse-tab[data-container-indicator="halo"] .tab-mark::after {
-    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
-      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
-  }
-
   .browse-tab[data-container-indicator="lines"]::after {
     width: 2px;
     height: 18px;
     border-radius: 3px;
-  }
-
-  .browse-tab[data-container-indicator="halo"]::after {
-    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
-      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
   }
 
   .browse-tab[data-container-indicator="tint"]::after {
