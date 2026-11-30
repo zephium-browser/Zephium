@@ -470,6 +470,7 @@ pub enum TaskStoreCall {
 }
 
 pub enum SystemStoreCall {
+    Automation(Box<crate::automations::port::Operation>),
     Tasks(TaskStoreCall),
     ListAreas,
     DeskCount {
@@ -518,6 +519,11 @@ pub enum SystemStoreCall {
 impl SystemStoreCall {
     pub fn validate(&self) -> bool {
         match self {
+            Self::Automation(op) => match op.as_ref() {
+                crate::automations::port::Operation::User { call, .. } => call.valid(),
+                crate::automations::port::Operation::Finish { outcome, .. } => outcome.valid(),
+                _ => true,
+            },
             Self::Tasks(call) => match call {
                 TaskStoreCall::CommitGithub(c) => c.valid(),
                 TaskStoreCall::Receipt(cmd) => cmd.validate(),
@@ -586,6 +592,7 @@ pub enum InboxClose {
     Expired,
 }
 pub enum SystemStoreReply {
+    Automation(Box<crate::automations::port::Response>),
     AreaSessions(Vec<(crate::ids::SpaceId, String)>),
     Settlements(Vec<(String, bool)>),
     Resource(Box<crate::resources::ResourceResponse>),

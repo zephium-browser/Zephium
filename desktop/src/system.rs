@@ -1,7 +1,14 @@
+pub(crate) mod automations;
 mod github;
 pub(crate) mod receipts;
 mod workers;
 pub(super) use workers::{environment, profiles, retire, shutdown};
+pub(crate) fn clock_changed(app: &AppHandle) {
+    zephium_app::system::coordinator::wake();
+    if app.try_state::<SystemState>().is_some() {
+        workers::rescan(app, false);
+    }
+}
 
 use std::{
     io::{self, Write},
@@ -168,7 +175,7 @@ pub(super) fn follow(app: &AppHandle, items: &ItemsState) {
         return;
     }
     if !private {
-        workers::update_areas(&state, profile, &items.spaces);
+        workers::update_areas(app, &state, profile, &items.spaces);
     }
     if !same_profile {
         inner.topics = if private { 0 } else { ALL_TOPICS };
@@ -205,7 +212,11 @@ fn area_topics(old: &[SpaceView], new: &[SpaceView]) -> u8 {
         .iter()
         .any(|area| !new.iter().any(|next| next.id == area.id))
     {
-        return topic_bit(Areas) | topic_bit(Tasks) | topic_bit(Projects) | topic_bit(Inbox);
+        return topic_bit(Areas)
+            | topic_bit(Tasks)
+            | topic_bit(Projects)
+            | topic_bit(Inbox)
+            | topic_bit(Automations);
     }
     topic_bit(Areas)
 }
@@ -244,7 +255,7 @@ pub(super) fn ready(app: &AppHandle) {
     }
 }
 
-const ALL_TOPICS: u8 = (1 << 5) - 1;
+const ALL_TOPICS: u8 = (1 << 6) - 1;
 
 fn topic_bit(topic: SystemTopicV1) -> u8 {
     match topic {
@@ -253,6 +264,7 @@ fn topic_bit(topic: SystemTopicV1) -> u8 {
         SystemTopicV1::Areas => 4,
         SystemTopicV1::Inbox => 8,
         SystemTopicV1::Github => 16,
+        SystemTopicV1::Automations => 32,
     }
 }
 
@@ -302,10 +314,12 @@ pub(super) fn forward_events(app: &AppHandle) {
                     Notice::Tasks => &[SystemTopicV1::Tasks, SystemTopicV1::Inbox],
                     Notice::Domain(event) => event_topics(event),
                 };
-                if topics.contains(&SystemTopicV1::Tasks)
-                    && !topics.contains(&SystemTopicV1::Github)
-                {
-                    workers::changed(&app_events, profile);
+                if topics.contains(&SystemTopicV1::Tasks) {
+                    if topics.contains(&SystemTopicV1::Github) {
+                        workers::automation_changed(&app_events, profile);
+                    } else {
+                        workers::changed(&app_events, profile);
+                    }
                 }
                 invalidate(&app_events, profile, topics);
             }
@@ -313,14 +327,14 @@ pub(super) fn forward_events(app: &AppHandle) {
                 break;
             }
             events = bus.subscribe();
-            workers::rescan(&app_events);
+            workers::rescan(&app_events, true);
             refresh_badges(&app_events);
             if let Some(scope) = app_events.state::<SystemState>().scope() {
                 use SystemTopicV1::*;
                 invalidate(
                     &app_events,
                     scope.profile,
-                    &[Tasks, Projects, Areas, Inbox, Github],
+                    &[Tasks, Projects, Areas, Inbox, Github, Automations],
                 );
             }
         }
@@ -406,7 +420,7 @@ fn inbox_counts(app: &AppHandle, profile: ProfileId) -> Option<InboxCountsV1> {
 
 fn system_change(app: &AppHandle, profile: ProfileId, bits: u8) -> SystemChangedV1 {
     use SystemTopicV1::*;
-    let topics: Vec<_> = [Tasks, Projects, Areas, Inbox, Github]
+    let topics: Vec<_> = [Tasks, Projects, Areas, Inbox, Github, Automations]
         .into_iter()
         .filter(|topic| bits & topic_bit(*topic) != 0)
         .collect();

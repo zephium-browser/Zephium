@@ -639,6 +639,7 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM desk_pictures;
          DELETE FROM desk_pages;
          DELETE FROM desk_searches;
+         DELETE FROM automations;
          DELETE FROM work_environment_refs;
          DELETE FROM work_environments;
          DELETE FROM desk_fts;
@@ -877,6 +878,9 @@ mod tests {
         // Environment rows have no objective FK; scrub them explicitly before
         // their accounting singleton, including selected state and replay IDs.
         conn.execute("INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES ('00000000000000000000000007','00000000000000000000000008',1,1,?1,?1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automations(id,area,desk,revision,body,cursor_ms,baseline,digest) SELECT id,space_id,id,1,json_object('name',?1),0,?1,zeroblob(32) FROM work_environments", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automation_runs(id,automation,status,body) SELECT id,id,'done',json_object('summary',?1) FROM automations", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO automation_versions(automation,version,text) SELECT id,1,?1 FROM automations", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO work_environment_selection(space_id,environment_id) VALUES ('00000000000000000000000008','00000000000000000000000007')", []).unwrap();
         conn.execute("INSERT INTO work_environment_checkpoints(environment_id,expected_revision,digest,applied_revision) VALUES ('00000000000000000000000007',1,zeroblob(32),2)", []).unwrap();
         conn.execute("INSERT INTO work_environment_commands(command_id,digest,environment_id,revision,view_revision) VALUES ('00000000000000000000000009',zeroblob(32),'00000000000000000000000007',1,1)", []).unwrap();
@@ -1011,6 +1015,9 @@ mod tests {
             "agent_sessions",
             "app_link_sites",
             "areas",
+            "automation_runs",
+            "automation_versions",
+            "automations",
             "blocker_statistics",
             "bookmarks",
             "chats",
@@ -1113,6 +1120,9 @@ mod tests {
 
         for table in [
             "areas",
+            "automations",
+            "automation_runs",
+            "automation_versions",
             "task_activity",
             "task_activity_usage",
             "task_links",

@@ -79,6 +79,10 @@ pub struct Recommendation {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InboxReason {
+    AutomationRun {
+        automation: ResourceId,
+        run: ResourceId,
+    },
     ReviewFinished,
     GithubState {
         item: crate::github::GithubItem,

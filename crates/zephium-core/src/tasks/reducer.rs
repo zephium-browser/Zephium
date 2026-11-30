@@ -316,7 +316,7 @@ fn decision(
             repo: format!("{}/{}", item.owner, item.repo),
             author,
         },
-        InboxReason::ReviewFinished => InboxSource::System,
+        InboxReason::ReviewFinished | InboxReason::AutomationRun { .. } => InboxSource::System,
     };
     let untrusted = matches!(source, InboxSource::GitHub { .. });
     TaskEffect::CreateInbox(Box::new(InboxDraft {

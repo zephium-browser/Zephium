@@ -124,7 +124,9 @@ pub fn install(app: &tauri::AppHandle, _window: &tauri::WebviewWindow) {
     };
     power();
     let power = RcBlock::new(move |_: NonNull<NSNotification>| power());
-    let clock = RcBlock::new(|_: NonNull<NSNotification>| zephium_app::system::coordinator::wake());
+    let clock_app = app.clone();
+    let clock =
+        RcBlock::new(move |_: NonNull<NSNotification>| crate::system::clock_changed(&clock_app));
     unsafe {
         for name in [
             NSSystemClockDidChangeNotification,
@@ -196,7 +198,10 @@ mod windows_presence {
     use std::sync::OnceLock;
 
     use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+    use windows::Win32::System::Power::{
+        GetSystemPowerStatus, RegisterPowerSettingNotification, POWERBROADCAST_SETTING,
+        SYSTEM_POWER_STATUS,
+    };
     use windows::Win32::System::RemoteDesktop::{
         WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
@@ -232,7 +237,9 @@ mod windows_presence {
         match message {
             windows::Win32::UI::WindowsAndMessaging::WM_TIMECHANGE
             | windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
-                zephium_app::system::coordinator::wake()
+                if let Some(app) = APP.get() {
+                    crate::system::clock_changed(app)
+                }
             }
             WM_POWERBROADCAST => match u32::try_from(wparam.0).unwrap_or(0) {
                 PBT_APMSUSPEND => away(ASLEEP, true),
@@ -301,6 +308,10 @@ mod windows_presence {
                 &GUID_POWER_SAVING_STATUS,
                 DEVICE_NOTIFY_WINDOW_HANDLE,
             );
+            let mut power = SYSTEM_POWER_STATUS::default();
+            if GetSystemPowerStatus(&mut power).is_ok() {
+                crate::system::environment(app, |env| env.low_power = power.SystemStatusFlag == 1);
+            }
             let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             let _ = RegisterPowerSettingNotification(
                 HANDLE(hwnd.0),

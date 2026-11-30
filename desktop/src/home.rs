@@ -1121,17 +1121,18 @@ pub(crate) fn install(
     shell: &Handle,
     routes: zephium_public_fetch::RouteSource,
 ) -> bool {
-    let reader = Some(zephium_public_fetch::PublicReader::new(
+    let reader = zephium_public_fetch::PublicReader::new(
         zephium_public_fetch::ReaderLimits::default(),
         routes,
-    ));
+    );
+    app.manage(reader.clone());
     let dispatch_shell = shell.clone();
     let emit_app = app.clone();
     let host = Host::new(
         Arc::new(move |command| dispatch_shell.dispatch(command)),
         Arc::new(move |event, payload| emit_to_privileged(&emit_app, MAIN_LABEL, event, payload)),
         tauri::async_runtime::handle().inner().clone(),
-        reader,
+        Some(reader),
     );
     let store = app
         .try_state::<StartupStore>()

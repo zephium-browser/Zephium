@@ -23,6 +23,7 @@ pub mod map_cache;
 mod store_lock;
 pub use store_lock::StoreOpenError;
 mod areas;
+mod automations;
 pub mod github;
 mod history;
 mod inbox;

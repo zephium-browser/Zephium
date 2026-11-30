@@ -9,6 +9,7 @@ use zephium_core::{
 
 pub(crate) mod area_stops;
 pub mod areas;
+pub mod automations;
 mod capture;
 pub mod coordinator;
 pub mod events;
