@@ -42,6 +42,46 @@ fn strips_terminal_controls_and_counts_wide_characters() {
 }
 
 #[test]
+fn desk_help_and_output_describe_the_focused_task() {
+    use clap::CommandFactory;
+
+    let mut cli = crate::args::Cli::command();
+    let desk = cli.find_subcommand_mut("desk").unwrap();
+    assert!(desk
+        .render_long_help()
+        .to_string()
+        .contains("Show what's on the desk and focus a task"));
+    assert!(desk
+        .find_subcommand_mut("focus")
+        .unwrap()
+        .render_long_help()
+        .to_string()
+        .contains("Focus a task on the desk"));
+
+    let human = Human {
+        width: 80,
+        color: false,
+        today: "2026-11-29".parse().unwrap(),
+        now: "2026-11-29T12:00:00Z".parse().unwrap(),
+    };
+    let result = json!({"space":"Studio","stage":{"id":"7K2Q","title":"Draft"}});
+    let mut out = Vec::new();
+    human.render("desk.read", &result, &mut out).unwrap();
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .starts_with("Desk · Studio\nFocused task  7K2Q  Draft\n"));
+
+    let mut out = Vec::new();
+    human
+        .render("desk.focus", &json!({"ok":true}), &mut out)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "✓ Focused task on the desk\n"
+    );
+}
+
+#[test]
 fn ids_remain_distinct_for_ulids_created_at_the_same_time() {
     let result = json!([
         {"id":"01J0123456XYZ123456789ABCD"},

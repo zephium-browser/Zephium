@@ -74,7 +74,7 @@ catalog! {
     AreasList,"areas.list","areas_list",Read,[TasksRead],Empty => Vec<Area>,"List areas in this profile.";
     SpacesList,"spaces.list","spaces_list",Read,[TasksRead],Empty => Vec<Area>,"List areas in this profile.";
     ProjectsList,"projects.list","projects_list",Read,[TasksRead],ListProjects => Vec<Project>,"List projects, optionally in one area.";
-    DeskRead,"desk.read","desk_read",Read,[DeskRead],SelectSpace => Desk,"Read a desk and its staged task.";
+    DeskRead,"desk.read","desk_read",Read,[DeskRead],SelectSpace => Desk,"Read a desk and its focused task.";
     TasksList,"tasks.list","tasks_list",Read,[TasksRead],ListTasks => TaskList,"List tasks matching the filters.";
     TasksRead,"tasks.read","tasks_read",Read,[TasksRead],ByTask => TaskDetail,"Read a task and its related items.";
     NotesList,"notes.list","notes_list",Read,[NotesRead],ListNotes => NoteList,"List notes, optionally for a task.";
@@ -96,7 +96,7 @@ catalog! {
     TasksLink,"tasks.link","tasks_link",Write,[TasksWrite],LinkTask => OkResult,"Attach a link to a task.";
     NotesCreate,"notes.create","notes_create",Write,[NotesWrite],CreateNote => Note,"Create a note.";
     NotesAppend,"notes.append","notes_append",Write,[NotesWrite],AppendNote => Note,"Append text to a note.";
-    DeskFocus,"desk.focus","desk_focus",Write,[DeskWrite],ByTask => OkResult,"Put a task on stage.";
+    DeskFocus,"desk.focus","desk_focus",Write,[DeskWrite],ByTask => OkResult,"Focus a task on the desk.";
     DeskAdd,"desk.add","desk_add",Write,[DeskWrite],DeskAdd => IdResult,"Add a page, note or checklist to the desk.";
     TabsOpen,"tabs.open","tabs_open",Write,[TabsWrite],OpenTab => Tab,"Open a tab.";
     TabsFocus,"tabs.focus","tabs_focus",Write,[TabsWrite],ByTab => OkResult,"Focus a tab.";

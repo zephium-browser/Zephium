@@ -8,7 +8,7 @@ pub const VERSION: &str = match option_env!("ZEPHIUM_CLI_VERSION") {
 };
 
 #[derive(Parser)]
-#[command(version = VERSION, about = "Your Zephium browser and desk")]
+#[command(version = VERSION, about = "Command line for Zephium, a native Rust browser")]
 pub struct Cli {
     /// Print the result as JSON
     #[arg(long, global = true)]
@@ -77,7 +77,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<NoteCommand>,
     },
-    /// See what's on the desk and change the task on stage
+    /// Show what's on the desk and focus a task
     Desk {
         #[command(subcommand)]
         command: Option<DeskCommand>,
@@ -275,9 +275,9 @@ pub enum NoteCommand {
 
 #[derive(Subcommand)]
 pub enum DeskCommand {
-    /// Show the stage, cards and things
+    /// Show the focused task, cards and items on the desk
     Show,
-    /// Put a task on stage
+    /// Focus a task on the desk
     Focus { task: String },
     /// Add something to the desk
     Add {
