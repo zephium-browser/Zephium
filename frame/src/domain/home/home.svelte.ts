@@ -148,6 +148,8 @@ export const matches = (profile: string, space: string, desk: string | null) =>
 /** The first answer for this scope has come back. */
 export const ready = () => feed.scope !== null && (mapsAdmitted || !wantsMaps());
 
+export const mapFor = (search: string) =>
+  feed.searches.find((entry) => entry.id === search)?.map?.id;
 export const deskId = () => feed.desk?.id ?? null;
 /** Whether Home still shows the scope and desk it showed when asked. */
 export function watchScope(): () => boolean {
@@ -243,5 +245,6 @@ export function foldInside(search: string, entry: string) {
   unfolded.delete(`${search}/${entry}`);
 }
 
+export const retryResults = (search: string) => run(commands.homeRetryResults(search));
 export const openResults = (search: string) => run(commands.homeOpenResults(search));
 export const forget = (search: string) => run(commands.homeForgetSearch(search));

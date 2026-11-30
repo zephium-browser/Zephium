@@ -213,7 +213,7 @@ pub struct SiteInputs<'a> {
 }
 
 pub const MAX_WALL_TEXT_BYTES: usize = 2048;
-pub(crate) fn challenge(doc: &Doc) -> bool {
+pub fn challenge(doc: &Doc) -> bool {
     let hit = |s: &str| {
         let lower = s.to_ascii_lowercase();
         CHALLENGE.iter().any(|p| lower.contains(p))

@@ -1,0 +1,181 @@
+const doc = document;
+const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+const one = Element.prototype.querySelector;
+const all = Document.prototype.querySelectorAll;
+const findOne = Document.prototype.querySelector;
+const many = Element.prototype.querySelectorAll;
+const nearest = Element.prototype.closest;
+const attr = Element.prototype.getAttribute;
+const currentSrc = get(HTMLImageElement.prototype, "currentSrc");
+const item = NodeList.prototype.item;
+const first = get(Node.prototype, "firstChild");
+const next = get(Node.prototype, "nextSibling");
+const parent = get(Node.prototype, "parentNode");
+const kind = get(Node.prototype, "nodeType");
+const substring = CharacterData.prototype.substringData;
+const test = RegExp.prototype.exec;
+const select = (el, selector) => el && apply(one, el, [selector]);
+const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
+const within = (el, selector) => apply(nearest, el, [selector]);
+const excluded =
+  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
+const escape = (value) => {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    out +=
+      c === "&"
+        ? "&amp;"
+        : c === '"'
+          ? "&quot;"
+          : c === "<"
+            ? "&lt;"
+            : c === ">"
+              ? "&gt;"
+              : c;
+  }
+  return out;
+};
+function words(root, limit) {
+  let out = "",
+    node = root;
+  for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
+    const type = apply(kind, node, []);
+    if (type === 3) out += apply(substring, node, [0, limit - out.length]);
+    if (
+      type === 1 &&
+      !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
+    ) {
+      const child = apply(first, node, []);
+      if (child) {
+        node = child;
+        continue;
+      }
+    }
+    while (node !== root && !apply(next, node, []))
+      node = apply(parent, node, []);
+    node = node === root ? null : apply(next, node, []);
+  }
+  return out;
+}
+const layouts = {
+  google: {
+    hits: '#rso a[href] h3,#search a[href] h3,#search a[href] [role="heading"][aria-level="3"]',
+    card: ".g,.MjjYud,.Gx5Zad,.tF2Cxc,.Ww4FFb,.ezO2md,[data-snhf]",
+    snippet: ".VwiC3b,.IsZvec,[data-sncf],.aCOpRe",
+    site: ".VuuXrf,.notranslate span",
+    icon: '.XNo5Ab img,.eqA2re img,.notranslate img,a img[src^="data:image/"],a img',
+  },
+  bing: {
+    hits: "#b_results .b_algo h2 a[href]",
+    card: ".b_algo",
+    snippet: ".b_caption p,.b_snippet",
+    site: ".tptt",
+    icon: ".b_tpcn img,.b_favicon img,img.b_circleImage",
+  },
+  brave: {
+    hits: '.snippet[data-type="web"] a.heading-serpresult,.snippet[data-type="web"] a.l1,.snippet[data-type="web"] a:has(.search-snippet-title)',
+    card: ".snippet",
+    snippet: ".snippet-description,.snippet-content .content,.snippet-content",
+    site: ".site-name-content .desktop-small-semibold,.site-name",
+    icon: '.site-wrapper img,.favicon img,img.favicon,img[src*="imgs.search.brave.com"]',
+  },
+  duckduckgo: {
+    hits: '[data-testid="result"] h2 a[href],.result:not(.result--ad) a.result__a',
+    card: "article,.result",
+    snippet: '[data-result="snippet"],[data-testid="result-snippet"],.result__snippet',
+    site: '[data-testid="result-extras-sitename"],[data-testid="result-extras-url-link"] span',
+    icon: 'img[src*="icons.duckduckgo.com"],img[data-src*="icons.duckduckgo.com"],.result__icon img,[data-testid*="favicon"] img',
+  },
+};
+function results(engine) {
+  const find = (selector) => apply(findOne, doc, [selector]);
+  const wall = find(
+    'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/api2/bframe"],iframe[src*="hcaptcha.com/captcha"]',
+  );
+  if (wall && !within(wall, '[hidden],[aria-hidden="true"]'))
+    return "0<main><p>captcha</p></main>";
+  const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
+  if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
+    const message = words(modal, 2048);
+    if (
+      apply(
+        test,
+        /captcha|verify (?:you are|you're) human|before you continue|accept all|consent/i,
+        [message],
+      )
+    )
+      return "0<main><p>" + escape(message) + "</p></main>";
+  }
+  const layout = layouts[engine];
+  const hits = apply(all, doc, [layout.hits]);
+  let html = "<main>",
+    kept = 0;
+  for (let i = 0; i < 80 && kept < 20; i++) {
+    const hit = apply(item, hits, [i]);
+    if (!hit) break;
+    if (within(hit, excluded)) continue;
+    const link = within(hit, "a[href]");
+    const card = within(hit, layout.card) || link;
+    if (
+      !link ||
+      select(card, ".b_adSlug,.ad-label,[data-text-ad],[data-ad-client]")
+    )
+      continue;
+    const heading =
+      engine === "brave"
+        ? select(link, ".search-snippet-title,.title,h2,h3") || link
+        : hit;
+    const title = words(heading, 300),
+      href = attribute(link, "href");
+    if (!title || !href || href.length > 2048) continue;
+    const img = select(card, layout.icon);
+    const icon = attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src");
+    const site = words(select(card, layout.site), 100);
+    let article =
+      '<article><h2><a href="' +
+      escape(href) +
+      '" data-result-site="' +
+      escape(site) +
+      '" data-result-icon="' +
+      (icon.length <= 16384 ? escape(icon) : "invalid:") +
+      '">' +
+      escape(title) +
+      "</a></h2>";
+    article += "<p>" + escape(words(select(card, layout.snippet), 1024)) + "</p>";
+    const sub = apply(many, card, [
+      '.sitelinks a[href],.b_vlist2 a[href],.b_deep a[href],table a[href],[data-testid*="sitelink"] a[href],.deep-results a[href]',
+    ]);
+    for (let j = 0; j < 8; j++) {
+      const a = apply(item, sub, [j]);
+      if (!a) break;
+      const url = attribute(a, "href");
+      if (url && url.length <= 2048 && !within(a, excluded))
+        article +=
+          '<a href="' + escape(url) + '">' + escape(words(a, 200)) + "</a>";
+    }
+    // UTF-8 needs at most three bytes per UTF-16 unit.
+    if (html.length + article.length > 650000) break;
+    html += article + "</article>";
+    kept++;
+  }
+  if (!kept) {
+    const challenge = find(
+      'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',
+    );
+    if (challenge) html += "<p>captcha</p>";
+    const status =
+      find('.b_no,#topstuff,#no-results,.no-results,[role="dialog"],main h1') ||
+      find("main,body");
+    html += "<p>" + escape(words(status, 2048)) + "</p>";
+    html += "<p>" + escape(words(find("title"), 300)) + "</p>";
+  }
+  const offset = engine === "duckduckgo" && find('form input[name="s"]');
+  const value = attribute(offset, "value");
+  if (value && value.length <= 3)
+    html +=
+      '<form><input type="hidden" name="s" value="' +
+      escape(value) +
+      '"></form>';
+  return "0" + html + "</main>";
+}

@@ -117,6 +117,22 @@ export default defineConfig({
               new URL("../crates/zephium-agentic/assets/work-human-wall-v1.js", import.meta.url),
               "utf8",
             ),
+            resultExtractor: readFileSync(
+              new URL("../crates/zephium-engine/src/host/results_snapshot.js", import.meta.url),
+              "utf8",
+            ),
+            searchFixtures: Object.fromEntries(
+              ["google", "bing", "brave", "duckduckgo"].map((engine) => [
+                engine,
+                readFileSync(
+                  new URL(
+                    `../crates/zephium-agentic/src/provider_transport/decision/fixtures/search/${engine}.html`,
+                    import.meta.url,
+                  ),
+                  "utf8",
+                ),
+              ]),
+            ),
             contentStyleSource: readFileSync(
               new URL("../crates/zephium-engine/src/host/content_style.js", import.meta.url),
               "utf8",

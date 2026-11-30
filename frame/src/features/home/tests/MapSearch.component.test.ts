@@ -38,10 +38,12 @@ vi.mock("$shared/ipc/bindings", async () => {
       ({ ...snapshot(harness.searches as never), desk: harness.desk }) as never,
     homeOpenTarget: call("open"),
     homeOpenResults: call("results"),
+    homeRetryResults: call("retryResults"),
     homeFocusSearch: call("focus"),
     homeForgetSearch: call("forget"),
     homeOpenTargetBehind: call("behind"),
     homeMapRead: call("read"),
+    homeMapGlance: call("glance", null),
     homeMapReadingImage: call("image", null),
     homeKeepDestination: call("keep", { kind: "applied" }),
   });
@@ -144,6 +146,10 @@ test("a map still reading says so and a failed one offers its way on", async () 
   expect(button).toBeDefined();
   button!.click();
   await expect.poll(() => named("results").length).toBe(1);
+  root.querySelectorAll<HTMLButtonElement>("button").forEach((button) => {
+    if (button.textContent?.trim() === "Retry") button.click();
+  });
+  await expect.poll(() => named("retryResults").length).toBe(1);
 });
 
 test("the card waits for the pointer to rest, then follows it across", async () => {
@@ -159,6 +165,14 @@ test("the card waits for the pointer to rest, then follows it across", async () 
     .toBe("About Tides explained");
   await userEvent.hover(document.body, { position: { x: 4, y: 880 } });
   await expect.poll(card, { timeout: 1000 }).toBeNull();
+});
+
+test("resting on a deferred result reads its glance without opening Quick look", async () => {
+  await mount([settled()]);
+  await userEvent.hover(stop(d("reddit"))!);
+  await expect.poll(() => named("glance")).toEqual([["glance", "q-tides", "reddit"]]);
+  expect(named("read")).toHaveLength(0);
+  expect(dialog()).toBeNull();
 });
 
 test("Space opens a quick look of the reading and closes it again; Enter opens the page", async () => {

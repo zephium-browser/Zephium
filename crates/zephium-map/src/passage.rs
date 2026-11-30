@@ -725,6 +725,7 @@ fn featured_excerpts_obey_the_same_task_qualifiers_as_articles() {
     let url = url::Url::parse("https://example.com/guide").unwrap();
     let key = crate::PageKey::from_url(&url).unwrap();
     let result = Organic {
+        brand: Default::default(),
         key: key.clone(),
         url,
         title: "Loom guide".into(),

@@ -560,6 +560,9 @@ impl Host {
             media::spawn(self, map, media, ledger, job);
         }
         if let Some((ledger, line)) = ended {
+            (self.dispatch)(Command::Home(Box::new(HomeCommand::ResultsFinished {
+                map,
+            })));
             ledger.ended(line, &self.log);
         }
     }
@@ -713,7 +716,7 @@ impl HomeMaps for HostPort {
         let ledger = Arc::new(Ledger::default());
         let job = media
             .as_ref()
-            .and_then(|media| media::restored_icons(media, &mut folded, &ledger, start.profile));
+            .and_then(|media| media::restored_icons(media, &mut folded, &ledger));
         self.0.maps().insert(
             start.map,
             LiveMap {
@@ -739,6 +742,30 @@ impl HomeMaps for HostPort {
             .maps()
             .get(&map)
             .is_some_and(|live| live.driver.is_some())
+    }
+
+    fn results_state(&self, map: MapId) -> zephium_app::home::ResultsState {
+        use zephium_app::home::ResultsState;
+        match self
+            .0
+            .maps()
+            .get(&map)
+            .and_then(|live| live.folded.end.as_ref())
+        {
+            Some(MapChange::End {
+                outcome:
+                    wire::MapOutcome::Failed {
+                        failure: wire::MapFailure::Challenge | wire::MapFailure::Consent,
+                    },
+                ..
+            }) => ResultsState::NeedsPerson,
+            Some(MapChange::End {
+                outcome: wire::MapOutcome::Failed { .. },
+                ..
+            }) => ResultsState::Failed,
+            Some(MapChange::End { .. }) => ResultsState::Finished,
+            _ => ResultsState::Reading,
+        }
     }
 
     fn forget(&self, map: MapId) {
@@ -1729,6 +1756,24 @@ pub(crate) fn home_open_results(
         "home_open_results",
         &search,
         |search| HomeCommand::OpenResults { search },
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn home_retry_results(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    shell: State<'_, Handle>,
+    search: String,
+) -> zephium_ipc::OperationAdmission {
+    home_intent(
+        &caller,
+        &app,
+        &shell,
+        "home_retry_results",
+        &search,
+        |search| HomeCommand::RetryResults { search },
     )
 }
 

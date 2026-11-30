@@ -273,3 +273,19 @@ fn author_metadata_alone_cannot_make_a_page_readable() {
         assert!(reading(&doc).is_none());
     }
 }
+
+#[test]
+fn short_pages_still_supply_the_quick_look_glance() {
+    let source = b"<title>Field guide</title><meta name='description' content='A short description of the field guide.'>";
+    let doc = Doc::from_html(
+        &Url::parse("https://journal.example.com/guide").unwrap(),
+        source,
+        None,
+        DocLimits::ARTICLE,
+    )
+    .unwrap();
+    let (article, glance) = zephium_map::reading::reading_with_glance(&doc).unwrap();
+    assert!(article.is_none());
+    assert_eq!(glance.title.as_deref(), Some("Field guide"));
+    assert!(glance.has_content());
+}

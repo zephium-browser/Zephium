@@ -78,7 +78,6 @@ export class MapHost {
   }
 
   private send(event: CardEvent) {
-    const before = shownNode(this.card);
     this.card = step(this.card, event, performance.now());
     clearTimeout(this.timer);
     const wake = due(this.card);
@@ -87,16 +86,12 @@ export class MapHost {
         () => this.send({ kind: "tick" }),
         Math.max(0, wake - performance.now()),
       );
-    const after = shownNode(this.card);
-    if (after === before) return;
-    clearTimeout(this.prefetching);
-    if (after) {
-      const [search, id] = split(after);
-      this.prefetching = setTimeout(() => void this.domain.read(search, id, true), CARD.prefetch);
-    }
   }
 
   enter(search: string, id: string) {
+    clearTimeout(this.prefetching);
+    if (this.find(search, id)?.destination.glance === "deferred")
+      this.prefetching = setTimeout(() => void this.domain.glance(search, id), CARD.prefetch);
     this.send({ kind: "enter", node: keyOf(search, id) });
   }
 
@@ -106,6 +101,7 @@ export class MapHost {
   }
 
   leave(search: string, id: string, at?: { x: number; y: number }) {
+    clearTimeout(this.prefetching);
     this.send({ kind: "leave", node: keyOf(search, id), ...(at ? { at } : {}) });
   }
 
@@ -118,6 +114,7 @@ export class MapHost {
   }
 
   hide() {
+    clearTimeout(this.prefetching);
     if (this.card.mode !== "idle") this.send({ kind: "hide" });
   }
 

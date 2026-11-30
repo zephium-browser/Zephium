@@ -768,10 +768,14 @@ impl Session {
                 .and_then(|c| c.glance(id))
                 .and_then(|(at, g)| Some((self.cfg.now.checked_sub(at)?, g)))
                 .filter(|(age, _)| {
-                    *age < 7 * MEMO_TTL
-                        && self.robots.get(&host).is_none_or(|r| {
-                            r.allows(&url[Position::BeforePath..Position::AfterQuery])
-                        })
+                    *age < (if index < destinations::EAGER_GLANCES {
+                        7 * MEMO_TTL
+                    } else {
+                        MEMO_TTL
+                    }) && self
+                        .robots
+                        .get(&host)
+                        .is_none_or(|r| r.allows(&url[Position::BeforePath..Position::AfterQuery]))
                 })
                 .and_then(|(age, g)| Some((age, g.into_cached_preview()?)))
             {
@@ -781,7 +785,10 @@ impl Session {
                 }
                 self.stale_glances |= 1 << index;
             }
-            if index < 8 && !self.robots.contains_key(&host) {
+            if index >= destinations::EAGER_GLANCES {
+                continue;
+            }
+            if !self.robots.contains_key(&host) {
                 if let Ok(rules) = url.join("/robots.txt") {
                     self.enqueue(Work::Robots, rules);
                 }

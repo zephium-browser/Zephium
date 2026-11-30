@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fromSnapshot, loadMaps, type MapSearch } from "$domain/home";
 import type { MapDestination } from "$shared/ipc/bindings";
 import { snapshot } from "$shared/testing/home-wire";
 import { dest, glanced, mapSearchWire, TIDES } from "$shared/testing/map-wire";
+import { MapHost } from "../lib/map/host.svelte";
 import { CARD, IDLE, inCorridor, step, type CardState } from "../lib/map/card";
 import { FOLD_AFTER_MS, folds } from "../lib/map/fold";
 import { mapKeys } from "../lib/map/keys";
@@ -11,7 +12,8 @@ import { MAP, PITCH } from "../lib/map/size";
 import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
 
-(await loadMaps()).start();
+const domain = await loadMaps();
+domain.start();
 
 const map = (list: MapDestination[], shape: Parameters<typeof mapSearchWire>[0] = {}) =>
   fromSnapshot(snapshot([mapSearchWire({ list, ...shape })])).today.entries[0] as MapSearch;
@@ -352,4 +354,40 @@ describe("a map on the desk", () => {
     const drawn = layout([day], day.key, { ...view, map: { lay } });
     expect(drawn.nodes.map((node) => node.kind)).toEqual(["map"]);
   });
+});
+
+it("reads a deferred glance only after dwell and lets Quick look take over immediately", () => {
+  vi.useFakeTimers();
+  const search = map(TIDES);
+  const glance = vi.fn();
+  const read = vi.fn();
+  const host = new MapHost({
+    entries: () => [search],
+    canAsk: () => false,
+    intent: vi.fn(),
+    domain: { ...domain, glance, read },
+  });
+  try {
+    expect(search.destinations[4]?.glance).toBe("deferred");
+    host.enter(search.id, "reddit");
+    vi.advanceTimersByTime(119);
+    expect(glance).not.toHaveBeenCalled();
+    host.leave(search.id, "reddit");
+    vi.advanceTimersByTime(200);
+    expect(glance).not.toHaveBeenCalled();
+    host.enter(search.id, "reddit");
+    vi.advanceTimersByTime(120);
+    expect(glance.mock.calls).toEqual([[search.id, "reddit"]]);
+    host.enter(search.id, "noaa");
+    vi.advanceTimersByTime(500);
+    expect(glance).toHaveBeenCalledTimes(1);
+    host.enter(search.id, "nasa");
+    host.toggleLook(search.id, "nasa");
+    vi.advanceTimersByTime(500);
+    expect(glance).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls).toEqual([[search.id, "nasa"]]);
+  } finally {
+    host.dispose();
+    vi.useRealTimers();
+  }
 });

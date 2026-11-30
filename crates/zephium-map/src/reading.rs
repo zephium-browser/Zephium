@@ -456,15 +456,29 @@ impl Builder<'_> {
 }
 
 pub fn reading(doc: &Doc) -> Option<Reading> {
-    let content = Content::new(doc);
-    if content.chars < 600 || crate::site::challenge(doc) {
+    reading_with_glance(doc).and_then(|(reading, _)| reading)
+}
+
+pub fn reading_with_glance(doc: &Doc) -> Option<(Option<Reading>, glance::Glance)> {
+    if crate::site::challenge(doc) {
         return None;
     }
+    let content = Content::new(doc);
     let meta = glance::from_content(doc, glance::unix_now(), &content);
+    let article = if content.chars >= 600 {
+        article(doc, content, &meta)
+    } else {
+        None
+    };
+    Some((article, meta))
+}
+
+fn article(doc: &Doc, content: Content, meta: &glance::Glance) -> Option<Reading> {
     let site = meta
         .site
+        .clone()
         .or_else(|| crate::site::display_hostname(doc.page()).map(str::to_owned))?;
-    let byline = meta.author.or_else(|| {
+    let byline = meta.author.clone().or_else(|| {
         content
             .iter(doc)
             .filter(|(_, node)| node.marks.has(Marks::BYLINE))
@@ -486,10 +500,10 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
         remaining: MAX_TEXT_BYTES,
         words: 0,
         reading: Reading {
-            title: meta.title.unwrap_or_else(|| site.clone()),
+            title: meta.title.clone().unwrap_or_else(|| site.clone()),
             site,
             byline,
-            published: meta.published,
+            published: meta.published.clone(),
             minutes: 0,
             lead_picture: None,
             blocks: Vec::new(),
@@ -498,7 +512,7 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
             images: Vec::new(),
         },
     };
-    builder.reading.lead_picture = meta.picture.and_then(|u| builder.index(&u, true));
+    builder.reading.lead_picture = meta.picture.clone().and_then(|u| builder.index(&u, true));
     let nodes = doc.nodes();
     let mut ends: Vec<_> = (1..=nodes.len()).collect();
     for i in (0..nodes.len()).rev() {

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::wire::{MapChange, MapFailure, MapOutcome};
 use zephium_app::home::{HomeCommand, MarkRequests, Reply};
-use zephium_core::{home::HomeNode, ids::ProfileId, ports::store::Store};
+use zephium_core::{home::HomeNode, ports::store::Store};
 use zephium_map::session::Failure;
 use zephium_map_driver::media::{
     icon_candidates, icon_origin, read_raster, IconAsk, MediaPlan, MediaRefusal, RobotsBook,
@@ -107,7 +107,7 @@ pub(crate) struct MediaJob {
     binds: Vec<(HomeNode, String)>,
     fetch: Vec<IconAsk>,
     picture: Option<(HomeNode, tauri::Url)>,
-    restore_profile: Option<ProfileId>,
+    disk_only: Vec<String>,
 }
 
 impl MediaJob {
@@ -125,6 +125,15 @@ pub(crate) fn plan(
     ledger: &Ledger,
     icons: &mut BTreeMap<String, DestinationIcon>,
 ) -> Option<MediaJob> {
+    if matches!(change, MapChange::End { .. }) {
+        driver.release_result_icons();
+        media
+            .plan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release_inline_icons();
+        return None;
+    }
     let io = media.io.as_ref()?;
     let mut asks = Vec::new();
     let mut job = MediaJob::default();
@@ -238,6 +247,20 @@ pub(crate) fn plan(
         }
         _ => return None,
     }
+    for ask in &mut asks {
+        use zephium_map::results::ResultIcon;
+        match driver.result_icon(&ask.origin) {
+            ResultIcon::Source(icon) => ask.candidates = vec![(*icon).clone()],
+            ResultIcon::Unavailable => job.disk_only.push(ask.origin.clone()),
+            ResultIcon::Missing
+                if matches!(ask.node, HomeNode::Destination(i) if usize::from(i) >= zephium_map::destinations::EAGER_GLANCES)
+                    || matches!(ask.node, HomeNode::Also(_)) =>
+            {
+                job.disk_only.push(ask.origin.clone())
+            }
+            ResultIcon::Missing => {}
+        }
+    }
     let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
     plan_icons(&mut plan, media, ledger, asks, &mut job);
     (!job.is_empty()).then_some(job)
@@ -247,7 +270,6 @@ pub(super) fn restored_icons(
     media: &MapMedia,
     folded: &mut Folded,
     ledger: &Ledger,
-    profile: ProfileId,
 ) -> Option<MediaJob> {
     let saved = std::mem::take(&mut folded.icons);
     let asks = folded.destination_list().iter().filter_map(|dest| {
@@ -260,11 +282,9 @@ pub(super) fn restored_icons(
             candidates: icon_candidates(&page, linked.as_ref()),
         })
     });
-    let mut job = MediaJob {
-        restore_profile: Some(profile),
-        ..Default::default()
-    };
+    let mut job = MediaJob::default();
     plan_icons(&mut MediaPlan::default(), media, ledger, asks, &mut job);
+    job.fetch.clear();
     (!job.is_empty()).then_some(job)
 }
 
@@ -276,7 +296,13 @@ fn plan_icons(
     job: &mut MediaJob,
 ) {
     for mut ask in asks {
-        let planned = match plan.icon(&mut ask) {
+        let request = if job.disk_only.contains(&ask.origin) {
+            plan.bind_icon(&ask)
+                .map(|bind| zephium_map_driver::media::Planned { bind, fetch: false })
+        } else {
+            plan.icon(&mut ask)
+        };
+        let planned = match request {
             Ok(planned) => planned,
             Err(reason) => {
                 ledger.icon_outcome(reason.into());
@@ -294,6 +320,60 @@ fn plan_icons(
         if planned.fetch {
             job.fetch.push(ask);
         }
+    }
+}
+
+pub(super) fn requested_glance(
+    host: &Arc<Host>,
+    map: zephium_core::home::MapId,
+    id: &str,
+    glance: &zephium_map::glance::Glance,
+) {
+    let (media, ledger, job) = {
+        let maps = host.maps();
+        let Some(live) = maps.get(&map).filter(|live| !live.private) else {
+            return;
+        };
+        let Some(media) = &live.media else { return };
+        let Some(destination) = live
+            .folded
+            .destination_list()
+            .iter()
+            .find(|dest| dest.id == id)
+        else {
+            return;
+        };
+        let Some(page) = live
+            .targets
+            .get(0, &super::MapTarget::Destination { id: id.into() })
+        else {
+            return;
+        };
+        let Some(origin) = icon_origin(&page) else {
+            return;
+        };
+        let mut job = MediaJob::default();
+        let node = HomeNode::Destination(destination.rank);
+        let mut plan = media.plan.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.driver.as_ref().is_some_and(|driver| {
+            driver.result_icon(&origin) == zephium_map::results::ResultIcon::Missing
+        }) {
+            let ask = IconAsk {
+                node,
+                origin,
+                candidates: icon_candidates(&page, glance.icon.as_deref()),
+            };
+            plan_icons(&mut plan, media, &live.ledger, [ask], &mut job);
+        }
+        if let Some(picture) = &glance.picture {
+            if media.io.is_some() && plan.node_picture(node, picture) == Ok(true) {
+                job.picture = Some((node, picture.clone()));
+            }
+        }
+        (media.clone(), live.ledger.clone(), job)
+    };
+    if !job.is_empty() {
+        spawn(host, map, media, ledger, job);
     }
 }
 
@@ -591,7 +671,12 @@ pub(crate) fn spawn(
         } else {
             marks(&host.dispatch, map, job.binds).await
         };
-        if let (Some(profile), Some(store)) = (job.restore_profile, host.store.get()) {
+        let profile = host
+            .maps()
+            .get(&map)
+            .filter(|live| !live.private)
+            .map(|live| live.profile);
+        if let (Some(profile), Some(store)) = (profile, host.store.get()) {
             if !requests.wanted.is_empty() {
                 let store = store.clone();
                 let wanted = requests.wanted.clone();
@@ -603,7 +688,7 @@ pub(crate) fn spawn(
                     if !host.has(map) {
                         return;
                     }
-                    publish_icon(&host, map, &media, &origin, rgba);
+                    publish_icon(&host, map, &media, &origin, rgba, false);
                     requests.wanted.retain(|wanted| wanted != &origin);
                     requests.held.push(origin);
                 }
@@ -618,11 +703,13 @@ pub(crate) fn spawn(
             Some(MediaIo::new(public.clone(), public))
         });
         for ask in job.fetch {
+            let private_inline = !media.reads
+                && matches!(ask.candidates.as_slice(), [url] if url.scheme() == "data");
             if requests.held.contains(&ask.origin) {
                 ledger.icon_outcome(MarkClass::Held);
-            } else if !media.reads {
+            } else if !media.reads && !private_inline {
                 ledger.icon_outcome(MarkClass::Private);
-            } else if requests.wanted.contains(&ask.origin) {
+            } else if private_inline || requests.wanted.contains(&ask.origin) {
                 let Some(io) = io.clone() else {
                     continue;
                 };
@@ -673,6 +760,28 @@ async fn permit(host: &Weak<Host>) -> Option<(Arc<Host>, tokio::sync::OwnedSemap
     Some((host.upgrade()?, permit))
 }
 
+fn inline_icon(source: &tauri::Url) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if source.as_str().len() > zephium_map::results::MAX_RESULT_ICON_CHARS
+        || source.scheme() != "data"
+    {
+        return None;
+    }
+    let (header, data) = source.path().split_once(";base64,")?;
+    let format = match header {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        "image/webp" => image::ImageFormat::WebP,
+        "image/x-icon" | "image/vnd.microsoft.icon" => image::ImageFormat::Ico,
+        _ => return None,
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    (image::guess_format(&bytes).ok()? == format).then_some(bytes)
+}
+
 async fn icon(
     host: Weak<Host>,
     map: zephium_core::home::MapId,
@@ -690,15 +799,19 @@ async fn icon(
         }
         let decodes = live.decodes.clone();
         drop(live);
-        let read = read_raster(
-            io.fetch.as_ref(),
-            io.rasters.as_ref(),
-            &io.robots,
-            candidate,
-            MAX_ICON_BYTES,
-            ICON_READ_TIMEOUT,
-        )
-        .await;
+        let read = if candidate.scheme() == "data" {
+            inline_icon(candidate).ok_or(MediaRefusal::Read(Failure::ContentType))
+        } else {
+            read_raster(
+                io.fetch.as_ref(),
+                io.rasters.as_ref(),
+                &io.robots,
+                candidate,
+                MAX_ICON_BYTES,
+                ICON_READ_TIMEOUT,
+            )
+            .await
+        };
         let bytes = match read {
             Ok(bytes) => bytes,
             Err(reason) => {
@@ -722,7 +835,14 @@ async fn icon(
         let Some(live) = host.upgrade().filter(|live| live.has(map)) else {
             return MarkClass::Unavailable;
         };
-        return if publish_icon(&live, map, media, &ask.origin, rgba) {
+        return if publish_icon(
+            &live,
+            map,
+            media,
+            &ask.origin,
+            rgba,
+            candidate.scheme() == "data",
+        ) {
             MarkClass::Fetched
         } else {
             MarkClass::Unavailable
@@ -737,11 +857,13 @@ fn publish_icon(
     media: &MapMedia,
     origin: &str,
     rgba: Vec<u8>,
+    from_results_page: bool,
 ) -> bool {
     media.record_icon(origin, &rgba);
     send(
         &host.dispatch,
         HomeCommand::Icon {
+            from_results_page,
             map,
             origin: origin.to_owned(),
             rgba,
@@ -755,7 +877,7 @@ impl Host {
             return;
         };
         if media.io.is_none() {
-            publish_icon(self, map, &media, origin, rgba.to_vec());
+            publish_icon(self, map, &media, origin, rgba.to_vec(), false);
         } else {
             media.record_icon(origin, rgba);
         }

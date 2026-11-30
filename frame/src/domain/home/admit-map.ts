@@ -153,13 +153,14 @@ function destination(
   search: HomeSearchV1_Serialize,
   map: MapState,
   pages: readonly Opened[],
+  requested?: ReadonlyMap<string, MapGlance>,
 ): Destination | null {
   const id = fitId(wire?.id);
   const host = hostName(wire?.host);
   if (!id || !host) return null;
   const marks = search.destinations;
   const mark = marks && Object.hasOwn(marks, id) ? marks[id] : undefined;
-  const read = map.glances.get(id);
+  const read = requested?.get(`${search.map?.id}/${id}`) ?? map.glances.get(id);
   const failed = map.glanceFailed.get(id);
   const ended = map.end !== null || !map.live;
   const from = pages.filter((one) => one.from?.kind === "destination" && one.from.id === id);
@@ -188,9 +189,11 @@ function destination(
       ? glance(read)
       : failed
         ? { failed }
-        : ended
-          ? { failed: "unreadable" }
-          : "reading",
+        : index >= 4
+          ? "deferred"
+          : ended
+            ? { failed: "unreadable" }
+            : "reading",
     icon: fitIcon(mark?.icon),
     colour:
       typeof mark?.colour === "string" && COLOUR.test(mark.colour)
@@ -208,12 +211,13 @@ export function mapSearch(
   search: HomeSearchV1_Serialize,
   map: MapState,
   placeOf: (slot: 0 | 1) => Place,
+  requested?: ReadonlyMap<string, MapGlance>,
 ): MapSearch {
   const seen = new Set<string>();
   const destinations = (map.destinations ?? [])
     .slice(0, MAX_DESTINATIONS)
     .flatMap((wire, index) => {
-      const one = destination(wire, index, search, map, asked.pages);
+      const one = destination(wire, index, search, map, asked.pages, requested);
       if (!one || seen.has(one.id)) return [];
       seen.add(one.id);
       return [one];

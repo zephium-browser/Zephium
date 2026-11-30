@@ -95,7 +95,13 @@ pub(crate) fn destination(source: &Destination) -> MapDestination {
         rank: source.rank,
         kind: source.kind.into(),
         title: shown(&source.title).unwrap_or_else(|| host.clone()),
-        site: shown(&source.site).unwrap_or_else(|| host.clone()),
+        site: source
+            .brand
+            .site
+            .as_deref()
+            .and_then(shown)
+            .or_else(|| shown(&source.site))
+            .unwrap_or_else(|| host.clone()),
         host,
         official: source.official,
         snippet: source.snippet.as_deref().and_then(shown),

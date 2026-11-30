@@ -1,6 +1,6 @@
 import type { Point, Rect } from "$shared/canvas";
 
-export const CARD = { rest: 300, warm: 600, leave: 180, prefetch: 600 } as const;
+export const CARD = { rest: 300, warm: 600, leave: 180, prefetch: 120 } as const;
 
 export type CardState =
   | { mode: "idle"; last: number }

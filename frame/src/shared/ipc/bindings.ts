@@ -777,11 +777,24 @@ export const commands = {
 	homeOpenTarget: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target", { search, slot, target }),
 	homeOpenTargetBehind: (search: string, slot: number, target: MapTarget) => __TAURI_INVOKE<OperationAdmission>("home_open_target_behind", { search, slot, target }),
 	homeKeepDestination: (search: string, id: string) => __TAURI_INVOKE<DeskResponseV1_Serialize>("home_keep_destination", { search, id }),
+	homeMapGlance: (search: string, id: string) => __TAURI_INVOKE<{
+	title: string | null,
+	site: string | null,
+	text: string | null,
+	text_source: MapTextSource,
+	published: string | null,
+	author: string | null,
+	kind: MapKind | null,
+	facts: MapFact[],
+	picture: boolean,
+	readable: boolean,
+} | null>("home_map_glance", { search, id }),
 	homeMapRead: (search: string, id: string) => __TAURI_INVOKE<HomeReadAdmissionV1>("home_map_read", { search, id }),
 	homeMapReadingImage: (search: string, id: string, index: number) => __TAURI_INVOKE<string | null>("home_map_reading_image", { search, id, index }),
 	homeMapReadingLink: (search: string, id: string, link: number, background: boolean) => __TAURI_INVOKE<OperationAdmission>("home_map_reading_link", { search, id, link, background }),
 	homeOpenInside: (search: string, slot: number, entry: string) => __TAURI_INVOKE<HomeInsideAdmissionV1>("home_open_inside", { search, slot, entry }),
 	homeOpenResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_open_results", { search }),
+	homeRetryResults: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_retry_results", { search }),
 	homeFocusSearch: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_focus_search", { search }),
 	homeForgetSearch: (search: string) => __TAURI_INVOKE<OperationAdmission>("home_forget_search", { search }),
 	resourceCloseReady: (token: string, success: boolean) => __TAURI_INVOKE<boolean>("resource_close_ready", { token, success }),
@@ -3052,9 +3065,11 @@ export type HomeReadAdmissionV1 = {
 };
 
 export type HomeReadingV1 = {
+	map: string,
 	search: string,
 	id: string,
 	reading: MapReading | null,
+	glance: MapGlance | null,
 	failure: MapFailure | null,
 };
 

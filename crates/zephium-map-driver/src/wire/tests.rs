@@ -240,6 +240,7 @@ fn the_projection_bounds_a_hostile_place() {
     let organic = |raw: &str, title: String, discussion: bool, rank: u32| {
         let url = Url::parse(raw).unwrap();
         results::Organic {
+            brand: Default::default(),
             key: PageKey::from_url(&url).unwrap(),
             url,
             title,

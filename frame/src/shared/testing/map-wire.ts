@@ -102,7 +102,7 @@ export const readingEvent = (
   id: string,
   read: MapReading | null,
   failure: MapFailure | null = null,
-): HomeReadingV1 => ({ search, id, reading: read, failure });
+): HomeReadingV1 => ({ map: `map-${search}`, search, id, reading: read, glance: null, failure });
 
 type MapShape = {
   id?: string;

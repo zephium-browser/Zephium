@@ -84,6 +84,7 @@ fn spent(started: Instant) -> u32 {
 
 fn refusal(refusal: ResultsRefusal) -> (&'static str, Failure) {
     match refusal {
+        ResultsRefusal::Challenge => ("challenge", Failure::Challenge),
         ResultsRefusal::Redirected => ("redirected", Failure::Consent),
         ResultsRefusal::Unknown => ("unknown", Failure::Unavailable),
         ResultsRefusal::Unavailable => ("unavailable", Failure::Unavailable),
@@ -187,7 +188,6 @@ impl ShellResults {
         let mut answer = first?;
         let first_read = Instant::now();
         let deadline = first_read + self.budgets.read;
-        let mut previous = None;
         let mut rereads = 0;
         loop {
             {
@@ -223,19 +223,17 @@ impl ShellResults {
                     *stats.parse_limits.entry(reason.class()).or_default() += 1;
                 }
             }
-            if inspection.pending.is_none()
-                || previous == inspection.pending
-                || rereads == MAX_RESULTS_REREADS
-            {
+            if !inspection.pending || rereads == MAX_RESULTS_REREADS {
                 return Ok(page);
             }
-            previous = inspection.pending;
             time::timeout_at(deadline, time::sleep(self.budgets.interval))
                 .await
                 .map_err(|_| self.dropped("retry_timeout", Failure::Timeout))?;
             rereads += 1;
             if self.desk.is_some() {
-                answer = self.first_reply(url.clone(), true).await?;
+                answer = time::timeout_at(deadline, self.first_reply(url.clone(), true))
+                    .await
+                    .map_err(|_| self.dropped("retry_timeout", Failure::Timeout))??;
                 continue;
             }
             let (done, receive) = reply();

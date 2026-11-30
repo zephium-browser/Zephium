@@ -117,13 +117,17 @@ pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Opti
     Some(pixels / scale)
 }
 
-pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+pub(crate) fn capture(
+    view: &wry::WebView,
+    background: bool,
+    done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         done(None);
         return;
     };
     let page = view.webview();
-    if page.window().is_none() || page.isHiddenOrHasHiddenAncestor() {
+    if !background && (page.window().is_none() || page.isHiddenOrHasHiddenAncestor()) {
         done(None);
         return;
     }
@@ -141,7 +145,7 @@ pub(crate) fn capture(view: &wry::WebView, done: Box<dyn FnOnce(Option<Vec<u8>>)
     unsafe {
         configuration.setRect(bounds);
         configuration.setSnapshotWidth(Some(&width));
-        configuration.setAfterScreenUpdates(true);
+        configuration.setAfterScreenUpdates(!background);
     }
     let pending = std::rc::Rc::new(RefCell::new(Some(done)));
     let completed = pending.clone();

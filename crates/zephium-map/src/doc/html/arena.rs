@@ -37,6 +37,8 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "value",
     "class",
     "data-layout",
+    "data-result-icon",
+    "data-result-site",
     "data-type",
     "data-testid",
     "aria-labelledby",
@@ -284,6 +286,11 @@ impl Arena {
                 continue;
             }
             let name = attr.name.local.as_ref();
+            if matches!(name, "data-result-icon" | "data-result-site")
+                && (self.limits != DocLimits::RESULTS || self.node(id).tag() != "a")
+            {
+                continue;
+            }
             if name == "value"
                 && (!offset
                     || attr.value.len() > 3
@@ -318,6 +325,8 @@ impl Arena {
                 break;
             }
             let cap = match name {
+                "data-result-icon" => crate::results::MAX_RESULT_ICON_CHARS,
+                "data-result-site" => 300,
                 "href" | "src" => self.limits.url_bytes as usize,
                 _ => super::MAX_NODE_TEXT_BYTES,
             };

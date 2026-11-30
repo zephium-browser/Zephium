@@ -2718,7 +2718,7 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
 }
 
 #[test]
-fn top_eight_robots_and_glances_precede_lead_and_lower_destinations() {
+fn only_four_destinations_receive_eager_robots_and_glance_reads() {
     let mut html = String::from(
         "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article>",
     );
@@ -2752,7 +2752,7 @@ fn top_eight_robots_and_glances_precede_lead_and_lower_destinations() {
             ) {
                 return None;
             }
-            let phase = if index >= 8 {
+            let phase = if index >= 4 {
                 3
             } else if url.path() == "/robots.txt" {
                 0
@@ -2766,8 +2766,8 @@ fn top_eight_robots_and_glances_precede_lead_and_lower_destinations() {
         },
     );
     assert_eq!(result.stats.destination.destinations, 12);
-    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 8);
-    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 8);
-    assert!(phases.contains(&2) && phases.contains(&3));
+    assert_eq!(phases.iter().filter(|&&p| p == 0).count(), 4);
+    assert_eq!(phases.iter().filter(|&&p| p == 1).count(), 4);
+    assert!(phases.contains(&2) && !phases.contains(&3));
     assert!(phases.is_sorted(), "{phases:?}");
 }
