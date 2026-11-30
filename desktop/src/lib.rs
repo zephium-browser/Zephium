@@ -2287,7 +2287,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             system::open_settings_section,
             system::inbox_call,
             system::github_call,
+            system::undo_launcher_capture,
             system::capture_parse,
+            system::extract_items,
             notes::note_call,
             history_call,
             browsing_data_call,
@@ -5211,12 +5213,23 @@ async fn resource_call(
         Ok(r) => r,
         Err(e) => return failed(e),
     };
+    let launcher_capture = capture && caller.label() == overlay::PANEL_LABEL;
+    let launcher_session = launcher_capture
+        .then(|| system::launcher_session(&app))
+        .flatten();
     let event_app = app.clone();
     if !shell.dispatch(Command::ResourceCall {
-        panel_capture: capture && caller.label() == overlay::PANEL_LABEL,
+        panel_capture: launcher_capture,
         expected_profile,
         call: Arc::new(call),
         done: zephium_app::ResourceCompletion::new(move |mut reply| {
+            if let Some(session) = launcher_session {
+                event_app.state::<system::SystemState>().remember_capture(
+                    expected_profile,
+                    session,
+                    &reply,
+                );
+            }
             system::receipts::project_resource(reservation.as_ref(), &mut reply);
             if requested_reminder
                 && matches!(
@@ -8087,7 +8100,12 @@ fn finish_browser_setup(
             tab_switcher::project(&emit_handle, session, state)
         }
         Projection::ReminderActivated(target) => {
-            emit_to_privileged(&emit_handle, MAIN_LABEL, reminders::EVENT, &target);
+            let owner = emit_handle
+                .try_state::<overlay::ContextCache>()
+                .and_then(|c| c.browser_scope());
+            if system::reminder_for_window(&target, owner) {
+                emit_to_privileged(&emit_handle, MAIN_LABEL, reminders::EVENT, &target);
+            }
         }
         Projection::PanelOwner(owner) => overlay::update_context(&emit_handle, &owner),
         Projection::Items(state) => {

@@ -1172,3 +1172,173 @@ fn github_update_answers_commit_the_task_link_and_close_together() {
         Err(InboxErrorV1::NotFound)
     );
 }
+
+#[test]
+fn capture_home_names_match_persisted_project_and_saved_task() {
+    let (store, profile) = fixture();
+    let system = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let names = [(1.into(), "Home Office".to_owned())];
+    let admit = |intent| {
+        system.admit(
+            ResourceCommand {
+                version: 1,
+                request_id: ResourceId::generate().to_string(),
+                intent,
+            },
+            tasks::Authority::person(),
+            &names,
+        )
+    };
+    let project = |title: &str| {
+        let ResourceResponse::ProjectApplied { project, .. } =
+            admit(ResourceIntent::CreateProject {
+                draft: zephium_core::projects::ProjectDraft {
+                    area: 1.into(),
+                    title: title.into(),
+                    goal: String::new(),
+                    state: Default::default(),
+                    start: None,
+                    target: None,
+                    sort_key: None,
+                },
+            })
+            .unwrap()
+        else {
+            panic!("project")
+        };
+        project.id
+    };
+    let id = project("Spring Release");
+    project("Spring Cleaning");
+    let literal = project("C++ Manual");
+    let day = "2026-11-30".parse().unwrap();
+    let parse = |text: &str| {
+        system.capture_parse(
+            &zephium_ipc::system::CaptureParseV1 {
+                text: text.into(),
+                today: day,
+                now: "0".into(),
+                context: Default::default(),
+            },
+            names.iter().cloned(),
+            vec![],
+        )
+    };
+    let input = "📦 Review #HOME +spring-r tomorrow";
+    let start = std::time::Instant::now();
+    let result = parse(input).unwrap();
+    eprintln!(
+        "profile capture parse including in-memory store reads: {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        (result.area_name.as_deref(), result.project_name.as_deref()),
+        (Some("Home Office"), Some("Spring Release"))
+    );
+    let reading = result.reading;
+    assert_eq!(
+        (reading.area, reading.project, reading.title.as_str()),
+        (Some(1.into()), Some(id), "📦 Review")
+    );
+    let span = reading
+        .spans
+        .iter()
+        .find(|s| s.kind == zephium_core::capture::SpanKind::Project)
+        .unwrap();
+    let units: Vec<_> = input.encode_utf16().collect();
+    assert_eq!(
+        String::from_utf16(&units[usize::from(span.start_utf16)..usize::from(span.end_utf16)])
+            .unwrap(),
+        "+spring-r"
+    );
+    let ResourceResponse::Applied { record, .. } = admit(ResourceIntent::CaptureTask {
+        text: input.into(),
+        today: day,
+        now: 0,
+        context: Default::default(),
+    })
+    .unwrap() else {
+        panic!("task")
+    };
+    assert!(
+        matches!(record.draft.content, ResourceContent::Task { area:Some(area),project:Some(p),..} if area==1.into() && p==id)
+    );
+    for text in ["Review +missing #unknown", "Review +\"Spring Release"] {
+        assert_eq!(parse(text).unwrap().reading.title, text);
+    }
+    assert_eq!(
+        parse("Read +\"C++ Man\"").unwrap().reading.project,
+        Some(literal)
+    );
+    let punctuation = parse("Review +spring-r, then ship @codex").unwrap().reading;
+    assert_eq!(punctuation.title, "Review, then ship");
+    assert_eq!(punctuation.owner, TaskOwner::Agent);
+    let schedule = parse("Review in +spring-r 2 days").unwrap().reading;
+    assert_eq!(schedule.title, "Review");
+    assert_eq!(schedule.date, day.add_days(2));
+    assert!(schedule
+        .spans
+        .windows(2)
+        .all(|p| p[0].end_utf16 <= p[1].start_utf16));
+    let ambiguous = parse("Review +spr").unwrap();
+    assert_eq!(ambiguous.reading.title, "Review +spr");
+    assert_eq!(ambiguous.reading.ambiguities[0].candidates.len(), 2);
+    assert_eq!(ambiguous.project_name, None);
+    assert_eq!(parse(&"x".repeat(2001)), Err(ResourceError::Invalid));
+}
+
+#[test]
+fn captured_task_trash_checks_creation_revision_and_replays_once() {
+    let (store, profile) = fixture();
+    let system = ProfileSystem {
+        store: &store,
+        profile,
+    };
+    let command = |intent| ResourceCommand {
+        version: 1,
+        request_id: ResourceId::generate().to_string(),
+        intent,
+    };
+    let admit = |cmd| system.admit(cmd, tasks::Authority::person(), &[]);
+    let ResourceResponse::Applied { record, .. } = admit(command(ResourceIntent::CaptureTask {
+        text: "Review draft".into(),
+        today: today(),
+        now: 0,
+        context: Default::default(),
+    }))
+    .unwrap() else {
+        panic!("capture")
+    };
+    let trash = |revision| {
+        command(ResourceIntent::Trash {
+            id: record.id.clone(),
+            expected_revision: revision,
+        })
+    };
+    assert_eq!(
+        admit(trash("42".into())).unwrap_err(),
+        ResourceError::Conflict
+    );
+    let undo = trash(record.revision);
+    let ResourceResponse::Applied {
+        record: trashed,
+        applied_revision,
+        ..
+    } = admit(undo.clone()).unwrap()
+    else {
+        panic!("trash")
+    };
+    assert!(trashed.trashed);
+    let ResourceResponse::Applied {
+        record: replay,
+        applied_revision: revision,
+        ..
+    } = admit(undo).unwrap()
+    else {
+        panic!("replay")
+    };
+    assert_eq!((replay, revision), (trashed, applied_revision));
+}
