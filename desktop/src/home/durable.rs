@@ -1,16 +1,24 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use zephium_core::work::desk::DeskSearchBody;
 
 use super::{wire, Folded, MapChange, Targets, SLOTS};
 
-const VERSION: u8 = 2;
+const ICON_VERSION: u8 = 3;
 const MAX_BODY: usize = 56 * 1024;
 const MAX_CHANGES: usize = 1 + SLOTS as usize + 1 + 1 + 21;
 const MAX_TARGETS: usize = 20 * 5
     + wire::MAX_ALSO
     + SLOTS as usize * (1 + wire::MAX_SOCIAL + wire::MAX_SECTIONS * (1 + wire::MAX_CHILDREN));
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DestinationIcon {
+    pub(super) origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) linked: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,28 +26,37 @@ struct Body {
     v: u8,
     changes: Vec<MapChange>,
     targets: Targets,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    icons: BTreeMap<String, DestinationIcon>,
 }
 
 pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBody> {
     let mut body = Body {
-        v: VERSION,
+        v: if folded.icons.is_empty() {
+            2
+        } else {
+            ICON_VERSION
+        },
         changes: folded.changes(),
         targets: targets.clone(),
+        icons: folded.icons.clone(),
     };
-    for pass in 0..=4 {
+    for pass in 0..=5 {
         let json = serde_json::to_string(&body).ok()?;
         if json.len() <= MAX_BODY {
             return DeskSearchBody::new(json).ok();
         }
         match pass {
-            0 => {
+            // In v3 the destination target also names its default icon origin.
+            0 => body.icons.clear(),
+            1 => {
                 for change in &mut body.changes {
                     if let MapChange::Glance { glance, .. } = change {
                         glance.text = None;
                     }
                 }
             }
-            1 => {
+            2 => {
                 for change in &mut body.changes {
                     if let MapChange::Destinations { destinations, .. } = change {
                         for d in destinations {
@@ -48,7 +65,7 @@ pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBod
                     }
                 }
             }
-            2 => {
+            3 => {
                 for change in &mut body.changes {
                     if let MapChange::Destinations { destinations, .. } = change {
                         for d in destinations {
@@ -59,7 +76,7 @@ pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBod
                     }
                 }
             }
-            3 => {
+            4 => {
                 for change in &mut body.changes {
                     if let MapChange::Glance { glance, .. } = change {
                         glance.facts.truncate(3);
@@ -77,8 +94,10 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
         v,
         changes,
         targets,
+        mut icons,
     } = serde_json::from_str(body.as_str()).ok()?;
-    if !(v == 1 || (v == VERSION && body.as_str().len() <= MAX_BODY))
+    if !(v == 1 || ((2..=ICON_VERSION).contains(&v) && body.as_str().len() <= MAX_BODY))
+        || (v < ICON_VERSION && !icons.is_empty())
         || changes.is_empty()
         || changes.len() > MAX_CHANGES
         || targets.0.len() > MAX_TARGETS
@@ -144,6 +163,40 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
     {
         return None;
     }
+    let origin_for = |id: &str| {
+        let target = super::MapTarget::Destination { id: id.to_owned() };
+        targets
+            .get(0, &target)
+            .and_then(|page| zephium_map_driver::media::icon_origin(&page))
+    };
+    if icons.len() > folded.destination_list().len()
+        || !icons.iter().all(|(id, icon)| {
+            super::entry_id(id)
+                && origin_for(id).as_deref() == Some(icon.origin.as_str())
+                && icon.linked.as_deref().is_none_or(|raw| {
+                    raw.len() <= zephium_map::key::MAX_URL_BYTES
+                        && tauri::Url::parse(raw).is_ok_and(|url| {
+                            url.as_str() == raw && zephium_map_driver::media::admitted(&url)
+                        })
+                })
+        })
+    {
+        return None;
+    }
+    if v == ICON_VERSION && icons.is_empty() {
+        for destination in folded.destination_list() {
+            if let Some(origin) = origin_for(&destination.id) {
+                icons.insert(
+                    destination.id.clone(),
+                    DestinationIcon {
+                        origin,
+                        linked: None,
+                    },
+                );
+            }
+        }
+    }
+    folded.icons = icons;
     if v == 1 {
         return upgrade(changes, targets);
     }
@@ -561,6 +614,47 @@ mod tests {
         assert!(decode(&encode(&folded, &targets).unwrap()).is_none());
     }
     #[test]
+    fn invalid_destination_icon_refs_are_refused() {
+        let page = tauri::Url::parse("https://example.com/desk").unwrap();
+        let id = destination_id(&page).unwrap();
+        let original = serde_json::json!({
+            "v": ICON_VERSION,
+            "changes": [{"type":"destinations", "seq":0, "more":false, "destinations":[{
+                "id":id, "rank":0, "kind":"page", "title":"Desk", "host":"example.com",
+                "site":"Example", "official":false, "snippet":null, "subpages":[]
+            }]}],
+            "targets": [[0, {"kind":"destination", "id":id}, page]],
+            "icons": { &id: {"origin":"https://example.com","linked":"https://cdn.example.com/icon.png"} }
+        });
+        let accepted = |value: &serde_json::Value| {
+            decode(&DeskSearchBody::new(value.to_string()).unwrap()).is_some()
+        };
+        assert!(accepted(&original));
+        for (field, bad) in [
+            ("origin", "https://other.com".into()),
+            ("origin", "https://example.com/".into()),
+            ("linked", "data:image/png,raw".into()),
+            ("linked", "https://127.0.0.1/icon".into()),
+            ("linked", "https://user@cdn.example.com/".into()),
+            (
+                "linked",
+                format!(
+                    "https://example.com/{}",
+                    "a".repeat(zephium_map::key::MAX_URL_BYTES)
+                ),
+            ),
+        ] {
+            let mut body = original.clone();
+            body["icons"][&id][field] = bad.into();
+            assert!(!accepted(&body));
+        }
+        let mut body = original;
+        let icon = body["icons"].as_object_mut().unwrap().remove(&id).unwrap();
+        body["icons"]["ffffffffffffffff"] = icon;
+        assert!(!accepted(&body));
+    }
+
+    #[test]
     fn a_map_whose_first_change_is_seq_zero_restores() {
         let uri = tauri::Url::parse("https://example.com/desk").unwrap();
         let change = MapChange::Destinations {
@@ -637,16 +731,31 @@ mod tests {
                 },
             });
         }
+        for dest in &destinations {
+            folded.icons.insert(
+                dest.id.clone(),
+                DestinationIcon {
+                    origin: "https://example.com".into(),
+                    linked: Some("https://example.com/icon.png".into()),
+                },
+            );
+        }
         let untrimmed = serde_json::to_vec(&Body {
             v: 2,
             changes: folded.changes(),
             targets: targets.clone(),
+            icons: folded.icons.clone(),
         })
         .unwrap();
         assert!(untrimmed.len() > MAX_BODY);
         let body = encode(&folded, &targets).unwrap();
         assert!(body.as_str().len() <= MAX_BODY);
         let restored = decode(&body).unwrap().0;
+        assert_eq!(restored.icons.len(), destinations.len());
+        assert!(restored
+            .icons
+            .values()
+            .all(|icon| icon.origin == "https://example.com" && icon.linked.is_none()));
         assert!(restored
             .glances
             .values()
