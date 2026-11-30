@@ -1040,9 +1040,12 @@ where
                 Ok(done) => {
                     for ((_, content, error), url) in done.into_iter().zip(&given) {
                         brief.push_str(&format!(
-                            "The page the person gave, already read as given ({url}){}:\n{}\n",
+                            "The page the person gave, already read as given{}:\n{}\n",
                             if error { ", which failed" } else { "" },
-                            clip(&content, 6_000)
+                            zephium_agentic::PageDataBoundary::for_run(
+                                self.run.probe.execution().bytes()
+                            )
+                            .evidence(format!("{url}\n{}", clip(&content, 6_000)))
                         ));
                     }
                     brief.push_str("Build from what it gave. Read or browse other pages only for what it lacks, and never search the site for what it already shows.\n");

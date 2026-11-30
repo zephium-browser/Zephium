@@ -101,6 +101,15 @@ pub(crate) async fn call(
     role: WorkModelRole,
     completed_tool: Option<&(dyn Fn(WorkModelToolCall) + Send + Sync)>,
 ) -> Result<(WorkModelOutcome, WorkUsage), CallFailure> {
+    let mut request = request;
+    let boundary = zephium_agentic::PageDataBoundary::for_run(run.probe.execution().bytes());
+    for message in &mut request.messages {
+        if let WorkModelMessage::ToolResults(results) = message {
+            for result in results {
+                result.content = boundary.evidence(std::mem::take(&mut result.content));
+            }
+        }
+    }
     let started = std::time::Instant::now();
     let first_event = std::sync::atomic::AtomicU64::new(0);
     let completed = std::sync::atomic::AtomicBool::new(false);

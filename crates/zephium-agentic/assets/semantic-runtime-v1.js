@@ -4,7 +4,7 @@
   const GLOBAL_NAME = "__zephiumSemanticRuntimeV1";
   const PROTOCOL_VERSION = 1;
   const WIRE_VERSION = 1;
-  const MAX_REQUEST_BYTES = 17707;
+  const MAX_REQUEST_BYTES = 17716;
   const MAX_SAFE_INTEGER = 9007199254740991;
   const MAX_NODES = 512;
   const MAX_TEXT_BYTES = 131072;
@@ -164,7 +164,6 @@
   const inputStepUp = HTMLInputElement.prototype.stepUp;
   const inputStepDown = HTMLInputElement.prototype.stepDown;
   const textareaValueSetter = setter(HTMLTextAreaElement.prototype, "value");
-  const nodeTextSetter = setter(Node.prototype, "textContent");
   const nodeTextGetter = getter(Node.prototype, "textContent");
   const editableGetter = getter(HTMLElement.prototype, "isContentEditable");
   const promiseResolve = Promise.resolve;
@@ -429,7 +428,7 @@
     } else if (objectHasOwn(request, "sc")) return null;
     if (objectHasOwn(request, "u")) actionKeys.push("u");
     if (objectHasOwn(request, "q")) {
-      if (!numberIsSafeInteger(request.q) || request.q < 1 || request.q > 5000 || request.k === "scroll") return null;
+      if (!numberIsSafeInteger(request.q) || request.q < 1 || request.q > 1500) return null;
       actionKeys.push("q");
     }
     if (request.k === "press") {
@@ -1329,7 +1328,6 @@
     } catch (_) { return null; }
   }
 
-  // The label of the button or link an unnamed photo sits in.
   function ancestorLabel(element, state) {
     let current = element;
     for (let depth = 0; depth < 3; depth += 1) {
@@ -1341,13 +1339,11 @@
     return null;
   }
 
-  // A form control the page left unnamed reads by the words beside it, then
-  // its description, then its form name; never by any value.
   const FALLBACK_NAMED_ROLES = ["textbox", "searchbox", "spinbutton", "combobox", "listbox", "checkbox", "radio"];
   const FALLBACK_NAME_BYTES = 64;
   const INLINE_LABEL_TAGS = ["span", "b", "strong", "em", "i", "small", "font"];
 
-  function adjacentLabel(element, following, state) {
+  function adjacentLabel(element, following, state, row) {
     const parent = read(nodeParentGetter, element);
     if (parent === null || nodeType(parent) !== 1) return null;
     const children = read(nodeChildNodesGetter, parent);
@@ -1363,13 +1359,17 @@
       const type = nodeType(node);
       let raw;
       if (type === 3) raw = read(characterDataGetter, node);
-      else if (type === 1 && INLINE_LABEL_TAGS.includes(tagName(node))) raw = flatText(node, state, FALLBACK_NAME_BYTES + 1);
+      else if (row && type === 1 && ["td", "th"].includes(tagName(node)) && !shouldSkipSubtree(node) && !read(editableGetter, node)) {
+        const first = listItem(childNodes(node), 0);
+        if (!first || nodeType(first) !== 3 || !textNodeVisible(first)) continue;
+        raw = read(characterDataGetter, first);
+      } else if (type === 1 && INLINE_LABEL_TAGS.includes(tagName(node))) raw = flatText(node, state, FALLBACK_NAME_BYTES + 1);
       else if (type === 1) return null;
       else continue;
       const text = normalizeText(raw, FALLBACK_NAME_BYTES);
       if (text.truncated) return null;
       if (text.value === "") continue;
-      // Words just after a check box are its own label, not the next field's.
+
       if (!following && index > 0) {
         const before = listItem(children, index - 1);
         if (nodeType(before) === 1 && tagName(before) === "input" &&
@@ -1382,15 +1382,39 @@
     return null;
   }
 
+  function buttonHint(node, state) {
+    for (const key of ["aria-description", "data-icon"]) {
+      const hint = attribute(node, key, FALLBACK_NAME_BYTES + 1);
+      if (hint && hint.length <= FALLBACK_NAME_BYTES) return hint;
+    }
+    const children = childNodes(node);
+    for (let i = 0; i < mathMin(listLength(children), 4); i += 1) {
+      const icon = listItem(children, i);
+      if (nodeType(icon) !== 1) continue;
+      for (const key of ["aria-label", "data-icon", "alt"]) {
+        const hint = attribute(icon, key, FALLBACK_NAME_BYTES + 1);
+        if (hint && hint.length <= FALLBACK_NAME_BYTES) return hint;
+      }
+      const part = listItem(childNodes(icon), 0);
+      if (part && nodeType(part) === 1 && tagName(part) === "use") {
+        const id = attribute(part, "href", 65);
+        if (id && /^#[a-z][\w-]{0,62}$/i.test(id)) return nameWords(id.slice(1));
+      }
+    }
+    const nearby = ancestorLabel(node, state) || adjacentLabel(node, false, state) || adjacentLabel(node, true, state);
+    if (nearby) return nearby;
+    const cell = read(nodeParentGetter, node);
+    if (cell && nodeType(cell) === 1 && ["td", "th"].includes(tagName(cell))) return adjacentLabel(cell, false, state, true) || adjacentLabel(cell, true, state, true);
+    return null;
+  }
+
   function nameWords(raw) {
     const words = apply(stringSplit, raw, [/[\s_\-.[\]]+|(?=[A-Z][a-z])/u]);
     const text = normalizeText(lower(words.join(" ")), FALLBACK_NAME_BYTES);
     return text.truncated || text.value === "" ? null : text.value;
   }
 
-  // An editor's placeholder sits on its host or its empty first block
-  // (ProseMirror, TipTap), or in a placeholder element beside it (Lexical,
-  // Draft.js).
+  // Editors may render their placeholder on the host, a block or a sibling.
   function editorPlaceholder(element, state) {
     let current = element;
     for (let depth = 0; depth < 3 && current !== null; depth += 1) {
@@ -1739,7 +1763,6 @@
     }
   }
 
-  // The queued child holding focus goes on top of the stack.
   function focusFirst(stack, from, focused) {
     for (let at = stack.length - 1; at >= from; at -= 1) {
       const child = stack[at].node;
@@ -1750,7 +1773,6 @@
     }
   }
 
-  // A referenced label names its control even when aria-hidden itself.
   function flatText(root, state, limit, referenced) {
     const chunks = [];
     let bytes = 0;
@@ -2732,6 +2754,13 @@
       }
       state.request = original;
     }
+    for (const record of records) {
+      if (state.stopped) break;
+      if (record.wire.r === "button" && !record.wire.n && record.sensitivity === "public" && record.wire.fc !== false) {
+        const hint = buttonHint(record.element, state);
+        if (hint) addName(record, hint, state);
+      }
+    }
     return records;
   }
 
@@ -3535,7 +3564,7 @@
     return (
       expected.a === actual.a && expected.r === actual.r && expected.o === actual.o && expected.q === actual.q &&
       expected.n === actual.n && actual.vo === 0 && !actual.vb && actual.vk === 1 &&
-      plainWords(actual.vt) === plainWords(value)
+      actual.vt === value.replace(/\u00a0/g, " ")
     );
   }
 
@@ -3648,7 +3677,7 @@
   function richValue(host, limit) {
     const lines = [""];
     const stack = [{ node: host, depth: 0, index: 0 }];
-    let seen = 0;
+    let seen = 0, chars = 0;
     while (stack.length !== 0) {
       if (seen >= limit) return null;
       const frame = stack[stack.length - 1];
@@ -3664,7 +3693,8 @@
       const kind = nodeType(child);
       if (kind === 3) {
         const text = read(characterDataGetter, child);
-        if (typeof text === "string") lines[lines.length - 1] += text.replace(/\u00a0/g, " ");
+        if ((chars += text.length) > MAX_VALUE_BYTES) return null;
+        lines[lines.length - 1] += text.replace(/\u00a0/g, " ");
       } else if (kind === 1) {
         const tag = tagName(child);
         if (tag === "br") {
@@ -3680,7 +3710,6 @@
     return plainWords(value) === "" ? "" : value;
   }
 
-  // Text as a person reads it, for comparing a rich editor with its input.
   function plainWords(value) {
     return typeof value === "string"
       ? apply(stringTrim, value.replace(/[\s\u00a0]+/g, " "), [])
@@ -3691,8 +3720,6 @@
     return role === "textbox" || role === "searchbox" || role === "combobox";
   }
 
-  // Typed inputs take only a value the browser stores unchanged, so the
-  // exact-value proof holds; any other value is refused before dispatch.
   const FILL_FORMATS = {
     text: /^[^\t\n\r]*$/u, search: /^[^\t\n\r]*$/u, tel: /^[^\t\n\r]*$/u,
     email: /^\S*$/u, url: /^(\S(.*\S)?)?$/u,
@@ -3718,9 +3745,6 @@
     return 0;
   }
 
-  // The browser's own editing replaces a rich editor's text: select the
-  // host's contents and insert, one paragraph at a time, so the editor
-  // takes it through its input events like typed text.
   let cdpPreparing = false;
   let pendingCdpAction = null;
 
@@ -3737,7 +3761,7 @@
 
   function startCdpInputs(request, steps, revalidate, finish, cleanup = () => {}) {
     if (pendingCdpAction !== null || steps.length > 8192 || steps.length === 0) return actionFault("unsupported_interaction");
-    pendingCdpAction = {attempt:request.a,index:0,steps,revalidate,finish,cleanup};
+    pendingCdpAction = {attempt:request.a,index:0,steps,revalidate,finish,cleanup,ceiling:request.k === "fill" ? undefined : request.q};
     return nextCdpAction(request.a, 0, false);
   }
 
@@ -3848,7 +3872,8 @@
       if (index === pending.steps.length) {
         pendingCdpAction = null;
         pending.cleanup();
-        const result = pending.finish();
+        let result = pending.finish();
+        if (pending.ceiling !== undefined) result = settleQuiet(result, pending.ceiling);
         if (typeof result === "string") { busy = false; return result; }
         return apply(promiseThen,result,[(result) => {busy=false;return result;},() => {busy=false;return actionFault("applied_unverified_postcondition");}]);
       }
@@ -3870,7 +3895,8 @@
     busy = true;
     cdpPreparing = true;
     try {
-      const result = runAction(request);
+      let result = runAction(request);
+      if (request.k !== "fill" && request.q !== undefined && !(typeof result === "string" && result.startsWith("P2:"))) result = settleQuiet(result, request.q);
       if (typeof result === "string") {
         if (!result.startsWith("P2:")) busy = false;
         return result;
@@ -3892,8 +3918,7 @@
       const selection = apply(documentGetSelection, document, []);
       const range = apply(documentCreateRange, document, []);
       apply(rangeSelectNodeContents, range, [target]);
-      // Inside the paragraphs, as an editor's own select-all does: replacing
-      // them keeps the first paragraph the editor expects its text in.
+      // Preserve the editor's first paragraph when replacing its contents.
       const children = read(nodeChildNodesGetter, target);
       const first = listLength(children) === 0 ? null : listItem(children, 0);
       const last = listLength(children) === 0 ? null : listItem(children, listLength(children) - 1);
@@ -3974,25 +3999,17 @@
     return "ok";
   }
 
-  // Only runAction's admitted private ref can reach this recipe. There is no
-  // page-world request listener, shared callback, transport marker or token.
   function runFixedFill(target, descriptor, request, finish) {
     const value = request.z;
     const kind = fillControlKind(descriptor, value);
-    // A rich editor has no recorded editing context; it must stay under the
-    // parent it had when the fill was admitted.
     let parentAtAdmission = null;
     try { parentAtAdmission = read(nodeParentGetter, target); } catch (_) { return "unsupported_interaction"; }
-    // The target is still the admitted, writable, non-credential field in the
-    // same editing context; the descriptor check holds only before the write.
     const sameTarget = () => {
       if (resolveKeyAtGeneration(request.t, request.g) !== target ||
           read(nodeConnectedGetter, target) !== true ||
           apply(nodeGetRoot, target, []) !== document) return false;
       const current = classify(target);
       const now = current === null ? 0 : fillControlKind(current, value);
-      // An empty or text-only editor becomes a rich one once its first
-      // paragraph is typed, and that is the same editor.
       if (now === 0 || (kind >= 3 ? now < 3 : now !== kind) ||
           disabledState(target, false) || has(target, "readonly") ||
           lower(attribute(target, "aria-readonly", 16) || "") === "true" ||
@@ -4005,18 +4022,14 @@
       ? read(documentActiveGetter, document) === target &&
         descriptorMatchesFocusedField(request.f, runtimeDescriptor(target, request.g))
       : descriptorMatches(request.f, runtimeDescriptor(target, request.g)));
-    // Contenteditable hosts with an internal text model need native editing.
     if (kind === 3 || kind === 4) {
       if (!validActionText(value)) return "unsupported_interaction";
-      // Before focusing, the whole descriptor must still match; from then on
-      // focus and the typed value change it, so identity, state and label decide.
       const label = attribute(target, "aria-label", 512) || "";
       let checks = 0;
       const sameLabeled = () => sameTarget() && (attribute(target, "aria-label", 512) || "") === label;
       return runRichFill(target, value, () => (checks++ < 1 ? revalidate() : sameLabeled()), sameLabeled, finish, request);
     }
-    const valueSetter = kind === 1 ? inputValueSetter :
-      kind === 2 ? textareaValueSetter : kind === 3 ? nodeTextSetter : null;
+    const valueSetter = kind === 1 ? inputValueSetter : textareaValueSetter;
     if (valueSetter === null || typeof nativeInputEvent !== "function" ||
         typeof htmlElementFocus !== "function" ||
         (descriptor.role === "textbox" && typeof htmlElementBlur !== "function") ||
@@ -4050,22 +4063,20 @@
       if (!revalidate()) return "applied_unverified_beforeinput_revalidation";
     } catch (_) { return "applied_unverified_beforeinput_revalidation"; }
     try {
-      write(valueSetter, target, value);
+      const max = target.maxLength;
+      let length = value.length;
+      if (numberIsSafeInteger(max) && max >= 0 && max < length && (kind === 2 ||
+          ["text", "search", "url", "tel", "email"].includes(descriptor.inputType))) {
+        length = max;
+        if (length && /[\uD800-\uDBFF]/u.test(value[length - 1])) length -= 1;
+      }
+      write(valueSetter, target, value.slice(0, length));
       apply(fixedDispatchEvent, target, [input]);
-      // A person's edit ends in change and leaving the field: forms validate
-      // and save on those. A combobox or search box keeps its suggestions.
       apply(fixedDispatchEvent, target, [new nativeEvent("change", { bubbles: true })]);
       if (descriptor.role === "textbox" && read(documentActiveGetter, document) === target) {
         apply(htmlElementBlur, target, []);
       }
     } catch (_) { return "applied_unverified_mutation"; }
-    try {
-      if (kind === 3) {
-        const current = classify(target);
-        if (current === null || !editingContextMatches(target, request, current.editingContext))
-          return "applied_unverified_postcondition";
-      }
-    } catch (_) { return "applied_unverified_postcondition"; }
     return "ok";
   }
 
@@ -4134,40 +4145,48 @@
     });
   }
 
-  // A page settles once its DOM and its resource loads have been quiet for a
-  // moment, or at the host's ceiling: sockets, polling and animations bound
-  // the wait instead of holding it. Style-only changes are animation.
-  const SETTLE_QUIET_MILLIS = 200;
+  const clockNow = Performance.prototype.now.bind(globalThis.performance);
+  const SETTLE_QUIET_MILLIS = 150;
   function settleQuiet(result, ceiling) {
     if (typeof result !== "string") return apply(promiseThen, result, [(value) => settleQuiet(value, ceiling)]);
-    if (result.startsWith("E") || typeof nativeMutationObserver !== "function") return result;
+    if (result.startsWith("E")) return result;
     return new nativePromise((resolve) => {
-      let quiet = null, done = false, changes = null, loads = null;
-      const finish = () => {
+      const expires = clockNow() + ceiling;
+      let quiet, pulse, last, done = false, changes, loads;
+      const finish = (ready = false) => {
         if (done) return;
         done = true;
-        apply(fixedClearTimeout, globalThis, [quiet]);
-        apply(fixedClearTimeout, globalThis, [cap]);
-        for (const observer of [changes, loads]) try { if (observer !== null) observer.disconnect(); } catch (_) {}
-        resolve(result);
+        for (const timer of [quiet, cap, pulse]) fixedClearTimeout(timer);
+        changes?.disconnect();
+        loads?.disconnect();
+        apply(eventTargetRemoveEventListener, document, ["readystatechange", restart]);
+        resolve(ready && clockNow() <= expires ? result : actionFault("applied_unverified_postcondition"));
+      };
+      const check = () => {
+        if (changes.takeRecords().length || loads.takeRecords().length || (last !== undefined && clockNow() - last >= 50)) restart();
+        else if (read(documentReadyStateGetter, document) === "complete") finish(true);
       };
       const restart = () => {
         if (done) return;
-        apply(fixedClearTimeout, globalThis, [quiet]);
-        quiet = apply(fixedTimeout, globalThis, [finish, SETTLE_QUIET_MILLIS]);
+        fixedClearTimeout(quiet);
+        quiet = fixedTimeout(check, SETTLE_QUIET_MILLIS);
+      };
+      const beat = () => {
+        const now = clockNow();
+        if (now - last >= 50 || now < last) restart();
+        last = now;
+        pulse = fixedTimeout(beat, 25);
       };
       const cap = apply(fixedTimeout, globalThis, [finish, ceiling]);
       try {
-        changes = new nativeMutationObserver((records) => {
-          if (records.some(record => record.type !== "attributes" || record.attributeName !== "style")) restart();
-        });
+        changes = new nativeMutationObserver(restart);
         changes.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
-        if (typeof nativePerformanceObserver === "function") {
-          loads = new nativePerformanceObserver(restart);
-          loads.observe({ type: "resource" });
-        }
+        loads = new nativePerformanceObserver(restart);
+        loads.observe({ entryTypes: ["resource", "longtask"] });
+        if (!nativePerformanceObserver.supportedEntryTypes.includes("longtask")) beat();
+        apply(eventTargetAddEventListener, document, ["readystatechange", restart]);
+        restart();
       } catch (_) {}
-      restart();
     });
   }
 
@@ -4335,14 +4354,9 @@
       return pendingDialogSample === null ? result : finishActionRendering(result, pendingDialogSample.before);
     } else if (request.k === "fill") {
       const nativeFill = cdpPreparing && fillControlKind(descriptor,request.z)>=3;
-      const finishFill = (result) => {
-        if (result !== "ok") {
-          return actionFault(result);
-        }
+      const readBack = () => {
         const finalTarget = resolveKeyAtGeneration(request.t, request.g);
         const finalDescriptor = finalTarget === target ? classify(target) : null;
-        // The captured isolated-world setter has run when the recipe returns ok.
-        // Every later mismatch is indeterminate, never a retryable target fault.
         if (finalDescriptor === null || finalDescriptor.role !== request.r) {
           return actionFault("applied_unverified_postcondition");
         }
@@ -4356,8 +4370,11 @@
           return actionFault("applied_unverified_postcondition");
         }
         const filledDescriptor = runtimeDescriptor(target, request.g);
-        // An editor typed into takes focus, as typing gives it.
         const rich = fillControlKind(finalDescriptor, request.z) >= 3;
+        if (!rich && read(finalDescriptor.tag === "input" ? inputValueGetter : textareaValueGetter, target) !== request.z)
+          return actionFault("fill_value_mismatch");
+        if (rich && filledDescriptor && filledDescriptor.vk === 1 && filledDescriptor.vt !== request.z.replace(/\u00a0/g, " "))
+          return actionFault("fill_value_mismatch");
         if (rich ? !descriptorMatchesRichValue(request.f, filledDescriptor, request.z)
           : !descriptorMatchesFilledValue(request.f, filledDescriptor, request.z)) {
           return actionFault("applied_unverified_postcondition");
@@ -4371,6 +4388,11 @@
           point,
           delta
         );
+      };
+      const finishFill = result => {
+        if (result !== "ok") return actionFault(result);
+        if (request.q === undefined) return readBack();
+        return apply(promiseThen, settleQuiet("ok", request.q), [settled => settled === "ok" ? readBack() : settled]);
       };
       const result = runFixedFill(target, descriptor, request, finishFill);
       if (cdpPreparing && typeof result === "string" && result.startsWith("P2:")) return result;
@@ -4612,6 +4634,7 @@
   }
   function invoke(encoded) {
     if (busy) return fault("busy");
+    if (typeof encoded === "string" && /^J1:[1-9]\d{0,3}$/.test(encoded)) return settleQuiet("J1", mathMin(1500, Number(encoded.slice(3))));
     if (typeof encoded === "string" && ["M1:","V1:","U1:"].includes(encoded.slice(0,3))) return globalThis.__zephiumRecordMediaV1.invoke(encoded, pixelPrivacy);
     if (encoded === "P1:privacy") return pixelPrivacy();
     if (encoded === "P1:public") return pixelPrivacy(true);
@@ -4623,7 +4646,7 @@
       let result;
       try {
         result = runAction(request);
-        if (objectHasOwn(request, "q")) result = settleQuiet(result, request.q);
+        if (request.q !== undefined && request.k !== "fill") result = settleQuiet(result, request.q);
       } catch (_) {
         busy = false;
         return actionFault("internal");
@@ -4686,9 +4709,15 @@
 
       const invoked = invoke(encoded);
       const result = typeof invoked === "string" ? invoked : await invoked;
+      let terminal = result;
       let acknowledgement;
       try {
-        acknowledgement = await apply(post, channel, [`${CHANNEL_RESULT_PREFIX}${result}`]);
+        for (;;) {
+          acknowledgement = await apply(post, channel, [CHANNEL_RESULT_PREFIX + terminal]);
+          if (typeof acknowledgement !== "string" || !acknowledgement.startsWith("J1:")) break;
+          const waited = await invoke(acknowledgement);
+          if (waited !== "J1") terminal = actionFault("applied_unverified_postcondition");
+        }
       } catch (_) {
         return;
       }
@@ -4698,7 +4727,7 @@
     try {
       await apply(post, channel, [CHANNEL_EXHAUSTED]);
     } catch (_) {
-      // Native teardown or document replacement rejects the final notice.
+
     }
   }
 

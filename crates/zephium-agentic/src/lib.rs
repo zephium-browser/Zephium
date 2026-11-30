@@ -578,12 +578,12 @@ pub use semantic_extract_model::{
     SemanticExtractionModelPayload, SEMANTIC_EXTRACTION_MODEL_SCHEMA_VERSION,
 };
 pub use semantic_model::{
-    encode_semantic_observation, fit_semantic_observation_for_model, SemanticEncodedObservation,
-    SemanticEncodingStats, SemanticModelDeliveryError, SemanticModelDeliverySettlement,
-    SemanticModelEncodingBudget, SemanticModelEncodingError, SemanticModelPayload,
-    SemanticTokenCountQuality, SemanticTokenCountRequirement, SemanticTokenCounter,
-    SemanticTokenCounterError, SemanticTokenMeasurement, SemanticTokenMeasurementError,
-    SemanticTokenizerRevision, SemanticTokenizerRevisionError,
+    encode_semantic_observation, fit_semantic_observation_for_model, PageDataBoundary,
+    SemanticEncodedObservation, SemanticEncodingStats, SemanticModelDeliveryError,
+    SemanticModelDeliverySettlement, SemanticModelEncodingBudget, SemanticModelEncodingError,
+    SemanticModelPayload, SemanticTokenCountQuality, SemanticTokenCountRequirement,
+    SemanticTokenCounter, SemanticTokenCounterError, SemanticTokenMeasurement,
+    SemanticTokenMeasurementError, SemanticTokenizerRevision, SemanticTokenizerRevisionError,
     ACTION_DIFF_PROVIDER_EXACT_CONSERVATIVE_TOKEN_CEILING, ACTION_SEMANTIC_DIFF_TOKEN_TARGET,
     INITIAL_SEMANTIC_MODEL_TOKEN_TARGET, MAX_SEMANTIC_MODEL_BYTES, MAX_SEMANTIC_MODEL_TOKENS,
     MAX_SEMANTIC_TOKENIZER_REVISION_BYTES, SEMANTIC_LOCATE_RESULT_TOKEN_CEILING,

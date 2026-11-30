@@ -5699,7 +5699,7 @@ mod tests {
                 assert!(!recall.contains("private value"));
                 assert!(!recall.contains(&format!("capture{generation}-")));
                 let body: serde_json::Value =
-                    serde_json::from_str(recall.lines().last().unwrap()).unwrap();
+                    serde_json::from_str(recall.lines().nth_back(1).unwrap()).unwrap();
                 assert!(body["passages"]
                     .as_array()
                     .unwrap()

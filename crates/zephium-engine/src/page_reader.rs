@@ -331,6 +331,8 @@ pub(crate) fn forget(tab: ItemId) {
 /// Why a step did not run or did not take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageActFailure {
+    /// The field retained a different value after typing.
+    FillValueMismatch,
     /// The tab navigated or closed, or the step was planned on another page.
     PageChanged,
     /// The control is not one this step can use, or it changed.
@@ -905,6 +907,7 @@ pub(crate) mod read {
             | Failure::TargetOccluded
             | Failure::UnsupportedInteraction => super::PageActFailure::Unsuitable,
             Failure::StaleReference => super::PageActFailure::PageChanged,
+            Failure::FillValueMismatch => super::PageActFailure::FillValueMismatch,
             _ => super::PageActFailure::Failed,
         }
     }

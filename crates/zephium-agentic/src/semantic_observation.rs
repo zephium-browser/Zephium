@@ -766,7 +766,7 @@ impl SemanticObservationAssembler {
                 if node.reference() != expected {
                     return Err(SemanticObservationError::ReferenceInvariant);
                 }
-                reference_locations.push((frame_index, node_index));
+                reference_locations.push((expected, frame_index, node_index));
             }
         }
 
@@ -797,13 +797,16 @@ impl SemanticObservationAssembler {
         }
         boundaries.sort_by_key(|boundary| boundary.reference.get());
 
+        let node_count =
+            u16::try_from(self.node_count).map_err(|_| SemanticObservationError::Budget)?;
         Ok(SemanticObservation {
             request: self.request,
             frames: self.frames,
             boundaries,
             reference_locations,
-            node_count: u16::try_from(self.node_count)
-                .map_err(|_| SemanticObservationError::Budget)?,
+            highest_reference: node_count,
+            references_reset: false,
+            node_count,
             total_text_bytes: self.total_text_bytes,
         })
     }
@@ -935,12 +938,71 @@ pub struct SemanticObservation {
     request: SemanticObservationRequest,
     frames: Vec<SemanticSnapshot>,
     boundaries: Vec<SemanticFrameBoundary>,
-    reference_locations: Vec<(usize, usize)>,
+    reference_locations: Vec<(SemanticReferenceId, usize, usize)>,
+    highest_reference: u16,
+    pub(crate) references_reset: bool,
     node_count: u16,
     total_text_bytes: u32,
 }
 
 impl SemanticObservation {
+    /// Preserves model reference IDs across captures of the same documents.
+    /// Action capabilities still bind to the new snapshot and document generation.
+    pub fn retain_reference_ids(&mut self, previous: &Self) {
+        if self.request.context != previous.request.context
+            || self.frames.len() != previous.frames.len()
+            || self.frames.iter().zip(&previous.frames).any(|(now, old)| {
+                now.frame() != old.frame() || old.generation().get() >= now.generation().get()
+            })
+        {
+            return;
+        }
+        let mut highest = previous.highest_reference;
+        let mut map = std::collections::BTreeMap::new();
+        for (frame, old) in self.frames.iter().zip(&previous.frames) {
+            let old_nodes: std::collections::BTreeMap<_, _> =
+                old.nodes().iter().map(|node| (node.key(), node)).collect();
+            for node in frame.nodes() {
+                let id = match old_nodes
+                    .get(&node.key())
+                    .filter(|old| old.role() == node.role())
+                {
+                    Some(old) => old.reference(),
+                    None => {
+                        highest += 1;
+                        let Some(id) = SemanticReferenceId::new(highest) else {
+                            self.references_reset = true;
+                            return;
+                        };
+                        id
+                    }
+                };
+                map.insert(node.reference(), id);
+            }
+        }
+        self.highest_reference = highest;
+        if map.iter().all(|(from, to)| from == to) {
+            return;
+        }
+        self.reference_locations.clear();
+        for (fi, frame) in self.frames.iter_mut().enumerate() {
+            frame.remap_references(&map);
+            self.reference_locations.extend(
+                frame
+                    .nodes()
+                    .iter()
+                    .enumerate()
+                    .map(|(ni, n)| (n.reference(), fi, ni)),
+            );
+        }
+        self.reference_locations
+            .sort_unstable_by_key(|location| location.0);
+        for boundary in &mut self.boundaries {
+            boundary.reference = map[&boundary.reference];
+        }
+        self.boundaries.sort_by_key(|boundary| boundary.reference);
+    }
+
     pub(crate) fn model_prefix(&self, count: usize) -> Option<Self> {
         // The Work controller owns one main frame. A multi-frame projection
         // needs a separate frame-boundary proof and is not inferred here.
@@ -949,9 +1011,13 @@ impl SemanticObservation {
         }
         let mut next = self.clone();
         next.frames[0].retain_model_prefix(count);
-        next.reference_locations.truncate(count);
-        next.boundaries
-            .retain(|boundary| boundary.reference.get() as usize <= count);
+        next.reference_locations
+            .retain(|(_, _, node)| *node < count);
+        next.boundaries.retain(|boundary| {
+            next.reference_locations
+                .binary_search_by_key(&boundary.reference, |location| location.0)
+                .is_ok()
+        });
         next.node_count = count as u16;
         next.total_text_bytes = next.frames[0].total_text_bytes();
         Some(next)
@@ -1115,12 +1181,11 @@ impl SemanticObservation {
         &self,
         reference: SemanticReferenceId,
     ) -> Result<(&SemanticSnapshot, usize), SemanticReferenceError> {
-        let index = usize::from(reference.get() - 1);
-        let (frame_index, node_index) = self
+        let index = self
             .reference_locations
-            .get(index)
-            .copied()
-            .ok_or(SemanticReferenceError::Unknown)?;
+            .binary_search_by_key(&reference, |location| location.0)
+            .map_err(|_| SemanticReferenceError::Unknown)?;
+        let (_, frame_index, node_index) = self.reference_locations[index];
         let frame = self
             .frames
             .get(frame_index)

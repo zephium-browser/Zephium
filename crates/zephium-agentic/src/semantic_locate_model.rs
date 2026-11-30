@@ -486,7 +486,7 @@ pub fn encode_semantic_locate_result(
         }
         output.push("\n")?;
     }
-    let content = output.finish();
+    let content = output.finish_page(result.context())?;
     let lines = content.bytes().filter(|byte| *byte == b'\n').count();
     let lines = u8::try_from(lines).map_err(|_| SemanticModelEncodingError::Invariant)?;
     let bytes = u32::try_from(content.len()).map_err(|_| SemanticModelEncodingError::Budget)?;
@@ -761,7 +761,7 @@ mod tests {
             .expect("admit");
         assert_eq!(
             payload.as_str(),
-            "ZLOC1 content=untrusted observation_generation=1 matches=1 matched=1 scanned=4 withheld_secret=1 truncated=false\nL ref=@a2 role=button match=exact_name sensitivity=public source=page actionable=true ops=click\n"
+            crate::semantic_model::seal_page_text("ZLOC1 content=untrusted observation_generation=1 matches=1 matched=1 scanned=4 withheld_secret=1 truncated=false\nL ref=@a2 role=button match=exact_name sensitivity=public source=page actionable=true ops=click\n".into(), observation.request().context(), 4096).unwrap()
         );
         assert!(payload.matches_result(&result));
         let debug = format!("{payload:?}");

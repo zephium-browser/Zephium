@@ -230,6 +230,9 @@ impl fmt::Debug for SemanticSettleEvent {
 /// Terminal failure taxonomy shared by settlement and later pipeline stages.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SemanticActionFailure {
+    /// Read-back after dispatch found that the field changed the typed value.
+    #[error("filled field value mismatch")]
+    FillValueMismatch,
     /// Snapshot/frame/node authority is no longer current.
     #[error("semantic action reference is stale")]
     StaleReference,
@@ -314,7 +317,8 @@ impl SemanticActionFailure {
     /// Returns the minimum safe recovery boundary without authorizing a retry.
     pub const fn recovery_hint(self) -> SemanticActionRecoveryHint {
         match self {
-            Self::StaleReference
+            Self::FillValueMismatch
+            | Self::StaleReference
             | Self::TargetChanged
             | Self::TargetDisabled
             | Self::TargetOccluded

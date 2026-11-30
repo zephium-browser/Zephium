@@ -4289,6 +4289,7 @@ impl AgentWorkController {
                     if matches!(
                         refusal.reason(),
                         SemanticActionBindingError::Unverified
+                            | SemanticActionBindingError::FillValueMismatch
                             | SemanticActionBindingError::OutcomeUnknown
                     ) {
                         state.task.action_outcome_unknown();

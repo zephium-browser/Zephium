@@ -30,6 +30,7 @@ struct PageState {
     highlights: Vec<String>,
     steps: HashMap<u16, ResolvedStep>,
     acted: Vec<StepRequest>,
+    act_failure: Option<StepFailure>,
     applied: Vec<(String, String)>,
     marks: Vec<(String, Vec<(u8, u16)>)>,
     cleared: Vec<String>,
@@ -108,8 +109,10 @@ impl PagePort for FakePage {
         _epoch: u64,
         step: &'a StepRequest,
     ) -> BoxFuture<'a, Result<(), StepFailure>> {
-        self.lock().acted.push(step.clone());
-        Box::pin(async { Ok(()) })
+        let mut page = self.lock();
+        page.acted.push(step.clone());
+        let error = page.act_failure;
+        Box::pin(async move { error.map_or(Ok(()), Err) })
     }
     fn apply_styles(&self, _profile: &ProfileId, site: &str, css: &str) {
         self.lock().applied.push((site.to_owned(), css.to_owned()));
@@ -1644,6 +1647,27 @@ async fn a_handoff_is_a_card_until_the_person_continues() {
 }
 
 #[tokio::test]
+async fn fill_mismatch_reaches_the_model_without_replaying_or_echoing_values() {
+    let h = harness(vec![
+        tool(
+            "act",
+            json!({"steps":[{"verb":"fill","ref":"a7","value":"PlannedValue"}]}),
+        ),
+        say("The field changed the value."),
+    ]);
+    h.fill_field(FieldKind::Text, StepEffect::Draft);
+    h.page.lock().act_failure = Some(StepFailure::FillValueMismatch);
+    h.ask("Fill the text field.", true).await.unwrap();
+    h.settle().await;
+    let (result, failed) = h.tool_result(1);
+    assert!(
+        failed && result.contains("fill_value_mismatch") && !result.contains("PlannedValue"),
+        "{result}"
+    );
+    assert_eq!(h.page.lock().acted.len(), 1);
+}
+
+#[tokio::test]
 async fn other_tabs_are_read_by_handle_and_sensitive_ones_never() {
     let h = harness(vec![
         tool("list_tabs", json!({})),
@@ -1657,6 +1681,18 @@ async fn other_tabs_are_read_by_handle_and_sensitive_ones_never() {
     assert!(listed.contains("t2 · docs.example.com"), "{listed}");
     let (read, is_error) = h.tool_result(2);
     assert!(is_error && read.contains("sensitive"), "{read}");
+    let marker = listed.lines().next().unwrap();
+    let nonce = marker
+        .strip_prefix("<page-data-")
+        .unwrap()
+        .strip_suffix('>')
+        .unwrap();
+    assert_eq!(nonce.len(), 32);
+    let end = format!("</page-data-{nonce}>");
+    assert_eq!(listed.lines().last(), Some(end.as_str()));
+    assert_eq!(read.lines().next(), Some(marker));
+    assert_eq!(read.lines().last(), Some(end.as_str()));
+    assert!(h.request_text(0).contains(marker));
     assert_eq!(text_of(&h.blocks().await), "The guide says brew .");
 }
 
@@ -2218,7 +2254,8 @@ async fn go_to_searches_opens_in_front_and_reads_the_page() {
     );
     let (result, _) = h.tool_result(1);
     assert!(
-        result.starts_with("Opened duckduckgo.com in a new tab in front (t1).\n<<<PAGE a"),
+        result.starts_with("<page-data-")
+            && result.contains("\nOpened duckduckgo.com in a new tab in front (t1).\n<<<PAGE a"),
         "{result}"
     );
     let (refused, is_error) = h.tool_result(2);
@@ -2254,7 +2291,8 @@ async fn go_to_follows_the_link_in_the_tab_being_worked_in() {
     );
     let (result, _) = h.tool_result(1);
     assert!(
-        result.starts_with("Opened emudhra.com in this tab (t1)."),
+        result.starts_with("<page-data-")
+            && result.contains("\nOpened emudhra.com in this tab (t1)."),
         "{result}"
     );
     let PageAssistBlockV1::Steps { steps } = &h.blocks().await[0] else {

@@ -17,6 +17,7 @@ const IMPLEMENTED: &[(&CStr, &[&CStr])] = &[
             c"_setFindDelegate:",
             c"_hideFindUI",
             c"_isPlayingAudio",
+            c"_networkRequestsInProgress",
             c"_webProcessIdentifier",
             c"_isJITEnabled:",
             c"_killWebContentProcessAndResetState",

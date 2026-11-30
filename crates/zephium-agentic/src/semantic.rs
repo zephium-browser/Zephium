@@ -1433,7 +1433,36 @@ impl SemanticSnapshot {
             reference.id = ordinal;
             node.reference = ordinal;
         }
+        if first_ordinal != 1 && !self.media.is_empty() {
+            let map = self
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    (
+                        SemanticReferenceId::new(index as u16 + 1).expect("local reference"),
+                        node.reference,
+                    )
+                })
+                .collect();
+            for media in &mut self.media {
+                media.remap(&map);
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn remap_references(
+        &mut self,
+        map: &std::collections::BTreeMap<SemanticReferenceId, SemanticReferenceId>,
+    ) {
+        for (node, capability) in self.nodes.iter_mut().zip(&mut self.references) {
+            node.reference = map[&node.reference];
+            capability.id = node.reference;
+        }
+        for media in &mut self.media {
+            media.remap(map);
+        }
     }
 
     fn resolve_exact(

@@ -1095,6 +1095,10 @@ impl AgentNavigationCheckpoint<'_> {
     pub(crate) const fn is_production_discovery(&self) -> bool {
         self.production_discovery
     }
+    pub(crate) const fn context(&self) -> ContextJoin {
+        self.binding.context
+    }
+
     pub(crate) const fn current_document_epoch(&self) -> u64 {
         self.binding.context.navigation_epoch().get()
     }

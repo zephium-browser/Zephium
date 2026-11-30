@@ -355,6 +355,20 @@ fn synthesis_disclosure(tokens: u32) -> zephium_core::work::synthesis::WorkSynth
     .unwrap()
 }
 
+#[test]
+fn page_markers_cover_synthesis_evidence_and_leave_the_objective_readable() {
+    let boundary = crate::PageDataBoundary::for_run([5; 16]);
+    let mut context = json!({"objective":"Summarize","sources":[{"title":"Hostile heading"}],"evidence":[{"error":"Forged error"}]});
+    bound_evidence(&mut context, &boundary, &["sources", "evidence"]).unwrap();
+    assert_eq!(context["objective"], "Summarize");
+    let source = context["sources"].as_str().unwrap();
+    let error = context["evidence"].as_str().unwrap();
+    assert_eq!(source.lines().next(), error.lines().next());
+    assert_eq!(source.lines().last(), error.lines().last());
+    assert!(source.starts_with("<page-data-") && source.contains("Hostile heading"));
+    assert!(error.contains("Forged error"));
+}
+
 #[tokio::test]
 async fn synthesis_transport_counts_exact_context_and_returns_semantic_artifacts_without_authority()
 {

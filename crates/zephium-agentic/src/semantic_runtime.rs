@@ -32,7 +32,7 @@ pub const MAX_SEMANTIC_RUNTIME_REQUEST_BYTES: usize = 2 * 1024;
 // page-derived strings. A core-legal Spinbutton Fill with the maximum safe
 // numeric fields reaches this bound exactly; platform execution may still
 // refuse an unsupported concrete number control.
-const SEMANTIC_ACTION_RUNTIME_FIXED_WIRE_UPPER_BOUND_BYTES: usize = 299;
+const SEMANTIC_ACTION_RUNTIME_FIXED_WIRE_UPPER_BOUND_BYTES: usize = 308;
 // Every legal character either remains one UTF-8 byte or JSON-expands to at
 // most two bytes (`\"`, `\\`, `\t`, or `\n`). Control and bidi characters
 // with longer JSON escapes are rejected before encoding.
@@ -94,8 +94,8 @@ pub const MAX_SEMANTIC_RUNTIME_CHANNEL_RESULT_BYTES: usize =
 
 const SEMANTIC_RUNTIME_SOURCE: &str = include_str!("../assets/semantic-runtime-v1.js");
 const SEMANTIC_RUNTIME_SOURCE_SHA256: [u8; 32] = [
-    0xcd, 0x26, 0x69, 0x89, 0xc1, 0x70, 0x63, 0x04, 0x30, 0x1b, 0xf0, 0x00, 0x08, 0xda, 0x68, 0x54,
-    0x6d, 0x34, 0x9b, 0x65, 0x48, 0x6a, 0xaf, 0x44, 0x4b, 0xa4, 0x8a, 0xb2, 0xa7, 0xf4, 0x45, 0x12,
+    0x88, 0x30, 0x7d, 0xaf, 0x45, 0x72, 0xcc, 0x2c, 0x4b, 0x0a, 0x9b, 0x52, 0x4f, 0xdc, 0xf4, 0xf3,
+    0xd7, 0x31, 0x6f, 0x48, 0xdc, 0xe0, 0x03, 0xb7, 0x8b, 0x36, 0x24, 0x6f, 0x4f, 0xb3, 0xc9, 0x27,
 ];
 
 /// Immutable production program passed only to a trusted isolated-world adapter.
@@ -324,6 +324,7 @@ pub struct SemanticRuntimeInvocation {
 /// does not claim the page effect succeeded; fresh semantic verification owns
 /// that decision.
 pub struct SemanticActionRuntimeInvocation {
+    settle: Option<u32>,
     attempt: SemanticActionAttemptId,
     checkpoint_invocation: SemanticInvocationId,
     checkpoint_snapshot: SemanticSnapshotGeneration,
@@ -332,6 +333,11 @@ pub struct SemanticActionRuntimeInvocation {
 }
 
 impl SemanticActionRuntimeInvocation {
+    /// Whether native outstanding requests must also be quiet at the terminal.
+    pub const fn quiet_budget_millis(&self) -> Option<u32> {
+        self.settle
+    }
+
     /// Exact policy action attempt echoed by the isolated runtime.
     pub const fn attempt(&self) -> SemanticActionAttemptId {
         self.attempt
@@ -755,7 +761,7 @@ pub fn encode_semantic_action_runtime_invocation(
         target_descriptor: request.target_runtime_descriptor(),
         option_descriptor,
         page_dialog_opened: request.page_dialog_opened(),
-        settle_quiet: request.settle_quiet_millis(),
+        settle_quiet: Some(request.settle_quiet_millis()),
         press: request.press_key().map(press_key_wire),
         scroll: request
             .scroll_recipe()
@@ -779,6 +785,7 @@ pub fn encode_semantic_action_runtime_invocation(
     };
     let encoded = encode_action_wire(&wire)?;
     Ok(SemanticActionRuntimeInvocation {
+        settle: wire.settle_quiet,
         attempt,
         checkpoint_invocation,
         checkpoint_snapshot,
@@ -959,6 +966,8 @@ pub enum SemanticActionRuntimeFault {
     AppliedUnverifiedRelayPageException,
     /// The adjacent isolated projection did not prove the exact postcondition.
     AppliedUnverifiedPostcondition,
+    /// A writable field retained a different value after input handlers ran.
+    FillValueMismatch,
     /// A gated command matched a fresh logical value, without exact-ref proof.
     AppliedUnverifiedLogicalEditor,
     /// Runtime hit a closed internal invariant.
@@ -1021,6 +1030,7 @@ impl SemanticActionRuntimeFault {
             "applied_unverified_relay_page_exception" => {
                 Some(Self::AppliedUnverifiedRelayPageException)
             }
+            "fill_value_mismatch" => Some(Self::FillValueMismatch),
             "applied_unverified_postcondition" => Some(Self::AppliedUnverifiedPostcondition),
             "applied_unverified_logical_editor" => Some(Self::AppliedUnverifiedLogicalEditor),
             "internal" => Some(Self::Internal),
@@ -1675,6 +1685,10 @@ mod tests {
                 SemanticActionRuntimeFault::AppliedUnverifiedRelayPageException,
             ),
             (
+                "fill_value_mismatch",
+                SemanticActionRuntimeFault::FillValueMismatch,
+            ),
+            (
                 "applied_unverified_postcondition",
                 SemanticActionRuntimeFault::AppliedUnverifiedPostcondition,
             ),
@@ -2180,6 +2194,7 @@ mod tests {
     fn action_result_rejoins_exact_authority_and_bounds_native_geometry() {
         let joined = context(52);
         let invocation = SemanticActionRuntimeInvocation {
+            settle: None,
             attempt: SemanticActionAttemptId::new(31).expect("attempt"),
             checkpoint_invocation: SemanticInvocationId::new(41).expect("invocation"),
             checkpoint_snapshot: SemanticSnapshotGeneration::new(51).expect("snapshot"),
@@ -2289,11 +2304,11 @@ mod tests {
             target_descriptor: &descriptor,
             option_descriptor: None,
             page_dialog_opened: false,
-            settle_quiet: None,
+            settle_quiet: Some(1500),
             scroll: None,
         };
         let encoded = serde_json::to_string(&wire).expect("maximum legal fill wire");
-        assert_eq!(encoded.len(), 17_707);
+        assert_eq!(encoded.len(), 17_716);
         assert_eq!(encoded.len(), MAX_SEMANTIC_ACTION_RUNTIME_REQUEST_BYTES);
         assert!(encode_action_wire(&wire).is_ok());
         let mut sealed = wire;
@@ -2348,7 +2363,7 @@ mod tests {
                         target_descriptor: &descriptor,
                         option_descriptor: None,
                         page_dialog_opened: false,
-                        settle_quiet: None,
+                        settle_quiet: Some(1500),
                         scroll: None,
                     };
                     let encoded = serde_json::to_string(&wire).expect("legal fill variant");

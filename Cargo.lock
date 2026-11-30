@@ -8135,6 +8135,7 @@ version = "0.1.0"
 dependencies = [
  "brotli",
  "brotli-decompressor",
+ "dom_query 0.28.0",
  "flate2",
  "proptest",
  "psl",

@@ -127,6 +127,7 @@ struct Prepared {
     native: zephium_agentic::SemanticActionNativeRequest,
     invocation: zephium_agentic::SemanticActionRuntimeInvocation,
     admitted_at: Instant,
+    evidence: Option<zephium_agentic::SemanticActionRuntimeEvidence>,
     /// Return in a field: the document it leaves is the step taking.
     submits: bool,
 }
@@ -226,6 +227,8 @@ struct State {
     discovery: Option<SemanticContextDiscovery>,
     events: Option<Events>,
     runtime_enabled: bool,
+    network: Rc<RefCell<crate::platform::agent_semantic_cdp_protocol::NetworkQuiet>>,
+    network_events: Vec<super::semantic_runtime::CdpEventRegistration>,
     context: Option<(u64, SemanticExecutionContext)>,
     in_flight: Option<(u64, Stage)>,
     queue: VecDeque<Op>,
@@ -572,6 +575,7 @@ impl State {
                             native,
                             invocation,
                             admitted_at: Instant::now(),
+                            evidence: None,
                             submits,
                         })
                     });
@@ -595,40 +599,90 @@ impl State {
                 }
             }
             Serving::Act {
-                prepared: Some(prepared),
+                observe,
+                read,
+                proposal,
+                prepared: Some(mut prepared),
                 done,
-                ..
             } => {
+                let result = match prepared.evidence.take() {
+                    Some(evidence)
+                        if crate::platform::agent_semantic_cdp_protocol::quiet_response(
+                            response,
+                        ) =>
+                    {
+                        Ok(evidence)
+                    }
+                    Some(_) => Err(zephium_agentic::SemanticActionRuntimeResultError::Runtime(
+                        zephium_agentic::SemanticActionRuntimeFault::AppliedUnverifiedPostcondition,
+                    )),
+                    None => decode_action_recipe_response(&prepared.invocation, response),
+                };
+                let until = prepared.admitted_at
+                    + Duration::from_millis(u64::from(
+                        prepared
+                            .invocation
+                            .quiet_budget_millis()
+                            .unwrap_or_default(),
+                    ));
+                let now = Instant::now();
+                let result = match result {
+                    Ok(evidence) if now >= until || !self.network.borrow().quiet(now) => {
+                        let left = until.saturating_duration_since(now).as_millis() as u32;
+                        if left > 150 && !self.network_events.is_empty() {
+                            let command = self.context.as_ref().and_then(|(_, context)| {
+                                crate::platform::agent_semantic_cdp_protocol::quiet_command(
+                                    context, left,
+                                )
+                                .ok()
+                            });
+                            prepared.evidence = Some(evidence);
+                            self.current = Some(Current {
+                                id: current.id,
+                                epoch,
+                                _timer: current._timer,
+                                serving: Serving::Act {
+                                    observe,
+                                    read,
+                                    proposal,
+                                    prepared: Some(prepared),
+                                    done,
+                                },
+                            });
+                            self.send(Stage::Invoke, command);
+                            return;
+                        }
+                        Err(zephium_agentic::SemanticActionRuntimeResultError::Runtime(zephium_agentic::SemanticActionRuntimeFault::AppliedUnverifiedPostcondition))
+                    }
+                    other => other,
+                };
                 let Prepared {
                     pending,
                     native,
-                    invocation,
                     admitted_at,
                     ..
                 } = *prepared;
-                let settlement = match decode_action_recipe_response(&invocation, response) {
-                    Ok(evidence) => {
-                        let elapsed =
-                            u64::try_from(admitted_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        let completed =
-                            zephium_agentic::SemanticActionExecutionInstant::from_millis(
-                                native.requested_at().millis().saturating_add(elapsed),
-                            );
-                        native.complete(
-                            evidence.backend(),
-                            evidence.readiness(),
-                            evidence.viewport(),
-                            evidence.geometry(),
-                            completed,
-                            completed,
-                        )
-                    }
-                    Err(_) => {
-                        let deadline = native.deadline();
-                        native.fail(
-                            zephium_agentic::SemanticActionNativeFailure::Transport,
-                            deadline,
-                        )
+                let elapsed = u64::try_from(admitted_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let completed = zephium_agentic::SemanticActionExecutionInstant::from_millis(
+                    native.requested_at().millis().saturating_add(elapsed),
+                );
+                let settlement = match result {
+                    Ok(evidence) => native.complete(
+                        evidence.backend(),
+                        evidence.readiness(),
+                        evidence.viewport(),
+                        evidence.geometry(),
+                        completed,
+                        completed,
+                    ),
+                    Err(error) => {
+                        let failure = match error {
+                            zephium_agentic::SemanticActionRuntimeResultError::Runtime(fault) => {
+                                super::semantic_action::map_runtime_fault(fault)
+                            }
+                            _ => zephium_agentic::SemanticActionNativeFailure::Transport,
+                        };
+                        native.fail(failure, completed)
                     }
                 };
                 done(
@@ -825,7 +879,33 @@ impl State {
         }
     }
 
+    fn start_network(&mut self) {
+        if self.enabled && self.network_events.is_empty() {
+            self.network = Rc::default();
+            self.network_events = super::semantic_runtime::register_network(
+                &self.core,
+                &self.network,
+                Rc::new(|| {}),
+            )
+            .unwrap_or_default();
+        }
+    }
+
+    fn stop_network(&mut self) {
+        if !self.network_events.is_empty() {
+            self.network_events.clear();
+            self.network = Rc::default();
+            let _ = call_cdp_async(
+                &self.core,
+                crate::platform::agent_semantic_cdp_protocol::network_command(false),
+                |_| {},
+                Rc::new(|| {}),
+            );
+        }
+    }
+
     fn disable(&mut self) {
+        self.stop_network();
         self.enabled = false;
         self.lease_until = None;
         self.lease_timer = None;
@@ -863,7 +943,7 @@ impl BrowseReader {
         committed_now: Rc<dyn Fn() -> Option<u64>>,
     ) -> Option<Self> {
         let join = crate::page_reader::read::reader_context()?;
-        Some(Self {
+        let reader = Self {
             state: Rc::new_cyclic(|weak| {
                 RefCell::new(State {
                     core,
@@ -876,6 +956,8 @@ impl BrowseReader {
                     discovery: None,
                     events: None,
                     runtime_enabled: false,
+                    network: Rc::default(),
+                    network_events: Vec::new(),
                     context: None,
                     in_flight: None,
                     queue: VecDeque::new(),
@@ -889,7 +971,9 @@ impl BrowseReader {
                     weak: weak.clone(),
                 })
             }),
-        })
+        };
+        reader.state.borrow_mut().start_network();
+        Some(reader)
     }
 
     /// WebView2 has no document-start piece; the attempt changes nothing.
@@ -900,6 +984,7 @@ impl BrowseReader {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
+        state.start_network();
         let committed = state.committed;
         if let Some(epoch) = state
             .overlay
@@ -1034,6 +1119,7 @@ impl Drop for BrowseReader {
         let Ok(mut state) = self.state.try_borrow_mut() else {
             return;
         };
+        state.stop_network();
         state.enabled = false;
         state.fail_current(PageReadFailure::PageChanged);
         while let Some(op) = state.queue.pop_front() {

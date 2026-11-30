@@ -1558,7 +1558,8 @@ fn route_provider_request_counts_trusted_checkpoint_and_refuses_unsupported_or_s
             assert_eq!(input[2]["role"], "developer");
             let checkpoint = input[2]["content"][0]["text"].as_str().unwrap();
             assert!(checkpoint.starts_with("ZEPHIUM_HOST_NAVIGATION_CHECKPOINT_V1\n"));
-            let progress: Value = serde_json::from_str(checkpoint.lines().last().unwrap()).unwrap();
+            let progress: Value =
+                serde_json::from_str(checkpoint.lines().nth_back(1).unwrap()).unwrap();
             assert_eq!(
                 progress,
                 json!({"completed_hops":0,"total_hops":2,"next_navigation_target":target().as_url().as_str()})

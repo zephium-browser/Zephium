@@ -901,10 +901,13 @@ fn json_projection(
             nodes.push(Value::Object(value));
         }
     }
-    json!({"objective": objective.as_str(), "observation": {
+    let evidence = json!({
         "content": "untrusted", "schema": "decision-observation-v1", "scope": crate::semantic_model::scope_label(observation.request().scope()), "generation": observation.request().generation().get(),
         "frames": frames, "nodes": nodes,
-    }})
+    });
+    let boundary =
+        PageDataBoundary::for_run(observation.request().context().identity().owner().bytes());
+    json!({"objective": objective.as_str(), "observation": boundary.evidence(evidence.to_string())})
 }
 
 fn compact(
@@ -1011,7 +1014,7 @@ fn compact(
                 out.push("\n")?;
             }
         }
-        Ok(out.finish())
+        out.finish_page(observation.request().context())
     };
     encode().map_err(|_| DecisionProjectionError::Capacity)
 }

@@ -390,7 +390,7 @@ impl Reply {
         self.read_tab(tab).await
     }
 
-    async fn context(&self) -> Vec<String> {
+    async fn context(&self, boundary: &zephium_agentic::PageDataBoundary) -> Vec<String> {
         let mut parts = Vec::new();
         let mut first_read = None;
         for attachment in &self.attachments {
@@ -444,11 +444,14 @@ impl Reply {
                 parts.push(prompt::outline_block(&outline));
             }
         }
+        for part in &mut parts {
+            *part = boundary.evidence(std::mem::take(part));
+        }
         parts.push(prompt::request(&self.words, self.suggestion));
         parts
     }
 
-    fn history(&self) -> Vec<WorkModelMessage> {
+    fn history(&self, boundary: &zephium_agentic::PageDataBoundary) -> Vec<WorkModelMessage> {
         let messages = {
             let mut state = self.service.state();
             let Some(live) = state.live.get_mut(&self.conversation) else {
@@ -491,12 +494,13 @@ impl Reply {
             messages
         };
         let mut model = Vec::new();
-        for exchange in prompt::history(&messages) {
+        for exchange in prompt::history_with_attachments(&messages, |note| boundary.evidence(note))
+        {
             model.push(WorkModelMessage::User(vec![WorkModelPart::Text(
                 exchange.person,
             )]));
             model.push(WorkModelMessage::Assistant(vec![WorkModelPart::Text(
-                exchange.reply,
+                boundary.evidence(exchange.reply),
             )]));
         }
         model
@@ -681,8 +685,9 @@ async fn body(reply: &Reply) -> End {
         reply.attachments.len(),
         reply.suggestion
     ));
-    let parts = reply.context().await;
-    let mut messages = reply.history();
+    let boundary = zephium_agentic::PageDataBoundary::fresh();
+    let parts = reply.context(&boundary).await;
+    let mut messages = reply.history(&boundary);
     messages.push(WorkModelMessage::User(
         parts.into_iter().map(WorkModelPart::Text).collect(),
     ));
@@ -789,7 +794,7 @@ async fn body(reply: &Reply) -> End {
             ));
             results.push(WorkModelToolResult {
                 call: call.id,
-                content,
+                content: boundary.evidence(content),
                 is_error,
             });
         }
@@ -1614,6 +1619,7 @@ struct Plan {
     record: ReadRecord,
     requests: Vec<StepRequest>,
     rows: Vec<PageAssistStepV1>,
+    mismatched_fill: Option<usize>,
     /// The engine's label once a step resolved, to recognise it after a pause.
     resolved: Vec<Option<String>>,
     block: u16,
@@ -1632,12 +1638,16 @@ impl Plan {
     fn fail(&mut self, reply: &Reply, index: usize, failure: StepFailure) {
         if let Some(row) = self.rows.get_mut(index) {
             row.state = PageAssistStepStateV1::Failed;
-            row.reason = Some(match failure {
-                StepFailure::Refused => PageAssistStepReasonV1::Refused,
-                StepFailure::Unsuitable => PageAssistStepReasonV1::Unsuitable,
-                StepFailure::PageChanged => PageAssistStepReasonV1::PageChanged,
-                StepFailure::Failed => PageAssistStepReasonV1::NoEffect,
-            });
+            row.reason = match failure {
+                StepFailure::FillValueMismatch => {
+                    self.mismatched_fill = Some(index);
+                    None
+                }
+                StepFailure::Refused => Some(PageAssistStepReasonV1::Refused),
+                StepFailure::Unsuitable => Some(PageAssistStepReasonV1::Unsuitable),
+                StepFailure::PageChanged => Some(PageAssistStepReasonV1::PageChanged),
+                StepFailure::Failed => Some(PageAssistStepReasonV1::NoEffect),
+            };
         }
         self.skip_from(reply, index + 1);
     }
@@ -1695,8 +1705,12 @@ impl Plan {
         let rows: Vec<String> = self
             .rows
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
                 let state = match (row.state, row.reason) {
+                    (PageAssistStepStateV1::Failed, _) if self.mismatched_fill == Some(index) => {
+                        "fill_value_mismatch: the field retained a different value after typing"
+                    }
                     (PageAssistStepStateV1::Failed, Some(PageAssistStepReasonV1::Refused)) => {
                         "refused: a secret, a protected field or a link to another site"
                     }
@@ -1852,6 +1866,7 @@ async fn act(reply: &Reply, text: &mut Text, steps: Vec<Step>) -> Result<ToolOut
         requests,
         rows,
         resolved: Vec::new(),
+        mismatched_fill: None,
         block,
     };
     plan.requests.truncate(last);

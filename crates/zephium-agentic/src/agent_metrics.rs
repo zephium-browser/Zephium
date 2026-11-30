@@ -228,7 +228,7 @@ pub struct AgentEffectAccountingMetrics {
     failed: u32,
     classes: [AgentEffectClassMetrics; 7],
     proofs: [u32; 11],
-    failures: [u32; 17],
+    failures: [u32; 18],
 }
 
 impl AgentEffectAccountingMetrics {
@@ -1036,6 +1036,7 @@ const fn failure_index(failure: SemanticActionFailure) -> usize {
         SemanticActionFailure::Cancelled => 14,
         SemanticActionFailure::ResourceExhausted => 15,
         SemanticActionFailure::BackendRefused => 16,
+        SemanticActionFailure::FillValueMismatch => 17,
     }
 }
 

@@ -15,6 +15,7 @@
 //! access, so this adapter instead lazily installs the fixed program only after
 //! proving a root-frame world created with universal access explicitly denied.
 
+use crate::platform::agent_semantic_cdp_protocol::NetworkQuiet;
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
@@ -152,12 +153,13 @@ fn requires_passive_action_settlement(
             failure,
             Some(AgentSemanticActionRuntimeFailure::Result(
                 SemanticActionRuntimeResultError::Runtime(fault)
-            )) if super::semantic_action::map_runtime_fault(*fault)
-                == zephium_agentic::SemanticActionNativeFailure::AppliedUnverified
+            )) if matches!(super::semantic_action::map_runtime_fault(*fault), zephium_agentic::SemanticActionNativeFailure::AppliedUnverified | zephium_agentic::SemanticActionNativeFailure::FillValueMismatch)
         )
 }
 
 struct PendingAction {
+    quiet_until: Option<std::time::Instant>,
+    evidence: Option<SemanticActionRuntimeEvidence>,
     invocation: SemanticActionRuntimeInvocation,
     document_generation: u64,
     context: SemanticExecutionContext,
@@ -193,6 +195,7 @@ enum CommandStage {
     Invoke,
     CleanupRuntimeDisable,
     ActionPrepare,
+    ActionQuiet,
     ActionNext,
     ActionInput,
 }
@@ -331,11 +334,12 @@ impl AgentSemanticRuntimePlan {
         }
         let native = Rc::new(NativeRuntime {
             core: core.clone(),
+            network: Rc::default(),
             shared: self.shared.clone(),
             on_invariant_failure,
             on_callback_panic,
         });
-        let events = match register_context_event(&native) {
+        let events = match register_events(&native) {
             Ok(events) => events,
             Err(_) => {
                 if let Ok(mut state) = self.shared.state.try_borrow_mut() {
@@ -355,6 +359,12 @@ impl AgentSemanticRuntimePlan {
                 true
             });
         if !stored {
+            let _ = call_cdp_async(
+                &native.core,
+                crate::platform::agent_semantic_cdp_protocol::network_command(false),
+                |_| {},
+                native.on_callback_panic.clone(),
+            );
             if let Ok(mut state) = self.shared.state.try_borrow_mut() {
                 state.bound = false;
             }
@@ -362,7 +372,7 @@ impl AgentSemanticRuntimePlan {
         }
         Ok(AgentSemanticRuntimeRegistration {
             controller: AgentSemanticRuntimeController { native },
-            events: Some(events),
+            events,
         })
     }
 
@@ -538,7 +548,7 @@ impl std::fmt::Debug for AgentSemanticRuntimeController {
 
 pub(crate) struct AgentSemanticRuntimeRegistration {
     controller: AgentSemanticRuntimeController,
-    events: Option<CdpEventRegistration>,
+    events: Vec<CdpEventRegistration>,
 }
 
 impl AgentSemanticRuntimeRegistration {
@@ -551,10 +561,10 @@ impl AgentSemanticRuntimeRegistration {
     /// to the isolated execution context and dies with that document/target.
     pub(crate) fn retire(mut self) -> Result<(), ()> {
         let state_clean = self.controller.native.retire();
-        let event_clean = self
-            .events
-            .take()
-            .is_some_and(|mut registration| registration.retire());
+        let mut event_clean = true;
+        for registration in &mut self.events {
+            event_clean &= registration.retire();
+        }
         if state_clean && event_clean {
             Ok(())
         } else {
@@ -566,13 +576,14 @@ impl AgentSemanticRuntimeRegistration {
 impl Drop for AgentSemanticRuntimeRegistration {
     fn drop(&mut self) {
         self.controller.native.retire();
-        if let Some(mut events) = self.events.take() {
-            let _ = events.retire();
+        for registration in &mut self.events {
+            let _ = registration.retire();
         }
     }
 }
 
 struct NativeRuntime {
+    network: Rc<RefCell<NetworkQuiet>>,
     core: ICoreWebView2,
     shared: Rc<SharedRuntime>,
     on_invariant_failure: Rc<dyn Fn()>,
@@ -658,6 +669,10 @@ impl NativeRuntime {
             state.settling_revoked = false;
             let document_generation = state.document_generation;
             state.pending_action = Some(PendingAction {
+                quiet_until: invocation.quiet_budget_millis().map(|ms| {
+                    std::time::Instant::now() + std::time::Duration::from_millis(ms.into())
+                }),
+                evidence: None,
                 invocation,
                 document_generation,
                 context,
@@ -779,6 +794,27 @@ impl NativeRuntime {
                 return;
             }
         };
+        if stage == CommandStage::ActionQuiet {
+            let evidence = self
+                .shared
+                .state
+                .borrow_mut()
+                .pending_action
+                .as_mut()
+                .and_then(|pending| pending.evidence.take());
+            if let Some(evidence) = evidence
+                .filter(|_| crate::platform::agent_semantic_cdp_protocol::quiet_response(&response))
+            {
+                self.settle_network(evidence);
+            } else {
+                self.finish_action(Err(AgentSemanticActionRuntimeFailure::Result(
+                    SemanticActionRuntimeResultError::Runtime(
+                        SemanticActionRuntimeFault::AppliedUnverifiedPostcondition,
+                    ),
+                )));
+            }
+            return;
+        }
         if stage == CommandStage::ActionInput {
             if decode_empty_success(&response).is_err() || self.dispatch_action_next().is_err() {
                 self.finish_action(Err(AgentSemanticActionRuntimeFailure::Result(
@@ -795,6 +831,7 @@ impl NativeRuntime {
             })
         });
         match decoded {
+            Some(Ok(ActionCdpReply::Terminal(Ok(evidence)))) => self.settle_network(evidence),
             Some(Ok(ActionCdpReply::Terminal(outcome))) => {
                 self.finish_action(outcome.map_err(AgentSemanticActionRuntimeFailure::Result))
             }
@@ -828,6 +865,42 @@ impl NativeRuntime {
         }
     }
 
+    fn settle_network(self: &Rc<Self>, evidence: SemanticActionRuntimeEvidence) {
+        let wait = {
+            let mut state = self.shared.state.borrow_mut();
+            let ready = state.phase == DocumentPhase::Ready;
+            state.pending_action.as_mut().and_then(|pending| {
+                let left = pending
+                    .quiet_until?
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis();
+                if !ready
+                    || pending.revoked
+                    || left <= 150
+                    || self.network.borrow().quiet(std::time::Instant::now())
+                {
+                    return None;
+                }
+                let command = crate::platform::agent_semantic_cdp_protocol::quiet_command(
+                    &pending.context,
+                    left as u32,
+                )
+                .ok()?;
+                pending.evidence = Some(evidence);
+                Some((pending.document_generation, command))
+            })
+        };
+        if let Some((generation, command)) = wait {
+            if self
+                .dispatch_action_native(generation, CommandStage::ActionQuiet, command)
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.finish_action(Ok(evidence));
+    }
+
     fn finish_action(
         &self,
         mut outcome: Result<SemanticActionRuntimeEvidence, AgentSemanticActionRuntimeFailure>,
@@ -841,6 +914,18 @@ impl NativeRuntime {
             if let Some(pending) = pending.as_ref() {
                 if state.document_generation == pending.document_generation {
                     state.completed_invocations = state.completed_invocations.saturating_add(1);
+                }
+                if outcome.is_ok()
+                    && pending.quiet_until.is_some_and(|until| {
+                        let now = std::time::Instant::now();
+                        now >= until || !self.network.borrow().quiet(now)
+                    })
+                {
+                    outcome = Err(AgentSemanticActionRuntimeFailure::Result(
+                        SemanticActionRuntimeResultError::Runtime(
+                            SemanticActionRuntimeFault::AppliedUnverifiedPostcondition,
+                        ),
+                    ));
                 }
                 if pending.revoked {
                     if state.phase == DocumentPhase::Ready
@@ -1050,6 +1135,19 @@ impl NativeRuntime {
     }
 
     fn retire(self: &Rc<Self>) -> bool {
+        if self
+            .shared
+            .state
+            .try_borrow()
+            .is_ok_and(|state| state.phase != DocumentPhase::Retired)
+        {
+            let _ = call_cdp_async(
+                &self.core,
+                crate::platform::agent_semantic_cdp_protocol::network_command(false),
+                |_| {},
+                self.on_callback_panic.clone(),
+            );
+        }
         let (completion, contradictory_retirement) = {
             let Ok(mut state) = self.shared.state.try_borrow_mut() else {
                 self.invariant_failed();
@@ -1242,7 +1340,10 @@ impl NativeRuntime {
 
         if matches!(
             stage,
-            CommandStage::ActionPrepare | CommandStage::ActionNext | CommandStage::ActionInput
+            CommandStage::ActionQuiet
+                | CommandStage::ActionPrepare
+                | CommandStage::ActionNext
+                | CommandStage::ActionInput
         ) {
             self.handle_action_stage(stage, outcome);
             return;
@@ -1399,9 +1500,10 @@ impl NativeRuntime {
             CommandStage::CleanupRuntimeDisable => {
                 self.invariant_failed();
             }
-            CommandStage::ActionPrepare | CommandStage::ActionNext | CommandStage::ActionInput => {
-                self.invariant_failed()
-            }
+            CommandStage::ActionQuiet
+            | CommandStage::ActionPrepare
+            | CommandStage::ActionNext
+            | CommandStage::ActionInput => self.invariant_failed(),
         }
     }
 
@@ -1435,7 +1537,10 @@ impl NativeRuntime {
             | CommandStage::CreateIsolatedWorld
             | CommandStage::InstallRuntime
             | CommandStage::Invoke => {}
-            CommandStage::ActionPrepare | CommandStage::ActionNext | CommandStage::ActionInput => {}
+            CommandStage::ActionQuiet
+            | CommandStage::ActionPrepare
+            | CommandStage::ActionNext
+            | CommandStage::ActionInput => {}
         }
         self.maybe_dispatch_cleanup_disable();
     }
@@ -1656,38 +1761,87 @@ impl NativeRuntime {
     }
 }
 
-fn register_context_event(
-    native: &Rc<NativeRuntime>,
-) -> windows_core::Result<CdpEventRegistration> {
-    let event_name = HSTRING::from("Runtime.executionContextCreated");
-    // SAFETY: `native.core` is a live STA-bound COM interface and `event_name`
-    // is a valid HSTRING for the duration of this synchronous getter. The
-    // returned receiver owns its COM reference.
-    let receiver = unsafe { native.core.GetDevToolsProtocolEventReceiver(&event_name)? };
+fn register_events(native: &Rc<NativeRuntime>) -> Result<Vec<CdpEventRegistration>, ()> {
     let weak = Rc::downgrade(native);
+    let context_event = register_event(
+        &native.core,
+        "Runtime.executionContextCreated",
+        move |event| {
+            if let Some(native) = weak.upgrade() {
+                match event {
+                    Some(event) => native.on_context_created(event),
+                    None => native.fail_current(SemanticRuntimePortFailure::Transport, true),
+                }
+            }
+        },
+    )
+    .map_err(|_| ())?;
+    let mut events = register_network(
+        &native.core,
+        &native.network,
+        native.on_callback_panic.clone(),
+    )?;
+    events.push(context_event);
+    Ok(events)
+}
+
+pub(super) fn register_network(
+    core: &ICoreWebView2,
+    network: &Rc<RefCell<NetworkQuiet>>,
+    on_panic: Rc<dyn Fn()>,
+) -> Result<Vec<CdpEventRegistration>, ()> {
+    let events = [
+        "Network.requestWillBeSent",
+        "Network.loadingFinished",
+        "Network.loadingFailed",
+    ]
+    .into_iter()
+    .map(|name| {
+        let state = network.clone();
+        register_event(core, name, move |event| {
+            let mut state = state.borrow_mut();
+            match event {
+                Some(event) => state.event(
+                    name == "Network.requestWillBeSent",
+                    event,
+                    std::time::Instant::now(),
+                ),
+                None => state.invalid = true,
+            }
+        })
+    })
+    .collect::<windows_core::Result<Vec<_>>>()
+    .map_err(|_| ())?;
+    let state = network.clone();
+    call_cdp_async(
+        core,
+        crate::platform::agent_semantic_cdp_protocol::network_command(true),
+        move |result| {
+            state.borrow_mut().enabled =
+                result.is_ok_and(|response| decode_empty_success(&response).is_ok());
+        },
+        on_panic,
+    )
+    .map_err(|_| ())?;
+    Ok(events)
+}
+
+fn register_event(
+    core: &ICoreWebView2,
+    name: &'static str,
+    receive: impl Fn(Option<&str>) + 'static,
+) -> windows_core::Result<CdpEventRegistration> {
+    let event_name = HSTRING::from(name);
+    // SAFETY: the live STA core returns an owned receiver for the supplied event name.
+    let receiver = unsafe { core.GetDevToolsProtocolEventReceiver(&event_name)? };
     let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
-        let Some(native) = weak.upgrade() else {
-            return Ok(());
-        };
-        let Some(args) = args else {
-            native.fail_current(SemanticRuntimePortFailure::Transport, true);
-            return Ok(());
-        };
-        let mut raw = PWSTR::null();
-        // SAFETY: WebView2 supplied a live callback-argument COM interface and
-        // `raw` is valid initialized out storage. The bounded helper consumes
-        // and releases the allocated string exactly once on every result.
-        if unsafe { args.ParameterObjectAsJson(&mut raw) }.is_err() {
-            native.fail_current(SemanticRuntimePortFailure::Transport, true);
-            return Ok(());
-        }
-        let Some(event) =
+        let event = args.and_then(|args| {
+            let mut raw = PWSTR::null();
+            // SAFETY: WebView2 owns the live arguments. The helper frees the returned string.
+            unsafe { args.ParameterObjectAsJson(&mut raw) }.ok()?;
             super::take_pwstr_bounded(raw, MAX_CONTEXT_EVENT_BYTES, MAX_CONTEXT_EVENT_BYTES)
-        else {
-            native.fail_current(SemanticRuntimePortFailure::Transport, true);
-            return Ok(());
-        };
-        native.on_context_created(&event);
+        });
+        receive(event.as_deref());
         Ok(())
     }));
     let mut token = 0_i64;
@@ -1702,7 +1856,7 @@ fn register_context_event(
     })
 }
 
-struct CdpEventRegistration {
+pub(super) struct CdpEventRegistration {
     receiver: ICoreWebView2DevToolsProtocolEventReceiver,
     token: i64,
     retired: bool,

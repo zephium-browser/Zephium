@@ -58,6 +58,16 @@ impl SemanticMediaEvidence {
     pub const fn loaded(&self) -> bool {
         self.loaded
     }
+    pub(crate) fn remap(
+        &mut self,
+        map: &std::collections::BTreeMap<SemanticReferenceId, SemanticReferenceId>,
+    ) {
+        self.reference = map[&self.reference];
+        for related in &mut self.related {
+            *related = map[related];
+        }
+    }
+
     pub(crate) fn retain_references(&mut self, refs: &[SemanticReferenceId]) {
         self.related.retain(|reference| refs.contains(reference));
     }

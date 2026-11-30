@@ -188,6 +188,21 @@ impl SearchDecisionRanking {
         if deadline <= Instant::now() {
             return Err(WorkPublicSearchError::NotDispatched(WorkError::Capacity));
         }
+        let bounded;
+        let request = if let Some(key) = ["candidates", "found", "earlier_answer"]
+            .into_iter()
+            .find(|key| request.state().get(key).is_some())
+        {
+            let mut state = request.state().clone();
+            state[key] = crate::PageDataBoundary::fresh()
+                .evidence(state[key].to_string())
+                .into();
+            bounded = DecisionRequest::try_new(state, request.questions().clone())
+                .map_err(|_| WorkPublicSearchError::NotDispatched(WorkError::Capacity))?;
+            &bounded
+        } else {
+            request
+        };
         let mut usage = WorkUsage::default();
         let primary = match &self.primary {
             Some(client) => {

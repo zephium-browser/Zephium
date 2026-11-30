@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Expect {
     Html,
+    /// A page for reading. Prefer its own Markdown representation, with HTML fallback.
+    Document,
     Xml,
     Text,
     /// A PNG, JPEG, GIF, WebP or ICO image, never a vector; the bytes must

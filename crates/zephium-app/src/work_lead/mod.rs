@@ -601,7 +601,11 @@ fn inputs(
 /// Earlier requests of this work with what each ended on and the answers the
 /// person gave in it, stopped runs included; a "Continue" resumes the stopped
 /// one with them.
-fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
+fn earlier_text(
+    objective: &str,
+    earlier: &[&WorkExecutionFact],
+    boundary: &zephium_agentic::PageDataBoundary,
+) -> String {
     let mut out = String::new();
     if !earlier.is_empty() {
         out.push_str("\nEarlier requests in this work, oldest first:\n");
@@ -629,7 +633,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
             out.push_str(&format!(
                 "- \"{}\" ({ended}) {}\n",
                 call::clip(request, 400),
-                call::clip(&said, 240)
+                boundary.evidence(call::clip(&said, 240))
             ));
             for (question, answer) in answered(execution) {
                 out.push_str(&format!(
@@ -655,7 +659,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
                     call::clip(request, 400)
                 ));
                 for part in &stopped.parts {
-                    out.push_str(&format!(
+                    out.push_str(&boundary.evidence(format!(
                         "  Part {} ({}): {}\n",
                         part.title,
                         if part.state == WorkPartStateV1::Done {
@@ -664,7 +668,7 @@ fn earlier_text(objective: &str, earlier: &[&WorkExecutionFact]) -> String {
                             "not finished, start it again"
                         },
                         call::clip(part.summary.as_deref().unwrap_or(&part.goal), 160)
-                    ));
+                    )));
                 }
             }
         }
@@ -782,12 +786,14 @@ fn context_text(
             "The person pressed Send on draft {draft}: this request sends it. Start the part for its destination with start_part's draft set to {draft}.\n"
         ));
     }
+    let boundary = zephium_agentic::PageDataBoundary::for_run(current.bytes());
     let earlier: Vec<&WorkExecutionFact> = projection
         .executions
         .iter()
         .filter(|e| e.id != current)
         .collect();
-    out.push_str(&earlier_text(objective, &earlier));
+    out.push_str(&earlier_text(objective, &earlier, &boundary));
+    let evidence_start = out.len();
     out.push_str(&crate::work_agent::WorkAgentService::site_blocker_context(
         projection,
     ));
@@ -807,6 +813,10 @@ fn context_text(
             ));
         }
     }
+    if out.len() > evidence_start {
+        let evidence = out.split_off(evidence_start);
+        out.push_str(&boundary.evidence(evidence));
+    }
     if !decisions.is_empty() {
         out.push_str("\nThe person's answers so far:\n");
         for decision in decisions {
@@ -815,6 +825,7 @@ fn context_text(
     }
     if !tabs.is_empty() {
         out.push_str("\nThe person's open tabs:\n");
+        let start = out.len();
         for tab in tabs.iter().take(30) {
             out.push_str(&format!(
                 "- {} — {}{}\n",
@@ -823,6 +834,8 @@ fn context_text(
                 if tab.signed_in { " (signed in)" } else { "" }
             ));
         }
+        let evidence = out.split_off(start);
+        out.push_str(&boundary.evidence(evidence));
     }
     if grant.private {
         out.push_str("\nThis is a private run: no page uses the person's sessions.\n");
@@ -910,7 +923,8 @@ mod tests {
                 {"id": "01M3RV9DBTWYS7770BES8YYKT5", "title": "Flights", "helper": "browser", "goal": "Flights WAW to SFO", "state": "stopped"}
             ]),
         );
-        let text = earlier_text("Continue", &[&stopped]);
+        let boundary = zephium_agentic::PageDataBoundary::fresh();
+        let text = earlier_text("Continue", &[&stopped], &boundary);
         assert!(
             text.contains("the person answered \"6 to 12 January\""),
             "{text}"
@@ -925,7 +939,7 @@ mod tests {
             text.contains("Part Flights (not finished, start it again)"),
             "{text}"
         );
-        let later = earlier_text("Now make it cheaper", &[&stopped]);
+        let later = earlier_text("Now make it cheaper", &[&stopped], &boundary);
         assert!(
             later.contains("6 to 12 January") && !later.contains("continues"),
             "{later}"

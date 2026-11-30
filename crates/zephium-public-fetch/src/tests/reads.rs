@@ -1168,3 +1168,37 @@ async fn map_backoff_stops_only_the_responding_host_in_this_session() {
         assert_eq!(server.seen().len(), 2);
     }
 }
+
+#[tokio::test]
+async fn document_negotiation_uses_cached_index_and_preserves_html_on_miss() {
+    let server = Server::start(|seen| match seen.path() {
+        "/direct" | "/guide.md" | "/advertised.md" => ok("text/markdown", b"# Guide"),
+        "/hint" => ok(
+            "text/html",
+            br#"<html><head><link rel="alternate" href="/advertised.md"></head></html>"#,
+        ),
+        "/llms.txt" => ok("text/plain", b"- [guide](/guide.md)\n"),
+        _ => ok("text/html", PAGE),
+    });
+    let (reader, _) = reader();
+    for path in ["/direct", "/hint", "/guide", "/guide", "/miss"] {
+        let body = reader
+            .read(request(server.url(path), Expect::Document))
+            .await
+            .unwrap();
+        assert_eq!(body.bytes, if path == "/miss" { PAGE } else { b"# Guide" });
+    }
+    let seen = server.seen();
+    assert_eq!(seen.iter().filter(|s| s.path() == "/llms.txt").count(), 1);
+    assert_eq!(
+        seen.iter().filter(|s| s.path() == "/advertised.md").count(),
+        1
+    );
+    assert!(seen[0]
+        .header("accept")
+        .unwrap()
+        .starts_with("text/markdown"));
+    assert!(seen
+        .iter()
+        .all(|s| s.header("cookie").is_none() && s.header("referer").is_none()));
+}
