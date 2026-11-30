@@ -94,6 +94,8 @@ mod product {
         /// its Work, and which list can tell that the tab closed.
         space: Option<String>,
         private: bool,
+        desk: Option<zephium_core::work::WorkEnvironmentId>,
+        certificate_exception: bool,
         url: Option<String>,
         title: String,
         loading: bool,
@@ -134,6 +136,8 @@ mod product {
                     entry.private = private;
                     entry.space = space.map(str::to_owned);
                 }
+                entry.desk = tab.desk_id;
+                entry.certificate_exception = tab.certificate_exception;
                 entry.loading = tab.loading;
                 entry.viewer = viewer;
                 entry.title.clone_from(&tab.title);
@@ -155,6 +159,8 @@ mod product {
                         profile,
                         space: space.map(str::to_owned),
                         private,
+                        desk: tab.desk_id,
+                        certificate_exception: tab.certificate_exception,
                         url: tab.url.clone(),
                         title: tab.title.clone(),
                         loading: tab.loading,
@@ -403,6 +409,170 @@ mod product {
     /// The live tab, read through the engine's Browse reader.
     struct DesktopPage {
         engine: Arc<zephium_engine::WebviewEngine>,
+    }
+
+    pub(crate) mod automation_page {
+        use super::*;
+        use zephium_core::{
+            automations::{
+                port::PendingStep, Automation, AutomationRecipe, AutomationRefusal as Error,
+            },
+            ids::{ItemId, ResourceId},
+        };
+        use zephium_engine::page_reader::{committed_epoch, matches_document};
+        static PROCESS: OnceLock<ResourceId> = OnceLock::new();
+        pub(crate) struct Observation {
+            tab: ItemId,
+            url: String,
+            epoch: u64,
+            read: u64,
+            shown: Vec<u16>,
+        }
+        fn page() -> Result<DesktopPage, Error> {
+            Ok(DesktopPage {
+                engine: ENGINE.get().ok_or(Error::Unavailable)?.clone(),
+            })
+        }
+        fn matches(entry: &TabEntry, profile: ProfileId, a: &Automation, url: &str) -> bool {
+            let AutomationRecipe::V1 { desk, .. } = a.draft.recipe;
+            entry.profile == profile
+                && !entry.private
+                && !entry.viewer
+                && !entry.loading
+                && !entry.certificate_exception
+                && entry.space.as_deref() == Some(a.area.to_string().as_str())
+                && entry.desk == Some(desk)
+                && entry.url.as_deref() == Some(url)
+        }
+        pub(crate) async fn read(
+            profile: ProfileId,
+            a: &Automation,
+            url: &str,
+        ) -> Result<(Observation, String), Error> {
+            a.draft
+                .authorize(url, zephium_core::automations::Access::SignedInRead)?;
+            let tab = with_tabs(|tabs| {
+                let mut hits = tabs.iter().filter(|(_, e)| matches(e, profile, a, url));
+                let (tab, _) = hits.next()?;
+                if hits.next().is_some() {
+                    return None;
+                }
+                ItemId::parse(tab)
+            })
+            .ok_or(Error::ReadRefused)?;
+            let epoch = committed_epoch(tab)
+                .filter(|e| matches_document(tab, *e, url))
+                .ok_or(Error::ReadRefused)?;
+            let observed = page()?
+                .read(&tab.to_string(), epoch)
+                .await
+                .map_err(|_| Error::ReadRefused)?;
+            if observed.epoch != epoch
+                || !matches_document(tab, epoch, url)
+                || !with_tabs(|tabs| {
+                    tabs.get(&tab.to_string())
+                        .is_some_and(|e| matches(e, profile, a, url))
+                })
+            {
+                return Err(Error::ReadRefused);
+            }
+            let mut passages = String::new();
+            let mut shown = Vec::new();
+            for p in observed.passages {
+                if matches!(p.role, Role::Field(FieldKind::Password)) {
+                    continue;
+                }
+                let line = format!("[{}] {}\n", p.id, p.text);
+                if passages.len() + line.len() > 8192 {
+                    break;
+                }
+                shown.push(p.id);
+                passages.push_str(&line);
+            }
+            Ok((
+                Observation {
+                    tab,
+                    url: url.into(),
+                    epoch,
+                    read: observed.read,
+                    shown,
+                },
+                passages,
+            ))
+        }
+        fn request(step: &PendingStep) -> Result<StepRequest, Error> {
+            let verb =
+                zephium_work_composition::page_assist::core::actions::Verb::parse(&step.verb)
+                    .ok_or(Error::Invalid)?;
+            Ok(StepRequest {
+                verb,
+                read: step.read,
+                target: Some(step.target),
+                direction: None,
+                value: step.value.clone(),
+            })
+        }
+        impl Observation {
+            pub(crate) fn propose(
+                &self,
+                target: u16,
+                verb: String,
+                value: Option<String>,
+            ) -> Result<PendingStep, Error> {
+                if !self.shown.contains(&target) {
+                    return Err(Error::ReadRefused);
+                }
+                let mut step = PendingStep {
+                    process: *PROCESS.get_or_init(ResourceId::generate),
+                    tab: self.tab,
+                    url: self.url.clone(),
+                    epoch: self.epoch,
+                    read: self.read,
+                    target,
+                    verb,
+                    value,
+                    label: String::new(),
+                };
+                let resolved = page()?
+                    .resolve(&step.tab.to_string(), step.epoch, &request(&step)?)
+                    .map_err(|_| Error::ReadRefused)?;
+                step.label = resolved.label;
+                if !step.valid() {
+                    return Err(Error::Invalid);
+                }
+                Ok(step)
+            }
+        }
+        pub(crate) async fn apply(
+            profile: ProfileId,
+            a: &Automation,
+            step: &PendingStep,
+        ) -> Result<(), Error> {
+            a.draft
+                .authorize(&step.url, zephium_core::automations::Access::SignedInRead)?;
+            if !step.valid()
+                || PROCESS.get() != Some(&step.process)
+                || !matches_document(step.tab, step.epoch, &step.url)
+                || !with_tabs(|tabs| {
+                    tabs.get(&step.tab.to_string())
+                        .is_some_and(|e| matches(e, profile, a, &step.url))
+                })
+            {
+                return Err(Error::Interrupted);
+            }
+            let tab = step.tab.to_string();
+            let page = page()?;
+            let req = request(step)?;
+            let resolved = page
+                .resolve(&tab, step.epoch, &req)
+                .map_err(|_| Error::Interrupted)?;
+            if resolved.label != step.label {
+                return Err(Error::Interrupted);
+            }
+            page.act(&tab, step.epoch, &req)
+                .await
+                .map_err(|_| Error::OutcomeUnknown)
+        }
     }
 
     impl PagePort for DesktopPage {
@@ -1150,7 +1320,8 @@ mod product {
 
 #[cfg(feature = "work-product")]
 pub(crate) use product::{
-    hosted_charged, hosted_sourced, install, observe_items, observe_tab, preference_changed,
+    automation_page, hosted_charged, hosted_sourced, install, observe_items, observe_tab,
+    preference_changed,
 };
 
 #[cfg(not(feature = "work-product"))]

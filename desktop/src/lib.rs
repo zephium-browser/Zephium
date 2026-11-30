@@ -2290,6 +2290,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             system::inbox_call,
             system::github_call,
             system::automations::automation_call,
+            system::automations::automation_draft,
             system::undo_launcher_capture,
             system::capture_parse,
             system::extract_items,

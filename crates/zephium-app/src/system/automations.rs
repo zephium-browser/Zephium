@@ -13,16 +13,48 @@ pub type Job<'a, T> = Pin<Box<dyn Future<Output = Result<T, AutomationRefusal>> 
 pub trait WatchReader: Send + Sync {
     fn read<'a>(&'a self, url: &'a str, selector: Option<&'a str>) -> Job<'a, String>;
 }
+type Check<'a> = dyn Fn(bool) -> Job<'a, ()> + Send + Sync + 'a;
+
+pub struct RunScope<'a> {
+    attempt: &'a Attempt,
+    check: &'a Check<'a>,
+}
+impl RunScope<'_> {
+    pub fn automation(&self) -> &Automation {
+        &self.attempt.automation
+    }
+    pub fn previous_output(&self) -> Option<&str> {
+        self.attempt.previous_output.as_deref()
+    }
+    pub fn approved(&self) -> Option<&PendingStep> {
+        self.attempt.approved.as_deref()
+    }
+    pub async fn current(&self) -> Result<(), AutomationRefusal> {
+        (self.check)(false).await
+    }
+    pub async fn read(&self, url: &str, access: Access) -> Result<(), AutomationRefusal> {
+        self.automation().draft.authorize(url, access)?;
+        (self.check)(true).await
+    }
+}
+
+pub enum Execution {
+    Published {
+        text: String,
+        data: Option<zephium_core::work::artifact::WorkArtifactDataV1>,
+    },
+    Waiting(PendingStep),
+}
 pub trait AutomationExecutor: Send + Sync {
     fn execute<'a>(
         &'a self,
-        automation: &'a Automation,
+        scope: &'a RunScope<'_>,
         untrusted_page: Option<&'a str>,
-    ) -> Job<'a, String>;
+    ) -> Job<'a, Execution>;
 }
 pub struct UnavailableExecutor;
 impl AutomationExecutor for UnavailableExecutor {
-    fn execute<'a>(&'a self, _: &'a Automation, _: Option<&'a str>) -> Job<'a, String> {
+    fn execute<'a>(&'a self, _: &'a RunScope<'_>, _: Option<&'a str>) -> Job<'a, Execution> {
         Box::pin(async { Err(AutomationRefusal::ExecutorUnavailable) })
     }
 }
@@ -97,101 +129,77 @@ fn deadline(c: &Clock, low: bool, zone: &TimeZone) -> Option<i64> {
     Some(at.max(c.retry_at))
 }
 
-fn difference(old: &str, new: &str, threshold: u8) -> Option<AutomationDiff> {
-    if old == new {
-        return None;
-    }
-    let left: Vec<_> = old.split_whitespace().collect();
-    let right: Vec<_> = new.split_whitespace().collect();
-    let front = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
-    let back = left[front..]
-        .iter()
-        .rev()
-        .zip(right[front..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let removed = &left[front..left.len() - back];
-    let added = &right[front..right.len() - back];
-    let total = left.len().max(right.len());
-    if threshold > 0 {
-        let mut counts = std::collections::HashMap::new();
-        for word in removed {
-            *counts.entry(*word).or_insert(0usize) += 1;
-        }
-        let mut common = 0;
-        for word in added {
-            if let Some(n) = counts.get_mut(word) {
-                if *n > 0 {
-                    *n -= 1;
-                    common += 1;
-                }
-            }
-        }
-        let changed = (removed.len().max(added.len()) - common).max(1);
-        if changed * 100 < usize::from(threshold) * total {
-            return None;
-        }
-    }
-    let excerpt = |words: &[&str]| {
-        let mut s = String::new();
-        for word in words {
-            if !s.is_empty() && s.len() < MAX_TEXT {
-                s.push(' ');
-            }
-            let room = MAX_TEXT - s.len();
-            s.push_str(&word[..word.floor_char_boundary(room.min(word.len()))]);
-            if s.len() == MAX_TEXT || room < word.len() {
-                break;
-            }
-        }
-        s
-    };
-    Some(AutomationDiff {
-        removed: excerpt(removed),
-        added: excerpt(added),
-    })
-}
-
-async fn perform(
-    attempt: &Attempt,
+async fn perform<'a>(
+    attempt: &'a Attempt,
     reader: &impl WatchReader,
     executor: &impl AutomationExecutor,
+    check: &'a Check<'a>,
     prior: impl Future<Output = Result<String, AutomationRefusal>>,
 ) -> Completion {
     let mut outcome = Completion::default();
     let a = &attempt.automation;
+    let scope = RunScope { attempt, check };
     let work = async {
+        if attempt.remaining_ms == 0 {
+            return Err(AutomationRefusal::TimeLimit);
+        }
         a.draft.runnable()?;
+        if !attempt.authority.admits(a, &attempt.run) {
+            return Err(AutomationRefusal::GrantRequired);
+        }
+        let mut resumed_watch = None;
         if let AutomationTrigger::V1(TriggerV1::PageChange {
             url,
             selector,
             threshold,
         }) = &a.draft.trigger
         {
-            a.draft.authorize(url, Access::PublicRead)?;
-            let sample = PageSample::new(reader.read(url, selector.as_deref()).await?)?;
-            if let Some(digest) = attempt.baseline {
-                if sample.digest() == digest {
+            if attempt.approved.is_some() {
+                scope.current().await?;
+                resumed_watch = Some(prior.await?);
+            } else {
+                scope.read(url, Access::PublicRead).await?;
+                let sample = PageSample::new(reader.read(url, selector.as_deref()).await?)?;
+                if let Some(digest) = attempt.baseline {
+                    if sample.digest() == digest {
+                        return Ok(());
+                    }
+                    let old = prior.await?;
+                    let Some(diff) = difference(&old, sample.text(), *threshold) else {
+                        return Ok(());
+                    };
+                    outcome.diff = Some(diff);
+                } else {
+                    outcome.sample = Some(sample);
                     return Ok(());
                 }
-                let old = prior.await?;
-                let Some(diff) = difference(&old, sample.text(), *threshold) else {
-                    return Ok(());
-                };
-                outcome.diff = Some(diff);
-            } else {
                 outcome.sample = Some(sample);
-                return Ok(());
             }
-            outcome.sample = Some(sample);
         }
-        let output = executor
-            .execute(a, outcome.sample.as_ref().map(PageSample::text))
-            .await?;
-        if !bounded(&output, MAX_TEXT) {
-            return Err(AutomationRefusal::Capacity);
+        scope.current().await?;
+        let watch = resumed_watch
+            .as_deref()
+            .or_else(|| outcome.sample.as_ref().map(PageSample::text));
+        match executor.execute(&scope, watch).await? {
+            Execution::Published { text, data } => {
+                if !bounded(&text, MAX_TEXT) {
+                    return Err(AutomationRefusal::Capacity);
+                }
+                outcome.output = Some(text);
+                outcome.data = data;
+            }
+            Execution::Waiting(step) => {
+                scope
+                    .automation()
+                    .draft
+                    .authorize(&step.url, Access::SignedInRead)?;
+                if !step.valid() {
+                    return Err(AutomationRefusal::Invalid);
+                }
+                outcome.pending = Some(step);
+                outcome.error = Some(AutomationRefusal::ApprovalRequired);
+            }
         }
-        outcome.output = Some(output);
         Ok(())
     }
     .await;
@@ -209,7 +217,7 @@ pub async fn run(
     signals: watch::Receiver<Environment>,
     reader: impl WatchReader,
     executor: impl AutomationExecutor,
-    changed: impl Fn(bool),
+    changed: impl Fn(bool, Option<&Automation>),
 ) {
     run_with_clock(store, profile, signals, reader, executor, changed, now).await;
 }
@@ -220,7 +228,7 @@ async fn run_with_clock(
     mut signals: watch::Receiver<Environment>,
     reader: impl WatchReader,
     executor: impl AutomationExecutor,
-    changed: impl Fn(bool),
+    changed: impl Fn(bool, Option<&Automation>),
     now: impl Fn() -> i64,
 ) {
     let mut recover = true;
@@ -263,7 +271,7 @@ async fn run_with_clock(
                 task_date: c.task_date,
             };
             if let Response::Attempt(attempt) = operation(&store, profile, op).await? {
-                changed(false);
+                changed(false, None);
                 let prior = async {
                     match operation(
                         &store,
@@ -281,17 +289,50 @@ async fn run_with_clock(
                         _ => Err(AutomationRefusal::Conflict),
                     }
                 };
-                let outcome = perform(&attempt, &reader, &executor, prior).await;
+                let check = |read| -> Job<'_, ()> {
+                    let op = Operation::Check {
+                        area: c.area,
+                        authority: attempt.authority,
+                        read,
+                    };
+                    let db = &store;
+                    Box::pin(async move {
+                        match operation(db, profile, op).await? {
+                            Response::Applied => Ok(()),
+                            Response::User(AutomationReply::Error { error }) => Err(error),
+                            _ => Err(AutomationRefusal::Unavailable),
+                        }
+                    })
+                };
+                let started = tokio::time::Instant::now();
+                let limit = Duration::from_millis(attempt.remaining_ms.min(MAX_RUN_SECONDS * 1000));
+                let outcome = tokio::time::timeout(
+                    limit,
+                    perform(&attempt, &reader, &executor, &check, prior),
+                )
+                .await
+                .unwrap_or_else(|_| Completion {
+                    error: Some(AutomationRefusal::TimeLimit),
+                    ..Default::default()
+                });
                 let op = Operation::Finish {
                     area: c.area,
                     id: c.id,
                     run: attempt.run.id,
                     revision: c.revision,
-                    outcome,
+                    outcome: Box::new(outcome),
+                    elapsed_ms: started
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(MAX_RUN_SECONDS) * 1000)
+                        as u64,
                     now: now(),
                 };
                 match operation(&store, profile, op).await {
-                    Ok(Response::Settled { inbox }) => changed(inbox),
+                    Ok(Response::Settled {
+                        inbox,
+                        notify_result,
+                    }) => changed(inbox, notify_result.then_some(&attempt.automation)),
                     Err(e) => {
                         recover = true;
                         return Err(e);

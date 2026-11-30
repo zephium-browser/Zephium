@@ -341,7 +341,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         49 => MAX_PROFILE_V49_SCHEMA_OBJECTS,
         50 => MAX_PROFILE_V50_SCHEMA_OBJECTS,
         51 => MAX_PROFILE_V51_SCHEMA_OBJECTS,
-        52 => MAX_PROFILE_V52_SCHEMA_OBJECTS,
+        52..=53 => MAX_PROFILE_V52_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2924,6 +2924,10 @@ pub static PROFILE: &[Migration] = &[
         version: 52,
         up: |tx| tx.execute_batch(include_str!("automations_v52.sql")),
     },
+    Migration {
+        version: 53,
+        up: |tx| tx.execute_batch(include_str!("automation_grants_v53.sql")),
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3127,6 +3131,7 @@ mod tests {
         (50, 0x74c7e70dbc28f83e),
         (51, 0x2394cc5f9bfb26f4),
         (52, 0xf8825b94786417cf),
+        (53, 0xe136d3246937a006),
     ];
 
     #[test]
@@ -4862,7 +4867,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(52));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(53));
     }
 
     #[test]

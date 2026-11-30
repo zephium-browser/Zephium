@@ -632,6 +632,7 @@ export const commands = {
 	inboxCall: (expectedProfile: string, call: InboxCallV1) => __TAURI_INVOKE<InboxReplyV1_Serialize>("inbox_call", { expectedProfile, call }),
 	githubCall: (expectedProfile: string, call: GithubCallV1) => __TAURI_INVOKE<GithubReplyV1>("github_call", { expectedProfile, call }),
 	automationCall: (expectedProfile: string, area: SpaceId, call: AutomationCall) => __TAURI_INVOKE<AutomationReply_Serialize>("automation_call", { expectedProfile, area, call }),
+	automationDraft: (text: string, area: SpaceId) => typedError<AutomationDraft, AutomationRefusal>(__TAURI_INVOKE("automation_draft", { text, area })),
 	undoLauncherCapture: (expectedProfile: string, task: ResourceId) => typedError<LauncherUndoV1, ResourceError>(__TAURI_INVOKE("undo_launcher_capture", { expectedProfile, task })),
 	captureParse: (expectedProfile: string, input: CaptureParseV1) => typedError<CaptureReadingV1_Serialize, ResourceError>(__TAURI_INVOKE("capture_parse", { expectedProfile, input })),
 	extractItems: (expectedProfile: string, input: ExtractItemsV1) => typedError<ExtractedItemV1[], ResourceError>(__TAURI_INVOKE("extract_items", { expectedProfile, input })),
@@ -1628,6 +1629,7 @@ export type AutomationDiff = {
 };
 
 export type AutomationDraft = {
+	summary?: string,
 	name: string,
 	enabled: boolean,
 	trigger: AutomationTrigger,
@@ -1643,15 +1645,25 @@ export type AutomationGrant = {
 
 export type AutomationRecipe = { version: "v1"; instruction: string; desk: WorkEnvironmentId };
 
-export type AutomationRefusal = "invalid" | "private" | "not_found" | "conflict" | "capacity" | "unavailable" | "outcome_unknown" | "disabled" | "cloud_unavailable" | "trigger_unavailable" | "grant_required" | "approval_required" | "executor_unavailable" | "read_refused" | "robots_denied" | "selector_missing" | "interrupted";
+export type AutomationRefusal = "invalid" | "private" | "not_found" | "conflict" | "capacity" | "unavailable" | "outcome_unknown" | "disabled" | "cloud_unavailable" | "trigger_unavailable" | "grant_required" | "approval_required" | "executor_unavailable" | "model_refused" | "time_limit" | "denied" | "read_refused" | "robots_denied" | "selector_missing" | "interrupted";
 
 export type AutomationReply = AutomationReply_Serialize | AutomationReply_Deserialize;
 
-export type AutomationReply_Deserialize = ({ kind: "list"; items: Automation_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Deserialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Deserialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+export type AutomationReply_Deserialize = ({ kind: "list"; items: Automation_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Deserialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Deserialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Deserialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
 
-export type AutomationReply_Serialize = ({ kind: "list"; items: Automation_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Serialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Serialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+export type AutomationReply_Serialize = ({ kind: "list"; items: Automation_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Serialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Serialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Serialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
 
-export type AutomationResult = {
+export type AutomationResult = AutomationResult_Serialize | AutomationResult_Deserialize;
+
+export type AutomationResult_Deserialize = {
+	data?: WorkArtifactDataV1_Deserialize | null,
+	object: ResourceId,
+	version: number,
+	text: string,
+};
+
+export type AutomationResult_Serialize = {
+	data?: WorkArtifactDataV1_Serialize | null,
 	object: ResourceId,
 	version: number,
 	text: string,
@@ -1683,9 +1695,9 @@ export type AutomationRun_Serialize = {
 	error: AutomationRefusal | null,
 };
 
-export type AutomationScope = "signed_in_read";
+export type AutomationScope = "public_read" | "signed_in_read";
 
-export type AutomationStatus = "queued" | "running" | "waiting_on_you" | "done" | "failed" | "skipped";
+export type AutomationStatus = "queued" | "running" | "waiting_on_you" | "cancelled" | "done" | "failed" | "skipped";
 
 export type AutomationSummary = { kind: "pending" } | { kind: "baseline_established" } | { kind: "no_change" } | { kind: "output"; excerpt: string } | { kind: "refused"; reason: AutomationRefusal };
 
@@ -8011,7 +8023,10 @@ export type WorkEvidenceSourceV1 = { kind: "native_extraction" } |
 
 export type WorkExecutionAuthorization = "reviewed_plan" | "user_directed_public_read" |
 /**  The user sent an objective; the routine public envelope is the grant. */
-"user_directed_agent";
+"user_directed_agent" | { automation: {
+	id: ResourceId,
+	grant: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number],
+} };
 
 export type WorkExecutionFact = WorkExecutionFact_Serialize | WorkExecutionFact_Deserialize;
 

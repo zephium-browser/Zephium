@@ -11,12 +11,14 @@ use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest, Rea
 /// One per map: reads share connections only within it.
 pub struct PublicIo {
     session: Arc<ReadSession>,
+    origin: Option<url::Origin>,
     robots: Option<Arc<crate::media::RobotsBook>>,
 }
 
 impl PublicIo {
     pub fn new(reader: &PublicReader) -> Self {
         Self {
+            origin: None,
             robots: Some(Arc::default()),
             session: Arc::new(
                 reader
@@ -26,12 +28,24 @@ impl PublicIo {
         }
     }
 
+    pub fn for_origin(reader: &PublicReader, url: &url::Url) -> Self {
+        Self {
+            origin: Some(url.origin()),
+            ..Self::new(reader)
+        }
+    }
+
     pub fn direct(reader: &PublicReader, admits: fn(&url::Url) -> bool) -> Self {
         Self {
+            origin: None,
             robots: None,
             session: Arc::new(reader.direct_session(admits)),
         }
     }
+}
+
+fn admits_origin(origin: Option<&url::Origin>, destination: &url::Url) -> bool {
+    origin.is_none_or(|approved| approved == &destination.origin())
 }
 
 fn engine_icon_host(url: &url::Url) -> Option<&'static str> {
@@ -49,7 +63,11 @@ impl Fetcher for PublicIo {
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
         let session = Arc::clone(&self.session);
         let robots = self.robots.clone();
+        let origin = self.origin.clone();
         Box::pin(async move {
+            if !admits_origin(origin.as_ref(), &request.url) {
+                return Err(Failure::External);
+            }
             let now = Instant::now();
             let read = ReadRequest {
                 url: request.url,
@@ -67,7 +85,8 @@ impl Fetcher for PublicIo {
                 && read.url.query().is_none();
             session
                 .read_with_redirect_policy(read, &|url| {
-                    icon_host.is_none_or(|host| url.host_str() == Some(host))
+                    admits_origin(origin.as_ref(), url)
+                        && icon_host.is_none_or(|host| url.host_str() == Some(host))
                         && robots.as_ref().is_none_or(|book| {
                             if policy_file {
                                 url.path() == "/robots.txt" && url.query().is_none()
@@ -87,7 +106,11 @@ impl RasterFetcher for PublicIo {
     fn raster(&self, request: RasterRequest) -> Reading<Result<Raster, Failure>> {
         let session = Arc::clone(&self.session);
         let robots = self.robots.clone();
+        let origin = self.origin.clone();
         Box::pin(async move {
+            if !admits_origin(origin.as_ref(), &request.url) {
+                return Err(Failure::External);
+            }
             let now = Instant::now();
             let read = ReadRequest {
                 url: request.url,
@@ -98,7 +121,8 @@ impl RasterFetcher for PublicIo {
             let icon_host = engine_icon_host(&read.url);
             let body = session
                 .read_with_redirect_policy(read, &|url| {
-                    icon_host.is_none_or(|host| url.host_str() == Some(host))
+                    admits_origin(origin.as_ref(), url)
+                        && icon_host.is_none_or(|host| url.host_str() == Some(host))
                         && robots
                             .as_ref()
                             .is_none_or(|book| book.permits_redirect(url))
@@ -160,6 +184,23 @@ pub(crate) fn failure(refusal: ReadRefusal) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_reads_and_redirects_require_the_exact_origin() {
+        let origin = url::Url::parse("https://example.com/start")
+            .unwrap()
+            .origin();
+        for (destination, allowed) in [
+            ("https://example.com/next", true),
+            ("https://other.example.com/next", false),
+            ("https://example.com:8443/next", false),
+            ("http://example.com/next", false),
+        ] {
+            let url = url::Url::parse(destination).unwrap();
+            assert_eq!(admits_origin(Some(&origin), &url), allowed);
+            assert!(admits_origin(None, &url));
+        }
+    }
 
     #[test]
     fn every_reader_refusal_maps_to_the_bench_decision() {

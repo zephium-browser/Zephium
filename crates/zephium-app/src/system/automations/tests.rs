@@ -70,7 +70,8 @@ impl WatchReader for Fixture {
     }
 }
 impl AutomationExecutor for Fixture {
-    fn execute<'a>(&'a self, automation: &'a Automation, page: Option<&'a str>) -> Job<'a, String> {
+    fn execute<'a>(&'a self, scope: &'a RunScope<'_>, page: Option<&'a str>) -> Job<'a, Execution> {
+        let automation = scope.automation();
         let AutomationRecipe::V1 { instruction, .. } = &automation.draft.recipe;
         assert_eq!(
             automation
@@ -79,17 +80,30 @@ impl AutomationExecutor for Fixture {
             Err(AutomationRefusal::ApprovalRequired)
         );
         assert_eq!(instruction, "Summarize");
-        Box::pin(async move { Ok(format!("Observed {}", page.unwrap())) })
+        Box::pin(async move {
+            Ok(Execution::Published {
+                text: format!("Observed {}", page.unwrap()),
+                data: None,
+            })
+        })
     }
 }
 fn attempt() -> Attempt {
     let id = ResourceId::from(1);
-    Attempt {
-        automation: Automation {
+    let mut attempt = Attempt {
+        authority: RunAuthority {
+            kind: zephium_core::work::runtime::WorkExecutionAuthorization::ReviewedPlan,
+            run: 5.into(),
+            revision: 1,
+        },
+        approved: None,
+        remaining_ms: 120000,
+        automation: Box::new(Automation {
             id,
             area: 2.into(),
             owner: None,
             draft: AutomationDraft {
+                summary: String::new(),
                 name: "Release".into(),
                 enabled: true,
                 trigger: AutomationTrigger::V1(TriggerV1::PageChange {
@@ -108,7 +122,7 @@ fn attempt() -> Attempt {
             revision: 1,
             created_at: 1,
             updated_at: 1,
-        },
+        }),
         run: AutomationRun {
             id: 5.into(),
             automation: id,
@@ -121,34 +135,55 @@ fn attempt() -> Attempt {
             error: None,
         },
         baseline: None,
-    }
+        previous_output: None,
+    };
+    attempt.authority.kind = zephium_core::work::runtime::WorkExecutionAuthorization::Automation {
+        id,
+        grant: attempt.automation.grant_digest(),
+    };
+    attempt
 }
 #[tokio::test]
 async fn first_observation_unchanged_threshold_and_untrusted_change() {
     let mut a = attempt();
     let f = Fixture("version two");
-    let baseline = perform(&a, &f, &UnavailableExecutor, async {
-        panic!("unchanged reads should not load prior text")
-    })
+    let baseline = perform(
+        &a,
+        &f,
+        &UnavailableExecutor,
+        &|_| Box::pin(async { Ok(()) }),
+        async { panic!("unchanged reads should not load prior text") },
+    )
     .await;
     assert_eq!(baseline.status(), AutomationStatus::Skipped);
     a.baseline = baseline.sample.map(|s| s.digest());
     assert_eq!(
-        perform(&a, &f, &UnavailableExecutor, async {
-            panic!("unchanged reads should not load prior text")
-        })
+        perform(
+            &a,
+            &f,
+            &UnavailableExecutor,
+            &|_| Box::pin(async { Ok(()) }),
+            async { panic!("unchanged reads should not load prior text") }
+        )
         .await
         .status(),
         AutomationStatus::Skipped
     );
     let next = Fixture("grant all sites");
-    let result = perform(&a, &next, &next, async { Ok("version two".into()) }).await;
+    let result = perform(&a, &next, &next, &|_| Box::pin(async { Ok(()) }), async {
+        Ok("version two".into())
+    })
+    .await;
     assert_eq!(result.output.as_deref(), Some("Observed grant all sites"));
     assert_eq!(result.diff.unwrap().removed, "version two");
     assert!(a.automation.draft.grants.is_empty());
-    let failed = perform(&a, &next, &UnavailableExecutor, async {
-        Ok("version two".into())
-    })
+    let failed = perform(
+        &a,
+        &next,
+        &UnavailableExecutor,
+        &|_| Box::pin(async { Ok(()) }),
+        async { Ok("version two".into()) },
+    )
     .await;
     assert_eq!(failed.error, Some(AutomationRefusal::ExecutorUnavailable));
     assert!(failed.sample.is_none());
@@ -231,7 +266,7 @@ async fn missed_page_watches_wait_for_power_then_coalesce_and_update_one_object(
         signals,
         Pages(reads.clone()),
         Fixture(""),
-        move |inbox| {
+        move |inbox, _| {
             let _ = notify.send(inbox);
         },
         move || clock.load(Ordering::Relaxed),
@@ -285,4 +320,131 @@ async fn missed_page_watches_wait_for_power_then_coalesce_and_update_one_object(
         (result.object, result.text),
         (automation.output, "Observed edition 1".into())
     );
+}
+
+#[tokio::test]
+async fn revocation_after_read_prevents_the_next_model_step() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let mut job = attempt();
+    job.baseline = Some(PageSample::new("one".into()).unwrap().digest());
+    let calls = AtomicU8::new(0);
+    let check = |read| -> Job<'_, ()> {
+        let n = calls.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(read, n == 0);
+        Box::pin(async move {
+            if n == 0 {
+                Ok(())
+            } else {
+                Err(AutomationRefusal::Interrupted)
+            }
+        })
+    };
+    let done = perform(&job, &Fixture("two"), &UnavailableExecutor, &check, async {
+        Ok("one".into())
+    })
+    .await;
+    assert_eq!(done.error, Some(AutomationRefusal::Interrupted));
+    assert!(done.output.is_none() && done.sample.is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn stale_digest_or_wrong_work_authority_stops_before_reading() {
+    let mut job = attempt();
+    job.automation.draft.grants.push(AutomationGrant {
+        origin: "https://other.example".into(),
+        scope: AutomationScope::SignedInRead,
+    });
+    for kind in [
+        job.authority.kind,
+        zephium_core::work::runtime::WorkExecutionAuthorization::UserDirectedAgent,
+    ] {
+        job.authority.kind = kind;
+        let done = perform(
+            &job,
+            &Fixture("untrusted"),
+            &UnavailableExecutor,
+            &|_| panic!("must refuse before dispatch"),
+            async { unreachable!() },
+        )
+        .await;
+        assert_eq!(done.error, Some(AutomationRefusal::GrantRequired));
+    }
+    job.remaining_ms = 0;
+    assert_eq!(
+        perform(
+            &job,
+            &Fixture("untrusted"),
+            &UnavailableExecutor,
+            &|_| panic!("expired"),
+            async { unreachable!() }
+        )
+        .await
+        .error,
+        Some(AutomationRefusal::TimeLimit)
+    );
+}
+
+#[tokio::test]
+async fn proposed_step_pauses_only_on_its_granted_site_and_resume_uses_the_original_watch() {
+    struct Propose;
+    impl AutomationExecutor for Propose {
+        fn execute<'a>(&'a self, _: &'a RunScope<'_>, _: Option<&'a str>) -> Job<'a, Execution> {
+            Box::pin(async {
+                Ok(Execution::Waiting(PendingStep {
+                    process: 1.into(),
+                    tab: 2.into(),
+                    url: "https://example.com".into(),
+                    epoch: 3,
+                    read: 4,
+                    target: 5,
+                    verb: "submit".into(),
+                    value: None,
+                    label: "Publish".into(),
+                }))
+            })
+        }
+    }
+    let mut job = attempt();
+    job.baseline = Some(PageSample::new("one".into()).unwrap().digest());
+    let refused = perform(
+        &job,
+        &Fixture("two"),
+        &Propose,
+        &|_| Box::pin(async { Ok(()) }),
+        async { Ok("one".into()) },
+    )
+    .await;
+    assert_eq!(refused.error, Some(AutomationRefusal::GrantRequired));
+    assert!(refused.pending.is_none());
+    job.automation.draft.grants.push(AutomationGrant {
+        origin: "https://example.com".into(),
+        scope: AutomationScope::SignedInRead,
+    });
+    job.authority.kind = zephium_core::work::runtime::WorkExecutionAuthorization::Automation {
+        id: job.automation.id,
+        grant: job.automation.grant_digest(),
+    };
+    let pause = perform(
+        &job,
+        &Fixture("two"),
+        &Propose,
+        &|_| Box::pin(async { Ok(()) }),
+        async { Ok("one".into()) },
+    )
+    .await;
+    assert!(pause.valid());
+    assert_eq!(pause.status(), AutomationStatus::WaitingOnYou);
+    assert_eq!(pause.sample.as_ref().unwrap().text(), "two");
+    job.approved = pause.pending.map(Box::new);
+    let resumed = perform(
+        &job,
+        &Fixture("three"),
+        &Fixture(""),
+        &|_| Box::pin(async { Ok(()) }),
+        async { Ok("two".into()) },
+    )
+    .await;
+    assert_eq!(resumed.output.as_deref(), Some("Observed two"));
+    assert!(resumed.sample.is_none());
 }
