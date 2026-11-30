@@ -94,7 +94,7 @@
       aria-label={label}
       inert={!open}
     >
-      {@render content()}
+      {#if open}{@render content()}{/if}
     </Popover.Content>
   </Popover.Root>
 {:else}{@render face({})}{/if}
