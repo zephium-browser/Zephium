@@ -1,105 +1,213 @@
 {
   "onboarding": {
     "onboarding": {
-      "js": 273076,
-      "css": 132863
+      "js": 254002,
+      "css": 128498
     }
   },
   "browser-panel-mini": {
     "browser": {
       "js": 576961,
-      "css": 161234
+      "css": 163241
     },
     "lazy:app/browser/DeskWorkspace.svelte": {
-      "js": 44933,
-      "css": 0
-    },
-    "lazy:domain/desk-tasks/index.ts": {
-      "js": 91136,
+      "js": 45262,
       "css": 0
     },
     "lazy:domain/desk-agents/desk-agents.svelte.ts": {
-      "js": 29918,
+      "js": 30047,
+      "css": 0
+    },
+    "lazy:domain/home/maps.svelte.ts": {
+      "js": 8827,
+      "css": 0
+    },
+    "lazy:domain/inbox/index.ts": {
+      "js": 6757,
       "css": 0
     },
     "lazy:domain/notes/index.ts": {
       "js": 14755,
       "css": 0
     },
+    "lazy:domain/work-environment/index.ts": {
+      "js": 42037,
+      "css": 0
+    },
+    "lazy:features/account/components/AccountCard.svelte": {
+      "js": 4580,
+      "css": 3072
+    },
+    "lazy:features/account/components/AccountPanel.svelte": {
+      "js": 30673,
+      "css": 11131
+    },
+    "lazy:features/account/components/AccountSignIn.svelte": {
+      "js": 15818,
+      "css": 6497
+    },
     "lazy:features/address/components/PageRequestCard.svelte": {
-      "js": 12678,
+      "js": 12709,
       "css": 2377
     },
     "lazy:features/address/components/SiteDetailsBody.svelte": {
-      "js": 11868,
+      "js": 11880,
       "css": 4700
     },
+    "lazy:features/agents/components/native-sessions.ts": {
+      "js": 2081,
+      "css": 0
+    },
+    "lazy:features/agents/components/RequestCard.svelte": {
+      "js": 10290,
+      "css": 2720
+    },
+    "lazy:features/agents/components/session-source.ts": {
+      "js": 15983,
+      "css": 0
+    },
+    "lazy:features/agents/components/StartSheet.svelte": {
+      "js": 48182,
+      "css": 7496
+    },
+    "lazy:features/agents/components/Transcript.svelte": {
+      "js": 18055,
+      "css": 4665
+    },
+    "lazy:features/agents/components/TranscriptItem.svelte": {
+      "js": 12846,
+      "css": 3937
+    },
+    "lazy:features/agents/components/WorkingView.svelte": {
+      "js": 43090,
+      "css": 6857
+    },
+    "lazy:features/areas/components/AreaCreate.svelte": {
+      "js": 12066,
+      "css": 2812
+    },
+    "lazy:features/areas/components/AreaDelete.svelte": {
+      "js": 6774,
+      "css": 2249
+    },
+    "lazy:features/areas/components/AreaEditor.svelte": {
+      "js": 22251,
+      "css": 7747
+    },
+    "lazy:features/areas/components/AreaProjects.svelte": {
+      "js": 26166,
+      "css": 5415
+    },
+    "lazy:features/areas/components/AreaSwitcher.svelte": {
+      "js": 12528,
+      "css": 4485
+    },
+    "lazy:features/areas/components/ConnectionsEditor.svelte": {
+      "js": 34286,
+      "css": 6667
+    },
+    "lazy:features/areas/components/GithubConnect.svelte": {
+      "js": 17902,
+      "css": 2157
+    },
+    "lazy:features/areas/components/RulesEditor.svelte": {
+      "js": 18090,
+      "css": 7028
+    },
     "lazy:features/assist/components/AssistPanel.svelte": {
-      "js": 272836,
+      "js": 275282,
       "css": 48411
     },
     "lazy:features/assist/components/PageStyles.svelte": {
-      "js": 10440,
+      "js": 10447,
       "css": 3698
     },
     "lazy:features/blocker/components/ProtectionMenu.svelte": {
-      "js": 19017,
+      "js": 19029,
       "css": 5187
     },
     "lazy:features/bookmarks/components/BookmarksPanel.svelte": {
-      "js": 20847,
+      "js": 20846,
       "css": 6190
     },
     "lazy:features/capture/components/CaptureLine.svelte": {
-      "js": 139815,
-      "css": 5391
+      "js": 120002,
+      "css": 5560
     },
     "lazy:features/capture/components/MakeTasksSheet.svelte": {
       "js": 243734,
       "css": 10300
     },
+    "lazy:features/control/index.ts": {
+      "js": 18234,
+      "css": 3326
+    },
     "lazy:features/downloads/components/DownloadsList.svelte": {
-      "js": 13794,
+      "js": 13787,
       "css": 4459
     },
     "lazy:features/history/components/HistoryPage.svelte": {
-      "js": 144190,
-      "css": 12235
+      "js": 144103,
+      "css": 12308
     },
     "lazy:features/history/components/HistoryPanel.svelte": {
-      "js": 15965,
+      "js": 15995,
       "css": 4565
     },
+    "lazy:features/home/components/DeskTools.svelte": {
+      "js": 13128,
+      "css": 3579
+    },
     "lazy:features/home/components/HomeCanvas.svelte": {
-      "js": 275699,
-      "css": 40331
+      "js": 274854,
+      "css": 40277
     },
     "lazy:features/home/components/HomeFrame.svelte": {
-      "js": 23777,
+      "js": 28701,
       "css": 1235
     },
     "lazy:features/home/components/HomeSearchGroup.svelte": {
-      "js": 49696,
-      "css": 23284
+      "js": 51596,
+      "css": 23230
     },
     "lazy:features/home/components/HomeSearchGroups.svelte": {
-      "js": 30246,
+      "js": 22041,
       "css": 0
     },
+    "lazy:features/home/components/map/map-nodes.ts": {
+      "js": 36103,
+      "css": 10035
+    },
+    "lazy:features/home/components/map/MapLayer.svelte": {
+      "js": 27905,
+      "css": 5471
+    },
+    "lazy:features/home/components/map/QuickLook.svelte": {
+      "js": 24507,
+      "css": 10477
+    },
     "lazy:features/home/lib/desk-resources.svelte.ts": {
-      "js": 40652,
+      "js": 21544,
+      "css": 0
+    },
+    "lazy:features/home/lib/desk-zoom.ts": {
+      "js": 2794,
+      "css": 0
+    },
+    "lazy:features/home/lib/map/host.svelte.ts": {
+      "js": 15437,
       "css": 0
     },
     "lazy:features/inbox/components/InboxTool.svelte": {
-      "js": 183391,
-      "css": 19611
+      "js": 191291,
+      "css": 20772
     },
     "lazy:features/library/components/LibraryPage.svelte": {
-      "js": 2248,
+      "js": 2184,
       "css": 0
     },
     "lazy:features/media/components/MediaPlayer.svelte": {
-      "js": 8398,
+      "js": 8350,
       "css": 7012
     },
     "lazy:features/newtab/components/CustomBackground.svelte": {
@@ -107,27 +215,31 @@
       "css": 241
     },
     "lazy:features/newtab/components/Desk.svelte": {
-      "js": 12424,
-      "css": 4285
+      "js": 23363,
+      "css": 4862
+    },
+    "lazy:features/newtab/components/DeskDay.svelte": {
+      "js": 7700,
+      "css": 3408
     },
     "lazy:features/newtab/components/NewTab.svelte": {
-      "js": 54072,
-      "css": 17174
+      "js": 45102,
+      "css": 11805
     },
     "lazy:features/notes/components/editor/NoteEditor.svelte": {
-      "js": 452536,
+      "js": 454690,
       "css": 11897
     },
     "lazy:features/notes/components/NoteHost.svelte": {
-      "js": 23708,
+      "js": 23667,
       "css": 3598
     },
     "lazy:features/notes/components/Notes.svelte": {
-      "js": 145068,
+      "js": 144774,
       "css": 16403
     },
     "lazy:features/notes/components/NotesPage.svelte": {
-      "js": 168338,
+      "js": 167929,
       "css": 22493
     },
     "lazy:features/notes/index.ts": {
@@ -151,31 +263,31 @@
       "css": 3430
     },
     "lazy:features/objects/components/full/Document.svelte": {
-      "js": 3570,
+      "js": 3571,
       "css": 1716
     },
     "lazy:features/objects/components/full/Draft.svelte": {
-      "js": 10757,
+      "js": 10761,
       "css": 5073
     },
     "lazy:features/objects/components/full/List.svelte": {
-      "js": 9679,
+      "js": 9690,
       "css": 6812
     },
     "lazy:features/objects/components/full/Media.svelte": {
-      "js": 5154,
+      "js": 5157,
       "css": 2988
     },
     "lazy:features/objects/components/full/Note.svelte": {
-      "js": 3699,
+      "js": 3701,
       "css": 899
     },
     "lazy:features/objects/components/full/Picks.svelte": {
-      "js": 39359,
+      "js": 39372,
       "css": 20131
     },
     "lazy:features/objects/components/full/Plan.svelte": {
-      "js": 22626,
+      "js": 22644,
       "css": 12029
     },
     "lazy:features/objects/components/full/Plot.svelte": {
@@ -183,11 +295,11 @@
       "css": 457
     },
     "lazy:features/objects/components/full/Project.svelte": {
-      "js": 8688,
+      "js": 8719,
       "css": 5531
     },
     "lazy:features/objects/components/full/Subject.svelte": {
-      "js": 9630,
+      "js": 9643,
       "css": 3034
     },
     "lazy:features/objects/components/full/TableBlock.svelte": {
@@ -199,160 +311,172 @@
       "css": 0
     },
     "lazy:features/search/components/LauncherPanel.svelte": {
-      "js": 124477,
-      "css": 15043
+      "js": 133896,
+      "css": 19009
     },
     "lazy:features/search/components/NewTabSearch.svelte": {
-      "js": 126083,
-      "css": 11846
+      "js": 137833,
+      "css": 15312
     },
     "lazy:features/settings/components/account/AccountAvatarCrop.svelte": {
-      "js": 9349,
+      "js": 9379,
       "css": 5508
     },
     "lazy:features/settings/components/account/AccountCredits.svelte": {
-      "js": 4367,
+      "js": 4368,
       "css": 3522
     },
     "lazy:features/settings/components/account/AccountEmailFlow.svelte": {
-      "js": 4826,
+      "js": 5034,
       "css": 322
     },
     "lazy:features/settings/components/account/AccountHistory.svelte": {
-      "js": 14161,
+      "js": 14198,
       "css": 5217
     },
     "lazy:features/settings/components/account/AccountPlanChange.svelte": {
-      "js": 11206,
+      "js": 11237,
       "css": 1398
     },
     "lazy:features/settings/components/account/AccountPlans.svelte": {
-      "js": 7418,
+      "js": 7419,
       "css": 4676
     },
     "lazy:features/settings/components/ClearSiteData.svelte": {
-      "js": 4083,
+      "js": 4050,
       "css": 944
     },
     "lazy:features/settings/components/sections/AboutPage.svelte": {
-      "js": 22403,
+      "js": 22456,
       "css": 2383
     },
     "lazy:features/settings/components/sections/AccountPage.svelte": {
-      "js": 71563,
-      "css": 19489
+      "js": 68029,
+      "css": 15099
     },
     "lazy:features/settings/components/sections/AiPage.svelte": {
-      "js": 78069,
+      "js": 78530,
       "css": 6609
     },
     "lazy:features/settings/components/sections/AppearancePage.svelte": {
-      "js": 33689,
+      "js": 33692,
       "css": 18576
     },
     "lazy:features/settings/components/sections/ConnectionsPage.svelte": {
-      "js": 68223,
+      "js": 72960,
       "css": 9904
     },
     "lazy:features/settings/components/sections/FeaturesPage.svelte": {
-      "js": 6342,
+      "js": 6343,
       "css": 3085
     },
     "lazy:features/settings/components/sections/FocusPage.svelte": {
-      "js": 3964,
+      "js": 3970,
       "css": 52
     },
     "lazy:features/settings/components/sections/GeneralPage.svelte": {
-      "js": 57334,
+      "js": 57326,
       "css": 6180
     },
     "lazy:features/settings/components/sections/KeyboardPage.svelte": {
-      "js": 22694,
-      "css": 1976
+      "js": 25655,
+      "css": 2000
     },
     "lazy:features/settings/components/sections/MemoryPage.svelte": {
-      "js": 15953,
+      "js": 15960,
       "css": 4096
     },
     "lazy:features/settings/components/sections/PerformancePage.svelte": {
-      "js": 5361,
+      "js": 5398,
       "css": 379
     },
     "lazy:features/settings/components/sections/PrivacyPage.svelte": {
-      "js": 49130,
+      "js": 49157,
       "css": 5389
     },
     "lazy:features/settings/components/sections/ProfilesPage.svelte": {
-      "js": 24815,
+      "js": 24816,
       "css": 5587
     },
     "lazy:features/settings/components/sections/SearchPage.svelte": {
-      "js": 14840,
+      "js": 14846,
       "css": 2307
     },
     "lazy:features/settings/components/sections/SitesPage.svelte": {
-      "js": 13691,
+      "js": 13879,
       "css": 4161
     },
     "lazy:features/settings/components/sections/SkillsPage.svelte": {
-      "js": 18075,
+      "js": 18081,
       "css": 3807
     },
     "lazy:features/settings/components/sections/TabsPage.svelte": {
-      "js": 3153,
+      "js": 3160,
       "css": 0
     },
     "lazy:features/settings/components/sections/WorkPage.svelte": {
-      "js": 13153,
+      "js": 13128,
       "css": 3760
     },
     "lazy:features/settings/components/Settings.svelte": {
-      "js": 150786,
-      "css": 12949
+      "js": 150851,
+      "css": 12962
     },
     "lazy:features/settings/components/SettingsIdentity.svelte": {
-      "js": 2214,
+      "js": 2217,
       "css": 611
     },
     "lazy:features/source/components/SourcePage.svelte": {
-      "js": 3590,
+      "js": 3597,
       "css": 1140
+    },
+    "lazy:features/tabs/components/AgentAway.svelte": {
+      "js": 2444,
+      "css": 1367
     },
     "lazy:features/tabs/components/AgentBadge.svelte": {
       "js": 1004,
       "css": 780
     },
+    "lazy:features/tabs/components/DeskAgents.svelte": {
+      "js": 33979,
+      "css": 12776
+    },
+    "lazy:features/tabs/components/DeskList.svelte": {
+      "js": 14944,
+      "css": 4593
+    },
+    "lazy:features/tabs/components/DeskNote.svelte": {
+      "js": 5029,
+      "css": 1085
+    },
+    "lazy:features/tabs/components/DeskShelf.svelte": {
+      "js": 20637,
+      "css": 7744
+    },
     "lazy:features/tabs/components/NavigationError.svelte": {
-      "js": 7866,
+      "js": 7867,
       "css": 452
     },
-    "lazy:features/areas/components/AreaEditor.svelte": {
-      "js": 22317,
-      "css": 7747
-    },
-    "lazy:features/areas/components/AreaSwitcher.svelte": {
-      "js": 12520,
-      "css": 4485
+    "lazy:features/tabs/components/RailDesks.svelte": {
+      "js": 4385,
+      "css": 488
     },
     "lazy:features/tabs/components/TabCapacityState.svelte": {
-      "js": 1537,
+      "js": 1538,
       "css": 340
     },
-    "lazy:features/tabs/components/TaskList.svelte": {
-      "js": 133036,
-      "css": 17621
+    "lazy:features/tasks/components/detail/TaskDetail.svelte": {
+      "js": 68931,
+      "css": 14330
     },
     "lazy:features/tasks/components/TasksPage.svelte": {
-      "js": 333346,
-      "css": 29060
+      "js": 251929,
+      "css": 32609
     },
     "lazy:features/tasks/components/TasksTool.svelte": {
-      "js": 308590,
-      "css": 28942
-    },
-    "lazy:features/tasks/components/detail/TaskDetail.svelte": {
-      "js": 70365,
-      "css": 15411
+      "js": 235578,
+      "css": 32491
     },
     "lazy:features/tasks/components/views/AreaTimeline.svelte": {
       "js": 9640,
@@ -362,88 +486,88 @@
       "js": 7107,
       "css": 2643
     },
-    "lazy:features/tasks/lib/capture.ts": {
-      "js": 17666,
-      "css": 0
-    },
     "lazy:features/tasks/lib/host.ts": {
-      "js": 47078,
+      "js": 48150,
       "css": 0
     },
     "lazy:features/time/components/FocusCover.svelte": {
-      "js": 4582,
+      "js": 4547,
       "css": 2053
     },
     "lazy:features/time/components/TimePage.svelte": {
-      "js": 155266,
-      "css": 25072
+      "js": 155253,
+      "css": 25145
     },
     "lazy:features/time/components/TimePanel.svelte": {
-      "js": 144525,
+      "js": 144367,
       "css": 20660
     },
+    "lazy:features/tools/components/previews/AccountView.svelte": {
+      "js": 15138,
+      "css": 2500
+    },
     "lazy:features/tools/components/previews/BookmarksView.svelte": {
-      "js": 17829,
-      "css": 6621
+      "js": 19847,
+      "css": 3066
     },
     "lazy:features/tools/components/previews/ChatView.svelte": {
-      "js": 13250,
-      "css": 6055
+      "js": 15222,
+      "css": 2500
     },
     "lazy:features/tools/components/previews/DownloadsView.svelte": {
-      "js": 13272,
-      "css": 6055
+      "js": 14934,
+      "css": 2500
     },
     "lazy:features/tools/components/previews/HistoryView.svelte": {
-      "js": 13564,
-      "css": 6055
+      "js": 15957,
+      "css": 2500
+    },
+    "lazy:features/tools/components/previews/InboxView.svelte": {
+      "js": 25739,
+      "css": 3178
     },
     "lazy:features/tools/components/previews/NotesView.svelte": {
-      "js": 35757,
-      "css": 7667
+      "js": 37767,
+      "css": 4112
     },
     "lazy:features/tools/components/previews/TasksView.svelte": {
-      "js": 134102,
+      "js": 134329,
       "css": 9299
     },
     "lazy:features/tools/components/previews/TimeView.svelte": {
-      "js": 14055,
-      "css": 6055
+      "js": 16494,
+      "css": 2500
     },
     "lazy:features/tools/components/ToolSlot.svelte": {
-      "js": 7180,
-      "css": 369
-    },
-    "lazy:features/updates/components/DeskIntro.svelte": {
-      "js": 39968,
-      "css": 15431
+      "js": 8551,
+      "css": 4833
     },
     "lazy:features/updates/components/UpdateCards.svelte": {
-      "js": 13919,
+      "js": 13903,
       "css": 4707
     },
     "lazy:features/updates/components/UpdateGlyph.svelte": {
-      "js": 11119,
+      "js": 11103,
       "css": 1816
     },
     "lazy:features/webext/components/WebExtensionManager.svelte": {
-      "js": 227100,
+      "js": 226924,
       "css": 14783
     },
     "lazy:features/work/components/AgentLine.svelte": {
-      "js": 60373,
+      "js": 60402,
       "css": 18737
     },
     "lazy:features/work/components/asks/RunAsks.svelte": {
-      "js": 33404,
+      "js": 33441,
       "css": 8945
     },
     "lazy:features/work/components/bar/ModelPicker.svelte": {
-      "js": 175750,
+      "js": 175524,
       "css": 35955
     },
     "lazy:features/work/components/bar/VoiceView.svelte": {
-      "js": 17332,
+      "js": 17506,
       "css": 4685
     },
     "lazy:features/work/components/local/CommandInspector.svelte": {
@@ -455,11 +579,11 @@
       "css": 838
     },
     "lazy:features/work/components/objects/File.svelte": {
-      "js": 17696,
+      "js": 17718,
       "css": 4705
     },
     "lazy:features/work/components/objects/Folder.svelte": {
-      "js": 1966,
+      "js": 1989,
       "css": 1607
     },
     "lazy:features/work/components/objects/ObjectCentre.svelte": {
@@ -471,43 +595,43 @@
       "css": 321
     },
     "lazy:features/work/components/pane/TakeoverPane.svelte": {
-      "js": 6158,
+      "js": 6163,
       "css": 3332
     },
     "lazy:features/work/components/parts/ComputerPart.svelte": {
-      "js": 10425,
+      "js": 10448,
       "css": 4830
     },
     "lazy:features/work/components/parts/ConnectionPart.svelte": {
-      "js": 9024,
+      "js": 9122,
       "css": 1659
     },
     "lazy:features/work/components/WorkCanvas.svelte": {
-      "js": 383734,
-      "css": 102366
+      "js": 397195,
+      "css": 106118
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
-      "js": 714456,
-      "css": 66051
+      "js": 644145,
+      "css": 61173
     },
     "lazy:features/work/components/WorkFileInspector.svelte": {
-      "js": 7266,
+      "js": 7269,
       "css": 1135
     },
     "lazy:features/work/components/WorkResultInspector.svelte": {
-      "js": 58782,
+      "js": 58629,
       "css": 26579
     },
     "lazy:features/work/components/WorkSubjectInspector.svelte": {
-      "js": 13914,
+      "js": 13949,
       "css": 4388
     },
     "lazy:shared/ui/data/Artifact/WorkChart.svelte": {
-      "js": 45177,
+      "js": 45184,
       "css": 10496
     },
     "lazy:shared/ui/data/Chart/Chart.svelte": {
-      "js": 44299,
+      "js": 44306,
       "css": 10496
     },
     "lazy:shared/ui/data/Code/CodeBlock.svelte": {
@@ -515,12 +639,12 @@
       "css": 2750
     },
     "mini": {
-      "js": 210690,
-      "css": 51593
+      "js": 217841,
+      "css": 50972
     },
     "panel": {
-      "js": 137960,
-      "css": 56401
+      "js": 144635,
+      "css": 55766
     }
   }
 }
