@@ -56,6 +56,7 @@ pub(crate) struct Folded {
     compare: Option<MapChange>,
     destinations: Option<MapChange>,
     glances: std::collections::BTreeMap<String, MapChange>,
+    icons: std::collections::BTreeMap<String, durable::DestinationIcon>,
     end: Option<MapChange>,
 }
 
@@ -74,6 +75,8 @@ impl Folded {
         self.seq = Some(seq);
         match change {
             MapChange::Destinations { destinations, .. } => {
+                self.icons
+                    .retain(|id, _| destinations.iter().any(|d| &d.id == id));
                 self.glances
                     .retain(|id, _| destinations.iter().any(|d| &d.id == id));
                 self.destinations = Some(change.clone());
@@ -498,7 +501,7 @@ impl Host {
                 live.targets
                     .resolve(&change, |slot, target| driver.target(slot, target));
                 if let Some(media) = &live.media {
-                    job = media::plan(media, driver, &change, &live.ledger)
+                    job = media::plan(media, driver, &change, &live.ledger, &mut live.folded.icons)
                         .map(|job| (media.clone(), live.ledger.clone(), job));
                 }
             }
@@ -705,6 +708,11 @@ impl HomeMaps for HostPort {
             };
             folded.fold(&quiet_map_end(seq));
         }
+        let media = (!folded.icons.is_empty()).then(|| Arc::new(MapMedia::restored()));
+        let ledger = Arc::new(Ledger::default());
+        let job = media
+            .as_ref()
+            .and_then(|media| media::restored_icons(media, &mut folded, &ledger, start.profile));
         self.0.maps().insert(
             start.map,
             LiveMap {
@@ -715,10 +723,13 @@ impl HomeMaps for HostPort {
                 private: false,
                 folded,
                 targets,
-                ledger: Arc::new(Ledger::default()),
-                media: None,
+                ledger: ledger.clone(),
+                media: media.clone(),
             },
         );
+        if let (Some(media), Some(job)) = (media, job) {
+            media::spawn(&self.0, start.map, media, ledger, job);
+        }
         true
     }
 
@@ -1137,11 +1148,8 @@ pub(crate) fn install(
             HomeMapsAttachment::with_cache(
                 Arc::new(HostPort(host)),
                 move |map, origin, rgba| {
-                    if let Some(media) = icon_host
-                        .upgrade()
-                        .and_then(|host| host.maps().get(&map)?.media.clone())
-                    {
-                        media.record_icon(origin, rgba);
+                    if let Some(host) = icon_host.upgrade() {
+                        host.held_icon(map, origin, rgba);
                     }
                 },
                 &store,

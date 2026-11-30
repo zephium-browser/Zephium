@@ -205,7 +205,11 @@ fn shell(sent: Sent) -> Dispatch {
                 let origins: Vec<String> = icons.into_iter().map(|(_, origin)| origin).collect();
                 sent.lock().unwrap().push(("marks", origins.clone()));
                 done.finish(MarkRequests {
-                    wanted: origins,
+                    wanted: origins
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
                     held: Vec::new(),
                 });
             }
@@ -244,6 +248,15 @@ fn search_acme(query: &str, private: bool) -> Searched {
         None,
         Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
     );
+    let site = start_acme(&host, query, private);
+    wait_for(|| !lines.lock().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(50));
+    let sent = sent.lock().unwrap().clone();
+    let lines = lines.lock().unwrap().clone();
+    (sent, lines, site.rasters.load(Ordering::Acquire))
+}
+
+fn start_acme(host: &Arc<Host>, query: &str, private: bool) -> Arc<Site> {
     let site = Arc::new(Site {
         rasters: AtomicUsize::new(0),
     });
@@ -263,7 +276,7 @@ fn search_acme(query: &str, private: bool) -> Searched {
         profile: "p".into(),
         private,
     };
-    let (driver, changes) = Driver::start(request, io, runtime.handle()).unwrap();
+    let (driver, changes) = Driver::start(request, io, &host.runtime).unwrap();
     host.maps().insert(
         MapId(11),
         LiveMap {
@@ -279,11 +292,7 @@ fn search_acme(query: &str, private: bool) -> Searched {
         },
     );
     host.pump(MapId(11), changes);
-    wait_for(|| !lines.lock().unwrap().is_empty());
-    std::thread::sleep(Duration::from_millis(50));
-    let sent = sent.lock().unwrap().clone();
-    let lines = lines.lock().unwrap().clone();
-    (sent, lines, site.rasters.load(Ordering::Acquire))
+    site
 }
 
 #[test]
@@ -378,6 +387,233 @@ fn a_private_search_reads_no_icon_or_picture_and_still_binds_its_nodes() {
     assert!(sent.iter().all(|(kind, _)| *kind == "marks"), "{sent:?}");
     assert_eq!(lines.len(), 1);
     assert!(lines[0].ends_with(" pictures=0 icons=0"), "{}", lines[0]);
+}
+
+fn profile_store(dir: &std::path::Path, profile: ProfileId) -> zephium_store::SqliteStore {
+    use zephium_core::{
+        profiles::ProfileKind,
+        session::{PersistedProfile, SessionState},
+    };
+    let store = zephium_store::SqliteStore::open(dir).unwrap();
+    store.save_session(SessionState {
+        profiles: vec![PersistedProfile {
+            id: profile,
+            kind: ProfileKind::Default,
+            name: "Map".into(),
+        }],
+        ..Default::default()
+    });
+    assert!(store.flush());
+    store
+}
+
+#[test]
+fn a_restored_destination_replays_its_profile_raster_without_a_network_reader() {
+    use crate::home::{durable, HomeMaps, HostPort, MapRestore};
+    let runtime = runtime();
+    let dispatch = shell(Arc::default());
+    let body = Arc::new(Mutex::new(None));
+    let saved = body.clone();
+    let ended = Arc::new(AtomicBool::new(false));
+    let done = ended.clone();
+    let host = Host::logged(
+        Arc::new(move |command| {
+            if let Command::Home(home) = &command {
+                if let HomeCommand::Folded { body, .. } = home.as_ref() {
+                    *saved.lock().unwrap() = Some(body.clone());
+                }
+            }
+            dispatch(command)
+        }),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+        Arc::new(move |_| done.store(true, Ordering::Release)),
+    );
+    start_acme(&host, "how to identify wild berries", false);
+    wait_for(|| ended.load(Ordering::Acquire));
+    let body = body.lock().unwrap().take().unwrap();
+    let (folded, _) = durable::decode(&body).unwrap();
+    let id = &folded.destination_list()[0].id;
+    let saved = &folded.icons[id];
+    assert_eq!(saved.origin, "https://acme.com");
+    assert_eq!(saved.linked.as_deref(), Some("https://acme.com/i.png"));
+    let node = HomeNode::Destination(0);
+    let (profile, original) = {
+        let maps = host.maps();
+        let live = &maps[&MapId(11)];
+        (
+            live.profile,
+            live.media.as_ref().unwrap().marks()[&node]
+                .icon
+                .clone()
+                .unwrap(),
+        )
+    };
+    drop(host);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = profile_store(dir.path(), profile);
+    let rgba = crate::raster::icon(&png()).unwrap();
+    assert_eq!(
+        zephium_core::icon::revision(&rgba).as_deref(),
+        Some(original.revision.as_str())
+    );
+    store.save_favicon(profile, original.origin.clone(), None, rgba.clone());
+    assert!(store.flush());
+    assert_eq!(
+        store.favicon_rasters(profile, std::slice::from_ref(&original.origin)),
+        [(original.origin.clone(), rgba.clone())]
+    );
+    drop(store);
+
+    let (send, receive) = std::sync::mpsc::channel();
+    let host = Host::new(
+        Arc::new(move |command| {
+            let Command::Home(command) = command else {
+                return false;
+            };
+            match *command {
+                HomeCommand::Marks { icons, done, .. } => {
+                    assert_eq!(icons, [(node, "https://acme.com".into())]);
+                    done.finish(MarkRequests {
+                        wanted: vec!["https://acme.com".into()],
+                        held: vec![],
+                    });
+                }
+                HomeCommand::Icon { origin, rgba, .. } => send.send((origin, rgba)).unwrap(),
+                _ => {}
+            }
+            true
+        }),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+    );
+    assert!(host
+        .store
+        .set(Arc::new(
+            zephium_store::SqliteStore::open(dir.path()).unwrap()
+        ))
+        .is_ok());
+    let port = HostPort(host.clone());
+    assert!(port.restore(MapRestore {
+        profile,
+        map: MapId(12),
+        window: 1,
+        search: SearchId(12),
+        body: &body,
+    }));
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (original.origin.clone(), rgba)
+    );
+    assert_eq!(
+        host.maps()[&MapId(12)].media.as_ref().unwrap().marks()[&node]
+            .icon
+            .as_ref(),
+        Some(&original)
+    );
+    assert!(!port.holds(MapId(12)));
+
+    let held = vec![42; zephium_core::icon::RGBA32_BYTES];
+    host.held_icon(MapId(12), &original.origin, &held);
+    assert_eq!(receive.try_recv().unwrap(), (original.origin.clone(), held));
+
+    let mut old: serde_json::Value = serde_json::from_str(body.as_str()).unwrap();
+    old.as_object_mut().unwrap().remove("icons");
+    old["v"] = 2.into();
+    let old = zephium_core::work::desk::DeskSearchBody::new(old.to_string()).unwrap();
+    assert!(port.restore(MapRestore {
+        profile,
+        map: MapId(13),
+        window: 1,
+        search: SearchId(13),
+        body: &old
+    }));
+    assert!(host.maps()[&MapId(13)].media.is_none());
+}
+
+#[test]
+fn restoring_shared_origins_reads_only_the_uncached_declared_icon() {
+    let runtime = runtime();
+    let sent: Sent = Arc::default();
+    let host = Host::new(
+        shell(sent.clone()),
+        Arc::new(|_, _| {}),
+        runtime.handle().clone(),
+        None,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ProfileId::generate();
+    let store = profile_store(dir.path(), profile);
+    let rgba = vec![7; zephium_core::icon::RGBA32_BYTES];
+    store.save_favicon(profile, "https://example.com".into(), None, rgba.clone());
+    assert!(store.flush());
+    assert!(host.store.set(Arc::new(store)).is_ok());
+
+    let site = Arc::new(Site {
+        rasters: AtomicUsize::new(0),
+    });
+    let media = Arc::new(MapMedia::new(site.clone(), site.clone(), false));
+    let ledger = Arc::new(Ledger::default());
+    let asks = [
+        "https://example.com/a.png",
+        "https://example.com/b.png",
+        "https://acme.com/i.png",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(rank, raw)| {
+        let url = tauri::Url::parse(raw).unwrap();
+        IconAsk {
+            node: HomeNode::Destination(rank as u8),
+            origin: icon_origin(&url).unwrap(),
+            candidates: icon_candidates(&url, Some(&url)),
+        }
+    });
+    let mut job = MediaJob {
+        restore_profile: Some(profile),
+        ..Default::default()
+    };
+    plan_icons(&mut MediaPlan::default(), &media, &ledger, asks, &mut job);
+    host.maps().insert(
+        MapId(1),
+        LiveMap {
+            private: false,
+            search: SearchId(1),
+            window: 1,
+            profile,
+            driver: None,
+            folded: Folded::default(),
+            targets: Targets::default(),
+            ledger: ledger.clone(),
+            media: Some(media.clone()),
+        },
+    );
+    spawn(&host, MapId(1), media.clone(), ledger.clone(), job);
+    wait_for(|| ledger.pending.load(Ordering::Acquire) == 0);
+    let sent = sent.lock().unwrap();
+    let icons: Vec<_> = sent.iter().filter(|(kind, _)| *kind == "icon").collect();
+    assert_eq!(icons.len(), 2);
+    assert_eq!(site.rasters.load(Ordering::Acquire), 1);
+    let marks = media.marks();
+    for rank in [0, 1] {
+        let icon = marks[&HomeNode::Destination(rank)].icon.as_ref().unwrap();
+        assert_eq!(icon.origin, "https://example.com");
+        assert_eq!(
+            Some(icon.revision.clone()),
+            zephium_core::icon::revision(&rgba)
+        );
+    }
+    assert_eq!(
+        marks[&HomeNode::Destination(2)]
+            .icon
+            .as_ref()
+            .unwrap()
+            .origin,
+        "https://acme.com"
+    );
 }
 
 /// Answers robots as missing and never answers a raster.
