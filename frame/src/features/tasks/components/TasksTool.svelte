@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import Button from "$shared/ui/Button";
   import LazyView from "$shared/ui/LazyView";
   import EmptyLine from "$shared/ui/EmptyLine";
   import {
@@ -321,10 +322,9 @@
           ? refusalText(view.error)
           : m.tasks_load_failed()}
       </p>
-      {#if view.error !== "private" && view.error !== "tasks_off"}<button
-          type="button"
-          class="retry"
-          onclick={() => void view.refresh()}>{m.tasks_try_again()}</button
+      {#if view.error !== "private" && view.error !== "tasks_off"}<Button
+          variant="quiet"
+          onclick={() => void view.refresh()}>{m.tasks_try_again()}</Button
         >{/if}
     </div>{:else if slow}<div class="skeleton" role="status" aria-label={m.task_loading()}>
       {#each [64, 48, 72, 40, 56] as width, index (index)}<span style:--row={`${width}%`}
@@ -440,7 +440,7 @@
     margin: 0;
     padding: 24px 10px 8px;
     color: var(--color-muted);
-    font-size: 13px;
+    font-size: var(--text-body);
     display: grid;
     gap: 10px;
     justify-items: start;
@@ -449,27 +449,6 @@
   .lone {
     flex: 1;
     padding: 32px 18px;
-  }
-
-  .retry {
-    block-size: 26px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: 12px;
-    cursor: default;
-  }
-
-  .retry:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .retry:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 
   .skeleton {

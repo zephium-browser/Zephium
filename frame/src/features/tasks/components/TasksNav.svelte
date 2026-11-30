@@ -91,7 +91,7 @@
     margin: 14px 0 4px;
     padding: 0 10px;
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
     font-weight: 550;
   }
 
@@ -107,7 +107,7 @@
     background: transparent;
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     text-align: start;
     cursor: default;
   }
@@ -156,13 +156,13 @@
 
   .count {
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-variant-numeric: tabular-nums;
   }
 
   .empty {
     margin: 12px 10px 0;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 </style>

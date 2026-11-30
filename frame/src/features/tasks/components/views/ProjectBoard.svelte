@@ -206,7 +206,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -255,7 +255,7 @@
     gap: 6px;
     padding: 4px 6px 8px;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
   }
 
@@ -291,7 +291,7 @@
     background: var(--color-card);
     box-shadow: var(--shadow-card);
     color: var(--color-text);
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
     cursor: default;
     touch-action: none;
@@ -318,7 +318,7 @@
 
   .card-due {
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     white-space: nowrap;
   }
 
@@ -331,7 +331,7 @@
     margin: 0;
     overflow: hidden;
     color: var(--color-label-secondary);
-    font-size: 12px;
+    font-size: var(--text-label);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -340,7 +340,7 @@
     margin: 0;
     padding: 10px;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
     text-align: center;
   }
 

@@ -82,10 +82,10 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
                 tags: ["$initial"],
               },
               {
-                // Every privileged page draws these; the error boundary rides
-                // along so each page loads it without a request of its own.
+                // Every privileged page draws these controls; the error boundary
+                // rides along so each page loads it without a request of its own.
                 name: "ui-core",
-                test: /[\\/]src[\\/]shared[\\/]ui[\\/](Icon|Button|FavIcon|RenderBoundary|LazyView)[\\/]/u,
+                test: /[\\/]src[\\/]shared[\\/]ui[\\/](Icon|Button|IconButton|ListRow|Chip|KeyHint|FavIcon|RenderBoundary|LazyView)[\\/]/u,
                 tags: ["$initial"],
               },
               {

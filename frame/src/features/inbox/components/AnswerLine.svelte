@@ -1,6 +1,7 @@
 <script lang="ts">
   import { isComposing } from "$shared/lib/keyboard";
   import { parkCaret } from "$shared/lib/parked-caret";
+  import Chip from "$shared/ui/Chip";
   import KeyHint from "$shared/ui/KeyHint";
   import * as m from "$shared/i18n/messages";
   import type { InboxTriage } from "../lib/triage.svelte";
@@ -68,13 +69,14 @@
     {#if preview?.kind === "plan"}<p>{preview.text}</p>
     {:else if preview?.kind === "which"}<p>{m.inbox_which({ phrase: preview.phrase })}</p>
       <div class="candidates">
-        {#each preview.candidates as item (JSON.stringify(item.id))}<button
-            type="button"
+        {#each preview.candidates as item (JSON.stringify(item.id))}<Chip
+            size="compact"
+            label={item.title}
             onclick={() => {
               triage.choose(item);
               input?.focus();
-            }}>{item.title}</button
-          >{/each}
+            }}
+          />{/each}
       </div>
     {:else if preview?.kind === "none"}<p class="hint">{preview.text}</p>{/if}
   </div>
@@ -145,30 +147,6 @@
     flex-wrap: wrap;
     gap: 4px;
     padding: 4px 8px 0;
-  }
-
-  .candidates button {
-    max-inline-size: 100%;
-    padding: 2px 8px;
-    overflow: hidden;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-caption);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    cursor: default;
-  }
-
-  .candidates button:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .candidates button:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 1px;
   }
 
   @media (prefers-reduced-motion: reduce) {

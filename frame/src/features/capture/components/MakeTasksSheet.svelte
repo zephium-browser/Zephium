@@ -201,7 +201,7 @@
 
   h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--text-card-title);
     font-weight: 600;
   }
 

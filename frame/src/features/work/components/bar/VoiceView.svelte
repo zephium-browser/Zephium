@@ -360,7 +360,7 @@
     min-inline-size: 0;
     margin: 0;
     color: var(--color-text);
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
   }
 

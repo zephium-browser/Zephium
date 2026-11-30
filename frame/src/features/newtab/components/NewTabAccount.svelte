@@ -155,7 +155,7 @@
   .who {
     max-inline-size: 140px;
     overflow: hidden;
-    font-size: 13px;
+    font-size: var(--text-body);
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;

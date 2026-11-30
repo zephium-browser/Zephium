@@ -1,7 +1,8 @@
 <script lang="ts">
   import { getContext } from "svelte";
   import { canvasFar, focusStop } from "$shared/canvas";
-  import Icon from "$shared/ui/Icon";
+  import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import { Shimmer } from "$shared/ui/presence";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
@@ -71,14 +72,14 @@
           {/if}
         </span>
         {#if failed}
-          <button
-            type="button"
+          <Button
+            variant="quiet"
             class="open"
-            tabindex="-1"
+            tabindex={-1}
             onclick={(event) => {
               event.stopPropagation();
               top.intent({ kind: "site", search: item.search.id, place: place.id });
-            }}>{m.home_open_site()}</button
+            }}>{m.home_open_site()}</Button
           >
         {/if}
       </span>
@@ -87,23 +88,27 @@
   {#if !far?.far && item.social.length}
     <span class="social">
       {#each item.social as network (network)}
-        <button
-          type="button"
-          class="network"
-          aria-label={NETWORK_NAME[network]}
-          title={NETWORK_NAME[network]}
+        <IconButton
+          icon={NETWORK_MARK[network]}
+          size={17}
+          label={NETWORK_NAME[network]}
           {@attach at(`e:${key}/${network}`)}
           onclick={(event) => {
             event.stopPropagation();
             top.intent({ kind: "social", search: item.search.id, place: place.id, network });
-          }}><Icon icon={NETWORK_MARK[network]} size={17} /></button
-        >
+          }}
+        />
       {/each}
     </span>
   {/if}
 </div>
 
 <style>
+  /* The profiles' marks stay a step quieter than the site until one is pointed at. */
+  .social :global(.icon-button:not(:hover)) {
+    color: var(--color-label-secondary);
+  }
+
   .site {
     position: relative;
     display: flex;
@@ -199,23 +204,6 @@
     line-height: 16px;
   }
 
-  .open {
-    flex: none;
-    block-size: 26px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-    cursor: default;
-  }
-
-  .open:hover {
-    background: var(--color-fill-hover);
-  }
-
   .why {
     position: absolute;
     inline-size: 1px;
@@ -231,23 +219,5 @@
     block-size: 34px;
     padding-inline: 8px;
     align-items: flex-end;
-  }
-
-  .network {
-    display: grid;
-    place-items: center;
-    inline-size: 28px;
-    block-size: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-label-secondary);
-    cursor: default;
-  }
-
-  .network:hover {
-    background: var(--color-fill);
-    color: var(--color-text);
   }
 </style>

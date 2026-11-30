@@ -1,8 +1,17 @@
 <script lang="ts">
-  let { keys, label }: { keys: string[]; label?: string } = $props();
+  let {
+    keys,
+    label,
+    tone = "control",
+  }: {
+    keys: string[];
+    label?: string;
+    /** Inherit draws the keys in the colour of what holds them, such as a filled button. */
+    tone?: "control" | "inherit";
+  } = $props();
 </script>
 
-<span class="ui-keys" aria-label={label}
+<span class="ui-keys" data-tone={tone} aria-label={label}
   >{#each keys as key, i (i)}<kbd>{key}</kbd>{/each}</span
 >
 
@@ -25,8 +34,23 @@
     background: var(--color-control);
     color: var(--color-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--text-caption);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
+  }
+
+  .ui-keys[data-tone="inherit"] kbd {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    background: color-mix(in srgb, currentcolor 12%, transparent);
+    color: inherit;
+    opacity: 0.72;
+  }
+
+  @media (forced-colors: active) {
+    kbd {
+      border: 1px solid CanvasText;
+    }
   }
 </style>

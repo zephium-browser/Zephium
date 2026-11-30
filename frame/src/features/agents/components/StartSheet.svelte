@@ -17,7 +17,9 @@
     HandoffRef,
     ProviderSel,
   } from "$shared/ipc/bindings";
+  import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import ProviderMark from "$shared/ui/ProviderMark";
   import LazyView from "$shared/ui/LazyView";
   import { folderLabel } from "../lib/folder-label";
@@ -419,13 +421,7 @@
 >
   <header>
     <h1 id={uid}>{mode === "new" ? m.agent_new() : m.agent_continue_title()}</h1>
-    <button
-      class="close"
-      type="button"
-      aria-label={m.agent_close()}
-      disabled={pending}
-      onclick={close}>×</button
-    >
+    <IconButton icon={Cancel01Icon} label={m.agent_close()} disabled={pending} onclick={close} />
   </header>
 
   <div class="sheet">
@@ -683,18 +679,6 @@
     margin-inline-end: auto;
     font-size: var(--text-page-title);
     font-weight: 650;
-  }
-
-  .close {
-    padding: 2px 8px;
-    border-radius: var(--radius-inset);
-    color: var(--color-muted);
-    font-size: var(--text-title);
-  }
-
-  .close:hover {
-    background: var(--color-fill-hover);
-    color: var(--color-text);
   }
 
   .sheet,

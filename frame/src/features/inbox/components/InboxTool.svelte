@@ -13,6 +13,7 @@
   import { ListMotion } from "$shared/lib/list-motion";
   import { IS_MAC } from "$shared/platform";
   import { acceleratorKeys } from "$shared/lib/accelerator";
+  import Button from "$shared/ui/Button";
   import EmptyLine from "$shared/ui/EmptyLine";
   import * as m from "$shared/i18n/messages";
   import { inboxKey } from "../lib/keyboard";
@@ -195,8 +196,8 @@
   {:else if failed}
     <div class="state" role="alert">
       <p>{m.inbox_error()}</p>
-      <button type="button" class="retry" data-tool-focus onclick={() => void session.refresh()}
-        >{m.inbox_retry()}</button
+      <Button variant="quiet" data-tool-focus onclick={() => void session.refresh()}
+        >{m.inbox_retry()}</Button
       >
     </div>
   {:else if empty}
@@ -212,9 +213,7 @@
     {#if several}<AnswerLine {triage} bind:input={line} onleave={backToList} />{/if}
     {#if session.error}<p class="stale" role="status">
         {m.inbox_refresh_failed()}
-        <button type="button" class="retry" onclick={() => void session.refresh()}
-          >{m.inbox_retry()}</button
-        >
+        <Button variant="quiet" onclick={() => void session.refresh()}>{m.inbox_retry()}</Button>
       </p>{/if}
     <div class="scroller" bind:this={scroller}>
       <ul class="rows" bind:this={list} aria-label={m.inbox_list()} data-inbox-list>
@@ -251,10 +250,10 @@
   {#if triage.notice}{@const notice = triage.notice}
     <div class="notice" role="status">
       <span>{notice.text}</span>
-      {#if notice.undo}<button type="button" onclick={() => triage.undo(notice.undo)}
-          >{m.inbox_undo()}</button
-        >{:else if notice.show}<button type="button" onclick={() => show(notice.show!)}
-          >{m.inbox_show()}</button
+      {#if notice.undo}<Button variant="ghost" onclick={() => triage.undo(notice.undo)}
+          >{m.inbox_undo()}</Button
+        >{:else if notice.show}<Button variant="ghost" onclick={() => show(notice.show!)}
+          >{m.inbox_show()}</Button
         >{/if}
     </div>
   {/if}
@@ -360,21 +359,6 @@
     outline: none;
   }
 
-  .retry {
-    padding: 4px 10px;
-    border: 0;
-    border-radius: var(--radius-control);
-    background: var(--color-fill);
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-    cursor: default;
-  }
-
-  .retry:hover {
-    background: var(--color-fill-hover);
-  }
-
   /* Rows at the height the list will have, still: nothing shimmers. */
   .skeleton {
     display: grid;
@@ -410,28 +394,6 @@
   .notice span {
     flex: 1;
     min-inline-size: 0;
-  }
-
-  .notice button {
-    flex: none;
-    padding: 2px 6px;
-    border: 0;
-    border-radius: var(--radius-inset);
-    background: none;
-    color: var(--color-accent);
-    font: inherit;
-    font-weight: 550;
-    cursor: default;
-  }
-
-  .notice button:hover {
-    background: var(--color-fill-hover);
-  }
-
-  .retry:focus-visible,
-  .notice button:focus-visible {
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 
   @keyframes arrive {

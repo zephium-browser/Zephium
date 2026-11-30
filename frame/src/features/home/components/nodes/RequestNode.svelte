@@ -3,7 +3,7 @@
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import { canvasFar } from "$shared/canvas";
   import EngineMark from "$shared/ui/EngineMark";
-  import Icon from "$shared/ui/Icon";
+  import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
@@ -49,16 +49,20 @@
     </span>
   </div>
   {#if !far?.far}
-    <button
-      type="button"
-      class="forget"
-      tabindex="-1"
-      aria-label={m.home_forget({ text: search.text })}
-      onclick={(event) => {
-        event.stopPropagation();
-        top.intent({ kind: "forget", search: search.id });
-      }}><Icon icon={Cancel01Icon} size={12} /></button
-    >
+    <span class="forget">
+      <IconButton
+        icon={Cancel01Icon}
+        size={12}
+        buttonSize={22}
+        shape="circle"
+        tabindex={-1}
+        label={m.home_forget({ text: search.text })}
+        onclick={(event) => {
+          event.stopPropagation();
+          top.intent({ kind: "forget", search: search.id });
+        }}
+      />
+    </span>
   {/if}
 </div>
 
@@ -138,23 +142,9 @@
     position: absolute;
     inset-block-start: calc(50% - 11px);
     inset-inline-start: 2px;
-    display: grid;
-    place-items: center;
-    inline-size: 22px;
-    block-size: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-capsule);
-    background: transparent;
-    color: var(--color-faint);
-    cursor: default;
+    display: flex;
     opacity: 0;
-    transition: opacity var(--motion-fast) ease;
-  }
-
-  .forget:hover {
-    background: var(--color-fill);
-    color: var(--color-text);
+    transition: opacity var(--motion-fast) var(--ease-out);
   }
 
   .node:hover .forget,

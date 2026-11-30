@@ -105,7 +105,7 @@
   .name {
     flex: 1;
     min-inline-size: 0;
-    font-size: 13px;
+    font-size: var(--text-body);
     font-weight: 550;
   }
 
@@ -114,7 +114,7 @@
     border-radius: var(--radius-capsule);
     background: var(--color-fill-strong);
     color: var(--color-muted);
-    font-size: 11px;
+    font-size: var(--text-caption);
     font-weight: 550;
   }
 
@@ -144,7 +144,7 @@
     box-shadow: var(--shadow-control);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -165,7 +165,7 @@
   .quiet {
     margin: 0;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .tail {
@@ -175,7 +175,7 @@
     padding: 0;
     color: var(--color-label-secondary);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--text-caption);
     list-style: none;
   }
 

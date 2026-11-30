@@ -35,14 +35,8 @@
     margin-inline-start: 4px;
   }
 
-  .note-text :global(button) {
-    padding: 0;
-    border: 0;
-    background: none;
+  .note-text :global(.ui-button[data-variant="link"]) {
     color: var(--color-text);
-    font: inherit;
     font-weight: 550;
-    text-decoration: underline;
-    text-underline-offset: 2px;
   }
 </style>

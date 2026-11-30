@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import * as m from "$shared/i18n/messages";
+  import Button from "$shared/ui/Button";
   import { diffLines } from "../lib/content";
 
   let { diff, summary }: { diff: string; summary?: Snippet } = $props();
@@ -20,9 +21,9 @@
         >{/each}</pre>
   </div>
   {#if hasMore}
-    <button class="more" type="button" onclick={() => (expanded = !expanded)}>
+    <Button variant="ghost" onclick={() => (expanded = !expanded)}>
       {expanded ? m.agent_show_less() : m.agent_show_all()}
-    </button>
+    </Button>
   {/if}
 {/snippet}
 
@@ -73,11 +74,5 @@
   .hunk {
     color: var(--color-muted);
     background: var(--color-fill-hover);
-  }
-
-  .more {
-    padding: 4px 8px;
-    color: var(--color-accent);
-    font-size: var(--text-label);
   }
 </style>

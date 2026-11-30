@@ -279,7 +279,7 @@
     block-size: 32px;
     padding: 12px 10px 4px;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     font-weight: 550;
   }
 
@@ -323,7 +323,7 @@
     background: transparent;
     color: var(--color-muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--text-label);
     cursor: default;
   }
 
@@ -339,7 +339,7 @@
     margin: 0;
     padding: 6px 10px 0 38px;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
   }
 
   .more-line {
@@ -373,7 +373,7 @@
     block-size: 24px;
     margin: 0;
     color: var(--color-faint);
-    font-size: 12px;
+    font-size: var(--text-label);
     text-align: center;
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { IconSvgElement } from "@hugeicons/svelte";
+  import type { HTMLButtonAttributes } from "svelte/elements";
   import Icon from "../Icon/Icon.svelte";
 
   let {
@@ -18,7 +19,9 @@
     onmenu,
     pending = false,
     shape = "rounded",
-  }: {
+    shortcut,
+    ...rest
+  }: Omit<HTMLButtonAttributes, "onclick" | "class"> & {
     icon: IconSvgElement;
     shape?: "rounded" | "circle";
     variant?: "ghost" | "glass";
@@ -37,6 +40,8 @@
      *  or a press held in place. The click that ends a held press is not a
      *  click. Gets the button's box, for a menu to hang from. */
     onmenu?: (anchor: DOMRect) => void;
+    /** The key that does the same, said in the tooltip after the label. */
+    shortcut?: string;
   } = $props();
 
   const HOLD_MS = 450;
@@ -84,14 +89,15 @@
 </script>
 
 <button
+  {...rest}
   type="button"
   data-shape={shape}
   data-variant={variant}
   aria-label={label}
-  title={label}
+  title={rest.title ?? (shortcut ? `${label} (${shortcut})` : label)}
   aria-pressed={active || undefined}
   aria-haspopup={haspopup === true ? "menu" : haspopup || undefined}
-  aria-expanded={haspopup ? expanded : undefined}
+  aria-expanded={expanded}
   aria-controls={controls}
   disabled={disabled || pending}
   aria-busy={pending || undefined}

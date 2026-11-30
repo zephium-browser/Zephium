@@ -4,7 +4,8 @@
   import type { ProjectState, SpaceId } from "$shared/ipc/bindings";
   import type { ResourceIntent } from "$shared/ipc/resource-wire";
   import { TaskWrites, type ProjectsSession } from "$domain/tasks";
-  import Icon from "$shared/ui/Icon";
+  import Button from "$shared/ui/Button";
+  import IconButton from "$shared/ui/IconButton";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   import { persistentProfile } from "../lib/sessions.svelte";
 
@@ -49,8 +50,8 @@
     <p class="quiet">{m.area_loading()}</p>
   {:else if session.error && !session.projects.length}
     <p class="problem" role="alert">{m.area_unavailable()}</p>
-    <button type="button" class="link" data-view-focus onclick={() => void session.refresh()}
-      >{m.area_try_again()}</button
+    <Button variant="link" class="link" data-view-focus onclick={() => void session.refresh()}
+      >{m.area_try_again()}</Button
     >
   {:else if !live.length && !trashed.length}
     <p class="quiet">{m.area_projects_empty()}</p>
@@ -82,15 +83,15 @@
                   .join(" · ")}</span
               >
             </button>
-            <button
-              type="button"
+            <IconButton
               class="item-remove"
-              aria-label={m.area_project_trash({ name: project.title })}
-              title={m.area_project_trash({ name: project.title })}
+              icon={Delete02Icon}
+              size={13}
+              buttonSize={24}
+              label={m.area_project_trash({ name: project.title })}
               disabled={writes?.pending(project.id)}
               onclick={() => trash(project.id, project.revision)}
-              ><Icon icon={Delete02Icon} size={13} /></button
-            >
+            />
           </div>
           {#if open}
             <div class="item-state" id={`area-project-${project.id}`}>
@@ -118,12 +119,11 @@
           {@const project = summary.project}
           <li class="item gone" aria-busy={writes?.pending(project.id) || undefined}>
             <span class="item-name">{project.title}</span>
-            <button
-              type="button"
-              class="restore"
+            <Button
+              variant="ghost"
               disabled={writes?.pending(project.id)}
               onclick={() => restore(project.id, project.revision)}
-              >{m.area_project_restore()}</button
+              >{m.area_project_restore()}</Button
             >
           </li>
         {/each}
@@ -222,57 +222,20 @@
     padding-inline: 6px;
   }
 
-  .item-remove {
-    display: grid;
+  .item :global(.item-remove) {
     flex: none;
-    inline-size: 24px;
-    block-size: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-faint);
     opacity: 0;
-    place-items: center;
-    transition:
-      opacity var(--motion-fast) var(--ease-out),
-      background-color var(--motion-instant) var(--ease-out);
+    transition: opacity var(--motion-fast) var(--ease-out);
   }
 
-  .item-remove:hover,
-  .item-remove:focus-visible {
-    outline: none;
-    background: var(--row-pressed);
-    color: var(--color-text);
+  .item:is(:hover, :focus-within) :global(.item-remove) {
     opacity: 1;
   }
 
-  .item:is(:hover, :focus-within) .item-remove {
-    opacity: 1;
-  }
-
-  .restore,
-  .link {
-    padding: 0 6px;
-    border: 0;
-    background: none;
-    color: var(--color-text);
-    font: inherit;
+  .view-body :global(.ui-button.link) {
+    align-self: flex-start;
     font-size: var(--text-label);
     font-weight: 550;
-  }
-
-  .link {
-    align-self: flex-start;
-    padding: 0;
-  }
-
-  .restore:hover,
-  .restore:focus-visible,
-  .link:hover,
-  .link:focus-visible {
-    text-decoration: underline;
-    text-underline-offset: 2px;
   }
 
   .block-head {
@@ -297,7 +260,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .item,
-    .item-remove {
+    .item :global(.item-remove) {
       transition: none;
     }
   }

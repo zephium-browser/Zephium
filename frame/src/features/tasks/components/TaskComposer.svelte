@@ -202,7 +202,7 @@
     overflow: hidden;
     padding-block-end: 5px;
     margin-block-end: -5px;
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
   }
 
@@ -219,7 +219,7 @@
     background: transparent;
     color: var(--color-text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
     resize: none;
     outline: none;
@@ -241,7 +241,7 @@
     margin: 0;
     padding-inline-start: 28px;
     color: var(--color-muted);
-    font-size: 12px;
+    font-size: var(--text-label);
     line-height: 16px;
   }
 

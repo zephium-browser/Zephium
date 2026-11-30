@@ -1,27 +1,42 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import type { HTMLButtonAttributes } from "svelte/elements";
   let {
     label,
     description,
     leading,
     trailing,
-    selected = false,
+    selected,
     disabled = false,
+    size = "regular",
     onclick,
-  }: {
+    ...rest
+  }: Omit<HTMLButtonAttributes, "onclick" | "class" | "children"> & {
     label: string;
     description?: string;
     leading?: Snippet;
     trailing?: Snippet;
+    /** A choice row is pressed or not; a row that goes somewhere leaves it unset. */
     selected?: boolean;
     disabled?: boolean;
-    onclick?: () => void;
+    /** Compact is a 28px row for a list inside a card or a popover. */
+    size?: "regular" | "compact";
+    onclick?: (event: MouseEvent) => void;
   } = $props();
 </script>
 
-<button type="button" class="ui-list-row" aria-pressed={selected} {disabled} {onclick}>
+<button
+  {...rest}
+  type="button"
+  class="ui-list-row"
+  data-size={size}
+  aria-pressed={selected}
+  {disabled}
+  {onclick}
+>
   {#if leading}<span class="leading">{@render leading()}</span>{/if}<span class="copy"
-    ><span>{label}</span>{#if description}<small>{description}</small>{/if}</span
+    ><span dir="auto">{label}</span>{#if description}<small dir="auto">{description}</small
+      >{/if}</span
   >{#if trailing}<span class="trailing">{@render trailing()}</span>{/if}
 </button>
 
@@ -47,6 +62,20 @@
     transition:
       color var(--motion-fast) var(--ease-out),
       background-color var(--motion-fast) var(--ease-out);
+  }
+
+  .ui-list-row[data-size="compact"] {
+    gap: 8px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border-radius: var(--radius-control-compact);
+    color: var(--color-text);
+    font-size: var(--text-label);
+  }
+
+  .ui-list-row:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
   }
 
   .ui-list-row:disabled {
@@ -97,8 +126,13 @@
   }
 
   .trailing {
+    flex: none;
     color: var(--color-faint);
     font-size: var(--text-label);
+  }
+
+  .ui-list-row[data-size="compact"] .trailing {
+    font-size: var(--text-caption);
   }
 
   @media (forced-colors: active) {

@@ -498,7 +498,7 @@
 
   .line {
     color: var(--color-muted);
-    font-size: 13px;
+    font-size: var(--text-body);
     line-height: 18px;
   }
 

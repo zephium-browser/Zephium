@@ -339,12 +339,12 @@
           >{item.detail}</span
         >
       </p>
-      {#if decision && longDetail}<button
-          type="button"
+      {#if decision && longDetail}<Button
+          variant="link"
           class="reveal"
           aria-expanded={expanded}
           onclick={() => (expanded = !expanded)}
-          >{expanded ? m.inbox_show_less() : m.inbox_show_more()}</button
+          >{expanded ? m.inbox_show_less() : m.inbox_show_more()}</Button
         >{/if}
     {/if}
     {#if decision && rec && !ask}<p class="rec">{recommendationLine(item, rec)}</p>{/if}
@@ -360,14 +360,18 @@
             onclick={() => void triage.answer(item, option)}>{answerLabel(option)}</Button
           >{/each}
         {#if rest.length}{@render more(m.inbox_more_answers())}{/if}
-        {#if openable}<button type="button" class="open" onclick={() => triage.open(item)}
-            >{m.inbox_open()}<Icon icon={ArrowUpRight01Icon} size={13} /></button
+        {#if openable}<Button
+            variant="ghost"
+            size="compact"
+            class="open"
+            onclick={() => triage.open(item)}
+            >{m.inbox_open()}<Icon icon={ArrowUpRight01Icon} size={13} /></Button
           >{/if}
       </div>
     {:else if decision && openable}
       <div class="answers">
-        <button type="button" class="open" onclick={() => triage.open(item)}
-          >{m.inbox_open()}<Icon icon={ArrowUpRight01Icon} size={13} /></button
+        <Button variant="ghost" size="compact" class="open" onclick={() => triage.open(item)}
+          >{m.inbox_open()}<Icon icon={ArrowUpRight01Icon} size={13} /></Button
         >
       </div>
     {/if}
@@ -540,21 +544,6 @@
     font-size: var(--text-caption);
   }
 
-  .reveal {
-    justify-self: start;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--color-muted);
-    font: inherit;
-    font-size: var(--text-caption);
-    cursor: default;
-  }
-
-  .reveal:hover {
-    color: var(--color-text);
-  }
-
   .rec {
     margin: 6px 0 0;
     color: var(--color-muted);
@@ -575,29 +564,15 @@
     outline-offset: 2px;
   }
 
-  .open {
-    display: inline-flex;
-    align-items: center;
+  .item :global(.ui-button.reveal) {
+    justify-self: start;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+
+  .answers :global(.ui-button.open) {
     gap: 2px;
     margin-inline-start: auto;
-    padding: 0 2px;
-    border: 0;
-    background: none;
-    color: var(--color-muted);
-    font: inherit;
-    font-size: var(--text-label);
-    cursor: default;
-  }
-
-  .open:hover {
-    color: var(--color-text);
-  }
-
-  .reveal:focus-visible,
-  .open:focus-visible {
-    border-radius: var(--radius-inset);
-    outline: 2px solid var(--color-ring);
-    outline-offset: 2px;
   }
 
   .note {
