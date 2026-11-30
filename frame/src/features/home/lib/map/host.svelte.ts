@@ -300,6 +300,21 @@ export class MapHost {
     return !this.folded.has(search);
   }
 
+  forget(search: string) {
+    if (this.aimed()?.search === search) this.hide();
+    if (this.look?.search === search) this.closeLook();
+    if (this.pointer === search) this.pointer = null;
+    if (this.marked?.search === search) this.marked = null;
+    clearTimeout(this.settling.get(search));
+    this.settling.delete(search);
+    this.folding.delete(search);
+    this.folded.delete(search);
+    this.unfolding.delete(search);
+    this.births.forget(search);
+    for (const id of this.expanded) if (id.startsWith(`${search}/`)) this.expanded.delete(id);
+    for (const id of this.selected) if (id.startsWith(`d:${search}/`)) this.selected.delete(id);
+  }
+
   dispose() {
     clearTimeout(this.timer);
     clearTimeout(this.prefetching);

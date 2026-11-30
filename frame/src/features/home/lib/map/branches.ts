@@ -138,6 +138,11 @@ export class Births {
   private readonly held = new Map<string, MapBirth>();
   private readonly reading = new Set<string>();
 
+  forget(id: string) {
+    this.held.delete(id);
+    this.reading.delete(id);
+  }
+
   of(search: MapSearch): MapBirth {
     const held = this.held.get(search.id);
     if (held) return held;

@@ -47,15 +47,22 @@ beforeEach(() => {
   );
   vi.stubGlobal(
     "createImageBitmap",
-    vi.fn(async (source: { width?: number; height?: number }) => {
-      const bitmap = {
-        width: source.width ?? 640,
-        height: source.height ?? 512,
-        close: vi.fn(),
-      };
-      bitmaps.push(bitmap);
-      return bitmap;
-    }),
+    vi.fn(
+      async (source: {
+        width?: number;
+        height?: number;
+        naturalWidth?: number;
+        naturalHeight?: number;
+      }) => {
+        const bitmap = {
+          width: source.width ?? source.naturalWidth ?? 640,
+          height: source.height ?? source.naturalHeight ?? 512,
+          close: vi.fn(),
+        };
+        bitmaps.push(bitmap);
+        return bitmap;
+      },
+    ),
   );
 });
 afterEach(() => {
@@ -111,6 +118,7 @@ test("a link retry is neither drawn nor cached as a missing picture", async () =
   action.destroy();
   const again = thumbnail(element, { url: link, width: 40, onmissing, onretry });
   await settle();
+  expect(scratch).not.toHaveBeenCalled();
   expect(target.width).toBe(16);
   expect(target.drawImage).toHaveBeenCalledOnce();
   again.destroy();
@@ -188,4 +196,56 @@ test("an updated width wins while the same generation is still decoding", async 
   expect(bitmaps).toHaveLength(1);
   expect(shown.drawImage).toHaveBeenCalledOnce();
   expect(shown.width).toBe(288);
+});
+
+test("holds at most two pending decodes and drops superseded or unmounted requests", async () => {
+  let first!: () => void;
+  let second!: () => void;
+  pending.set(frame(1), new Promise<void>((resolve) => (first = resolve)));
+  pending.set(frame(2), new Promise<void>((resolve) => (second = resolve)));
+  const { thumbnail } = await import("../frame-thumbs");
+  const targets = [canvas(), canvas(), canvas(), canvas()];
+  const actions = targets.map((target, i) =>
+    thumbnail(target as unknown as HTMLCanvasElement, { url: frame(i + 1), width: 80 }),
+  );
+  expect(images).toEqual([frame(1), frame(2)]);
+  actions[0]!.destroy();
+  actions[2]!.update({ url: frame(5), width: 80 });
+  actions[3]!.destroy();
+  first();
+  await settle();
+  expect(images).toEqual([frame(1), frame(2), frame(5)]);
+  expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
+  expect(targets[0]!.drawImage).not.toHaveBeenCalled();
+  second();
+  await settle();
+  const bitmap = targets[2]!.drawImage.mock.calls[0]![0];
+  actions[2]!.destroy();
+  await settle();
+  expect(bitmap.close).toHaveBeenCalledOnce();
+  expect([targets[2]!.width, targets[2]!.height]).toEqual([0, 0]);
+  actions[1]!.destroy();
+});
+
+test("last consumer closes a shared bitmap and invalid display sizes never decode", async () => {
+  const { thumbnail } = await import("../frame-thumbs");
+  const make = (width: number, onmissing = vi.fn()) =>
+    thumbnail(canvas() as unknown as HTMLCanvasElement, { url: frame(1), width, onmissing });
+  const a = make(160);
+  const b = make(80);
+  await settle();
+  a.destroy();
+  await settle();
+  expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+  b.destroy();
+  await settle();
+  expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
+  for (const width of [NaN, Infinity, 0, -1]) {
+    const refused = vi.fn();
+    const invalid = make(width, refused);
+    await settle();
+    expect(refused).toHaveBeenCalledOnce();
+    invalid.destroy();
+  }
+  expect(images).toHaveLength(1);
 });

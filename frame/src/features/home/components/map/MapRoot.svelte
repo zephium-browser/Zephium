@@ -101,9 +101,12 @@
   });
   const observed = (element: HTMLElement) => {
     watch?.observe(element);
-    return () => watch?.unobserve(element);
+    return () => {
+      watch?.unobserve(element);
+      if (element.dataset.piece) near.delete(element.dataset.piece);
+    };
   };
-  const isNear = (stop: string) => !watch || near.has(stop);
+  const isNear = (stop: string) => typeof IntersectionObserver === "undefined" || near.has(stop);
 
   // What was on the map as it was first drawn is simply there; what arrives after, arrives.
   const seen = untrack(

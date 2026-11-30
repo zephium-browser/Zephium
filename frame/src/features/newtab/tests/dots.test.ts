@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { ALPHA_STEPS, MAX_DOTS, MAX_SIDE, writeGroundDots, type Ground } from "../lib/dots";
+import {
+  groundScale,
+  ALPHA_STEPS,
+  MAX_DOTS,
+  MAX_SIDE,
+  writeGroundDots,
+  type Ground,
+} from "../lib/dots";
 
 function groundDots(ground: Ground) {
   const out = new Float32Array(MAX_DOTS * 3);
@@ -201,4 +208,25 @@ describe("ground dots", () => {
     expect(groundDots(desk(Number.NaN, Infinity, -1))).toEqual(fallback);
     expect(groundDots(desk(0, 0, 0.01))).toEqual(fallback);
   });
+});
+
+test("the backing store fits the visible ground and stays within 8 MiB", () => {
+  expect(groundScale(1440, 900, 2)).toBe(1);
+  expect(groundScale(800, 600, 0.75)).toBe(0.75);
+  expect(groundScale(800, 600, NaN)).toBe(1);
+  for (const [w, h] of [
+    [3840, 2160],
+    [1, 100000],
+    [100000, 1],
+  ] as const) {
+    const scale = groundScale(w, h, 3);
+    const width = Math.max(1, Math.floor(w * scale));
+    const height = Math.max(1, Math.floor(h * scale));
+    expect(Math.max(width, height)).toBeLessThanOrEqual(MAX_SIDE);
+    expect(width * height * 4).toBeLessThanOrEqual(8 * 1024 * 1024);
+  }
+  for (const invalid of [-1, 0, NaN, Infinity]) {
+    expect(groundScale(800, invalid, 2)).toBe(0);
+    expect(groundScale(invalid, 600, 2)).toBe(0);
+  }
 });

@@ -2,6 +2,7 @@
   import {
     ALPHA_STEPS,
     MAX_DOTS,
+    groundScale,
     writeGroundDots,
     type Ground,
     type GroundRect,
@@ -42,12 +43,24 @@
     return canvas ? getComputedStyle(canvas).color : "";
   });
 
+  $effect(() => {
+    const element = canvas;
+    return () => {
+      if (element) element.width = element.height = 0;
+    };
+  });
+
   // Drawn when the ground, the camera or the theme changes: never while all three are still.
   $effect(() => {
     const element = canvas;
     const w = width;
     const h = height;
-    if (!element || w <= 0 || h <= 0) return;
+    if (!element) return;
+    const scale = groundScale(w, h, window.devicePixelRatio);
+    if (!scale) {
+      if (element.width || element.height) element.width = element.height = 0;
+      return;
+    }
     ground.width = w;
     ground.height = h;
     ground.view = camera;
@@ -57,16 +70,15 @@
     light.rx = focus.rx * w;
     light.ry = focus.ry * h;
     const used = writeGroundDots(ground, dots);
-    const scale = Math.min(2, window.devicePixelRatio || 1);
-    const pixelsWide = Math.round(w * scale);
-    const pixelsHigh = Math.round(h * scale);
-    if (element.width !== pixelsWide || element.height !== pixelsHigh) {
-      element.width = pixelsWide;
-      element.height = pixelsHigh;
-    }
+    const pixelsWide = Math.max(1, Math.floor(w * scale));
+    const pixelsHigh = Math.max(1, Math.floor(h * scale));
+    // Shrink first when rotating a wide surface into a tall one.
+    if (pixelsHigh < element.height) element.height = pixelsHigh;
+    if (element.width !== pixelsWide) element.width = pixelsWide;
+    if (element.height !== pixelsHigh) element.height = pixelsHigh;
     const context = element.getContext("2d");
     if (!context) return;
-    context.setTransform(scale, 0, 0, scale, 0, 0);
+    context.setTransform(pixelsWide / w, 0, 0, pixelsHigh / h, 0, 0);
     context.clearRect(0, 0, w, h);
     context.fillStyle = ink;
     // A grain keeps nearly its size as the desk zooms, so it reads as the desk's surface.

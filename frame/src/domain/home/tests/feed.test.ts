@@ -178,3 +178,83 @@ it("accepts a new desk and its unsaved and failed search flags only from the sco
   expect(h.feed.state.desk?.id).toBe("desk-b");
   expect(h.feed.state.searches[0]?.failed).toBe(true);
 });
+
+it("releases the replay history while keeping the current projection and sequence", async () => {
+  const h = harness();
+  h.feed.follow("profile-a", "space-a");
+  await h.feed.start();
+  const search = vercel();
+  h.reads[0]!.resolve(snapshot([search]));
+  await flush();
+  expect(search.map!.changes).toHaveLength(2);
+  expect(h.feed.state.searches[0]!.map!.changes).toHaveLength(0);
+  expect(h.rows()).toBe(1);
+  h.map(change(3, 5));
+  expect(h.rows()).toBe(5);
+});
+
+it("coalesces a refresh burst and resynchronizes an overflowing event queue", async () => {
+  const h = harness();
+  h.feed.follow("profile-a", "space-a");
+  await h.feed.start();
+  for (let seq = 1; seq <= 64; ++seq) h.map(change(seq, 1));
+  h.reads[0]!.resolve(snapshot([vercel()]));
+  await flush();
+  expect(h.snapshot).toHaveBeenCalledTimes(1);
+  expect(h.feed.state.maps.get("q-vercel")?.seq).toBe(64);
+  h.feed.refresh();
+  for (let seq = 65; seq < 130; ++seq) h.map(change(seq, 2));
+  for (let i = 0; i < 20; ++i) h.feed.refresh();
+  expect(h.snapshot).toHaveBeenCalledTimes(2);
+  h.reads[1]!.resolve(snapshot([]));
+  await flush();
+  expect(h.snapshot).toHaveBeenCalledTimes(3);
+  expect(h.rows()).toBe(1);
+  h.map(change(131, 3));
+  h.reads[2]!.resolve(snapshot([vercel()]));
+  await flush();
+  expect(h.rows()).toBe(3);
+});
+
+it("releases a partial registration and retries only on demand", async () => {
+  const remove = vi.fn();
+  const read = vi.fn(async () => snapshot([vercel()]));
+  const onChanged = vi.fn(async () => () => {}).mockRejectedValueOnce(new Error("offline"));
+  const feed = new HomeFeed({ snapshot: read, onMap: async () => remove, onChanged }, () => {});
+  feed.follow("profile-a", "space-a");
+  await feed.start();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+  expect(feed.state.unavailable).toBe(true);
+  feed.refresh();
+  await flush();
+  expect(read).toHaveBeenCalledOnce();
+  expect(feed.state.searches).toHaveLength(1);
+});
+
+it("drops listeners that finish registering after a restart", async () => {
+  const stale = vi.fn();
+  const live = vi.fn();
+  let resolve!: (remove: () => void) => void;
+  const onMap = vi
+    .fn(async (): Promise<() => void> => live)
+    .mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+  const read = vi.fn(async () => snapshot([]));
+  const feed = new HomeFeed({ snapshot: read, onMap, onChanged: async () => () => {} }, () => {});
+  const first = feed.start();
+  feed.stop();
+  feed.follow("profile-a", "space-a");
+  await feed.start();
+  resolve(stale);
+  await first;
+  expect(stale).toHaveBeenCalledOnce();
+  expect(live).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledOnce();
+  feed.stop();
+  expect(live).toHaveBeenCalledOnce();
+});

@@ -4,7 +4,8 @@ import type { MapDestination } from "$shared/ipc/bindings";
 import { snapshot } from "$shared/testing/home-wire";
 import { dest, glanced, mapSearchWire, TIDES } from "$shared/testing/map-wire";
 import { CARD, IDLE, inCorridor, step, type CardState } from "../lib/map/card";
-import { FOLD_AFTER_MS, folds } from "../lib/map/fold";
+import { FOLD_AFTER_MS, folds, touch, touchedAt } from "../lib/map/fold";
+import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
 import { mapLayout, type MapLaid } from "../lib/map/layout";
 import { MAP, PITCH } from "../lib/map/size";
@@ -352,4 +353,44 @@ describe("a map on the desk", () => {
     const drawn = layout([day], day.key, { ...view, map: { lay } });
     expect(drawn.nodes.map((node) => node.kind)).toEqual(["map"]);
   });
+});
+
+it("remembers the last 256 touched maps, including a map touched again", () => {
+  for (let i = 0; i < 256; i++) touch(`bounded-${i}`, i);
+  touch("bounded-0", 300);
+  touch("bounded-256", 301);
+  expect(touchedAt("bounded-0")).toBe(300);
+  expect(touchedAt("bounded-1")).toBeUndefined();
+  expect(touchedAt("bounded-2")).toBe(2);
+  expect(touchedAt("bounded-256")).toBe(301);
+});
+
+it("removing a map drops its fold, expansion and layout state without changing its neighbours", async () => {
+  const host = new MapHost({
+    entries: () => [],
+    intent: () => {},
+    canAsk: () => false,
+    domain: await loadMaps(),
+  });
+  host.fold("a");
+  host.fold("b");
+  host.settleFold("b");
+  host.expand("a", "child");
+  host.expand("b", "child");
+  host.select("d:a/child", "a");
+  host.forget("a");
+  host.settleFold("a");
+  expect(host.isOpen("a")).toBe(true);
+  expect(host.isOpen("b")).toBe(false);
+  expect([...host.expanded]).toEqual(["b/child"]);
+  expect(host.selected.size).toBe(0);
+  host.dispose();
+
+  const births = new Births();
+  const reading = map([], { reading: true, live: true });
+  const held = births.of(reading);
+  const loaded = map(TIDES);
+  expect(births.of(loaded)).toEqual(held);
+  births.forget(loaded.id);
+  expect(births.of(loaded).trunk).toBe(0);
 });
