@@ -646,6 +646,7 @@ impl Session {
                 let glance = glance::glance_at(&doc, self.cfg.now);
                 if glance.title.is_none()
                     && glance.text.is_none()
+                    && glance.published.is_none()
                     && glance.facts.is_empty()
                     && glance.picture.is_none()
                 {
