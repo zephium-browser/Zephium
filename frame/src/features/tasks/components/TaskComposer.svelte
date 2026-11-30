@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import Icon from "$shared/ui/Icon";
   import { fitTextarea, scrollParent } from "$shared/lib/fit";
@@ -212,7 +213,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void submit();
