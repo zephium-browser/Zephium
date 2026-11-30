@@ -31,7 +31,16 @@
     type Row,
   } from "../lib/model";
   import { githubPage, type CaptureMenu, type InboxTriage } from "../lib/triage.svelte";
-  import { ago, optionLabel, recommendationLine, sourceLine, sourceName } from "../lib/words";
+  import {
+    ago,
+    answerLabel,
+    captureLine,
+    controlAsk,
+    recommendationLine,
+    sourceLine,
+    sourceName,
+    type CaptureFacts,
+  } from "../lib/words";
   import { dayFrom } from "../lib/days";
 
   let {
@@ -40,12 +49,15 @@
     current,
     now,
     areas,
+    facts = null,
   }: {
     row: Extract<Row, { kind: "item" }>;
     triage: InboxTriage;
     current: boolean;
     now: number;
     areas: readonly SpaceView[];
+    /** What a capture was read as, once its task is known. */
+    facts?: CaptureFacts | null;
   } = $props();
 
   const uid = $props.id();
@@ -61,7 +73,12 @@
   let openable = $derived(!!item.task || (item.source.kind === "github" && !!githubPage(item)));
   let at = $derived(Number(item.created_at));
   let when = $derived(Number.isFinite(at) && at > 0 ? ago(at, now) : "");
-  let line = $derived(sourceLine(item));
+  let ask = $derived(controlAsk(item));
+  let title = $derived(ask?.question ?? item.title);
+  let line = $derived(
+    (item.kind === "capture" && captureLine(facts, dayFrom("today", new Date(now)))) ||
+      sourceLine(item),
+  );
   let longDetail = $derived(item.detail.length > 140 || item.detail.includes("\n"));
   let expanded = $state(false);
 
@@ -71,8 +88,10 @@
     acp: "compatible",
   };
 
-  // At most three answers show; the recommended one always does.
+  // At most three answers show; the recommended one always does. A tool asking to
+  // connect is answered Allow or Deny; its other presets wait under More.
   let shown = $derived.by(() => {
+    if (ask) return ask.deny ? [ask.allow, ask.deny] : [ask.allow];
     const first = item.options.slice(0, 3);
     if (rec && !first.includes(rec)) first[2] = rec;
     return first;
@@ -86,7 +105,11 @@
   };
 
   const variant = (option: InboxOption) =>
-    dangerous(item, option) ? "danger" : option === rec ? "primary" : "secondary";
+    dangerous(item, option)
+      ? "danger"
+      : option === (ask ? ask.allow : rec)
+        ? "primary"
+        : "secondary";
 
   // Quiet rows answer with glyphs; what has none goes under More.
   const GLYPH: Partial<Record<string, typeof Tick02Icon>> = {
@@ -114,7 +137,7 @@
     menuOptions.map((option) => ({
       kind: "item",
       id: option.id,
-      label: optionLabel(option.label),
+      label: answerLabel(option),
       danger: dangerous(item, option),
       disabled: busy,
     })),
@@ -224,7 +247,7 @@
   {@render mark()}
   <div class="body">
     <div class="head">
-      <h4 class="title" id="{uid}-title">{item.title}</h4>
+      <h4 class="title" id="{uid}-title">{title}</h4>
       {#if selected}<span class="visually-hidden">{m.inbox_selected_mark()}</span>{/if}
       {#if when}<span class="when" class:quiet-when={!decision}>{when}</span>{/if}
       {#if !decision}<div class="quiet-actions">
@@ -288,7 +311,7 @@
           {:else}
             {#each glyphs as option (option.id)}<IconButton
                 icon={GLYPH[option.label as string]!}
-                label={optionLabel(option.label)}
+                label={answerLabel(option)}
                 buttonSize={26}
                 size={15}
                 disabled={busy}
@@ -306,7 +329,9 @@
         </div>{/if}
     </div>
     <p class="source" id="{uid}-source">{line}</p>
-    {#if item.detail}
+    {#if ask}
+      <p class="can">{ask.can}</p>
+    {:else if item.detail}
       <p class="detail" class:untrusted={item.untrusted} class:code={decision}>
         {#if item.untrusted}<span class="visually-hidden"
             >{m.inbox_written_by({ source: sourceName(item) })}</span
@@ -322,9 +347,9 @@
           >{expanded ? m.inbox_show_less() : m.inbox_show_more()}</button
         >{/if}
     {/if}
-    {#if decision && rec}<p class="rec">{recommendationLine(item, rec)}</p>{/if}
+    {#if decision && rec && !ask}<p class="rec">{recommendationLine(item, rec)}</p>{/if}
     {#if decision && item.options.length}
-      <div class="answers" role="group" aria-label={item.title}>
+      <div class="answers" role="group" aria-label={title}>
         {#each shown as option (option.id)}<Button
             bind:ref={buttons[option.id]}
             size="compact"
@@ -332,7 +357,7 @@
             disabled={busy}
             aria-keyshortcuts={shortcut(option)}
             data-aimed={triage.aim?.key === key && triage.aim.option === option.id ? "" : undefined}
-            onclick={() => void triage.answer(item, option)}>{optionLabel(option.label)}</Button
+            onclick={() => void triage.answer(item, option)}>{answerLabel(option)}</Button
           >{/each}
         {#if rest.length}{@render more(m.inbox_more_answers())}{/if}
         {#if openable}<button type="button" class="open" onclick={() => triage.open(item)}
@@ -478,6 +503,14 @@
     line-height: 18px;
     white-space: pre-line;
     overflow-wrap: anywhere;
+  }
+
+  .can {
+    margin: 4px 0 0;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    line-height: 18px;
+    text-wrap: pretty;
   }
 
   /* The clamp sits inside the padding, so no sliver of a hidden line shows. */

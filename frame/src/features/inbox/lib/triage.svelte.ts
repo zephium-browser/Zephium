@@ -49,6 +49,8 @@ export type InboxPlaces = {
   openTask: (task: string) => void;
   openPage: (url: string) => void;
   openSettings: () => void;
+  /** "Make these tasks" from a result; without it the result's task opens. */
+  makeTasks?: (item: InboxItem) => void;
 };
 
 /** What the Inbox says about one item, in place, until the item changes or leaves. */
@@ -263,6 +265,8 @@ export class InboxTriage {
 
   #go(item: InboxItem, option: InboxOption) {
     if (option.effect.kind === "open_settings") return this.places.openSettings();
+    if (option.effect.kind === "make_tasks" && this.places.makeTasks)
+      return this.places.makeTasks(item);
     if (option.effect.kind === "review_on_github") {
       const page = githubPage(item);
       if (page) return this.places.openPage(page);

@@ -10,7 +10,7 @@
   import { IS_MAC } from "$shared/platform";
   import type { CaptureLine as LineState } from "../lib/capture-line.svelte";
   import { captureKey } from "../lib/keys";
-  import { segments } from "../lib/tokens";
+  import TokenText from "$shared/ui/TokenText";
 
   let {
     line,
@@ -36,7 +36,6 @@
   let input = $state<HTMLInputElement>();
   let scroll = $state(0);
   let composing = $state(false);
-  let parts = $derived(segments(line.text, line.spans));
   let picking = $derived(line.ambiguity !== null);
 
   function follow() {
@@ -107,14 +106,7 @@
 
 <div class="line" data-size={size} data-saving={line.saving}>
   <div class="layer" aria-hidden="true">
-    <span class="words" style:translate={`${-scroll}px 0`}
-      >{#each parts as part (part.start)}{#if part.kind}<span
-            class="token"
-            data-kind={part.kind}
-            data-priority={part.kind === "priority" ? line.reading?.priority : undefined}
-            >{part.text}</span
-          >{:else}{part.text}{/if}{/each}</span
-    >
+    <TokenText text={line.text} spans={line.spans} priority={line.reading?.priority} x={scroll} />
   </div>
   <input
     bind:this={input}
@@ -194,11 +186,6 @@
     color: transparent;
   }
 
-  .words {
-    display: block;
-    flex: none;
-  }
-
   input {
     position: relative;
     height: 100%;
@@ -220,59 +207,5 @@
 
   .line[data-saving="true"] input {
     color: var(--color-muted);
-  }
-
-  /* A token is a soft plate behind its words, grown outward by a flat spread
-     so it never moves a glyph. Dates and repeats are underlined instead: they
-     read as part of the sentence. */
-  .token {
-    --token-fill: var(--color-fill-strong);
-
-    border-radius: 0.3em;
-    background: var(--token-fill);
-    box-shadow: 0 0 0 0.16em var(--token-fill);
-    transition:
-      background-color var(--motion-fast) var(--ease-smooth),
-      box-shadow var(--motion-fast) var(--ease-smooth);
-  }
-
-  .token[data-kind="owner"] {
-    --token-fill: var(--color-soft-lilac-wash);
-  }
-
-  .token[data-kind="priority"] {
-    --token-fill: var(--color-soft-peach-wash);
-  }
-
-  .token[data-kind="priority"][data-priority="urgent"] {
-    --token-fill: var(--color-soft-rose-wash);
-  }
-
-  .token:is([data-kind="date"], [data-kind="time"], [data-kind="repeat"]) {
-    --token-fill: transparent;
-
-    text-decoration: underline;
-    text-decoration-color: var(--color-accent);
-    text-decoration-thickness: 0.09em;
-    text-underline-offset: 0.3em;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .token {
-      transition: none;
-    }
-  }
-
-  :global(:root[data-reduce-motion="true"]) .token {
-    transition: none;
-  }
-
-  @media (forced-colors: active) {
-    .token {
-      background: transparent;
-      box-shadow: none;
-      text-decoration: underline;
-      text-decoration-color: CanvasText;
-    }
   }
 </style>

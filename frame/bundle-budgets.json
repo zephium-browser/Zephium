@@ -54,6 +54,10 @@
       "js": 139815,
       "css": 5391
     },
+    "lazy:features/capture/components/MakeTasksSheet.svelte": {
+      "js": 243734,
+      "css": 10300
+    },
     "lazy:features/downloads/components/DownloadsList.svelte": {
       "js": 13794,
       "css": 4459

@@ -7,7 +7,7 @@
   import * as m from "$shared/i18n/messages";
   import type { TaskRow_Serialize as TaskRow } from "$shared/ipc/bindings";
   import type { TasksModel } from "../lib/model.svelte";
-  import { sectionId, type Entry } from "../lib/entries";
+  import { dayOf, sectionId, type Entry } from "../lib/entries";
   import { DAY_WORDS, sectionTitle } from "../lib/labels";
   import { readChoice, rowEntries } from "../lib/menus";
   import { dayName, shortDay } from "../lib/calendar";
@@ -213,6 +213,7 @@
         marked={marked.has(row.id)}
         pending={model.writes.pending(row.id)}
         area={crossArea && row.area ? names.area(row.area) : null}
+        under={dayOf(entry.section)}
         armed={hovered === row.id || active === row.id || menuFor === row.id}
         bind:menuOpen={() => menuFor === row.id, (open) => (menuFor = open ? row.id : null)}
         entries={entriesFor(row)}

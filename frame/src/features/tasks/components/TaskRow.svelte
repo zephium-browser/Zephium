@@ -11,9 +11,15 @@
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import type { TaskRow_Serialize as TaskRow } from "$shared/ipc/bindings";
-  import { DAY_WORDS, STATE_LABEL, dueOf, PRIORITY_LABEL } from "../lib/labels";
+  import {
+    DAY_WORDS,
+    STATE_LABEL,
+    dueOf,
+    dueText as dueWords,
+    PRIORITY_LABEL,
+  } from "../lib/labels";
   import { PRIORITY_ICON } from "../lib/priority";
-  import { timeLabel, shortDay } from "../lib/calendar";
+  import { shortDay } from "../lib/calendar";
   import TaskCheck from "./TaskCheck.svelte";
 
   let {
@@ -24,6 +30,7 @@
     marked = false,
     pending = false,
     area = null,
+    under = null,
     armed = false,
     menuOpen = $bindable(false),
     entries,
@@ -43,6 +50,8 @@
     pending?: boolean;
     /** The area's name, in views that span areas. */
     area?: string | null;
+    /** The day of the heading the row stands under, which its chip need not say again. */
+    under?: string | null;
     /** Only the row under the pointer or the keyboard builds its menu. */
     armed?: boolean;
     menuOpen?: boolean;
@@ -60,11 +69,7 @@
   let closed = $derived(row.status === "done" || row.status === "cancelled");
   let label = $derived(m.tasks_check({ title: row.title, state: STATE_LABEL[row.status]() }));
   let dueText = $derived(
-    due === null
-      ? null
-      : row.due_time && row.due_date === today
-        ? timeLabel(row.due_time)
-        : due.label,
+    dueWords({ date: row.due_date, time: row.due_time, deadline: row.deadline }, today, under),
   );
 
   const GITHUB_STATE = {

@@ -241,3 +241,47 @@ test("empty says so, and with the task layer off only Needs you shows", async ()
   expect(page.getByRole("heading", { name: "Call the dentist" }).query()).toBeNull();
   expect(page.getByRole("heading", { name: "Captures" }).query()).toBeNull();
 });
+
+test("a tool asking to connect reads as one plain question, and one item needs no line", async () => {
+  const pair = {
+    ...allow,
+    id: "Command line",
+    label: { text: "Command line" },
+    class: "neutral" as const,
+    effect: {
+      kind: "control_pair" as const,
+      id: "c",
+      answer: {
+        kind: "allow" as const,
+        preset: "command_line" as const,
+        browser_access: false,
+        ask_start_stop: false,
+      },
+    },
+  };
+  const refuse = {
+    ...deny,
+    effect: { kind: "control_pair" as const, id: "c", answer: { kind: "deny" as const } },
+  };
+  await mount([
+    item(
+      { live: "control:c" },
+      {
+        title: "zephium",
+        detail: "timeout",
+        untrusted: true,
+        source: { kind: "control", client: "zephium" },
+        options: [pair, refuse],
+      },
+    ),
+  ]);
+  await expect
+    .element(page.getByRole("heading", { name: "Allow the command line to use Zephium?" }))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Allow", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
+  expect(document.body.textContent).not.toContain("timeout");
+  await expect
+    .element(page.getByRole("textbox", { name: "Answer several at once" }))
+    .not.toBeInTheDocument();
+});

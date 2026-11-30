@@ -1,7 +1,16 @@
 import { expect, test } from "vitest";
 import { dayFrom } from "../lib/days";
-import { allLabel, groupTitle, optionLabel, planSummary, sourceLine } from "../lib/words";
-import { allow, deny, item } from "./fixtures";
+import {
+  allLabel,
+  answerLabel,
+  captureLine,
+  controlAsk,
+  groupTitle,
+  optionLabel,
+  planSummary,
+  sourceLine,
+} from "../lib/words";
+import { allow, deny, item, option } from "./fixtures";
 import { itemKey } from "$domain/inbox";
 
 test("typed labels are localized and an agent's own words are kept", () => {
@@ -54,4 +63,59 @@ test("quick dates fall on the person's own days", () => {
   expect(dayFrom("tomorrow", sunday)).toBe("2026-11-30");
   expect(dayFrom("week", sunday)).toBe("2026-11-30");
   expect(dayFrom("week", new Date(2026, 10, 30))).toBe("2026-12-07");
+});
+
+const pair = (preset: "command_line" | "read" | "read_and_change") =>
+  option(preset, {
+    label: { text: preset },
+    class: "neutral",
+    effect: {
+      kind: "control_pair",
+      id: "c",
+      answer: { kind: "allow", preset, browser_access: false, ask_start_stop: false },
+    },
+  });
+const refuse = option("deny", {
+  label: "deny",
+  class: "negate",
+  effect: { kind: "control_pair", id: "c", answer: { kind: "deny" } },
+});
+
+test("a tool asking to connect is one plain question with Allow and Deny", () => {
+  const cli = item(
+    { live: "control:c" },
+    { title: "zephium", detail: "timeout", options: [pair("command_line"), refuse] },
+  );
+  const ask = controlAsk(cli)!;
+  expect(ask.question).toBe("Allow the command line to use Zephium?");
+  expect(ask.can).toContain("read and change");
+  expect(answerLabel(ask.allow)).toBe("Allow");
+  expect(ask.deny).toBe(refuse);
+  expect(ask.others).toEqual([]);
+
+  const mcp = controlAsk(
+    item(
+      { live: "control:d" },
+      { title: "Cursor", options: [pair("read"), pair("read_and_change"), refuse] },
+    ),
+  )!;
+  expect(mcp.question).toBe("Allow Cursor to use Zephium?");
+  expect(mcp.can).toContain("change nothing");
+  expect(mcp.others.map(answerLabel)).toEqual(["Allow reading and changing"]);
+  expect(controlAsk(item({ live: "a" }))).toBeNull();
+});
+
+test("a capture says the date and priority it was read as", () => {
+  const facts = { due_date: null, due_time: null, deadline: null, priority: "none" as const };
+  expect(captureLine(null, "2026-11-30")).toBeNull();
+  expect(captureLine(facts, "2026-11-30")).toBeNull();
+  expect(captureLine({ ...facts, due_date: "2026-12-01", priority: "high" }, "2026-11-30")).toBe(
+    "Tomorrow · High",
+  );
+  expect(
+    captureLine({ ...facts, due_date: "2026-11-30", due_time: "09:30" }, "2026-11-30"),
+  ).toMatch(/^Today 9:30/u);
+  expect(captureLine({ ...facts, deadline: "2026-11-29", priority: "urgent" }, "2026-11-30")).toBe(
+    "Yesterday · Urgent",
+  );
 });

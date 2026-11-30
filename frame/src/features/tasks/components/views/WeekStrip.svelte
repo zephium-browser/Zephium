@@ -68,6 +68,7 @@
           data-today={day === today || undefined}
           aria-pressed={chosen === day}
           aria-label={m.tasks_week_day({ day: fullDayName(day), count: counts.get(day) ?? 0 })}
+          aria-current={day === today ? "date" : undefined}
           tabindex={(chosen ?? days[0]) === day ? 0 : -1}
           onclick={() => choose(day)}
         >
@@ -135,13 +136,31 @@
   }
 
   .number {
+    display: grid;
+    place-items: center;
+    min-inline-size: 22px;
+    block-size: 22px;
+    padding-inline: 3px;
+    border-radius: var(--radius-capsule);
     font-size: 14px;
     font-weight: 550;
     font-variant-numeric: tabular-nums;
   }
 
-  .day[data-today] .number {
+  /* Today stands on the accent, as a calendar marks it. */
+  .day[data-today] .name {
     color: var(--color-accent);
+  }
+
+  .day[data-today] .number {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+
+  @media (forced-colors: active) {
+    .day[data-today] .number {
+      outline: 1px solid CanvasText;
+    }
   }
 
   .dots {

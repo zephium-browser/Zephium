@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
   addDays,
+  dayName,
   formatDay,
   inMonth,
   monthGrid,
@@ -9,8 +10,10 @@ import {
   nextWeekday,
   parseDay,
   shiftMonth,
+  timeLabel,
   weekdayNames,
 } from "../lib/calendar";
+import { dueText } from "../lib/labels";
 
 test("a day that parses must be the day it claims", () => {
   expect(formatDay(parseDay("2028-02-29")!)).toBe("2028-02-29");
@@ -56,4 +59,16 @@ test("stepping months wraps the year in both directions", () => {
   expect(shiftMonth(2026, 11, 1)).toEqual({ year: 2027, month: 0 });
   expect(shiftMonth(2026, 0, -1)).toEqual({ year: 2025, month: 11 });
   expect(monthOf("2026-09-20")).toEqual({ year: 2026, month: 8 });
+});
+
+test("a row's due chip says the time on its own day and the day elsewhere", () => {
+  const today = "2026-11-30";
+  const due = (date: string | null, time: string | null = null, deadline: string | null = null) =>
+    dueText({ date, time, deadline }, today, "2026-12-01");
+  expect(due("2026-11-30", "09:30")).toBe(timeLabel("09:30"));
+  expect(due("2026-12-01", "09:30")).toBe(timeLabel("09:30"));
+  expect(due("2026-12-02", "09:30")).toBe(`${dayName("2026-12-02", "long")} ${timeLabel("09:30")}`);
+  expect(due("2026-12-01")).toBeNull();
+  expect(due(null, null, "2026-12-02")).toBe(dayName("2026-12-02", "long"));
+  expect(due(null)).toBeNull();
 });
