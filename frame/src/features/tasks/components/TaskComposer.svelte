@@ -193,12 +193,15 @@
     color: var(--color-faint);
   }
 
-  /* The tokens are drawn under the words in the same box and font. */
+  /* The tokens are drawn under the words in the same box and font, with room
+     under the last line for a date's underline, as the launcher's line has. */
   .words {
     display: grid;
     flex: 1;
     min-inline-size: 0;
     overflow: hidden;
+    padding-block-end: 5px;
+    margin-block-end: -5px;
     font-size: 13px;
     line-height: 18px;
   }
