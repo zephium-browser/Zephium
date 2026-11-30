@@ -1,4 +1,4 @@
-type Target = { kind: "desk" | "needs" } | { kind: "tab" | "page"; id: string };
+type Target = { kind: "desk" | "needs" } | { kind: "tab" | "page" | "session"; id: string };
 
 function identifier(value: unknown): value is string {
   return typeof value === "string" && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u.test(value);
@@ -24,10 +24,8 @@ export function controlTarget(
   if ("page" in payload)
     return identifier(payload.page) ? { kind: "page", id: payload.page } : null;
   if ("session" in payload && payload.session === "needs") return { kind: "needs" };
-  if (
-    ("desk" in payload && payload.desk === true) ||
-    ("session" in payload && identifier(payload.session))
-  )
-    return { kind: "desk" };
+  if ("session" in payload && identifier(payload.session))
+    return { kind: "session", id: payload.session };
+  if ("desk" in payload && payload.desk === true) return { kind: "desk" };
   return null;
 }

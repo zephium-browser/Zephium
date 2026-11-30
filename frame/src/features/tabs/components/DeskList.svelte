@@ -50,7 +50,7 @@
   const current = $derived(
     kept ? desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()) : null,
   );
-  const name = $derived(kept ? deskLabel(current) : m.desk_name());
+  const name = $derived(kept ? deskLabel(current, tabs.activeSpace()?.name) : m.desk_name());
   const others = $derived(kept ? desks.all.filter((desk) => desk.id !== current?.id) : []);
   let expanded = $state(false);
   const more = $derived(others.length + 1 > SHOWN);

@@ -82,7 +82,7 @@ test("the current desk leads, five rows show and the rest open in place", async 
     "Show all desks",
   ]);
   await page.getByRole("button", { name: "Show all desks", exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "Empty desk", exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Desk", exact: true })).toBeVisible();
   expect(rows().at(-1)).toBe("Show fewer desks");
 
   await page.getByRole("button", { name: "Lisbon in March", exact: true }).click();
