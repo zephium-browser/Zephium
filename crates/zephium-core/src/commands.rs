@@ -332,6 +332,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Group::View,
     ),
     command(
+        "desk.fit",
+        "Fit to Content",
+        Keys::same("CmdOrCtrl+Shift+0"),
+        Group::View,
+    ),
+    command(
         "nav.back",
         "Back",
         Keys::same("CmdOrCtrl+["),

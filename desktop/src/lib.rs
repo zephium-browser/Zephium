@@ -4489,6 +4489,7 @@ fn execute_command_or(
             | "tool.time"
             | "tool.history"
             | "tool.history.expand"
+            | "desk.fit"
             | "tool.downloads"
             | "tool.bookmarks"
             | "extensions.manage"
@@ -6914,6 +6915,7 @@ fn build_menu(
         .item(&item("zoom.in")?)
         .item(&item("zoom.out")?)
         .item(&item("zoom.reset")?)
+        .item(&item("desk.fit")?)
         .separator()
         .item(&item("sidebar.toggleCompact")?)
         .item(&appearance)
