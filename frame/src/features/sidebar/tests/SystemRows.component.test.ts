@@ -8,6 +8,8 @@ const native = vi.hoisted(() => ({
   kind: "default" as "default" | "incognito",
   needs: 2,
   due: { today: 3, overdue: 1 },
+  waiting: [] as string[],
+  heard: 0,
 }));
 
 vi.mock("$domain/tabs", () => ({
@@ -17,6 +19,13 @@ vi.mock("$domain/inbox", () => ({
   InboxBadge: class {
     value = { needs_you: native.needs, results: 0, updates: 0, captures: 0 };
     start = async () => {};
+    dispose() {}
+  },
+  InboxSession: class {
+    items = native.waiting.map((automation) => ({
+      reason: { kind: "automation_run", automation, run: "run-1" },
+    }));
+    start = async () => void native.heard++;
     dispose() {}
   },
 }));
@@ -39,6 +48,8 @@ function host() {
 afterEach(() => {
   native.kind = "default";
   native.needs = 2;
+  native.waiting = [];
+  native.heard = 0;
   document.body.replaceChildren();
 });
 
@@ -79,4 +90,28 @@ test("a private window reads nothing, and Tasks stays out while the layer is off
   });
   await expect.element(page.getByRole("button", { name: "Automations" })).toBeVisible();
   expect(page.getByRole("button", { name: /Tasks/ }).elements()).toHaveLength(0);
+});
+
+test("Automations takes the dot when one of the decisions waiting is an automation's", async () => {
+  native.waiting = ["a-week"];
+  await render(SystemRows, {
+    target: host(),
+    props: { ontasks: () => {}, onautomations: () => {} },
+  });
+  const automations = page.getByRole("button", { name: "Automations, One needs you" });
+  await expect.element(automations).toBeVisible();
+  expect(automations.element().querySelector(".dot")).not.toBeNull();
+});
+
+test("with nothing waiting, the automations' share of it is never read", async () => {
+  native.needs = 0;
+  native.waiting = ["a-week"];
+  await render(SystemRows, {
+    target: host(),
+    props: { ontasks: () => {}, onautomations: () => {} },
+  });
+  await expect
+    .element(page.getByRole("button", { name: "Automations", exact: true }))
+    .toBeVisible();
+  expect(native.heard).toBe(0);
 });

@@ -26,6 +26,7 @@
   import { correctedMatrix } from "../lib/correct";
   import { untrack } from "svelte";
   import * as m from "$shared/i18n/messages";
+  import { automationWatch } from "$session/automation-watch.svelte";
   /** The diagram's picture and lists load only when a diagram is lifted. */
   const loadDiagram = () => Promise.resolve({ default: DiagramDrawing });
   let room = $state(720);
@@ -110,6 +111,23 @@
     return [...new Map(all.map((entry) => [entry.key, entry])).values()];
   });
   const answer = $derived(view?.content.kind === "answer" ? view.content : undefined);
+  /** "Watch this": the page the result leans on first, for Automations to review as a watch. */
+  const watched = $derived.by(() => {
+    for (const entry of cited) {
+      if (!entry.url) continue;
+      const url = URL.parse(entry.url);
+      if (url?.protocol === "https:") return url;
+    }
+    return null;
+  });
+  function watch() {
+    if (!watched || !view) return;
+    automationWatch.ask(
+      watched.href,
+      view.title,
+      m.automation_watch_instruction({ site: watched.hostname.replace(/^www\./u, "") }),
+    );
+  }
   /** An answer's header is its kind and its question, nothing more. */
   const icon = $derived(
     answer
@@ -239,6 +257,8 @@
             disabled={secondary.disabled}
             title={secondary.title}
             onclick={secondary.onclick}>{secondary.label}</Button
+          >{/if}{#if watched && settled}<Button size="compact" onclick={watch}
+            >{m.automation_watch_this()}</Button
           >{/if}{/snippet}
     </FocusHeader>
     {#if compare}<Compare

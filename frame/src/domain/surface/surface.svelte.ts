@@ -17,13 +17,10 @@ let observationLifetime = new AbortController();
 let initialized = false;
 let initializing: Promise<void> | null = null;
 export const currentPage = () => page;
-/** A tool open in full: the page a panel's full mode opens. */
+/** A tool open in full: the page a panel's full mode opens. Tasks and Automations ride the
+ *  "tasks" page but are full main-view pages, so the left side stays open beside them. */
 export const toolPage = () =>
-  page === "tasks" ||
-  page === "notes" ||
-  page === "time" ||
-  page === "history" ||
-  page === "downloads";
+  page === "notes" || page === "time" || page === "history" || page === "downloads";
 export const navigationFailed = () => error;
 /**
  * The chrome has taken the page down but native has not yet confirmed it is

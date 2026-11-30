@@ -122,6 +122,10 @@
       "js": 10447,
       "css": 3698
     },
+    "lazy:features/automations/components/AutomationsPage.svelte": {
+      "js": 76377,
+      "css": 21448
+    },
     "lazy:features/blocker/components/ProtectionMenu.svelte": {
       "js": 19029,
       "css": 5187
