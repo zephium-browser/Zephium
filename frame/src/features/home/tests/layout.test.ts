@@ -3,6 +3,7 @@ import { overlaps, type Point } from "$shared/canvas";
 import {
   AXIS,
   COLUMNS,
+  FOLDED_STACK,
   MENU_FIRST,
   SIZE,
   layout,
@@ -488,5 +489,57 @@ describe("the desk's tree", () => {
     const desk = laid(fixture.fullDesk(), { open: searches(fixture.fullDesk()).map((s) => s.id) });
     expect(desk.nodes.length).toBeLessThan(600);
     expect(desk.stops.length).toBeLessThan(600);
+  });
+});
+
+describe("the folded column", () => {
+  const stacked = (model: HomeModel, stackRoom: number, open = false) =>
+    layout([model.today, ...model.earlier], model.today.key, {
+      expanded: new Set(open ? [FOLDED_STACK] : []),
+      shown: new Set(),
+      open: [],
+      lead: null,
+      marked: null,
+      stackRoom,
+    });
+  const model = fixture.home(fixture.earlierWire());
+  const all = entries(model).length;
+  const chips = (desk: Laid) => desk.nodes.filter((one) => one.kind === "folded");
+  const mores = (desk: Laid) =>
+    desk.nodes.filter((one): one is Extract<HomeNode, { kind: "more" }> => one.kind === "more");
+
+  it("stops where it would pass the foot of the room and counts the rest", () => {
+    const desk = stacked(model, 200);
+    const shown = chips(desk);
+    const [more] = mores(desk);
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThan(all);
+    expect(more?.count).toBe(all - shown.length);
+    expect(more!.box.y + more!.box.height).toBeLessThanOrEqual(200);
+    const stop = desk.stops.find((one) => one.id === more!.id);
+    expect(stop?.activate).toEqual({ kind: "more", key: FOLDED_STACK });
+    const lane = Object.values(desk.lanes).find((one) => one.nodes.includes(more!.id));
+    expect(lane!.box.y + lane!.box.height).toBe(more!.box.y + more!.box.height);
+    expect(desk.nodes.filter((one) => one.kind === "day").every((day) => day.box.y < 200)).toBe(
+      true,
+    );
+  });
+
+  it("shows every one, and a way back, once asked", () => {
+    const desk = stacked(model, 200, true);
+    expect(chips(desk)).toHaveLength(all);
+    expect(mores(desk).map((one) => one.count)).toEqual([0]);
+  });
+
+  it("keeps all of them while the room holds them", () => {
+    const desk = stacked(model, 100_000);
+    expect(chips(desk)).toHaveLength(all);
+    expect(mores(desk)).toEqual([]);
+  });
+
+  it("always keeps the first one", () => {
+    const desk = stacked(model, 1);
+    expect(chips(desk)).toHaveLength(1);
+    expect(mores(desk)[0]?.count).toBe(all - 1);
   });
 });

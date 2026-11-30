@@ -129,6 +129,13 @@ export class MapHost {
     return { search, id };
   }
 
+  /** The destination the pointer or the keyboard rests on, its card shown or about to be. */
+  aimed(): { search: string; id: string } | null {
+    if (this.card.mode === "idle") return null;
+    const [search, id] = split(this.card.node);
+    return { search, id };
+  }
+
   toggleLook(search: string, id: string) {
     const open = this.look;
     if (open?.search === search && open.id === id) return this.closeLook();

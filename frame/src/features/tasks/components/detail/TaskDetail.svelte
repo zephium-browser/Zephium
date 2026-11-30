@@ -247,7 +247,7 @@
         ? `${model.names.area(row.area ?? "") ?? ""} › ${row.project.title}`
         : row.area
           ? (model.names.area(row.area) ?? m.tasks_home())
-          : m.tasks_no_area(),
+          : m.tasks_place_inbox(),
   );
 </script>
 
@@ -450,7 +450,8 @@
     m.tasks_state(),
     "status",
     stateEntries(current.status),
-    STATE_LABEL[current.status](),
+    // The place chip says Inbox; the state of a task still there reads as new.
+    current.status === "inbox" ? m.tasks_state_new() : STATE_LABEL[current.status](),
     (one) => choose(current, one),
   )}
   {@render chip(

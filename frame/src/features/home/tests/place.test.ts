@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeCard } from "../lib/map/place";
+import { clearRoom, placeCard } from "../lib/map/place";
 import { MAP } from "../lib/map/size";
 
 const room = { x: 240, y: 100, width: 1200, height: 700 };
@@ -63,5 +63,52 @@ describe("hover card placement", () => {
     const others = [row(0, 200), row(560, 200), row(560, 268), row(560, 336)];
     const place = placeCard(row(280, 200), { x: 0, y: 0, width: 840, height: 900 }, 300, others);
     expect(place.side).toBe("left");
+  });
+});
+
+describe("hover card at the foot", () => {
+  it("rises to stay above the island when its node is low", () => {
+    const clear = clearRoom(room, [{ x: 500, y: 740, width: 400, height: 52 }]);
+    const place = placeCard(node(400, 700), clear, 300);
+    expect(place.y + Math.min(300, place.maxHeight)).toBeLessThanOrEqual(740 - margin);
+  });
+
+  it("shortens rather than run under it when the room is short", () => {
+    const clear = clearRoom({ ...room, height: 300 }, [{ x: 500, y: 360, width: 400, height: 52 }]);
+    const place = placeCard(node(400, 200), clear, 440);
+    expect(place.y + place.maxHeight).toBeLessThanOrEqual(360 - margin);
+  });
+});
+
+describe("clearRoom", () => {
+  const room = { x: 0, y: 100, width: 1000, height: 700 };
+
+  it("stops above the island at the foot", () => {
+    const island = { x: 300, y: 740, width: 400, height: 52 };
+    expect(clearRoom(room, [island])).toEqual({ x: 0, y: 100, width: 1000, height: 640 });
+  });
+
+  it("starts after a left side that stands over the desk", () => {
+    const side = { x: -20, y: 0, width: 260, height: 900 };
+    expect(clearRoom(room, [side])).toEqual({ x: 240, y: 100, width: 760, height: 700 });
+  });
+
+  it("cuts the top under a bar there, and ignores what does not meet it", () => {
+    const band = { x: 200, y: 80, width: 600, height: 60 };
+    const away = { x: 1200, y: 500, width: 100, height: 100 };
+    const empty = { x: 400, y: 400, width: 0, height: 40 };
+    expect(clearRoom(room, [band, away, empty])).toEqual({
+      x: 0,
+      y: 140,
+      width: 1000,
+      height: 660,
+    });
+  });
+
+  it("never goes negative", () => {
+    const wall = { x: -10, y: 90, width: 1100, height: 800 };
+    const left = clearRoom(room, [wall]);
+    expect(left.width).toBe(0);
+    expect(left.height).toBe(700);
   });
 });

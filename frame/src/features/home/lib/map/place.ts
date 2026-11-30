@@ -67,3 +67,26 @@ export function placeCard(
       : Math.min(Math.max(start, node.x - gap - width), end - width);
   return { x, y, width, side, maxHeight };
 }
+
+/**
+ * The room less what stands over it: a bar across its foot or top cuts
+ * that edge, a panel down its side cuts that side. What does not meet it
+ * changes nothing.
+ */
+export function clearRoom(room: Rect, over: readonly Rect[]): Rect {
+  let left = room.x;
+  let top = room.y;
+  let right = room.x + room.width;
+  let bottom = room.y + room.height;
+  for (const one of over) {
+    if (one.width <= 0 || one.height <= 0) continue;
+    if (one.x >= right || one.x + one.width <= left) continue;
+    if (one.y >= bottom || one.y + one.height <= top) continue;
+    if (one.height >= (bottom - top) / 2) {
+      if (one.x + one.width / 2 < (left + right) / 2) left = Math.max(left, one.x + one.width);
+      else right = Math.min(right, one.x);
+    } else if (one.y + one.height / 2 > (top + bottom) / 2) bottom = Math.min(bottom, one.y);
+    else top = Math.max(top, one.y + one.height);
+  }
+  return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+}

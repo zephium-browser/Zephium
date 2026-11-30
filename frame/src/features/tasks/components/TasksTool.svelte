@@ -1,6 +1,16 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import LazyView from "$shared/ui/LazyView";
+  import EmptyLine from "$shared/ui/EmptyLine";
+  import {
+    Calendar03Icon,
+    Delete02Icon,
+    Folder01Icon,
+    Robot01Icon,
+    Search01Icon,
+    Sun03Icon,
+    Tick02Icon,
+  } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
   import type { TasksModel } from "../lib/model.svelte";
@@ -137,6 +147,20 @@
         return m.tasks_empty_trash();
     }
   }
+
+  const EMPTY_ICON = {
+    today: Sun03Icon,
+    upcoming: Calendar03Icon,
+    agents: Robot01Icon,
+    area: Folder01Icon,
+    project: Folder01Icon,
+    done: Tick02Icon,
+    trash: Delete02Icon,
+  } as const;
+  /** Where a task can be added, an empty place offers that and nothing else. */
+  let addsHere = $derived(
+    !searching && place.kind !== "agents" && place.kind !== "done" && place.kind !== "trash",
+  );
 
   function list(): HTMLElement | null {
     return root?.querySelector<HTMLElement>(".task-list") ?? null;
@@ -305,11 +329,13 @@
     </div>{:else if slow}<div class="skeleton" role="status" aria-label={m.task_loading()}>
       {#each [64, 48, 72, 40, 56] as width, index (index)}<span style:--row={`${width}%`}
         ></span>{/each}
-    </div>{:else if !view.loading && !entries.some((entry) => entry.kind === "row" || entry.kind === "heading")}<p
-      class="empty"
-    >
-      {emptyText()}
-    </p>{/if}
+    </div>{:else if !view.loading && !entries.some((entry) => entry.kind === "row" || entry.kind === "heading")}<EmptyLine
+      text={emptyText()}
+      icon={searching ? Search01Icon : EMPTY_ICON[place.kind]}
+      action={addsHere
+        ? { label: m.tasks_composer_label(), hint: ["C"], onclick: () => oncompose(true) }
+        : undefined}
+    />{/if}
 {/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -410,15 +436,11 @@
     border-inline-start: 1px solid var(--color-border);
   }
 
-  .state,
-  .empty {
+  .state {
     margin: 0;
     padding: 24px 10px 8px;
     color: var(--color-muted);
     font-size: 13px;
-  }
-
-  .state {
     display: grid;
     gap: 10px;
     justify-items: start;

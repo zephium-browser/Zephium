@@ -112,3 +112,47 @@ test("a card a live run adds rises in; the cards already there stay still", asyn
   expect(wrapper("b")!.getAnimations()).toHaveLength(0);
   await screen.unmount();
 });
+
+test("work flows along a live line, and the line stands still under reduced motion", async () => {
+  await page.viewport(1200, 800);
+  const screen = await render(WorkCanvas, {
+    items: [note("a", "Alpha"), note("b", "Beta")],
+    links: [
+      {
+        id: "flow:b",
+        source: "a",
+        target: "b",
+        kind: "flow",
+        live: true,
+        route: {
+          points: [
+            { x: 220, y: 40 },
+            { x: 600, y: 40 },
+          ],
+          from: { x: 220, y: 40 },
+          to: { x: 600, y: 40 },
+          laid: { source: { x: 0, y: 0 }, target: { x: 600, y: 0 } },
+        },
+      },
+    ],
+    authoritative: new Set(["a", "b"]),
+    initialView: {
+      positions: { a: { x: 0, y: 0 }, b: { x: 600, y: 0 } },
+      viewport: { x: 40, y: 60, zoom: 1 },
+    },
+    oninspect: () => {},
+  });
+  screen.container.style.width = "1200px";
+  screen.container.style.height = "800px";
+  const dashes = () => screen.container.querySelector<HTMLElement>(".dashes");
+  await expect.poll(dashes).not.toBeNull();
+  await expect.poll(() => getComputedStyle(dashes()!).animationPlayState).toBe("running");
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    await expect.poll(() => getComputedStyle(dashes()!).animationPlayState).toBe("paused");
+    expect(dashes()!.closest("[data-still]")).not.toBeNull();
+  } finally {
+    delete document.documentElement.dataset.reduceMotion;
+    await screen.unmount();
+  }
+});

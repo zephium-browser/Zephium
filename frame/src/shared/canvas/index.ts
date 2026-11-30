@@ -1,9 +1,13 @@
 export { absolutePosition } from "./nodes";
 export {
+  actualSize,
   bezier,
   centreOn,
+  fitContent,
+  fitZoom,
   frameArrival,
   frameSpan,
+  OPENING,
   reveal,
   toCanvas,
   toScreen,

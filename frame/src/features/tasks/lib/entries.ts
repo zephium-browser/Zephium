@@ -17,7 +17,8 @@ export type Entry =
 export const sectionId = (key: SectionKey): string =>
   typeof key === "string" ? key : JSON.stringify(key);
 
-const dayOf = (key: SectionKey): string | null =>
+/** The day a section stands for, when it is one. */
+export const dayOf = (key: SectionKey): string | null =>
   typeof key === "object" && "day" in key && typeof key.day === "string" ? key.day : null;
 
 /** Finished work folds away under its heading until it is asked for. */

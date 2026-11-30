@@ -186,7 +186,10 @@ it("names a desk from its title, its first request, or its contents", async () =
   expect(label({ title: "", name: null })).toBe("First search");
   expect(label({ title: "", name: null, requests: [" \t\u0000 ", "Second search"] })).toBe("Desk");
   expect(label({ title: "", name: null, requests: [] })).toBe("Desk");
-  expect(label({ title: "", name: null, requests: [], empty: true })).toBe("Empty desk");
+  expect(label({ title: "", name: null, requests: [], empty: true })).toBe("Desk");
+  expect(deskLabel(card({ ...desk, title: "", name: null, requests: [] }, desk.id), "Home")).toBe(
+    "Home",
+  );
   expect(deskLabel(null)).toBe("Desk");
 });
 

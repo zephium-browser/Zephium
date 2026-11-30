@@ -6,13 +6,12 @@ const scope = { profile: owner.id, space: "space" };
 const id = "01KAW1YWEMZDJRQJ3B1TSA32KC";
 const target = (fields: object) => controlTarget({ ...scope, ...fields }, owner, scope.space);
 
-it("routes a tab or saved page and brings native needs and session reveals to the desk", () => {
+it("routes a tab, a saved page, the needs, a session's working view and the desk", () => {
   expect(target({ tab: id })).toEqual({ kind: "tab", id });
   expect(target({ page: id })).toEqual({ kind: "page", id });
   expect(target({ session: "needs" })).toEqual({ kind: "needs" });
-  for (const fields of [{ desk: true }, { session: id, area: id }]) {
-    expect(target(fields)).toEqual({ kind: "desk" });
-  }
+  expect(target({ session: id, area: id })).toEqual({ kind: "session", id });
+  expect(target({ desk: true })).toEqual({ kind: "desk" });
 });
 
 it("refuses private, stale, malformed and task-only reveals", () => {

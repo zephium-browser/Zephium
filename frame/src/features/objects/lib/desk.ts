@@ -1,31 +1,12 @@
 import { styleSpec, type ChartSpec } from "$shared/ui/data/Chart";
-import type {
-  DeskAgentMadeV1_Serialize as AgentMade,
-  DeskAgentReplyV1_Serialize as AgentReply,
-} from "$shared/ipc/bindings";
-import type { MadeView, PickView, ReplyView } from "./types";
+import type { DeskAgentMadeV1_Serialize as AgentMade } from "$shared/ipc/bindings";
+import type { MadeView, PickView } from "./types";
 
 const numberOf = (text: string | null | undefined) => {
   if (text === null || text === undefined || text === "") return undefined;
   const value = Number(text);
   return Number.isFinite(value) ? value : undefined;
 };
-
-/** The desk's reply to a request, read whole. */
-export function deskReply(id: string, reply: AgentReply): ReplyView {
-  return {
-    id,
-    kind: "reply",
-    headline: reply.headline,
-    text: reply.text,
-    points: reply.points,
-    figures: reply.figures.map(({ label, value, note }) => ({
-      label,
-      value,
-      ...(note ? { note } : {}),
-    })),
-  };
-}
 
 /**
  * A thing the agent made on a desk, as the view its kind is drawn with, or

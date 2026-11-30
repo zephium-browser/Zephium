@@ -14,7 +14,7 @@ import {
   type CaptureReading,
   type ReadingWords,
 } from "../lib/tokens";
-import { itemsFrom, makeTasksIntent } from "../lib/make-tasks";
+import { itemsFrom, listItems, makeTasksIntent } from "../lib/make-tasks";
 
 const span = (start: number, end: number, kind: SpanKind = "date"): CaptureSpan => ({
   start_utf16: start,
@@ -231,4 +231,21 @@ test("made tasks are trimmed, unique, at most twenty, and only those kept", () =
     null,
     { agent: { session: "s" } },
   ]);
+});
+
+test("a result's list is read as Rust reads it for Make these tasks", () => {
+  const text = [
+    "Done. Next:",
+    "- Ship the fix",
+    "* [ ] Write the note",
+    "1. Ship the fix",
+    "2. Tell the team",
+    "```",
+    "- not a task",
+    "```",
+    "    - indented code",
+    "- [ ]",
+  ].join("\n");
+  expect(listItems(text)).toEqual(["Ship the fix", "Write the note", "Tell the team"]);
+  expect(listItems("No list here.")).toEqual([]);
 });

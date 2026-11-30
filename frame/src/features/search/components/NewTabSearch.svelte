@@ -41,6 +41,7 @@
     agentFocus = 0,
     dictation = 0,
     opens = "down",
+    task,
   }: {
     onsettings?: () => void;
     tabId: string | null;
@@ -62,6 +63,11 @@
     desk?: { ask: DeskAsk; composer: FieldComposer | null } | null;
     agentFocus?: number;
     dictation?: number;
+    /** `task: …` saves the words as a task; resolves to the title saved, or null. */
+    task?: {
+      match: (text: string) => string | null;
+      capture: (text: string) => Promise<string | null>;
+    };
   } = $props();
 
   // The search session is bound to one blank tab for the life of this
@@ -72,6 +78,9 @@
     destinations: [],
     onTool: () => {},
     watchDesk: () => watchDesk?.(),
+    ...untrack(() =>
+      task ? { taskCommand: task, onCapture: (text: string) => task.capture(text) } : {},
+    ),
   });
 
   /** On a desk the field has its dock and grows with its lines, agent or not. */
@@ -139,6 +148,16 @@
     noteTimer = setTimeout(() => (note = null), NOTE_MS);
   }
   $effect(() => () => clearTimeout(noteTimer));
+
+  // A task saved from the field is said under it, and the field is clear again.
+  $effect(() => {
+    const title = surface.captured;
+    if (title)
+      untrack(() => {
+        say(m.launcher_captured({ title }));
+        surface.changed("");
+      });
+  });
 
   /** Attaching from Search turns the switch to Agent first, with its motion. */
   function attachKind(kind: AttachKind) {

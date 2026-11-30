@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { InboxSession } from "$domain/inbox";
   import { tabs } from "$domain/tabs";
+  import { listItems, loadMakeTasksSheet } from "$features/capture";
   import { loadInboxTool } from "$features/inbox";
+  import type { MakeTasksSource, SpaceId } from "$shared/ipc/bindings";
   import { revealTask } from "$features/tasks";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
@@ -14,7 +16,7 @@
   // A private window has no Inbox: nothing is read for it.
   let incognito = $derived(tabs.profile()?.kind === "incognito");
 
-  // The host owns the session so the header's count and the list read one page.
+  // The host owns the session, so it outlives the lazily loaded list.
   let session = $state.raw<InboxSession | null>(null);
   $effect(() => {
     const owner = props.profile;
@@ -30,40 +32,106 @@
     });
   });
 
-  let needs = $derived(session?.counts?.needs_you ?? 0);
+  // "Make these tasks" opens over the list; the list keeps its place behind it.
+  let making = $state.raw<{
+    titles: string[];
+    source: MakeTasksSource;
+    home: { area: SpaceId | null; project: null };
+  } | null>(null);
+  let opener: HTMLElement | null = null;
+  async function close() {
+    making = null;
+    const back = opener;
+    opener = null;
+    await tick();
+    back?.focus({ preventScroll: true });
+  }
 </script>
 
 <ToolFrame {...props} caption={false} scrolls={false}>
-  {#snippet actions()}{#if needs > 0}<span class="needs"
-        >{needs === 1 ? m.inbox_count_needs_one() : m.inbox_count_needs({ count: needs })}</span
-      >{/if}{/snippet}
-  {#if session}{@const current = session}<LazyView
-      loader={loadInboxTool}
-      loadingLabel={m.panel_loading()}
-      failureLabel={m.panel_load_failed()}
-      retryLabel={m.panel_retry()}
-      >{#snippet children(Inbox)}<Inbox
-          session={current}
-          profile={props.profile}
-          onopentask={(task: string) => revealTask(props.profile, task)}
-        />{/snippet}</LazyView
-    >{:else}<p class="private" role="status" tabindex="-1" data-tool-focus>
+  {#if session}{@const current = session}
+    <div class="stack">
+      <div class="host" inert={making !== null}>
+        <LazyView
+          loader={loadInboxTool}
+          loadingLabel={m.panel_loading()}
+          failureLabel={m.panel_load_failed()}
+          retryLabel={m.panel_retry()}
+          >{#snippet children(Inbox)}<Inbox
+              session={current}
+              profile={props.profile}
+              onopentask={(task: string) => revealTask(props.profile, task)}
+              onmaketasks={(request) => {
+                opener =
+                  document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                making = {
+                  titles: listItems(request.text),
+                  source: request.source,
+                  home: request.home,
+                };
+              }}
+            />{/snippet}</LazyView
+        >
+      </div>
+      {#if making}{@const sheet = making}
+        <div class="making">
+          <LazyView
+            loader={loadMakeTasksSheet}
+            loadingLabel={m.panel_loading()}
+            failureLabel={m.panel_load_failed()}
+            retryLabel={m.panel_retry()}
+            >{#snippet children(Sheet)}<Sheet
+                profile={props.profile}
+                titles={sheet.titles}
+                source={sheet.source}
+                home={sheet.home}
+                onclose={close}
+                ondone={close}
+              />{/snippet}</LazyView
+          >
+        </div>{/if}
+    </div>{:else}<p class="private" role="status" tabindex="-1" data-tool-focus>
       {m.inbox_private()}
     </p>{/if}
 </ToolFrame>
 
 <style>
-  .needs {
-    flex: none;
-    margin-inline-end: 4px;
-    padding: 2px 8px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-accent-soft);
-    color: var(--color-accent);
-    font-size: var(--text-label);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+  .stack {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
+  .host {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
+  .making {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background: var(--scrim);
+    animation: making-in var(--motion-fast) var(--ease-out);
+  }
+
+  @keyframes making-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .making {
+      animation: none;
+    }
   }
 
   .private {

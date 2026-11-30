@@ -2,6 +2,9 @@
   import { onDestroy, untrack } from "svelte";
   import { InboxIcon } from "@hugeicons/core-free-icons";
   import type { InboxSession } from "$domain/inbox";
+  import type { MakeTasksSource, SpaceId } from "$shared/ipc/bindings";
+  import { keymap } from "$domain/keymap";
+  import { settle } from "$domain/operations";
   import { preferences } from "$domain/preferences";
   import { surface } from "$domain/surface";
   import { tabs } from "$domain/tabs";
@@ -9,11 +12,14 @@
   import { commands } from "$shared/ipc/bindings";
   import { ListMotion } from "$shared/lib/list-motion";
   import { IS_MAC } from "$shared/platform";
-  import Icon from "$shared/ui/Icon";
+  import { acceleratorKeys } from "$shared/lib/accelerator";
+  import EmptyLine from "$shared/ui/EmptyLine";
   import * as m from "$shared/i18n/messages";
   import { inboxKey } from "../lib/keyboard";
   import { LazyTaskWrites } from "../lib/task-writes.svelte";
   import { InboxTriage } from "../lib/triage.svelte";
+  import { CaptureFacts } from "../lib/capture-facts.svelte";
+  import { itemsOf } from "../lib/model";
   import { SECTION } from "../lib/words";
   import AnswerLine from "./AnswerLine.svelte";
   import BatchBar from "./BatchBar.svelte";
@@ -24,7 +30,18 @@
     session,
     profile,
     onopentask,
-  }: { session: InboxSession; profile: string; onopentask?: (task: string) => void } = $props();
+    onmaketasks,
+  }: {
+    session: InboxSession;
+    profile: string;
+    onopentask?: (task: string) => void;
+    /** "Make these tasks" from a result: its text, where it came from and its home. */
+    onmaketasks?: (request: {
+      text: string;
+      source: MakeTasksSource;
+      home: { area: SpaceId | null; project: null };
+    }) => void;
+  } = $props();
 
   const triage = untrack(
     () =>
@@ -40,9 +57,23 @@
         openSettings() {
           void surface.open("settings");
         },
+        ...(onmaketasks
+          ? {
+              makeTasks: (item) =>
+                onmaketasks({
+                  text: item.detail,
+                  source: { kind: "result", item: item.id, task: item.task },
+                  home: { area: item.area, project: null },
+                }),
+            }
+          : {}),
       }),
   );
-  onDestroy(() => triage.dispose());
+  const facts = untrack(() => new CaptureFacts(profile));
+  onDestroy(() => {
+    triage.dispose();
+    facts.dispose();
+  });
 
   $effect(() => {
     triage.needsOnly = !preferences.enabled("tasks");
@@ -53,9 +84,24 @@
     session.counts !== null || session.error !== null || session.items.length > 0,
   );
   let rows = $derived(triage.rows);
+  // One item is answered on its own buttons; the line is for many.
+  let several = $derived(rows.reduce((count, row) => count + itemsOf(row).length, 0) > 1);
+  $effect(() => {
+    if (rows.some((row) => row.kind === "item" && row.item.kind === "capture")) facts.want();
+  });
   let empty = $derived(heard && !rows.length && !session.error);
   let failed = $derived(session.error !== null && !rows.length);
   let privateWindow = $derived(session.error?.kind === "private");
+  // An empty Inbox offers the one way things come into it by hand: a capture.
+  let capture = $derived.by(() => {
+    if (!preferences.enabled("tasks")) return undefined;
+    const keys = keymap.all().find((entry) => entry.id === "capture.task")?.accelerator;
+    return {
+      label: m.tasks_composer_label(),
+      ...(keys ? { hint: acceleratorKeys(keys, IS_MAC) } : {}),
+      onclick: () => void settle(commands.runCommand("capture.task")),
+    };
+  });
 
   // The skeleton only shows when the first page is slow.
   let slow = $state(false);
@@ -154,10 +200,8 @@
       >
     </div>
   {:else if empty}
-    <div class="state empty" role="status" tabindex="-1" data-tool-focus>
-      <span class="glyph" aria-hidden="true"><Icon icon={InboxIcon} size={20} /></span>
-      <p class="title">{m.inbox_empty()}</p>
-      <p class="help">{m.inbox_empty_help()}</p>
+    <div class="empty" tabindex="-1" data-tool-focus>
+      <EmptyLine text={m.inbox_empty_help()} icon={InboxIcon} action={capture} />
     </div>
   {:else if !heard}
     {#if slow}<div class="skeleton" role="status" aria-label={m.panel_loading()}>
@@ -165,7 +209,7 @@
           ></span>{/each}
       </div>{/if}
   {:else}
-    <AnswerLine {triage} bind:input={line} onleave={backToList} />
+    {#if several}<AnswerLine {triage} bind:input={line} onleave={backToList} />{/if}
     {#if session.error}<p class="stale" role="status">
         {m.inbox_refresh_failed()}
         <button type="button" class="retry" onclick={() => void session.refresh()}
@@ -192,6 +236,7 @@
                 {triage}
                 {now}
                 areas={tabs.spaces()}
+                facts={row.item.kind === "capture" ? facts.of(row.item.task) : null}
                 current={triage.current?.key === row.key}
               />
             {/if}
@@ -308,26 +353,11 @@
     margin: 0;
   }
 
-  .glyph {
-    display: grid;
-    inline-size: 44px;
-    block-size: 44px;
-    margin-block-end: 10px;
-    border-radius: var(--radius-card);
-    background: var(--color-fill);
-    color: var(--color-muted);
-    place-items: center;
-  }
-
-  .empty .title {
-    font-weight: 550;
-  }
-
-  .empty .help {
-    max-inline-size: 260px;
-    color: var(--color-faint);
-    font-size: var(--text-label);
-    line-height: 1.5;
+  .empty {
+    display: flex;
+    flex: 1;
+    padding-block-end: 40px;
+    outline: none;
   }
 
   .retry {

@@ -1,12 +1,7 @@
 import * as m from "$shared/i18n/messages";
+import { isTaskCommand } from "$shared/lib/task-command";
 
-const PREFIX = /^(?:task|t):\s+/iu;
-
-/** The words after `task:` or `t:`, or null when the line is not a task command. */
-export function isTaskCommand(text: string): string | null {
-  const match = PREFIX.exec(text);
-  return match ? text.slice(match[0].length) : null;
-}
+export { isTaskCommand };
 
 /** What the field registers for "task: …": its command row and the prefix it inserts.
  *  The preview is a compact `CaptureLine` over the matched words; Enter commits it with

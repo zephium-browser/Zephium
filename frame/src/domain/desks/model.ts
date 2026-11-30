@@ -141,5 +141,6 @@ export function since(
   return { value: Math.floor(days / 365), unit: "year" };
 }
 
-export const deskLabel = (desk: Pick<DeskCard, "name" | "empty"> | null) =>
-  desk?.name ?? (desk?.empty ? m.desk_empty_name() : m.desk_name());
+/** A desk's name; one never named is called after its area where that is known, else "Desk". */
+export const deskLabel = (desk: Pick<DeskCard, "name"> | null, area?: string | null) =>
+  desk?.name ?? (area?.trim() || m.desk_name());

@@ -7,7 +7,7 @@
   },
   "browser-panel-mini": {
     "browser": {
-      "js": 560196,
+      "js": 576961,
       "css": 161234
     },
     "lazy:app/browser/DeskWorkspace.svelte": {
@@ -53,6 +53,10 @@
     "lazy:features/capture/components/CaptureLine.svelte": {
       "js": 139815,
       "css": 5391
+    },
+    "lazy:features/capture/components/MakeTasksSheet.svelte": {
+      "js": 243734,
+      "css": 10300
     },
     "lazy:features/downloads/components/DownloadsList.svelte": {
       "js": 13794,

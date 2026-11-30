@@ -5,10 +5,13 @@ import type {
   InboxId,
   InboxKind,
   OptionLabel,
+  PairPreset,
+  TaskPriority,
 } from "$shared/ipc/bindings";
 import type { ResourceError } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
 import type { InboxItem, InboxOption } from "./model";
+import { clockWords, dayWords } from "./days";
 
 type Named = Exclude<OptionLabel, { text: string }>;
 
@@ -40,6 +43,59 @@ const OPTION: Record<Named, () => string> = {
 /** A typed label in the person's language; an agent's own words as it wrote them. */
 export const optionLabel = (label: OptionLabel): string =>
   typeof label === "object" ? label.text : (OPTION[label]?.() ?? m.inbox_more());
+
+const PAIR_ALLOW: Record<PairPreset, () => string> = {
+  command_line: m.inbox_control_allow,
+  read: m.inbox_control_allow_read,
+  read_and_change: m.inbox_control_allow_read_and_change,
+};
+
+const PAIR_CAN: Record<PairPreset, () => string> = {
+  command_line: m.inbox_control_can_command_line,
+  read: m.inbox_control_can_read,
+  read_and_change: m.inbox_control_can_read_and_change,
+};
+
+const pairPreset = (option: InboxOption): PairPreset | null =>
+  option.effect.kind === "control_pair" && option.effect.answer.kind === "allow"
+    ? option.effect.answer.preset
+    : null;
+
+/** What an answer's button says; a pairing preset in plain words. */
+export const answerLabel = (option: InboxOption): string => {
+  const preset = pairPreset(option);
+  return preset ? PAIR_ALLOW[preset]() : optionLabel(option.label);
+};
+
+export type ControlAsk = {
+  question: string;
+  can: string;
+  allow: InboxOption;
+  deny: InboxOption | null;
+  others: InboxOption[];
+};
+
+/** A tool asking to connect, as one plain question: who, what it may do, allow or deny. */
+export function controlAsk(item: InboxItem): ControlAsk | null {
+  const allows = item.options.filter((option) => pairPreset(option) !== null);
+  const allow = allows[0];
+  if (!allow) return null;
+  const preset = pairPreset(allow)!;
+  const deny =
+    item.options.find(
+      (option) => option.effect.kind === "control_pair" && option.effect.answer.kind === "deny",
+    ) ?? null;
+  return {
+    question:
+      allows.length === 1 && preset === "command_line"
+        ? m.inbox_control_ask_cli()
+        : m.inbox_control_ask({ client: item.title }),
+    can: PAIR_CAN[preset](),
+    allow,
+    deny,
+    others: allows.slice(1),
+  };
+}
 
 /** "Allow all once", "Accept all": what one answer to a whole group says. */
 export const allLabel = (option: InboxOption) =>
@@ -95,6 +151,44 @@ export function sourceLine(item: InboxItem): string {
   ]
     .filter((part): part is string => !!part)
     .join(" · ");
+}
+
+const PRIORITY: Record<TaskPriority, (() => string) | null> = {
+  none: null,
+  low: m.task_priority_low,
+  medium: m.task_priority_medium,
+  high: m.task_priority_high,
+  urgent: m.task_priority_urgent,
+};
+
+export type CaptureFacts = {
+  due_date: string | null;
+  due_time: string | null;
+  deadline: string | null;
+  priority: TaskPriority;
+};
+
+/** "Tomorrow 9:30 · High": what a capture was read as; null when it said neither. */
+export function captureLine(facts: CaptureFacts | null, today: string): string | null {
+  if (!facts) return null;
+  const words = {
+    today: m.task_due_today(),
+    tomorrow: m.task_due_tomorrow(),
+    yesterday: m.task_due_yesterday(),
+  };
+  const day = facts.due_date ?? facts.deadline;
+  const date = day
+    ? [
+        dayWords(day, today, words),
+        facts.due_date && facts.due_time ? clockWords(facts.due_time) : null,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : null;
+  const parts = [date, PRIORITY[facts.priority]?.() ?? null].filter(
+    (part): part is string => !!part,
+  );
+  return parts.length ? parts.join(" · ") : null;
 }
 
 export function groupTitle(group: GroupKey, members: readonly InboxItem[]): string {

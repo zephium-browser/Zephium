@@ -17,6 +17,8 @@
     search,
     startAgent = false,
     onstarttaken,
+    openSession = null,
+    onsessiontaken,
     stage,
     oncomposer,
     onfield,
@@ -28,6 +30,9 @@
     search: HomeSearchStage;
     startAgent?: boolean;
     onstarttaken?: () => void;
+    /** A session whose working view opens over the desk. */
+    openSession?: string | null;
+    onsessiontaken?: () => void;
     stage: DeskStage;
     oncomposer: (composer: DeskComposer | null) => void;
     onfield: (agent?: boolean) => void;
@@ -70,6 +75,8 @@
                 {session}
                 {startAgent}
                 {onstarttaken}
+                {openSession}
+                {onsessiontaken}
                 tabs={tabs.listedTabs()}
                 spaceName={tabs.spaces().find((entry) => entry.id === space)?.name ?? ""}
                 currentTabId={tabs.activeId()}

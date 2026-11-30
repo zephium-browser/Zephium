@@ -1,11 +1,6 @@
 <script lang="ts">
   import { loadDeskElement } from "$features/objects/desk";
-  const previewViews = import.meta.env.DEV
-    ? {
-        loadMade: () => import("./DeskMade.svelte"),
-        loadElement: loadDeskElement,
-      }
-    : null;
+  const previewElement = import.meta.env.DEV ? loadDeskElement : null;
   const loadDeskWorkspace = () => import("./DeskWorkspace.svelte");
   // Dynamic like the panel's own path to Notes, so the feature's entry is
   // never a startup request.
@@ -75,7 +70,9 @@
   import { tabs } from "$domain/tabs";
   import { desks, deskRefusalText } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
-  import type { FieldAsk } from "$features/newtab";
+  import type { DayFacts, FieldAsk } from "$features/newtab";
+  import type { InboxBadge } from "$domain/inbox";
+  import { isTaskCommand } from "$shared/lib/task-command";
   import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
   const loadMenu = () => import("$shared/ui/Menu");
@@ -277,8 +274,12 @@
   const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   let startOnDesk = $state<string | null>(null);
+  /** A session whose working view opens on the desk once it is in front. */
+  let sessionOnDesk = $state<{ scope: string; session: string } | null>(null);
   $effect(() => {
     if (startOnDesk !== deskIdentity || !preferences.aiEnabled() || !deskSpace) startOnDesk = null;
+    if (sessionOnDesk && (sessionOnDesk.scope !== deskIdentity || !preferences.aiEnabled()))
+      sessionOnDesk = null;
   });
   async function returnToBrowser(scope: string) {
     if (browserPage.currentPage() !== null) {
@@ -331,6 +332,8 @@
       const opened = await revealTab(id, scope);
       if (scope !== deskIdentity) return;
       if (!opened) notices.show(m.home_open_failed());
+      else if (target.kind === "session" && preferences.aiEnabled())
+        sessionOnDesk = { scope, session: target.id };
     };
     window.addEventListener("zephium:control-reveal", reveal);
     return () => window.removeEventListener("zephium:control-reveal", reveal);
@@ -413,6 +416,33 @@
       current() && desks.observe(disposition) !== null;
   }
   let homeShown = $derived(homeOn && !!tabs.activeTab()?.home);
+  // The day's line says what waits in the Inbox, read only while the desk is in front.
+  let dayBadge = $state.raw<InboxBadge | null>(null);
+  $effect(() => {
+    const profile = homeShown && !incognito ? deskProfile : null;
+    if (!profile) return;
+    return untrack(() => {
+      let live = true;
+      let current: InboxBadge | null = null;
+      void import("$domain/inbox").then(
+        ({ InboxBadge }) => {
+          if (!live) return;
+          current = dayBadge = new InboxBadge(profile);
+          void current.start();
+        },
+        () => {},
+      );
+      return () => {
+        live = false;
+        current?.dispose();
+        if (dayBadge === current) dayBadge = null;
+      };
+    });
+  });
+  const dayFacts = $derived.by<DayFacts | null>(() => {
+    const counts = dayBadge?.value;
+    return counts ? { decisions: counts.needs_you, results: counts.results } : null;
+  });
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
   let homeSearching = $state(false);
@@ -470,10 +500,27 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  // `task: …` in the field saves a task, as the launcher's Task mode does.
+  let fieldTask = $derived.by(() => {
+    const profile = deskProfile;
+    if (incognito || !profile || !preferences.enabled("tasks")) return undefined;
+    return {
+      match: isTaskCommand,
+      capture: async (text: string) => {
+        const { captureTask } = await import("$domain/tasks");
+        const outcome = await captureTask(profile, text);
+        if (outcome.kind === "applied") return outcome.record.draft.title;
+        if (outcome.kind === "created") return outcome.records[0]?.draft.title ?? text;
+        return outcome.kind === "settled" ? text : null;
+      },
+    };
+  });
   let agentRefusal = $derived(
     incognito || (deskPreview ? !deskAgents.available : !activeDesk)
       ? m.desk_agent_not_yet()
-      : null,
+      : !preferences.aiEnabled()
+        ? m.desk_agent_refused_ai_off()
+        : null,
   );
   let agentFocus = $state(0);
   let dictation = $state(0);
@@ -623,6 +670,9 @@
       void loadClearSiteData().then((module) => (ClearSiteData = module.default));
   });
 
+  // The launcher opens over the window with a field of its own: this one steps
+  // back until the launcher goes and the window has the keyboard again.
+  let launcherOver = $state(false);
   let handledCommand = 0;
   $effect(() => {
     const command = ui.uiCommand();
@@ -635,6 +685,8 @@
       if (command.id === "desk.switch" || command.id === "desk.new")
         void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
       if (command.id === "split.choose") chooseSplit();
+      if (command.id === "launcher.presented") launcherOver = true;
+      if (command.id === "launcher.dismissed") launcherOver = false;
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
@@ -745,7 +797,11 @@
   };
 </script>
 
-<svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
+<svelte:window
+  onkeydowncapture={escapeSplit}
+  onkeydown={cycleRegion}
+  onfocus={() => (launcherOver = false)}
+/>
 
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
@@ -796,6 +852,10 @@
               {search}
               startAgent={deskShown && startOnDesk === scope}
               onstarttaken={() => (startOnDesk = null)}
+              openSession={deskShown && sessionOnDesk?.scope === scope
+                ? sessionOnDesk.session
+                : null}
+              onsessiontaken={() => (sessionOnDesk = null)}
               stage={{
                 ...stage,
                 onwork(rect) {
@@ -842,10 +902,8 @@
           onready={(enter) => (homeEnter = enter)}
           scope={!deskPreview && profile && space ? { profile, space, desk } : undefined}
           integrated={deskPreview || incognito || !activeDesk ? undefined : integrated}
-          made={deskPreview ? (previewViews?.loadMade ?? null) : null}
-          element={deskPreview ? (previewViews?.loadElement ?? null) : null}
+          element={deskPreview ? previewElement : null}
           ontools={deskPreview ? stage.tools : undefined}
-          onsettings={() => void browserPage.open("settings")}
         />{/snippet}
     </LazyView>
   {/key}
@@ -1094,6 +1152,7 @@
                 desk={ask ? { ask, composer: currentComposer } : null}
                 {agentFocus}
                 {dictation}
+                task={fieldTask}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -1106,11 +1165,14 @@
               retryLabel={m.surface_retry()}
               >{#snippet children(Desk)}<Desk
                   search={field}
+                  away={launcherOver}
                   canvas={homeCanvas}
                   docked={homeSearching || workOnDesk}
                   fresh={homeSearching && homeFresh && !workOnDesk}
                   {incognito}
                   {agentRefusal}
+                  facts={dayFacts}
+                  onfact={() => toolHost.open("inbox")}
                 />{/snippet}</LazyView
             >{:else}<LazyView
               loader={loadNewTab}
@@ -1121,6 +1183,7 @@
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}
                   search={field}
+                  away={launcherOver}
                 />{/snippet}</LazyView
             >{/if}
         </div>

@@ -7,7 +7,7 @@ import type {
   TaskPriority,
   TaskState_Serialize as TaskState,
 } from "$shared/ipc/bindings";
-import { monthLabel, shortDay } from "./calendar";
+import { monthLabel, shortDay, timeLabel } from "./calendar";
 
 /** Words every task surface draws, built once. Getters and functions, so each read
  *  follows the active locale. */
@@ -125,4 +125,24 @@ export function dueOf(
     label: shortDay(date, today, DAY_WORDS),
     tone: date < today ? "overdue" : date === today ? "today" : "later",
   };
+}
+
+/**
+ * What a row's due chip says: the time alone on its own day or under that
+ * day's heading, else the day and the time; nothing under the heading that
+ * already names its day.
+ */
+export function dueText(
+  due: { date: string | null; time: string | null; deadline: string | null },
+  today: string,
+  under: string | null = null,
+): string | null {
+  const day = due.date ?? due.deadline;
+  if (day === null) return null;
+  const own = due.date !== null && (due.date === today || due.date === under);
+  if (due.time && due.date !== null)
+    return own
+      ? timeLabel(due.time)
+      : `${shortDay(due.date, today, DAY_WORDS)} ${timeLabel(due.time)}`;
+  return day === under ? null : shortDay(day, today, DAY_WORDS);
 }

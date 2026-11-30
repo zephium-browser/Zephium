@@ -33,6 +33,7 @@
   const anchors = new SvelteMap<string, DeskPlacement>();
   const tidying = new SvelteSet<string>();
   let selected = $state<string[]>([]);
+  let innerHeight = $state(0);
   const laid = $derived(
     layout([stage.home.today, ...stage.home.earlier], stage.home.today.key, {
       expanded,
@@ -41,6 +42,7 @@
       lead: stage.lead ?? null,
       marked: stage.marked ?? null,
       ...(stage.map ? { map: stage.map } : {}),
+      ...(innerHeight > 0 ? { stackRoom: Math.max(0, innerHeight - top - bottom) } : {}),
       placement: (thing) => {
         const key = deskThingKey(thing);
         if (tidying.has(key)) return undefined;
@@ -105,9 +107,6 @@
       case "menuAll":
         shown.add(`${action.search}/${action.row}/all`);
         break;
-      case "detail":
-        selected = choose(selected, action.stop, false);
-        break;
       case "edit":
         break;
       default:
@@ -146,8 +145,6 @@
     icon: (ref) => favicons.image(ref),
     mark: (place) => stage.mark?.(place) ?? null,
     saved: (search) => stage.saved?.(search) ?? null,
-    made: null,
-    settling: () => false,
     elements: null,
     measure: () => {},
     get map() {
@@ -222,5 +219,7 @@
     </LazyView>
   {/if}
 {/snippet}
+
+<svelte:window bind:innerHeight />
 
 {@render children(groups, keyboard, laid.first)}

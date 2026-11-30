@@ -12,6 +12,7 @@ export const loadCapture = () =>
 
 /** "Make these tasks" from an agent's result or a checklist. */
 export const loadMakeTasksSheet = () => import("./components/MakeTasksSheet.svelte");
+export { listItems } from "./lib/make-tasks";
 
 export { taskCommand, isTaskCommand } from "./lib/field-provider";
 export type { CaptureLine } from "./lib/capture-line.svelte";

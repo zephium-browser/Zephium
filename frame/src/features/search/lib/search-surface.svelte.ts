@@ -67,6 +67,8 @@ export function createSearchSurface(options: {
   /** Saves the typed line as a task; resolves to the title saved, or null. */
   onCapture?: (text: string) => Promise<string | null>;
   captureKeys?: string[];
+  /** A line led by this command is a task, wherever the field stands. */
+  taskCommand?: { match: (text: string) => string | null };
   /** The presentation offers only sites: no destinations and no capture. */
   sitesOnly?: () => boolean;
   watchDesk?: () => ((disposition: OperationDisposition | null) => boolean) | undefined;
@@ -153,8 +155,25 @@ export function createSearchSurface(options: {
   // Answered here rather than natively: it is instant, needs no round trip,
   // and New Tab, which offers places rather than answers, never asks.
   const calculation = $derived(anchored ? null : calculate(query));
+  /** The words after `task:`, when the line leads with it. */
+  const commanded = $derived(
+    options.onCapture && !options.sitesOnly?.()
+      ? options.taskCommand?.match(query)?.trim() || null
+      : null,
+  );
+  const captureRow = (text: string): SurfaceRow => ({
+    id: CAPTURE_ID,
+    title: m.launcher_capture({ text }),
+    section: "commands",
+    result: null,
+    tool: null,
+    icon: CheckListIcon,
+    keys: options.captureKeys,
+  });
 
   const nativeRows = $derived<SurfaceRow[]>([
+    // `task: …` says what the line is for, so its row leads.
+    ...(commanded ? [captureRow(commanded)] : []),
     // A sum typed into the field is a question; its answer is what Enter
     // should act on, ahead of searching the sum itself.
     ...(calculation
@@ -202,18 +221,8 @@ export function createSearchSurface(options: {
     })),
     // Anything typed can become a task, last so it never displaces the page or
     // search the line most often means.
-    ...(query.trim() && !anchored && !options.sitesOnly?.() && options.onCapture
-      ? [
-          {
-            id: CAPTURE_ID,
-            title: m.launcher_capture({ text: query.trim() }),
-            section: "commands" as const,
-            result: null,
-            tool: null,
-            icon: CheckListIcon,
-            keys: options.captureKeys,
-          },
-        ]
+    ...(query.trim() && !commanded && !anchored && !options.sitesOnly?.() && options.onCapture
+      ? [captureRow(query.trim())]
       : []),
   ]);
   // Native could not answer, or the words are too long to ask about: what was
@@ -248,7 +257,7 @@ export function createSearchSurface(options: {
   );
 
   async function capture() {
-    const text = query.trim();
+    const text = commanded ?? query.trim();
     if (running || !text || !options.onCapture || options.sitesOnly?.()) return;
     const startedIn = presentation;
     running = true;

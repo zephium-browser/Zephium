@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { deskThingKey, desks, type DeskPlacement } from "$domain/desks";
 import { overlaps } from "$shared/canvas";
-import { lisbon } from "$shared/testing/desk-agents";
 import type { HomeModel } from "$domain/home";
 import { deskDays } from "../lib/desk-days";
 import { reconcile } from "../lib/flow";
@@ -27,13 +26,13 @@ const model = (source: HomeModel): HomeModel => ({
   ...source,
   today: { ...source.today, entries: [...source.today.entries, savedPage] },
 });
-function draw(home: HomeModel, points: Record<string, DeskPlacement>, open = true, step = 1) {
-  return layout(deskDays(model(home), [{ ...lisbon(step), at: fixture.NOW }]), home.today.key, {
+function draw(home: HomeModel, points: Record<string, DeskPlacement>, open = true) {
+  return layout(deskDays(model(home)), home.today.key, {
     expanded: new Set(),
     shown: new Set(),
     marked: null,
     lead: null,
-    open: open ? ["q-stripe", "agent:a-lisbon"] : [],
+    open: open ? ["q-stripe"] : [],
     placement: place(points),
   });
 }
@@ -41,12 +40,11 @@ function draw(home: HomeModel, points: Record<string, DeskPlacement>, open = tru
 it("keeps placed heads through growth, folding, and a new neighbour", () => {
   const points = {
     "s:q-stripe": { x: 420, y: -150 },
-    "g:a-lisbon": { x: -200, y: 440 },
     "page:saved": point,
   };
   const early = draw(fixture.home([fixture.large()]), points);
-  const grown = draw(fixture.openedPages(), points, true, 5);
-  const folded = draw(fixture.home([fixture.grinders(), fixture.large()]), points, false, 5);
+  const grown = draw(fixture.openedPages(), points);
+  const folded = draw(fixture.home([fixture.grinders(), fixture.large()]), points, false);
   for (const desk of [early, grown, folded]) {
     for (const [id, spot] of Object.entries(points)) {
       const root = reconcile(desk, [], new Map(), []).find((node) => node.id === id);
@@ -66,8 +64,7 @@ it("reflows automatic lanes around placed extents and permits placed things to o
   const page = arranged.lanes.address!;
   expect(overlaps(search.box, page.box)).toBe(true);
   expect(overlaps(arranged.lanes["q-raycast"]!.box, search.box)).toBe(false);
-  expect(overlaps(arranged.lanes["agent:a-lisbon"]!.box, search.box)).toBe(false);
-  expect(arranged.lanes["agent:a-lisbon"]!.box).not.toEqual(automatic.lanes["agent:a-lisbon"]!.box);
+  expect(arranged.lanes["q-raycast"]!.box).not.toEqual(automatic.lanes["q-raycast"]!.box);
 });
 
 it("tidy releases a thing to its original automatic lane", async () => {
@@ -107,7 +104,7 @@ it("keeps Flow identities across fold and reuses unchanged nodes", () => {
   expect(repeated).toHaveLength(nodes.length);
   repeated.forEach((node, i) => expect(node).toBe(nodes[i]));
   const folded = reconcile(draw(home, {}, false), nodes, new Map(), []);
-  for (const id of ["s:q-stripe", "g:a-lisbon", "page:saved"]) {
+  for (const id of ["s:q-stripe", "page:saved"]) {
     expect(nodes.find((node) => node.id === id)).toBeDefined();
     expect(folded.find((node) => node.id === id)).toBeDefined();
   }

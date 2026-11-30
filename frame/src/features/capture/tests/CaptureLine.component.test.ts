@@ -81,7 +81,7 @@ test("each token's plate lies under its own words at every size", async () => {
   const element = input.element() as HTMLInputElement;
   for (const size of ["13px", "21px", "30px"]) {
     host.style.setProperty("--line-size", size);
-    const words = field.container.querySelector<HTMLElement>(".words")!;
+    const words = field.container.querySelector<HTMLElement>(".token-text")!;
     // The layer's words are as wide as the field's own text, so every glyph lines up.
     const probe = document.createElement("span");
     const style = getComputedStyle(element);

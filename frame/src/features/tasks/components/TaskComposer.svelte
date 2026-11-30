@@ -6,6 +6,7 @@
     CaptureReading_Serialize as CaptureReading,
   } from "$shared/ipc/bindings";
   import Icon from "$shared/ui/Icon";
+  import TokenText, { liveSpans } from "$shared/ui/TokenText";
   import { Add01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { isComposing } from "$shared/lib/keyboard";
@@ -37,6 +38,9 @@
   );
   let text = $state("");
   let reading = $state.raw<CaptureReading | null>(null);
+  let readFrom = "";
+  let scroll = $state(0);
+  let spans = $derived(reading ? liveSpans(text, readFrom, reading.spans) : []);
   let pending = $state(false);
   let failure = $state<string | null>(null);
   let field = $state<HTMLTextAreaElement>();
@@ -54,6 +58,7 @@
     }
     const read = await reader.read(value, context);
     if (read === null) return;
+    readFrom = value;
     reading = read.ok ? read.value : null;
   }
 
@@ -126,23 +131,27 @@
 <div class="composer" data-pending={pending || undefined}>
   <div class="line">
     <span class="plus" aria-hidden="true"><Icon icon={Add01Icon} size={14} /></span>
-    <textarea
-      bind:this={field}
-      rows="1"
-      aria-label={m.tasks_composer_label()}
-      aria-describedby="task-composer-reading"
-      aria-invalid={failure ? true : undefined}
-      placeholder={m.tasks_composer_placeholder()}
-      maxlength={2000}
-      readonly={pending}
-      value={text}
-      oninput={(event) => {
-        text = event.currentTarget.value;
-        failure = null;
-        fitTextarea(event.currentTarget, scrollParent(event.currentTarget));
-        void read(text);
-      }}
-      onkeydown={keydown}></textarea>
+    <div class="words">
+      <TokenText {text} {spans} priority={reading?.priority} wrap y={scroll} />
+      <textarea
+        bind:this={field}
+        rows="1"
+        aria-label={m.tasks_composer_label()}
+        aria-describedby="task-composer-reading"
+        aria-invalid={failure ? true : undefined}
+        placeholder={m.tasks_composer_placeholder()}
+        maxlength={2000}
+        readonly={pending}
+        value={text}
+        oninput={(event) => {
+          text = event.currentTarget.value;
+          failure = null;
+          fitTextarea(event.currentTarget, scrollParent(event.currentTarget));
+          void read(text);
+        }}
+        onscroll={(event) => (scroll = event.currentTarget.scrollTop)}
+        onkeydown={keydown}></textarea>
+    </div>
   </div>
   <p class="reading" id="task-composer-reading" aria-live="polite">
     {#if failure}<span class="failure" role="alert">{failure}</span>
@@ -184,8 +193,22 @@
     color: var(--color-faint);
   }
 
-  textarea {
+  /* The tokens are drawn under the words in the same box and font. */
+  .words {
+    display: grid;
     flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .words > :global(*) {
+    grid-area: 1 / 1;
+  }
+
+  textarea {
+    position: relative;
     min-inline-size: 0;
     margin: 0;
     padding: 0;

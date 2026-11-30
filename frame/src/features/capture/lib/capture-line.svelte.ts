@@ -5,7 +5,8 @@ import type {
   CaptureSpan,
   ResourceError,
 } from "$shared/ipc/bindings";
-import { cleanSpans, literal, localDay, pick, tokenBefore, type CaptureReading } from "./tokens";
+import { liveSpans } from "$shared/ui/TokenText";
+import { literal, localDay, pick, tokenBefore, type CaptureReading } from "./tokens";
 
 /** Where a capture stands. Only `saved` says the task exists; `unconfirmed` was admitted
  *  and never confirmed, so the words stay. */
@@ -36,12 +37,6 @@ export type CaptureOptions = {
 const MAX_BYTES = 2000;
 
 const blank = (): CaptureContext => ({ area: null, project: null, page: null, selection: null });
-
-function sharedPrefix(a: string, b: string): number {
-  let at = 0;
-  while (at < a.length && at < b.length && a[at] === b[at]) at++;
-  return at;
-}
 
 /**
  * One capture line: the words, Rust's latest reading of them, and the save. Every edit
@@ -89,10 +84,7 @@ export class CaptureLine {
   get spans(): CaptureSpan[] {
     const reading = this.reading;
     if (!reading) return [];
-    const from = this.readFrom.split("\n")[0] ?? "";
-    if (from === this.text) return cleanSpans(this.text, reading.spans);
-    const kept = sharedPrefix(from, this.text);
-    return cleanSpans(this.text, reading.spans).filter((span) => span.end_utf16 <= kept);
+    return liveSpans(this.text, this.readFrom.split("\n")[0] ?? "", reading.spans);
   }
 
   /** Whether the reading answers the words as they are now. */

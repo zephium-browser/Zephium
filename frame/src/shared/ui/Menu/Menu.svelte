@@ -65,6 +65,19 @@
     open?: boolean;
   } = $props();
   let triggerElement = $state<HTMLButtonElement | null>(null);
+  let contentElement = $state<HTMLElement | null>(null);
+  // A menu that holds a choice opens with the keyboard on it, not on its first row.
+  function startOnChoice() {
+    requestAnimationFrame(() => {
+      const content = contentElement;
+      if (!content?.contains(document.activeElement)) return;
+      content
+        .querySelector<HTMLElement>(
+          '[role="menuitemcheckbox"][aria-checked="true"]:not([data-disabled])',
+        )
+        ?.focus();
+    });
+  }
   let material = $state<"opaque" | undefined>();
   // A menu that can express a choice keeps the mark column on every row, so
   // the labels do not step sideways as the choice moves.
@@ -145,7 +158,10 @@
 <DropdownMenu.Root
   bind:open
   onOpenChange={(open) => {
-    if (open) material = menuMaterialFor(triggerElement);
+    if (open) {
+      material = menuMaterialFor(triggerElement);
+      if (choosing(entries)) startOnChoice();
+    }
     onopenchange?.(open);
   }}
 >
@@ -154,6 +170,7 @@
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>
     <DropdownMenu.Content
+      bind:ref={contentElement}
       data-menu-material={material}
       class={contentClasses}
       {side}
