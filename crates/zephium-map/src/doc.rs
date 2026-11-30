@@ -210,6 +210,7 @@ impl Marks {
     pub(crate) const ORDERED: Self = Self(1 << 10);
     pub(crate) const QUOTE: Self = Self(1 << 11);
     pub(crate) const RULE: Self = Self(1 << 12);
+    pub(crate) const BYLINE: Self = Self(1 << 15);
     pub(crate) const LARGE_IMAGE: Self = Self(1 << 14);
     pub(crate) const CAPTION: Self = Self(1 << 13);
     pub(crate) const ANCILLARY: Self = Self(64);

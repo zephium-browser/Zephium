@@ -142,10 +142,13 @@ impl Content {
                             )
                         }
                 );
-            let allowed = n.parent_index().is_none_or(|p| keep[p]) && !excluded;
-            let allowed = allowed && !boilerplate(&n.text);
+            let allowed = n
+                .parent_index()
+                .is_none_or(|p| keep[p] && !nodes[p].marks.has(Marks::BYLINE))
+                && !excluded
+                && !boilerplate(&n.text);
             keep.push(allowed);
-            if !allowed {
+            if !allowed || n.marks.has(Marks::BYLINE) {
                 continue;
             }
             let len = n.text.chars().count();
@@ -461,6 +464,22 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
     let site = meta
         .site
         .or_else(|| crate::site::display_hostname(doc.page()).map(str::to_owned))?;
+    let byline = meta.author.or_else(|| {
+        content
+            .iter(doc)
+            .filter(|(_, node)| node.marks.has(Marks::BYLINE))
+            .find_map(|(_, node)| {
+                let text = node.text.as_str();
+                let name = text
+                    .strip_prefix("By ")
+                    .or_else(|| text.strip_prefix("by "))
+                    .unwrap_or(text);
+                if name.len() > 80 || name.eq_ignore_ascii_case("by") {
+                    return None;
+                }
+                crate::shown(name, 80)
+            })
+    });
     let mut builder = Builder {
         doc,
         content,
@@ -469,7 +488,7 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
         reading: Reading {
             title: meta.title.unwrap_or_else(|| site.clone()),
             site,
-            byline: meta.author,
+            byline,
             published: meta.published,
             minutes: 0,
             lead_picture: None,
@@ -490,6 +509,10 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
     let mut i = 0;
     while i < nodes.len() {
         let end = ends[i];
+        if nodes[i].marks.has(Marks::BYLINE) {
+            i = end;
+            continue;
+        }
         if nodes[i].marks.has(Marks::CAPTION)
             && i > 0
             && nodes[i - 1].role == Role::Image

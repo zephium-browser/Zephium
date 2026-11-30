@@ -414,7 +414,8 @@ impl Arena {
             let lifted = self.node(parent);
             hidden |= super::hidden(&lifted)
                 || no_text
-                || self.limits.article_content && super::chrome(&lifted);
+                || self.limits.article_content && super::chrome(&lifted)
+                || self.limits.reading_runs && super::byline(&lifted);
             let marks = super::marks(&lifted);
             for mark in [Marks::GENERATED, Marks::SPONSORED] {
                 if marks.has(mark) {

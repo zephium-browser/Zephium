@@ -97,9 +97,92 @@ fn chrome(n: &NodeRef) -> bool {
         .any(|token| {
             matches!(
                 token,
-                "ambox" | "hatnote" | "mw-editsection" | "navbox" | "metadata" | "noprint"
-            ) || banner_token(token)
+                "ambox"
+                    | "hatnote"
+                    | "mw-editsection"
+                    | "navbox"
+                    | "metadata"
+                    | "noprint"
+                    | "sr-only"
+                    | "visually-hidden"
+                    | "screen-reader-only"
+                    | "screen-reader-text"
+            ) || author_chrome(token)
+                || banner_token(token)
         })
+}
+
+fn author_chrome(token: &str) -> bool {
+    let mut parts = token.split(['-', '_']);
+    let author = parts
+        .clone()
+        .any(|part| matches!(part, "author" | "byline"));
+    let bio = parts
+        .clone()
+        .any(|part| matches!(part, "bio" | "biography"));
+    (author
+        && (bio
+            || parts
+                .clone()
+                .any(|part| matches!(part, "avatar" | "tooltip" | "card"))))
+        || (bio && parts.any(|part| part == "tooltip"))
+}
+
+fn author_link(n: &NodeRef) -> bool {
+    tag_is(n, "a")
+        && n.attr("rel").is_some_and(|v| {
+            v.split_ascii_whitespace()
+                .any(|p| p.eq_ignore_ascii_case("author"))
+        })
+}
+
+fn byline(n: &NodeRef) -> bool {
+    if !matches!(
+        n.tag(),
+        "div" | "p" | "span" | "a" | "address" | "ul" | "li" | "section"
+    ) {
+        return false;
+    }
+    let marked = |token: &str| {
+        token
+            .split(['-', '_'])
+            .any(|part| matches!(part, "byline" | "bylines"))
+            || matches!(token, "author" | "author-name" | "article-author")
+    };
+    if author_link(n)
+        || ["class", "id"]
+            .iter()
+            .filter_map(|key| n.attr(key))
+            .flat_map(str::split_ascii_whitespace)
+            .any(marked)
+        || n.attr("itemprop")
+            .is_some_and(|v| v.split_ascii_whitespace().any(|p| p == "author"))
+    {
+        return true;
+    }
+    if !matches!(n.tag(), "p" | "div" | "span") {
+        return false;
+    }
+    let mut credit = false;
+    let mut link = false;
+    for (i, child) in n.children().enumerate() {
+        if i == GENERIC_TEXT_CHILDREN {
+            return false;
+        }
+        if tag_is(&child, "a") && child.has_attr("href") {
+            link = true;
+            credit |= author_link(&child);
+        } else if child.is_text() {
+            match child.text().trim() {
+                "" => {}
+                word if word.eq_ignore_ascii_case("by") => credit = true,
+                _ => return false,
+            }
+        } else if !tag_is(&child, "img") {
+            return false;
+        }
+    }
+    link && credit
 }
 
 fn banner_token(token: &str) -> bool {
@@ -601,6 +684,7 @@ impl DocBuilder {
         let mut captured = false;
         let mut inline = false;
         let mut prose = false;
+        let mut heading = false;
         let mut inside_list_or_code = false;
         while let Some(at) = ancestor {
             let n = &self.doc.nodes[at];
@@ -622,7 +706,7 @@ impl DocBuilder {
                     n.role,
                     Role::Term | Role::Definition | Role::Cell | Role::CellHeader
                 )
-                || !prose && takes_prose
+                || !prose && takes_prose && !(heading && n.role == Role::Document)
                 || matches!(
                     n.role,
                     Role::Heading { level: _ } | Role::Link | Role::Button
@@ -655,8 +739,11 @@ impl DocBuilder {
             );
             inline |= self.doc.nodes[at].role == Role::Text;
             prose |= takes_prose;
+            heading |=
+                self.limits.reading_runs && matches!(self.doc.nodes[at].role, Role::Heading { .. });
             let marks = self.doc.nodes[at].marks;
-            if marks.has(Marks::ANCILLARY)
+            if marks.has(Marks::BYLINE)
+                || marks.has(Marks::ANCILLARY)
                 || excluded(marks)
                 || self.limits.article_content
                     && matches!(
@@ -696,7 +783,12 @@ impl DocBuilder {
         let mut excluded = Marks::default();
         if level >= self.limits.depth as usize {
             if let Some(at) = parent {
-                for mark in [Marks::ANCILLARY, Marks::GENERATED, Marks::SPONSORED] {
+                for mark in [
+                    Marks::ANCILLARY,
+                    Marks::GENERATED,
+                    Marks::SPONSORED,
+                    Marks::BYLINE,
+                ] {
                     if self.doc.nodes[at].marks.has(mark) {
                         excluded.insert(mark);
                     }
@@ -916,7 +1008,7 @@ impl DocBuilder {
                 std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index())
                     .any(|at| self.doc.nodes[at].role == Role::Link)
             });
-            let role = if ancillary {
+            let mut role = if ancillary {
                 Some(Role::Group)
             } else if tag_is(&n, "code") && in_sink && !verbatim {
                 Some(Role::Text)
@@ -926,6 +1018,31 @@ impl DocBuilder {
                     role => role.or_else(|| excluded(node_marks).then_some(Role::Group)),
                 }
             };
+            if self.limits.reading_runs
+                && matches!(
+                    role,
+                    None | Some(
+                        Role::Group
+                            | Role::Paragraph
+                            | Role::Link
+                            | Role::Text
+                            | Role::List
+                            | Role::ListItem
+                    )
+                )
+                && byline(&n)
+                && !std::iter::successors(parent, |&at| self.doc.nodes[at].parent_index()).any(
+                    |at| {
+                        let node = &self.doc.nodes[at];
+                        node.marks.has(Marks::BYLINE)
+                            || matches!(n.tag(), "a" | "span")
+                                && matches!(node.role, Role::Paragraph | Role::Heading { .. })
+                    },
+                )
+            {
+                node_marks.insert(Marks::BYLINE);
+                role = Some(Role::Paragraph);
+            }
             let (parent, level) = if let Some(role) = role {
                 let lifted = self.lift_exclusions(parent, level);
                 let (parent, level) = self.fit_parent(parent, level);

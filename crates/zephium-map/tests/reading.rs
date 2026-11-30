@@ -193,3 +193,83 @@ fn punctuation_across_inline_boundaries_preserves_styles_links_and_verbatim_code
         .iter()
         .any(|b| matches!(b, Block::Code {text,..} if text == "(  keep  )")));
 }
+
+#[test]
+fn a_review_keeps_one_byline_and_starts_with_the_article() {
+    let prose = paragraph();
+    let byline = r#"<div class="article-byline">By
+        <a rel="author" href="/staff/nick"><img src="/avatar.jpg" alt="Nick DeSimone">
+        <span>Nick DeSimone</span><span class="visually-hidden">Nick DeSimone</span></a>
+        <div class="author-tooltip"><p>Nick DeSimone is a pasta-obsessed writer.</p></div>
+        <p>Nick also writes about cookware.</p></div>"#;
+    for (meta, expected) in [
+        ("", "Nick DeSimone"),
+        (
+            r#"<script type="application/ld+json">{"@type":"Article","author":{"name":"Nicholas DeSimone"}}</script>"#,
+            "Nicholas DeSimone",
+        ),
+    ] {
+        let r = read(&format!(
+            "{meta}<main><div class='byline' role='navigation'>Unrelated credit</div><article><h1>According to Our Tests</h1>{byline}
+            <p class='author-bio'>About the reviewer.</p><p>{prose}</p></article></main>"
+        ))
+        .unwrap();
+        assert_eq!(r.byline.as_deref(), Some(expected));
+        let [Block::Heading { text, .. }, Block::Paragraph(runs)] = r.blocks.as_slice() else {
+            panic!("{:?}", r.blocks)
+        };
+        assert_eq!(text, "According to Our Tests");
+        assert_eq!(runs[0].text, prose.trim());
+        assert!(r.image(0).is_none() && r.link(0).is_none());
+    }
+}
+
+#[test]
+fn an_implicitly_closed_byline_keeps_the_following_prose_and_its_author_reference() {
+    let body = format!("<main><p>By <img src='/portrait' alt='Nick DeSimone'><a href='/writer'>Nick DeSimone<span class='sr-only'>Nick DeSimone</span></a>
+        <p class='contributor author-bio'>About the reviewer.
+        <p>We interviewed <a class='author' rel='author' href='/writer'>Nick DeSimone</a> about the tests. {}</main>", paragraph());
+    let r = read(&body).unwrap();
+    assert_eq!(r.byline.as_deref(), Some("Nick DeSimone"));
+    let [Block::Paragraph(runs)] = r.blocks.as_slice() else {
+        panic!("{:?}", r.blocks)
+    };
+    let linked = runs.iter().find(|r| r.link.is_some()).unwrap();
+    assert_eq!(linked.text.trim(), "Nick DeSimone");
+    assert_eq!(r.link(linked.link.unwrap()).unwrap().path(), "/writer");
+    assert!(runs[0].text.starts_with("We interviewed"));
+    assert!(r.image(0).is_none());
+}
+
+#[test]
+fn author_metadata_alone_cannot_make_a_page_readable() {
+    let credit = format!(
+        "<p itemprop='author'>{}</p><div class='author-bio'>{}</div>",
+        paragraph(),
+        paragraph()
+    );
+    let html = format!(
+        "<main>{credit}<div class='byline'><div><p>{}</p></div></div><p>Short.</p></main>",
+        paragraph()
+    );
+    for limits in [
+        DocLimits::ARTICLE,
+        DocLimits {
+            depth: 3,
+            ..DocLimits::ARTICLE
+        },
+        DocLimits {
+            arena_depth: 4,
+            ..DocLimits::ARTICLE
+        },
+    ] {
+        let doc = Doc::from_html(
+            &Url::parse("https://journal.example.com/post").unwrap(),
+            html.as_bytes(),
+            None,
+            limits,
+        )
+        .unwrap();
+        assert!(reading(&doc).is_none());
+    }
+}
