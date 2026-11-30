@@ -171,10 +171,10 @@ export type View = {
   /** Lays a map out; it arrives with the map host, and a map waits for it. */
   map?: { lay: (search: MapSearch) => { laid: MapLaid; keys: Map<string, MapMoves> } };
   /**
-   * How tall the room is at actual size, under the field and over the foot:
-   * folded searches under the one in front stop where they would pass it.
+   * Where the room seen ends on the desk, over the foot, at the camera's zoom:
+   * the folded column stops where it would pass it.
    */
-  stackRoom?: number;
+  stackFoot?: number;
 };
 
 /** The key in `expanded` that shows every folded search under the one in front. */
@@ -783,7 +783,6 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   let bottom: number | null = null;
   let after: "day" | "folded" | "lane" = "lane";
   // Folded searches stand in a column under the one in front, as far as the room goes.
-  let front: number | null = null;
   let lastFolded: string | null = null;
   let hiding = 0;
   let overflowed = false;
@@ -859,12 +858,16 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     bottom = box.y + box.height;
   };
 
-  /** A folded search that would pass the foot of the room seen with the one in front. */
+  const flowTop = (folded: boolean): number => {
+    const gap = after === "day" ? AFTER_DAY : folded && after === "folded" ? FOLDED_GAP : LANE_GAP;
+    return bottom === null ? 0 : snap(bottom + gap);
+  };
+  /** A folded search that would pass the foot of the room seen. */
   const overflows = (one: (typeof own)[number]) => {
-    if (!one.folded || one.offset || !view.stackRoom || front === null || lastFolded === null)
+    if (!one.folded || one.offset || view.stackFoot === undefined || lastFolded === null)
       return false;
-    const top = snap((bottom ?? 0) + (after === "lane" ? LANE_GAP : FOLDED_GAP));
-    return top + one.box.height + FOLDED_GAP * 2 + SIZE.more.height > front + view.stackRoom;
+    const top = freeY({ ...one.box, y: one.box.y + flowTop(true) });
+    return top + one.box.height + FOLDED_GAP * 2 + SIZE.more.height > view.stackFoot;
   };
   const collapse = (one: (typeof own)[number]) => {
     hiding = runFrom.get(one) ?? 1;
@@ -900,8 +903,7 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     offset,
     folded,
   }: (typeof own)[number]) => {
-    const gap = after === "day" ? AFTER_DAY : folded && after === "folded" ? FOLDED_GAP : LANE_GAP;
-    const top: number = bottom === null ? 0 : snap(bottom + gap);
+    const top = flowTop(folded);
     const delta = offset ?? { x: 0, y: freeY({ ...box, y: box.y + top }) - box.y };
     const extent = moved(box, delta);
     const words = moved(lane.head ?? head.box, delta);
@@ -937,7 +939,6 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     if (!offset) {
       bottom = extent.y + extent.height;
       after = folded ? "folded" : "lane";
-      if (!folded || front === null) front = extent.y;
       if (!folded) lastFolded = null;
     }
   };

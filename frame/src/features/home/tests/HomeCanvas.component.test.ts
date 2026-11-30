@@ -399,7 +399,7 @@ test("opening a folded search replaces the tree in front, whether it was asked t
   expect(intents).toEqual([]);
 });
 
-test("a folded row puts its words first, then the time, then opened-page marks or a site mark", async () => {
+test("a folded search stands as a folded map's chip: a mark, its words, then opened pages or its site", async () => {
   const newest = { ...fixture.arriving(2), at_ms: fixture.NOW - 60_000 };
   const grinders = fixture.grinders();
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -409,16 +409,15 @@ test("a folded row puts its words first, then the time, then opened-page marks o
     ["s:q-grinders", grinders, ["S", "R", "Y"]],
     ["s:q-raycast", raycast, ["R"]],
   ] as const) {
-    const row = stop(id)!;
-    const [words, trail] = row.children;
-    expect(words?.textContent).toBe(wire.text);
-    expect(getComputedStyle(words!).inlineSize).toBe("184px");
-    expect(row.style.inlineSize).toBe("448px");
-    expect(row.style.blockSize).toBe("40px");
-    expect([...trail!.children].map((part) => part.textContent?.trim())).toEqual([
-      clock.format(new Date(wire.at_ms!)),
-      ...marks,
-    ]);
+    const chip = stop(id)!;
+    expect(chip.firstElementChild?.matches(".engine-mark, .glyph")).toBe(true);
+    expect(chip.querySelector(".text")?.textContent).toBe(wire.text);
+    expect(
+      [...chip.querySelectorAll(".marks > *")].map((part) => part.textContent?.trim()),
+    ).toEqual(marks);
+    expect(chip.textContent).not.toContain(clock.format(new Date(wire.at_ms!)));
+    expect(chip.parentElement!.style.blockSize).toBe("40px");
+    expect(getComputedStyle(chip).borderRadius).not.toBe("0px");
   }
 });
 

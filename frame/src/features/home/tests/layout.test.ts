@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { overlaps, type Point } from "$shared/canvas";
 import {
   AXIS,
@@ -493,14 +493,14 @@ describe("the desk's tree", () => {
 });
 
 describe("the folded column", () => {
-  const stacked = (model: HomeModel, stackRoom: number, open = false) =>
+  const stacked = (model: HomeModel, stackFoot: number, open = false) =>
     layout([model.today, ...model.earlier], model.today.key, {
       expanded: new Set(open ? [FOLDED_STACK] : []),
       shown: new Set(),
       open: [],
       lead: null,
       marked: null,
-      stackRoom,
+      stackFoot,
     });
   const model = fixture.home(fixture.earlierWire());
   const all = entries(model).length;
@@ -535,6 +535,33 @@ describe("the folded column", () => {
     const desk = stacked(model, 100_000);
     expect(chips(desk)).toHaveLength(all);
     expect(mores(desk)).toEqual([]);
+  });
+
+  it("stops at the foot of the room under an open search held where it stands", () => {
+    const full = fixture.fullDesk();
+    const [lead] = searches(full);
+    assert(lead);
+    const view = (stackFoot: number) =>
+      layout([full.today, ...full.earlier], full.today.key, {
+        expanded: new Set(),
+        shown: new Set(),
+        open: [lead.id],
+        lead: lead.id,
+        marked: null,
+        stackFoot,
+        placement: (thing) =>
+          "search" in thing && thing.search === lead.id ? { x: 0, y: 0 } : undefined,
+      });
+    const open = view(100_000).lanes[lead.id]!.box;
+    const foot = open.y + open.height + 240;
+    const desk = view(foot);
+    const shown = chips(desk);
+    const more = mores(desk).find((one) => one.id.startsWith("stack:"));
+    const rows = desk.nodes.filter((one) => one.kind === "folded" || one.kind === "address");
+    expect(shown.length).toBeGreaterThan(0);
+    expect(rows.every((one) => one.box.y >= open.y + open.height)).toBe(true);
+    expect(more?.count).toBe(entries(full).length - 1 - rows.length);
+    expect(more!.box.y + more!.box.height).toBeLessThanOrEqual(foot);
   });
 
   it("always keeps the first one", () => {

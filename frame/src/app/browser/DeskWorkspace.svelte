@@ -7,6 +7,7 @@
   import { loadWorkEnvironmentWorkspace } from "$features/work";
   import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
   import type { DeskStage } from "$features/newtab";
+  import type { Viewport } from "$shared/canvas";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
 
@@ -48,6 +49,11 @@
     return () => session.stopObserving();
   });
   let focus = $state<(id: string) => void>();
+  let camera = $state.raw<Viewport | null>(null);
+  function viewed(view: Viewport) {
+    if (camera?.x !== view.x || camera.y !== view.y || camera.zoom !== view.zoom) camera = view;
+    stage.onviewport(view);
+  }
 </script>
 
 <LazyView
@@ -62,6 +68,7 @@
       onfield={() => onfield()}
       top={stage.top}
       bottom={stage.foot}
+      {camera}
     >
       {#snippet children(groups, keyboard, firstSearch)}
         {#if session}
@@ -87,7 +94,7 @@
                 {firstSearch}
                 revealSearch={search.centre}
                 insetTop={stage.top}
-                onviewport={stage.onviewport}
+                onviewport={viewed}
                 onwork={stage.onwork}
                 onenteragent={() => onfield(true)}
                 {oncomposer}
