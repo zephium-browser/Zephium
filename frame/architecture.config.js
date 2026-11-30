@@ -57,6 +57,7 @@ export const architecture = {
                       "assist",
                       "account",
                       "inbox",
+                      "capture",
                     ],
                   },
                 },

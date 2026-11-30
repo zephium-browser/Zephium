@@ -76,6 +76,7 @@
   import { desks, deskRefusalText } from "$domain/desks";
   import { deskAgents } from "$domain/desk-agents";
   import type { FieldAsk } from "$features/newtab";
+  import { isTaskCommand } from "$shared/lib/task-command";
   import { agentsOn, preferences, systemOn } from "$domain/preferences";
   /** The new tab field's menu, kept out of the graph the launcher shares. */
   const loadMenu = () => import("$shared/ui/Menu");
@@ -277,8 +278,12 @@
   const sidebarDesk = $derived(deskPreview ? (desks.selected ?? activeDesk) : activeDesk);
   const deskIdentity = $derived(JSON.stringify([deskProfile, tabs.activeSpaceId(), activeDesk]));
   let startOnDesk = $state<string | null>(null);
+  /** A session whose working view opens on the desk once it is in front. */
+  let sessionOnDesk = $state<{ scope: string; session: string } | null>(null);
   $effect(() => {
     if (startOnDesk !== deskIdentity || !preferences.aiEnabled() || !deskSpace) startOnDesk = null;
+    if (sessionOnDesk && (sessionOnDesk.scope !== deskIdentity || !preferences.aiEnabled()))
+      sessionOnDesk = null;
   });
   async function returnToBrowser(scope: string) {
     if (browserPage.currentPage() !== null) {
@@ -331,6 +336,8 @@
       const opened = await revealTab(id, scope);
       if (scope !== deskIdentity) return;
       if (!opened) notices.show(m.home_open_failed());
+      else if (target.kind === "session" && preferences.aiEnabled())
+        sessionOnDesk = { scope, session: target.id };
     };
     window.addEventListener("zephium:control-reveal", reveal);
     return () => window.removeEventListener("zephium:control-reveal", reveal);
@@ -470,6 +477,21 @@
   let toolPage = $derived(browserPage.toolPage());
   let besideRail = $derived(paneled || toolPage);
   let incognito = $derived(tabs.profile()?.kind === "incognito");
+  // `task: …` in the field saves a task, as the launcher's Task mode does.
+  let fieldTask = $derived.by(() => {
+    const profile = deskProfile;
+    if (incognito || !profile || !preferences.enabled("tasks")) return undefined;
+    return {
+      match: isTaskCommand,
+      capture: async (text: string) => {
+        const { captureTask } = await import("$domain/tasks");
+        const outcome = await captureTask(profile, text);
+        if (outcome.kind === "applied") return outcome.record.draft.title;
+        if (outcome.kind === "created") return outcome.records[0]?.draft.title ?? text;
+        return outcome.kind === "settled" ? text : null;
+      },
+    };
+  });
   let agentRefusal = $derived(
     incognito || (deskPreview ? !deskAgents.available : !activeDesk)
       ? m.desk_agent_not_yet()
@@ -623,6 +645,9 @@
       void loadClearSiteData().then((module) => (ClearSiteData = module.default));
   });
 
+  // The launcher's Task line opens over the window: the field steps back until
+  // the launcher goes and the window has the keyboard again.
+  let launcherOver = $state(false);
   let handledCommand = 0;
   $effect(() => {
     const command = ui.uiCommand();
@@ -635,6 +660,8 @@
       if (command.id === "desk.switch" || command.id === "desk.new")
         void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
       if (command.id === "split.choose") chooseSplit();
+      if (command.id === "launcher.task") launcherOver = true;
+      if (command.id === "launcher.hidden") launcherOver = false;
       if (command.id === "url.focus" && deskShown) homeField?.focus();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
@@ -745,7 +772,11 @@
   };
 </script>
 
-<svelte:window onkeydowncapture={escapeSplit} onkeydown={cycleRegion} />
+<svelte:window
+  onkeydowncapture={escapeSplit}
+  onkeydown={cycleRegion}
+  onfocus={() => (launcherOver = false)}
+/>
 
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
@@ -796,6 +827,10 @@
               {search}
               startAgent={deskShown && startOnDesk === scope}
               onstarttaken={() => (startOnDesk = null)}
+              openSession={deskShown && sessionOnDesk?.scope === scope
+                ? sessionOnDesk.session
+                : null}
+              onsessiontaken={() => (sessionOnDesk = null)}
               stage={{
                 ...stage,
                 onwork(rect) {
@@ -1094,6 +1129,7 @@
                 desk={ask ? { ask, composer: currentComposer } : null}
                 {agentFocus}
                 {dictation}
+                task={fieldTask}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -1106,6 +1142,7 @@
               retryLabel={m.surface_retry()}
               >{#snippet children(Desk)}<Desk
                   search={field}
+                  away={launcherOver}
                   canvas={homeCanvas}
                   docked={homeSearching || workOnDesk}
                   fresh={homeSearching && homeFresh && !workOnDesk}
@@ -1121,6 +1158,7 @@
                   ontasks={() => void browserPage.open("tasks")}
                   ontime={() => void browserPage.open("time")}
                   search={field}
+                  away={launcherOver}
                 />{/snippet}</LazyView
             >{/if}
         </div>

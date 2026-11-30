@@ -427,7 +427,7 @@ test("New desk with no name becomes the desk in front after native creates it", 
   await open({ selected: initial.desks[0].id });
   await expect.element(deskRow(initial.desks[0].title)).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "New desk", exact: true }).click();
-  await expect.element(deskRow("Empty desk")).toHaveAttribute("aria-current", "page");
+  await expect.element(deskRow("Personal")).toHaveAttribute("aria-current", "page");
   expect(native.deskCall).toHaveBeenCalledWith({ kind: "create", title: "" });
 });
 
@@ -455,7 +455,7 @@ test("the first saved search names the desk and its results stay while the list 
     return { accepted: true, operation_id: null };
   });
   await open({ selected: front.id, tabs: [TABS[0]!, ordinary] });
-  await expect.element(deskRow("Empty desk")).toBeVisible();
+  await expect.element(deskRow("Personal")).toBeVisible();
   const field = page.getByRole("combobox", { name: "Search the web or enter an address" });
   await field.fill(query);
   await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe(query);
@@ -693,7 +693,7 @@ test("native menu intents show every desk and create a desk once", async () => {
     .toEqual([[{ kind: "create", title: "" }]]);
   await expect.element(page.getByRole("group", { name: SHELF })).not.toBeInTheDocument();
   sidebar.adoptMode("default");
-  await expect.element(deskRow("Empty desk")).toBeVisible();
+  await expect.element(deskRow("Personal")).toBeVisible();
   expect(native.deskCall.mock.calls.filter(([intent]) => intent.kind === "create")).toHaveLength(1);
 });
 

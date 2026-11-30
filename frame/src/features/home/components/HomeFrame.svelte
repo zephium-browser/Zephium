@@ -255,6 +255,7 @@
     if (!shown || !home.ready()) return;
     if (!entries.some((entry) => entry.id === shown.search)) return;
     untrack(() => {
+      maps?.unfold(shown.search);
       front.show(shown.search);
       marked = shown.row ? { search: shown.search, entry: shown.row.entry } : null;
     });

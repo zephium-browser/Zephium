@@ -26,9 +26,12 @@
     facts = null,
     onfact,
     picture,
+    away = false,
   }: {
     /** The one field, told whether it asks the agent. */
     search: Snippet<[FieldAsk]>;
+    /** Another field stands over the window, so this one steps back. */
+    away?: boolean;
     /** What is on the desk, inset from the field's band. */
     canvas?: Snippet<[DeskStage]>;
     /** The desk has something on it. */
@@ -294,6 +297,8 @@
     class="field"
     data-mode={mode}
     data-open={open}
+    data-away={away || undefined}
+    inert={away}
     style:width={`${fieldWidth}px`}
     style:--dock-inset={`${inset}px`}
     style:--dock-switch={`${DOCK.width}px`}
@@ -384,6 +389,26 @@
     inset-inline: 0;
     display: flex;
     margin-inline: auto;
+    transition:
+      opacity var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+
+  /* While the launcher's own line is open over the window, this field steps
+     back: one field on screen at a time. */
+  .field[data-away] {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .field {
+      transition: none;
+    }
+
+    .field[data-away] {
+      transform: none;
+    }
   }
 
   .row {

@@ -32,10 +32,15 @@
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
   import {
+    actualSize,
     arrivals,
+    bounds,
     centreOn,
+    fitContent,
+    fitZoom,
     frameArrival,
     frameSpan,
+    OPENING,
     reveal,
     stepZoom,
     toCanvas,
@@ -53,6 +58,7 @@
     type CameraView,
   } from "$shared/canvas/capabilities";
   import { keymap } from "$domain/keymap";
+  import { uiCommands } from "$domain/ui-commands";
   import { acceleratorFrom } from "$shared/lib/accelerator";
   import { duration, reducedMotion } from "$shared/lib/motion";
   import { IS_MAC } from "$shared/platform";
@@ -268,12 +274,19 @@
   }
   /** A map just asked for, framed again once its rows are born unless the person moves first. */
   let arriving = $state<string | null>(null);
-  function frameMap(node: WorkNode, ms: number) {
-    if (!isItemNode(node) || !node.data.search) return;
+  const deskRoom = () => ({
+    width: canvasWidth,
+    height: canvasHeight,
+    top: fitTopInset,
+    bottom: fitBottomInset,
+  });
+  /** Where a map is seen from as it arrives: its root at the start, its trunk across the middle. */
+  function mapView(node: WorkNode) {
+    if (!isItemNode(node) || !node.data.search) return null;
     const { box, head, map } = node.data.search;
     const at = absolutePosition(node, nodes);
     const drawn = map?.content ?? box;
-    const view = frameArrival(
+    return frameArrival(
       {
         x: at.x + drawn.x - box.x,
         y: at.y + drawn.y - box.y,
@@ -281,9 +294,48 @@
         height: drawn.height,
       },
       { x: at.x + head.x - box.x, y: at.y + head.y - box.y + head.height / 2 },
-      { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+      deskRoom(),
     );
-    glide({ view, ms: reducedMotion() ? 0 : ms });
+  }
+  function frameMap(node: WorkNode, ms: number) {
+    const view = mapView(node);
+    if (view) glide({ view, ms: reducedMotion() ? 0 : ms });
+  }
+  /** What is drawn on the canvas, each thing by the room it takes; a map by all it draws. */
+  function contentBoxes() {
+    return nodes.flatMap((node) => {
+      if (!isItemNode(node) || node.hidden) return [];
+      const at = absolutePosition(node, nodes);
+      const search = node.data.search;
+      if (search) {
+        const drawn = search.map?.content ?? search.box;
+        return [
+          {
+            x: at.x + drawn.x - search.box.x,
+            y: at.y + drawn.y - search.box.y,
+            width: drawn.width,
+            height: drawn.height,
+          },
+        ];
+      }
+      const width = node.width ?? node.measured?.width ?? 280;
+      const height = node.height ?? node.measured?.height ?? 160;
+      return [{ ...at, width, height }];
+    });
+  }
+  /**
+   * Where a desk opens: all it holds when that still reads, else the map
+   * open on it, else its newest run; never where the last fit left it.
+   */
+  function openingView() {
+    const all = bounds(contentBoxes());
+    if (!all || !canvasWidth || !canvasHeight) return null;
+    const room = deskRoom();
+    if (fitZoom(all, room) >= OPENING.least) return fitContent(all, room, OPENING.least);
+    const maps = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
+    const map = maps.length === 1 ? mapView(maps[0]!) : null;
+    if (map) return map;
+    return home ? framing(home) : fitContent(all, room, OPENING.least);
   }
   $effect(() => {
     const id = arriving;
@@ -295,13 +347,18 @@
       if (!moving && !still) frameMap(node, duration("base"));
     });
   });
+  /** A search asked for before the canvas could go to it: gone to once it can. */
+  let pendingReveal = $state<string | null>(null);
   function revealSearch(id: string) {
     const node = nodeFor(id);
-    if (!node || !isItemNode(node) || !node.data.search) return false;
+    if (!node || !isItemNode(node) || !node.data.search || !canvasWidth || !camera) {
+      pendingReveal = id;
+      return true;
+    }
+    pendingReveal = null;
     const { box, head, map } = node.data.search;
     const at = absolutePosition(node, nodes);
     const room = cameraRoom();
-    if (!canvasWidth || !canvasHeight || !camera) return false;
     following = false;
     homed = false;
     if (map) {
@@ -322,15 +379,16 @@
     return true;
   }
   /** Fit frames the selection, else the open map, else everything. */
-  function frameFit(): true | string[] {
-    const chosen = selection.filter((id) =>
-      nodes.some((node) => node.id === id && isItemNode(node)),
-    );
-    if (chosen.length) return chosen;
-    const open = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
-    if (open.length !== 1) return open.map((node) => node.id);
+  function frameFit(): true {
+    following = true;
     homed = false;
-    frameMap(open[0]!, duration("slow"));
+    arriving = null;
+    pendingReveal = null;
+    const chosen = selectionBounds();
+    const open = nodes.filter((node) => isItemNode(node) && node.data.search?.map);
+    const all = chosen ?? (open.length === 1 ? null : bounds(contentBoxes()));
+    const view = all ? fitContent(all, deskRoom(), zoomRange.min) : mapView(open[0]!);
+    if (view) glide({ view, ms: reducedMotion() ? 0 : duration("slow") });
     return true;
   }
   setContext(canvasFocusResult, center);
@@ -394,7 +452,10 @@
     });
     if (move) glide(move);
   }
-  const restoredViewport = untrack(() => validViewport(initialView?.viewport));
+  // A desk opens framed on what it holds; a work keeps the view it was left at.
+  const restoredViewport = untrack(() =>
+    deskLayout ? undefined : validViewport(initialView?.viewport),
+  );
   const zoomRange = { min: 0.2, max: 2 };
   let viewport = $state(restoredViewport ?? { x: 0, y: 0, zoom: 1 });
   /**
@@ -404,8 +465,19 @@
   let homed = !restoredViewport;
   $effect(() => {
     const target = home;
-    if (!homed || !target || !canvasWidth) return;
-    untrack(() => (viewport = framing(target)));
+    if (!homed || !canvasWidth) return;
+    if (deskLayout) {
+      void nodes;
+      const opening = untrack(openingView);
+      if (opening) viewport = opening;
+      return;
+    }
+    if (target) untrack(() => (viewport = framing(target)));
+  });
+  $effect(() => {
+    const id = pendingReveal;
+    if (!id || !cameraReady || !canvasWidth || !nodes.some((node) => node.id === id)) return;
+    untrack(() => revealSearch(id));
   });
   // Homing lasts while the opened run measures itself, never through a run that goes on growing.
   $effect(() => {
@@ -595,7 +667,7 @@
       publishedPositions = positionKey(next);
       nodes = next;
     }
-    if (restored) viewport = restored;
+    if (restored && !(deskLayout && homed)) viewport = restored;
   }
   $effect(() => {
     const remote = remoteView;
@@ -715,6 +787,7 @@
   /** The orb and the widest caption it usually carries. */
   const MARK_REACH = { width: 220, height: 24 };
   let camera: CanvasCamera | undefined;
+  let cameraReady = $state(false);
   let following = $state(true);
   let moving = false;
   /** Where the camera is bound while a glide runs, so a second move starts from it, not from mid-flight. */
@@ -926,24 +999,52 @@
       },
     });
   });
-  const zoomKey = (event: KeyboardEvent) => {
-    const pressed = acceleratorFrom(event, IS_MAC);
-    const command = pressed === null ? null : keymap.commandFor(event, IS_MAC, pressed);
-    return zoomKeyDirection(event, command, IS_MAC);
-  };
+  const FIT_COMMAND = "desk.fit";
+  /** Fit to Content: its menu command, or ⌘9 (Ctrl+9) while nothing else holds that key. */
+  const fitKey = (event: KeyboardEvent, command: string | null) =>
+    command === FIT_COMMAND ||
+    (command === null &&
+      event.key === "9" &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (IS_MAC ? event.metaKey : event.ctrlKey));
+  let handledCommand = untrack(() => uiCommands.uiCommand().seq);
+  $effect(() => {
+    const command = uiCommands.uiCommand();
+    if (command.seq === handledCommand) return;
+    handledCommand = command.seq;
+    if (command.id !== FIT_COMMAND || !deskLayout || !host?.isConnected) return;
+    if (!(host.checkVisibility?.() ?? true)) return;
+    untrack(frameFit);
+  });
   function zoomKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || !host?.isConnected) return;
     if (!(event.metaKey || event.ctrlKey) || !(host.checkVisibility?.() ?? true)) return;
     const active = document.activeElement;
     if (active instanceof Element && !host.contains(active) && active.closest('[role="dialog"]'))
       return;
-    const direction = zoomKey(event);
-    if (direction === null || !canvasWidth) return;
+    if (!canvasWidth) return;
+    const pressed = acceleratorFrom(event, IS_MAC);
+    const command = pressed === null ? null : keymap.commandFor(event, IS_MAC, pressed);
+    if (deskLayout && fitKey(event, command)) {
+      event.preventDefault();
+      frameFit();
+      return;
+    }
+    const direction = zoomKeyDirection(event, command, IS_MAC);
+    if (direction === null) return;
     event.preventDefault();
     const from = cameraView();
-    const zoom = direction === 0 ? 1 : stepZoom(from.zoom, direction, zoomRange);
     const middle = { x: canvasWidth / 2, y: (fitTopInset + canvasHeight - fitBottomInset) / 2 };
-    const next = zoomAt(from, zoom, middle, zoomRange);
+    const next =
+      direction === 0 && deskLayout
+        ? actualSize(from, deskRoom(), contentBoxes())
+        : zoomAt(
+            from,
+            direction === 0 ? 1 : stepZoom(from.zoom, direction, zoomRange),
+            middle,
+            zoomRange,
+          );
     tookCamera();
     if (next === from) return;
     glide({ view: next, ms: reducedMotion() ? 0 : duration("fast") });
@@ -988,7 +1089,7 @@
       bind:width={canvasWidth}
       bind:height={canvasHeight}
       zoom={zoomRange}
-      fitView={scene.items.length > 0 && !restoredViewport && !home}
+      fitView={!deskLayout && scene.items.length > 0 && !restoredViewport && !home}
       fitViewOptions={{ padding: 0.2, duration: 0 }}
       panOnDrag={pointerTool === "hand"}
       edgeDescription={m.work_env_edge_readonly()}
@@ -1078,7 +1179,10 @@
         moving = true;
         tookCamera();
       }}
-      oncamera={(ready) => (camera = ready)}
+      oncamera={(ready) => {
+        camera = ready;
+        cameraReady = true;
+      }}
     >
       {#if !deskFrame}<Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />{/if}
       <ZoomLevel
@@ -1086,7 +1190,6 @@
         fitLabel={m.work_fit()}
         dock="[data-work-zoom-slot]"
         bottomInset={fitBottomInset}
-        onfit={() => (following = true)}
         frame={frameFit}
       />
       <NodeToolbar

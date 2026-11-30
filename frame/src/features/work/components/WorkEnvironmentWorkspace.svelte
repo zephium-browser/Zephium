@@ -140,6 +140,8 @@
     session,
     startAgent = false,
     onstarttaken,
+    openSession = null,
+    onsessiontaken,
     tabs,
     spaceName,
     currentTabId = null,
@@ -164,6 +166,9 @@
     session: WorkEnvironmentSession;
     startAgent?: boolean;
     onstarttaken?: () => void;
+    /** A session whose working view opens over the desk, as a reveal from control asks. */
+    openSession?: string | null;
+    onsessiontaken?: () => void;
     tabs: readonly TabView[];
     spaceName: string;
     /** The Space's current tab, so the picker reads like its tab strip. */
@@ -1608,6 +1613,16 @@
         panel = null;
         agentSheet = "start";
         onstarttaken?.();
+      });
+    } else if (openSession && sessions.source) {
+      const id = openSession;
+      untrack(() => {
+        if (pane) closePane();
+        if (takeover) endTakeover(true);
+        lifted = null;
+        panel = null;
+        agentSheet = { session: id };
+        onsessiontaken?.();
       });
     }
   });

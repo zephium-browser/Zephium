@@ -7,7 +7,7 @@
   import type { MapHost } from "../../lib/map/host.svelte";
   import { subsOf } from "../../lib/map/layout";
   import { LEAD_SUBS, MAP } from "../../lib/map/size";
-  import { day, factRow, glanceOf } from "../../lib/map/words";
+  import { day, factRow, glanceOf, glanceText, newestDate } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
   import Wash from "./Wash.svelte";
 
@@ -37,21 +37,12 @@
     onheight?: (height: number) => void;
   } = $props();
   let glance = $derived(glanceOf(destination));
-  let failed = $derived(typeof destination.glance === "object" && "failed" in destination.glance);
-  let text = $derived(glance?.text ?? (failed || !glance ? destination.snippet : null));
-  let fromResults = $derived(!glance?.text && !!destination.snippet);
-  let published = $derived(
-    glance?.published ??
-      glance?.facts.flatMap((one) =>
-        one.kind === "date" && one.which === "published" ? [one.date] : [],
-      )[0] ??
-      null,
-  );
+  let text = $derived(glanceText(destination));
+  let fromResults = $derived(!glance && !!text);
+  let published = $derived(newestDate(glance));
   let facts = $derived(
     (glance?.facts ?? [])
-      .filter(
-        (one) => !(one.kind === "date" && one.which === "published" && one.date === published),
-      )
+      .filter((one) => !(one.kind === "date" && one.which !== "starts"))
       .slice(0, 6)
       .map(factRow),
   );

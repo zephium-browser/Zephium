@@ -57,6 +57,22 @@ export const glanceOf = (destination: Destination): Glance | null =>
     ? destination.glance
     : null;
 
+/** The newest date a page gives for itself, published or updated: one, never two. */
+export function newestDate(glance: Glance | null): string | null {
+  let newest = glance?.published ?? null;
+  for (const fact of glance?.facts ?? [])
+    if (fact.kind === "date" && fact.which !== "starts" && (!newest || fact.date > newest))
+      newest = fact.date;
+  return newest;
+}
+
+/** What a page says of itself in its own words; nothing when the reading kept none. */
+export function glanceText(destination: Destination): string | null {
+  const glance = glanceOf(destination);
+  if (glance) return glance.text?.trim() || null;
+  return destination.snippet?.trim() || null;
+}
+
 export const kindOf = (destination: Destination): MapKind =>
   glanceOf(destination)?.kind ?? destination.kind;
 

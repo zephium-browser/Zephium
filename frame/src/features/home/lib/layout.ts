@@ -207,7 +207,15 @@ export type View = {
   drawnHeight?: (element: string) => number | undefined;
   /** Lays a map out; it arrives with the map host, and a map waits for it. */
   map?: { lay: (search: MapSearch) => { laid: MapLaid; keys: Map<string, MapMoves> } };
+  /**
+   * How tall the room is at actual size, under the field and over the foot:
+   * folded searches under the one in front stop where they would pass it.
+   */
+  stackRoom?: number;
 };
+
+/** The key in `expanded` that shows every folded search under the one in front. */
+export const FOLDED_STACK = "folded-stack";
 
 /** The strip a thing is held by: its kind and its name. */
 const ELEMENT_HEAD = 44;
@@ -1205,6 +1213,12 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   let first: string | null = null;
   let bottom: number | null = null;
   let after: "day" | "folded" | "lane" = "lane";
+  // Folded searches stand in a column under the one in front, as far as the room goes.
+  let front: number | null = null;
+  let lastFolded: string | null = null;
+  let hiding = 0;
+  let overflowed = false;
+  const stackOpen = view.expanded.has(FOLDED_STACK);
 
   const item = (key: string, lane: Lane, folded: boolean, thing: DeskThing | undefined) => {
     const head = lane.nodes[0]!;
@@ -1245,8 +1259,71 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     return y;
   };
   placed.sort((a, b) => a.y - b.y);
+  // How many folded searches run on from each one, down the column.
+  const runFrom = new Map<(typeof own)[number], number>();
+  const flat = [...own, ...groups.flat()];
+  for (let index = flat.length - 1, count = 0; index >= 0; index--) {
+    const one = flat[index]!;
+    if (!one.offset) count = one.folded ? count + 1 : 0;
+    runFrom.set(one, count);
+  }
+  const stackMore = (key: string, count: number) => {
+    const lane = lanes[key]!;
+    const id = `stack:${key}`;
+    const box = {
+      x: lane.box.x,
+      y: lane.box.y + lane.box.height + FOLDED_GAP * 2,
+      ...SIZE.more,
+    };
+    nodes.push({ kind: "more", id, box, count });
+    stops.push({
+      id,
+      rect: box,
+      node: id,
+      moves: {},
+      activate: { kind: "more", key: FOLDED_STACK },
+    });
+    lanes[key] = {
+      ...lane,
+      box: bounds([lane.box, box])!,
+      reach: bounds([lane.reach, box])!,
+      nodes: [...lane.nodes, id],
+    };
+    bottom = box.y + box.height;
+  };
 
-  const lay = ({
+  /** A folded search that would pass the foot of the room seen with the one in front. */
+  const overflows = (one: (typeof own)[number]) => {
+    if (!one.folded || one.offset || !view.stackRoom || front === null || lastFolded === null)
+      return false;
+    const top = snap((bottom ?? 0) + (after === "lane" ? LANE_GAP : FOLDED_GAP));
+    return top + one.box.height + FOLDED_GAP * 2 + SIZE.more.height > front + view.stackRoom;
+  };
+  const collapse = (one: (typeof own)[number]) => {
+    hiding = runFrom.get(one) ?? 1;
+    stackMore(lastFolded!, hiding);
+  };
+
+  const lay = (one: (typeof own)[number]) => {
+    const stacked = one.folded && !one.offset;
+    if (stacked && hiding === 0 && overflows(one)) {
+      if (stackOpen) overflowed = true;
+      else collapse(one);
+    }
+    if (stacked && hiding > 0) {
+      hiding--;
+      return;
+    }
+    layLane(one);
+    if (!stacked) return;
+    lastFolded = one.key;
+    if (overflowed && (runFrom.get(one) ?? 1) === 1) {
+      overflowed = false;
+      stackMore(one.key, 0);
+    }
+  };
+
+  const layLane = ({
     key,
     lane,
     head,
@@ -1293,13 +1370,17 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
     if (!offset) {
       bottom = extent.y + extent.height;
       after = folded ? "folded" : "lane";
+      if (!folded || front === null) front = extent.y;
+      if (!folded) lastFolded = null;
     }
   };
   own.forEach(lay);
   days.forEach((day, index) => {
     const items = groups[index]!;
     if (!items.length) return;
-    if (day.key !== today) {
+    if (hiding === 0 && !stackOpen && overflows(items[0]!)) collapse(items[0]!);
+    const gone = hiding >= items.length && items.every((one) => one.folded && !one.offset);
+    if (day.key !== today && !gone) {
       const y: number = bottom === null ? 0 : snap(bottom + DAY_GAP);
       const x = AXIS - SIZE.day.width / 2;
       const box = { x, y, ...SIZE.day };

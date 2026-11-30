@@ -63,6 +63,60 @@ export function frameArrival(
   return { x: ARRIVAL.start - trunk.x * level, y: middle - trunk.y * level, zoom: level };
 }
 
+/** How near a desk opening on all it holds is seen from; further off, it opens on a part of it. */
+export const OPENING = { least: 0.6, air: 48 } as const;
+
+/** The zoom, up to 100%, that holds all of `content` in the band the chrome leaves. */
+export function fitZoom(content: Rect, room: Room, air: number = OPENING.air): number {
+  const width = Math.max(1, room.width - air * 2);
+  const height = Math.max(1, room.height - room.top - room.bottom - air * 2);
+  return Math.min(1, width / Math.max(1, content.width), height / Math.max(1, content.height));
+}
+
+/**
+ * All of `content` centred in the band the chrome leaves, as close as it
+ * fits up to 100% and never further than `least`. Where it still does not
+ * fit, its start stays in view.
+ */
+export function fitContent(
+  content: Rect,
+  room: Room,
+  least: number,
+  air: number = OPENING.air,
+): Viewport {
+  const zoom = Math.max(least, fitZoom(content, room, air));
+  const band = room.height - room.top - room.bottom;
+  const across = (room.width - content.width * zoom) / 2;
+  const down = (band - content.height * zoom) / 2;
+  return {
+    x: Math.max(air, across) - content.x * zoom,
+    y: room.top + Math.max(air, down) - content.y * zoom,
+    zoom,
+  };
+}
+
+/**
+ * Actual size, kept on what is seen: the point in the middle stays where it
+ * is while it lies on something, else the nearest box comes to the middle.
+ */
+export function actualSize(view: Viewport, room: Room, boxes: readonly Rect[]): Viewport {
+  const middle = { x: room.width / 2, y: (room.top + room.height - room.bottom) / 2 };
+  const at = { x: (middle.x - view.x) / view.zoom, y: (middle.y - view.y) / view.zoom };
+  let nearest: Rect | null = null;
+  let best = Infinity;
+  for (const box of boxes) {
+    const dx = Math.max(box.x - at.x, 0, at.x - box.x - box.width);
+    const dy = Math.max(box.y - at.y, 0, at.y - box.y - box.height);
+    const distance = dx * dx + dy * dy;
+    if (distance < best) {
+      best = distance;
+      nearest = box;
+    }
+  }
+  if (!nearest || best === 0) return { x: middle.x - at.x, y: middle.y - at.y, zoom: 1 };
+  return centreOn(nearest, room, 1);
+}
+
 /** The least pan that brings a rect into the room with `air` around it; null when it is in view. */
 export function reveal(rect: Rect, view: Viewport, room: Room, air = 48): Viewport | null {
   const left = rect.x * view.zoom + view.x;

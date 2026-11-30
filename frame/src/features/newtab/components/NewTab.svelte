@@ -31,9 +31,12 @@
     onaccount,
     ontasks,
     ontime,
+    away = false,
   }: {
     /** The field that hangs in the notch. */
     search: Snippet;
+    /** Another field stands over the window, so this one steps back. */
+    away?: boolean;
     /** Opens this page's settings. */
     oncustomize?: () => void;
     /** Opens the account in Settings, or straight onto buying credits. */
@@ -299,7 +302,7 @@
     style:height={`${page.notch.height}px`}
   ></div>
 
-  <div class="field" style:width={`${fieldWidth}px`}>
+  <div class="field" data-away={away || undefined} inert={away} style:width={`${fieldWidth}px`}>
     <div class="row" bind:clientHeight={fieldHeight}>{@render search()}</div>
   </div>
 
@@ -437,6 +440,26 @@
     inset-inline: 0;
     display: flex;
     margin-inline: auto;
+    transition:
+      opacity var(--motion-fast) var(--ease-out),
+      transform var(--motion-fast) var(--ease-out);
+  }
+
+  /* While the launcher's own line is open over the window, this field steps
+     back: one field on screen at a time. */
+  .field[data-away] {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .field {
+      transition: none;
+    }
+
+    .field[data-away] {
+      transform: none;
+    }
   }
 
   .row {

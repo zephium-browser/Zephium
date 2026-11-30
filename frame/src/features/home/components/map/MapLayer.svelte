@@ -3,10 +3,12 @@
   import type { IconRef } from "$shared/ipc/bindings";
   import type { MapHost } from "../../lib/map/host.svelte";
   import { cardId } from "../../lib/map/layout";
-  import { placeCard } from "../../lib/map/place";
+  import { clearRoom, placeCard } from "../../lib/map/place";
   import { MAP } from "../../lib/map/size";
   import DestinationCard from "./DestinationCard.svelte";
   const loadLook = () => import("./QuickLook.svelte");
+  const OVER = "[data-desk-foot], .browser-sidebar";
+  const TYPING = "input, textarea, select, button, a, [contenteditable], [role='dialog']";
 
   let {
     host,
@@ -38,17 +40,21 @@
     room: DOMRect;
     layer: DOMRect;
   } | null>(null);
-  /** The room less what stands at the desk's foot: its tools, the island. */
-  function clearOfFoot(room: DOMRect): DOMRect {
-    let bottom = room.bottom;
-    for (const foot of document.querySelectorAll<HTMLElement>("[data-desk-foot]")) {
-      const at = foot.getBoundingClientRect();
-      if (at.height <= 0 || at.top >= bottom || at.top <= room.top + room.height / 2) continue;
-      if (at.right <= room.left || at.left >= room.right) continue;
-      bottom = at.top;
-    }
-    return new DOMRect(room.left, room.top, room.width, Math.max(0, bottom - room.top));
+  /** The room less what stands over the desk: its tools and island at the foot, the left side. */
+  function clear(room: DOMRect): DOMRect {
+    const over = [...document.querySelectorAll<HTMLElement>(OVER)].map((one) =>
+      one.getBoundingClientRect(),
+    );
+    const { x, y, width, height } = clearRoom(room, over);
+    return new DOMRect(x, y, width, height);
   }
+  // The quick look stands clear of the same things, measured as it opens.
+  let lookRoom = $state.raw<DOMRect | null>(null);
+  $effect(() => {
+    const open = host.look;
+    const room = bounds;
+    untrack(() => (lookRoom = open && room ? clear(room) : null));
+  });
   $effect(() => {
     const shown = card;
     untrack(() => {
@@ -66,7 +72,7 @@
         key,
         node: node.getBoundingClientRect(),
         others,
-        room: clearOfFoot(room ?? bounds),
+        room: clear(room ?? bounds),
         layer: layer.getBoundingClientRect(),
       };
     });
@@ -102,9 +108,23 @@
     return () => window.removeEventListener("pointermove", follow);
   });
 
+  // Space looks at the destination the pointer rests on, as its card says; a focused one takes its own key.
+  function space(event: KeyboardEvent) {
+    if (event.key !== " " || event.defaultPrevented || event.repeat || event.isComposing) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || host.look) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(TYPING)) return;
+    const aimed = host.aimed();
+    if (!aimed || !host.find(aimed.search, aimed.id)) return;
+    event.preventDefault();
+    host.toggleLook(aimed.search, aimed.id);
+  }
+
   let look = $derived(host.look ? host.find(host.look.search, host.look.id) : null);
   let reading = $derived(look ? host.domain.reading(look.map.id, look.destination.id) : null);
 </script>
+
+<svelte:window onkeydown={space} />
 
 <div class="map-layer" bind:this={cardElement}>
   {#if found && place}
@@ -124,14 +144,14 @@
     {/key}
   {/if}
 </div>
-{#if look && bounds}
+{#if look && lookRoom}
   {#await loadLook() then { default: QuickLook }}
     <QuickLook
       {host}
       search={look.map}
       destination={look.destination}
       {reading}
-      {bounds}
+      bounds={lookRoom}
       {behind}
       {icon}
     />

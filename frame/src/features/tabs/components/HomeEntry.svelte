@@ -12,7 +12,10 @@
   const kept = $derived(desks.available && tabs.profile()?.kind !== "incognito");
   const name = $derived(
     kept
-      ? deskLabel(desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()))
+      ? deskLabel(
+          desks.frontCard(tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()),
+          tabs.activeSpace()?.name,
+        )
       : m.desk_name(),
   );
 
