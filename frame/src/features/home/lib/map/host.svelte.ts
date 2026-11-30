@@ -255,6 +255,13 @@ export class MapHost {
     }
   }
 
+  /** A newer search arrived: every open map not in the person's hand folds under it. */
+  foldUnder(newest: string, front: string | null) {
+    for (const entry of this.ports.entries())
+      if (entry.kind === "map" && entry.id !== newest && !this.held(entry.id, front))
+        this.fold(entry.id);
+  }
+
   /** Folds a map: its nodes contract first, then it stands as a chip. */
   fold(search: string) {
     if (this.folded.has(search) || this.folding.has(search)) return;

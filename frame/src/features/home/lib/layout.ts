@@ -788,10 +788,17 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   let overflowed = false;
   const stackOpen = view.expanded.has(FOLDED_STACK);
 
-  const item = (key: string, lane: Lane, folded: boolean, thing: DeskThing | undefined) => {
+  const item = (
+    key: string,
+    lane: Lane,
+    folded: boolean,
+    thing: DeskThing | undefined,
+    map = false,
+  ) => {
     const head = lane.nodes[0]!;
     const box = bounds(lane.nodes.map((node) => node.box))!;
-    const placement = thing && view.placement?.(thing);
+    // A folded map stands in the column; its placement is where it returns once unfolded.
+    const placement = thing && !(folded && map) ? view.placement?.(thing) : undefined;
     const offset = placement && { x: placement.x - head.box.x, y: placement.y - head.box.y };
     return { key, lane, head, box, thing, placement, offset, folded };
   };
@@ -810,7 +817,9 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
           : { search: entry.id };
       const lane = laidEntry(entry, 0, day.key, view);
       // A map waits for its host before it takes any room.
-      return lane.nodes.length ? [item(entry.id, lane, isFolded(entry, view), thing)] : [];
+      return lane.nodes.length
+        ? [item(entry.id, lane, isFolded(entry, view), thing, entry.kind === "map")]
+        : [];
     }),
   );
   const placed = [own, ...groups].flatMap((items) =>
