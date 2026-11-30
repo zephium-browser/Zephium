@@ -349,9 +349,12 @@ impl NetworkObserver {
         }
     }
 
-    fn quiet(&self, view: &WKWebView) -> bool {
+    fn quiet(&self) -> bool {
+        let Some(view) = self.ivars().view.load() else {
+            return false;
+        };
         // SAFETY: the matched live view supports this BOOL getter, checked at registration.
-        let busy: bool = unsafe { msg_send![view, _networkRequestsInProgress] };
+        let busy: bool = unsafe { msg_send![&*view, _networkRequestsInProgress] };
         !busy && self.ivars().changed.get().elapsed() >= std::time::Duration::from_millis(150)
     }
 }
@@ -906,6 +909,59 @@ impl SemanticRuntimeChannelState {
 
     fn on_result(&mut self, bytes: &[u8], reply: ReplyBlock) -> ChannelActions {
         #[cfg(feature = "native-agentic-semantic-probe")]
+        if matches!(self.pending, Some(PendingInvocation::Action { .. })) {
+            let (witness, payload) = program_probe::normalize_form_result(bytes);
+            if let Some(bits) = witness {
+                return self.settle_result(bytes, Some((bits, payload)), reply);
+            }
+        }
+        self.settle_result(bytes, None, reply)
+    }
+
+    fn settle_result(
+        &mut self,
+        bytes: &[u8],
+        form: Option<(u16, &[u8])>,
+        reply: ReplyBlock,
+    ) -> ChannelActions {
+        let payload = form.map_or(bytes, |(_, payload)| payload);
+        let until = match &self.pending {
+            Some(PendingInvocation::Action { quiet_until, .. })
+                if self.awaiting_result && self.phase == DocumentPhase::Ready =>
+            {
+                *quiet_until
+            }
+            _ => None,
+        };
+        if let Some(until) = until.filter(|until| {
+            payload.starts_with(b"{")
+                && (std::time::Instant::now() >= *until
+                    || !self
+                        .network
+                        .as_ref()
+                        .is_some_and(|observer| observer.quiet()))
+        }) {
+            let left = until
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis();
+            if left > 150 {
+                return ChannelActions {
+                    first_reply: Some(ReplyAction::success(reply, format!("J1:{left}"))),
+                    ..Default::default()
+                };
+            }
+            return self.complete_result(b"E2:applied_unverified_postcondition", None, reply);
+        }
+        self.complete_result(bytes, form, reply)
+    }
+
+    fn complete_result(
+        &mut self,
+        bytes: &[u8],
+        form: Option<(u16, &[u8])>,
+        reply: ReplyBlock,
+    ) -> ChannelActions {
+        #[cfg(feature = "native-agentic-semantic-probe")]
         if self
             .prepared_fill
             .as_ref()
@@ -1052,15 +1108,14 @@ impl SemanticRuntimeChannelState {
             } => {
                 #[cfg(feature = "native-agentic-semantic-probe")]
                 let bytes = program_probe::normalize_diagnostic(bytes);
-                #[cfg(feature = "native-agentic-semantic-probe")]
-                let (form_witness, bytes) = program_probe::normalize_form_result(bytes);
+                let bytes = form.map_or(bytes, |(_, payload)| payload);
                 let outcome = invocation
                     .decode_result(bytes)
                     .map_err(AgentSemanticActionRuntimeFailure::Result);
                 #[cfg(feature = "native-agentic-semantic-probe")]
                 {
                     self.form_receipt = if outcome.is_ok() && self.form_receipt.is_none() {
-                        form_witness.map(|bits| (invocation.attempt(), bits))
+                        form.map(|(bits, _)| (invocation.attempt(), bits))
                     } else {
                         None
                     };
@@ -1071,7 +1126,9 @@ impl SemanticRuntimeChannelState {
                         SemanticActionRuntimeResultError::Runtime(
                             fault
                         )
-                    )) if matches!(super::semantic_action::map_runtime_fault(*fault), zephium_agentic::SemanticActionNativeFailure::AppliedUnverified | zephium_agentic::SemanticActionNativeFailure::FillValueMismatch)
+                    )) if super::semantic_action::map_runtime_fault(*fault)
+                        == zephium_agentic::SemanticActionNativeFailure::AppliedUnverified
+                        || *fault == zephium_agentic::SemanticActionRuntimeFault::FillValueMismatch
                 )
                 .then_some(invocation.attempt());
                 #[cfg(feature = "native-agentic-semantic-probe")]
@@ -1801,55 +1858,7 @@ define_class!(
                 return;
             }
             let body = body.to_string();
-            let until =
-                ivars
-                    .channel
-                    .state
-                    .try_borrow()
-                    .ok()
-                    .and_then(|state| match &state.pending {
-                        Some(PendingInvocation::Action { quiet_until, .. })
-                            if state.awaiting_result && state.phase == DocumentPhase::Ready =>
-                        {
-                            *quiet_until
-                        }
-                        _ => None,
-                    });
-            let success = body
-                .strip_prefix(SEMANTIC_RUNTIME_CHANNEL_RESULT_PREFIX)
-                .is_some_and(|payload| {
-                    let bytes = payload.as_bytes();
-                    #[cfg(feature = "native-agentic-semantic-probe")]
-                    let (_, bytes) = program_probe::normalize_form_result(bytes);
-                    bytes.starts_with(b"{")
-                });
-            if let Some(until) =
-                until.filter(|until| {
-                    success
-                        && (std::time::Instant::now() >= *until
-                            || !ivars.channel.state.borrow().network.as_ref().is_some_and(
-                                |observer| {
-                                    webview.as_ref().is_some_and(|view| observer.quiet(view))
-                                },
-                            ))
-                })
-            {
-                let left = until
-                    .saturating_duration_since(std::time::Instant::now())
-                    .as_millis();
-                if left > 150 {
-                    ivars.channel.execute(ChannelActions {
-                        first_reply: Some(ReplyAction::success(reply, format!("J1:{left}"))),
-                        ..Default::default()
-                    });
-                    return;
-                }
-                ivars
-                    .channel
-                    .receive("R1:E2:applied_unverified_postcondition", reply);
-            } else {
-                ivars.channel.receive(&body, reply);
-            }
+            ivars.channel.receive(&body, reply);
         }
     }
 );
