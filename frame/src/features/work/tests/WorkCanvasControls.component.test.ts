@@ -47,6 +47,40 @@ test("the zoom is a quiet level: it fits the view, and 1 goes back to actual siz
 });
 
 const draw = createRawSnippet(() => ({ render: () => "<div></div>" }));
+
+test("whole-desk Fit follows a card that moves as saved blocks load, then settles", async () => {
+  await page.viewport(1200, 800);
+  const viewport = { x: 0, y: 0, zoom: 1 };
+  const positions = { request: { x: 0, y: 0 }, answer: { x: 420, y: 100 } };
+  const items = [note("request", "Request"), note("answer", "Answer")];
+  let saved: typeof viewport | undefined;
+  const screen = await render(WorkCanvas, {
+    items,
+    links: [],
+    deskLayout: true,
+    initialView: { positions, viewport },
+    authoritative: new Set(["request", "answer"]),
+    oninspect: () => {},
+    oncamerasettle: (view, persist) => {
+      if (persist) saved = view;
+    },
+  });
+  screen.container.style.height = "600px";
+  await screen.getByRole("button", { name: "Fit view" }).click();
+  await screen.rerender({
+    initialView: { positions: { ...positions, answer: { x: 420, y: 1800 } }, viewport },
+  });
+  await expect.poll(() => saved?.zoom ?? 1).toBeLessThan(1);
+  const host = screen.container.getBoundingClientRect();
+  for (const id of ["request", "answer"]) {
+    const card = screen.container.querySelector(`.svelte-flow__node[data-id="${id}"]`)!;
+    const rect = card.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(host.top);
+    expect(rect.bottom).toBeLessThanOrEqual(host.bottom);
+  }
+  await screen.unmount();
+});
+
 const group = (id: string, height: number, open: boolean) => ({
   id,
   label: id,
@@ -124,5 +158,43 @@ test("a chip opened into its map is framed like a map arriving", async () => {
   await expect.poll(() => Math.round(node().left - host.left)).toBe(48);
   await expect.poll(() => Math.round(node().top + 240 - host.top)).toBe((48 + 800 - 24) / 2);
   document.documentElement.dataset.reduceMotion = "false";
+  await screen.unmount();
+});
+
+test("a search requested before its group arrives cannot replay over a later pan", async () => {
+  await page.viewport(1000, 700);
+  let api: { revealSearch: (id: string) => boolean } | undefined;
+  let camera = { x: 32, y: 64, zoom: 1 };
+  let saved = false;
+  const first = searchItem("first", 48, false);
+  const screen = await render(WorkCanvas, {
+    items: [first],
+    links: [],
+    deskLayout: true,
+    authoritative: new Set<string>(),
+    initialView: {
+      positions: { first: { x: 0, y: 0 }, later: { x: 900, y: 1800 } },
+      viewport: camera,
+    },
+    oninspect: () => {},
+    expose: (value) => (api = value),
+    onviewport: (view) => (camera = view),
+    oncamerasettle: (_, persist) => {
+      if (persist) saved = true;
+    },
+  });
+  screen.container.style.height = "600px";
+  await expect.poll(() => screen.container.querySelector(".svelte-flow__pane")).not.toBeNull();
+  expect(api!.revealSearch("later")).toBe(true);
+  screen.container
+    .querySelector(".svelte-flow__pane")!
+    .dispatchEvent(
+      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 20, deltaY: 44 }),
+    );
+  await expect.poll(() => saved).toBe(true);
+  expect(camera).toEqual({ x: 12, y: 20, zoom: 1 });
+  await screen.rerender({ items: [first, searchItem("later", 480, true)] });
+  await expect.poll(() => screen.container.querySelector('[data-id="later"]')).not.toBeNull();
+  expect(camera).toEqual({ x: 12, y: 20, zoom: 1 });
   await screen.unmount();
 });

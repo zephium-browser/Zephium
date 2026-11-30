@@ -46,13 +46,25 @@
   $effect(() => {
     if (!session || surface.returnPending()) return;
     untrack(() => void session.start(m.work_env_default_title()));
-    return () => session.stopObserving();
+    return () => {
+      const view = leaving;
+      const saved = session.viewDraft?.view ?? session.snapshot?.view;
+      if (view && saved)
+        session.checkpoint({
+          ...saved,
+          x: Math.round(view.x),
+          y: Math.round(view.y),
+          zoom_milli: Math.round(view.zoom * 1000),
+        });
+      leaving = null;
+      session.stopObserving();
+    };
   });
   let focus = $state<(id: string) => void>();
   let camera = $state.raw<Viewport | null>(null);
-  function viewed(view: Viewport) {
+  let leaving: Viewport | null = null;
+  function rested(view: Viewport) {
     if (camera?.x !== view.x || camera.y !== view.y || camera.zoom !== view.zoom) camera = view;
-    stage.onviewport(view);
   }
 </script>
 
@@ -94,7 +106,11 @@
                 {firstSearch}
                 revealSearch={search.centre}
                 insetTop={stage.top}
-                onviewport={viewed}
+                onviewrest={rested}
+                onviewport={(view, local) => {
+                  leaving = local ? view : null;
+                  stage.onviewport(view);
+                }}
                 onwork={stage.onwork}
                 onenteragent={() => onfield(true)}
                 {oncomposer}

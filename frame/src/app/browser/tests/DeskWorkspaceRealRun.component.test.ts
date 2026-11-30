@@ -468,7 +468,7 @@ test("selecting a request or answer deliberately targets its objective", async (
   await expect
     .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
     .toBeVisible();
-  await screen.getByRole("button", { name: "Fit view", exact: true }).click();
+  emitNativeEvent("uiCommand", "desk.fit");
   await screen.getByText(earlierRequest, { exact: true }).click();
   const field = await switchToAgent(screen);
   await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
@@ -493,26 +493,11 @@ test("selecting a request or answer deliberately targets its objective", async (
   await screen.unmount();
 });
 
-test("legacy desk cards open framed on the latest run and fit, readable and apart, with the whole desk in view", async () => {
+test("legacy desks restore their saved camera and Fit keeps every card in view", async () => {
   await page.viewport(1440, 900);
   const { screen } = await setup();
-  const zoom = screen.getByRole("button", { name: "Fit view", exact: true });
-  const level = () => Number(/^(\d+)%$/u.exec(zoom.element().textContent ?? "")?.[1]);
-  // More than fits at a readable level: the desk opens on its latest run, near actual size.
-  await expect
-    .poll(
-      () => {
-        const canvas = canvasBounds(screen.container);
-        return ["request:schedule-request:schedule-run-2", "old-follow-up-answer"].every((id) =>
-          inside(card(screen.container, id), canvas),
-        );
-      },
-      { timeout: 10_000 },
-    )
-    .toBe(true);
-  const opened = level();
-  expect(opened).toBeGreaterThanOrEqual(50);
-  expect(opened).toBeLessThanOrEqual(100);
+  const level = () => screen.container.querySelector("[data-work-zoom-slot] button")?.textContent;
+  await expect.poll(level).toBe(`${desk.view.zoom_milli / 10}%`);
   await expect.element(screen.getByText(noteTitle, { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Sample references", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Sample A", exact: true })).toBeVisible();
@@ -562,11 +547,8 @@ test("legacy desk cards open framed on the latest run and fit, readable and apar
     const canvas = canvasBounds(screen.container);
     return drawn.filter((id) => !inside(card(screen.container, id), canvas));
   };
-  await zoom.click();
+  emitNativeEvent("uiCommand", "desk.fit");
   await expect.poll(allInside).toEqual([]);
-  // The whole desk in view is further out than it opened, never past the canvas's least zoom.
-  expect(level()).toBeLessThan(opened);
-  expect(level()).toBeGreaterThanOrEqual(20);
   const checklist = card(screen.container, "sample-checklist");
   const item = checklist?.querySelector<HTMLInputElement>("input[data-item]");
   const add = checklist?.querySelector<HTMLInputElement>("input[placeholder]");
@@ -576,7 +558,7 @@ test("legacy desk cards open framed on the latest run and fit, readable and apar
   expect(card(screen.container, "first-note")?.offsetWidth).toBeGreaterThanOrEqual(300);
   for (const width of [780, 1440]) {
     await page.viewport(width, 900);
-    await zoom.click();
+    emitNativeEvent("uiCommand", "desk.fit");
     await expect.poll(allInside).toEqual([]);
     for (const theme of ["light", "dark"]) {
       document.documentElement.dataset.theme = theme;
