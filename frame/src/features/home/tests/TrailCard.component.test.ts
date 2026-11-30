@@ -85,7 +85,7 @@ function states(): ThreadView[] {
     thread("bare", "how tides work", {
       pages: [],
       finding: "NOAA · Tides and water levels",
-      results: resultsPicture("tides", "how tides work", [
+      results: resultsPicture("tides", "bing", "how tides work", [
         { title: "Tides and water levels", host: "oceanservice.noaa.gov" },
         { title: "Tide", host: "en.wikipedia.org" },
       ]),

@@ -548,7 +548,9 @@ impl Host {
                 body,
                 first_layer: matches!(
                     event.change,
-                    MapChange::FirstLayer { .. } | MapChange::Destinations { .. }
+                    MapChange::FirstLayer { .. }
+                        | MapChange::Destinations { .. }
+                        | MapChange::End { .. }
                 ),
             })));
         }
@@ -629,6 +631,65 @@ pub(crate) fn map_kind(query: &str) -> Result<MapKind, MapRefusal> {
 /// The shell's port onto the host.
 pub(crate) struct HostPort(pub(crate) Arc<Host>);
 
+impl Host {
+    fn moment_reader(
+        &self,
+        reader: &zephium_public_fetch::PublicReader,
+        profile: ProfileId,
+        search: SearchId,
+        private: bool,
+    ) -> PublicIo {
+        let session = reader.session();
+        let session = if private {
+            session
+        } else {
+            use zephium_core::work::threads::{ContactKind, MomentContact, LEDGER_LIMIT};
+            let dispatch = self.dispatch.clone();
+            let seen = std::sync::Mutex::new(std::collections::BTreeSet::new());
+            session.observe_contacts(move |url, request| {
+                let kind = if request.expect == zephium_public_fetch::Expect::Raster
+                    && request.max_bytes == zephium_map_driver::media::MAX_ICON_BYTES
+                {
+                    if matches!(
+                        request.url.host_str(),
+                        Some("icons.duckduckgo.com" | "imgs.search.brave.com")
+                    ) {
+                        ContactKind::EngineIcon
+                    } else {
+                        ContactKind::FallbackIcon
+                    }
+                } else {
+                    ContactKind::CookielessRead
+                };
+                let Some(contact) = MomentContact::from_url(url, kind) else {
+                    return;
+                };
+                let mut seen = seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let key = (contact.host.clone(), kind as u8);
+                if seen.len() < LEDGER_LIMIT
+                    && !seen.contains(&key)
+                    && dispatch(Command::Home(Box::new(HomeCommand::MomentContact {
+                        profile,
+                        moment: search.to_string(),
+                        contact,
+                    })))
+                {
+                    seen.insert(key);
+                }
+            })
+        };
+        PublicIo::from_session(session)
+    }
+    fn map_reader(&self, map: MapId) -> Option<PublicIo> {
+        let reader = self.reader.as_ref()?;
+        let maps = self.maps();
+        let live = maps.get(&map)?;
+        Some(self.moment_reader(reader, live.profile, live.search, live.private))
+    }
+}
+
 impl HomeMaps for HostPort {
     fn start(&self, start: MapStart) -> Result<ShellMapKind, MapRefusal> {
         let kind = map_kind(&start.query)?;
@@ -640,7 +701,11 @@ impl HomeMaps for HostPort {
             return Err(MapRefusal::Busy);
         }
         let ledger = Arc::new(Ledger::default());
-        let public = Arc::new(PublicIo::new(reader));
+        let public =
+            Arc::new(
+                self.0
+                    .moment_reader(reader, start.profile, start.search, start.private),
+            );
         let memory = self.0.memo(start.profile);
         let memo: Arc<dyn zephium_map_driver::Memo> =
             match self.0.store.get().filter(|_| !start.private) {
@@ -1410,7 +1475,7 @@ fn decode_desk_intent(
         .get("kind")
         .and_then(serde_json::Value::as_str)
         .ok_or(WorkError::Invalid)?;
-    if kind != "keep_destination" && kind.len() > MAX_KIND_BYTES {
+    if !matches!(kind, "keep_destination" | "thread_move_moment") && kind.len() > MAX_KIND_BYTES {
         return Err(WorkError::Capacity);
     }
     for (name, field) in fields {
@@ -1423,6 +1488,16 @@ fn decode_desk_intent(
                 }
                 continue;
             }
+            "pinned" if kind == "page_pin" && field.is_boolean() => continue,
+            "moment" | "after"
+                if (name == "moment" || kind == "desk_threads")
+                    && field
+                        .as_str()
+                        .is_some_and(zephium_core::work::threads::valid_moment) =>
+            {
+                continue
+            }
+            "thread" if kind == "thread_move_moment" => ID_BYTES,
             "limit" if field.is_u64() => continue,
             "changes" if kind == "place" => {
                 validate_desk_batch(field, true)?;
@@ -1492,6 +1567,11 @@ fn decode_desk_intent(
     let mut intent = Intent::deserialize(value).map_err(|_| WorkError::Invalid)?;
     match &mut intent {
         Intent::List { limit, .. } => validate_environment_list_limit(*limit)?,
+        Intent::DeskThreads { after, limit, .. }
+            if !zephium_core::work::threads::valid_thread_page(after.as_deref(), *limit) =>
+        {
+            return Err(WorkError::Invalid);
+        }
         Intent::HeldList { limit, .. } => validate_held_desk_limit(*limit)?,
         Intent::Find { query, limit } => validate_desk_find(query, *limit)?,
         Intent::Create { title } | Intent::Rename { title, .. }
@@ -1572,7 +1652,28 @@ pub(crate) async fn desk_call(
             error: WorkFailureV1::Unavailable,
         };
     }
-    let response = dispatch_desk_call(&app, intent.decoded).await;
+    let mut response = dispatch_desk_call(&app, intent.decoded).await;
+    if let DeskResponseV1::Threads { view } = &mut response {
+        for page in view
+            .threads
+            .iter_mut()
+            .flat_map(|t| &mut t.moments)
+            .flat_map(|m| &mut m.pages)
+        {
+            page.frame_ref = page
+                .frame_ref
+                .take()
+                .and_then(|name| zephium_core::work::desk::DeskPictureName::parse(&name))
+                .map(|name| {
+                    super::media::desk_picture_url(
+                        view.profile,
+                        view.desk,
+                        &name,
+                        page.frame_revision,
+                    )
+                });
+        }
+    }
     if let (true, DeskResponseV1::Error { error }) = (intent.canvas_write, &response) {
         write_diagnostic(format_args!("desk: canvas write refused: {error:?}"));
     }

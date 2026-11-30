@@ -41,6 +41,7 @@ impl Shell {
     }
 
     pub(super) fn desk_agent_changed(&mut self, scope: DeskAgentScope, desk: WorkEnvironmentId) {
+        self.home_changed(scope.profile, scope.space);
         if self
             .home
             .desks
@@ -177,6 +178,7 @@ impl Shell {
                 Ok(DeskAgentResult::Artifact(data))
             }
             Intent::Ask {
+                source_moment,
                 command,
                 text,
                 context,
@@ -184,6 +186,9 @@ impl Shell {
                 ..
             } => {
                 validate_desk_agent_text(&text)?;
+                if let Some(source) = source_moment.as_deref() {
+                    self.desk_validate_source(profile, desk, source)?;
+                }
                 validate_desk_agent_context(&context)?;
                 if let Some(request) = about {
                     let record = self.desk_agent_record(scope, desk, request)?;
@@ -208,6 +213,7 @@ impl Shell {
                     scope,
                     desk,
                     DeskAgentCreate {
+                        source_moment,
                         command,
                         text,
                         context,
@@ -237,6 +243,7 @@ impl Shell {
                     desk,
                     DeskAgentCreate {
                         command,
+                        source_moment: Some(request.to_string()),
                         text: record.work.work.objective,
                         context: record.context,
                         about: Some(request),
@@ -642,6 +649,8 @@ impl Shell {
             DeskCall::PageSave {
                 environment: desk,
                 page: DeskPage {
+                    pinned: false,
+                    scroll: 0,
                     id,
                     search: None,
                     parent: None,

@@ -12,6 +12,33 @@ use zephium_core::work::{
 #[derive(Clone, Debug, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeskIntentV1 {
+    DeskThreads {
+        desk: WorkEnvironmentId,
+        after: Option<String>,
+        limit: u16,
+    },
+    ThreadMoveMoment {
+        desk: WorkEnvironmentId,
+        moment: String,
+        thread: zephium_core::work::ThreadId,
+    },
+    ThreadSplit {
+        desk: WorkEnvironmentId,
+        moment: String,
+    },
+    PagePin {
+        desk: WorkEnvironmentId,
+        page: DeskPageId,
+        pinned: bool,
+    },
+    PageRestore {
+        desk: WorkEnvironmentId,
+        page: DeskPageId,
+    },
+    MomentLedger {
+        desk: WorkEnvironmentId,
+        moment: String,
+    },
     List {
         after: Option<WorkEnvironmentId>,
         limit: u16,
@@ -89,6 +116,12 @@ pub enum DeskIntentV1 {
 #[derive(Clone, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeskResponseV1 {
+    Threads {
+        view: zephium_core::work::threads::DeskThreads,
+    },
+    MomentLedger {
+        contacts: Vec<zephium_core::work::threads::MomentContact>,
+    },
     Listed {
         desks: Vec<WorkEnvironmentSummary>,
         next: Option<WorkEnvironmentId>,

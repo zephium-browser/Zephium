@@ -135,6 +135,12 @@ export function refusalWords(refusal: AutomationRefusal): string {
       return m.automation_refused_approval();
     case "executor_unavailable":
       return m.automation_refused_executor();
+    case "model_refused":
+      return m.automation_refused_model();
+    case "time_limit":
+      return m.automation_refused_time_limit();
+    case "denied":
+      return m.automation_refused_denied();
     case "read_refused":
       return m.automation_refused_read();
     case "robots_denied":
@@ -154,6 +160,8 @@ export function statusWords(status: AutomationStatus): string {
       return m.automation_state_running();
     case "waiting_on_you":
       return m.automation_state_waiting();
+    case "cancelled":
+      return m.automation_run_cancelled();
     case "done":
       return m.automation_run_done();
     case "failed":

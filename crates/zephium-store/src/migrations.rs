@@ -30,6 +30,7 @@ const MAX_PROFILE_V49_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V46_SCHEMA_OBJECTS + 8;
 const MAX_PROFILE_V50_SCHEMA_OBJECTS: i64 = 271;
 const MAX_PROFILE_V51_SCHEMA_OBJECTS: i64 = 283;
 const MAX_PROFILE_V52_SCHEMA_OBJECTS: i64 = 294;
+const MAX_PROFILE_V54_SCHEMA_OBJECTS: i64 = 313;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -342,6 +343,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         50 => MAX_PROFILE_V50_SCHEMA_OBJECTS,
         51 => MAX_PROFILE_V51_SCHEMA_OBJECTS,
         52..=53 => MAX_PROFILE_V52_SCHEMA_OBJECTS,
+        54 => MAX_PROFILE_V54_SCHEMA_OBJECTS,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -2928,6 +2930,10 @@ pub static PROFILE: &[Migration] = &[
         version: 53,
         up: |tx| tx.execute_batch(include_str!("automation_grants_v53.sql")),
     },
+    Migration {
+        version: 54,
+        up: crate::hub::migrate_threads,
+    },
 ];
 
 fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -3132,6 +3138,7 @@ mod tests {
         (51, 0x2394cc5f9bfb26f4),
         (52, 0xf8825b94786417cf),
         (53, 0xe136d3246937a006),
+        (54, 0x8843829de89a0d02),
     ];
 
     #[test]
@@ -4867,7 +4874,7 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(53));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(54));
     }
 
     #[test]

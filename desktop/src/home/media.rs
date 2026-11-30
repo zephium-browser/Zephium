@@ -695,11 +695,10 @@ pub(crate) fn spawn(
             }
         }
         let io = media.io.clone().or_else(|| {
-            let reader = host
-                .reader
-                .as_ref()
-                .filter(|_| !requests.wanted.is_empty())?;
-            let public = Arc::new(zephium_map_driver::PublicIo::new(reader));
+            if requests.wanted.is_empty() {
+                return None;
+            }
+            let public = Arc::new(host.map_reader(map)?);
             Some(MediaIo::new(public.clone(), public))
         });
         for ask in job.fetch {

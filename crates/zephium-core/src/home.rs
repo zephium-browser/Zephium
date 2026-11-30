@@ -286,12 +286,23 @@ impl Searches {
     }
 
     /// The search with the same normalized text asked in the same space.
-    pub fn same(&self, profile: ProfileId, space: SpaceId, text: &str) -> Option<SearchId> {
+    pub fn same(
+        &self,
+        profile: ProfileId,
+        space: SpaceId,
+        engine: SearchEngine,
+        text: &str,
+    ) -> Option<SearchId> {
         let wanted = normalized(text);
         self.searches
             .iter()
             .rev()
-            .find(|s| s.profile == profile && s.space == space && normalized(&s.text) == wanted)
+            .find(|s| {
+                s.profile == profile
+                    && s.space == space
+                    && s.engine == engine
+                    && normalized(&s.text) == wanted
+            })
             .map(|s| s.id)
     }
 
@@ -507,14 +518,22 @@ mod tests {
         searches.record(search(2, profile, space, "figma"));
         searches.record(search(3, profile, other, "stripe pricing"));
         assert_eq!(
-            searches.same(profile, space, " stripe pricing "),
+            searches.same(profile, space, SearchEngine::DuckDuckGo, " stripe pricing "),
             Some(SearchId(1))
         );
         assert_eq!(
-            searches.same(profile, other, "STRIPE pricing"),
+            searches.same(profile, other, SearchEngine::DuckDuckGo, "STRIPE pricing"),
             Some(SearchId(3))
         );
-        assert_eq!(searches.same(ProfileId::generate(), space, "figma"), None);
+        assert_eq!(
+            searches.same(
+                ProfileId::generate(),
+                space,
+                SearchEngine::DuckDuckGo,
+                "figma"
+            ),
+            None
+        );
         assert!(searches.touch(SearchId(1), 50));
         let order: Vec<_> = searches.in_scope(profile, space).map(|s| s.id).collect();
         assert_eq!(order, [SearchId(2), SearchId(1)]);

@@ -69,7 +69,11 @@ fn decode(value: Option<&serde_json::Value>) -> Result<DeskAgentIntentV1, Refusa
                     || field.as_u64().is_some_and(|index| {
                         index < zephium_core::work::runtime::MAX_WORK_ASK_OPTIONS as u64
                     }) => {}
-            "about" | "choice" if field.is_null() => {}
+            "source_moment"
+                if field
+                    .as_str()
+                    .is_some_and(zephium_core::work::threads::valid_moment) => {}
+            "source_moment" | "about" | "choice" if field.is_null() => {}
             "kind" | "desk" | "command" | "request" | "about" | "ask" | "choice" | "visit"
             | "execution" | "artifact"
                 if field.as_str().is_some_and(|text| text.len() <= ID_BYTES) => {}

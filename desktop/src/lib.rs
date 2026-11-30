@@ -4766,6 +4766,10 @@ fn newtab_context_valid(context: &zephium_ipc::SearchContext) -> bool {
         })
         .and_then(|(id, _)| ItemId::parse(id))
         .is_some()
+        && context
+            .source_moment
+            .as_deref()
+            .is_none_or(zephium_core::work::threads::valid_moment)
         && bounded(&context.request_id, 64)
         && !context.request_id.is_empty()
         && bounded(&context.window_id, 64)

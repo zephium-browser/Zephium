@@ -581,6 +581,20 @@ impl Shell {
         asked: Option<Option<String>>,
         url: String,
     ) -> OperationDisposition {
+        if let Some(source) = context.source_moment.as_deref() {
+            let valid = self.is_home_tab(id)
+                && asked.as_ref().is_some_and(Option::is_some)
+                && self.windows.focused().is_some_and(|window| {
+                    self.selected_desk(window.profile, window.space)
+                        .is_some_and(|desk| {
+                            self.desk_validate_source(window.profile, desk, source)
+                                .is_ok()
+                        })
+                });
+            if !valid {
+                return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+            }
+        }
         if !self.is_home_tab(id) {
             return self.operation_navigate(id, url);
         }
@@ -595,7 +609,11 @@ impl Shell {
             OperationOutcome::Applied | OperationOutcome::Deferred
         ) {
             let saved = match &asked {
-                Some(Some(query)) => self.home_ran(id, super::home::HomeAsk::Search(query), &url),
+                Some(Some(query)) => self.home_ran(
+                    id,
+                    super::home::HomeAsk::Search(query, context.source_moment.as_deref()),
+                    &url,
+                ),
                 Some(None) => self.home_ran(id, super::home::HomeAsk::Address, &url),
                 None => Ok(()),
             };

@@ -1008,6 +1008,22 @@ impl NativeWorkComposition {
                 refusals.report("launch:not_attached");
                 WorkError::Unavailable
             })?;
+        if let (Some((_, address)), Some(plan)) = (page.as_ref(), resume_plan.as_ref()) {
+            if own_store_session && !plan.request.private_run {
+                use zephium_core::work::threads::{ContactKind, MomentContact};
+                let kind = if plan.results.is_some() {
+                    ContactKind::Engine
+                } else {
+                    ContactKind::CookielessRead
+                };
+                if let Some(contact) = ContextNavigationTarget::parse(address)
+                    .ok()
+                    .and_then(|target| MomentContact::from_url(target.as_url(), kind))
+                {
+                    attempt.record_moment_contact(contact);
+                }
+            }
+        }
         let guard = NativeGuard(view);
         let registration = page
             .as_ref()
@@ -2034,7 +2050,17 @@ impl NativeWorkComposition {
                     }
                     if let Some(request) = guard.0.take_public_asset() {
                         let bytes = bounded_public_record_fetch(
-                            public_record_image(self.public_routes.get(), request.url()),
+                            public_record_image(self.public_routes.get(), request.url(), |url| {
+                                if resume_plan.as_ref().is_some_and(|p| !p.request.private_run) {
+                                    use zephium_core::work::threads::{ContactKind, MomentContact};
+                                    if let Some(contact) = MomentContact::from_url(
+                                        url.as_url(),
+                                        ContactKind::CookielessRead,
+                                    ) {
+                                        attempt.record_moment_contact(contact);
+                                    }
+                                }
+                            }),
                             || {
                                 original_spec
                                     .clock
@@ -5106,9 +5132,15 @@ mod public_asset_retry_tests {
 async fn public_record_image(
     routes: Option<&zephium_agentic::public_asset::RouteSource>,
     url: &str,
+    contacted: impl FnOnce(&ContextNavigationTarget),
 ) -> Result<Vec<u8>, zephium_agentic::public_asset::PublicAssetError> {
     match routes {
-        Some(routes) => zephium_agentic::public_asset::fetch_public_record_image(routes, url).await,
+        Some(routes) => {
+            zephium_agentic::public_asset::fetch_public_record_image_observed(
+                routes, url, contacted,
+            )
+            .await
+        }
         None => Err(zephium_agentic::public_asset::PublicAssetError::RouteRefused),
     }
 }
@@ -5194,12 +5226,12 @@ mod public_record_fetch_stop_tests {
         use zephium_agentic::public_asset::{PublicAssetError, RouteSource};
         let url = "https://images.example.com/a.png";
         assert_eq!(
-            public_record_image(None, url).await,
+            public_record_image(None, url, |_| panic!("refused before dispatch")).await,
             Err(PublicAssetError::RouteRefused)
         );
         let routes = RouteSource::new(&tokio::runtime::Handle::current());
         assert_eq!(
-            public_record_image(Some(&routes), url).await,
+            public_record_image(Some(&routes), url, |_| panic!("refused before dispatch")).await,
             Err(PublicAssetError::RouteRefused)
         );
         routes.set_app_proxy(zephium_core::proxy::from_settings(
@@ -5207,7 +5239,7 @@ mod public_record_fetch_stop_tests {
             "proxy.example.com:3128",
         ));
         assert_eq!(
-            public_record_image(Some(&routes), url).await,
+            public_record_image(Some(&routes), url, |_| panic!("refused before dispatch")).await,
             Err(PublicAssetError::RouteRefused)
         );
     }

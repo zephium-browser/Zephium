@@ -382,6 +382,15 @@ impl Shell {
         if !self.item_in_focused_scope(id) || self.is_lone_new_tab(id) || self.home_stays(id) {
             return NativeWork::default();
         }
+        if self.capture_before_retire(id, super::tab_previews::AfterFrame::Close) {
+            let mut work = NativeWork::default();
+            work.scheduled = true;
+            return work;
+        }
+        self.close_now(id)
+    }
+
+    pub(super) fn close_now(&mut self, id: ItemId) -> NativeWork {
         // A stand-in New Tab leaves nothing worth reopening.
         let stand_in = self.is_new_tab_stand_in(id);
         let origin = self.home_origin(id);

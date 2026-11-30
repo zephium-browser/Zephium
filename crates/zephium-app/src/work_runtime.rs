@@ -1375,6 +1375,16 @@ impl WorkAttemptProbe {
     pub fn settle_page(&self, step: WorkStepId) {
         settle_page_frame(&self.pages, &self.page_wake, step);
     }
+    pub fn record_moment_contact(&self, contact: zephium_core::work::threads::MomentContact) {
+        let _ = self.handle.dispatch(crate::Command::Home(Box::new(
+            crate::home::HomeCommand::MomentContact {
+                profile: self.profile,
+                moment: self.work.to_string(),
+                contact,
+            },
+        )));
+    }
+
     pub fn record_activity(&self, activity: zephium_ipc::work::WorkActivityV1) {
         if let Ok(mut signal) = self.progress.lock() {
             *signal = Some(zephium_ipc::work::WorkSignalV1 {

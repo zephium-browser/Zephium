@@ -539,6 +539,18 @@ impl Engine for FakeEngine {
     ) {
         self.site_permissions(profile, done);
     }
+    fn restore_map_scroll(
+        &self,
+        id: ItemId,
+        _url: String,
+        navigation: NavigationPresentationId,
+        scroll: i32,
+    ) {
+        self.log(format!(
+            "restore-scroll {id} {} {scroll}",
+            navigation.into_raw()
+        ));
+    }
     fn capture_tab_preview(
         &self,
         target: zephium_core::ports::engine::TabPreviewTarget,

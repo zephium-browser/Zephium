@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use zephium_core::work::threads::ThreadAction;
 
 use zephium_core::home::{clipped, MapId, Origin, Page, PageRow, Search, SearchId, SearchKind};
 use zephium_core::windows::Window;
@@ -34,6 +35,7 @@ const PENDING_MAP_BODY: &str = r#"{"v":1,"pending":true}"#;
 
 #[derive(Default, PartialEq, Eq)]
 struct VerifiedDesks {
+    map_tabs: HashMap<ItemId, bool>,
     names: HashMap<WorkEnvironmentId, String>,
     tabs: HashMap<ItemId, TabDesk>,
     listed: HashSet<(SpaceId, WorkEnvironmentId)>,
@@ -70,6 +72,7 @@ pub(super) struct Desks {
     failed: HashSet<SearchId>,
     unsaved: HashSet<SearchId>,
     agents: AgentChanges,
+    pub(super) scroll_restore: HashMap<ItemId, (String, i32)>,
 }
 
 impl Shell {
@@ -630,6 +633,7 @@ impl Shell {
             return;
         };
         let roster = VerifiedDesks {
+            map_tabs: claims.map_tabs.into_iter().collect(),
             names: claims.names.into_iter().collect(),
             tabs: claims.agreements.into_iter().collect(),
             listed: claims.listed.into_iter().collect(),
@@ -960,7 +964,13 @@ impl Shell {
     pub(super) fn desk_intent(&mut self, intent: DeskIntentV1) -> DeskResponseV1 {
         use DeskIntentV1 as Intent;
         let canvas = match &intent {
-            Intent::Place { desk, .. }
+            Intent::DeskThreads { desk, .. }
+            | Intent::ThreadMoveMoment { desk, .. }
+            | Intent::ThreadSplit { desk, .. }
+            | Intent::PagePin { desk, .. }
+            | Intent::PageRestore { desk, .. }
+            | Intent::MomentLedger { desk, .. }
+            | Intent::Place { desk, .. }
             | Intent::Tidy { desk, .. }
             | Intent::Add { desk, .. }
             | Intent::Remove { desk, .. } => Some(*desk),
@@ -1265,6 +1275,8 @@ impl Shell {
                 if !contents.pages.iter().any(|p| p.id == page_id) {
                     let now = super::tabs::unix_millis().unwrap_or(0);
                     let page = DeskPage {
+                        pinned: false,
+                        scroll: 0,
                         id: page_id,
                         search: None,
                         parent: None,
@@ -1349,7 +1361,121 @@ impl Shell {
                 self.home_changed(profile, space);
                 Ok(Response::Applied)
             }
-            Intent::OpenPage { desk, page } => self.desk_open_page(profile, space, desk, page),
+            Intent::DeskThreads { desk, after, limit } => {
+                self.desk_thread_intent(profile, space, desk, ThreadAction::List { after, limit })
+            }
+            Intent::ThreadMoveMoment {
+                desk,
+                moment,
+                thread,
+            } => {
+                self.desk_thread_intent(profile, space, desk, ThreadAction::Move { moment, thread })
+            }
+            Intent::ThreadSplit { desk, moment } => {
+                self.desk_thread_intent(profile, space, desk, ThreadAction::Split { moment })
+            }
+            Intent::MomentLedger { desk, moment } => {
+                self.desk_thread_intent(profile, space, desk, ThreadAction::Ledger { moment })
+            }
+            Intent::PagePin { desk, page, pinned } => {
+                self.desk_thread_intent(profile, space, desk, ThreadAction::Pin { page, pinned })
+            }
+            Intent::PageRestore { desk, page } | Intent::OpenPage { desk, page } => {
+                self.desk_open_page(profile, space, desk, page)
+            }
+        }
+    }
+
+    pub(super) fn record_moment_contact(
+        &mut self,
+        profile: ProfileId,
+        moment: String,
+        contact: zephium_core::work::threads::MomentContact,
+    ) {
+        if !self.incognito_profile(profile) && !self.profile_deletion_quarantines(profile) {
+            let _ = self.desk_call(profile, DeskCall::RecordContact { moment, contact });
+        }
+    }
+
+    pub(super) fn desk_contact(
+        &mut self,
+        search: SearchId,
+        contact: zephium_core::work::threads::MomentContact,
+    ) {
+        if let Some(record) = self.home.searches.get(search) {
+            self.record_moment_contact(record.profile, search.to_string(), contact);
+        }
+    }
+
+    pub(super) fn desk_validate_source(
+        &self,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+        moment: &str,
+    ) -> Result<(), WorkError> {
+        if !zephium_core::work::threads::valid_moment(moment) {
+            return Err(WorkError::Invalid);
+        }
+        let call = DeskCall::Threads {
+            desk,
+            action: ThreadAction::Ledger {
+                moment: moment.into(),
+            },
+        };
+        match self.desk_request(profile, call, true)? {
+            DeskReply::Ledger(_) => Ok(()),
+            _ => Err(WorkError::NotFound),
+        }
+    }
+
+    fn desk_thread_intent(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        desk: WorkEnvironmentId,
+        action: ThreadAction,
+    ) -> Result<DeskResponseV1, WorkError> {
+        let pin = match &action {
+            ThreadAction::Pin { page, pinned } => Some((*page, *pinned)),
+            _ => None,
+        };
+        if let Some((page, false)) = pin {
+            let at_limit = self
+                .home
+                .desks
+                .verified
+                .get(&profile)
+                .is_some_and(|roster| {
+                    roster.tabs.iter().any(|(tab, binding)| {
+                        binding.page == page
+                            && binding.desk == desk
+                            && roster.map_tabs.get(tab) == Some(&true)
+                            && self.items.tab(*tab).is_some_and(TabState::has_view)
+                            && self.map_window_full(*tab, &Default::default())
+                    })
+                });
+            if at_limit {
+                return Err(WorkError::Capacity);
+            }
+        }
+        match self.desk_call(profile, DeskCall::Threads { desk, action })? {
+            DeskReply::Threads(view) => Ok(DeskResponseV1::Threads { view }),
+            DeskReply::Ledger(contacts) => Ok(DeskResponseV1::MomentLedger { contacts }),
+            DeskReply::Saved => {
+                if let Some((page, pinned)) = pin {
+                    if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
+                        for (tab, binding) in &roster.tabs {
+                            if binding.desk == desk && binding.page == page {
+                                roster.map_tabs.insert(*tab, pinned);
+                            }
+                        }
+                    }
+                    self.maintain_views();
+                }
+                self.home_changed(profile, space);
+                Ok(DeskResponseV1::Applied)
+            }
+            _ => Err(WorkError::Unavailable),
         }
     }
 
@@ -1398,7 +1524,7 @@ impl Shell {
             .searches
             .get(&id)
             .ok_or(WorkError::NotFound)?;
-        self.desk_save_search_to(id, desk, body)
+        self.desk_save_search_to(id, desk, body, None)
     }
 
     fn desk_save_search_to(
@@ -1406,6 +1532,7 @@ impl Shell {
         id: SearchId,
         desk: WorkEnvironmentId,
         body: &DeskSearchBody,
+        source: Option<&str>,
     ) -> Result<(), WorkError> {
         let search = self.home.searches.get(id).ok_or(WorkError::NotFound)?;
         let profile = search.profile;
@@ -1420,9 +1547,16 @@ impl Shell {
         if !matches!(
             self.desk_call(
                 profile,
-                DeskCall::SearchSave {
-                    environment: desk,
-                    search: stored
+                match source {
+                    Some(source) => DeskCall::SearchFrom {
+                        environment: desk,
+                        search: stored,
+                        source: source.into()
+                    },
+                    None => DeskCall::SearchSave {
+                        environment: desk,
+                        search: stored
+                    },
                 }
             )?,
             DeskReply::Saved
@@ -1438,6 +1572,15 @@ impl Shell {
         id: SearchId,
         map: bool,
     ) -> Result<(), WorkError> {
+        self.desk_save_search_from(id, map, None)
+    }
+
+    pub(super) fn desk_save_search_from(
+        &mut self,
+        id: SearchId,
+        map: bool,
+        source: Option<&str>,
+    ) -> Result<(), WorkError> {
         let search = self.home.searches.get(id).ok_or(WorkError::NotFound)?;
         let (profile, space, tab) = (search.profile, search.space, search.results);
         if self.incognito_profile(profile) {
@@ -1446,7 +1589,7 @@ impl Shell {
         let body = DeskSearchBody::new(if map { PENDING_MAP_BODY } else { PLAIN_BODY }.into())?;
         let result = self
             .desk_ensure(profile, space)
-            .and_then(|desk| self.desk_save_search_to(id, desk, &body));
+            .and_then(|desk| self.desk_save_search_to(id, desk, &body, source));
         if result.is_err() {
             let on_desk = self
                 .home
@@ -1837,6 +1980,8 @@ impl Shell {
             return Err(WorkError::Unavailable);
         };
         let page = DeskPage {
+            pinned: false,
+            scroll: 0,
             agent: None,
             id: DeskPageId::from(u128::from_be_bytes(tab.bytes())),
             search: search.or_else(|| awaited.and_then(|page| page.search)),
@@ -1871,6 +2016,38 @@ impl Shell {
         self.project_tab(tab);
     }
 
+    pub(super) fn map_page_pin(&self, tab: ItemId) -> Option<bool> {
+        if let Some((_, pin)) = self.home.opening_map_page.filter(|(id, _)| *id == tab) {
+            return Some(pin);
+        }
+        if let Some(binding) = self.desk_current_binding(tab) {
+            if let Some(pin) = self
+                .home
+                .desks
+                .verified
+                .get(&binding.profile)?
+                .map_tabs
+                .get(&tab)
+            {
+                return Some(*pin);
+            }
+        }
+        if self
+            .items
+            .tab(tab)
+            .and_then(|state| state.desk_admission.as_deref())
+            .is_some_and(|p| p.search.is_some() && p.parent.is_some())
+        {
+            return Some(false);
+        }
+        let origin = self.home.origins.get(&tab)?;
+        self.home
+            .searches
+            .get(origin.search)?
+            .page(tab)
+            .filter(|page| page.row.is_some())
+            .map(|_| false)
+    }
     fn desk_save_page(
         &mut self,
         tab: ItemId,
@@ -1911,6 +2088,9 @@ impl Shell {
         if let Some(roster) = self.home.desks.verified.get_mut(&profile) {
             roster.listed.insert((space, binding.desk));
             roster.tabs.insert(tab, record);
+            if binding.page.map_destination() {
+                roster.map_tabs.insert(tab, binding.page.pinned);
+            }
         } else {
             self.desk_reconcile(profile);
         }
@@ -1936,6 +2116,7 @@ impl Shell {
         if let Some(record) = record {
             if let Some(roster) = self.home.desks.verified.get_mut(&record.profile) {
                 roster.tabs.remove(&tab);
+                roster.map_tabs.remove(&tab);
             }
             self.home_changed(record.profile, record.space);
         }
@@ -1963,6 +2144,7 @@ impl Shell {
         self.show_home()
     }
     pub(super) fn desk_leave_tab(&mut self, tab: ItemId) {
+        self.home.desks.scroll_restore.remove(&tab);
         if self.home_on()
             && self
                 .windows
@@ -2039,10 +2221,15 @@ impl Shell {
                 ) == (profile, space, desk, page)
                     && self.desk_agrees(tab, binding.agreement())
             }) {
-                if self.windows.focused().and_then(|window| window.active) == Some(tab) {
-                    return Ok(DeskResponseV1::Selected { id: desk });
+                let focused = self.windows.focused().and_then(|window| window.active) == Some(tab);
+                let mut effects = if focused {
+                    Vec::new()
+                } else {
+                    self.focus_tab(tab)
+                };
+                if self.items.tab(tab).is_some_and(|t| !t.has_view()) {
+                    effects.extend(self.items.navigate(tab, &stored.url));
                 }
-                let effects = self.focus_tab(tab);
                 return if self.commit(effects).rejected {
                     Err(WorkError::Unavailable)
                 } else {
@@ -2066,8 +2253,14 @@ impl Shell {
             return Err(WorkError::Invalid);
         }
         let (tab, mut effects) = self.open_tab_with_id().ok_or(WorkError::Capacity)?;
+        if stored.map_destination() {
+            self.seed_stored_page(tab, profile, desk, &stored);
+        }
         effects.extend(self.items.navigate(tab, url.as_str()));
-        if self.commit(effects).rejected {
+        self.home.opening_map_page = stored.map_destination().then_some((tab, stored.pinned));
+        let native = self.commit(effects);
+        self.home.opening_map_page = None;
+        if native.rejected {
             self.close_in_any_space(tab);
             return Err(WorkError::Unavailable);
         }
@@ -2091,6 +2284,73 @@ impl Shell {
         self.project_tab(tab);
         self.home_changed(profile, space);
         Ok(DeskResponseV1::Applied)
+    }
+
+    pub(super) fn desk_restore_scroll(&mut self, tab: ItemId) {
+        let Some(nav) = self.tab_preview_navigation(tab) else {
+            return;
+        };
+        if self
+            .items
+            .tab(tab)
+            .is_none_or(|t| t.loading || t.url.is_none())
+        {
+            return;
+        }
+        let Some((url, scroll)) = self.home.desks.scroll_restore.remove(&tab) else {
+            return;
+        };
+        if self
+            .items
+            .tab(tab)
+            .and_then(|t| t.url.as_ref())
+            .is_some_and(|u| u.as_str() == url)
+            && scroll != 0
+        {
+            self.engine.restore_map_scroll(tab, url, nav, scroll);
+        }
+    }
+
+    pub(super) fn prepare_map_restore(&mut self, tab: ItemId, url: &str) {
+        if self.home.desks.scroll_restore.contains_key(&tab) || self.map_page_pin(tab).is_none() {
+            return;
+        }
+        let Some(binding) = self.desk_binding(tab).filter(|b| b.page.url == url) else {
+            return;
+        };
+        self.seed_stored_page(tab, binding.profile, binding.desk, &binding.page);
+    }
+
+    fn seed_stored_page(
+        &mut self,
+        tab: ItemId,
+        profile: ProfileId,
+        desk: WorkEnvironmentId,
+        page: &DeskPage,
+    ) {
+        self.home
+            .desks
+            .scroll_restore
+            .insert(tab, (page.url.clone(), page.scroll));
+        if let Ok(name) = DeskPictureName::of(&DeskPictureNode::Page { page: page.id }) {
+            if let Some((_, bytes)) = self.desk_read_picture(profile, desk, name) {
+                self.seed_map_cover(tab, &page.url, bytes);
+            }
+        }
+    }
+
+    pub(super) fn save_map_scroll(&mut self, tab: ItemId, url: String, scroll: i32) {
+        if let Some(binding) = self.desk_current_binding(tab) {
+            let _ = self.desk_call(
+                binding.profile,
+                DeskCall::MapScroll {
+                    binding,
+                    tab,
+                    url,
+                    scroll,
+                },
+            );
+        }
     }
 
     fn desk_attach_search(&mut self, tab: ItemId, page: DeskPage) {
@@ -2163,12 +2423,35 @@ impl Shell {
         Some(self.desk_put_picture(profile, desk, node, bytes))
     }
 
+    #[cfg(test)]
     pub(super) fn desk_page_picture(&mut self, tab: ItemId, bytes: &[u8]) -> bool {
+        self.desk_page_picture_at(tab, bytes, None)
+    }
+
+    pub(super) fn desk_page_picture_at(
+        &mut self,
+        tab: ItemId,
+        bytes: &[u8],
+        scroll: Option<i32>,
+    ) -> bool {
         let Some(binding) = self.desk_binding(tab) else {
             return false;
         };
+        if binding.page.map_destination() || binding.page.agent.is_some() {
+            return self.desk_map_frame(&binding, tab, bytes, scroll);
+        }
         let node = match (binding.page.search, &binding.page.row, binding.page.parent) {
-            (Some(search), None, None) => DeskPictureNode::Results { search },
+            (Some(search), None, None) => {
+                if !self
+                    .items
+                    .tab(tab)
+                    .and_then(|t| t.url.as_ref())
+                    .is_some_and(|url| self.home_shows_results(search, url))
+                {
+                    return false;
+                }
+                DeskPictureNode::Results { search }
+            }
             _ => DeskPictureNode::Page {
                 page: binding.page.id,
             },
@@ -2194,6 +2477,35 @@ impl Shell {
         );
         if written {
             self.home_changed(binding.profile, binding.space);
+        }
+        written
+    }
+
+    pub(super) fn desk_map_frame(
+        &mut self,
+        binding: &DeskTabPage,
+        tab: ItemId,
+        bytes: &[u8],
+        scroll: Option<i32>,
+    ) -> bool {
+        let Some(url) = self.items.tab(tab).and_then(|state| state.url.as_ref()) else {
+            return false;
+        };
+        let url = url.to_string();
+        let written = matches!(
+            self.desk_call(
+                binding.profile,
+                DeskCall::MapFrame {
+                    binding: binding.agreement(),
+                    tab,
+                    url,
+                    bytes: bytes.to_vec(),
+                    scroll
+                }
+            ),
+            Ok(DeskReply::PictureStored { .. })
+        );
+        if written {
             if binding.page.agent.is_some() {
                 self.desk_agent_changed(
                     crate::home::DeskAgentScope {
@@ -2202,11 +2514,12 @@ impl Shell {
                     },
                     binding.desk,
                 );
+            } else {
+                self.home_changed(binding.profile, binding.space);
             }
         }
         written
     }
-
     pub(super) fn desk_is_focused(&self, profile: ProfileId) -> bool {
         self.windows
             .focused()

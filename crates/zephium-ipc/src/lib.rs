@@ -735,6 +735,9 @@ pub enum ToolKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SearchContext {
+    #[serde(default)]
+    #[specta(optional)]
+    pub source_moment: Option<String>,
     pub window_id: String,
     pub session_id: String,
     pub request_id: String,

@@ -217,7 +217,9 @@ pub struct TabRestoreCover {
     pub preview: Option<Vec<u8>>,
 }
 
+#[derive(Clone)]
 pub struct TabPreviewTarget {
+    pub scroll_y: i32,
     pub window: WindowId,
     pub id: ItemId,
     pub url: String,
@@ -973,6 +975,21 @@ pub trait Engine {
     /// that navigated since the list was read is never sent somewhere else.
     fn go_to_history_entry(&self, _id: ItemId, _offset: i32, _url: &str) -> NativeDispatch {
         NativeDispatch::Unsupported
+    }
+    fn read_map_scroll(
+        &self,
+        _target: TabPreviewTarget,
+        done: Box<dyn FnOnce(Option<i32>) + Send>,
+    ) {
+        done(None);
+    }
+    fn restore_map_scroll(
+        &self,
+        _id: ItemId,
+        _url: String,
+        _navigation: NavigationPresentationId,
+        _scroll: i32,
+    ) {
     }
     fn capture_tab_preview(
         &self,

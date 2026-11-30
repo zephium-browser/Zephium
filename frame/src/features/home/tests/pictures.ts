@@ -6,7 +6,7 @@ export { iconImage } from "$shared/testing/home-pictures";
 
 /** The results page of a model's search, as its first results would show it. */
 const resultsOf = (search: Search) =>
-  resultsPicture(search.id, search.text, [
+  resultsPicture(search.id, search.engine, search.text, [
     ...(search.kind === "place"
       ? [search.place]
       : search.kind === "compare"

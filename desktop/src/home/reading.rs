@@ -167,6 +167,7 @@ async fn scope(
 }
 async fn fetch_page(
     host: &Host,
+    map: MapId,
     url: tauri::Url,
 ) -> Result<
     (
@@ -175,8 +176,7 @@ async fn fetch_page(
     ),
     MapFailure,
 > {
-    let reader = host.reader.as_ref().ok_or(MapFailure::Offline)?;
-    let io = PublicIo::new(reader);
+    let io = host.map_reader(map).ok_or(MapFailure::Offline)?;
     read_destination(
         &io,
         &RobotsBook::default(),
@@ -269,7 +269,7 @@ pub(crate) async fn home_map_glance(
     if cached.is_some() {
         return cached;
     }
-    let io = PublicIo::new(host.reader.as_ref()?);
+    let io = host.map_reader(key.map)?;
     let glance = read_destination(
         &io,
         &RobotsBook::default(),
@@ -314,7 +314,7 @@ pub(crate) async fn home_map_read(
     };
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
-        let page = fetch_page(&host, url).await;
+        let page = fetch_page(&host, key.map, url).await;
         if !scope(&app, &search, &id)
             .await
             .is_some_and(|(_, current, _)| current == key)
@@ -396,7 +396,7 @@ pub(crate) async fn image(
     let page = host.reading.page(&key)?;
     let url = page.images.get(usize::from(index))?;
     let _permit = host.reading.images.try_acquire().ok()?;
-    let io = PublicIo::new(host.reader.as_ref()?);
+    let io = host.map_reader(key.map)?;
     let bytes = read_raster(
         &io,
         &io,
