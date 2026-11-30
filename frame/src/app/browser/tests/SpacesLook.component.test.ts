@@ -252,8 +252,8 @@ function rail(active = "read") {
 async function railEditor(screen: Stage) {
   rail();
   await settle();
-  await screen.getByRole("button", { name: "Spaces — Reading" }).click();
-  await screen.getByRole("menuitem", { name: "Edit Reading" }).click();
+  await screen.getByRole("button", { name: "Areas: Reading" }).click();
+  await screen.getByRole("menuitem", { name: "Edit areas…" }).click();
 }
 const columnLooks: readonly ColumnLook[] = [
   { name: "expanded", capture: shot },
@@ -261,13 +261,13 @@ const columnLooks: readonly ColumnLook[] = [
   {
     name: "switcher",
     prepare: async (screen) => {
-      await screen.getByRole("button", { name: "Spaces — Personal" }).click();
+      await screen.getByRole("button", { name: "Areas: Personal" }).click();
     },
   },
   {
     name: "editor",
     prepare: async (screen) => {
-      await screen.getByRole("button", { name: "Spaces — Personal" }).click();
+      await screen.getByRole("button", { name: "Areas: Personal" }).click();
       await screen.getByRole("button", { name: "Edit Studio" }).click();
     },
   },
@@ -284,7 +284,7 @@ const columnLooks: readonly ColumnLook[] = [
     prepare: async (screen) => {
       themed("rose-pine");
       spaced("work");
-      await screen.getByRole("button", { name: "Spaces — Studio" }).click();
+      await screen.getByRole("button", { name: "Areas: Studio" }).click();
     },
   },
   { name: "empty", prepare: () => spaced("side", true) },
@@ -293,7 +293,7 @@ const columnLooks: readonly ColumnLook[] = [
     name: "rail-stack",
     prepare: async (screen) => {
       rail();
-      await screen.getByRole("button", { name: "Spaces — Reading" }).click();
+      await screen.getByRole("button", { name: "Areas: Reading" }).click();
     },
   },
   { name: "rail-editor", capture: wide, prepare: railEditor },

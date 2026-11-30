@@ -176,7 +176,7 @@ test("the switcher walks with the arrows, finds by letter and says what waits", 
   await userEvent.keyboard("l");
   await expect.element(screen.getByRole("menuitemradio", { name: /Lab/u })).toHaveFocus();
   await userEvent.keyboard("{End}");
-  await expect.element(screen.getByRole("menuitem", { name: "Edit Home…" })).toHaveFocus();
+  await expect.element(screen.getByRole("menuitem", { name: "Edit areas…" })).toHaveFocus();
   await userEvent.keyboard("{Home}{ArrowDown}{Enter}");
   expect(onchoose).toHaveBeenCalledExactlyOnceWith("studio");
 });

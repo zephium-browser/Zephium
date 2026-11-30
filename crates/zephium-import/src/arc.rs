@@ -154,7 +154,7 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
             .get("title")
             .and_then(Value::as_str)
             .filter(|title| !title.trim().is_empty())
-            .unwrap_or("Space");
+            .unwrap_or("Area");
         nodes.push(ImportNode::Folder {
             title: title.to_owned(),
             children: pinned,

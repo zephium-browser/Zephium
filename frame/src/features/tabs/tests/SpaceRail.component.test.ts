@@ -91,7 +91,7 @@ test("middle-click opens a tab below the compact rail without activating its con
 test("the spaces button opens a stack beside the rail and switching happens there", async () => {
   const screen = await rail();
   expect(screen.container.querySelector(".rail-spaces .space-glyph")).toBeNull();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
   expect(sidebar.isCompact()).toBe(true);
   expect(requests.pending()).toBeNull();
   await screen.getByRole("menuitem", { name: "Studio" }).click();
@@ -99,10 +99,11 @@ test("the spaces button opens a stack beside the rail and switching happens ther
   expect(sidebar.isCompact()).toBe(true);
 });
 
-test("New Space and Edit from the stack open the column in place", async () => {
+test("the stack offers Edit areas and New area opens the column in place", async () => {
   const screen = await rail();
-  await screen.getByRole("button", { name: "Spaces — Home" }).click();
-  await screen.getByRole("menuitem", { name: "New Space" }).click();
+  await screen.getByRole("button", { name: "Areas: Home" }).click();
+  await expect.element(screen.getByRole("menuitem", { name: "Edit areas…" })).toBeVisible();
+  await screen.getByRole("menuitem", { name: "New area…" }).click();
   expect(requests.pending()?.kind).toBe("new");
   expect(sidebar.isCompact()).toBe(false);
 });
@@ -119,7 +120,7 @@ test("the full flow opens the column in place and hands the rail back when it is
   expect(sidebar.isCompact()).toBe(true);
 });
 
-test("New Space from the menu bar asks for it in the column, not in a panel beside the rail", async () => {
+test("New Area from the menu bar opens the column in place", async () => {
   await rail();
   emitNativeEvent("uiCommand", "space.new");
   await vi.waitFor(() => expect(requests.pending()?.kind).toBe("new"));

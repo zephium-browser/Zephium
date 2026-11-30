@@ -1676,6 +1676,9 @@ fn system_actions_preserve_aliases_and_scope_refusals() {
         json!({"action":"inbox.list","params":{"kind":"needs_you"}})
     );
     assert_eq!(AreasSwitch.scopes(), SpacesSwitch.scopes());
+    assert_eq!(AreasList.description(), SpacesList.description());
+    assert_eq!(AreasSwitch.description(), SpacesSwitch.description());
+    assert_eq!(DeskFocus.description(), "Focus a task on the desk.");
     assert_eq!(InboxList.scopes(), NeedsList.scopes());
 
     let read = caller(reader());

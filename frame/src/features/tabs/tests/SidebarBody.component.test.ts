@@ -107,7 +107,7 @@ test("with the system on: Space, Inbox, Desks, then each desk's pages and loose 
       : (node.getAttribute("aria-label") ?? node.textContent?.trim()),
   );
   expect(order).toEqual([
-    "Spaces — Personal",
+    "Areas: Personal",
     "Inbox",
     "Desks",
     "tab:home",
@@ -155,7 +155,7 @@ test("folding a desk keeps only its page in front, and its sentinels stay", asyn
 test("Tab walks the Space row, Inbox, the desks, then the pages", async () => {
   await mount();
   await expect.element(page.getByRole("button", { name: "Kitchen, 1 page" })).toBeVisible();
-  page.getByRole("button", { name: "Spaces — Personal" }).element().focus();
+  page.getByRole("button", { name: "Areas: Personal" }).element().focus();
   const reached: string[] = [];
   for (let step = 0; step < 6; step++) {
     await userEvent.keyboard(IS_MAC ? "{Alt>}{Tab}{/Alt}" : "{Tab}");

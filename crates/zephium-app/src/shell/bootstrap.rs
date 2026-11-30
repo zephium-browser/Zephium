@@ -440,7 +440,7 @@ impl Shell {
             if self.spaces.insert(Space {
                 id,
                 profile,
-                name: "Space".into(),
+                name: "Area".into(),
                 look: Default::default(),
             }) {
                 return Some(id);

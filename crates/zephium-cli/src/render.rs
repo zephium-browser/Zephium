@@ -162,7 +162,7 @@ impl Human {
                     self.line(
                         out,
                         &format!(
-                            "On stage  {}  {}",
+                            "Focused task  {}  {}",
                             short(&result["stage"], "id"),
                             text(&result["stage"], "title")
                         ),
@@ -378,7 +378,7 @@ impl Human {
                 match action {
                     "tasks.delete" => "✓ Task removed",
                     "notes.delete" => "✓ Note removed",
-                    "desk.focus" => "✓ Task on stage",
+                    "desk.focus" => "✓ Focused task on the desk",
                     "tabs.focus" => "✓ Tab focused",
                     "tabs.close" => "✓ Tab closed",
                     "areas.switch" | "spaces.switch" => "✓ Switched area",

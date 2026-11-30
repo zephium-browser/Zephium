@@ -140,7 +140,7 @@ test("one click answers: Sending… while native works, then the item leaves", a
     ),
   ]);
   await expect
-    .element(page.getByText("Recommended: Allow once — Reads only in the task folder"))
+    .element(page.getByText("Recommended: Allow once. Reads only in the task folder"))
     .toBeVisible();
   await page.getByRole("button", { name: "Allow once" }).click();
   await expect.element(page.getByText("Sending…")).toBeVisible();

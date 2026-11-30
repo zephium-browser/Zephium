@@ -177,7 +177,7 @@ impl Shell {
             self.spaces.insert(Space {
                 id: *id,
                 profile,
-                name: "Space".into(),
+                name: "Area".into(),
                 look: Default::default(),
             })
         });

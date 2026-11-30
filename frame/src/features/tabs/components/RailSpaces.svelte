@@ -95,12 +95,12 @@
     role="menuitem"
     class="ui-menu-item rail-space"
     style:--step={spaces.length + 1}
-    title={m.space_edit_label({ name: active.name })}
-    aria-label={m.space_edit_label({ name: active.name })}
+    title={m.area_edit_current()}
+    aria-label={m.area_edit_current()}
     onclick={() => requests.openInColumn("edit")}
   >
     <Icon icon={PencilEdit02Icon} size={15} />
-    {#if roomy}<span class="rail-space-name">{m.space_edit_label({ name: active.name })}</span>{/if}
+    {#if roomy}<span class="rail-space-name">{m.area_edit_current()}</span>{/if}
   </button>
 </Disclosure>
 
