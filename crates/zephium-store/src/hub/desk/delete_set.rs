@@ -138,7 +138,11 @@ const DESK_CHILD_ROWS: &[&str] = &[
     "SELECT * FROM desk_agent_commands WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY command_id",
     "SELECT * FROM desk_agent_starts WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY command_id",
     "SELECT * FROM desk_searches WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
-    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms,agent_origin FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT id,search_id,parent_id,row_slot,row_entry,url,title,host,opened_ms,agent_origin,pinned,scroll FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT * FROM desk_threads WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT * FROM desk_moments WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT moment,host,kind FROM moment_contacts WHERE moment IN (SELECT id FROM desk_moments WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY moment,host,kind",
+    "SELECT page,name,captured,length(bytes) FROM page_frames WHERE page IN (SELECT id FROM desk_pages WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY page",
 ];
 
 const HELD_PICTURES: &str =
@@ -478,6 +482,14 @@ mod tests {
             .filter(|(parent, _, _, _, _)| deleted.contains(parent.as_str()))
             .collect();
         let expected = [
+            ("work_environments", "desk_threads", "desk", "id", "CASCADE"),
+            ("desk_threads", "desk_moments", "desk", "desk", "CASCADE"),
+            ("desk_threads", "desk_moments", "thread", "id", "CASCADE"),
+            ("desk_moments", "desk_moments", "source", "id", "SET NULL"),
+            ("desk_moments", "moment_contacts", "moment", "id", "CASCADE"),
+            ("desk_searches", "desk_moments", "search", "id", "CASCADE"),
+            ("works", "desk_moments", "work", "id", "CASCADE"),
+            ("desk_pages", "page_frames", "page", "id", "CASCADE"),
             ("work_environments", "automations", "desk", "id", "CASCADE"),
             (
                 "automations",

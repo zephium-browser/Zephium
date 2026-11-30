@@ -25,6 +25,9 @@ pub enum DeskAgentIntentV1 {
         artifact: WorkArtifactId,
     },
     Ask {
+        #[serde(default)]
+        #[specta(optional)]
+        source_moment: Option<String>,
         desk: WorkEnvironmentId,
         command: WorkCommandId,
         text: String,
@@ -84,6 +87,7 @@ impl DeskAgentIntentV1 {
         use DeskAgentReplayInput as Input;
         Some(match self {
             Self::Ask {
+                source_moment,
                 command,
                 text,
                 context,
@@ -92,6 +96,7 @@ impl DeskAgentIntentV1 {
             } => (
                 *command,
                 Input::Ask(DeskAgentCreate {
+                    source_moment: source_moment.clone(),
                     command: *command,
                     text: text.clone(),
                     context: context.clone(),

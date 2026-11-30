@@ -735,6 +735,7 @@ impl Shell {
                     // The first URL observation may precede the renderer's
                     // asynchronous image decode. Poll immediately at load
                     // completion as well as through the bounded timer.
+                    self.desk_restore_scroll(id);
                     self.favicon_load_completed(id);
                     self.warm_spare_after_load(id);
                     self.capture_loaded_tab_preview(id);

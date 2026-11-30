@@ -7,7 +7,7 @@ use wry::WebViewExtWindows;
 
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
-pub(crate) fn capture_background(view: &wry::WebView, done: Completion) {
+pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Completion) {
     use base64::Engine;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
     use windows_core::{Interface, HSTRING};
@@ -59,7 +59,7 @@ pub(crate) fn capture_background(view: &wry::WebView, done: Completion) {
     ));
     // Capture a compositor clip without showing the background controller.
     let params = serde_json::json!({"format":"jpeg","quality":65,"fromSurface":true,
-        "captureBeyondViewport":true,"clip":{"x":0,"y":0,"width":960,"height":640,"scale":scale}})
+        "captureBeyondViewport":true,"clip":{"x":0,"y":scroll_y,"width":960,"height":640,"scale":scale}})
     .to_string();
     if unsafe {
         view.webview().CallDevToolsProtocolMethod(

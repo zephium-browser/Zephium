@@ -282,6 +282,13 @@ export function deskScene(
         desks = [...desks, { ...desk, id: one.id, space: intent.space }];
         return { kind: "applied" };
       }
+      case "desk_threads":
+      case "moment_ledger":
+      case "thread_move_moment":
+      case "thread_split":
+      case "page_pin":
+        return { kind: "error", error: "not_found" };
+      case "page_restore":
       case "open_page":
         return intent.desk === selected
           ? { kind: "applied" }

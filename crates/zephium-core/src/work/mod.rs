@@ -27,6 +27,7 @@ pub mod sites;
 pub mod synthesis;
 #[cfg(test)]
 mod tests;
+pub mod threads;
 use crate::ids::ProfileId;
 pub use ids::*;
 use serde::{Deserialize, Serialize};

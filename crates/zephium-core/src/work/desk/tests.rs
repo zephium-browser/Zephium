@@ -20,6 +20,8 @@ fn search(text: &str) -> DeskSearch {
 
 fn page() -> DeskPage {
     DeskPage {
+        pinned: false,
+        scroll: 0,
         agent: None,
         id: DeskPageId::from(1),
         search: Some(SearchId(7)),

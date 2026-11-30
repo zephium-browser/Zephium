@@ -126,3 +126,4 @@ durable_id!(
     WorkRuntimeSessionId,
     "Store incarnation; never serialized as execution authority."
 );
+durable_id!(ThreadId, "A topic on one desk.");

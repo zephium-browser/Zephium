@@ -1315,6 +1315,8 @@ impl Shell {
             let mut title = clipped(&page.title, MAX_DESK_PAGE_TITLE_BYTES);
             title.retain(|c| !c.is_control());
             let page = DeskPage {
+                pinned: false,
+                scroll: 0,
                 id,
                 tab: Some(tab),
                 url: url.to_string(),

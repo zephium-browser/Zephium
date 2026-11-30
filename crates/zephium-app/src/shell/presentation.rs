@@ -657,5 +657,6 @@ impl Shell {
             std::time::Instant::now(),
         );
         self.request_chrome_presentation(id, pending.navigation);
+        self.desk_restore_scroll(id);
     }
 }

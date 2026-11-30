@@ -130,7 +130,7 @@ impl Shell {
         // creates in actor order. This keeps the ceiling exact without
         // rejecting an early visible leaf because a later leaf pre-set its
         // bit.
-        let optimistic_creates: std::collections::HashSet<ItemId> = effects
+        let mut optimistic_creates: std::collections::HashSet<ItemId> = effects
             .iter()
             .filter_map(|effect| match effect {
                 Effect::CreateView { id, .. }
@@ -159,7 +159,10 @@ impl Shell {
                             "view-create: extension surface unsettled; opening without it"
                         );
                     }
-                    if logical_residents >= LIVE_VIEW_ABSOLUTE_LIMIT {
+                    optimistic_creates.remove(&id);
+                    if logical_residents >= LIVE_VIEW_ABSOLUTE_LIMIT
+                        || self.map_capacity_full(id, &optimistic_creates)
+                    {
                         crate::diagnostic!(
                             "view-create: resident ceiling live={logical_residents} limit={LIVE_VIEW_ABSOLUTE_LIMIT}"
                         );
@@ -178,6 +181,7 @@ impl Shell {
                     }
                     self.clear_capacity_status(id);
                     let url = self.https_first(id, &url).unwrap_or(url);
+                    self.prepare_map_restore(id, &url);
                     let cover = self.restore_cover(id, &url);
                     let restoring = cover.is_some();
                     if !self.engine.create_view_with_cover(

@@ -177,6 +177,7 @@ impl PublicReader {
             client: Mutex::new(None),
             direct_only: None,
             budget: None,
+            observer: None,
         }
     }
 
@@ -221,6 +222,7 @@ struct MapBudget {
     stopped: Mutex<std::collections::BTreeSet<String>>,
 }
 pub struct ReadSession {
+    observer: Option<Box<ContactObserver>>,
     budget: Option<MapBudget>,
     reader: PublicReader,
     client: Mutex<Option<SessionClient>>,
@@ -443,7 +445,16 @@ fn send_refusal(error: &reqwest::Error, probe: &ReadProbe) -> ReadRefusal {
     }
 }
 
+type ContactObserver = dyn Fn(&url::Url, &ReadRequest) + Send + Sync;
+
 impl ReadSession {
+    pub fn observe_contacts(
+        mut self,
+        observer: impl Fn(&url::Url, &ReadRequest) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Box::new(observer));
+        self
+    }
     pub fn with_map_budget(mut self, bytes: u64) -> Self {
         self.budget = Some(MapBudget {
             remaining: AtomicU64::new(bytes),
@@ -720,34 +731,41 @@ impl ReadSession {
                 }
             }
             probe.first_byte();
-            let request = client
+            let outgoing = client
                 .get(current.clone())
                 .header(ACCEPT, accept(request.expect))
                 .header(ACCEPT_ENCODING, ACCEPTED_CODINGS);
-            let mut sending = std::pin::pin!(async { request.send().await });
-            let admitted = poll_fn(|cx| {
-                match inner
-                    .routes
-                    .at_generation(generation, || sending.as_mut().poll(cx))
-                {
-                    Ok(polled) => polled.map(Ok),
-                    Err(refusal) => Poll::Ready(Err(refusal)),
-                }
-            });
-            let response = probe
-                .scope(tokio::time::timeout(
-                    limits.connect_timeout + limits.first_byte_timeout,
-                    admitted,
-                ))
-                .await
-                .map_err(|_| probe.timeout())??
-                .map_err(|error| {
-                    let refusal = send_refusal(&error, probe);
-                    if error.is_connect() && refusal == ReadRefusal::Transport {
-                        inner.routes.request_refresh();
+            let response = {
+                let mut sending = std::pin::pin!(async {
+                    if let Some(observer) = &self.observer {
+                        observer(&current, request);
                     }
-                    refusal
-                })?;
+                    outgoing.send().await
+                });
+                let admitted = poll_fn(|cx| {
+                    match inner
+                        .routes
+                        .at_generation(generation, || sending.as_mut().poll(cx))
+                    {
+                        Ok(polled) => polled.map(Ok),
+                        Err(refusal) => Poll::Ready(Err(refusal)),
+                    }
+                });
+                probe
+                    .scope(tokio::time::timeout(
+                        limits.connect_timeout + limits.first_byte_timeout,
+                        admitted,
+                    ))
+                    .await
+                    .map_err(|_| probe.timeout())??
+                    .map_err(|error| {
+                        let refusal = send_refusal(&error, probe);
+                        if error.is_connect() && refusal == ReadRefusal::Transport {
+                            inner.routes.request_refresh();
+                        }
+                        refusal
+                    })?
+            };
             let first_byte = started.elapsed();
             let headers = response.headers();
             let size = header_bytes(headers);
@@ -937,7 +955,9 @@ mod direct_tests {
         let fixture = Arc::new(crate::fixture::Fixture::default());
         *fixture.system.lock().unwrap() = Some(crate::route::http_proxy("proxy.example.com:8080"));
         let reader = PublicReader::fixture(ReaderLimits::default(), fixture.clone());
-        let session = reader.direct_session(|url| url.query().is_none());
+        let session = reader
+            .direct_session(|url| url.query().is_none())
+            .observe_contacts(|_, _| panic!("refused before dispatch"));
         let denied = session
             .read(ReadRequest {
                 url: url::Url::parse("https://example.com/page").unwrap(),

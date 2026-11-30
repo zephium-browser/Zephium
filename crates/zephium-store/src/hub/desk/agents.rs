@@ -578,6 +578,16 @@ pub(super) fn create(
         };
     let work = WorkId::generate();
     let snapshot = super::super::create_work(tx, profile, work, input.text, WorkAuthor::User)?;
+    super::threads::record(
+        tx,
+        &desk.to_string(),
+        &work.to_string(),
+        &snapshot.objective,
+        i64::try_from(work.timestamp_ms()).map_err(|_| WorkError::Invalid)?,
+        input.source_moment.as_deref(),
+        false,
+    )
+    .map_err(db)?;
     let edited = current.edit(
         WorkEnvironmentEdit::Add {
             reference: WorkEnvironmentReference::Objective { objective: work },
@@ -785,6 +795,11 @@ pub(super) fn forget(
         retire_work(tx, work, expected)?;
         return Ok(true);
     }
+    tx.execute(
+        "DELETE FROM desk_moments WHERE work=?1 AND desk=?2",
+        params![work.to_string(), desk.to_string()],
+    )
+    .map_err(db)?;
     tx.execute(
         "UPDATE desk_agent_commands SET work_id=NULL WHERE work_id=?1 AND environment_id=?2",
         params![work.to_string(), desk.to_string()],

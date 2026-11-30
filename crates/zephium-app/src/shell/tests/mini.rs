@@ -152,6 +152,7 @@ impl Mini {
             request_id: "one".into(),
             profile_id: window.profile.to_string(),
             space_id: window.space.to_string(),
+            source_moment: None,
             plain: None,
         };
         self.shell.handle(Command::SearchScoped {
@@ -184,6 +185,7 @@ impl Mini {
             request_id: "one".into(),
             profile_id: window.profile.to_string(),
             space_id: window.space.to_string(),
+            source_moment: None,
             plain: None,
         };
         self.shell.handle(Command::SearchScoped {

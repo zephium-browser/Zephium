@@ -1,4 +1,4 @@
-import type { FaviconEntry, HomeMarkV1, IconRef } from "$shared/ipc/bindings";
+import type { FaviconEntry, HomeMarkV1, IconRef, SearchEngine } from "$shared/ipc/bindings";
 import type { Wire } from "./home-wire";
 
 /**
@@ -130,17 +130,19 @@ export function sitePicture(host: string, title: string): string {
 /** The results page's picture: a search engine's page with its first results. */
 export function resultsPicture(
   key: string,
+  engine: SearchEngine | null | undefined,
   text: string,
   hits: readonly { title: string; host: string }[],
 ): string {
-  const held = pictures.get(`results|${key}`);
+  const cacheKey = JSON.stringify([key, engine, text, hits]);
+  const held = pictures.get(cacheKey);
   if (held) return held;
   const { canvas, context: c } = board(640, 400);
   c.fillStyle = "#ffffff";
   c.fillRect(0, 0, 640, 400);
-  c.fillStyle = "#4285f4";
+  c.fillStyle = engine === "google" ? "#4285f4" : brand(engine ?? "search");
   c.font = "700 22px system-ui";
-  c.fillText("G", 28, 44);
+  c.fillText(engine?.[0]?.toUpperCase() ?? "⌕", 28, 44);
   c.strokeStyle = "#dfe1e5";
   c.lineWidth = 1.5;
   c.beginPath();
@@ -165,7 +167,7 @@ export function resultsPicture(
     c.fillRect(64, y + 32, 380, 5);
   });
   const url = canvas.toDataURL("image/jpeg", 0.86);
-  pictures.set(`results|${key}`, url);
+  pictures.set(cacheKey, url);
   return url;
 }
 /** An icon's pixels as native sends them on the favicon event. */
@@ -213,7 +215,7 @@ export function picturedWire(wires: readonly Wire[]): { wires: Wire[]; icons: Fa
     ];
     return {
       ...wire,
-      results_picture: firstLayer ? resultsPicture(wire.id, wire.text, hits) : null,
+      results_picture: firstLayer ? resultsPicture(wire.id, wire.engine, wire.text, hits) : null,
       places: places.length ? Array.from(places, (one) => one ?? {}) : null,
       also: also.length ? also : null,
       pages: wire.pages.map((one) => ({ ...one, picture: sitePicture(one.host, one.title) })),

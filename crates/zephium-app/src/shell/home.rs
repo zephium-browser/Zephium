@@ -49,6 +49,7 @@ pub(super) struct HomeState {
     pub(super) pictures: HomePictures,
     /// Spaces left while their Home was in front.
     front: std::collections::HashSet<SpaceId>,
+    pub(super) opening_map_page: Option<(ItemId, bool)>,
     next: u64,
 }
 
@@ -72,7 +73,7 @@ impl HomeState {
 
 /// What a run from Home's field asked for.
 pub(super) enum HomeAsk<'a> {
-    Search(&'a str),
+    Search(&'a str, Option<&'a str>),
     Address,
 }
 
@@ -262,6 +263,16 @@ impl Shell {
                     titles,
                 ));
             }
+            HomeCommand::FrameReady {
+                request,
+                bytes,
+                scroll,
+            } => self.tab_preview_with_scroll(request, bytes, scroll),
+            HomeCommand::MomentContact {
+                profile,
+                moment,
+                contact,
+            } => self.record_moment_contact(profile, moment, contact),
             HomeCommand::DeskCanvasChanged { profile, space } => self.home_changed(profile, space),
             HomeCommand::DeskAgentScope { intent, done } => {
                 done.finish(self.desk_agent_check(&intent));
@@ -640,6 +651,20 @@ impl Shell {
             .marks
             .get(&id)
             .is_some_and(|marks| marks.values().any(|held| held == origin));
+        if wanted && from_results_page {
+            if let Some(contact) = search
+                .engine
+                .configured_search(&search.text, &self.search.custom_url)
+                .and_then(|url| {
+                    zephium_core::work::threads::MomentContact::from_url(
+                        &url,
+                        zephium_core::work::threads::ContactKind::EngineIcon,
+                    )
+                })
+            {
+                self.desk_contact(id, contact);
+            }
+        }
         if wanted && self.admit_origin_icon(profile, origin, rgba) {
             self.publish_icons();
             self.home_changed(profile, space);
@@ -699,8 +724,13 @@ impl Shell {
 
     /// A tab was captured: a search's results tab or a page opened from it
     /// keeps the picture, past the tab's close, for as long as the search.
+    #[cfg(test)]
     pub(super) fn home_preview_taken(&mut self, tab: ItemId, bytes: &[u8]) {
-        self.desk_page_picture(tab, bytes);
+        self.home_frame_taken(tab, bytes, None);
+    }
+
+    pub(super) fn home_frame_taken(&mut self, tab: ItemId, bytes: &[u8], scroll: Option<i32>) {
+        self.desk_page_picture_at(tab, bytes, scroll);
         let nodes: Vec<_> = self
             .home
             .origins
@@ -710,6 +740,15 @@ impl Shell {
             .into_iter()
             .filter_map(|search| {
                 let node = if search.results == Some(tab) {
+                    if !self
+                        .items
+                        .tab(tab)?
+                        .url
+                        .as_ref()
+                        .is_some_and(|url| self.home_shows_results(search.id, url))
+                    {
+                        return None;
+                    }
                     HomeNode::Results
                 } else if search.page(tab).is_some_and(|page| page.open) {
                     HomeNode::Page(tab)
@@ -912,14 +951,26 @@ impl Shell {
         {
             return None;
         }
-        if let Some(same) = self.home.searches.same(profile, space, query).filter(|id| {
-            self.home
-                .searches
-                .get(*id)
-                .filter(|search| search.engine == engine)
-                .and_then(|search| search.map)
-                .is_some_and(|map| maps.holds(map))
-        }) {
+        if let Some(same) = self
+            .home
+            .searches
+            .same(profile, space, self.search.engine, query)
+            .filter(|id| {
+                self.home
+                    .searches
+                    .get(*id)
+                    .filter(|_| context.source_moment.is_none())
+                    .and_then(|search| search.map)
+                    .is_some_and(|map| {
+                        maps.holds(map)
+                            && (!self.desk_search_is_durable(*id)
+                                || matches!(
+                                    maps.results_state(map),
+                                    ResultsState::NeedsPerson | ResultsState::Failed
+                                ))
+                    })
+            })
+        {
             if self.home_retry_results(same, false) {
                 self.home_show(same, None);
                 return Some(operation_result(
@@ -978,7 +1029,7 @@ impl Shell {
             record.map.replace(map)
         });
         let durability = if self.home_on() {
-            self.desk_save_new_search(search, true)
+            self.desk_save_search_from(search, true, context.source_moment.as_deref())
         } else {
             Ok(())
         };
@@ -1035,7 +1086,7 @@ impl Shell {
         self.desk_hydrate();
         let mut durability = Ok(());
         let search = match ask {
-            HomeAsk::Search(query) => {
+            HomeAsk::Search(query, source) => {
                 let query = query.trim();
                 if query.is_empty() {
                     return Err(home_store_failure(WorkError::Invalid));
@@ -1050,7 +1101,7 @@ impl Shell {
                     record.results_url = Some(parsed.to_string());
                     record.results_seen |= seen;
                 }
-                durability = self.desk_save_new_search(id, false);
+                durability = self.desk_save_search_from(id, false, source);
                 if let Err(error) = durability {
                     if !self.desk_search_unsaved(id) {
                         self.home_forget(id);
@@ -1064,6 +1115,12 @@ impl Shell {
                     }
                 }
                 if self.desk_search_is_durable(id) {
+                    if let Some(contact) = zephium_core::work::threads::MomentContact::from_url(
+                        &parsed,
+                        zephium_core::work::threads::ContactKind::Engine,
+                    ) {
+                        self.desk_contact(id, contact);
+                    }
                     if let Err(error) = self.desk_record_page(tab, Some(id), None, &parsed) {
                         return Err(self.home_page_not_kept(tab, error));
                     }
@@ -1128,7 +1185,11 @@ impl Shell {
         if !self.home_on() {
             return Err(Error::Unavailable);
         }
-        let search = if let Some(id) = self.home.searches.same(owner.profile, owner.space, query) {
+        let search = if let Some(id) =
+            self.home
+                .searches
+                .same(owner.profile, owner.space, self.search.engine, query)
+        {
             id
         } else {
             if self.desk_search_capacity() {
@@ -1151,14 +1212,19 @@ impl Shell {
         kind: SearchKind,
     ) -> SearchId {
         let at_ms = unix_millis().unwrap_or(0);
-        if let Some(same) = self.home.searches.same(profile, space, text).filter(|id| {
-            self.home
-                .searches
-                .get(*id)
-                .is_some_and(|s| s.engine == self.search.engine)
-                && !self.desk_search_is_durable(*id)
-                && !self.desk_search_unsaved(*id)
-        }) {
+        if let Some(same) = self
+            .home
+            .searches
+            .same(profile, space, self.search.engine, text)
+            .filter(|id| {
+                self.home
+                    .searches
+                    .get(*id)
+                    .is_some_and(|s| s.engine == self.search.engine)
+                    && !self.desk_search_is_durable(*id)
+                    && !self.desk_search_unsaved(*id)
+            })
+        {
             self.home.searches.touch(same, at_ms);
             return same;
         }
@@ -1549,7 +1615,13 @@ impl Shell {
 
     /// A tab of the search's space for a page of the search; private
     /// sessions too, as Home is theirs as well.
-    fn home_open_tab(&mut self, search: SearchId, url: &url::Url, focus: bool) -> Option<ItemId> {
+    fn home_open_tab(
+        &mut self,
+        search: SearchId,
+        url: &url::Url,
+        focus: bool,
+        destination: bool,
+    ) -> Option<ItemId> {
         let (profile, space) = self
             .home
             .searches
@@ -1583,6 +1655,7 @@ impl Shell {
             self.home.origins.insert(id, Origin { search, opener });
             self.home_place_after_run(id, search);
         }
+        self.home.opening_map_page = destination.then_some((id, false));
         let mut effects = if focus {
             self.focus_tab(id)
         } else {
@@ -1590,6 +1663,7 @@ impl Shell {
         };
         effects.extend(self.items.navigate(id, url.as_str()));
         let native = self.commit(effects);
+        self.home.opening_map_page = None;
         if native.rejected
             && self.items.tab(id).is_some_and(|tab| !tab.has_view())
             && self.capacity_presentation(id).is_none()
@@ -1612,7 +1686,7 @@ impl Shell {
             return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
         }
         let Some((url, tab)) = url.and_then(|url| {
-            let tab = self.home_open_tab(search, &url, !background)?;
+            let tab = self.home_open_tab(search, &url, !background, true)?;
             Some((url, tab))
         }) else {
             return operation_result(
@@ -1681,7 +1755,7 @@ impl Shell {
                 OperationReason::HomeTargetUnavailable,
             );
         };
-        let Some(tab) = self.home_open_tab(search, &url, true) else {
+        let Some(tab) = self.home_open_tab(search, &url, true, false) else {
             return operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::ItemLimitReached,
@@ -1743,7 +1817,7 @@ impl Shell {
 
     /// The page `tab` shows is the results page of the search `map` belongs
     /// to: its engine's results address, asking that search's words.
-    fn home_shows_results(&self, id: SearchId, url: &url::Url) -> bool {
+    pub(super) fn home_shows_results(&self, id: SearchId, url: &url::Url) -> bool {
         self.home.searches.get(id).is_some_and(|search| {
             search.engine.shows_results_for(url, &search.text)
                 || search.engine.is_next_results(&search.text, url)
@@ -1821,7 +1895,7 @@ impl Shell {
                 tab
             }
             None => {
-                let Some(tab) = self.home_open_tab(id, &url, false) else {
+                let Some(tab) = self.home_open_tab(id, &url, false, false) else {
                     return done.finish(Err(ResultsRefusal::Unavailable));
                 };
                 if self.home_record_opened_page(tab, id, None, &url).is_ok()
@@ -1843,6 +1917,12 @@ impl Shell {
         };
         if self.capacity_presentation(tab).is_some() {
             return done.finish(Err(ResultsRefusal::Unavailable));
+        }
+        if let Some(contact) = zephium_core::work::threads::MomentContact::from_url(
+            &url,
+            zephium_core::work::threads::ContactKind::Engine,
+        ) {
+            self.desk_contact(id, contact);
         }
         self.home.reads.insert(
             map,

@@ -273,6 +273,8 @@ pub fn validate_desk_agent_text(text: &str) -> Result<(), WorkError> {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeskAgentCreate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_moment: Option<String>,
     pub command: WorkCommandId,
     pub text: String,
     pub context: Vec<DeskContextItem>,
@@ -568,6 +570,8 @@ impl DeskSearch {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeskPage {
+    pub pinned: bool,
+    pub scroll: i32,
     pub id: DeskPageId,
     pub search: Option<SearchId>,
     pub parent: Option<DeskPageId>,
@@ -582,6 +586,9 @@ pub struct DeskPage {
     pub closed_ms: Option<u64>,
 }
 impl DeskPage {
+    pub fn map_destination(&self) -> bool {
+        self.search.is_some() && (self.row.is_some() || self.parent.is_some())
+    }
     pub fn validate(&self) -> Result<(), WorkError> {
         if self.url.is_empty() {
             return Err(WorkError::Invalid);
@@ -898,6 +905,32 @@ pub struct DeskCanvas {
 /// application actor admits each one for the profile and Space it owns.
 #[derive(Clone)]
 pub enum DeskCall {
+    RecordContact {
+        moment: String,
+        contact: threads::MomentContact,
+    },
+    MapScroll {
+        binding: TabDesk,
+        tab: ItemId,
+        url: String,
+        scroll: i32,
+    },
+    MapFrame {
+        binding: TabDesk,
+        tab: ItemId,
+        url: String,
+        bytes: Vec<u8>,
+        scroll: Option<i32>,
+    },
+    Threads {
+        desk: WorkEnvironmentId,
+        action: threads::ThreadAction,
+    },
+    SearchFrom {
+        environment: WorkEnvironmentId,
+        search: DeskSearch,
+        source: String,
+    },
     HeldList {
         after: Option<i64>,
         limit: u16,
@@ -1125,7 +1158,16 @@ impl DeskCall {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
             Self::HeldList { limit, .. } => validate_held_desk_limit(*limit),
-            Self::SearchSave { search, .. } => search.validate(),
+            Self::RecordContact { moment, contact }
+                if !threads::valid_moment(moment) || !contact.valid() =>
+            {
+                Err(WorkError::Invalid)
+            }
+            Self::Threads { action, .. } => action.validate(),
+            Self::SearchFrom { source, .. } if !super::threads::valid_moment(source) => {
+                Err(WorkError::Invalid)
+            }
+            Self::SearchSave { search, .. } | Self::SearchFrom { search, .. } => search.validate(),
             Self::CanvasView { edit, .. } => edit.validate(),
             Self::CanvasAttachment {
                 edit: DeskAttachmentEdit::Add { at: Some(at), .. },
@@ -1145,6 +1187,13 @@ impl DeskCall {
                 ..
             }
             | Self::AgentAgain { input, .. } => {
+                if input
+                    .source_moment
+                    .as_deref()
+                    .is_some_and(|id| !super::threads::valid_moment(id))
+                {
+                    return Err(WorkError::Invalid);
+                }
                 validate_desk_agent_text(&input.text)?;
                 validate_desk_agent_context(&input.context)
             }
@@ -1268,6 +1317,7 @@ pub struct DeskPageAdmission {
 
 #[derive(Clone, Default)]
 pub struct DeskTabClaims {
+    pub map_tabs: Vec<(ItemId, bool)>,
     pub names: Vec<(WorkEnvironmentId, String)>,
     pub agreements: Vec<(ItemId, TabDesk)>,
     pub listed: Vec<(SpaceId, WorkEnvironmentId)>,
@@ -1297,6 +1347,8 @@ pub struct DeskErasure {
 
 #[derive(Clone)]
 pub enum DeskReply {
+    Threads(threads::DeskThreads),
+    Ledger(Vec<threads::MomentContact>),
     AgentCreated {
         work: WorkId,
         revision: WorkRevision,

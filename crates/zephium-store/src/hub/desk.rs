@@ -8,6 +8,8 @@ pub(super) mod agents;
 mod canvas;
 #[path = "desk/delete_set.rs"]
 mod delete_set;
+#[path = "desk/threads.rs"]
+pub(crate) mod threads;
 use delete_set::{delete_confirmation, DeleteSet, FetchedOwnership, FetchedTarget};
 #[path = "desk/held.rs"]
 mod held;
@@ -437,7 +439,7 @@ fn bound_node(name: &DeskPictureName, node: Option<&str>) -> Option<DeskPictureN
     (DeskPictureName::of(&node).ok()? == *name).then_some(node)
 }
 
-fn dimensions(mime: DeskPictureMime, bytes: &[u8]) -> Result<(), WorkError> {
+fn dimensions(mime: DeskPictureMime, bytes: &[u8], limit: u32) -> Result<(), WorkError> {
     let format = match mime {
         DeskPictureMime::Jpeg => image::ImageFormat::Jpeg,
         DeskPictureMime::Png => image::ImageFormat::Png,
@@ -445,11 +447,7 @@ fn dimensions(mime: DeskPictureMime, bytes: &[u8]) -> Result<(), WorkError> {
     let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
         .into_dimensions()
         .map_err(|_| WorkError::Invalid)?;
-    if width == 0
-        || height == 0
-        || width > MAX_DESK_PICTURE_DIMENSION
-        || height > MAX_DESK_PICTURE_DIMENSION
-    {
+    if width == 0 || height == 0 || width > limit || height > limit {
         return Err(WorkError::Invalid);
     }
     Ok(())
@@ -1969,6 +1967,8 @@ fn read_page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<DeskPage>> {
     let closed: Option<i64> = row.get(10)?;
     let parsed = (|| {
         let mut page = DeskPage {
+            pinned: row.get(12).ok()?,
+            scroll: row.get(13).ok()?,
             id: DeskPageId::parse(text(0)??)?,
             search: match text(1)? {
                 Some(search) => Some(SearchId::parse(search)?),
@@ -2088,8 +2088,13 @@ pub(super) fn desk_pages(
     } else {
         "NULL"
     };
+    let frame_state = if version >= 53 {
+        "p.pinned,p.scroll"
+    } else {
+        "0,0"
+    };
     let mut pages = conn.prepare_cached(&format!(
-        "SELECT {PAGE_COLUMNS},{origin} FROM desk_pages p WHERE p.environment_id=?5 ORDER BY p.opened_ms,p.id LIMIT ?6"
+        "SELECT {PAGE_COLUMNS},{origin},{frame_state} FROM desk_pages p WHERE p.environment_id=?5 ORDER BY p.opened_ms,p.id LIMIT ?6"
     )).map_err(db)?;
     let rows = pages
         .query(params![
@@ -2106,7 +2111,7 @@ pub(super) fn desk_pages(
 
 fn claimed_pages(conn: &Connection) -> Result<rusqlite::CachedStatement<'_>, WorkError> {
     conn.prepare_cached(&format!(
-        "SELECT {PAGE_COLUMNS},{PAGE_AGENT_ORIGIN},
+        "SELECT {PAGE_COLUMNS},{PAGE_AGENT_ORIGIN},p.pinned,p.scroll,
                 CASE WHEN length(CAST(e.id AS BLOB))=26 THEN e.id END,
                 CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END
          FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
@@ -2117,9 +2122,9 @@ fn claimed_pages(conn: &Connection) -> Result<rusqlite::CachedStatement<'_>, Wor
 
 fn read_tab_page(profile: ProfileId, row: &rusqlite::Row<'_>) -> Option<DeskTabPage> {
     let page = read_page(row).ok().flatten()?;
-    let raw_desk = row.get_ref(12).ok()?.as_str().ok()?;
+    let raw_desk = row.get_ref(14).ok()?.as_str().ok()?;
     let desk = WorkEnvironmentId::parse(raw_desk).filter(|id| id.to_string() == raw_desk)?;
-    let raw_space = row.get_ref(13).ok()?.as_str().ok()?;
+    let raw_space = row.get_ref(15).ok()?.as_str().ok()?;
     let space = SpaceId::parse(raw_space).filter(|id| id.to_string() == raw_space)?;
     Some(DeskTabPage {
         profile,
@@ -2217,13 +2222,14 @@ fn reconcile_tab_claims(
             "SELECT CASE WHEN length(CAST(p.tab_id AS BLOB))=26 THEN p.tab_id END,
                 CASE WHEN length(CAST(p.id AS BLOB))=26 THEN p.id END,
                 CASE WHEN length(CAST(e.id AS BLOB))=26 THEN e.id END,
-                CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END
+                CASE WHEN length(CAST(e.space_id AS BLOB))=26 THEN e.space_id END, p.search_id IS NOT NULL AND (p.row_slot IS NOT NULL OR p.parent_id IS NOT NULL), p.pinned
          FROM desk_pages p JOIN work_environments e ON e.id=p.environment_id
          WHERE p.tab_id IS NOT NULL AND e.indexed=1 LIMIT ?1",
         )
         .map_err(db)?;
     let mut rows = statement.query([MAX_DESK_CLAIMS + 1]).map_err(db)?;
     let mut matched = HashMap::new();
+    let mut map_tabs = Vec::new();
     let mut seen = HashSet::new();
     let mut stale = Vec::new();
     for index in 0..=MAX_DESK_CLAIMS {
@@ -2261,6 +2267,9 @@ fn reconcile_tab_claims(
         let Some(identity) = identity else { continue };
         if !duplicate && agreements.get(&tab) == Some(&identity) {
             matched.insert(tab, identity);
+            if row.get::<_, bool>(4).map_err(db)? {
+                map_tabs.push((tab, row.get(5).map_err(db)?));
+            }
         } else {
             stale.push((tab, identity));
         }
@@ -2305,6 +2314,10 @@ fn reconcile_tab_claims(
         })
         .collect();
     Ok(DeskTabClaims {
+        map_tabs: map_tabs
+            .into_iter()
+            .filter(|(tab, _)| matched.contains_key(tab))
+            .collect(),
         names,
         agreements: matched.into_iter().collect(),
         listed,
@@ -2414,6 +2427,15 @@ fn save_search(
     environment: WorkEnvironmentId,
     search: &DeskSearch,
 ) -> Result<(), WorkError> {
+    save_search_from(tx, environment, search, None)
+}
+
+fn save_search_from(
+    tx: &Transaction<'_>,
+    environment: WorkEnvironmentId,
+    search: &DeskSearch,
+    source: Option<&str>,
+) -> Result<(), WorkError> {
     require_desk(tx, environment)?;
     let key = environment.to_string();
     let values = params![
@@ -2431,10 +2453,17 @@ fn save_search(
             "UPDATE desk_searches SET text=?3,kind=?4,engine=?5,asked_ms=?6,body=?7 WHERE id=?1 AND environment_id=?2",
             values,
         ),
-        None => tx.execute(
-            "INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            values,
-        ),
+        None => {
+            let count = tx.execute(
+                "INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                values,
+            ).map_err(db)?;
+            if search.kind != SearchKind::Address {
+                threads::record(tx, &key, &search.id.to_string(), &search.text,
+                    millis(search.asked_ms)?, source, true).map_err(db)?;
+            }
+            Ok(count)
+        }
     }
     .map_err(db)?;
     if changed != 1 {
@@ -2534,9 +2563,15 @@ fn save_page(
     if content_changed {
         content_written(tx, environment)?;
     }
+    if previous.is_some() && !same_content {
+        tx.execute(
+            "DELETE FROM page_frames WHERE page=?1 AND EXISTS(SELECT 1 FROM desk_pages WHERE id=?1 AND url!=?2)",
+            params![page.id.to_string(), page.url],
+        ).map_err(db)?;
+    }
     let changed = match previous {
         Some(_) => tx.execute(
-            "UPDATE desk_pages SET search_id=?3,parent_id=?4,row_slot=?5,row_entry=?6,tab_id=?7,url=?8,title=?9,host=?10,opened_ms=?11,closed_ms=?12,agent_origin=?13 WHERE id=?1 AND environment_id=?2",
+            "UPDATE desk_pages SET scroll=CASE WHEN url=?8 THEN scroll ELSE 0 END,search_id=?3,parent_id=?4,row_slot=?5,row_entry=?6,tab_id=?7,url=?8,title=?9,host=?10,opened_ms=?11,closed_ms=?12,agent_origin=?13 WHERE id=?1 AND environment_id=?2",
             values,
         ),
         None => tx.execute(
@@ -2581,10 +2616,11 @@ fn list_pictures(
     environment: WorkEnvironmentId,
 ) -> Result<(Vec<DeskPictureEntry>, u16), WorkError> {
     require_desk(conn, environment)?;
-    let mut statement = conn.prepare_cached(
-        "SELECT name, CASE WHEN length(CAST(node AS BLOB))<=?2 THEN node END, mime, bytes, seen_ms
-         FROM desk_pictures WHERE environment_id=?1 ORDER BY seen_ms DESC,name LIMIT ?3",
-    ).map_err(db)?;
+    let mut statement=conn.prepare_cached(
+        "SELECT name,node,mime,bytes,seen_ms FROM (
+          SELECT name,CASE WHEN length(CAST(node AS BLOB))<=?2 THEN node END node,mime,bytes,seen_ms FROM desk_pictures d WHERE environment_id=?1 AND NOT EXISTS(SELECT 1 FROM page_frames f WHERE f.name=d.name)
+          UNION ALL SELECT f.name,json_object('kind','page','page',p.id),CASE WHEN substr(f.bytes,1,2)=X'FFD8' THEN 'image/jpeg' ELSE 'image/png' END,length(f.bytes),f.captured FROM desk_pages p JOIN page_frames f ON f.page=p.id WHERE p.environment_id=?1
+        ) ORDER BY seen_ms DESC,name LIMIT ?3").map_err(db)?;
     let rows = statement
         .query(params![
             environment.to_string(),
@@ -3229,7 +3265,13 @@ impl Hub {
     ) -> Result<DeskReply, WorkError> {
         call.validate()?;
         match call {
-            DeskCall::HeldList { .. }
+            DeskCall::Threads {
+                action:
+                    zephium_core::work::threads::ThreadAction::List { .. }
+                    | zephium_core::work::threads::ThreadAction::Ledger { .. },
+                ..
+            }
+            | DeskCall::HeldList { .. }
             | DeskCall::Read { .. }
             | DeskCall::Contents { .. }
             | DeskCall::ContentsWithSummary { .. }
@@ -3244,7 +3286,12 @@ impl Hub {
             | DeskCall::Find { .. }
             | DeskCall::OwnerOf { .. }
             | DeskCall::AgentOwnerOf { .. } => {}
-            DeskCall::AgentCreate { .. }
+            DeskCall::RecordContact { .. }
+            | DeskCall::MapScroll { .. }
+            | DeskCall::MapFrame { .. }
+            | DeskCall::Threads { .. }
+            | DeskCall::SearchFrom { .. }
+            | DeskCall::AgentCreate { .. }
             | DeskCall::AgentRuntime { .. }
             | DeskCall::AgentAgain { .. }
             | DeskCall::AgentContinue { .. }
@@ -3641,6 +3688,76 @@ impl Hub {
                 tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
                 Ok(DeskReply::TabClaims(claims))
             }
+            DeskCall::RecordContact { moment, contact } => {
+                let key: String = self
+                    .desk_read_conn(profile)?
+                    .query_row(
+                        "SELECT desk FROM desk_moments WHERE id=?1",
+                        [&moment],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?
+                    .ok_or(WorkError::NotFound)?;
+                let desk = WorkEnvironmentId::parse(&key).ok_or(WorkError::Invalid)?;
+                self.thread_action(
+                    profile,
+                    desk,
+                    zephium_core::work::threads::ThreadAction::Contact { moment, contact },
+                )
+            }
+            DeskCall::MapScroll {
+                binding,
+                tab,
+                url,
+                scroll,
+            } => {
+                if binding.profile != profile {
+                    return Err(WorkError::Invalid);
+                }
+                self.require_writable_desk(profile, binding.desk)?;
+                self.desk_write(profile, |tx| {
+                    threads::require_frame_target(tx, binding, tab, &url)?;
+                    tx.execute(
+                        "UPDATE desk_pages SET scroll=?2 WHERE id=?1",
+                        params![binding.page.to_string(), scroll],
+                    )
+                    .map_err(db)?;
+                    content_written(tx, binding.desk)
+                })
+            }
+            DeskCall::MapFrame {
+                binding,
+                tab,
+                url,
+                bytes,
+                scroll,
+            } => {
+                if binding.profile != profile {
+                    return Err(WorkError::Invalid);
+                }
+                self.require_writable_desk(profile, binding.desk)?;
+                let name = threads::put_frame(
+                    self.desk_conn(profile)?,
+                    binding,
+                    tab,
+                    &url,
+                    &bytes,
+                    scroll,
+                )?;
+                Ok(DeskReply::PictureStored { name })
+            }
+            DeskCall::Threads { desk, action } => self.thread_action(profile, desk, action),
+            DeskCall::SearchFrom {
+                environment,
+                search,
+                source,
+            } => {
+                self.require_writable_desk(profile, environment)?;
+                self.desk_write(profile, |tx| {
+                    save_search_from(tx, environment, &search, Some(&source))
+                })
+            }
             DeskCall::SearchSave {
                 environment,
                 search,
@@ -3711,7 +3828,7 @@ impl Hub {
                 };
                 self.require_writable_desk(profile, key.environment)?;
                 let (pictures, _) = self.desk_files().ok_or(WorkError::Unavailable)?;
-                dimensions(mime, &bytes)?;
+                dimensions(mime, &bytes, MAX_DESK_PICTURE_DIMENSION)?;
                 let name = DeskPictureName::of(&key.node)?;
                 let node = key.node.key()?;
                 if node.len() > MAX_PICTURE_NODE_BYTES {
@@ -3735,6 +3852,11 @@ impl Hub {
                 Ok(DeskReply::PictureStored { name })
             }
             DeskCall::PictureRead { environment, name } => {
+                if let Some(reply) =
+                    threads::read_frame(self.desk_read_conn(profile)?, environment, &name)?
+                {
+                    return Ok(reply);
+                }
                 let (pictures, _) = self.desk_files().ok_or(WorkError::NotFound)?;
                 let conn = self.desk_read_conn(profile)?;
                 let (mime, size, version, node): (String, i64, i64, Option<String>) = conn

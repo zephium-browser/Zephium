@@ -92,6 +92,13 @@ pub(super) struct TabPreviews {
     // the callback drains, and never retry that tab around an unknown view.
     abandoned: HashMap<u64, PendingPreview>,
     revision: u64,
+    retire: HashMap<ItemId, AfterFrame>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AfterFrame {
+    Close,
+    Discard(DiscardProbeId),
 }
 
 impl TabPreviews {
@@ -105,6 +112,7 @@ impl TabPreviews {
         for cache in self.windows.values_mut() {
             cache.0.retain(|p| p.tab != tab);
         }
+        self.retire.remove(&tab);
         self.queue.retain(|(_, id, _)| *id != tab);
         self.invalidate_capture(tab);
     }
@@ -211,7 +219,19 @@ impl Shell {
         url: &str,
     ) -> Option<zephium_core::ports::engine::TabRestoreCover> {
         let tab = self.items.tab(id)?;
-        if tab.url.as_ref()?.as_str() != url || tab.content != zephium_core::item::TabContent::Web {
+        let restoring = self
+            .home
+            .desks
+            .scroll_restore
+            .get(&id)
+            .is_some_and(|(address, _)| address == url);
+        if (!restoring
+            && tab
+                .url
+                .as_ref()
+                .is_none_or(|address| address.as_str() != url))
+            || tab.content != zephium_core::item::TabContent::Web
+        {
             return None;
         }
         let profile = self.profile_of_item(id)?;
@@ -298,7 +318,8 @@ impl Shell {
         }
         let navigation = self.tab_preview_navigation(tab);
         if self.tab_previews.windows.get(&window).is_some_and(|cache| {
-            cache.fresh(tab, url.as_str(), navigation, Instant::now(), only_missing)
+            !self.tab_previews.retire.contains_key(&tab)
+                && cache.fresh(tab, url.as_str(), navigation, Instant::now(), only_missing)
         }) || self.tab_previews.pending.as_ref().is_some_and(|capture| {
             capture.window == window
                 && capture.tab == tab
@@ -324,6 +345,7 @@ impl Shell {
         if self.tab_previews.queue.len() == ENTRIES {
             if let Some((_, dropped, _)) = self.tab_previews.queue.pop_front() {
                 self.home_release_results(dropped);
+                self.finish_frame_retirement(dropped);
             }
         }
         self.tab_previews.queue.push_back((window, tab, timing));
@@ -360,6 +382,70 @@ impl Shell {
         self.queue_tab_preview(window, tab, false);
     }
 
+    pub(super) fn seed_map_cover(&mut self, tab: ItemId, url: &str, bytes: Vec<u8>) {
+        if let Some(w) = self.windows.focused() {
+            self.tab_previews
+                .windows
+                .entry(w.id)
+                .or_default()
+                .insert(Preview {
+                    tab,
+                    url: url.into(),
+                    navigation: None,
+                    revision: self.tab_previews.revision,
+                    captured: Instant::now(),
+                    bytes: bytes.into_boxed_slice(),
+                });
+        }
+    }
+
+    pub(super) fn capture_before_retire(&mut self, tab: ItemId, action: AfterFrame) -> bool {
+        if self.self_queue.is_none()
+            || self.map_page_pin(tab).is_none()
+            || self.tab_previews.retire.len() >= ENTRIES
+        {
+            return false;
+        }
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|w| w.active == Some(tab))
+            .or_else(|| self.windows.iter().find(|w| w.kind == WindowKind::Main))
+            .map(|w| w.id)
+        else {
+            return false;
+        };
+        if let Some(pending) = self.tab_previews.retire.get_mut(&tab) {
+            if matches!(action, AfterFrame::Close) {
+                *pending = action;
+            }
+            return true;
+        }
+        self.tab_previews.retire.insert(tab, action);
+        self.queue_background_tab_preview(window, tab);
+        self.capture_tab_preview();
+        if !self.tab_previews.retire.contains_key(&tab) || self.tab_previews.capturing(tab) {
+            true
+        } else {
+            self.tab_previews.retire.remove(&tab);
+            false
+        }
+    }
+
+    fn finish_frame_retirement(&mut self, tab: ItemId) {
+        match self.tab_previews.retire.remove(&tab) {
+            Some(AfterFrame::Close) => {
+                if self.item_in_focused_scope(tab) {
+                    self.close_now(tab);
+                } else {
+                    self.remove_tab_quietly(tab);
+                }
+            }
+            Some(AfterFrame::Discard(probe)) => self.finish_discard_safety(tab, probe, true),
+            None => {}
+        }
+    }
+
     pub(super) fn capture_tab_preview(&mut self) {
         self.expire_capture(Instant::now());
         if self.tab_previews.pending.is_some()
@@ -378,6 +464,7 @@ impl Shell {
                 || self.presentation.pending_presentations.contains_key(&tab)
             {
                 self.home_release_results(tab);
+                self.finish_frame_retirement(tab);
                 continue;
             }
             if !self.tab_previews.may_capture(tab) {
@@ -392,6 +479,7 @@ impl Shell {
                 .map(ToString::to_string)
             else {
                 self.home_release_results(tab);
+                self.finish_frame_retirement(tab);
                 continue;
             };
             let Some(request) = self.tab_previews.revision.checked_add(1) else {
@@ -411,26 +499,59 @@ impl Shell {
                 deadline,
             });
             queue.schedule_dormancy(deadline);
-            self.engine.capture_tab_preview(
-                TabPreviewTarget {
-                    window,
-                    id: tab,
-                    url,
-                    navigation,
-                    timing,
-                },
-                Box::new(move |bytes| {
-                    let _ = queue.try_push(Command::TabPreviewReady { request, bytes });
-                    // Even a coalesced/dropped actor reply releases the native
-                    // reservation once maintenance sees this receipt.
-                    completed.store(true, std::sync::atomic::Ordering::Release);
-                }),
-            );
+            let target = TabPreviewTarget {
+                scroll_y: 0,
+                window,
+                id: tab,
+                url,
+                navigation,
+                timing,
+            };
+            if self.map_page_pin(tab).is_some() {
+                let engine = self.engine.clone();
+                engine.clone().read_map_scroll(
+                    target.clone(),
+                    Box::new(move |scroll| {
+                        engine.capture_tab_preview(
+                            TabPreviewTarget {
+                                scroll_y: scroll.unwrap_or(0),
+                                ..target
+                            },
+                            Box::new(move |bytes| {
+                                let _ = queue.try_push(Command::Home(Box::new(
+                                    crate::home::HomeCommand::FrameReady {
+                                        request,
+                                        bytes,
+                                        scroll,
+                                    },
+                                )));
+                                completed.store(true, std::sync::atomic::Ordering::Release);
+                            }),
+                        );
+                    }),
+                );
+            } else {
+                self.engine.capture_tab_preview(
+                    target,
+                    Box::new(move |bytes| {
+                        let _ = queue.try_push(Command::TabPreviewReady { request, bytes });
+                        completed.store(true, std::sync::atomic::Ordering::Release);
+                    }),
+                );
+            }
             return;
         }
     }
 
     pub(super) fn tab_preview_ready(&mut self, request: u64, bytes: Option<Vec<u8>>) {
+        self.tab_preview_with_scroll(request, bytes, None);
+    }
+    pub(super) fn tab_preview_with_scroll(
+        &mut self,
+        request: u64,
+        bytes: Option<Vec<u8>>,
+        scroll: Option<i32>,
+    ) {
         self.expire_capture(Instant::now());
         let Some(PendingPreview {
             window,
@@ -459,9 +580,11 @@ impl Shell {
                         !self.incognito_profile(*p) && !self.profile_deletion_quarantines(*p)
                     })
                 {
-                    store.queue_tab_preview(profile, tab, &url, &bytes);
+                    if self.map_page_pin(tab).is_none() {
+                        store.queue_tab_preview(profile, tab, &url, &bytes);
+                    }
                 }
-                self.home_preview_taken(tab, &bytes);
+                self.home_frame_taken(tab, &bytes, scroll);
                 self.tab_previews
                     .windows
                     .entry(window)
@@ -475,8 +598,11 @@ impl Shell {
                         bytes: bytes.into_boxed_slice(),
                     });
                 self.project_tab_switcher();
+            } else if let Some(scroll) = scroll {
+                self.save_map_scroll(tab, url, scroll);
             }
         }
+        self.finish_frame_retirement(tab);
         self.home_release_results(tab);
         self.capture_tab_preview();
     }
@@ -491,6 +617,7 @@ impl Shell {
         if self.tab_previews.expire(now) {
             if let Some(tab) = expired {
                 self.home_release_results(tab);
+                self.finish_frame_retirement(tab);
             }
             return true;
         }

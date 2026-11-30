@@ -308,6 +308,16 @@ pub enum DeskCanvasNotes {
 /// Its `Debug` names the variant only: no address or words reach a log.
 #[derive(Clone)]
 pub enum HomeCommand {
+    FrameReady {
+        request: u64,
+        bytes: Option<Vec<u8>>,
+        scroll: Option<i32>,
+    },
+    MomentContact {
+        profile: ProfileId,
+        moment: String,
+        contact: zephium_core::work::threads::MomentContact,
+    },
     Attach(HomeMapsAttachment),
     Desk {
         intent: Box<zephium_ipc::desk::DeskIntentV1>,
@@ -440,6 +450,8 @@ pub enum HomeCommand {
 impl fmt::Debug for HomeCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::FrameReady { .. } => "Home::FrameReady",
+            Self::MomentContact { .. } => "Home::MomentContact",
             Self::Attach(_) => "Home::Attach",
             Self::Desk { .. } => "Home::Desk",
             Self::DeskNotes { .. } => "Home::DeskNotes",

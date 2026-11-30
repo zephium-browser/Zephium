@@ -1110,6 +1110,10 @@ fn desk_result_limits_are_checked_before_shell_admission() {
         (json!({"kind":"find","query":"q"}), MAX_DESK_FIND_RESULTS),
         (json!({"kind":"list"}), MAX_WORK_PAGE_SIZE),
         (json!({"kind":"held_list"}), MAX_HELD_DESK_RESULTS),
+        (
+            json!({"kind":"desk_threads","desk":zephium_core::work::WorkEnvironmentId::generate()}),
+            usize::from(zephium_core::work::threads::THREAD_PAGE_LIMIT),
+        ),
     ];
     let mut admitted = Vec::new();
     for (mut intent, maximum) in cases {

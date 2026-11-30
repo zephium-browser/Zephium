@@ -44,7 +44,9 @@ mod userscripts;
 mod windows_work_storage;
 mod work_composer;
 mod work_document;
-pub(crate) use work_document::desk_store::{backfill as backfill_desks, reconcile_desks_v44};
+pub(crate) use work_document::desk_store::{
+    backfill as backfill_desks, reconcile_desks_v44, threads::migrate_threads,
+};
 mod work_record_media;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use windows_work_storage::WindowsWorkStorage;

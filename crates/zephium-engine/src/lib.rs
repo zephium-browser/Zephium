@@ -2503,6 +2503,26 @@ pub fn page_mute_supported() -> bool {
 }
 
 impl Engine for WebviewEngine {
+    fn read_map_scroll(&self, target: TabPreviewTarget, done: Box<dyn FnOnce(Option<i32>) + Send>) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.read_map_scroll(target, done),
+        );
+    }
+
+    fn restore_map_scroll(
+        &self,
+        id: ItemId,
+        url: String,
+        navigation: NavigationPresentationId,
+        scroll: i32,
+    ) {
+        self.run(move || {
+            let _ =
+                host::try_with(move |host| host.restore_map_scroll(id, &url, navigation, scroll));
+        });
+    }
     fn capture_tab_preview(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {
         let (window, id, timing) = (target.window, target.id, target.timing);
         let request = TabPreviewRequest::schedule(target, done, &self.tab_preview);
@@ -4311,6 +4331,7 @@ mod tests {
         let next = ItemId::from(2);
         let _request = TabPreviewRequest::schedule(
             TabPreviewTarget {
+                scroll_y: 0,
                 id: old,
                 window: 7,
                 url: "https://example.test/".into(),
@@ -4367,6 +4388,7 @@ mod tests {
         let complete = completions.clone();
         let request = TabPreviewRequest::schedule(
             TabPreviewTarget {
+                scroll_y: 0,
                 window: 2,
                 id: incoming,
                 url: "https://example.test/".into(),

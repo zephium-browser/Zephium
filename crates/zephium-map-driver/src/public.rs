@@ -16,13 +16,13 @@ pub struct PublicIo {
 
 impl PublicIo {
     pub fn new(reader: &PublicReader) -> Self {
+        Self::from_session(reader.session())
+    }
+
+    pub fn from_session(session: ReadSession) -> Self {
         Self {
             robots: Some(Arc::default()),
-            session: Arc::new(
-                reader
-                    .session()
-                    .with_map_budget(zephium_map::session::MAX_TOTAL_BYTES),
-            ),
+            session: Arc::new(session.with_map_budget(zephium_map::session::MAX_TOTAL_BYTES)),
         }
     }
 

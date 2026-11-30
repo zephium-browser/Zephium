@@ -250,6 +250,7 @@ impl Model {
             request_id: request_id.into(),
             profile_id: owner.profile.clone(),
             space_id: owner.space.clone(),
+            source_moment: None,
             plain: None,
         })
     }

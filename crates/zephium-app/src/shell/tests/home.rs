@@ -122,6 +122,7 @@ fn context(shell: &Shell, tab: ItemId) -> zephium_ipc::SearchContext {
         space_id: window.space.to_string(),
         session_id: format!("newtab:{tab}:1"),
         request_id: "request-1".into(),
+        source_moment: None,
         plain: None,
     }
 }
@@ -2221,7 +2222,7 @@ fn durable_desk_restart_rebuilds_origins_keeps_closed_pages_and_checks_picture_s
     loaded(&mut shell, first, "https://example.com/place");
     let closed = open(&mut shell, "also-0".into());
     loaded(&mut shell, closed, "https://example.com/place");
-    shell.home_preview_taken(closed, &fixture_png());
+    shell.home_frame_taken(closed, &fixture_png(), Some(421));
     shell.close_in_any_space(closed);
     assert!(shell.items.tab(closed).is_none());
     shell.persist();
@@ -2236,16 +2237,12 @@ fn durable_desk_restart_rebuilds_origins_keeps_closed_pages_and_checks_picture_s
         page: closed_page.id,
     })
     .unwrap();
-    assert!(root
-        .join("desk-pictures")
-        .join(profile.to_string())
-        .join(desk.to_string())
-        .is_dir());
+    assert!(before.pictures.iter().any(|entry| entry.name == name));
     drop(shell);
     drop(store);
 
     let store = Arc::new(zephium_store::SqliteStore::open(root).unwrap());
-    let (mut shell, _, _, _) = home_shell_with_store(Err(MapRefusal::NotAMap), store);
+    let (mut shell, engine, _, _) = home_shell_with_store(Err(MapRefusal::NotAMap), store);
     assert_eq!(shell.home_origin(first).unwrap().search, search);
     let rebuilt = shell.desk_projection().unwrap();
     assert_eq!(before.pages, rebuilt.pages);
@@ -2271,6 +2268,26 @@ fn durable_desk_restart_rebuilds_origins_keeps_closed_pages_and_checks_picture_s
     let (command, receive) = read_picture(ProfileId::generate(), name.clone());
     shell.home_command(command);
     assert!(receive.recv().unwrap().is_none());
+
+    assert_eq!(closed_page.scroll, 421);
+    assert!(matches!(
+        shell.desk_intent(DeskIntentV1::PageRestore {
+            desk,
+            page: closed_page.id
+        }),
+        DeskResponseV1::Applied
+    ));
+    let restored = front(&shell);
+    let nav = NavigationPresentationId::from_raw(71);
+    loaded(&mut shell, restored, &closed_page.url);
+    shell.handle(Command::Engine(presentation_ready(
+        restored,
+        nav,
+        &closed_page.url,
+    )));
+    assert!(engine
+        .calls()
+        .contains(&format!("restore-scroll {restored} 71 421")));
 
     let DeskResponseV1::Confirmation { confirmation, .. } =
         shell.desk_intent(DeskIntentV1::ConfirmDelete { id: desk })
@@ -3240,6 +3257,8 @@ fn opening_a_search_page_reports_a_full_desk() {
     let address = "https://example.com/place";
     for id in 0..MAX_DESK_PAGES {
         let page = DeskPage {
+            pinned: false,
+            scroll: 0,
             agent: None,
             id: DeskPageId::from(id as u128),
             search: None,
@@ -5716,6 +5735,7 @@ fn desk_agent_intents_share_current_window_and_desk_scope() {
             artifact: WorkArtifactId::generate(),
         },
         Intent::Ask {
+            source_moment: None,
             desk: id,
             command,
             text: "Ask".into(),
@@ -5796,6 +5816,7 @@ mod desk_agent_review {
             .desk_agent(
                 scope,
                 Intent::Ask {
+                    source_moment: None,
                     desk,
                     command,
                     text: "Review notes".into(),
@@ -5821,6 +5842,7 @@ mod desk_agent_review {
         let (_dir, mut shell, desk, _) = review_desk_with_search();
         let (scope, parent, expected, command) = create(&mut shell, desk);
         let followup = Intent::Ask {
+            source_moment: None,
             desk,
             command: WorkCommandId::generate(),
             about: Some(parent),
@@ -6006,6 +6028,7 @@ mod desk_agent_review {
         ));
 
         let steer = Intent::Ask {
+            source_moment: None,
             desk,
             command: WorkCommandId::generate(),
             about: Some(work),
@@ -6093,6 +6116,7 @@ mod desk_agent_review {
         ));
 
         let root = Intent::Ask {
+            source_moment: None,
             desk,
             command,
             text: "Review notes".into(),
@@ -6709,4 +6733,130 @@ fn only_unseen_finished_results_release_the_view_and_a_wall_retries_in_its_own_t
         })));
         assert_eq!(shell.items.tab(tab).is_some(), seen);
     }
+}
+
+#[test]
+fn same_query_on_bing_never_reuses_a_google_search_or_its_root_picture() {
+    let (_dir, mut shell, _, _, _) = durable_home_shell(Ok(MapKind::Destinations));
+    let window = shell.windows.focused().unwrap();
+    let owner = crate::ImportDestination {
+        profile: window.profile,
+        space: window.space,
+    };
+    shell.desk_hydrate();
+    shell.search.engine = SearchEngine::Google;
+    let (google, _) = shell.control_search(owner, "hello world").unwrap();
+    shell.search.engine = SearchEngine::Bing;
+    let (bing, _) = shell.control_search(owner, "hello world").unwrap();
+    assert_ne!(google, bing);
+    shell.home_intent(HomeCommand::OpenResults { search: bing });
+    let tab = front(&shell);
+    let google_url = SearchEngine::Google.search("hello world").unwrap();
+    loaded(&mut shell, tab, google_url.as_str());
+    assert!(!shell.desk_page_picture(tab, &fixture_png()));
+    let bing_url = SearchEngine::Bing.search("hello world").unwrap();
+    loaded(&mut shell, tab, bing_url.as_str());
+    assert!(shell.desk_page_picture(tab, &fixture_png()));
+}
+
+#[test]
+fn fourth_map_page_waits_for_the_oldest_safe_discard_and_restores_its_url() {
+    let (_directory, mut shell, _, search) = review_desk_with_search();
+    let mut tabs = Vec::new();
+    for slot in 0..4 {
+        let address = format!("https://example.com/destination-{slot}");
+        shell.home_intent(HomeCommand::OpenPage {
+            search,
+            slot,
+            entry: "site".into(),
+            url: Some(url::Url::parse(&address).unwrap()),
+            background: false,
+        });
+        let tab = front(&shell);
+        tabs.push(tab);
+        if slot < 3 {
+            loaded(&mut shell, tab, &address);
+        }
+        let live = tabs
+            .iter()
+            .filter(|id| shell.items.tab(**id).unwrap().has_view())
+            .count();
+        assert_eq!(live, tabs.len().min(3));
+    }
+    let fourth = tabs[3];
+    assert!(!shell.items.tab(fourth).unwrap().has_view());
+    let (oldest, probe) = first_probing_discard(&shell);
+    assert_eq!(oldest, tabs[0]);
+    acknowledge_safe_discard(&mut shell, oldest, probe);
+    assert!(!shell.items.tab(oldest).unwrap().has_view());
+    assert!(shell.items.tab(fourth).unwrap().has_view());
+    loaded(&mut shell, fourth, "https://example.com/destination-3");
+    let binding = shell.desk_current_binding(oldest).unwrap();
+    shell.desk_intent(zephium_ipc::desk::DeskIntentV1::PageRestore {
+        desk: binding.desk,
+        page: binding.page,
+    });
+    let (next, probe) = first_probing_discard(&shell);
+    acknowledge_safe_discard(&mut shell, next, probe);
+    assert!(shell.items.tab(oldest).unwrap().has_view());
+    assert_eq!(
+        shell
+            .items
+            .tab(oldest)
+            .unwrap()
+            .url
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "https://example.com/destination-0"
+    );
+}
+
+#[test]
+fn pins_open_a_separate_live_slot_and_unpin_preserves_the_ceiling() {
+    use zephium_ipc::desk::{DeskIntentV1, DeskResponseV1};
+    let (_dir, mut shell, _, search) = review_desk_with_search();
+    let mut pinned = None;
+    for slot in 0..4 {
+        let url = format!("https://example.com/pinned-{slot}");
+        shell.home_intent(HomeCommand::OpenPage {
+            search,
+            slot,
+            entry: "site".into(),
+            url: Some(url::Url::parse(&url).unwrap()),
+            background: false,
+        });
+        let tab = front(&shell);
+        loaded(&mut shell, tab, &url);
+        assert!(shell.items.tab(tab).unwrap().has_view());
+        if slot == 0 {
+            let binding = shell.desk_current_binding(tab).unwrap();
+            assert!(matches!(
+                shell.desk_intent(DeskIntentV1::PagePin {
+                    desk: binding.desk,
+                    page: binding.page,
+                    pinned: true
+                }),
+                DeskResponseV1::Applied
+            ));
+            pinned = Some(binding);
+        }
+    }
+    let b = pinned.unwrap();
+    let unpin = || DeskIntentV1::PagePin {
+        desk: b.desk,
+        page: b.page,
+        pinned: false,
+    };
+    assert!(matches!(
+        shell.desk_intent(unpin()),
+        DeskResponseV1::Error {
+            error: zephium_ipc::work::WorkFailureV1::Capacity
+        }
+    ));
+    shell.close_in_any_space(front(&shell));
+    assert!(matches!(
+        shell.desk_intent(unpin()),
+        DeskResponseV1::Applied
+    ));
 }

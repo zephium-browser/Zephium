@@ -308,6 +308,8 @@ fn search(id: u64, text: &str) -> DeskSearch {
 
 fn page(id: u128, search: Option<u64>, title: &str) -> DeskPage {
     DeskPage {
+        pinned: false,
+        scroll: 0,
         agent: None,
         id: DeskPageId::from(id),
         search: search.map(SearchId),
@@ -2813,7 +2815,7 @@ fn reconcile_refuses_more_claim_rows_than_the_profile_can_hold() {
          INSERT INTO work_environments VALUES('desk','space',1);
          CREATE VIEW desk_pages AS
            WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<{})
-           SELECT 'desk' AS environment_id, 'invalid' AS id, 'invalid' AS tab_id FROM rows;",
+           SELECT 'desk' AS environment_id, 'invalid' AS id, 'invalid' AS tab_id, NULL AS search_id, NULL AS row_slot, NULL AS parent_id, 0 AS pinned FROM rows;",
         MAX_DESK_CLAIMS + 1
     ))
     .unwrap();
@@ -2953,6 +2955,7 @@ fn agent_create_is_atomic_replayed_and_in_the_delete_confirmation() {
     let desk = new_desk(&mut hub, P1, 3);
     let original = read_confirmation(&mut hub, &desk).unwrap();
     let input = DeskAgentCreate {
+        source_moment: None,
         command: WorkCommandId::generate(),
         text: "Review these notes".to_owned(),
         context: vec![],
@@ -3099,6 +3102,7 @@ fn profile_work_ceiling_refuses_the_next_request_atomically() {
             environment: desk.id,
             space: desk.space,
             input: DeskAgentCreate {
+                source_moment: None,
                 command: WorkCommandId::generate(),
                 text: "New request".into(),
                 context: vec![],
@@ -3125,6 +3129,7 @@ fn desk_answers_are_single_use_and_cannot_reopen_expired_asks() {
             environment: desk.id,
             space: desk.space,
             input: DeskAgentCreate {
+                source_moment: None,
                 command: WorkCommandId::generate(),
                 text: "Review an example".into(),
                 context: vec![],
@@ -3280,6 +3285,7 @@ fn a_full_agent_thread_starts_a_new_root_without_erasing_older_requests() {
                 environment: desk.id,
                 space: desk.space,
                 input: DeskAgentCreate {
+                    source_moment: None,
                     command: WorkCommandId::generate(),
                     text: "Review the findings".into(),
                     context: vec![],
@@ -3332,6 +3338,7 @@ fn removing_a_canvas_element_cannot_leave_desk_agent_work_after_erasure() {
             environment: desk.id,
             space: desk.space,
             input: DeskAgentCreate {
+                source_moment: None,
                 command: WorkCommandId::generate(),
                 text: "Review notes".into(),
                 context: vec![],
@@ -3370,6 +3377,7 @@ fn replay_observes_the_execution_of_the_original_command() {
         environment: desk.id,
         space: desk.space,
         input: DeskAgentCreate {
+            source_moment: None,
             command,
             text: "Review notes".into(),
             context: vec![],
@@ -3452,6 +3460,7 @@ fn a_pending_agent_start_is_bound_to_the_active_desk_that_created_it() {
             environment: desk.id,
             space: desk.space,
             input: DeskAgentCreate {
+                source_moment: None,
                 command,
                 text: "Review notes".into(),
                 context: vec![],
@@ -3500,6 +3509,7 @@ fn an_answer_after_the_wait_deadline_is_refused_before_timeout_cleanup() {
             environment: desk.id,
             space: desk.space,
             input: DeskAgentCreate {
+                source_moment: None,
                 command,
                 text: "Review notes".into(),
                 context: vec![],
@@ -3656,6 +3666,7 @@ fn desk_start_reservation_serializes_with_stop_archive_erase_restart_and_setting
         let desk = new_desk(&mut hub, P1, 3);
         let command = WorkCommandId::generate();
         let input = DeskAgentCreate {
+            source_moment: None,
             command,
             text: "Review notes".into(),
             context: vec![],
@@ -3827,3 +3838,188 @@ fn desk_start_reservation_serializes_with_stop_archive_erase_restart_and_setting
 
 #[path = "canvas_tests.rs"]
 mod canvas_tests;
+
+#[test]
+fn thread_actions_scope_join_move_split_page_and_bound_contacts() {
+    use zephium_core::work::threads::*;
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    let other = new_desk(&mut hub, P1, 4);
+    save_search_on(&mut hub, &desk, 1, "rust browser");
+    save_search_on(&mut hub, &desk, 2, "rust browser memory");
+    save_search_on(&mut hub, &desk, 3, "garden seeds");
+    let source = SearchId(1).to_string();
+    let follow = |desk: WorkEnvironmentId| DeskCall::SearchFrom {
+        environment: desk,
+        search: search(4, "unrelated explicit follow up"),
+        source: source.clone(),
+    };
+    assert!(call(&mut hub, P1, follow(other.id)).is_err());
+    call(&mut hub, P1, follow(desk.id)).unwrap();
+    let act = |hub: &mut Hub, action| {
+        call(
+            hub,
+            P1,
+            DeskCall::Threads {
+                desk: desk.id,
+                action,
+            },
+        )
+    };
+    let view = |hub: &mut Hub, after, limit| match act(hub, ThreadAction::List { after, limit })
+        .unwrap()
+    {
+        DeskReply::Threads(view) => view,
+        _ => panic!("missing threads"),
+    };
+    let first = view(&mut hub, None, 2);
+    assert_eq!(first.threads.len(), 2);
+    let target = first.threads[1].id;
+    let second = view(&mut hub, first.next, 2);
+    assert_eq!(second.threads.len(), 1);
+    assert_eq!(second.threads[0].id, first.threads[0].id);
+    assert!(second.next.is_none());
+    let fourth = SearchId(4).to_string();
+    act(
+        &mut hub,
+        ThreadAction::Move {
+            moment: fourth.clone(),
+            thread: target,
+        },
+    )
+    .unwrap();
+    act(
+        &mut hub,
+        ThreadAction::Split {
+            moment: fourth.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(view(&mut hub, None, 32).threads.len(), 3);
+    for n in 0..=LEDGER_LIMIT {
+        let host = format!("site{n}.example");
+        act(
+            &mut hub,
+            ThreadAction::Contact {
+                moment: fourth.clone(),
+                contact: MomentContact {
+                    host,
+                    kind: ContactKind::CookielessRead,
+                },
+            },
+        )
+        .unwrap();
+    }
+    let DeskReply::Ledger(contacts) = act(
+        &mut hub,
+        ThreadAction::Ledger {
+            moment: fourth.clone(),
+        },
+    )
+    .unwrap() else {
+        panic!("missing ledger")
+    };
+    assert_eq!(contacts.len(), LEDGER_LIMIT);
+    assert!(act(
+        &mut hub,
+        ThreadAction::Contact {
+            moment: fourth,
+            contact: MomentContact {
+                host: "host.example/private".into(),
+                kind: ContactKind::Engine
+            }
+        }
+    )
+    .is_err());
+    assert!(act(
+        &mut hub,
+        ThreadAction::List {
+            after: Some("invalid".into()),
+            limit: 1
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn map_pins_refuse_the_seventh_and_release_a_slot() {
+    use zephium_core::work::threads::ThreadAction;
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 1, "map");
+    let pin = |hub: &mut Hub, id: u128, pinned| {
+        call(
+            hub,
+            P1,
+            DeskCall::Threads {
+                desk: desk.id,
+                action: ThreadAction::Pin {
+                    page: id.into(),
+                    pinned,
+                },
+            },
+        )
+    };
+    for id in 1..=7 {
+        let mut dest = page(id, Some(1), "destination");
+        dest.row = Some(zephium_core::home::PageRow {
+            slot: 0,
+            entry: "site".into(),
+        });
+        call(
+            &mut hub,
+            P1,
+            DeskCall::PageSave {
+                environment: desk.id,
+                page: dest,
+            },
+        )
+        .unwrap();
+        let result = pin(&mut hub, id, true);
+        if id == 7 {
+            assert!(matches!(result, Err(WorkError::Capacity)));
+        } else {
+            result.unwrap();
+        }
+    }
+    pin(&mut hub, 1, false).unwrap();
+    pin(&mut hub, 7, true).unwrap();
+}
+
+#[test]
+fn an_opened_page_title_can_join_a_follow_up_to_its_thread() {
+    let (_temp, mut hub) = fixture();
+    let desk = new_desk(&mut hub, P1, 3);
+    save_search_on(&mut hub, &desk, 11, "backyard repairs");
+    let mut opened = page(42, Some(11), "compost bin");
+    opened.row = Some(zephium_core::home::PageRow {
+        slot: 0,
+        entry: "site".into(),
+    });
+    call(
+        &mut hub,
+        P1,
+        DeskCall::PageSave {
+            environment: desk.id,
+            page: opened,
+        },
+    )
+    .unwrap();
+    save_search_on(&mut hub, &desk, 12, "compost bin size");
+    let DeskReply::Threads(view) = call(
+        &mut hub,
+        P1,
+        DeskCall::Threads {
+            desk: desk.id,
+            action: zephium_core::work::threads::ThreadAction::List {
+                after: None,
+                limit: 8,
+            },
+        },
+    )
+    .unwrap() else {
+        panic!("missing threads");
+    };
+    assert_eq!(view.threads.len(), 1);
+    assert_eq!(view.threads[0].moments.len(), 2);
+}

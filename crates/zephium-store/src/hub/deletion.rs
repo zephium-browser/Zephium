@@ -636,6 +636,7 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          DELETE FROM desk_agent_commands;
          DELETE FROM work_human_waits;
          DELETE FROM map_glance; DELETE FROM map_robots; DELETE FROM map_site; DELETE FROM map_picture; DELETE FROM tab_preview;
+         DELETE FROM page_frames; DELETE FROM page_frame_usage; DELETE FROM moment_contacts; DELETE FROM desk_moments; DELETE FROM desk_threads;
          DELETE FROM desk_pictures;
          DELETE FROM desk_pages;
          DELETE FROM desk_searches;
@@ -904,6 +905,18 @@ mod tests {
         ).unwrap();
         conn.execute("INSERT INTO desk_searches(id,environment_id,text,kind,engine,asked_ms,body) VALUES ('00000000000000a1','00000000000000000000000007',?1,'other','duckduckgo',1,'{\"v\":1}')", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute("INSERT INTO desk_pages(id,environment_id,search_id,url,title,host,opened_ms) VALUES ('0000000000000000000000000B','00000000000000000000000007','00000000000000a1','https://private.example/',?1,'private.example',1)", [PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_threads VALUES ('0000000000000000000000000H','00000000000000000000000007',?1,1,1)",[PROFILE_SCRUB_MARKER]).unwrap();
+        conn.execute("INSERT INTO desk_moments VALUES ('00000000000000a1','00000000000000000000000007','0000000000000000000000000H',1,NULL,'00000000000000a1',NULL)",[]).unwrap();
+        conn.execute(
+            "INSERT INTO moment_contacts VALUES ('00000000000000a1',?1,0)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO page_frames VALUES ('0000000000000000000000000B',?1,CAST(?1 AS BLOB),1,1)",
+            [PROFILE_SCRUB_MARKER],
+        )
+        .unwrap();
         conn.execute("INSERT INTO desk_pictures(environment_id,name,node,mime,bytes,seen_ms) VALUES ('00000000000000000000000007','0123456789abcdef0123456789abcdef',?1,'image/png',1,1)", [PROFILE_SCRUB_MARKER]).unwrap();
         conn.execute(
             "INSERT INTO desk_fts(environment,text) VALUES ('00000000000000000000000007',?1)",
@@ -1033,12 +1046,14 @@ mod tests {
             "desk_fts_docsize",
             "desk_fts_idx",
             "desk_held_cleanup",
+            "desk_moments",
             "desk_pages",
             "desk_payload_usage",
             "desk_pictures",
             "desk_protected_erasure",
             "desk_record_media_cleanup",
             "desk_searches",
+            "desk_threads",
             "download_cleanup",
             "download_preferences",
             "download_sites",
@@ -1062,7 +1077,10 @@ mod tests {
             "map_picture",
             "map_robots",
             "map_site",
+            "moment_contacts",
             "page_favicons",
+            "page_frame_usage",
+            "page_frames",
             "page_permission_catalog",
             "page_permission_grants",
             "popup_sites",
@@ -1181,6 +1199,11 @@ mod tests {
             "desk_agent_starts",
             "desk_searches",
             "desk_pages",
+            "desk_threads",
+            "desk_moments",
+            "moment_contacts",
+            "page_frames",
+            "page_frame_usage",
             "desk_pictures",
             "desk_fts",
             "desk_payload_usage",
