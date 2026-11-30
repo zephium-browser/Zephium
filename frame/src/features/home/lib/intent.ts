@@ -21,4 +21,5 @@ export type HomeIntent =
   | { kind: "keep"; search: string; id: string }
   | { kind: "ask"; search: string; ids: readonly string[] }
   | { kind: "unfold"; search: string }
-  | { kind: "mapCard"; search: string; id: string };
+  | { kind: "mapCard"; search: string; id: string }
+  | { kind: "thread"; thread: string };

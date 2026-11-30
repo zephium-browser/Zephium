@@ -106,6 +106,7 @@
                 {keyboard}
                 {firstSearch}
                 revealSearch={search.centre}
+                fitRequest={search.fit}
                 insetTop={stage.top}
                 onviewrest={rested}
                 onviewport={(view, local) => {

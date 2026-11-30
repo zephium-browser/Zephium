@@ -813,6 +813,7 @@
     settle: (id: string, span?: number) => void;
     focusStop: (id: string) => void;
     revealSearch: (id: string) => boolean;
+    fit: () => void;
     followAgent: () => boolean;
     resumeFollow: () => void;
   };
@@ -865,6 +866,7 @@
       settle,
       focusStop: (id: string) => camera?.focus(id),
       revealSearch,
+      fit: () => void frameFit(),
       followAgent: () => following,
       resumeFollow,
     });

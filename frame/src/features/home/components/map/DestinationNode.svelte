@@ -42,9 +42,19 @@
   );
   let image = $derived(top.icon(destination.icon));
   let broken = $state<string | null>(null);
-  let picture = $derived(
-    tile && near && destination.picture !== broken ? destination.picture : null,
+  // Once visited, the page's own last frame stands for it rather than the cookieless picture.
+  let visited = $derived(
+    destination.opened
+      ? (search.pages.find(
+          (page) =>
+            page.from?.kind === "destination" &&
+            page.from.id === destination.id &&
+            page.from.sub === null,
+        )?.picture ?? null)
+      : null,
   );
+  let wanted = $derived(visited && visited !== broken ? visited : destination.picture);
+  let picture = $derived(tile && near && wanted !== broken ? wanted : null);
   let loaded = $state<string | null>(null);
   let shownPicture = $derived(!!picture && loaded === picture);
   let opened = $derived(!!destination.opened);

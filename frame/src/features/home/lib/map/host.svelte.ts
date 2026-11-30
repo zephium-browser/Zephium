@@ -252,10 +252,15 @@ export class MapHost {
     }
   }
 
-  /** A newer search arrived: every open map not in the person's hand folds under it. */
-  foldUnder(newest: string, front: string | null) {
+  /** A newer search arrived: every open map not in the person's hand, nor `kept` with it, folds. */
+  foldUnder(newest: string, front: string | null, kept: (search: string) => boolean = () => false) {
     for (const entry of this.ports.entries())
-      if (entry.kind === "map" && entry.id !== newest && !this.held(entry.id, front))
+      if (
+        entry.kind === "map" &&
+        entry.id !== newest &&
+        !kept(entry.id) &&
+        !this.held(entry.id, front)
+      )
         this.fold(entry.id);
   }
 

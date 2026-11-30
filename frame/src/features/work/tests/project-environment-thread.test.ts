@@ -170,7 +170,7 @@ test("desk repair lays the run clear of search and saves the repaired footprints
 });
 
 test.each(["before", "after"])(
-  "a request keeps its desk placement when its projection arrives %s the first checkpoint",
+  "a request and its answer clear a search as one shape when its projection arrives %s the first checkpoint",
   (arrival) => {
     const request = { x: 1728, y: 1400, width: 320, height: 80 };
     const group = searchGroup({ x: 2080, y: 1400, width: 440, height: 160 });
@@ -211,12 +211,14 @@ test.each(["before", "after"])(
         deskPositions: own.positions,
       });
       const rects = stages[0]?.lane.rects ?? {};
-      expect(
-        environmentRequests(stages).positions["objective-card"] ?? own.positions["objective-card"],
-      ).toEqual({ x: request.x, y: request.y });
+      const at =
+        environmentRequests(stages).positions["objective-card"] ?? own.positions["objective-card"]!;
+      expect(at.x).toBe(request.x);
       if (objectives.size) {
-        expect(rects["result-card"]?.x).toBeGreaterThan(request.x + request.width);
-        expect(overlaps(rects["result-card"]!, group.box)).toBe(false);
+        const asked = rects["objective-card"]!;
+        expect(rects["result-card"]?.x).toBeGreaterThan(asked.x + asked.width);
+        expect(Math.abs(rects["result-card"]!.y - asked.y)).toBeLessThan(asked.height);
+        for (const rect of Object.values(rects)) expect(overlaps(rect, group.box)).toBe(false);
       }
       const placements = viewPlacements(
         current,
@@ -225,10 +227,7 @@ test.each(["before", "after"])(
         undefined,
         [group],
       );
-      expect(placements.find(({ element }) => element === "objective-card")).toMatchObject({
-        x: request.x,
-        y: request.y,
-      });
+      expect(placements.find(({ element }) => element === "objective-card")).toMatchObject(at);
       return { ...current, view: { ...current.view, placements } };
     }
 
