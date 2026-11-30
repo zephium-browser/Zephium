@@ -832,10 +832,7 @@ mod tests {
             SemanticModelEncodingBudget::INITIAL_PROVIDER_EXACT_CONSERVATIVE,
         )
         .unwrap();
-        assert_eq!(
-            encoded.stats().bytes(),
-            13316 + " default_fields_complete=unproven".len() as u32
-        );
+        assert_eq!(encoded.stats().bytes(), 13440);
         assert!(encoded.content.contains("default_fields_complete=unproven"));
         assert_eq!(encoded.stats().read().items(), 117);
         assert_eq!(

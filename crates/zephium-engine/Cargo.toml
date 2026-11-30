@@ -43,7 +43,7 @@ native-agentic-public-resource-probe = ["native-agentic-work-resource-probe"]
 native-agentic-work-lifetime-diagnostic = ["agentic-browser"]
 # Compiles the production, zero-idle agent-browser native port. The feature is
 # intentionally separate from the release-excluded probe vocabulary.
-agentic-browser = ["dep:zephium-agentic", "dep:image"]
+agentic-browser = ["dep:zephium-agentic", "dep:image", "dep:serde"]
 agentic-browser-qa = ["agentic-browser", "objc2-web-kit/WKHTTPCookieStore"]
 # Page script evaluation for the protection QA benchmark driver. Only the
 # desktop `adblock-qa` feature enables it; optimized builds refuse it.

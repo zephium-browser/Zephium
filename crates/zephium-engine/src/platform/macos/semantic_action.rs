@@ -215,6 +215,9 @@ pub(super) const fn map_runtime_fault(
         SemanticActionRuntimeFault::UnsupportedInteraction => {
             SemanticActionNativeFailure::UnsupportedInteraction
         }
+        SemanticActionRuntimeFault::FillValueMismatch => {
+            SemanticActionNativeFailure::FillValueMismatch
+        }
         SemanticActionRuntimeFault::AppliedUnverified
         | SemanticActionRuntimeFault::AppliedUnverifiedBeforeInputCancelled
         | SemanticActionRuntimeFault::AppliedUnverifiedBeforeInputRevalidation
@@ -270,6 +273,10 @@ mod tests {
 
     #[test]
     fn content_free_fill_diagnostics_never_make_an_observed_action_retryable() {
+        assert_eq!(
+            map_runtime_fault(SemanticActionRuntimeFault::FillValueMismatch),
+            SemanticActionNativeFailure::FillValueMismatch
+        );
         for fault in [
             SemanticActionRuntimeFault::AppliedUnverifiedBeforeInputCancelled,
             SemanticActionRuntimeFault::AppliedUnverifiedBeforeInputRevalidation,

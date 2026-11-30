@@ -168,3 +168,66 @@ console.log("Semantic CDP action contracts passed: exact terminal, no replay, re
   assert.equal(h.captureTracks.length,4096); assert.equal(h.uncertain,true,"too many live captures still refuse discard");
   console.log("discard audio/capture weak tracking passed");
 }
+
+{
+  const node = declarations.find(node => node.id?.name === "settleQuiet");
+  const period = declarations.find(node => node.declarations?.[0]?.id?.name === "SETTLE_QUIET_MILLIS");
+  const code = [period, node].map(node => source.slice(node.start, node.end)).join("\n");
+  function pending(readyState = "complete", longTasks = true) {
+    let now = 0, id = 0;
+    const timers = new Map(), observers = [], listeners = new Map();
+    class Observer {
+      static supportedEntryTypes = longTasks ? ["resource", "longtask"] : ["resource"];
+      constructor(handler) { this.handler = handler; this.records = []; observers.push(this); }
+      observe() {}
+      takeRecords() { return this.records.splice(0); }
+      disconnect() { this.closed = true; }
+    }
+    const h = {
+      nativeMutationObserver: Observer, nativePerformanceObserver: Observer, nativePromise: Promise,
+      document: {readyState}, read: (_, document) => document.readyState, documentReadyStateGetter: {},
+      apply: Reflect.apply, clockNow: () => now, actionFault: code => `E2:${code}`,
+      fixedTimeout: (callback, delay) => { timers.set(++id, {at: now + delay, callback}); return id; },
+      fixedClearTimeout: id => timers.delete(id),
+      eventTargetAddEventListener: (key, fn) => listeners.set(key, fn),
+      eventTargetRemoveEventListener: key => listeners.delete(key),
+    };
+    runInNewContext(code, h);
+    const promise = h.settleQuiet("success", 500);
+    function advance(to, blocked = false) {
+      if (blocked) now = to;
+      for (;;) {
+        const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > to) break;
+        timers.delete(next[0]); now = Math.max(now, next[1].at); next[1].callback();
+      }
+      now = to;
+    }
+    return { observers, advance, promise, timers, listeners };
+  }
+  for (const index of [0, 1]) {
+    const clock = pending();
+    clock.advance(149);
+    clock.observers[index].records.push({});
+    clock.advance(150);
+    clock.advance(299);
+    assert.ok(clock.timers.size > 0);
+    clock.advance(300);
+    assert.equal(await clock.promise, "success");
+    assert.ok(clock.observers.every(o => o.closed));
+    assert.equal(clock.timers.size + clock.listeners.size, 0);
+  }
+  const cap = pending("loading");
+  cap.advance(499); assert.ok(cap.timers.size > 0);
+  cap.advance(500); assert.equal(await cap.promise, "E2:applied_unverified_postcondition");
+  assert.equal(cap.timers.size + cap.listeners.size, 0);
+  const late = pending();
+  late.advance(510, true);
+  assert.equal(await late.promise, "E2:applied_unverified_postcondition");
+  const stalled = pending("complete", false);
+  stalled.advance(75); stalled.advance(181, true); stalled.advance(330);
+  assert.ok(stalled.timers.size > 0);
+  stalled.advance(331); assert.equal(await stalled.promise, "success");
+  assert.equal(stalled.timers.size + stalled.listeners.size, 0);
+  console.log("Settle fake clock passed: 150 ms quiet, queued records, long-task stall, hard cap and cleanup.");
+}

@@ -75,6 +75,16 @@ fn family(essence: &str) -> Option<(Expect, bool)> {
     }
 }
 
+pub(crate) fn representation(expect: Expect, declared: Option<&Declared>) -> Expect {
+    match expect {
+        Expect::Document if declared.is_some_and(|ty| ty.essence == "text/markdown") => {
+            Expect::Text
+        }
+        Expect::Document => Expect::Html,
+        expect => expect,
+    }
+}
+
 pub(crate) fn admit(expect: Expect, declared: Option<&Declared>) -> Result<Admission, ReadRefusal> {
     match declared {
         None => Ok(Admission {
@@ -200,7 +210,7 @@ pub(crate) fn check_body(
     }
     let refused = looks_binary(head)
         || match expect {
-            Expect::Html => admission.sniffed && !looks_html(head),
+            Expect::Html | Expect::Document => admission.sniffed && !looks_html(head),
             Expect::Xml => looks_html(head) || admission.sniffed && !looks_xml(head),
             Expect::Text => looks_html(head) || admission.sniffed && looks_xml(head),
             Expect::Raster => true,

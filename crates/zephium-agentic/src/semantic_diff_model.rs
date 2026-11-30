@@ -399,7 +399,13 @@ pub fn encode_semantic_diff(
         )?;
     }
 
-    let content = output.finish();
+    let content = output.finish_page(
+        frames
+            .first()
+            .ok_or(SemanticModelEncodingError::Invariant)?
+            .frame()
+            .context(),
+    )?;
     let lines = content.bytes().filter(|byte| *byte == b'\n').count();
     let stats = SemanticDiffEncodingStats {
         bytes: u32::try_from(content.len()).map_err(|_| SemanticModelEncodingError::Budget)?,
@@ -1265,7 +1271,7 @@ mod tests {
         assert_eq!(first.stats().frames(), 1);
         assert_eq!(first.stats().entries(), 4);
         assert_eq!(first.stats().reference_rebases(), 0);
-        assert_eq!(first.stats().lines(), 6);
+        assert_eq!(first.stats().lines(), 8);
         assert_eq!(first.stats().secret_nodes(), 0);
         let debug = format!("{first:?}");
         assert!(!debug.contains("Private"));

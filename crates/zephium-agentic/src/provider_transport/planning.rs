@@ -120,9 +120,21 @@ impl OpenAiWorkPlanner {
         self.borrowed().run_bounded(body, limits, decode).await
     }
     fn request(&self, input: &WorkPlanningDisclosure) -> Result<Value, WorkPlanningError> {
-        let context =
-            serde_json::to_value(input.context()).map_err(|_| WorkPlanningError::Invalid)?;
+        let context = self.planning_context(input)?;
         self.structured_request(context, INSTRUCTIONS, "work_planning", schema())
+    }
+    pub(super) fn planning_context(
+        &self,
+        input: &WorkPlanningDisclosure,
+    ) -> Result<Value, WorkPlanningError> {
+        let mut context =
+            serde_json::to_value(input.context()).map_err(|_| WorkPlanningError::Invalid)?;
+        bound_evidence(
+            &mut context,
+            &crate::PageDataBoundary::for_run(input.work().bytes()),
+            &["context"],
+        )?;
+        Ok(context)
     }
     pub(super) fn structured_request(
         &self,
@@ -420,6 +432,25 @@ fn encode(value: &Value) -> Result<Vec<u8>, WorkPlanningError> {
     }
     Ok(bytes)
 }
+pub(super) fn bound_evidence(
+    context: &mut Value,
+    boundary: &crate::PageDataBoundary,
+    sections: &[&str],
+) -> Result<(), WorkPlanningError> {
+    if contains_secret(context) {
+        return Err(WorkPlanningError::Privacy);
+    }
+    for &name in sections {
+        if let Some(section) = context
+            .get_mut(name)
+            .filter(|v| v.as_array().is_some_and(|items| !items.is_empty()))
+        {
+            *section = boundary.evidence(section.to_string()).into();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn contains_secret(value: &Value) -> bool {
     match value {
         Value::String(value) => crate::semantic_wire::looks_like_secret_value(value),

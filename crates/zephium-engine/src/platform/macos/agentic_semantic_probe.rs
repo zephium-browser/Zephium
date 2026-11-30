@@ -2491,6 +2491,9 @@ fn verify_primary_fill_execution(
                 "fill_native_unsupported"
             }
             zephium_agentic::SemanticActionNativeFailure::NeedsHuman => "fill_native_needs_human",
+            zephium_agentic::SemanticActionNativeFailure::FillValueMismatch => {
+                "fill_native_value_mismatch"
+            }
             zephium_agentic::SemanticActionNativeFailure::AppliedUnverified => {
                 "fill_native_applied_unverified"
             }

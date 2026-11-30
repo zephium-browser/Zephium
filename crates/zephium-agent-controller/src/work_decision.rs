@@ -837,9 +837,7 @@ impl AgentWorkController {
             .as_ref()
             .is_some_and(AgentNavigationDiscovery::is_site_session)
         {
-            let request = request
-                .with_follow(state.follow.clone())
-                .with_settle_quiet();
+            let request = request.with_follow(state.follow.clone());
             if state.consent_press {
                 request.with_consent()
             } else {
@@ -1005,7 +1003,8 @@ impl AgentWorkController {
         // The model is shown the page an action opened up (a filter panel, a
         // long results list) by its leading part, as a first look is, and the
         // action is verified on that same look.
-        let current = Self::fit_model_observation(current)?;
+        let mut current = Self::fit_model_observation(current)?;
+        current.retain_reference_ids(baseline);
         let session = state.session.as_mut().ok_or_else(|| crate::contract!())?;
         let (_, transition) = session
             .verify_action_settlement(

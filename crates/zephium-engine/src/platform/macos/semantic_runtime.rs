@@ -175,6 +175,7 @@ enum PendingInvocation {
         completion: SemanticCompletion,
     },
     Action {
+        quiet_until: Option<std::time::Instant>,
         invocation: SemanticActionRuntimeInvocation,
         completion: SemanticActionCompletion,
         authority: Option<Box<dyn Fn() -> bool>>,
@@ -298,7 +299,76 @@ impl ChannelActions {
     }
 }
 
+use objc2_foundation::{
+    ns_string, NSDictionary, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration,
+};
+
+struct NetworkObserverIvars {
+    view: objc2::rc::Weak<WKWebView>,
+    changed: std::cell::Cell<std::time::Instant>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ZephiumSemanticNetworkObserver"]
+    #[ivars = NetworkObserverIvars]
+    struct NetworkObserver;
+
+    impl NetworkObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(&self, _key: &NSString, _view: &AnyObject, _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>, _context: *mut std::ffi::c_void) {
+            self.ivars().changed.set(std::time::Instant::now());
+        }
+    }
+
+    // SAFETY: the observer is a main-thread NSObject subclass.
+    unsafe impl NSObjectProtocol for NetworkObserver {}
+);
+
+impl NetworkObserver {
+    fn install(view: &WKWebView) -> Option<Retained<Self>> {
+        if !view.respondsToSelector(objc2::sel!(_networkRequestsInProgress)) {
+            return None;
+        }
+        let observer = Self::alloc(MainThreadMarker::new()?).set_ivars(NetworkObserverIvars {
+            view: objc2::rc::Weak::from(view),
+            changed: std::cell::Cell::new(std::time::Instant::now()),
+        });
+        // SAFETY: initialization and registration run on the view's main thread. The observer unregisters on drop.
+        unsafe {
+            let observer: Retained<Self> = msg_send![super(observer), init];
+            view.addObserver_forKeyPath_options_context(
+                &observer,
+                ns_string!("_networkRequestsInProgress"),
+                NSKeyValueObservingOptions::empty(),
+                null_mut(),
+            );
+            Some(observer)
+        }
+    }
+
+    fn quiet(&self, view: &WKWebView) -> bool {
+        // SAFETY: the matched live view supports this BOOL getter, checked at registration.
+        let busy: bool = unsafe { msg_send![view, _networkRequestsInProgress] };
+        !busy && self.ivars().changed.get().elapsed() >= std::time::Duration::from_millis(150)
+    }
+}
+
+impl Drop for NetworkObserver {
+    fn drop(&mut self) {
+        if let Some(view) = self.ivars().view.load() {
+            // SAFETY: this exact main-thread observer registered only this key on this view.
+            unsafe {
+                view.removeObserver_forKeyPath(self, ns_string!("_networkRequestsInProgress"));
+            }
+        }
+    }
+}
+
 struct SemanticRuntimeChannelState {
+    network: Option<Retained<NetworkObserver>>,
     expected_view: Option<usize>,
     active_world: Option<usize>,
     phase: DocumentPhase,
@@ -320,6 +390,7 @@ impl Default for SemanticRuntimeChannelState {
     fn default() -> Self {
         Self {
             expected_view: None,
+            network: None,
             active_world: None,
             phase: DocumentPhase::Loading,
             pull: None,
@@ -353,6 +424,7 @@ impl SemanticRuntimeChannelState {
         let pointer = std::ptr::from_ref(view).addr();
         match self.expected_view {
             None if self.phase == DocumentPhase::Loading => {
+                self.network = NetworkObserver::install(view);
                 self.expected_view = Some(pointer);
                 Ok(())
             }
@@ -452,6 +524,9 @@ impl SemanticRuntimeChannelState {
         }
         self.settling_action = None;
         self.pending = Some(PendingInvocation::Action {
+            quiet_until: invocation
+                .quiet_budget_millis()
+                .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms.into())),
             invocation,
             completion,
             authority,
@@ -996,8 +1071,7 @@ impl SemanticRuntimeChannelState {
                         SemanticActionRuntimeResultError::Runtime(
                             fault
                         )
-                    )) if super::semantic_action::map_runtime_fault(*fault)
-                        == zephium_agentic::SemanticActionNativeFailure::AppliedUnverified
+                    )) if matches!(super::semantic_action::map_runtime_fault(*fault), zephium_agentic::SemanticActionNativeFailure::AppliedUnverified | zephium_agentic::SemanticActionNativeFailure::FillValueMismatch)
                 )
                 .then_some(invocation.attempt());
                 #[cfg(feature = "native-agentic-semantic-probe")]
@@ -1726,7 +1800,56 @@ define_class!(
                 ivars.channel.reject(reply, true);
                 return;
             }
-            ivars.channel.receive(&body.to_string(), reply);
+            let body = body.to_string();
+            let until =
+                ivars
+                    .channel
+                    .state
+                    .try_borrow()
+                    .ok()
+                    .and_then(|state| match &state.pending {
+                        Some(PendingInvocation::Action { quiet_until, .. })
+                            if state.awaiting_result && state.phase == DocumentPhase::Ready =>
+                        {
+                            *quiet_until
+                        }
+                        _ => None,
+                    });
+            let success = body
+                .strip_prefix(SEMANTIC_RUNTIME_CHANNEL_RESULT_PREFIX)
+                .is_some_and(|payload| {
+                    let bytes = payload.as_bytes();
+                    #[cfg(feature = "native-agentic-semantic-probe")]
+                    let (_, bytes) = program_probe::normalize_form_result(bytes);
+                    bytes.starts_with(b"{")
+                });
+            if let Some(until) =
+                until.filter(|until| {
+                    success
+                        && (std::time::Instant::now() >= *until
+                            || !ivars.channel.state.borrow().network.as_ref().is_some_and(
+                                |observer| {
+                                    webview.as_ref().is_some_and(|view| observer.quiet(view))
+                                },
+                            ))
+                })
+            {
+                let left = until
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis();
+                if left > 150 {
+                    ivars.channel.execute(ChannelActions {
+                        first_reply: Some(ReplyAction::success(reply, format!("J1:{left}"))),
+                        ..Default::default()
+                    });
+                    return;
+                }
+                ivars
+                    .channel
+                    .receive("R1:E2:applied_unverified_postcondition", reply);
+            } else {
+                ivars.channel.receive(&body, reply);
+            }
         }
     }
 );

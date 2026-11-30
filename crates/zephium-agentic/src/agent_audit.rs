@@ -1110,6 +1110,7 @@ const fn action_failure_code(failure: SemanticActionFailure) -> u8 {
         SemanticActionFailure::Cancelled => 15,
         SemanticActionFailure::ResourceExhausted => 16,
         SemanticActionFailure::BackendRefused => 17,
+        SemanticActionFailure::FillValueMismatch => 18,
     }
 }
 

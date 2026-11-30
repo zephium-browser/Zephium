@@ -516,6 +516,7 @@ mod product {
                     Some(Err(Engine::PageChanged)) => Err(StepFailure::PageChanged),
                     Some(Err(Engine::Unsuitable)) => Err(StepFailure::Unsuitable),
                     Some(Err(Engine::Refused)) => Err(StepFailure::Refused),
+                    Some(Err(Engine::FillValueMismatch)) => Err(StepFailure::FillValueMismatch),
                     Some(Err(Engine::Failed)) | None => Err(StepFailure::Failed),
                 }
             })

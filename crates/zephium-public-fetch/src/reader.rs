@@ -107,6 +107,7 @@ struct Inner {
     resolver_slots: Arc<ResolverSlots>,
     counters: Counters,
     routes: RouteSource,
+    markdown: Mutex<crate::markdown::Indexes>,
 }
 
 /// The only way the map touches the network: anonymous, bounded reads of
@@ -158,6 +159,7 @@ impl PublicReader {
                     limits.max_concurrent * RESOLVER_SLOTS_PER_READ,
                 )),
                 counters: Counters::default(),
+                markdown: Mutex::default(),
                 routes,
             }),
         }
@@ -353,9 +355,10 @@ fn build_client(inner: &Inner, route: &Route) -> Result<reqwest::Client, ReadRef
 
 fn accept(expect: Expect) -> &'static str {
     match expect {
+        Expect::Document => "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8",
         Expect::Html => "text/html,application/xhtml+xml;q=0.9",
         Expect::Xml => "application/xml,text/xml;q=0.9,application/gzip;q=0.8",
-        Expect::Text => "text/plain,text/markdown;q=0.9",
+        Expect::Text => "text/markdown,text/plain;q=0.9",
         Expect::Raster => {
             "image/png,image/jpeg,image/webp,image/gif,image/x-icon;q=0.9,image/vnd.microsoft.icon;q=0.9"
         }
@@ -526,11 +529,16 @@ impl ReadSession {
                 Ok(()) = changed.changed() => Err(ReadRefusal::RouteChanged),
                 result = tokio::time::timeout_at(
                     tokio::time::Instant::from_std(deadline),
-                    self.attempt(&request, &probe, started, admission,allows),
+                    self.read_document(request, &probe, started, admission, allows),
                 ) => result.unwrap_or_else(|_| Err(probe.timeout())),
             }
         };
-        let outcome = inner.routes.at_generation(generation, || outcome).flatten();
+        let mut outcome = inner.routes.at_generation(generation, || outcome).flatten();
+        if let Ok(body) = &mut outcome {
+            body.wire_bytes = probe.wire();
+            body.hops = probe.redirects.load(Ordering::Acquire);
+            body.timings.total = started.elapsed();
+        }
         if matches!(outcome, Err(ReadRefusal::Timeout(TimeoutPhase::Connect))) {
             inner.routes.request_refresh();
         }
@@ -558,6 +566,110 @@ impl ReadSession {
         outcome
     }
 
+    async fn read_document(
+        &self,
+        request: ReadRequest,
+        probe: &Arc<ReadProbe>,
+        started: Instant,
+        admission: (u64, Route),
+        allows: &(dyn Fn(&url::Url) -> bool + Sync),
+    ) -> Result<PublicBody, ReadRefusal> {
+        let (page, header_link) = self
+            .attempt(&request, probe, started, admission.clone(), allows)
+            .await?;
+        if request.expect != Expect::Document
+            || page.media_type.as_deref() == Some("text/markdown")
+            || page.bytes.is_empty()
+            || page.bytes.len() >= self.reader.inner.limits.max_decoded_bytes
+        {
+            return Ok(page);
+        }
+        let base = &page.final_url;
+        let same_site =
+            |url: &url::Url| base.origin() == url.origin() && allows(url) && self.admits(url);
+        let mut alternate = header_link.or_else(|| crate::markdown::advertised(base, &page.bytes));
+        if alternate.is_none() {
+            let origin = base.origin().ascii_serialization();
+            let index = base
+                .join("/llms.txt")
+                .map_err(|_| ReadRefusal::NotPublicHttps)?;
+            if !same_site(&index) {
+                return Ok(page);
+            }
+            let cached = self
+                .reader
+                .inner
+                .markdown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lookup(&origin, admission.0, base);
+            alternate = match cached {
+                Some(candidate) => candidate,
+                None => {
+                    let lookup = ReadRequest {
+                        url: index.clone(),
+                        expect: Expect::Text,
+                        max_bytes: request.max_bytes.min(crate::markdown::INDEX_BYTES),
+                        deadline: request.deadline,
+                    };
+                    let (entries, cacheable) = match self
+                        .attempt(&lookup, probe, started, admission.clone(), &same_site)
+                        .await
+                    {
+                        Ok((body, _)) => (
+                            crate::markdown::links(&body.final_url, &body.bytes),
+                            !body.truncated,
+                        ),
+                        Err(
+                            ReadRefusal::WrongContentType
+                            | ReadRefusal::Status(StatusRefusal::Client),
+                        ) => (Vec::new(), true),
+                        Err(
+                            ReadRefusal::Transport | ReadRefusal::Status(StatusRefusal::Server),
+                        ) => return Ok(page),
+                        Err(error) => return Err(error),
+                    };
+                    let candidate = crate::markdown::matching(&entries, base);
+                    if cacheable {
+                        self.reader
+                            .inner
+                            .markdown
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(origin, admission.0, entries);
+                    }
+                    candidate
+                }
+            };
+        }
+        let Some(url) = alternate.filter(|url| url != base && same_site(url)) else {
+            return Ok(page);
+        };
+        if probe.decoded.load(Ordering::Acquire) as usize
+            >= self.reader.inner.limits.max_decoded_bytes
+        {
+            return Ok(page);
+        }
+        let alternate = ReadRequest {
+            url,
+            expect: Expect::Text,
+            ..request
+        };
+        match self
+            .attempt(&alternate, probe, started, admission, &same_site)
+            .await
+        {
+            Ok((body, _)) if !body.bytes.is_empty() => Ok(body),
+            Ok(_)
+            | Err(
+                ReadRefusal::WrongContentType
+                | ReadRefusal::Transport
+                | ReadRefusal::Status(StatusRefusal::Client | StatusRefusal::Server),
+            ) => Ok(page),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn attempt(
         &self,
         request: &ReadRequest,
@@ -565,7 +677,7 @@ impl ReadSession {
         started: Instant,
         admission: (u64, Route),
         allows: &(dyn Fn(&url::Url) -> bool + Sync),
-    ) -> Result<PublicBody, ReadRefusal> {
+    ) -> Result<(PublicBody, Option<url::Url>), ReadRefusal> {
         let inner = &self.reader.inner;
         let limits = inner.limits;
         let mut current = request.url.clone();
@@ -573,13 +685,18 @@ impl ReadSession {
         if !self.admits(&current) {
             return Err(ReadRefusal::NotPublicHttps);
         }
+
         let (generation, route) = admission;
         let client = self.client(generation, &route)?;
         let ceiling = match request.expect {
             Expect::Raster => limits.max_decoded_bytes.min(MAX_RASTER_BYTES),
             _ => limits.max_decoded_bytes,
         };
-        let cap = request.max_bytes.clamp(1, ceiling);
+        let remaining = ceiling.saturating_sub(probe.decoded.load(Ordering::Acquire) as usize);
+        if remaining == 0 {
+            return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
+        }
+        let cap = request.max_bytes.clamp(1, remaining);
         let mut host = host_permit(inner, &current).await?;
         let mut global = inner
             .global
@@ -588,7 +705,6 @@ impl ReadSession {
             .await
             .map_err(|_| ReadRefusal::Transport)?;
         let queued = started.elapsed();
-        let mut hops = 0u8;
         let mut visited = vec![current.clone()];
         let (response, first_byte) = loop {
             if let Some(budget) = &self.budget {
@@ -662,8 +778,9 @@ impl ReadSession {
                     if !allows(&next) {
                         return Err(ReadRefusal::RedirectRefused);
                     }
-                    hops += 1;
-                    if hops > MAX_REDIRECTS || visited.contains(&next) {
+                    if probe.redirects.fetch_add(1, Ordering::AcqRel) >= MAX_REDIRECTS
+                        || visited.contains(&next)
+                    {
                         return Err(ReadRefusal::TooManyRedirects);
                     }
                     drop(response);
@@ -693,11 +810,21 @@ impl ReadSession {
         let declared = content::parse_content_type(
             single(response.headers(), CONTENT_TYPE).map_err(|_| ReadRefusal::WrongContentType)?,
         )?;
-        let admission: Admission = content::admit(request.expect, declared.as_ref())?;
+        let expect = content::representation(request.expect, declared.as_ref());
+        let admission: Admission = content::admit(expect, declared.as_ref())?;
+        let alternate = (request.expect == Expect::Document && expect == Expect::Html)
+            .then(|| {
+                response
+                    .headers()
+                    .get_all(reqwest::header::LINK)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .find_map(|value| crate::markdown::header_alternate(&current, value))
+            })
+            .flatten();
         let mut pipeline = Pipeline::new(coding(response.headers())?, admission.wrapped, cap);
         probe.body();
         let mut response = response;
-        let mut body_wire = 0u64;
         let mut checked = false;
         while let Some(chunk) = response.chunk().await.map_err(|error| {
             if error.is_timeout() {
@@ -706,7 +833,10 @@ impl ReadSession {
                 ReadRefusal::Transport
             }
         })? {
-            body_wire = body_wire.saturating_add(chunk.len() as u64);
+            let body_wire = probe
+                .body_wire
+                .fetch_add(chunk.len() as u64, Ordering::AcqRel)
+                .saturating_add(chunk.len() as u64);
             probe.add_wire(chunk.len() as u64);
             self.charge(chunk.len() as u64)?;
             if body_wire > limits.max_wire_bytes {
@@ -714,7 +844,7 @@ impl ReadSession {
             }
             let more = pipeline.push(&chunk).map_err(|_| ReadRefusal::Encoding)?;
             if !checked && pipeline.decoded().len() >= SNIFF_BYTES {
-                content::check_body(request.expect, admission, pipeline.decoded())?;
+                content::check_body(expect, admission, pipeline.decoded())?;
                 checked = true;
             }
             if !more {
@@ -723,8 +853,11 @@ impl ReadSession {
         }
         drop(response);
         let (mut bytes, mut truncated) = pipeline.finish().map_err(|_| ReadRefusal::Encoding)?;
+        probe
+            .decoded
+            .fetch_add(bytes.len() as u64, Ordering::AcqRel);
         if !checked {
-            content::check_body(request.expect, admission, &bytes)?;
+            content::check_body(expect, admission, &bytes)?;
         }
         if request.max_bytes == 0 && !bytes.is_empty() {
             bytes.clear();
@@ -736,28 +869,55 @@ impl ReadSession {
         let (media_type, charset) = declared
             .map(|declared| (Some(declared.essence), declared.charset))
             .unwrap_or_default();
-        Ok(PublicBody {
-            final_url: current,
-            hops,
-            status,
-            media_type,
-            charset,
-            bytes,
-            truncated,
-            wire_bytes: probe.wire(),
-            timings: Timings {
-                queued,
-                connect: probe.connect(),
-                first_byte,
-                total: started.elapsed(),
+        Ok((
+            PublicBody {
+                final_url: current,
+                hops: probe.redirects.load(Ordering::Acquire),
+                status,
+                media_type,
+                charset,
+                bytes,
+                truncated,
+                wire_bytes: probe.wire(),
+                timings: Timings {
+                    queued,
+                    connect: probe.connect(),
+                    first_byte,
+                    total: started.elapsed(),
+                },
             },
-        })
+            alternate,
+        ))
     }
 }
 
 #[cfg(test)]
 mod direct_tests {
     use super::*;
+
+    #[test]
+    fn markdown_negotiation_preserves_html_and_refuses_mislabeled_bodies() {
+        assert_eq!(
+            accept(Expect::Document).split(',').next(),
+            Some("text/markdown")
+        );
+        for (mime, bytes, valid) in [
+            ("text/markdown", b"# A document".as_slice(), true),
+            ("text/html", b"<html>Page", true),
+            ("text/markdown", b"<html>Disguised", false),
+            ("application/javascript", b"42", false),
+            ("text/markdown", b"%PDF-1.6", false),
+        ] {
+            let declared = content::parse_content_type(Some(mime.as_bytes())).unwrap();
+            let kind = content::representation(Expect::Document, declared.as_ref());
+            assert_eq!(
+                content::admit(kind, declared.as_ref())
+                    .and_then(|admission| content::check_body(kind, admission, bytes))
+                    .is_ok(),
+                valid
+            );
+        }
+    }
 
     #[tokio::test]
     async fn map_wire_charges_are_shared_by_reads_and_isolated_by_session() {

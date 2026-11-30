@@ -87,14 +87,24 @@ impl OpenAiWorkAgent {
         input: &WorkAgentTurnDisclosure,
         trace: WorkSynthesisTrace,
     ) -> Result<WorkAgentTurnResult, WorkSynthesisError> {
-        #[cfg(not(feature = "probe-harness"))]
-        let _ = trace;
+        let boundary = crate::PageDataBoundary::for_run(trace.execution.bytes());
         let limits = input.limits();
         let mut context = serde_json::to_value(input.context())
             .map_err(|_| WorkSynthesisError::NotDispatched(WorkError::Invalid))?;
-        if contains_secret(&context) {
-            return Err(WorkSynthesisError::NotDispatched(WorkError::Invalid));
-        }
+        bound_evidence(
+            &mut context,
+            &boundary,
+            &[
+                "context",
+                "steps",
+                "sources",
+                "artifacts",
+                "tabs",
+                "thread",
+                "sites",
+            ],
+        )
+        .map_err(map_error)?;
         let mut decision_usage = zephium_core::work::runtime::WorkUsage::default();
         if let Some(decisions) = &self.link_decisions {
             let call = self.planner.borrowed();
@@ -122,6 +132,7 @@ impl OpenAiWorkAgent {
                         call.transport,
                         call.credential,
                         input,
+                        &boundary,
                         decision_limits,
                         deadline,
                     )

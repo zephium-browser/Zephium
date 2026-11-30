@@ -349,7 +349,6 @@ impl SemanticActionFollow {
 pub struct SemanticActionNativeRequest {
     approval_binding: Option<crate::SemanticApprovalBinding>,
     page_dialog_opened: bool,
-    settle_quiet: bool,
     effect: crate::SemanticEffectClass,
     follow: Option<SemanticActionFollow>,
     consent: bool,
@@ -379,26 +378,15 @@ impl SemanticActionNativeRequest {
         self
     }
 
-    /// Has the page runtime hold the result until the page's DOM and loads
-    /// have been quiet for a moment, bounded by `settle_quiet_millis`. A
-    /// scroll keeps its own rendering sample.
-    pub fn with_settle_quiet(mut self) -> Self {
-        self.settle_quiet = !matches!(self.recipe, NativeRecipe::Scroll(..));
-        self
-    }
-
     /// The quiet wait's ceiling: half the native budget, at most 1.5 s, so
     /// dispatch and the return keep the rest.
-    pub(crate) fn settle_quiet_millis(&self) -> Option<u32> {
+    pub(crate) fn settle_quiet_millis(&self) -> u32 {
         let budget = self
             .correlation
             .deadline
             .millis()
             .saturating_sub(self.correlation.requested_at.millis());
-        self.settle_quiet
-            .then(|| u32::try_from((budget / 2).min(MAX_SETTLE_QUIET_MILLIS)).ok())
-            .flatten()
-            .filter(|millis| *millis > 0)
+        (budget / 2).clamp(1, MAX_SETTLE_QUIET_MILLIS) as u32
     }
 
     /// The follow slot the controller attached, if any.
@@ -627,6 +615,9 @@ pub enum SemanticActionNativeFailure {
     /// The page may have observed or applied the action, but verification failed.
     #[error("native semantic action may have applied without exact verification")]
     AppliedUnverified,
+    /// The admitted field did not retain the requested value.
+    #[error("filled field value mismatch")]
+    FillValueMismatch,
     /// The renderer disappeared before terminal settlement.
     #[error("native semantic action renderer was lost")]
     RendererLost,
@@ -696,7 +687,8 @@ impl SemanticActionNativeSettlement {
         matches!(
             self.outcome,
             NativeOutcome::Failed {
-                failure: SemanticActionNativeFailure::AppliedUnverified,
+                failure: SemanticActionNativeFailure::AppliedUnverified
+                    | SemanticActionNativeFailure::FillValueMismatch,
                 ..
             }
         )
@@ -1203,7 +1195,6 @@ pub(crate) fn prepare_semantic_action_execution(
                     | crate::SemanticVerification::PageDialogClosed
             ),
             effect,
-            settle_quiet: false,
             follow: None,
             consent: false,
             correlation,
@@ -1367,6 +1358,7 @@ const fn map_native_failure(failure: SemanticActionNativeFailure) -> SemanticAct
             SemanticActionFailure::UnsupportedInteraction
         }
         SemanticActionNativeFailure::NeedsHuman => SemanticActionFailure::NeedsHuman,
+        SemanticActionNativeFailure::FillValueMismatch => SemanticActionFailure::FillValueMismatch,
         SemanticActionNativeFailure::AppliedUnverified => SemanticActionFailure::NeedsHuman,
         SemanticActionNativeFailure::RendererLost => SemanticActionFailure::RendererLost,
         SemanticActionNativeFailure::TimedOut => SemanticActionFailure::Timeout,
@@ -2107,7 +2099,7 @@ mod tests {
             ordinary_wire.get("u").is_none(),
             "ordinary actions must not request global samples"
         );
-        assert!(ordinary_wire.get("q").is_none(), "quiet settle is opt-in");
+        assert!(ordinary_wire["q"].is_u64());
         let (_, quiet_native) = prepare_semantic_action_execution(
             active(&click, 68),
             &click,
@@ -2116,7 +2108,7 @@ mod tests {
         .expect("click");
         let budget = quiet_native.deadline().millis() - quiet_native.requested_at().millis();
         let quiet_wire: serde_json::Value = serde_json::from_str(
-            crate::encode_semantic_action_runtime_invocation(&quiet_native.with_settle_quiet())
+            crate::encode_semantic_action_runtime_invocation(&quiet_native)
                 .unwrap()
                 .as_str(),
         )

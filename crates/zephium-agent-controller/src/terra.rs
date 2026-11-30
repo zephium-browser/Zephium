@@ -4055,6 +4055,7 @@ impl AgentBrowserSession {
                     || matches!(
                         failure,
                         zephium_agentic::SemanticActionFailure::NeedsHuman
+                            | zephium_agentic::SemanticActionFailure::FillValueMismatch
                             | zephium_agentic::SemanticActionFailure::Timeout
                     ) =>
             {
