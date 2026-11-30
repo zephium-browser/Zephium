@@ -411,12 +411,11 @@ const lisbonStart = (): AgentRequest =>
   });
 
 /** The trip after `steps` of its steps, or all of them. */
-export function lisbon(steps = LISBON_STEPS.length): AgentRequest {
+function lisbon(steps = LISBON_STEPS.length): AgentRequest {
   let r = lisbonStart();
   for (const step of LISBON_STEPS.slice(0, steps)) r = step(r);
   return r;
 }
-export const LISBON_LENGTH = LISBON_STEPS.length;
 
 const ASK: AgentAsk = {
   id: "k1",
@@ -556,7 +555,7 @@ const unknown = (ago = 5 * 60 * MINUTE): AgentRequest =>
   });
 
 /** A long request: many parts and many made things, to fold. */
-export const many = (ago = 12 * MINUTE): AgentRequest =>
+const many = (ago = 12 * MINUTE): AgentRequest =>
   request(
     "a-many",
     "research the 16 best note-taking apps and compare them on price, sync and privacy",

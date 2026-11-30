@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import WorkCanvas from "../components/WorkCanvas.svelte";
 import type { CanvasItem } from "../lib/canvas-model";
 test("explicit result focus restores readable zoom without moving nodes and supports keyboard reading", async () => {
@@ -68,6 +68,52 @@ test("explicit result focus restores readable zoom without moving nodes and supp
     .element(screen.getByRole("button", { name: "Inspect", exact: true }))
     .not.toBeInTheDocument();
   expect(onaction).not.toHaveBeenCalled();
+  await screen.unmount();
+});
+
+test("a focused result opens by keyboard, and markup in its title stays text", async () => {
+  await page.viewport(1100, 750);
+  const title = "<img src=x> Research";
+  const items: CanvasItem[] = [
+    {
+      id: "result",
+      title,
+      kind: "Result",
+      detail: "",
+      status: "",
+      layout: "artifact",
+      artifact: {
+        key: "artifact",
+        title,
+        reviewLabel: "",
+        evidence: [],
+        content: { kind: "document", paragraphs: ["A finding worth opening."] },
+      },
+    },
+  ];
+  const onopen = vi.fn();
+  const screen = await render(WorkCanvas, {
+    items,
+    links: [],
+    authoritative: new Set(["result"]),
+    initialView: {
+      positions: { result: { x: 200, y: 120 } },
+      sizes: { result: { width: 480, height: 360 } },
+      viewport: { x: 0, y: 0, zoom: 1 },
+    },
+    oninspect: () => {},
+    onopen,
+  });
+  screen.container.style.width = "1100px";
+  screen.container.style.height = "750px";
+  const body = screen.getByRole("button", { name: title, exact: true });
+  await expect.element(body).toBeVisible();
+  expect(screen.container.querySelector(".artifact-body img")).toBeNull();
+  (body.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onopen).toHaveBeenCalledExactlyOnceWith("result");
+  await userEvent.keyboard(" ");
+  expect(onopen).toHaveBeenCalledTimes(2);
   await screen.unmount();
 });
 

@@ -124,6 +124,45 @@ test("a decision is sent once and a refused one says so without leaving the card
   session.dispose();
 });
 
+test("a Confirm keeps Rust's words as text: its quote exactly, every fact, and no quote without one", async () => {
+  const held = f.airbnbBook.kind.kind === "confirm" ? f.airbnbBook.kind.confirm : null;
+  if (!held) throw new Error("Expected a confirm step");
+  const step = (confirm: Partial<typeof held>) => ({
+    ...f.airbnbBook,
+    kind: { kind: "confirm" as const, confirm: { ...held, ...confirm } },
+  });
+  const text = "<img src=x>\nA line to keep exactly.\n  Followed by an indented line.";
+  const facts = Array.from({ length: 6 }, (_, at) => ({
+    label: `Fact ${at + 1}`,
+    value: `<b>Value ${at + 1}</b>`,
+  }));
+  for (const [confirm, quoted] of [
+    [{ headline: "<b>Request to book</b>?", text, facts }, text],
+    [{ text: "" }, null],
+    [{ text: null }, null],
+  ] as const) {
+    const { session, execution } = sessionWith(step(confirm));
+    const screen = await render(AskCard, {
+      ask: asksOf(execution)[0]!,
+      actions: runActions(session, execution.id),
+    });
+    const quote = screen.container.querySelector("blockquote");
+    await expect
+      .element(screen.getByRole("button", { name: "Not now", exact: true }))
+      .toBeVisible();
+    if (quoted === null) expect(quote).toBeNull();
+    else {
+      expect(quote?.textContent).toBe(quoted);
+      expect(getComputedStyle(quote!).whiteSpace).toBe("pre-wrap");
+      expect(screen.container.querySelectorAll("dt")).toHaveLength(6);
+      await expect.element(screen.getByText("<b>Value 6</b>", { exact: true })).toBeVisible();
+      expect(screen.container.querySelector("img, b")).toBeNull();
+    }
+    await screen.unmount();
+    session.dispose();
+  }
+});
+
 test("a decided Confirm stays as one line of history", async () => {
   const { session, execution } = sessionWith(f.decided(f.slackSend, "approved", "succeeded"));
   const screen = await render(AskCard, {

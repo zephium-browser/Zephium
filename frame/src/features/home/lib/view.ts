@@ -43,7 +43,7 @@ export const EDGE = 48;
 /** The furthest a tree is seen from to show more of it, where its words still read. */
 const FURTHEST = 0.8;
 /** The furthest a request's head is seen from so all of it reads across the room. */
-export const ACROSS = 0.75;
+const ACROSS = 0.75;
 export const DESK_MIN_ZOOM = 0.3;
 
 /**

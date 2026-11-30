@@ -107,9 +107,6 @@
       case "menuAll":
         shown.add(`${action.search}/${action.row}/all`);
         break;
-      case "detail":
-        selected = choose(selected, action.stop, false);
-        break;
       case "edit":
         break;
       default:
@@ -148,8 +145,6 @@
     icon: (ref) => favicons.image(ref),
     mark: (place) => stage.mark?.(place) ?? null,
     saved: (search) => stage.saved?.(search) ?? null,
-    made: null,
-    settling: () => false,
     elements: null,
     measure: () => {},
     get map() {

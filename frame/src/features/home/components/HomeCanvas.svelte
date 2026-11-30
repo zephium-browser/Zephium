@@ -22,10 +22,9 @@
     type DeskPlacements,
     type SearchMark,
   } from "$domain/desks";
-  import type { AgentRequest } from "$domain/desk-agents";
-  import { homeTop, type ElementSources, type HomeTop, type MadeView } from "../lib/context";
+  import { homeTop, type ElementSources, type HomeTop } from "../lib/context";
   import type { HomeIntent } from "../lib/intent";
-  import { AXIS, agentFit, flowRoot, layout, moved, type Laid, type LaidLane } from "../lib/layout";
+  import { AXIS, flowRoot, layout, moved, type Laid, type LaidLane } from "../lib/layout";
   import { canvasGeometry } from "../lib/canvas-geometry";
   import { homeDesk } from "../lib/editing.svelte";
   import { freeze, owners, reconcile, type DeskNode } from "../lib/flow";
@@ -33,7 +32,7 @@
   import { deskDays } from "../lib/desk-days";
   import { choose, held } from "../lib/selection";
   import { tipOf } from "../lib/tip";
-  import { ACROSS, DESK_MIN_ZOOM, EDGE, frameRestoredCards, keepInView, settle } from "../lib/view";
+  import { DESK_MIN_ZOOM, EDGE, frameRestoredCards, keepInView, settle } from "../lib/view";
   import AddressNode from "./nodes/AddressNode.svelte";
   import ChildNode from "./nodes/ChildNode.svelte";
   import DayMark from "./nodes/DayMark.svelte";
@@ -48,17 +47,12 @@
   import ResultsNode from "./nodes/ResultsNode.svelte";
   import SectionNode from "./nodes/SectionNode.svelte";
   import SiteNode from "./nodes/SiteNode.svelte";
-  import AgentLazy from "./nodes/AgentLazy.svelte";
   import HoverCard from "./HoverCard.svelte";
   import MapLazy from "./map/MapLazy.svelte";
   import type { MapHost } from "../lib/map/host.svelte";
 
   let {
     home,
-    agents = [],
-    made = null,
-    settling = () => false,
-    reviewAsk = false,
     open: opened = [],
     lead = null,
     centre = null,
@@ -85,13 +79,6 @@
     elements?: ElementSources | null;
     /** Holds what the map searches drawn here show: their card, look and fold. */
     map?: MapHost | null;
-    /** The requests to the agent on this desk, set among the searches by when they were asked. */
-    agents?: readonly AgentRequest[];
-    reviewAsk?: boolean;
-    /** Draws what the agent made, by what owns its kinds. */
-    made?: MadeView | null;
-    /** A stop or an answer was sent for this request and is not settled yet. */
-    settling?: (request: string) => boolean;
     /** Earlier searches drawn as trees; today's always are. */
     open?: readonly string[];
     /** The search the keyboard and the first view go to. */
@@ -141,17 +128,7 @@
     element: ElementNode,
     map: MapLazy,
     chip: MapLazy,
-    // The agent's nodes are fetched only once a request to it is drawn.
-    agent: AgentLazy,
-    part: AgentLazy,
-    visit: AgentLazy,
-    reply: AgentLazy,
-    made: AgentLazy,
-    ask: AgentLazy,
-    way: AgentLazy,
-    agentFolded: AgentLazy,
   };
-  const loadDetail = () => import("./DetailCard.svelte");
 
   const expanded = new SvelteSet<string>();
   // How tall each thing put on the desk drew itself, so the desk makes room for all of it.
@@ -170,16 +147,13 @@
   let root = $state<HTMLDivElement>();
   let width = $state(0);
   let height = $state(0);
-  let beside = $derived(agentFit((width - EDGE * 2) / ACROSS));
   let proposed = $derived(
-    layout(deskDays(home, agents), home.today.key, {
+    layout(deskDays(home), home.today.key, {
       expanded,
       open: opened,
       lead,
       shown,
       marked,
-      beside,
-      reviewAsk,
       placement: (thing) => placements?.position(thing),
       elements: placements?.things ?? [],
       drawnHeight: (element) => heights.get(element),
@@ -531,10 +505,6 @@
     if (opened.includes(search)) return;
     const keyed = !!root?.contains(document.activeElement);
     onopen?.(search);
-    if (search.startsWith("agent:")) {
-      void go(search, keyed);
-      return;
-    }
     void go(search, false).then(() => {
       if (keyed) camera?.focus(`s:${search}`);
     });
@@ -559,8 +529,6 @@
     else if (action.kind === "open") openSearch(action.search);
     else if (action.kind === "menu") flip(shown, `${action.search}/${action.row}`);
     else if (action.kind === "menuAll") shown.add(`${action.search}/${action.row}/all`);
-    else if (action.kind === "detail")
-      selected = selected.length === 1 && selected[0] === action.stop ? [] : [action.stop];
     else if (action.kind === "edit") enterElement(action.element);
     else intent(action);
   }
@@ -630,39 +598,7 @@
       y: Math.max(8, rect.y * view.zoom + view.y),
     };
   };
-  // One selected part of the agent's work shows what it holds beside it, leaving
-  // the node, the cable it hangs from and what hangs from it in sight.
-  const onScreen = (box: Rect): Rect => {
-    const offset = detail ? offsetOf(detail.node.id) : stationary;
-    return {
-      x: (box.x + offset.x) * view.zoom + view.x,
-      y: (box.y + offset.y) * view.zoom + view.y,
-      width: box.width * view.zoom,
-      height: box.height * view.zoom,
-    };
-  };
-  let detail = $derived.by(() => {
-    if (selected.length !== 1) return null;
-    const stop = originalStops.get(selected[0]!);
-    const node = stop ? byNode.get(stop.node) : undefined;
-    const held =
-      node?.kind === "agent" ||
-      node?.kind === "part" ||
-      (node?.kind === "reply" && node.request.reply);
-    if (!stop || !node || !held) return null;
-    return {
-      node,
-      stop: stop.id,
-      room: {
-        x: 8,
-        y: inset.top + 8,
-        width: width - 16,
-        height: height - inset.top - inset.bottom - 16,
-      },
-    };
-  });
   let tip = $derived.by(() => {
-    if (hovered && hovered === detail?.stop) return null;
     const stop = hovered ? stopAt(hovered) : undefined;
     const node = stop ? byNode.get(stop.node) : undefined;
     const said = stop && node ? tipOf(node, stop.id) : null;
@@ -909,10 +845,6 @@
     icon: (ref) => (ref ? icon(ref) : null),
     mark: (place) => mark(place),
     saved: (search) => saved(search),
-    get made() {
-      return made;
-    },
-    settling: (request) => settling(request),
     get elements() {
       return elements;
     },
@@ -983,13 +915,6 @@
       style:block-size={`${marquee.height}px`}
     ></div>
   {/if}
-  {#if detail}{#await loadDetail() then { default: DetailCard }}<DetailCard
-        node={detail.node}
-        nodes={byNode}
-        parents={laid.parents}
-        room={detail.room}
-        {onScreen}
-      />{/await}{/if}
   {#if tip}<HoverCard tip={tip.tip} x={tip.x} y={tip.y} />{/if}
 </div>
 

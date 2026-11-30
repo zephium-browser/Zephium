@@ -1,6 +1,3 @@
-import * as m from "$shared/i18n/messages";
-import { activeAsk, answerChoices } from "$domain/desk-agents";
-import { wayOn } from "./agent";
 import { bounds, overlaps, snap, type Direction, type FocusStop, type Point } from "$shared/canvas";
 import { deskThingKey, type DeskElement, type DeskPlacement, type DeskThing } from "$domain/desks";
 import type { MapNetwork } from "$shared/ipc/bindings";
@@ -15,17 +12,8 @@ import type {
   Row,
   Search,
 } from "$domain/home";
-import {
-  live,
-  type AgentAsk,
-  type AgentFound,
-  type AgentMade,
-  type AgentPart,
-  type AgentRequest,
-  type AgentVisit,
-} from "$domain/desk-agents";
 import { ELEMENT } from "./elements";
-import { fan, gather, row, type Kid, type Line, type LineState } from "./fan";
+import { fan, type Kid, type Line, type LineState } from "./fan";
 import type { HomeIntent } from "./intent";
 import type { MapMoves } from "./map/keys";
 import type { MapLaid, MapPiece } from "./map/layout";
@@ -109,39 +97,17 @@ export type HomeNode =
   | { kind: "folded"; id: string; box: Box; search: Search; day: string }
   | { kind: "day"; id: string; box: Box; day: DeskDay; today: string }
   | { kind: "lines"; id: string; box: Box; lines: readonly Line[] }
-  | { kind: "agent"; id: string; box: Box; request: AgentRequest; day: string }
-  | { kind: "part"; id: string; box: Box; request: AgentRequest; part: AgentPart }
-  | {
-      kind: "visit";
-      id: string;
-      box: Box;
-      request: AgentRequest;
-      visit: AgentVisit;
-      /** What was found on it, said under it in place of its title. */
-      found: AgentFound | null;
-      /** Pages of its part past those drawn. */
-      more: number;
-    }
-  | { kind: "reply"; id: string; box: Box; request: AgentRequest }
-  | { kind: "made"; id: string; box: Box; request: AgentRequest; made: AgentMade }
-  | { kind: "ask"; id: string; box: Box; request: AgentRequest; ask: AgentAsk; review: boolean }
-  | { kind: "way"; id: string; box: Box; request: AgentRequest }
-  | { kind: "agentFolded"; id: string; box: Box; request: AgentRequest; day: string }
   | { kind: "element"; id: string; box: Box; element: DeskElement }
   | { kind: "map"; id: string; box: Box; search: MapSearch; laid: MapLaid }
   | { kind: "chip"; id: string; box: Box; search: MapSearch; day: string };
 
-/** A request to the agent as the desk lays it, among the searches. */
-type AgentEntry = { kind: "agent"; id: string; at: number; request: AgentRequest };
-export type DeskEntry = Entry | AgentEntry;
-export type DeskDay = { key: string; entries: readonly DeskEntry[] };
+export type DeskDay = { key: string; entries: readonly Entry[] };
 
 /** What Enter or a double click does on a stop. */
 type Activate =
   | HomeIntent
   | { kind: "more"; key: string }
   | { kind: "open"; search: string }
-  | { kind: "detail"; stop: string }
   | { kind: "menu"; search: string; row: string }
   | { kind: "menuAll"; search: string; row: string }
   | { kind: "edit"; element: string }
@@ -177,7 +143,7 @@ export type LaidLane = {
   box: Box;
   /** Where the lane starts, which nothing drawn in it changes. */
   top: number;
-  /** What must stay in sight while it is in front: the words asked, and an agent's reply. */
+  /** What must stay in sight while it is in front: the words asked. */
   head: Box;
   /** What the view takes in when it goes to the lane: all of it, and the room it grows into. */
   reach: Box;
@@ -197,9 +163,6 @@ export type View = {
   shown: ReadonlySet<string>;
   /** The row a page was opened from, marked on return. */
   marked: { search: string; entry: string } | null;
-  /** Pictures along each part of a request with its result beside its words, or 0 with it under them. */
-  beside?: number;
-  reviewAsk?: boolean;
   placement?: (thing: DeskThing) => DeskPlacement | undefined;
   /** What the person put on the desk themselves. */
   elements?: readonly DeskElement[];
@@ -674,401 +637,8 @@ const single = (node: HomeNode, stop: string, activate: Activate): Lane => ({
   first: null,
 });
 
-/** Every size the agent's nodes are drawn at. */
-export const AGENT = {
-  // The request reaches further left than a search's words, so three lines
-  // of them and where the agent is now both read whole; its edge stays the
-  // trail's.
-  request: { width: 264, line: 20, port: 30 },
-  part: { width: 200, height: 64 },
-  visit: { width: 124, sheet: 78, caption: 34 },
-  reply: { width: 240, height: 112, port: 20 },
-  made: { width: 240, sheet: 116, caption: 30 },
-  ask: { width: 288 },
-  way: { height: 60 },
-} as const;
-/** Lines the request's words take: fixed by its words, so nothing under them moves as it works. */
-export function requestLines(text: string): number {
-  const room = AGENT.request.width - 40;
-  return Math.min(3, Math.max(1, Math.ceil((Array.from(text).length * 9) / room)));
-}
-const REQUEST_X = SIZE.request.width - AGENT.request.width;
-const requestHeight = (text: string) => 6 + requestLines(text) * AGENT.request.line + 5 + 16 + 8;
-const A_PART = SIZE.request.width + 32;
-const A_VISIT = A_PART + AGENT.part.width + 20;
-const VISIT_GAP = 12;
-/** Pictures drawn along a part: the first, the second, and the newest past them. */
-export const VISITS = 3;
-/** How wide a request to the agent stands once it has a result, from its words to its made things. */
-export const AGENT_SPAN =
-  A_VISIT + VISITS * (AGENT.visit.width + VISIT_GAP) - VISIT_GAP + 36 + AGENT.made.width;
-/** Parts drawn before the rest wait behind a "more". */
-export const PARTS = 6;
-/** Made things drawn under the reply before the rest wait behind a "more". */
-export const MADE = 4;
-const BAND = AGENT.visit.sheet + 6 + AGENT.visit.caption;
-const BAND_GAP = 18;
-const MADE_GAP = 14;
-const PORT = AGENT.visit.sheet / 2;
-
-/** The visits a part draws, at most `most`: the first ones, and the newest past them. */
-export function drawnVisits(
-  visits: readonly AgentVisit[],
-  most: number = VISITS,
-): {
-  shown: AgentVisit[];
-  more: number;
-} {
-  if (visits.length <= most) return { shown: [...visits], more: 0 };
-  return {
-    shown: [...visits.slice(0, most - 1), visits[visits.length - 1]!],
-    more: visits.length - most,
-  };
-}
-
-/** Where the result stands with `visits` pictures along each part. */
-const resultAt = (visits: number) =>
-  A_VISIT + visits * (AGENT.visit.width + VISIT_GAP) - VISIT_GAP + 36;
-/** The head of a request beside its result: from its words to its reply. */
-const headSpan = (visits: number) => resultAt(visits) + AGENT.made.width - REQUEST_X;
-/**
- * How a request to the agent fits a room `room` canvas units wide: its result
- * beside its words with as many pictures along each part as leave room for
- * both, or 0 where even one does not and its result goes under its words.
- */
-export function agentFit(room: number): number {
-  for (let visits = VISITS; visits > 0; visits--) if (headSpan(visits) <= room) return visits;
-  return 0;
-}
-/** The room a plan takes under a request's words before its parts are known. */
-const PLAN = 3 * (BAND + BAND_GAP) - BAND_GAP;
-
-function askHeight(ask: AgentAsk): number {
-  if (!activeAsk(ask)) return 40;
-  if (ask.state === "decide_elsewhere") return 184;
-  if (ask.options.length) return 364;
-  return ask.exact !== null ? 288 : ask.facts.length ? 212 : 152;
-}
-
-const visitLine = (visit: AgentVisit, working: boolean): LineState =>
-  visit.state === "live" && working
-    ? "live"
-    : visit.state === "live" || visit.state === "signin"
-      ? "reading"
-      : visit.state === "failed"
-        ? "refused"
-        : "drawn";
-
-/**
- * A request to the agent as its tree, growing down and to the right only:
- * the request stands level with its first part, each part is a band of the
- * pictures it went through, and what it found and made gathers at the right.
- * Every place is fixed by what came before it, so nothing already drawn
- * moves as a step arrives.
- */
-function placeAgent(request: AgentRequest, top: number, day: string, view: View): Lane {
-  const lane: Lane = { nodes: [], stops: [], lines: [], parents: [], first: null };
-  const rid = request.id;
-  const id = `g:${rid}`;
-  const beside = view.beside ?? VISITS;
-  const fit = { visits: beside || VISITS, under: beside === 0 };
-  const reqBox = {
-    x: REQUEST_X,
-    y: top + PORT - AGENT.request.port,
-    width: AGENT.request.width,
-    height: requestHeight(request.text),
-  };
-  lane.nodes.push({ kind: "agent", id, box: reqBox, request, day });
-  const stop = (node: string, box: Box, activate: Activate, at = node) => {
-    const made: Stop = { id: at, rect: box, node, activate, moves: {} };
-    lane.stops.push(made);
-    return made;
-  };
-  const head = stop(id, reqBox, { kind: "detail", stop: id });
-  const working = live(request.state);
-  const reqPort = { x: reqBox.x + reqBox.width, y: reqBox.y + AGENT.request.port };
-
-  let under = reqBox.y + reqBox.height + 4;
-  const asks = [...request.asks].sort((a, b) => Number(activeAsk(b)) - Number(activeAsk(a)));
-  let previous = head;
-  for (const ask of asks) {
-    const askId = `gk:${rid}/${ask.id}`;
-    const height = askHeight(ask);
-    const box = {
-      x: reqBox.x + reqBox.width - AGENT.ask.width,
-      y: under,
-      width: AGENT.ask.width,
-      height,
-    };
-    const review = !!view.reviewAsk && ask.state === "decide_elsewhere" && !!ask.elsewhere;
-    lane.nodes.push({ kind: "ask", id: askId, box, request, ask, review });
-    lane.parents.push([askId, id]);
-    if (activeAsk(ask)) {
-      const controls: { key: string; intent: HomeIntent | null }[] = [
-        ...(review
-          ? [{ key: "review", intent: { kind: "review" as const, request: rid, ask: ask.id } }]
-          : []),
-        ...answerChoices(ask).map((choice) => ({
-          key: String(choice),
-          intent: { kind: "answer" as const, request: rid, ask: ask.id, choice },
-        })),
-        { key: "read", intent: null },
-      ];
-      const choices = controls.map(({ key, intent }, n) =>
-        stop(
-          askId,
-          { x: box.x + 12 + (n % 2) * 120, y: box.y + height - 40, width: 104, height: 28 },
-          intent,
-          `${askId}/${key}`,
-        ),
-      );
-      const first = choices[0];
-      if (first) {
-        previous.moves.down = first.id;
-        lane.first ??= first.id;
-      }
-      choices.forEach((one, n) => {
-        one.moves.up = previous.id;
-        const before = choices[n - 1];
-        const after = choices[n + 1];
-        if (before) one.moves.left = before.id;
-        if (after) one.moves.right = after.id;
-      });
-      previous = first ?? previous;
-    }
-    under += height + 8;
-  }
-  if (wayOn(request) && !request.asks.some(activeAsk)) {
-    const wayId = `gw:${rid}`;
-    const box = { x: reqBox.x, y: under, width: reqBox.width, height: AGENT.way.height };
-    lane.nodes.push({ kind: "way", id: wayId, box, request });
-    const way = stop(wayId, box, { kind: "way", request: rid });
-    way.moves.up = id;
-    head.moves.down = wayId;
-    under += AGENT.way.height + 8;
-  }
-
-  const all = view.expanded.has(`agent/${rid}`);
-  const groups: AgentPart[] = request.visits.length
-    ? [
-        {
-          id: "/visits",
-          title: m.agent_loose_visits(),
-          state: working ? "working" : "done",
-          now: null,
-          visits: request.visits,
-          found: [],
-        },
-        ...request.parts,
-      ]
-    : request.parts;
-  const parts = all ? groups : groups.slice(0, PARTS);
-  const ends: { id: string; at: Point; state: LineState }[] = [];
-  // Parts holding the page the agent is on now: the band travels the cable to them.
-  const reading = new Set<string>();
-  const partStops: Stop[] = [];
-  const bandStops: Stop[][] = [];
-  parts.forEach((part, n) => {
-    const bandTop = top + n * (BAND + BAND_GAP);
-    const pid = `gp:${rid}/${part.id}`;
-    const pbox = {
-      x: A_PART,
-      y: bandTop + PORT - AGENT.part.height / 2,
-      ...AGENT.part,
-    };
-    lane.nodes.push({ kind: "part", id: pid, box: pbox, request, part });
-    lane.parents.push([pid, id]);
-    partStops.push(stop(pid, pbox, { kind: "detail", stop: pid }));
-    const { shown, more } = drawnVisits(part.visits, fit.visits);
-    const kids: (Kid & { width: number })[] = [];
-    const stops: Stop[] = [];
-    let previous = pid;
-    shown.forEach((visit, k) => {
-      const vid = `gv:${rid}/${visit.id}`;
-      const box = {
-        x: A_VISIT + k * (AGENT.visit.width + VISIT_GAP),
-        y: bandTop,
-        width: AGENT.visit.width,
-        height: BAND,
-      };
-      const found = part.found.find((one) => one.visit === visit.id) ?? null;
-      lane.nodes.push({
-        kind: "visit",
-        id: vid,
-        box,
-        request,
-        visit,
-        found,
-        more: k === shown.length - 1 ? more : 0,
-      });
-      lane.parents.push([vid, previous]);
-      previous = vid;
-      stops.push(stop(vid, box, { kind: "visit", request: rid, visit: visit.id }));
-      kids.push({
-        id: vid,
-        at: { x: box.x, y: bandTop + PORT },
-        state: visitLine(visit, working && request.state !== "waiting"),
-        width: box.width,
-      });
-    });
-    bandStops.push(stops);
-    const runs = row(pid, { x: pbox.x + pbox.width, y: bandTop + PORT }, kids);
-    const now = kids.find((kid) => kid.state === "live");
-    if (now) {
-      reading.add(pid);
-      const into = runs.find((run) => run.to === now.id)!;
-      into.band = {
-        d: `M ${pbox.x + pbox.width},${bandTop + PORT} L ${now.at.x},${bandTop + PORT}`,
-        phase: "on",
-      };
-    }
-    lane.lines.push(...runs);
-    const last = kids[kids.length - 1];
-    ends.push({
-      id: last?.id ?? pid,
-      at: last
-        ? { x: last.at.x + last.width, y: bandTop + PORT }
-        : { x: pbox.x + pbox.width, y: bandTop + PORT },
-      state: part.state === "failed" || part.state === "stopped" ? "refused" : "drawn",
-    });
-  });
-  lane.lines.push(
-    ...fan(
-      id,
-      reqPort,
-      parts.map((part, n) => ({
-        id: `gp:${rid}/${part.id}`,
-        at: { x: A_PART, y: top + n * (BAND + BAND_GAP) + PORT },
-        state: "drawn" as const,
-      })),
-    ).map((line) =>
-      reading.has(line.to) ? { ...line, band: { d: line.d, phase: "in" as const } } : line,
-    ),
-  );
-  const rest = groups.length - PARTS;
-  if (rest > 0) {
-    const mid = `gp:${rid}/more`;
-    const foot = top + parts.length * (BAND + BAND_GAP) - BAND_GAP;
-    const box = { x: A_PART, y: foot + 10, ...SIZE.more };
-    lane.nodes.push({ kind: "more", id: mid, box, count: all ? 0 : rest });
-    const more = stop(mid, box, { kind: "more", key: `agent/${rid}` });
-    const last = partStops[partStops.length - 1];
-    if (last) {
-      last.moves.down = mid;
-      more.moves.up = last.id;
-    }
-    more.moves.left = id;
-  }
-
-  // What it found and made gathers at the right, or under its words where the
-  // room is narrow: the reply at the head, the made things under it.
-  const result: Stop[] = [];
-  const resultX = fit.under ? reqBox.x + reqBox.width - AGENT.reply.width : resultAt(fit.visits);
-  const rbox = {
-    x: resultX,
-    y: fit.under ? under + 8 : top + PORT - AGENT.reply.port,
-    ...AGENT.reply,
-    height:
-      AGENT.reply.height +
-      (request.reply?.points.length ?? 0) * 38 +
-      (request.reply?.figures.length ?? 0) * 54,
-  };
-  const replyHead = { ...rbox, height: AGENT.reply.height };
-  lane.head =
-    fit.under && (request.asks.some(activeAsk) || (!request.reply && !request.made.length))
-      ? reqBox
-      : bounds([reqBox, replyHead])!;
-  lane.reach = bounds([lane.head, { x: reqBox.x, y: top, width: 1, height: PLAN }])!;
-  if (request.reply || request.made.length) {
-    const replyId = `gr:${rid}`;
-    const target = {
-      id: replyId,
-      at: { x: rbox.x, y: rbox.y + AGENT.reply.port },
-      state: "drawn" as const,
-    };
-    if (request.reply || working)
-      lane.nodes.push({ kind: "reply", id: replyId, box: rbox, request });
-    if (request.reply) result.push(stop(replyId, rbox, { kind: "reply", request: rid }));
-    lane.parents.push([replyId, id]);
-    const showAll = view.expanded.has(`made/${rid}`);
-    const made = showAll ? request.made : request.made.slice(0, MADE);
-    let y = rbox.y + rbox.height + 16;
-    const faces: Kid[] = [];
-    for (const thing of made) {
-      const mid = `gm:${rid}/${thing.id}`;
-      const box = {
-        x: resultX,
-        y,
-        width: AGENT.made.width,
-        height: AGENT.made.sheet + 6 + AGENT.made.caption,
-      };
-      lane.nodes.push({ kind: "made", id: mid, box, request, made: thing });
-      lane.parents.push([mid, replyId]);
-      result.push(stop(mid, box, { kind: "made", request: rid, made: thing.id }));
-      faces.push({ id: mid, at: { x: box.x, y: y + AGENT.made.sheet / 2 }, state: "drawn" });
-      y += box.height + MADE_GAP;
-    }
-    const hidden = request.made.length - MADE;
-    if (hidden > 0) {
-      const mid = `gm:${rid}/more`;
-      const box = { x: resultX, y, ...SIZE.more };
-      lane.nodes.push({ kind: "more", id: mid, box, count: showAll ? 0 : hidden });
-      result.push(stop(mid, box, { kind: "more", key: `made/${rid}` }));
-    }
-    lane.lines.push(...gather(target, working || fit.under ? [] : ends, faces));
-    const results = new Set([replyId, ...result.map((one) => one.node)]);
-    if (!working)
-      lane.focus = bounds(
-        lane.nodes.filter((node) => results.has(node.id)).map((node) => node.box),
-      )!;
-  }
-
-  // The keyboard goes along the tree: right into the parts, along a band, and on to the result.
-  if (partStops[0]) head.moves.right = partStops[0].id;
-  partStops.forEach((part, n) => {
-    part.moves.left = id;
-    if (n > 0) part.moves.up = partStops[n - 1]!.id;
-    if (n < partStops.length - 1) part.moves.down = partStops[n + 1]!.id;
-    const band = bandStops[n]!;
-    if (band[0]) part.moves.right = band[0].id;
-    else if (result[0]) part.moves.right = result[0].id;
-    band.forEach((visit, k) => {
-      visit.moves.left = k > 0 ? band[k - 1]!.id : part.id;
-      if (k < band.length - 1) visit.moves.right = band[k + 1]!.id;
-      else if (result[0]) visit.moves.right = result[0].id;
-      const above = bandStops[n - 1];
-      const below = bandStops[n + 1];
-      if (above?.length) visit.moves.up = above[Math.min(k, above.length - 1)]!.id;
-      if (below?.length) visit.moves.down = below[Math.min(k, below.length - 1)]!.id;
-    });
-  });
-  result.forEach((one, n) => {
-    one.moves.left = partStops[0]?.id ?? id;
-    if (n > 0) one.moves.up = result[n - 1]!.id;
-    if (n < result.length - 1) one.moves.down = result[n + 1]!.id;
-  });
-  if (!working && !lane.first && result[0]) lane.first = result[0].id;
-  return lane;
-}
-
-function laidAgent(entry: AgentEntry, top: number, day: string, view: View): Lane {
-  const request = entry.request;
-  if (!view.open.includes(entry.id)) {
-    const node: HomeNode = {
-      kind: "agentFolded",
-      id: `gc:${request.id}`,
-      // Its trail says how it ended in words, and wants the room to say it.
-      box: { x: 0, y: top, width: SIZE.folded.width + 160, height: SIZE.folded.height },
-      request,
-      day,
-    };
-    return single(node, `g:${request.id}`, { kind: "open", search: entry.id });
-  }
-  return placeAgent(request, top, day, view);
-}
-
 /** One search is open at a time, as its tree; every other is one line of the trail. */
-const isFolded = (entry: DeskEntry, view: View) =>
+const isFolded = (entry: Entry, view: View) =>
   entry.kind === "address" || !view.open.includes(entry.id);
 
 function mapActivate(search: string, piece: MapPiece): Activate {
@@ -1146,8 +716,7 @@ function mapLane(search: MapSearch, top: number, day: string, view: View): Lane 
   };
 }
 
-function laidEntry(entry: DeskEntry, top: number, day: string, view: View): Lane {
-  if (entry.kind === "agent") return laidAgent(entry, top, day, view);
+function laidEntry(entry: Entry, top: number, day: string, view: View): Lane {
   if (entry.kind === "map") return mapLane(entry, top, day, view);
   if (entry.kind === "address") {
     const id = `t:${entry.id}`;
@@ -1235,13 +804,11 @@ export function layout(days: readonly DeskDay[], today: string, view: View): Lai
   const groups = days.map((day) =>
     day.entries.flatMap((entry) => {
       const thing: DeskThing | undefined =
-        entry.kind === "agent"
-          ? { request: entry.request.id }
-          : entry.kind === "address"
-            ? entry.page
-              ? { page: entry.page }
-              : undefined
-            : { search: entry.id };
+        entry.kind === "address"
+          ? entry.page
+            ? { page: entry.page }
+            : undefined
+          : { search: entry.id };
       const lane = laidEntry(entry, 0, day.key, view);
       // A map waits for its host before it takes any room.
       return lane.nodes.length ? [item(entry.id, lane, isFolded(entry, view), thing)] : [];

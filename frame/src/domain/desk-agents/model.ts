@@ -12,16 +12,11 @@ import { activeAsk } from "./asks";
 
 export type {
   DeskAgentAskV1 as AgentAsk,
-  DeskAgentFoundV1 as AgentFound,
   DeskAgentIntentV1_Deserialize as AgentIntent,
-  DeskAgentMadeKindV1 as MadeKind,
-  DeskAgentMadeV1_Serialize as AgentMade,
-  DeskAgentPartV1 as AgentPart,
   DeskAgentRefusalV1 as AskRefusal,
   DeskAgentRequestV1_Serialize as AgentRequest,
   DeskAgentResponseV1_Serialize as AgentAnswer,
   DeskAgentSnapshotV1_Serialize as AgentSnapshot,
-  DeskAgentVisitV1 as AgentVisit,
 } from "$shared/ipc/bindings";
 
 export type AgentPort = {

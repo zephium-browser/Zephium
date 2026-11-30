@@ -2,6 +2,7 @@ import "$styles/global.css";
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
+import { MadeObject, type PickView } from "$features/objects";
 import BoardCanvas from "./BoardCanvas.svelte";
 // This geometry test starts after the real lazy renderer has loaded. A cold CI
 // Vite transform is not canvas readiness and can exceed the poll budget.
@@ -32,4 +33,33 @@ test("the gaps of a set of cards belong to the canvas, its cards to the set", as
   const card = document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2);
   expect(first!.contains(card)).toBe(true);
   await screen.unmount();
+});
+
+test("the top pick says so once and is ringed apart, in both themes", async () => {
+  await page.viewport(1200, 800);
+  const pick = (name: string, recommended: boolean): PickView => ({
+    name,
+    facts: [],
+    tags: recommended ? ["Top pick", "Quiet"] : ["Quiet"],
+    recommended,
+  });
+  for (const theme of ["light", "dark"]) {
+    document.documentElement.dataset.theme = theme;
+    const screen = await render(MadeObject, {
+      object: {
+        id: "picks",
+        kind: "picks",
+        facet: "other",
+        items: [pick("Keychron Q1", true), pick("NuPhy Air75", false)],
+      },
+    });
+    const cards = () => [...screen.container.querySelectorAll<HTMLElement>("article.pick")];
+    await expect.poll(() => cards().length).toBe(2);
+    const [top, other] = cards();
+    expect(top!.textContent!.match(/Top pick/gu)).toHaveLength(1);
+    expect(other!.textContent).not.toContain("Top pick");
+    expect(getComputedStyle(top!).boxShadow).not.toBe(getComputedStyle(other!).boxShadow);
+    await screen.unmount();
+  }
+  delete document.documentElement.dataset.theme;
 });
