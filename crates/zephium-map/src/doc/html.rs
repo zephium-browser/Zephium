@@ -5,6 +5,8 @@ mod arena;
 mod decode;
 mod picture;
 mod sink;
+mod watch;
+pub use watch::watch_text;
 
 const GENERIC_TEXT_CHILDREN: usize = 8;
 const FORMATTING_TAGS: &[&str] = &[

@@ -129,6 +129,9 @@ impl DeleteSet {
 }
 
 const DESK_CHILD_ROWS: &[&str] = &[
+    "SELECT * FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT * FROM automation_runs WHERE automation IN (SELECT id FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY automation,id",
+    "SELECT * FROM automation_versions WHERE automation IN (SELECT id FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY automation,version",
     "SELECT * FROM work_environment_selection WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY space_id",
     "SELECT * FROM work_environment_checkpoints WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY expected_revision",
     "SELECT * FROM work_environment_refs WHERE environment_id=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY kind,target",
@@ -475,6 +478,21 @@ mod tests {
             .filter(|(parent, _, _, _, _)| deleted.contains(parent.as_str()))
             .collect();
         let expected = [
+            ("work_environments", "automations", "desk", "id", "CASCADE"),
+            (
+                "automations",
+                "automation_runs",
+                "automation",
+                "id",
+                "CASCADE",
+            ),
+            (
+                "automations",
+                "automation_versions",
+                "automation",
+                "id",
+                "CASCADE",
+            ),
             (
                 "work_environments",
                 "work_environment_selection",

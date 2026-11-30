@@ -43,6 +43,13 @@ impl Hub {
                 .unwrap_or_else(|e| Reply::Error(sql_error(e)));
         }
         let permitted = match &call {
+            Call::Automation(op) => match op.as_ref() {
+                zephium_core::automations::port::Operation::User { area, .. }
+                | zephium_core::automations::port::Operation::Claim { area, .. }
+                | zephium_core::automations::port::Operation::Finish { area, .. }
+                | zephium_core::automations::port::Operation::Baseline { area, .. } => owns(*area),
+                _ => true,
+            },
             Call::ListAreas => {
                 let mut spaces: Vec<_> = self
                     .session_scopes
@@ -82,9 +89,16 @@ impl Hub {
         if !permitted {
             return Reply::Error(ResourceError::NotFound);
         }
-        self.profile_conn(profile)
+        let mut reply = self
+            .profile_conn(profile)
             .and_then(|db| run(db, call))
-            .unwrap_or_else(|e| Reply::Error(sql_error(e)))
+            .unwrap_or_else(|e| Reply::Error(sql_error(e)));
+        if let Reply::Automation(response) = &mut reply {
+            if let zephium_core::automations::port::Response::Clocks(clocks) = response.as_mut() {
+                clocks.retain(|c| self.session_scopes.contains(&(profile, c.area)));
+            }
+        }
+        reply
     }
 }
 
@@ -207,6 +221,7 @@ pub(super) fn move_tasks(db: &Connection, movement: Move) -> rusqlite::Result<()
 pub(super) fn run(db: &mut Connection, call: Call) -> rusqlite::Result<Reply> {
     let tx = db.transaction()?;
     let reply = match call {
+        Call::Automation(op) => Reply::Automation(Box::new(automations::run(&tx, *op)?)),
         Call::DeskCount { space } => Reply::DeskCount(
             tx.prepare_cached("SELECT count(*) FROM work_environments WHERE space_id=?1")?
                 .query_row([space.to_string()], |r| r.get(0))?,
@@ -265,6 +280,7 @@ pub(super) fn run(db: &mut Connection, call: Call) -> rusqlite::Result<Reply> {
             move_tasks(&tx, Move::Area { id: area, disposal })?;
             tx.execute("UPDATE projects SET area=coalesce(?2,area),deleted=max(deleted,?2 IS NULL),revision=revision+1,updated_ms=?3 WHERE area=?1",params![id,to.map(|v|v.to_string()),now_ms()])?;
             tx.execute("UPDATE inbox_items SET area=?2,revision=revision+1,closed_ms=CASE WHEN ?2 IS NULL AND state='open' THEN ?3 ELSE closed_ms END,state=CASE WHEN ?2 IS NULL AND state='open' THEN 'expired' ELSE state END WHERE area=?1",params![id,to.map(|v|v.to_string()),now_ms()])?;
+            tx.execute("DELETE FROM automations WHERE area=?1", [&id])?;
             tx.execute("DELETE FROM areas WHERE space=?1", [id])?;
             Reply::Applied
         }

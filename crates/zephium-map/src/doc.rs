@@ -3,6 +3,7 @@ use thiserror::Error;
 use url::Url;
 
 mod html;
+pub use html::watch_text;
 
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ARENA_ELEMENTS: usize = 131_072;

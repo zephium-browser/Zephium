@@ -631,6 +631,7 @@ export const commands = {
 	openSettingsSection: (expectedProfile: string, section: string) => typedError<OperationAdmission, ResourceError>(__TAURI_INVOKE("open_settings_section", { expectedProfile, section })),
 	inboxCall: (expectedProfile: string, call: InboxCallV1) => __TAURI_INVOKE<InboxReplyV1_Serialize>("inbox_call", { expectedProfile, call }),
 	githubCall: (expectedProfile: string, call: GithubCallV1) => __TAURI_INVOKE<GithubReplyV1>("github_call", { expectedProfile, call }),
+	automationCall: (expectedProfile: string, area: SpaceId, call: AutomationCall) => __TAURI_INVOKE<AutomationReply_Serialize>("automation_call", { expectedProfile, area, call }),
 	undoLauncherCapture: (expectedProfile: string, task: ResourceId) => typedError<LauncherUndoV1, ResourceError>(__TAURI_INVOKE("undo_launcher_capture", { expectedProfile, task })),
 	captureParse: (expectedProfile: string, input: CaptureParseV1) => typedError<CaptureReadingV1_Serialize, ResourceError>(__TAURI_INVOKE("capture_parse", { expectedProfile, input })),
 	extractItems: (expectedProfile: string, input: ExtractItemsV1) => typedError<ExtractedItemV1[], ResourceError>(__TAURI_INVOKE("extract_items", { expectedProfile, input })),
@@ -1616,6 +1617,101 @@ export type AttachmentRef = {
 };
 
 export type AttachmentV1 = AttachmentRef;
+
+export type Automation = Automation_Serialize | Automation_Deserialize;
+
+export type AutomationCall = { kind: "list"; after: ResourceId | null } | { kind: "create"; draft: AutomationDraft } | { kind: "update"; id: ResourceId; revision: number; draft: AutomationDraft } | { kind: "set_enabled"; id: ResourceId; revision: number; enabled: boolean } | { kind: "delete"; id: ResourceId; revision: number } | { kind: "run_now"; id: ResourceId } | { kind: "runs"; id: ResourceId; before: ResourceId | null } | { kind: "result"; id: ResourceId; version: number | null };
+
+export type AutomationDiff = {
+	removed: string,
+	added: string,
+};
+
+export type AutomationDraft = {
+	name: string,
+	enabled: boolean,
+	trigger: AutomationTrigger,
+	recipe: AutomationRecipe,
+	location: RunLocation,
+	grants: AutomationGrant[],
+};
+
+export type AutomationGrant = {
+	origin: string,
+	scope: AutomationScope,
+};
+
+export type AutomationRecipe = { version: "v1"; instruction: string; desk: WorkEnvironmentId };
+
+export type AutomationRefusal = "invalid" | "private" | "not_found" | "conflict" | "capacity" | "unavailable" | "outcome_unknown" | "disabled" | "cloud_unavailable" | "trigger_unavailable" | "grant_required" | "approval_required" | "executor_unavailable" | "read_refused" | "robots_denied" | "selector_missing" | "interrupted";
+
+export type AutomationReply = AutomationReply_Serialize | AutomationReply_Deserialize;
+
+export type AutomationReply_Deserialize = ({ kind: "list"; items: Automation_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Deserialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Deserialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+
+export type AutomationReply_Serialize = ({ kind: "list"; items: Automation_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Serialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Serialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+
+export type AutomationResult = {
+	object: ResourceId,
+	version: number,
+	text: string,
+};
+
+export type AutomationRun = AutomationRun_Serialize | AutomationRun_Deserialize;
+
+export type AutomationRun_Deserialize = {
+	id: ResourceId,
+	automation: ResourceId,
+	started_at: string,
+	finished_at: string | null,
+	status: AutomationStatus,
+	summary: AutomationSummary,
+	result_version: number | null,
+	diff: AutomationDiff | null,
+	error: AutomationRefusal | null,
+};
+
+export type AutomationRun_Serialize = {
+	id: ResourceId,
+	automation: ResourceId,
+	started_at: string,
+	finished_at: string | null,
+	status: AutomationStatus,
+	summary: AutomationSummary,
+	result_version: number | null,
+	diff: AutomationDiff | null,
+	error: AutomationRefusal | null,
+};
+
+export type AutomationScope = "signed_in_read";
+
+export type AutomationStatus = "queued" | "running" | "waiting_on_you" | "done" | "failed" | "skipped";
+
+export type AutomationSummary = { kind: "pending" } | { kind: "baseline_established" } | { kind: "no_change" } | { kind: "output"; excerpt: string } | { kind: "refused"; reason: AutomationRefusal };
+
+export type AutomationTrigger = { version: "v1"; trigger: TriggerV1 };
+
+export type Automation_Deserialize = {
+	id: ResourceId,
+	area: SpaceId,
+	owner: ResourceId | null,
+	draft: AutomationDraft,
+	output: ResourceId,
+	revision: number,
+	created_at: string,
+	updated_at: string,
+};
+
+export type Automation_Serialize = {
+	id: ResourceId,
+	area: SpaceId,
+	owner: ResourceId | null,
+	draft: AutomationDraft,
+	output: ResourceId,
+	revision: number,
+	created_at: string,
+	updated_at: string,
+};
 
 export type BatchPlan = {
 	apply: ([InboxId, string])[],
@@ -3309,9 +3405,9 @@ export type InboxOutcomeV1 = { kind: "applied" } | { kind: "deferred"; operation
 
 export type InboxReason = InboxReason_Serialize | InboxReason_Deserialize;
 
-export type InboxReason_Deserialize = ({ kind: "review_finished" }) & { item?: never; status?: never } | { kind: "github_state"; item: GithubItem; status: TaskState_Deserialize };
+export type InboxReason_Deserialize = ({ kind: "automation_run"; automation: ResourceId; run: ResourceId }) & { item?: never; status?: never } | ({ kind: "review_finished" }) & { automation?: never; item?: never; run?: never; status?: never } | ({ kind: "github_state"; item: GithubItem; status: TaskState_Deserialize }) & { automation?: never; run?: never };
 
-export type InboxReason_Serialize = ({ kind: "review_finished" }) & { item?: never; status?: never } | { kind: "github_state"; item: GithubItem; status: TaskState_Serialize };
+export type InboxReason_Serialize = ({ kind: "automation_run"; automation: ResourceId; run: ResourceId }) & { item?: never; status?: never } | ({ kind: "review_finished" }) & { automation?: never; item?: never; run?: never; status?: never } | ({ kind: "github_state"; item: GithubItem; status: TaskState_Serialize }) & { automation?: never; run?: never };
 
 export type InboxReplyV1 = InboxReplyV1_Serialize | InboxReplyV1_Deserialize;
 
@@ -5234,6 +5330,8 @@ export type ResourceSummary_Serialize = {
 	work: string | null,
 };
 
+export type RunLocation = "local" | "cloud";
+
 export type RuntimeRestartReason =
 /**  A newer browser runtime is installed; only a restart adopts it. */
 "runtime_update" |
@@ -5571,7 +5669,7 @@ export type SystemChangedV1 = {
 	today: TaskCountsLiteV1 | null,
 };
 
-export type SystemTopicV1 = "tasks" | "projects" | "areas" | "inbox" | "github";
+export type SystemTopicV1 = "automations" | "tasks" | "projects" | "areas" | "inbox" | "github";
 
 export type TabAudioView = {
 	muted: boolean,
@@ -6097,6 +6195,8 @@ export type TriggerChange = TriggerChange_Serialize | TriggerChange_Deserialize;
 export type TriggerChange_Deserialize = ({ type: "applied"; trigger: LauncherTrigger_Deserialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Deserialize };
 
 export type TriggerChange_Serialize = ({ type: "applied"; trigger: LauncherTrigger_Serialize }) & { reason?: never } | { type: "rejected"; reason: Rejection; trigger: LauncherTrigger_Serialize };
+
+export type TriggerV1 = { kind: "schedule"; hour: number; minute: number; weekdays: number[] } | { kind: "page_change"; url: string; selector: string | null; threshold: number } | { kind: "new_results"; query: string; engine: SearchEngine } | { kind: "task_due"; task: ResourceId } | { kind: "mail" } | { kind: "calendar" } | { kind: "github" } | { kind: "site_open" };
 
 export type UiCommand = string;
 

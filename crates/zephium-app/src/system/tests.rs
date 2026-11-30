@@ -173,7 +173,7 @@ fn preamble_reserves_rules_and_omits_untrusted_sources() {
     assert!(prompt.ends_with("link it with tasks_link."));
 }
 
-fn fixture() -> (SharedStore, ProfileId) {
+pub(super) fn fixture() -> (SharedStore, ProfileId) {
     let profile = ProfileId::generate();
     let db = zephium_store::SqliteStore::in_memory().unwrap();
     db.save_session(SessionState {

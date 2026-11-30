@@ -41,16 +41,20 @@ pub(super) struct GithubWorker {
     profile: ProfileId,
     sync: OnceCell<Arc<AsyncMutex<GithubSync>>>,
     signals: watch::Sender<Environment>,
+    automation: watch::Sender<Environment>,
     closed: watch::Sender<bool>,
 }
 impl GithubWorker {
-    fn start(profile: ProfileId, env: Environment) -> Arc<Self> {
+    fn start(app: &AppHandle, profile: ProfileId, env: Environment) -> Arc<Self> {
         let (signals, mut rx) = watch::channel(env);
+        let (automation, changes) = watch::channel(env);
+        let app = app.clone();
         let (closed, mut closing) = watch::channel(false);
         let worker = Arc::new(Self {
             profile,
             sync: OnceCell::new(),
             signals,
+            automation,
             closed,
         });
         let owner = worker.clone();
@@ -67,7 +71,7 @@ impl GithubWorker {
             tokio::select! {
                 biased;
                 _ = closing.wait_for(|v| *v) => (),
-                _ = run => (),
+                _ = async {tokio::join!(run, super::automations::worker(app,profile,changes));} => (),
             }
         });
         worker
@@ -98,17 +102,17 @@ impl GithubWorker {
 }
 
 impl Workers {
-    fn replace(&mut self, profiles: Vec<WorkerProfile>) {
+    fn replace(&mut self, app: &AppHandle, profiles: Vec<WorkerProfile>) {
         if self.stopped || *self.roster == profiles {
             return;
         }
         self.roster = profiles.into();
         if let Some(tx) = &self.active {
             tx.send_replace(self.roster.clone());
-            self.sync_github();
+            self.sync_github(app);
         }
     }
-    fn sync_github(&mut self) {
+    fn sync_github(&mut self, app: &AppHandle) {
         self.retiring
             .retain(|_, exited| exited.receiver_count() != 0);
         self.github.retain(|p, w| {
@@ -122,7 +126,7 @@ impl Workers {
         for r in self.roster.iter() {
             self.github
                 .entry(r.profile)
-                .or_insert_with(|| GithubWorker::start(r.profile, self.environment));
+                .or_insert_with(|| GithubWorker::start(app, r.profile, self.environment));
         }
     }
 }
@@ -139,7 +143,7 @@ pub(super) fn start(app: &AppHandle, state: &SystemState) {
     let (roster, observed) = coordinator::Roster::watched(rx);
     workers.active = Some(tx);
     workers.observed = Some(observed);
-    workers.sync_github();
+    workers.sync_github(app);
     let home = app.path().home_dir().ok();
     let app = app.clone();
     let (agents, needs) = (control.agents.clone(), control.needs.clone());
@@ -177,7 +181,7 @@ pub(crate) fn profiles(
             state.changed.notify_one();
         }
     }
-    state.workers.lock().unwrap().replace(profiles);
+    state.workers.lock().unwrap().replace(app, profiles);
     if state.inner.lock().unwrap().ready {
         start(app, &state);
     }
@@ -205,7 +209,12 @@ fn persistent_profiles(
         .collect()
 }
 
-pub(super) fn update_areas(state: &SystemState, profile: ProfileId, spaces: &[SpaceView]) {
+pub(super) fn update_areas(
+    app: &AppHandle,
+    state: &SystemState,
+    profile: ProfileId,
+    spaces: &[SpaceView],
+) {
     let mut workers = state.workers.lock().unwrap();
     let Some(index) = workers.roster.iter().position(|r| r.profile == profile) else {
         return;
@@ -224,7 +233,7 @@ pub(super) fn update_areas(state: &SystemState, profile: ProfileId, spaces: &[Sp
         .iter()
         .filter_map(|s| Some((SpaceId::parse(&s.id)?, s.name.clone())))
         .collect();
-    workers.replace(roster);
+    workers.replace(app, roster);
 }
 
 pub(crate) fn retire(app: &AppHandle, profile: ProfileId) -> bool {
@@ -233,7 +242,7 @@ pub(crate) fn retire(app: &AppHandle, profile: ProfileId) -> bool {
         let mut workers = state.workers.lock().unwrap();
         let mut roster = workers.roster.to_vec();
         roster.retain(|r| r.profile != profile);
-        workers.replace(roster);
+        workers.replace(app, roster);
         let observed = workers
             .observed
             .clone()
@@ -293,18 +302,30 @@ pub(crate) fn environment(app: &AppHandle, change: impl FnOnce(&mut Environment)
         if old != workers.environment {
             for w in workers.github.values() {
                 w.signals.send_replace(workers.environment);
+                if old.low_power != workers.environment.low_power
+                    || old.network_generation != workers.environment.network_generation
+                {
+                    w.automation.send_replace(workers.environment);
+                }
             }
         }
+    }
+}
+
+pub(super) fn automation_changed(app: &AppHandle, profile: ProfileId) {
+    if let Ok(w) = worker(app, profile) {
+        w.automation.send_modify(|_| {});
     }
 }
 
 pub(super) fn changed(app: &AppHandle, profile: ProfileId) {
     if let Ok(w) = worker(app, profile) {
         w.signals.send_modify(|_| {});
+        w.automation.send_modify(|_| {});
     }
 }
 
-pub(super) fn rescan(app: &AppHandle) {
+pub(super) fn rescan(app: &AppHandle, include_github: bool) {
     for worker in app
         .state::<SystemState>()
         .workers
@@ -313,7 +334,10 @@ pub(super) fn rescan(app: &AppHandle) {
         .github
         .values()
     {
-        worker.signals.send_modify(|_| {});
+        if include_github {
+            worker.signals.send_modify(|_| {});
+        }
+        worker.automation.send_modify(|_| {});
     }
 }
 

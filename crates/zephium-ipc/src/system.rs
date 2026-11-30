@@ -477,6 +477,7 @@ pub struct SystemChangedV1 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemTopicV1 {
+    Automations,
     Tasks,
     Projects,
     Areas,

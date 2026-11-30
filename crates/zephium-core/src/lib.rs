@@ -56,6 +56,7 @@ pub mod theme;
 pub mod resources;
 
 pub mod areas;
+pub mod automations;
 pub mod capture;
 pub mod github;
 pub mod inbox;
