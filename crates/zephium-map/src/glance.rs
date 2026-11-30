@@ -289,7 +289,7 @@ fn linked_picture(field: &Value, page: &Url) -> Option<Url> {
 
 impl Glance {
     pub(crate) fn into_cached_preview(mut self) -> Option<Self> {
-        if self.text.as_deref().is_some_and(boilerplate) {
+        if self.text.as_deref().is_some_and(is_glance_boilerplate) {
             return None;
         }
         self.facts.retain(|fact| match fact {
@@ -427,6 +427,10 @@ impl Glance {
     }
 }
 
+pub fn is_glance_boilerplate(text: &str) -> bool {
+    crate::reading::boilerplate(text) || boilerplate(text)
+}
+
 fn boilerplate(text: &str) -> bool {
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
@@ -483,7 +487,7 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
     let head = doc.head();
     let mut short_lead = None;
     let lead = content.iter(doc).find_map(|(_, n)| {
-        if n.role != Role::Paragraph || boilerplate(&n.text) {
+        if n.role != Role::Paragraph || n.marks.has(Marks::BYLINE) || boilerplate(&n.text) {
             return None;
         }
         if n.text.chars().nth(79).is_some() {
@@ -500,7 +504,7 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
             let text = head
                 .description
                 .as_deref()
-                .filter(|s| !crate::reading::boilerplate(s) && !boilerplate(s))
+                .filter(|s| !is_glance_boilerplate(s))
                 .and_then(|s| crate::shown(s, 300))?;
             text_source = TextSource::Description;
             Some(text)

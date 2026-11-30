@@ -486,7 +486,8 @@ impl Host {
         true
     }
 
-    fn fold(self: &Arc<Self>, map: MapId, change: MapChange) {
+    fn fold(self: &Arc<Self>, map: MapId, mut change: MapChange) {
+        durable::normalize_glance(&mut change);
         let (event, job, ended, body) = {
             let mut maps = self.maps();
             let Some(live) = maps.get_mut(&map) else {

@@ -30,6 +30,33 @@ struct Body {
     icons: BTreeMap<String, DestinationIcon>,
 }
 
+pub(super) fn normalize_glance(change: &mut MapChange) {
+    let MapChange::Glance { glance, .. } = change else {
+        return;
+    };
+    if glance
+        .text
+        .as_deref()
+        .is_some_and(zephium_map::glance::is_glance_boilerplate)
+    {
+        glance.text = None;
+    }
+    glance.facts.retain_mut(|fact| {
+        if let wire::MapFact::Date {
+            which: wire::MapDateFact::Published | wire::MapDateFact::Updated,
+            date,
+        } = fact
+        {
+            if glance.published.as_ref().is_none_or(|shown| shown < date) {
+                glance.published = Some(std::mem::take(date));
+            }
+            false
+        } else {
+            true
+        }
+    });
+}
+
 pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBody> {
     let mut body = Body {
         v: if folded.icons.is_empty() {
@@ -92,7 +119,7 @@ pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBod
 pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
     let Body {
         v,
-        changes,
+        mut changes,
         targets,
         mut icons,
     } = serde_json::from_str(body.as_str()).ok()?;
@@ -123,7 +150,7 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
             .find(|c| matches!(c, MapChange::Destinations { .. }))
             .cloned();
     }
-    for change in &changes {
+    for change in &mut changes {
         if (v == 1
             && matches!(
                 change,
@@ -133,8 +160,11 @@ pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
             ))
             || folded.ended()
             || !valid_change(change)
-            || !folded.fold(change)
         {
+            return None;
+        }
+        normalize_glance(change);
+        if !folded.fold(change) {
             return None;
         }
     }
@@ -613,6 +643,65 @@ mod tests {
         targets.0[0].2 = tauri::Url::parse("https://other.org/wrong").unwrap();
         assert!(decode(&encode(&folded, &targets).unwrap()).is_none());
     }
+    #[test]
+    fn legacy_glances_drop_disclosures_and_keep_the_newest_article_date() {
+        let page = tauri::Url::parse("https://example.com/review").unwrap();
+        let id = destination_id(&page).unwrap();
+        let legacy = serde_json::json!({
+            "v": 2,
+            "changes": [
+                {"type":"glance","seq":1,"id":id,"glance":{
+                    "title":"Coffee","text":"The Coffee Folk is reader-supported. When you purchase through links on our site, we may earn an affiliate commission.",
+                    "text_source":"lead","published":"2024-12-05","picture":true,"readable":true,
+                    "facts":[{"kind":"date","which":"updated","date":"2024-12-11"},
+                             {"kind":"date","which":"starts","date":"2025-01-02"},
+                             {"kind":"date","which":"published","date":"2024-12-01"}]
+                }},
+                {"type":"destinations","seq":2,"more":false,"destinations":[{
+                    "id":id,"rank":0,"kind":"article","title":"Coffee","host":"example.com",
+                    "site":"Example","official":false,"snippet":"Our test results.","subpages":[]
+                }]}
+            ],
+            "targets": [[0, {"kind":"destination", "id":id}, page]]
+        });
+        let decode_json =
+            |body: &serde_json::Value| decode(&DeskSearchBody::new(body.to_string()).unwrap());
+        for version in [2, ICON_VERSION] {
+            let mut body = legacy.clone();
+            body["v"] = version.into();
+            let (folded, targets) = decode_json(&body).unwrap();
+            let MapChange::Glance { glance, .. } = &folded.glances[&id] else {
+                panic!("missing glance")
+            };
+            assert!(glance.text.is_none() && glance.picture && glance.readable);
+            assert_eq!(glance.published.as_deref(), Some("2024-12-11"));
+            assert!(
+                matches!(glance.facts.as_slice(), [wire::MapFact::Date { which: wire::MapDateFact::Starts, date }] if date == "2025-01-02")
+            );
+            assert_eq!(
+                folded.destination_list()[0].snippet.as_deref(),
+                Some("Our test results.")
+            );
+            assert_eq!(
+                decode(&encode(&folded, &targets).unwrap()).unwrap().0,
+                folded
+            );
+
+            let saved = &mut body["changes"][0]["glance"];
+            saved["text"] = "We tested the brewers.".into();
+            saved["published"] = "2024-12-30".into();
+            let (folded, _) = decode_json(&body).unwrap();
+            let MapChange::Glance { glance, .. } = &folded.glances[&id] else {
+                panic!("missing glance")
+            };
+            assert_eq!(glance.text.as_deref(), Some("We tested the brewers."));
+            assert_eq!(glance.published.as_deref(), Some("2024-12-30"));
+
+            body["changes"][0]["glance"]["facts"][0]["date"] = "2024-02-31".into();
+            assert!(decode_json(&body).is_none());
+        }
+    }
+
     #[test]
     fn invalid_destination_icon_refs_are_refused() {
         let page = tauri::Url::parse("https://example.com/desk").unwrap();
