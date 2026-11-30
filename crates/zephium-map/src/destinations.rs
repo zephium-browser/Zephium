@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use url::Url;
 
 pub const MAX_DESTINATIONS: usize = 12;
+pub const EAGER_GLANCES: usize = 4;
 pub const TOP_UP_BELOW: usize = MAX_DESTINATIONS;
 pub const MAX_SUBLINKS: usize = 4;
 
@@ -42,6 +43,7 @@ pub enum Kind {
 
 #[derive(Clone)]
 pub struct Destination {
+    pub brand: crate::results::ResultBrand,
     pub id: DestinationId,
     pub rank: u8,
     pub kind: Kind,
@@ -129,9 +131,16 @@ pub(crate) fn append(list: &mut Vec<Destination>, layer: &FirstLayer) {
         let pack = videos.peek().is_some_and(|(index, _)| {
             organic.peek().is_none() || layer.video_after.get(*index).copied().unwrap_or(3) <= count
         });
-        let (url, title, kind, snippet, links) = if pack {
+        let (url, title, kind, snippet, links, brand) = if pack {
             let (_, video) = videos.next().expect("video pack");
-            (&video.url, &video.title, Kind::Video, None, &[][..])
+            (
+                &video.url,
+                &video.title,
+                Kind::Video,
+                None,
+                &[][..],
+                Default::default(),
+            )
         } else {
             let hit = organic.next().expect("organic result");
             count += 1;
@@ -159,6 +168,7 @@ pub(crate) fn append(list: &mut Vec<Destination>, layer: &FirstLayer) {
                 kind,
                 hit.snippet.as_deref(),
                 hit.sitelinks.as_slice(),
+                hit.brand.clone(),
             )
         };
         let Some(key) = target_key(url) else { continue };
@@ -180,6 +190,7 @@ pub(crate) fn append(list: &mut Vec<Destination>, layer: &FirstLayer) {
             .unwrap_or(site.as_str())
             .to_owned();
         let mut item = Destination {
+            brand,
             id,
             rank: list.len() as u8,
             kind,

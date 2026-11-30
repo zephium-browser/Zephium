@@ -155,7 +155,7 @@ export type Destination = {
   /** The engine's words for it, shown only when its own page could not be read. */
   snippet: string | null;
   subpages: readonly Section[];
-  glance: Glance | "reading" | { failed: Refusal };
+  glance: Glance | "reading" | "deferred" | { failed: Refusal };
   icon: IconRef | null;
   /** The icon's dominant colour, `#rrggbb`, for the composed plate. */
   colour: string | null;

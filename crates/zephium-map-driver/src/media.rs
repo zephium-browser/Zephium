@@ -119,9 +119,7 @@ impl MediaPlan {
         if ask.candidates.is_empty() {
             return Err(MediaRefusal::NotPublic);
         }
-        if !self.hosts.contains_key(&ask.origin) && self.hosts.len() >= MAX_ICON_HOSTS_PER_SEARCH {
-            return Err(MediaRefusal::Bound);
-        }
+        let bind = self.bind_icon(ask)?;
         let tried = self.hosts.entry(ask.origin.clone()).or_default();
         ask.candidates.retain(|url| {
             if tried.len() == MAX_ICON_CANDIDATES || tried.contains(url) {
@@ -130,14 +128,22 @@ impl MediaPlan {
             tried.push(url.clone());
             true
         });
-        let bind = self.nodes.get(&ask.node) != Some(&ask.origin);
-        if bind {
-            self.nodes.insert(ask.node, ask.origin.clone());
-        }
         Ok(Planned {
             bind,
             fetch: !ask.candidates.is_empty(),
         })
+    }
+
+    pub fn bind_icon(&mut self, ask: &IconAsk) -> Result<bool, MediaRefusal> {
+        if !self.hosts.contains_key(&ask.origin) && self.hosts.len() >= MAX_ICON_HOSTS_PER_SEARCH {
+            return Err(MediaRefusal::Bound);
+        }
+        self.hosts.entry(ask.origin.clone()).or_default();
+        let bind = self.nodes.get(&ask.node) != Some(&ask.origin);
+        if bind {
+            self.nodes.insert(ask.node, ask.origin.clone());
+        }
+        Ok(bind)
     }
 
     /// The picture a place names, once per place and address.
@@ -158,6 +164,12 @@ impl MediaPlan {
         self.picture_reads += 1;
         self.pictures.insert(node, url.clone());
         Ok(true)
+    }
+
+    pub fn release_inline_icons(&mut self) {
+        for tried in self.hosts.values_mut() {
+            tried.retain(|url| url.scheme() != "data");
+        }
     }
 
     pub fn hosts(&self) -> usize {
@@ -303,13 +315,25 @@ pub async fn read_article(
     robots: &RobotsBook,
     url: &Url,
 ) -> Result<zephium_map::reading::Reading, Failure> {
+    read_destination(fetch, robots, url, zephium_map::DocLimits::ARTICLE, |doc| {
+        zephium_map::reading::reading(doc).ok_or(Failure::Unreadable)
+    })
+    .await
+}
+
+pub async fn read_destination<T: Send + 'static>(
+    fetch: &dyn Fetcher,
+    robots: &RobotsBook,
+    url: &Url,
+    limits: zephium_map::DocLimits,
+    extract: impl FnOnce(&zephium_map::Doc) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
     if !admitted(url) {
         return Err(Failure::External);
     }
     if !robots.allows(fetch, url).await {
         return Err(Failure::Robots);
     }
-    let limits = zephium_map::DocLimits::ARTICLE;
     let reply = tokio::time::timeout(
         zephium_map::session::FETCH_TIMEOUT,
         fetch.fetch(FetchRequest {
@@ -339,7 +363,10 @@ pub async fn read_article(
             doc.record_body_truncation(zephium_map::doc::Truncation::InputBytes);
         }
         drop(reply);
-        zephium_map::reading::reading(&doc).ok_or(Failure::Unreadable)
+        if zephium_map::site::challenge(&doc) {
+            return Err(Failure::Challenge);
+        }
+        extract(&doc)
     })
     .await
     .map_err(|_| Failure::Unavailable)?

@@ -1144,6 +1144,29 @@ impl DocBuilder {
                     _ => {}
                 }
                 let index = self.push(node)? as usize;
+                if role == Role::Link
+                    && self.limits == DocLimits::RESULTS
+                    && self.doc.result_brands.len() < crate::results::MAX_RESULTS
+                {
+                    let site = n
+                        .attr("data-result-site")
+                        .and_then(|s| crate::shown(s, 100));
+                    use crate::results::ResultIcon;
+                    let icon = match n.attr("data-result-icon") {
+                        None | Some("") => ResultIcon::Missing,
+                        Some(src) if !n.clipped("data-result-icon") => base
+                            .join(src)
+                            .ok()
+                            .map(|url| ResultIcon::Source(std::sync::Arc::new(url)))
+                            .unwrap_or(ResultIcon::Unavailable),
+                        _ => ResultIcon::Unavailable,
+                    };
+                    if site.is_some() || icon != ResultIcon::Missing {
+                        self.doc
+                            .result_brands
+                            .insert(index, crate::results::ResultBrand { site, icon });
+                    }
+                }
                 if self.limits.reading_runs && role == Role::Image {
                     if let Some(ratio) = n
                         .attr("width")

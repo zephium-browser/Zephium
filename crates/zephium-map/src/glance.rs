@@ -92,6 +92,16 @@ pub struct Glance {
     pub readable: bool,
 }
 
+impl Glance {
+    pub fn has_content(&self) -> bool {
+        self.title.is_some()
+            || self.text.is_some()
+            || self.published.is_some()
+            || !self.facts.is_empty()
+            || self.picture.is_some()
+    }
+}
+
 fn digits(s: &str) -> Option<u32> {
     s.bytes()
         .all(|c| c.is_ascii_digit())

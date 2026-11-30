@@ -307,6 +307,14 @@
             ? m.map_try_engine()
             : m.map_retry()}</Button
       >
+      {#if search.failure === "challenge" || search.failure === "consent"}
+        <button
+          type="button"
+          class="action"
+          onclick={() => top.intent({ kind: "retryResults", search: search.id })}
+          >{m.map_retry()}</button
+        >
+      {/if}
     {/if}
   </div>
   {#each laid.branches as branch, n (branch.id)}

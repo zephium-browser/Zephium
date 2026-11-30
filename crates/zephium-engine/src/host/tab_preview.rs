@@ -43,22 +43,43 @@ impl EngineHost {
             done(None);
             return;
         }
+        let background = target.timing == TabPreviewTiming::Background;
+        #[cfg(target_os = "windows")]
+        let checked_url = committed.clone();
+        let done: Box<dyn FnOnce(Option<Vec<u8>>) + Send> = Box::new(move |bytes| {
+            done(bytes.filter(|_| navigation.matches_committed_snapshot(epoch, &committed)));
+        });
+        #[cfg(target_os = "windows")]
+        if background {
+            if self
+                .stages
+                .get(&target.window)
+                .is_some_and(|stage| stage.has_view(target.id))
+            {
+                crate::platform::imp::tab_preview::capture_background(&view.view, done);
+            } else {
+                done(None);
+            }
+            return;
+        }
         #[cfg(target_os = "windows")]
         if !self.stages.get(&target.window).is_some_and(|stage| {
             stage.prepare_tab_preview(target.id, target.timing == TabPreviewTiming::BeforeLayout)
         }) || !view
             .presentation_permit
             .load(std::sync::atomic::Ordering::Acquire)
-            || !navigation.matches_committed_snapshot(epoch, &committed)
+            || !view
+                .navigation
+                .matches_committed_snapshot(epoch, &checked_url)
         {
             done(None);
             return;
         }
         crate::platform::imp::tab_preview::capture(
             &view.view,
-            Box::new(move |bytes| {
-                done(bytes.filter(|_| navigation.matches_committed_snapshot(epoch, &committed)));
-            }),
+            #[cfg(target_os = "macos")]
+            background,
+            done,
         );
     }
 }

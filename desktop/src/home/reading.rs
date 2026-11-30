@@ -2,7 +2,7 @@ use super::wire::MapFailure;
 use super::*;
 use std::collections::VecDeque;
 use zephium_ipc::map::{MapBlock, MapReading, MapRun};
-use zephium_map_driver::media::{read_article, read_raster, RobotsBook};
+use zephium_map_driver::media::{read_destination, read_raster, RobotsBook};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Key {
@@ -78,6 +78,7 @@ pub(super) struct Shelf {
     pages: Mutex<VecDeque<(Key, Arc<ArticleTargets>)>>,
     read: Arc<tokio::sync::Semaphore>,
     images: tokio::sync::Semaphore,
+    glances: tokio::sync::Semaphore,
 }
 
 impl Default for Shelf {
@@ -86,6 +87,7 @@ impl Default for Shelf {
             pages: Mutex::default(),
             read: Arc::new(tokio::sync::Semaphore::new(1)),
             images: tokio::sync::Semaphore::new(4),
+            glances: tokio::sync::Semaphore::new(2),
         }
     }
 }
@@ -166,13 +168,127 @@ async fn scope(
 async fn fetch_page(
     host: &Host,
     url: tauri::Url,
-) -> Result<(MapReading, ArticleTargets), MapFailure> {
+) -> Result<
+    (
+        Option<(MapReading, ArticleTargets)>,
+        zephium_map::glance::Glance,
+    ),
+    MapFailure,
+> {
     let reader = host.reader.as_ref().ok_or(MapFailure::Offline)?;
     let io = PublicIo::new(reader);
-    read_article(&io, &RobotsBook::default(), &url)
-        .await
-        .map(project)
-        .map_err(Into::into)
+    read_destination(
+        &io,
+        &RobotsBook::default(),
+        &url,
+        zephium_map::DocLimits::ARTICLE,
+        |doc| {
+            let (article, glance) = zephium_map::reading::reading_with_glance(doc)
+                .ok_or(zephium_map::session::Failure::Unreadable)?;
+            Ok((article.map(project), glance))
+        },
+    )
+    .await
+    .map_err(Into::into)
+}
+
+fn remember(
+    host: &Arc<Host>,
+    key: &Key,
+    glance: &zephium_map::glance::Glance,
+) -> Option<wire::MapGlance> {
+    if !glance.has_content() {
+        return None;
+    }
+    let maps = host.maps();
+    let live = maps
+        .get(&key.map)
+        .filter(|live| live.search == key.search && live.profile == key.profile)?;
+    let wire = wire::MapGlance::from(glance);
+    if !live.private {
+        if let (Some(store), Ok(hash), Ok(bytes)) = (
+            host.store.get(),
+            u64::from_str_radix(&key.id, 16),
+            serde_json::to_vec(&wire),
+        ) {
+            store.queue_map_glance(key.profile, hash.to_be_bytes(), bytes);
+        }
+    }
+    drop(maps);
+    media::requested_glance(host, key.map, &key.id, glance);
+    Some(wire)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn home_map_glance(
+    caller: WebviewWindow,
+    app: tauri::AppHandle,
+    search: String,
+    id: String,
+) -> Option<wire::MapGlance> {
+    if !authorize(&caller, HOME_POLICY, "home_map_glance") {
+        return None;
+    }
+    let (host, key, url) = scope(&app, &search, &id).await?;
+    let _permit = host.reading.glances.try_acquire().ok()?;
+    let private = {
+        let maps = host.maps();
+        let live = maps.get(&key.map)?;
+        if let Some(MapChange::Glance { glance, .. }) = live.folded.glances.get(&id) {
+            return Some(glance.clone());
+        }
+        live.private
+    };
+    let hash = u64::from_str_radix(&id, 16).ok()?;
+    let store = (!private).then(|| host.store.get().cloned()).flatten();
+    let profile = key.profile;
+    let cached = tokio::task::spawn_blocking(move || {
+        let row = store?.map_glance(profile, hash.to_be_bytes())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        if row.at > now || row.stale(now) {
+            return None;
+        }
+        let wire: wire::MapGlance = serde_json::from_slice(&row.glance).ok()?;
+        wire.cached(row.at.try_into().ok()?)
+            .map(|g| wire::MapGlance::from(&g))
+    })
+    .await
+    .ok()?;
+    let current = || async {
+        scope(&app, &search, &id)
+            .await
+            .is_some_and(|(_, k, u)| k == key && u == url)
+    };
+    if !current().await {
+        return None;
+    }
+    if cached.is_some() {
+        return cached;
+    }
+    let io = PublicIo::new(host.reader.as_ref()?);
+    let glance = read_destination(
+        &io,
+        &RobotsBook::default(),
+        &url,
+        zephium_map::DocLimits::GLANCE,
+        |doc| {
+            let glance = zephium_map::glance::glance(doc);
+            glance
+                .has_content()
+                .then_some(glance)
+                .ok_or(zephium_map::session::Failure::Unreadable)
+        },
+    )
+    .await
+    .ok()?;
+    if !current().await {
+        return None;
+    }
+    remember(&host, &key, &glance)
 }
 
 #[tauri::command]
@@ -205,7 +321,15 @@ pub(crate) async fn home_map_read(
         {
             return;
         }
-        let (reading, failure) = match page {
+        let map = key.map.to_string();
+        let (article, glance) = match page {
+            Ok((article, glance)) => (
+                article.ok_or(MapFailure::Unreadable),
+                remember(&host, &key, &glance),
+            ),
+            Err(failure) => (Err(failure), None),
+        };
+        let (reading, failure) = match article {
             Ok((reading, targets)) => {
                 let maps = host.maps();
                 if !maps.contains_key(&key.map) {
@@ -214,13 +338,13 @@ pub(crate) async fn home_map_read(
                 host.reading.keep(key, Arc::new(targets));
                 (Some(reading), None)
             }
-            Err(e) => {
+            Err(failure) => {
                 host.reading
                     .pages
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .retain(|(k, _)| k != &key);
-                (None, Some(e))
+                (None, Some(failure))
             }
         };
         emit_to_privileged(
@@ -228,9 +352,11 @@ pub(crate) async fn home_map_read(
             MAIN_LABEL,
             "zephium:home-map-reading",
             &HomeReadingV1 {
+                map,
                 search,
                 id,
                 reading,
+                glance,
                 failure,
             },
         );

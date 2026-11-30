@@ -47,11 +47,22 @@ pub struct MapRestore<'a> {
     pub body: &'a zephium_core::work::desk::DeskSearchBody,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResultsState {
+    Reading,
+    NeedsPerson,
+    Failed,
+    Finished,
+}
+
 /// Hosts the maps. Calls come from the shell's thread and never wait on it.
 pub trait HomeMaps: Send + Sync {
     fn start(&self, start: MapStart) -> Result<MapKind, MapRefusal>;
     /// The host still holds the map's driver, running or finished.
     fn holds(&self, map: MapId) -> bool;
+    fn results_state(&self, _map: MapId) -> ResultsState {
+        ResultsState::Reading
+    }
     fn restore(&self, _start: MapRestore<'_>) -> bool {
         false
     }
@@ -133,6 +144,7 @@ pub enum ResultsRefusal {
     Unavailable,
     /// The page left the engine's results, for a consent or sign-in page.
     Redirected,
+    Challenge,
     Dispatch,
     Document(zephium_core::ports::engine::DocumentReadRefusal),
 }
@@ -371,6 +383,9 @@ pub enum HomeCommand {
         map: MapId,
         done: ResultsReply,
     },
+    ResultsFinished {
+        map: MapId,
+    },
     /// The driver stopped waiting for the read.
     ReadAbandoned {
         map: MapId,
@@ -383,6 +398,9 @@ pub enum HomeCommand {
         slot: u8,
         entry: String,
         url: Option<url::Url>,
+    },
+    RetryResults {
+        search: SearchId,
     },
     OpenResults {
         search: SearchId,
@@ -402,6 +420,7 @@ pub enum HomeCommand {
     },
     /// An icon fetched for a map's nodes, as the fixed raster.
     Icon {
+        from_results_page: bool,
         map: MapId,
         origin: String,
         rgba: Vec<u8>,
@@ -435,8 +454,10 @@ impl fmt::Debug for HomeCommand {
             Self::ReadDeskResults { .. } => "Home::ReadDeskResults",
             Self::ReadResults { .. } => "Home::ReadResults",
             Self::ReadAgain { .. } => "Home::ReadAgain",
+            Self::ResultsFinished { .. } => "Home::ResultsFinished",
             Self::ReadAbandoned { .. } => "Home::ReadAbandoned",
             Self::OpenPage { .. } => "Home::OpenPage",
+            Self::RetryResults { .. } => "Home::RetryResults",
             Self::OpenResults { .. } => "Home::OpenResults",
             Self::FocusSearch { .. } => "Home::FocusSearch",
             Self::ForgetSearch { .. } => "Home::ForgetSearch",

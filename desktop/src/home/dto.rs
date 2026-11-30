@@ -198,9 +198,11 @@ impl HomeInsideAdmissionV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "zephium:home-map-reading")]
 pub(crate) struct HomeReadingV1 {
+    pub(crate) map: String,
     pub(crate) search: String,
     pub(crate) id: String,
     pub(crate) reading: Option<zephium_ipc::map::MapReading>,
+    pub(crate) glance: Option<super::wire::MapGlance>,
     pub(crate) failure: Option<super::wire::MapFailure>,
 }
 

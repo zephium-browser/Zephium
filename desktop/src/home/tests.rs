@@ -482,18 +482,22 @@ fn an_unanswered_read_times_out_and_tells_the_shell() {
 }
 
 #[test]
-fn an_unchanged_draw_stops_after_the_second_read() {
+fn two_identical_loading_draws_can_still_hydrate() {
     let answers = Arc::new(Mutex::new(vec![
         document("<main><p>Loading…</p><script>change(1)</script></main>"),
         document("<main><p>Loading…</p><script>change(2)</script></main>"),
+        document("<main><article><h2><a href='https://acme.com/'>Acme</a></h2></article></main>"),
     ]));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let results = source(shell(answers, sent.clone()), RESULTS_READ_TIMEOUT);
     let url = tauri::Url::parse("https://duckduckgo.com/?q=acme").unwrap();
     assert!(run(results.load(url)).is_ok());
-    assert_eq!(*sent.lock().unwrap(), ["results", "again", "abandoned"]);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        ["results", "again", "again", "abandoned"]
+    );
     let stats = results.stats.lock().unwrap();
-    assert_eq!((stats.asked, stats.answered, stats.rereads), (2, 2, 1));
+    assert_eq!((stats.asked, stats.answered, stats.rereads), (3, 3, 2));
 }
 
 #[test]
@@ -621,7 +625,7 @@ fn only_the_main_window_may_ask_for_home() {
         assert!(!caller_allowed(HOME_POLICY, label), "{label:?}");
     }
     let source = include_str!("../home.rs");
-    for (module, expected) in [(source, 9), (include_str!("reading.rs"), 3)] {
+    for (module, expected) in [(source, 10), (include_str!("reading.rs"), 4)] {
         let commands: Vec<&str> = module.split("#[tauri::command]").skip(1).collect();
         assert_eq!(commands.len(), expected);
         for command in commands {

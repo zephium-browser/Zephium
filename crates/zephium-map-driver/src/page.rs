@@ -1,5 +1,3 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
-
 use zephium_core::search::SearchEngine;
 use zephium_map::doc::{Truncation, Truncations};
 use zephium_map::key::KeyError;
@@ -71,17 +69,16 @@ pub fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
 
 #[derive(Default)]
 pub struct ResultsInspection {
-    pub pending: Option<u64>,
+    pub pending: bool,
     pub truncations: Truncations,
 }
 
-/// Fingerprint the bounded document only when another read could help.
 pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> ResultsInspection {
     let doc = match parse_bounded(page) {
         Ok(doc) => doc,
         Err(refusal) => {
             return ResultsInspection {
-                pending: None,
+                pending: false,
                 truncations: refusal.truncations,
             };
         }
@@ -96,25 +93,13 @@ pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) ->
             )
         });
     ResultsInspection {
-        pending: pending.then(|| {
-            let mut fingerprint = DefaultHasher::new();
-            doc.head().title.hash(&mut fingerprint);
-            for node in doc.nodes() {
-                std::mem::discriminant(&node.role).hash(&mut fingerprint);
-                node.parent.hash(&mut fingerprint);
-                node.name.hash(&mut fingerprint);
-                node.text.hash(&mut fingerprint);
-                node.destination.hash(&mut fingerprint);
-                node.hidden.hash(&mut fingerprint);
-            }
-            fingerprint.finish()
-        }),
+        pending,
         truncations: doc.truncations(),
     }
 }
 
 pub fn awaits_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> bool {
-    inspect_results(page, engine, query).pending.is_some()
+    inspect_results(page, engine, query).pending
 }
 
 pub(crate) fn floor_boundary(text: &str, at: usize) -> usize {
@@ -391,7 +376,7 @@ mod tests {
         let mut snapshot = results(HIT);
         snapshot.truncated = true;
         let inspection = inspect_results(&snapshot, engine, "acme");
-        assert!(inspection.pending.is_none());
+        assert!(!inspection.pending);
         assert!(inspection.truncations.contains(Truncation::Snapshot));
     }
 

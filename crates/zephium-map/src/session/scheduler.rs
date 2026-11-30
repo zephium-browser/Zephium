@@ -73,20 +73,13 @@ impl Session {
                 .min();
             let priority_group = |j: &Job| match j.work {
                 Work::Robots => 0,
-                Work::Glance(i) if i < 8 => 1,
-                Work::Glance(_) => 3,
+                Work::Glance(_) => 1,
                 _ => 2,
             };
             self.queue.make_contiguous().sort_by_key(priority_group);
             let group = self.queue.front().map(priority_group);
             if let Some(next) = group {
-                if jobs.iter().any(|j| priority_group(j) < next)
-                    || (next == 3
-                        && self
-                            .pending
-                            .values()
-                            .any(|p| matches!(p, Pending::Cache(_))))
-                {
+                if jobs.iter().any(|j| priority_group(j) < next) {
                     break;
                 }
             }
@@ -644,12 +637,7 @@ impl Session {
                     return Err(Failure::Challenge);
                 }
                 let glance = glance::glance_at(&doc, self.cfg.now);
-                if glance.title.is_none()
-                    && glance.text.is_none()
-                    && glance.published.is_none()
-                    && glance.facts.is_empty()
-                    && glance.picture.is_none()
-                {
+                if !glance.has_content() {
                     return Err(Failure::Unreadable);
                 }
                 if let Some(cache) = &self.destination_cache {

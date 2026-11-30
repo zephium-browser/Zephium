@@ -9,6 +9,7 @@ export type HomeIntent =
   | { kind: "social"; search: string; place: string; network: MapNetwork }
   | { kind: "result"; search: string; result: string }
   | { kind: "page"; search: string; page: string }
+  | { kind: "retryResults"; search: string }
   | { kind: "results"; search: string }
   | { kind: "address"; entry: string }
   | { kind: "forget"; search: string }

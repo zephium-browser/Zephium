@@ -153,6 +153,18 @@ struct Site {
 
 impl Fetcher for Site {
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        if request.url.host_str() == Some("www.reddit.com") {
+            assert_eq!(request.url.path(), "/robots.txt");
+            return Box::pin(async move {
+                Ok(FetchResult {
+                    final_url: request.url,
+                    content_type: "text/plain".into(),
+                    charset: None,
+                    bytes: b"User-agent: *\nDisallow: /\n".to_vec(),
+                    truncated: false,
+                })
+            });
+        }
         let body = match (request.url.host_str(), request.url.path()) {
             (Some("acme.com"), "/") => Some(format!(
                 "<head><title>Acme {HOSTILE}</title>\
@@ -257,21 +269,30 @@ fn search_acme(query: &str, private: bool) -> Searched {
 }
 
 fn start_acme(host: &Arc<Host>, query: &str, private: bool) -> Arc<Site> {
+    start_search(host, query, private, SearchEngine::DuckDuckGo,
+        format!("<main><article><h2><a href='https://acme.com/'>Acme {HOSTILE}</a></h2></article></main>"))
+}
+
+fn start_search(
+    host: &Arc<Host>,
+    query: &str,
+    private: bool,
+    engine: SearchEngine,
+    html: String,
+) -> Arc<Site> {
     let site = Arc::new(Site {
         rasters: AtomicUsize::new(0),
     });
     let ledger = Arc::new(Ledger::default());
     let io = Io {
-        results: Arc::new(Results(format!(
-            "<main><article><h2><a href='https://acme.com/'>Acme {HOSTILE}</a></h2></article></main>"
-        ))),
+        results: Arc::new(Results(html)),
         fetch: site.clone(),
         memo: Arc::new(MemoryMemo::new()),
         clock: Arc::new(SystemClock::new()),
     };
     let request = MapRequest {
         query: query.into(),
-        engine: SearchEngine::DuckDuckGo,
+        engine,
         session_id: 11,
         profile: "p".into(),
         private,
@@ -535,7 +556,7 @@ fn a_restored_destination_replays_its_profile_raster_without_a_network_reader() 
 }
 
 #[test]
-fn restoring_shared_origins_reads_only_the_uncached_declared_icon() {
+fn live_search_checks_disk_before_fetching_an_uncached_declared_icon() {
     let runtime = runtime();
     let sent: Sent = Arc::default();
     let host = Host::new(
@@ -572,10 +593,7 @@ fn restoring_shared_origins_reads_only_the_uncached_declared_icon() {
             candidates: icon_candidates(&url, Some(&url)),
         }
     });
-    let mut job = MediaJob {
-        restore_profile: Some(profile),
-        ..Default::default()
-    };
+    let mut job = MediaJob::default();
     plan_icons(&mut MediaPlan::default(), &media, &ledger, asks, &mut job);
     host.maps().insert(
         MapId(1),
@@ -746,4 +764,69 @@ fn a_change_asks_each_host_of_its_nodes_once_within_the_search_bound() {
         }
     }
     assert_eq!(asked, zephium_map_driver::media::MAX_ICON_HOSTS_PER_SEARCH);
+}
+
+#[test]
+fn inline_engine_icon_requires_matching_raster_bytes_and_decodes_to_one_fixed_icon() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(16, 16)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let data = STANDARD.encode(bytes.get_ref());
+    let icon =
+        |mime: &str, data: &str| tauri::Url::parse(&format!("data:{mime};base64,{data}")).unwrap();
+    assert_eq!(
+        crate::raster::icon(&inline_icon(&icon("image/png", &data)).unwrap())
+            .unwrap()
+            .len(),
+        4096
+    );
+    assert_eq!(
+        inline_icon(&icon("image/png", &data)).as_ref(),
+        Some(bytes.get_ref())
+    );
+    for (mime, data) in [
+        ("image/jpeg", data.as_str()),
+        ("image/svg+xml", "PHN2Zz4="),
+        ("image/png", "bad!"),
+        ("image/png", &"A".repeat(17000)),
+    ] {
+        assert!(inline_icon(&icon(mime, data)).is_none());
+    }
+}
+
+#[test]
+fn reddit_inline_icon_survives_a_robots_refusal_without_a_remote_icon_request() {
+    let rt = runtime();
+    let sent: Sent = Arc::default();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let recorded = lines.clone();
+    let host = Host::logged(
+        shell(sent.clone()),
+        Arc::new(|_, _| {}),
+        rt.handle().clone(),
+        None,
+        Arc::new(move |line| recorded.lock().unwrap().push(line.to_owned())),
+    );
+    let html = include_str!("../../../../crates/zephium-map/tests/fixtures/results/google.html");
+    let article = html
+        .split_once("</article>")
+        .unwrap()
+        .0
+        .replace("https://tokio.rs/", "https://www.reddit.com/r/rust/");
+    let site = start_search(
+        &host,
+        "rust async runtime",
+        false,
+        SearchEngine::Google,
+        format!("{article}</article></main>"),
+    );
+    wait_for(|| !lines.lock().unwrap().is_empty());
+    assert!(sent
+        .lock()
+        .unwrap()
+        .contains(&("icon", vec!["https://www.reddit.com".into()])));
+    assert_eq!(site.rasters.load(Ordering::Acquire), 0);
+    assert!(lines.lock().unwrap()[0].contains("failed_glances=1"));
 }

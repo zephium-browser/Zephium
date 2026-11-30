@@ -95,6 +95,12 @@ pub(super) struct TabPreviews {
 }
 
 impl TabPreviews {
+    pub(super) fn capturing(&self, tab: ItemId) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.tab == tab)
+            || (self.abandoned.len() < MAX_NATIVE_CAPTURES
+                && self.queue.iter().any(|(_, id, _)| *id == tab))
+    }
+
     pub(super) fn forget(&mut self, tab: ItemId) {
         for cache in self.windows.values_mut() {
             cache.0.retain(|p| p.tab != tab);
@@ -316,7 +322,9 @@ impl Shell {
             return;
         }
         if self.tab_previews.queue.len() == ENTRIES {
-            self.tab_previews.queue.pop_front();
+            if let Some((_, dropped, _)) = self.tab_previews.queue.pop_front() {
+                self.home_release_results(dropped);
+            }
         }
         self.tab_previews.queue.push_back((window, tab, timing));
         if self.tab_previews.pending.is_none() {
@@ -353,7 +361,7 @@ impl Shell {
     }
 
     pub(super) fn capture_tab_preview(&mut self) {
-        self.tab_previews.expire(Instant::now());
+        self.expire_capture(Instant::now());
         if self.tab_previews.pending.is_some()
             || self.tab_previews.abandoned.len() >= MAX_NATIVE_CAPTURES
         {
@@ -369,6 +377,7 @@ impl Shell {
             if self.windows.get(window).is_none()
                 || self.presentation.pending_presentations.contains_key(&tab)
             {
+                self.home_release_results(tab);
                 continue;
             }
             if !self.tab_previews.may_capture(tab) {
@@ -382,6 +391,7 @@ impl Shell {
                 .and_then(|t| t.url.as_ref())
                 .map(ToString::to_string)
             else {
+                self.home_release_results(tab);
                 continue;
             };
             let Some(request) = self.tab_previews.revision.checked_add(1) else {
@@ -421,7 +431,7 @@ impl Shell {
     }
 
     pub(super) fn tab_preview_ready(&mut self, request: u64, bytes: Option<Vec<u8>>) {
-        self.tab_previews.expire(Instant::now());
+        self.expire_capture(Instant::now());
         let Some(PendingPreview {
             window,
             tab,
@@ -467,11 +477,28 @@ impl Shell {
                 self.project_tab_switcher();
             }
         }
+        self.home_release_results(tab);
         self.capture_tab_preview();
     }
 
-    pub(super) fn expire_tab_preview(&mut self, now: Instant) {
+    fn expire_capture(&mut self, now: Instant) -> bool {
+        let expired = self
+            .tab_previews
+            .pending
+            .as_ref()
+            .filter(|p| p.deadline <= now)
+            .map(|p| p.tab);
         if self.tab_previews.expire(now) {
+            if let Some(tab) = expired {
+                self.home_release_results(tab);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn expire_tab_preview(&mut self, now: Instant) {
+        if self.expire_capture(now) {
             self.capture_tab_preview();
         }
         // The shared earliest maintenance wake clears its deadline. An early

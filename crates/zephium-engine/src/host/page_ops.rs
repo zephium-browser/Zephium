@@ -205,7 +205,17 @@ impl EngineHost {
             return finish(Err(DocumentReadRefusal::DocumentChanged));
         }
         let navigation = view.navigation.clone();
-        Self::evaluate_html(view, epoch, move |read| {
+        let engine = document_url(&navigation, epoch)
+            .ok()
+            .and_then(|url| url::Url::parse(&url).ok())
+            .and_then(|url| {
+                if url.host_str() == Some("html.duckduckgo.com") && url.path() == "/html/" {
+                    Some(zephium_core::search::SearchEngine::DuckDuckGo)
+                } else {
+                    zephium_core::search::SearchEngine::of_results_url(&url)
+                }
+            });
+        Self::evaluate_html(view, epoch, engine, move |read| {
             let result = read.and_then(|(html, truncated)| {
                 Ok(DocumentSnapshot {
                     url: document_url(&navigation, epoch)?,
@@ -224,16 +234,21 @@ impl EngineHost {
         let Some(epoch) = view.navigation.current_committed() else {
             return;
         };
-        Self::evaluate_html(view, epoch, move |read| done(read.ok()));
+        Self::evaluate_html(view, epoch, None, move |read| done(read.ok()));
     }
 
     fn evaluate_html(
         view: &ObservedView,
         epoch: NavigationEpoch,
+        engine: Option<zephium_core::search::SearchEngine>,
         done: impl FnOnce(HtmlRead) + Send + 'static,
     ) {
         let navigation = view.navigation.clone();
-        let script = EXTRACT_HTML_JS.replace("__MAX__", &MAX_HTML_CHARS.to_string());
+        let args = match engine {
+            Some(engine) => format!("{MAX_HTML_CHARS},'{}'", engine.id()),
+            None => MAX_HTML_CHARS.to_string(),
+        };
+        let script = EXTRACT_HTML_JS.replace("__MAX__", &args);
         let done = Arc::new(HtmlReply(Mutex::new(Some(done))));
         let on_result = done.clone();
         let started = view.evaluate_script_with_callback(&script, move |result| {

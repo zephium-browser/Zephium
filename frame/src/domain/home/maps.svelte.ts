@@ -1,8 +1,9 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import {
   commands,
   type HomeReadingV1,
   type MapFailure,
+  type MapGlance,
   type MapTarget,
   type WorkFailureV1,
 } from "$shared/ipc/bindings";
@@ -10,7 +11,7 @@ import { events } from "$shared/ipc/native-events";
 import { tabs } from "$domain/tabs";
 import { admitMapsWith } from "./admit";
 import { mapSearch } from "./admit-map";
-import { mapsArrived, run, watchScope, whenReleased, type Refused } from "./home.svelte";
+import { mapFor, mapsArrived, run, watchScope, whenReleased, type Refused } from "./home.svelte";
 import type { Picture, Refusal } from "./model";
 import { admitReading, admitReadingImage, type Reading } from "./reading";
 
@@ -29,10 +30,6 @@ export type ReadingState =
 const HELD_READINGS = 2;
 const readings = new SvelteMap<string, ReadingState>();
 const readingOrder: string[] = [];
-let readingInFlight: string | null = null;
-let readingSince = 0;
-/** A read that never answered stops holding the next prefetch back after this long. */
-const READING_PATIENCE_MS = 10_000;
 let pinnedReading: string | null = null;
 const readingKey = (search: string, id: string) => `${search}/${id}`;
 
@@ -68,11 +65,38 @@ const failureOf = (value: unknown): Refusal =>
 const readRefusal = (refusal: MapFailure | null): Refusal =>
   refusal === "missing" ? "gone" : refusal === "limit" ? "busy" : "unavailable";
 
+const glances = new SvelteMap<string, MapGlance>();
+const pendingGlances = new SvelteSet<string>();
+
+function keepGlance(key: string, value: MapGlance) {
+  glances.delete(key);
+  if (glances.size >= 48) glances.delete(glances.keys().next().value!);
+  glances.set(key, value);
+}
+
+export async function glance(search: string, id: string) {
+  const map = mapFor(search);
+  const key = readingKey(map ?? "", id);
+  if (!map || glances.has(key) || pendingGlances.has(key)) return;
+  const current = watchScope();
+  pendingGlances.add(key);
+  try {
+    const value = await commands.homeMapGlance(search, id);
+    if (value && current() && mapFor(search) === map) keepGlance(key, value);
+  } catch {
+    // The result still has the engine's snippet.
+  } finally {
+    pendingGlances.delete(key);
+  }
+}
+
 function received(event: HomeReadingV1) {
   if (!event || typeof event.search !== "string" || typeof event.id !== "string") return;
-  const key = readingKey(event.search, event.id);
+  const map = mapFor(event.search);
+  if (!map || map !== event.map) return;
+  const key = readingKey(map, event.id);
   if (!readings.has(key)) return;
-  if (readingInFlight === key) readingInFlight = null;
+  if (event.glance) keepGlance(key, event.glance);
   const reading = event.failure ? null : admitReading(event.reading);
   readings.set(
     key,
@@ -84,37 +108,27 @@ function received(event: HomeReadingV1) {
 
 /** A destination's reading, once asked for. */
 export const reading = (search: string, id: string): ReadingState | null =>
-  readings.get(readingKey(search, id)) ?? null;
+  readings.get(readingKey(mapFor(search) ?? "", id)) ?? null;
 
 let listening = false;
-/**
- * Asks native to read a destination for its quick look. A prefetch waits its
- * turn behind the one read in flight; the one in sight is asked for at once and
- * held while it is shown.
- */
-export async function read(search: string, id: string, prefetch = false): Promise<void> {
+/** Reads the destination the person opened in Quick look. */
+export async function read(search: string, id: string): Promise<void> {
+  const map = mapFor(search);
+  if (!map) return;
   if (!listening) {
     listening = true;
     void events.homeMapReading.listen(({ payload }) => received(payload));
   }
-  const key = readingKey(search, id);
-  if (!prefetch) pinnedReading = key;
+  const key = readingKey(map, id);
+  pinnedReading = key;
   const held = readings.get(key);
   if (held && held.state !== "failed") return heldReading(key);
-  if (
-    prefetch &&
-    readingInFlight !== null &&
-    performance.now() - readingSince < READING_PATIENCE_MS
-  )
-    return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     readings.set(key, { state: "failed", failure: "offline" });
     return heldReading(key);
   }
   readings.set(key, { state: "reading" });
   heldReading(key);
-  readingInFlight = key;
-  readingSince = performance.now();
   try {
     const answer = await commands.homeMapRead(search, id);
     if (!answer.accepted && readings.get(key)?.state === "reading")
@@ -122,15 +136,13 @@ export async function read(search: string, id: string, prefetch = false): Promis
   } catch {
     if (readings.get(key)?.state === "reading")
       readings.set(key, { state: "failed", failure: "unavailable" });
-  } finally {
-    if (readingInFlight === key && readings.get(key)?.state !== "reading") readingInFlight = null;
   }
 }
 
 /** The quick look let go of what it showed: it may be dropped like any other. */
 export function letGoReading(search: string, id: string) {
-  if (pinnedReading === readingKey(search, id)) pinnedReading = null;
-  const key = readingKey(search, id);
+  const key = readingKey(mapFor(search) ?? "", id);
+  if (pinnedReading === key) pinnedReading = null;
   if (readings.has(key)) heldReading(key);
 }
 
@@ -217,11 +229,12 @@ let started = false;
 export function start() {
   if (started) return;
   started = true;
-  admitMapsWith(mapSearch);
+  admitMapsWith((...args) => mapSearch(...args, glances));
   whenReleased(() => {
+    glances.clear();
+    pendingGlances.clear();
     readings.clear();
     readingOrder.length = 0;
-    readingInFlight = null;
     pinnedReading = null;
   });
   mapsArrived();

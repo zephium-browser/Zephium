@@ -14,7 +14,7 @@ pub const MAX_TEXT_BYTES: usize = 512 * 1024;
 pub const MAX_NODE_TEXT_BYTES: usize = 8192;
 pub const MAX_HEAD_ITEMS: usize = 16;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DocLimits {
     pub reading_runs: bool,
     pub article_content: bool,
@@ -414,6 +414,7 @@ pub(crate) struct Style {
 }
 
 pub struct Doc {
+    pub(crate) result_brands: std::collections::BTreeMap<usize, crate::results::ResultBrand>,
     pub(crate) spans: std::collections::BTreeMap<usize, Vec<(usize, Style)>>,
     pub(crate) image_ratios: std::collections::BTreeMap<usize, u16>,
     pub(crate) next_offset: Option<u32>,
@@ -475,6 +476,7 @@ impl DocBuilder {
         Ok(Self {
             doc: Doc {
                 page: page.clone(),
+                result_brands: Default::default(),
                 menu_links: Default::default(),
                 spans: Default::default(),
                 image_ratios: Default::default(),

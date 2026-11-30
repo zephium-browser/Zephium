@@ -34,6 +34,12 @@ impl PublicIo {
     }
 }
 
+fn engine_icon_host(url: &url::Url) -> Option<&'static str> {
+    ["icons.duckduckgo.com", "imgs.search.brave.com"]
+        .into_iter()
+        .find(|host| url.host_str() == Some(*host))
+}
+
 impl Fetcher for PublicIo {
     fn learn_robots(&self, url: &url::Url, rules: &zephium_map::robots::Robots) {
         if let Some(robots) = &self.robots {
@@ -55,18 +61,20 @@ impl Fetcher for PublicIo {
                 max_bytes: request.max_bytes as usize,
                 deadline: now.checked_add(request.timeout).unwrap_or(now),
             };
+            let icon_host = engine_icon_host(&read.url);
             let policy_file = read.expect == PublicExpect::Text
                 && read.url.path() == "/robots.txt"
                 && read.url.query().is_none();
             session
                 .read_with_redirect_policy(read, &|url| {
-                    robots.as_ref().is_none_or(|book| {
-                        if policy_file {
-                            url.path() == "/robots.txt" && url.query().is_none()
-                        } else {
-                            book.permits_redirect(url)
-                        }
-                    })
+                    icon_host.is_none_or(|host| url.host_str() == Some(host))
+                        && robots.as_ref().is_none_or(|book| {
+                            if policy_file {
+                                url.path() == "/robots.txt" && url.query().is_none()
+                            } else {
+                                book.permits_redirect(url)
+                            }
+                        })
                 })
                 .await
                 .map(|body| fetch_result(body, request.expect))
@@ -87,11 +95,13 @@ impl RasterFetcher for PublicIo {
                 max_bytes: request.max_bytes,
                 deadline: now.checked_add(request.timeout).unwrap_or(now),
             };
+            let icon_host = engine_icon_host(&read.url);
             let body = session
                 .read_with_redirect_policy(read, &|url| {
-                    robots
-                        .as_ref()
-                        .is_none_or(|book| book.permits_redirect(url))
+                    icon_host.is_none_or(|host| url.host_str() == Some(host))
+                        && robots
+                            .as_ref()
+                            .is_none_or(|book| book.permits_redirect(url))
                 })
                 .await
                 .map_err(failure)?;

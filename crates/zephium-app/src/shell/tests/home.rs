@@ -1,7 +1,7 @@
 use super::*;
 use crate::home::{
     HomeCommand, HomeMaps, HomeMapsAttachment, MapKind, MapRefusal, MapStart, Reply,
-    ResultsDocument, ResultsRefusal,
+    ResultsDocument, ResultsRefusal, ResultsState,
 };
 use zephium_core::home::{HomeMode, MapId, Origin, SearchId, SearchKind, MAX_SEARCHES_PER_PROFILE};
 use zephium_core::ports::engine::{
@@ -13,6 +13,7 @@ use zephium_core::search::SearchEngine;
 pub(in crate::shell) struct FakeMaps {
     answer: Mutex<Option<Result<MapKind, MapRefusal>>>,
     started: Mutex<Vec<MapStart>>,
+    results: Mutex<Option<ResultsState>>,
     forgotten: Mutex<Vec<MapId>>,
     profiles: Mutex<Vec<ProfileId>>,
     /// Maps whose driver the host has given up.
@@ -26,6 +27,12 @@ impl HomeMaps for FakeMaps {
             .lock()
             .unwrap()
             .unwrap_or(Err(MapRefusal::NotAMap))
+    }
+    fn results_state(&self, _: MapId) -> ResultsState {
+        self.results
+            .lock()
+            .unwrap()
+            .unwrap_or(ResultsState::Reading)
     }
     fn holds(&self, map: MapId) -> bool {
         self.started.lock().unwrap().iter().any(|s| s.map == map)
@@ -1825,7 +1832,7 @@ use zephium_core::home::{HomeNode, HOME_PLACE_SLOTS, MAX_HOME_ALSO, MAX_HOME_PIC
 
 #[test]
 fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
-    let (mut shell, engine, _maps, _seen) = private_home_shell();
+    let (mut shell, engine, maps, _seen) = private_home_shell();
     let queue = CommandQueue::new();
     shell.self_queue = Some(queue.clone());
     run_from_home(&mut shell, "coffee near shibuya", "search", false);
@@ -1847,21 +1854,22 @@ fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
         url.as_str(),
         "<main>r</main>",
     );
+    *maps.results.lock().unwrap() = Some(ResultsState::Finished);
+    shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
+        map,
+    })));
     let captures = engine
         .calls()
         .iter()
         .filter(|call| **call == format!("capture-preview {tab}"))
         .count();
-    if super::super::tab_previews::CAPTURES_ONLY_ON_SCREEN {
-        assert_eq!(captures, 0, "a hidden view is captured once it is shown");
-        return;
-    }
     assert_eq!(captures, 1);
     let done = engine.tab_preview_completions.lock().unwrap().remove(0);
     done(Some(vec![4, 2]));
     while let Some(command) = queue.try_recv() {
         shell.handle(command);
     }
+    assert!(shell.items.tab(tab).is_none());
     let records = shell.home_records().unwrap();
     let held = records.marks[0].results.expect("the results are pictured");
     assert_eq!(held.node, HomeNode::Results);
@@ -1951,6 +1959,7 @@ fn a_node_wears_only_an_icon_fetched_for_the_origin_it_was_bound_to() {
         ("https://acme.com", rgba.clone()),
     ] {
         shell.handle(Command::Home(Box::new(HomeCommand::Icon {
+            from_results_page: false,
             map,
             origin: origin.into(),
             rgba,
@@ -2072,6 +2081,7 @@ fn a_private_search_fetches_no_media_and_wears_only_icons_of_pages_it_opened() {
     assert!(wanted.is_empty(), "a private map asks for no icon");
     let rgba = vec![7; zephium_core::icon::RGBA32_BYTES];
     shell.handle(Command::Home(Box::new(HomeCommand::Icon {
+        from_results_page: false,
         map,
         origin: "https://never.example".into(),
         rgba,
@@ -2102,6 +2112,16 @@ fn a_private_search_fetches_no_media_and_wears_only_icons_of_pages_it_opened() {
         .expect("a page opened in the window is still captured locally");
     let key = key_of(&shell, search.id, held);
     assert_eq!(picture_of(&mut shell, key), Some(vec![1]));
+    shell.handle(Command::Home(Box::new(HomeCommand::Icon {
+        map,
+        origin: "https://never.example".into(),
+        rgba: vec![7; zephium_core::icon::RGBA32_BYTES],
+        from_results_page: true,
+    })));
+    assert!(shell
+        .favicons
+        .icon_values
+        .contains_key(&(private, "https://never.example".to_owned())));
 }
 
 #[test]
@@ -6640,4 +6660,53 @@ fn only_plain_panel_capture_can_reach_the_previous_persistent_profile() {
     let saved = capture(true, regular, CaptureContext::default());
     assert_eq!(saved.profile, Some(regular.to_string()));
     assert!(matches!(saved.response, ResourceResponse::Applied { .. }));
+}
+
+#[test]
+fn only_unseen_finished_results_release_the_view_and_a_wall_retries_in_its_own_tab() {
+    for seen in [false, true] {
+        let (_dir, mut shell, engine, maps, _) = durable_home_shell(Ok(MapKind::Destinations));
+        shell.search.engine = SearchEngine::Brave;
+        let query = "rust async runtime";
+        run_from_home(&mut shell, query, "search", false);
+        let map = only_search(&shell).map.unwrap();
+        let search = only_search(&shell).id;
+        let url = SearchEngine::Brave.search(query).unwrap();
+        let read = read(&mut shell, |done| HomeCommand::ReadResults {
+            map,
+            url: url.clone(),
+            ready: Reply::new(|_| {}),
+            done,
+        });
+        let tab = only_search(&shell).results.unwrap();
+        loaded(&mut shell, tab, "https://search.brave.com/captcha");
+        assert_eq!(read.try_recv().unwrap(), Err(ResultsRefusal::Challenge));
+        assert!(reads(&engine).is_empty());
+        *maps.results.lock().unwrap() = Some(ResultsState::NeedsPerson);
+        shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
+            map,
+        })));
+        assert!(shell.items.tab(tab).is_some());
+        if seen {
+            shell.handle(Command::Home(Box::new(HomeCommand::OpenResults { search })));
+            assert_eq!(front(&shell), tab);
+            assert_eq!(
+                shell
+                    .home_intent(HomeCommand::RetryResults { search })
+                    .outcome,
+                OperationOutcome::Rejected
+            );
+            assert_eq!(only_search(&shell).map, Some(map));
+            loaded(&mut shell, tab, url.as_str());
+            assert_ne!(only_search(&shell).map, Some(map));
+            assert_eq!(only_search(&shell).results, Some(tab));
+            assert!(maps.forgotten.lock().unwrap().contains(&map));
+        }
+        let current = only_search(&shell).map.unwrap();
+        *maps.results.lock().unwrap() = Some(ResultsState::Finished);
+        shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
+            map: current,
+        })));
+        assert_eq!(shell.items.tab(tab).is_some(), seen);
+    }
 }

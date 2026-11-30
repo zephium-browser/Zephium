@@ -82,6 +82,7 @@ fn bump(counter: &AtomicU32) {
 struct Published {
     slots: [Option<PublishedPlace>; SLOTS],
     also: Vec<Url>,
+    result_icons: BTreeMap<String, zephium_map::results::ResultIcon>,
     destinations: Vec<zephium_map::destinations::Destination>,
     destination_media: BTreeMap<String, (Option<Url>, Option<Url>)>,
     result_delivery: wire::ResultDelivery,
@@ -104,7 +105,11 @@ struct OpenRequest {
 enum Publication {
     Place(usize, Box<PublishedPlace>),
     PlaceFailed(usize),
-    Also(Vec<Url>, wire::ResultDelivery),
+    Also(
+        Vec<Url>,
+        wire::ResultDelivery,
+        BTreeMap<String, zephium_map::results::ResultIcon>,
+    ),
     Destinations(Vec<zephium_map::destinations::Destination>),
     DestinationMedia(String, Option<Url>, Option<Url>),
     Quality(zephium_map::session::DestinationStats),
@@ -278,6 +283,22 @@ impl Driver {
             .as_ref()?
             .targets
             .resolve(target)
+    }
+
+    pub fn result_icon(&self, origin: &str) -> zephium_map::results::ResultIcon {
+        self.shared
+            .published()
+            .result_icons
+            .get(origin)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn release_result_icons(&self) {
+        let mut published = self.shared.published();
+        for icon in published.result_icons.values_mut() {
+            *icon = zephium_map::results::ResultIcon::Unavailable;
+        }
     }
 
     pub fn destination_media(&self, id: &str) -> Option<PlaceMedia> {
@@ -655,13 +676,21 @@ impl Run {
                 match self.unsent.take() {
                     Some(Publication::Place(index, place)) => published.slots[index] = Some(*place),
                     Some(Publication::PlaceFailed(index)) => published.slots[index] = None,
-                    Some(Publication::Destinations(list)) => published.destinations = list,
+                    Some(Publication::Destinations(mut list)) => {
+                        for dest in &mut list {
+                            if dest.brand.icon != zephium_map::results::ResultIcon::Missing {
+                                published.result_icons.insert(dest.url.origin().ascii_serialization(), std::mem::take(&mut dest.brand.icon));
+                            }
+                        }
+                        published.destinations = list;
+                    },
                     Some(Publication::DestinationMedia(id, icon, picture)) => {
                         published.destination_media.insert(id, (icon, picture));
                     }
                     Some(Publication::Quality(stats)) => published.quality = Some(stats),
-                    Some(Publication::Also(targets, delivery)) => {
+                    Some(Publication::Also(targets, delivery, icons)) => {
                         published.also = targets;
+                        published.result_icons = icons;
                         published.result_delivery = delivery;
                     }
                     None => {}
@@ -913,7 +942,18 @@ impl Run {
                     as usize;
                 delivery.found += repeats;
                 delivery.repeat += repeats;
-                self.unsent = Some(Publication::Also(targets, delivery));
+                let icons = layer
+                    .organic
+                    .iter()
+                    .filter(|hit| hit.brand.icon != zephium_map::results::ResultIcon::Missing)
+                    .map(|hit| {
+                        (
+                            hit.url.origin().ascii_serialization(),
+                            hit.brand.icon.clone(),
+                        )
+                    })
+                    .collect();
+                self.unsent = Some(Publication::Also(targets, delivery, icons));
                 Change::FirstLayer {
                     seq: self.next_seq(),
                     official,

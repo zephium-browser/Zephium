@@ -4,6 +4,7 @@
 //! tab here; any other search loads its results page as before.
 
 use super::*;
+use crate::home::ResultsState;
 
 use crate::home::{
     HomeCommand, HomeMaps, HomeMark, HomeMarks, HomePage, HomeRecords, MapKind, MapServices,
@@ -313,7 +314,12 @@ impl Shell {
                 }
             }
             HomeCommand::Marks { map, icons, done } => done.finish(self.home_marks(map, icons)),
-            HomeCommand::Icon { map, origin, rgba } => self.home_icon(map, &origin, &rgba),
+            HomeCommand::Icon {
+                map,
+                origin,
+                rgba,
+                from_results_page,
+            } => self.home_icon(map, &origin, &rgba, from_results_page),
             HomeCommand::Picture { map, node, bytes } => self.home_place_picture(map, node, bytes),
             HomeCommand::ReadPicture { key, done } => done.finish(self.home_read_picture(key)),
             HomeCommand::ReadDeskResults {
@@ -364,8 +370,33 @@ impl Shell {
                 };
                 self.home_read_again(id, map, done)
             }
+            HomeCommand::ResultsFinished { map } => {
+                if let Some(record) = self.home.searches.by_map(map) {
+                    if let Some(tab) = record
+                        .results
+                        .filter(|tab| self.home_owns_tab(record, *tab))
+                    {
+                        if self
+                            .home
+                            .maps
+                            .as_ref()
+                            .is_some_and(|maps| maps.results_state(map) == ResultsState::Finished)
+                            && self
+                                .items
+                                .tab(tab)
+                                .and_then(|t| t.url.as_ref())
+                                .is_some_and(|url| self.home_shows_results(record.id, url))
+                        {
+                            self.home_capture_results(map, tab);
+                        }
+                        self.home_release_results(tab);
+                    }
+                }
+            }
             HomeCommand::ReadAbandoned { map } => {
-                self.home.reads.remove(&map);
+                if let Some(read) = self.home.reads.remove(&map) {
+                    self.home_release_results(read.tab);
+                }
             }
             intent => {
                 let _ = self.home_intent(intent);
@@ -379,6 +410,7 @@ impl Shell {
         }
         let search = match &command {
             HomeCommand::OpenPage { search, .. }
+            | HomeCommand::RetryResults { search }
             | HomeCommand::OpenResults { search }
             | HomeCommand::FocusSearch { search }
             | HomeCommand::ForgetSearch { search } => *search,
@@ -404,6 +436,16 @@ impl Shell {
                 url,
             } => self.home_open_page(search, slot, entry, url, background),
             HomeCommand::OpenResults { search } => self.home_open_results(search),
+            HomeCommand::RetryResults { search } => {
+                if self.home_retry_results(search, false) {
+                    operation_result(OperationOutcome::Applied, OperationReason::HomeMapStarted)
+                } else {
+                    operation_result(
+                        OperationOutcome::Rejected,
+                        OperationReason::HomeTargetUnavailable,
+                    )
+                }
+            }
             HomeCommand::FocusSearch { search } => self.home_focus_search(search),
             HomeCommand::ForgetSearch { search } => {
                 if self.desk_search_is_durable(search) {
@@ -585,12 +627,12 @@ impl Shell {
     }
 
     /// An icon fetched for an origin a node of the map's search wears.
-    fn home_icon(&mut self, map: MapId, origin: &str, rgba: &[u8]) {
+    fn home_icon(&mut self, map: MapId, origin: &str, rgba: &[u8], from_results_page: bool) {
         let Some(search) = self.home.searches.by_map(map) else {
             return;
         };
         let (id, profile, space) = (search.id, search.profile, search.space);
-        if self.incognito_profile(profile) {
+        if self.incognito_profile(profile) && !from_results_page {
             return;
         }
         let wanted = self
@@ -702,8 +744,96 @@ impl Shell {
             .read(key.profile, key.search, key.node, key.revision)
     }
 
+    pub(super) fn home_release_results(&mut self, tab: ItemId) {
+        let Some(search) = self
+            .home
+            .origins
+            .get(&tab)
+            .and_then(|o| self.home.searches.get(o.search))
+        else {
+            return;
+        };
+        if search.results == Some(tab)
+            && self.home_owns_tab(search, tab)
+            && !self.home_results_seen(search)
+            && (self.self_queue.is_none() || !self.tab_previews.capturing(tab))
+            && !self.home.reads.values().any(|r| r.tab == tab)
+            && search
+                .map
+                .zip(self.home.maps.as_ref())
+                .is_some_and(|(map, maps)| {
+                    matches!(
+                        maps.results_state(map),
+                        ResultsState::Finished | ResultsState::Failed
+                    )
+                })
+        {
+            self.home_close_quietly(tab);
+        }
+    }
+
+    fn home_retry_results(&mut self, search: SearchId, after_load: bool) -> bool {
+        let Some(maps) = self.home.maps.clone() else {
+            return false;
+        };
+        let Some(record) = self.home.searches.get(search) else {
+            return false;
+        };
+        let Some(old) = record.map.filter(|map| match maps.results_state(*map) {
+            ResultsState::NeedsPerson => true,
+            ResultsState::Failed => !after_load,
+            _ => false,
+        }) else {
+            return false;
+        };
+        if !self.home_search_in_focus(search) {
+            return false;
+        }
+        if maps.results_state(old) == ResultsState::NeedsPerson
+            && record
+                .results
+                .filter(|tab| self.home_owns_tab(record, *tab))
+                .and_then(|tab| self.items.tab(tab)?.url.as_ref())
+                .is_some_and(|url| !self.home_shows_results(search, url))
+        {
+            return false;
+        }
+        let Some(window) = self
+            .windows
+            .focused()
+            .filter(|w| w.profile == record.profile && w.space == record.space)
+        else {
+            return false;
+        };
+        let (profile, space, engine, query) = (
+            record.profile,
+            record.space,
+            record.engine,
+            record.text.clone(),
+        );
+        let map = MapId(self.home.next());
+        let start = MapStart {
+            map,
+            search,
+            window: window.id,
+            profile,
+            private: self.incognito_profile(profile),
+            engine,
+            query,
+            custom_template: self.search.custom_url.clone(),
+        };
+        if maps.start(start).is_err() {
+            return false;
+        }
+        if let Some(record) = self.home.searches.get_mut(search) {
+            record.map = Some(map);
+        }
+        maps.forget(old);
+        self.home_changed(profile, space);
+        true
+    }
+
     /// The results were read: their tab is captured as the search's picture.
-    /// A view that captures only on screen is captured when it is first shown.
     fn home_capture_results(&mut self, map: MapId, tab: ItemId) {
         let Some(space) = self.home.searches.by_map(map).map(|search| search.space) else {
             return;
@@ -718,8 +848,6 @@ impl Shell {
         };
         if self.home_in_front(tab) {
             self.queue_tab_preview(window, tab, false);
-        } else if tab_previews::CAPTURES_ONLY_ON_SCREEN {
-            return;
         } else {
             self.queue_background_tab_preview(window, tab);
         }
@@ -788,9 +916,17 @@ impl Shell {
             self.home
                 .searches
                 .get(*id)
+                .filter(|search| search.engine == engine)
                 .and_then(|search| search.map)
                 .is_some_and(|map| maps.holds(map))
         }) {
+            if self.home_retry_results(same, false) {
+                self.home_show(same, None);
+                return Some(operation_result(
+                    OperationOutcome::Applied,
+                    OperationReason::HomeMapStarted,
+                ));
+            }
             let saved = self.desk_search_is_durable(same);
             if !saved {
                 self.home.searches.touch(same, unix_millis().unwrap_or(0));
@@ -1015,12 +1151,14 @@ impl Shell {
         kind: SearchKind,
     ) -> SearchId {
         let at_ms = unix_millis().unwrap_or(0);
-        if let Some(same) = self
-            .home
-            .searches
-            .same(profile, space, text)
-            .filter(|id| !self.desk_search_is_durable(*id) && !self.desk_search_unsaved(*id))
-        {
+        if let Some(same) = self.home.searches.same(profile, space, text).filter(|id| {
+            self.home
+                .searches
+                .get(*id)
+                .is_some_and(|s| s.engine == self.search.engine)
+                && !self.desk_search_is_durable(*id)
+                && !self.desk_search_unsaved(*id)
+        }) {
             self.home.searches.touch(same, at_ms);
             return same;
         }
@@ -1519,14 +1657,13 @@ impl Shell {
                 OperationReason::HomeSearchUnknown,
             );
         };
-        let private = self.incognito_profile(record.profile);
+        let saved = self.desk_search_is_durable(search);
         if let Some(tab) = record
             .results
-            .filter(|_| private || self.desk_search_is_durable(search))
             .filter(|tab| self.home_owns_tab(record, *tab))
         {
             let activated = self.operation_activate(tab);
-            return if private && activated.outcome == OperationOutcome::Applied {
+            return if !saved && activated.outcome == OperationOutcome::Applied {
                 home_opened_not_kept(WorkError::Unavailable)
             } else {
                 activated
@@ -1687,7 +1824,13 @@ impl Shell {
                 let Some(tab) = self.home_open_tab(id, &url, false) else {
                     return done.finish(Err(ResultsRefusal::Unavailable));
                 };
-                if self.home_record_opened_page(tab, id, None, &url).is_ok() {
+                if self.home_record_opened_page(tab, id, None, &url).is_ok()
+                    || self
+                        .home
+                        .searches
+                        .get(id)
+                        .is_some_and(|s| self.home_owns_tab(s, tab))
+                {
                     if let Some(record) = self.home.searches.get_mut(id) {
                         record.results = Some(tab);
                         record.results_url = Some(url.to_string());
@@ -1762,7 +1905,21 @@ impl Shell {
         let shown = self.items.tab(tab).and_then(|state| state.url.as_ref());
         if !shown.is_some_and(|url| self.home_matches_read(pending, url)) {
             if let Some(pending) = self.home.reads.remove(&map) {
-                pending.done.finish(Err(ResultsRefusal::Redirected));
+                let challenge = self
+                    .home
+                    .searches
+                    .get(pending.search)
+                    .is_some_and(|s| s.engine == SearchEngine::Brave)
+                    && shown.is_some_and(|url| {
+                        url.scheme() == "https"
+                            && url.host_str() == Some("search.brave.com")
+                            && matches!(url.path().trim_end_matches('/'), "/captcha" | "/challenge")
+                    });
+                pending.done.finish(Err(if challenge {
+                    ResultsRefusal::Challenge
+                } else {
+                    ResultsRefusal::Redirected
+                }));
             }
             return;
         }
@@ -1788,7 +1945,29 @@ impl Shell {
             .filter(|(_, read)| read.tab == id && read.read.is_none())
             .map(|(map, _)| *map)
             .collect();
-        if waiting.is_empty() || self.items.tab(id).is_none_or(|tab| tab.url.is_none()) {
+        if waiting.is_empty() {
+            if let Some(search) = self
+                .home
+                .origins
+                .get(&id)
+                .and_then(|origin| self.home.searches.get(origin.search))
+                .filter(|s| {
+                    s.results == Some(id)
+                        && self.home_owns_tab(s, id)
+                        && self.home_results_seen(s)
+                        && self
+                            .items
+                            .tab(id)
+                            .and_then(|t| t.url.as_ref())
+                            .is_some_and(|url| s.engine.shows_results_for(url, &s.text))
+                })
+                .map(|s| s.id)
+            {
+                self.home_retry_results(search, true);
+            }
+            return;
+        }
+        if self.items.tab(id).is_none_or(|tab| tab.url.is_none()) {
             return;
         }
         for map in waiting {
@@ -1850,9 +2029,6 @@ impl Shell {
                     truncated: document.truncated,
                 })
             });
-        if answer.is_ok() {
-            self.home_capture_results(map, id);
-        }
         pending.done.finish(answer);
     }
 }

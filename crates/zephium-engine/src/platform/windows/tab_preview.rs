@@ -7,6 +7,75 @@ use wry::WebViewExtWindows;
 
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
+pub(crate) fn capture_background(view: &wry::WebView, done: Completion) {
+    use base64::Engine;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::{Interface, HSTRING};
+    let controller = view.controller();
+    let mut dpi = 1.0;
+    let mut zoom = 1.0;
+    let scale = controller
+        .cast::<ICoreWebView2Controller3>()
+        .ok()
+        .and_then(|v| {
+            unsafe {
+                v.RasterizationScale(&mut dpi).ok()?;
+                controller.ZoomFactor(&mut zoom).ok()?;
+            }
+            let scale = 0.5 / (dpi * zoom);
+            (scale.is_finite() && scale > 0.0).then_some(scale)
+        });
+    let Some(scale) = scale else {
+        done(None);
+        return;
+    };
+    let pending = Rc::new(RefCell::new(Some(done)));
+    let callback = pending.clone();
+    let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, response| {
+            if let Some(done) = callback.borrow_mut().take() {
+                let frame = status.ok().and_then(|_| {
+                    if response.len() > 112 * 1024 {
+                        return None;
+                    }
+                    let frame: serde_json::Value = serde_json::from_str(&response).ok()?;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(frame.get("data")?.as_str()?)
+                        .ok()?;
+                    if bytes.len() > 80 * 1024 {
+                        return None;
+                    }
+                    let reader = image::ImageReader::with_format(
+                        std::io::Cursor::new(&bytes),
+                        image::ImageFormat::Jpeg,
+                    );
+                    let (w, h) = reader.into_dimensions().ok()?;
+                    ((1..=480).contains(&w) && (1..=480).contains(&h)).then_some(bytes)
+                });
+                done(frame);
+            }
+            Ok(())
+        },
+    ));
+    // Capture a compositor clip without showing the background controller.
+    let params = serde_json::json!({"format":"jpeg","quality":65,"fromSurface":true,
+        "captureBeyondViewport":true,"clip":{"x":0,"y":0,"width":960,"height":640,"scale":scale}})
+    .to_string();
+    if unsafe {
+        view.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Page.captureScreenshot"),
+            &HSTRING::from(params.as_str()),
+            &handler,
+        )
+    }
+    .is_err()
+    {
+        if let Some(done) = pending.borrow_mut().take() {
+            done(None);
+        }
+    }
+}
+
 pub(crate) fn capture(view: &wry::WebView, done: Completion) {
     let mut bounds = windows::Win32::Foundation::RECT::default();
     let valid = unsafe { view.controller().Bounds(&mut bounds) }.is_ok();

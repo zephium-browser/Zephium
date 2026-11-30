@@ -300,7 +300,12 @@
         );
       case "result":
         return opening(intent.search, { kind: "also", index: Number(intent.result) }, 0);
+      case "retryResults":
+        return void home.retryResults(intent.search).then(said);
       case "results": {
+        const entry = find(intent.search);
+        if (entry?.kind === "map" && (entry.failure === "challenge" || entry.failure === "consent"))
+          return void home.openResults(intent.search).then(said);
         const page = home.savedRoot(intent.search);
         return page ? reopen(page) : void home.openResults(intent.search).then(said);
       }
