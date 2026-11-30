@@ -189,6 +189,9 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
     muted: tab?.audio?.muted ?? false,
     capture: tab?.capture?.navigation_id ?? null,
     media_only: mediaOnly,
+    containers: containers
+      .filter((container) => container.spaces === null || container.spaces.includes(state.active_space_id ?? ""))
+      .map(({ id, name }) => ({ id, name })),
   };
 }
 

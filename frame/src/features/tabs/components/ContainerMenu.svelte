@@ -511,12 +511,6 @@
       background: var(--row-hover);
     }
 
-    .container-option-wrap.unassigned-container .edit {
-      display: grid;
-      width: 24px;
-      height: 24px;
-    }
-
     .container-option {
       display: flex;
       align-items: center;
@@ -580,6 +574,12 @@
     .container-option-wrap:focus-within .edit,
     .container-option-wrap:focus-within .remove {
       display: grid;
+    }
+
+    .container-option-wrap.unassigned-container .edit {
+      display: grid;
+      width: 24px;
+      height: 24px;
     }
 
     @media (hover: none) {

@@ -2,6 +2,7 @@
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
   import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
@@ -171,6 +172,9 @@
             class="rail-entry"
             data-space-hue={container?.color ?? 0}
             data-container={container ? "" : undefined}
+            data-container-indicator={preferences.value("tabs.container-indicator")}
+            data-container-active={active}
+            data-tab-layout={preferences.value("ui.tab-layout")}
             data-cascade
             style:--cascade={index + 1}
             data-motion-key={`tab:${tab.id}`}
@@ -284,13 +288,56 @@
     inset-inline-end: 4px;
     top: 50%;
     z-index: 1;
-    width: 2px;
-    height: 14px;
+    width: 5px;
+    height: 5px;
     transform: translateY(-50%);
-    border-radius: 3px;
+    border-radius: 50%;
     background: var(--space-hue);
     content: "";
     pointer-events: none;
+  }
+
+  .rail-entry[data-container-indicator="lines"]::after {
+    width: 2px;
+    height: 14px;
+    border-radius: 3px;
+  }
+
+  .rail-entry[data-container-indicator="halo"]::after {
+    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
+      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
+  }
+
+  .rail-entry[data-container-indicator="tint"]::after {
+    opacity: 0;
+  }
+
+  .rail-entry[data-container-indicator="tint"][data-container][data-container-active="false"] .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 12%, transparent);
+  }
+
+  .rail-entry[data-tab-layout="horizontal"][data-container]::after {
+    inset-block: auto 3px;
+    inset-inline: 50% auto;
+    transform: translateX(-50%);
+  }
+
+  .rail-entry[data-tab-layout="horizontal"][data-container-indicator="lines"]::after {
+    width: 14px;
+    height: 2px;
+  }
+
+  @media (forced-colors: active) {
+    .rail-entry[data-container]::after {
+      background: CanvasText;
+      box-shadow: none;
+    }
+
+    .rail-entry[data-container-indicator="tint"]::after {
+      opacity: 1;
+    }
   }
 
   .rail-entry {
@@ -366,6 +413,15 @@
   :global(.rail-item[aria-current="page"]) {
     background: var(--row-active);
     box-shadow: var(--row-rim);
+  }
+
+  .rail-entry[data-container-indicator="tint"]:not([data-container-active="true"]):hover
+    .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 11%, var(--row-hover));
+  }
+
+  .rail-entry[data-container-indicator="tint"][data-container-active="true"] .rail-item {
+    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
   }
 
   .rail-list > li {

@@ -15,6 +15,7 @@
   import CaptureControl from "$shared/ui/CaptureControl";
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
+  import { preferences } from "$domain/preferences";
   import { closeOnMiddleClick } from "../lib/middle-click";
 
   let {
@@ -66,6 +67,7 @@
   let fallback = $derived(tabFallbackIcon(tab.content));
   let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
   let container = $derived(tabs.containersList().find((entry) => entry.id === tab.container_id));
+  let indicator = $derived(preferences.value("tabs.container-indicator"));
 </script>
 
 <li
@@ -73,6 +75,9 @@
   data-plate
   data-space-hue={container?.color ?? 0}
   data-container={container ? "" : undefined}
+  data-container-indicator={indicator}
+  data-container-active={active}
+  data-tab-layout={preferences.value("ui.tab-layout")}
   data-zephium-tab-id={tab.id}
   data-zephium-tab-url={tab.url ?? ""}
   data-zephium-projection-revision={tab.projection_revision}
@@ -174,13 +179,45 @@
     position: absolute;
     inset-inline-end: 8px;
     top: 50%;
-    width: 2px;
-    height: 18px;
+    width: 6px;
+    height: 6px;
     transform: translateY(-50%);
-    border-radius: 3px;
+    border-radius: 50%;
     background: var(--space-hue);
     content: "";
     pointer-events: none;
+  }
+
+  .browse-tab[data-container-indicator="lines"]::after {
+    width: 2px;
+    height: 18px;
+    border-radius: 3px;
+  }
+
+  .browse-tab[data-container-indicator="halo"]::after {
+    background: color-mix(in srgb, var(--space-hue) 24%, transparent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--space-hue) 68%, transparent),
+      0 0 3px color-mix(in srgb, var(--space-hue) 42%, transparent);
+  }
+
+  .browse-tab[data-container-indicator="tint"]::after {
+    opacity: 0;
+  }
+
+  .browse-tab[data-container-indicator="tint"][data-container]:not([data-selected="true"]) {
+    background: color-mix(in srgb, var(--space-hue) 12%, transparent);
+  }
+
+  .browse-tab[data-tab-layout="horizontal"][data-container]::after {
+    inset-block: auto 3px;
+    inset-inline: 50% auto;
+    transform: translateX(-50%);
+  }
+
+  .browse-tab[data-tab-layout="horizontal"][data-container-indicator="lines"]::after {
+    width: 18px;
+    height: 2px;
   }
 
   .browse-tab-grouped {
@@ -217,6 +254,14 @@
 
   .browse-tab[data-multi-selected="true"][data-selected="true"] {
     box-shadow: inset 0 0 0 2px var(--color-accent);
+  }
+
+  .browse-tab[data-container-indicator="tint"]:not([data-selected="true"]):hover {
+    background: color-mix(in srgb, var(--space-hue) 11%, var(--row-hover));
+  }
+
+  .browse-tab[data-container-indicator="tint"][data-selected="true"] {
+    background: color-mix(in srgb, var(--space-hue) 18%, var(--row-active));
   }
 
   .tab-open {
@@ -319,6 +364,15 @@
   }
 
   @media (forced-colors: active) {
+    .browse-tab[data-container]::after {
+      background: CanvasText;
+      box-shadow: none;
+    }
+
+    .browse-tab[data-container-indicator="tint"]::after {
+      opacity: 1;
+    }
+
     .browse-tab[data-multi-selected="true"] {
       outline: 2px solid Highlight;
       outline-offset: -2px;

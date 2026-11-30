@@ -349,6 +349,18 @@ export const fields = {
       { value: "7d", label: m.pref_tabs_archive_option_3 },
     ],
   },
+  "tabs.container-indicator": {
+    section: "tabs",
+    label: m.tabs_container_indicator,
+    description: m.tabs_container_indicator_help,
+    initial: "tint",
+    options: [
+      { value: "dots", label: m.tabs_container_indicator_dots },
+      { value: "tint", label: m.tabs_container_indicator_tint },
+      { value: "lines", label: m.tabs_container_indicator_lines },
+      { value: "halo", label: m.tabs_container_indicator_halo },
+    ],
+  },
   "search.provider": {
     section: "search",
     label: m.pref_search_provider,

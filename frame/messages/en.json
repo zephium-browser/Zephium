@@ -4013,5 +4013,12 @@
   "mini_open_in_main_hint": "Move this page into Zephium as a tab",
   "mini_choose_space": "Choose a space",
   "command_mini_open_in_main": "Open mini window in Zephium",
-  "command_mini_keep_on_top": "Keep mini window on top"
+  "command_mini_keep_on_top": "Keep mini window on top",
+  "tabs_group_containers": "Container indicators",
+  "tabs_container_indicator": "Container appearance",
+  "tabs_container_indicator_help": "Choose how container tabs are marked in the sidebar.",
+  "tabs_container_indicator_dots": "Dots",
+  "tabs_container_indicator_lines": "Lines",
+  "tabs_container_indicator_halo": "Halo",
+  "tabs_container_indicator_tint": "Tint"
 }

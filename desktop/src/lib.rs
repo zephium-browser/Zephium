@@ -4524,6 +4524,22 @@ fn execute_tab_menu_action(
         before: None,
     };
     match action {
+        value if value.starts_with("container.") => {
+            let Some(container) = value
+                .strip_prefix("container.")
+                .and_then(zephium_core::ids::ContainerId::parse)
+            else {
+                return rejected_operation();
+            };
+            dispatch_operation(
+                app,
+                &shell,
+                Command::Container(Box::new(zephium_app::ContainerCommand::AssignTab {
+                    tab: id,
+                    container: Some(container),
+                })),
+            )
+        }
         "reload" => dispatch_operation(app, &shell, Command::Reload(id)),
         "close" => dispatch_operation(app, &shell, Command::Close(id)),
         "duplicate" => dispatch_operation(app, &shell, tab_action(TabAction::Duplicate)),
@@ -6781,6 +6797,13 @@ struct TabMenuContext {
     /// Only what acts on the page's camera, microphone and sound, for the
     /// in-use indicator.
     media_only: bool,
+    containers: Vec<TabMenuContainer>,
+}
+
+#[derive(Clone, Debug, Deserialize, specta::Type)]
+struct TabMenuContainer {
+    id: String,
+    name: String,
 }
 
 /// `site_protected` is the page's protection standing, absent where site
@@ -6934,7 +6957,7 @@ fn build_tab_menu(
     handle: &tauri::AppHandle,
     context: TabMenuContext,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
+    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
     let item = |index: usize, title: &str, enabled: bool| {
         MenuItemBuilder::with_id(TAB_MENU_ACTION_IDS[index], menu_text::label(title))
             .enabled(enabled)
@@ -6955,6 +6978,25 @@ fn build_tab_menu(
     } else {
         item(4, "Add to Essentials", context.page)?
     };
+    let containers = context
+        .containers
+        .iter()
+        .map(|container| {
+            MenuItemBuilder::with_id(
+                format!("tabmenu.container.{}", container.id),
+                menu_text::label(&container.name),
+            )
+            .build(handle)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let container_refs = containers
+        .iter()
+        .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect::<Vec<_>>();
+    let add_to_container = SubmenuBuilder::new(handle, menu_text::label("Add to Container"))
+        .items(&container_refs)
+        .enabled(!container_refs.is_empty())
+        .build()?;
     let split = item(6, "Open in Split View", context.can_split)?;
     let mute = if !zephium_engine::page_mute_supported() {
         None
@@ -6989,6 +7031,7 @@ fn build_tab_menu(
         &first,
         &keep,
         &split,
+        &add_to_container,
     ];
     if let Some(move_to) = &move_to {
         items.push(move_to);

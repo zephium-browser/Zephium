@@ -65,6 +65,7 @@ const defaults = {
   "tabs.archive": "never",
   "tabs.external-position": "new-tab",
   "tabs.close-button": "hover",
+  "tabs.container-indicator": "tint",
   "notes.enabled": "true",
   "tasks.enabled": "true",
   "time.enabled": "true",
