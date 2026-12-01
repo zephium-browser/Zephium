@@ -19,11 +19,21 @@
   };
 </script>
 
-<span class="ground" aria-hidden="true" data-empty={picture && !current ? "" : undefined}>
+<span
+  class="ground"
+  aria-hidden="true"
+  data-empty={picture && !current && !picture.pages ? "" : undefined}
+>
   {#if !picture}
     <span class="waiting"></span>
   {:else if !current}
-    <span class="field">{m.desks_nothing_yet()}</span>
+    <span class="field"
+      >{picture.pages
+        ? picture.pages === 1
+          ? m.desk_pages_one()
+          : m.desk_pages({ count: picture.pages })
+        : m.desks_nothing_yet()}</span
+    >
   {:else}
     <span class="spine"></span>
     {#each earlier as thread, index (index)}

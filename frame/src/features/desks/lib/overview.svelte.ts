@@ -9,8 +9,9 @@ import {
   type DeskCard,
   type Done,
 } from "$domain/desks";
+import { tabs } from "$domain/tabs";
 import { archiveDesk, deskToast } from "$session/desk-toast.svelte";
-import { miniature, type Miniature } from "./miniature";
+import { keptMiniature, miniature, type Miniature } from "./miniature";
 
 export type DeskState = "running" | "waiting" | null;
 
@@ -72,6 +73,14 @@ export class Overview {
       if (reply.ok && reply.value.view.desk === desk.id)
         this.previews.set(desk.id, miniature(reply.value.view.threads));
     }
+  }
+
+  /** A desk's picture: its threads, else what it keeps, as the left side lists its pages. */
+  picture(desk: DeskCard): Miniature | undefined {
+    const drawn = this.previews.get(desk.id);
+    if (!drawn || drawn.threads.length > 0) return drawn;
+    const kept = tabs.tabs().filter((tab) => !tab.home && tab.desk_id === desk.id);
+    return kept.length > 0 || desk.pages > 0 ? keptMiniature(kept, desk.pages) : drawn;
   }
 
   find(query: string) {

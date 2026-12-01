@@ -216,7 +216,7 @@
               }}
               onpointerenter={() => (overview.active = desk.id)}
             >
-              <DeskMiniature picture={overview.previews.get(desk.id)} />
+              <DeskMiniature picture={overview.picture(desk)} />
               <div class="caption">
                 {#if overview.renaming === desk.id}<input
                     class="rename"

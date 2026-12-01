@@ -85,6 +85,47 @@ test("every desk stands as a card drawn from its own threads, the one in front f
   expect(document.querySelector(".grid .tile")?.textContent).toContain("Open now");
 });
 
+test("a desk holding only kept pages draws them; one whose pages no tab shows says how many", async () => {
+  await mount([
+    { title: "Reading", pages: 2, searches: 0, ago: 0 },
+    { title: "Filed away", pages: 3, searches: 0, ago: 60_000 },
+    { title: "Empty", ago: 120_000 },
+  ]);
+  const reading = desks.listed.find((desk) => desk.name === "Reading")!;
+  emitNativeEvent("itemsChanged", {
+    projection_revision: revision((projection += 1)),
+    profile: { id: "profile-a", name: "Personal", kind: "default" },
+    spaces: [spaceFixture("space-a", "Personal")],
+    active_space_id: "space-a",
+    nodes: [],
+    tabs: [
+      tabFixture({ id: "home", title: "New Tab", url: null, home: true }),
+      tabFixture({
+        id: "p1",
+        title: "Essay",
+        url: "https://essays.example/one",
+        desk_id: reading.id,
+      }),
+      tabFixture({ id: "p2", title: "Notes", url: "https://notes.example/", desk_id: reading.id }),
+    ],
+    active: "home",
+    split_group: null,
+    home: true,
+    selected_desk_id: reading.id,
+  });
+  const tile = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>(".grid .tile")].find(
+      (one) => one.querySelector(".name")?.textContent === name,
+    )!;
+  await expect
+    .poll(() => tile("Reading").querySelector(".card.lead .title")?.textContent)
+    .toBe("Notes");
+  expect(tile("Reading").querySelectorAll(".card.small")).toHaveLength(1);
+  expect(tile("Reading").querySelector(".field")).toBeNull();
+  await expect.poll(() => tile("Filed away").querySelector(".field")?.textContent).toBe("3 pages");
+  expect(tile("Empty").querySelector(".field")?.textContent).toBe("Nothing here yet");
+});
+
 test("typing filters, Escape clears before it closes, and words no desk has offer a new one", async () => {
   const { onclose } = await mount();
   await userEvent.keyboard("kitch");
