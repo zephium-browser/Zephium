@@ -74,7 +74,8 @@ export function deskView(
   const positions: CanvasView["positions"] = Object.fromEntries(
     groups.map((group) => [group.id, { x: group.box.x, y: group.box.y }]),
   );
-  const taken: Rect[] = [];
+  // A card never lands on a search: one saved where the spine now stands moves aside.
+  const taken: Rect[] = groups.map((group) => group.box);
   const collisions: [string, Rect][] = [];
   const loose: string[] = [];
   for (const [id, point] of wanted) {

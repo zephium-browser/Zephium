@@ -531,8 +531,9 @@ test("legacy desks restore their saved camera and Fit keeps every card in view",
         return (
           !!saved &&
           drawn.length === saved.length &&
+          // The spine owns the search's place; what it saves is the drawn map, not the legacy box.
           saved.some(
-            (place) => place.element === "saved-search" && (place.x !== 0 || place.y !== 0),
+            (place) => place.element === "saved-search" && place.width > 280 && place.height > 160,
           ) &&
           saved.some((place) => place.element === "sample-checklist" && place.width >= 320) &&
           saved.every((place, index) =>
