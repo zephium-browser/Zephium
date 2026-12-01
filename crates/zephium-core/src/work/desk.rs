@@ -1128,6 +1128,88 @@ pub enum DeskCall {
     },
     /// Moves agent frames from the old per-profile folder under their desks.
     ImportFrames,
+    /// Moves threads, moments or cards to another desk in one transaction.
+    Move {
+        command: WorkCommandId,
+        space: SpaceId,
+        from: WorkEnvironmentId,
+        to: DeskDestination,
+        items: Vec<DeskMoveItem>,
+    },
+    /// Everything on `from` lands on `into`; `from` is archived, never erased.
+    Merge {
+        command: WorkCommandId,
+        space: SpaceId,
+        from: WorkEnvironmentId,
+        into: WorkEnvironmentId,
+    },
+    /// Sets an idle desk aside; opening it again restores it.
+    Archive {
+        command: WorkCommandId,
+        space: SpaceId,
+        id: WorkEnvironmentId,
+    },
+}
+
+pub const MAX_DESK_MOVE_ITEMS: usize = 64;
+
+/// One thing a move takes: a whole thread, one of its moments, or a card.
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeskMoveItem {
+    Thread { thread: ThreadId },
+    Moment { moment: String },
+    Element { element: WorkElementId },
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeskDestination {
+    Desk { id: WorkEnvironmentId },
+    New { title: String },
+}
+
+pub fn validate_desk_move(
+    from: WorkEnvironmentId,
+    to: &DeskDestination,
+    items: &[DeskMoveItem],
+) -> Result<(), WorkError> {
+    if items.is_empty() {
+        return Err(WorkError::Invalid);
+    }
+    if items.len() > MAX_DESK_MOVE_ITEMS {
+        return Err(WorkError::Capacity);
+    }
+    match to {
+        DeskDestination::Desk { id } if *id == from => return Err(WorkError::Invalid),
+        DeskDestination::New { title } => {
+            super::environment::normalize_environment_title(title)?;
+        }
+        DeskDestination::Desk { .. } => {}
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in items {
+        if let DeskMoveItem::Moment { moment } = item {
+            if !threads::valid_moment(moment) {
+                return Err(WorkError::Invalid);
+            }
+        }
+        if !seen.insert(item) {
+            return Err(WorkError::Invalid);
+        }
+    }
+    Ok(())
+}
+
+/// What a move did: where things went, and the live tabs whose pages went with them.
+#[derive(Clone, Default)]
+pub struct DeskMoved {
+    pub to: Option<WorkEnvironmentId>,
+    pub replayed: bool,
+    pub tabs: Vec<(ItemId, DeskPageId)>,
+    pub searches: Vec<SearchId>,
 }
 pub fn find_terms(query: &str) -> impl Iterator<Item = &str> {
     query
@@ -1232,6 +1314,10 @@ impl DeskCall {
                 key.node.validate()
             }
             Self::Find { query, limit, .. } => validate_desk_find(query, *limit),
+            Self::Move {
+                from, to, items, ..
+            } => validate_desk_move(*from, to, items),
+            Self::Merge { from, into, .. } if from == into => Err(WorkError::Invalid),
             Self::RemoveUntouched { keep } if keep.len() > MAX_DESKS_KEPT => {
                 Err(WorkError::Capacity)
             }
@@ -1393,6 +1479,7 @@ pub enum DeskReply {
         held: u16,
     },
     Owner(Option<WorkEnvironmentId>),
+    Moved(Box<DeskMoved>),
     /// `moved` and `dropped` count frames whose old files are gone; `kept`
     /// frames stay in the old folder (no desk holds their live work, or their
     /// picture cannot be used); `more` means another call has work to do.

@@ -13,6 +13,8 @@ pub(crate) mod threads;
 use delete_set::{delete_confirmation, DeleteSet, FetchedOwnership, FetchedTarget};
 #[path = "desk/held.rs"]
 mod held;
+#[path = "desk/transfer.rs"]
+mod transfer;
 use super::{db, revision, runtime_store, Hub};
 use crate::desk_pictures::{real_directory, remove_entry, DeskPictureStore, Found};
 use crate::hub::work_record_media::{
@@ -3314,7 +3316,10 @@ impl Hub {
             | DeskCall::ForgetMissingSpaces
             | DeskCall::Leave { .. }
             | DeskCall::RemoveUntouched { .. }
-            | DeskCall::ImportFrames => {
+            | DeskCall::ImportFrames
+            | DeskCall::Move { .. }
+            | DeskCall::Merge { .. }
+            | DeskCall::Archive { .. } => {
                 self.profile_conn(profile).map_err(unavailable)?;
             }
         }
@@ -4037,7 +4042,100 @@ impl Hub {
                 self.require_complete_desk_inventory()?;
                 self.import_frames(profile)
             }
+            DeskCall::Move {
+                command,
+                space,
+                from,
+                to,
+                items,
+            } => self.desk_transfer(
+                profile,
+                space,
+                command,
+                from,
+                to,
+                transfer::Scope::Items(items),
+                space_available,
+            ),
+            DeskCall::Merge {
+                command,
+                space,
+                from,
+                into,
+            } => self.desk_transfer(
+                profile,
+                space,
+                command,
+                from,
+                DeskDestination::Desk { id: into },
+                transfer::Scope::All,
+                space_available,
+            ),
+            DeskCall::Archive { command, space, id } => {
+                if !space_available {
+                    return Err(WorkError::NotFound);
+                }
+                self.require_writable_desk(profile, id)?;
+                self.desk_write(profile, |tx| {
+                    transfer::archive(tx, profile, space, command, id)
+                })
+            }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn desk_transfer(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        command: WorkCommandId,
+        from: WorkEnvironmentId,
+        to: DeskDestination,
+        scope: transfer::Scope,
+        space_available: bool,
+    ) -> Result<DeskReply, WorkError> {
+        if !space_available {
+            return Err(WorkError::NotFound);
+        }
+        let merge = matches!(scope, transfer::Scope::All);
+        self.require_writable_desk(profile, from)?;
+        if let DeskDestination::Desk { id } = &to {
+            self.require_writable_desk(profile, *id)?;
+        }
+        let conn = self.desk_conn(profile)?;
+        let tx = conn.transaction().map_err(unavailable)?;
+        let (moved, files) = transfer::transfer(
+            &tx,
+            profile,
+            space,
+            command,
+            from,
+            to,
+            scope,
+            merge,
+            space_available,
+        )?;
+        tx.commit().map_err(|_| WorkError::OutcomeUnknown)?;
+        if let (Some(pictures), Some(target)) = (&self.desk_pictures, moved.to) {
+            for file in files {
+                if let Some(bytes) = pictures.read(
+                    profile,
+                    from,
+                    &file.name,
+                    file.mime,
+                    file.version,
+                    file.bytes,
+                ) {
+                    if pictures
+                        .write(profile, target, &file.name, file.mime, file.version, &bytes)
+                        .is_ok()
+                    {
+                        let _ = pictures.remove(profile, from, &file.name, file.mime, file.version);
+                    }
+                }
+            }
+        }
+        Ok(DeskReply::Moved(Box::new(moved)))
     }
 
     fn recheck_after_held_resolution(&mut self, profile: ProfileId) {

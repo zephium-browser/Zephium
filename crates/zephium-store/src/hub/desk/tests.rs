@@ -10,6 +10,9 @@ use zephium_core::work::environment::{
 use zephium_core::work::port::{WorkReply, WorkRequest};
 use zephium_core::work::runtime::*;
 
+#[path = "transfer_tests.rs"]
+mod transfer_tests;
+
 const P1: u128 = 1;
 const P2: u128 = 2;
 
