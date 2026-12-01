@@ -54,6 +54,7 @@ test("whole-desk Fit follows a card that moves as saved blocks load, then settle
   const positions = { request: { x: 0, y: 0 }, answer: { x: 420, y: 100 } };
   const items = [note("request", "Request"), note("answer", "Answer")];
   let saved: typeof viewport | undefined;
+  let api: { fit: () => void } | undefined;
   const screen = await render(WorkCanvas, {
     items,
     links: [],
@@ -61,12 +62,18 @@ test("whole-desk Fit follows a card that moves as saved blocks load, then settle
     initialView: { positions, viewport },
     authoritative: new Set(["request", "answer"]),
     oninspect: () => {},
+    expose: (next) => (api = next),
     oncamerasettle: (view, persist) => {
       if (persist) saved = view;
     },
   });
   screen.container.style.height = "600px";
-  await screen.getByRole("button", { name: "Fit view" }).click();
+  // On a desk the level reads Actual size since 69163c625; the island and the desk key ask for Fit.
+  await expect
+    .element(screen.getByRole("button", { name: "Actual size, 100%" }))
+    .toBeInTheDocument();
+  await expect.poll(() => api).toBeDefined();
+  api!.fit();
   await screen.rerender({
     initialView: { positions: { ...positions, answer: { x: 420, y: 1800 } }, viewport },
   });

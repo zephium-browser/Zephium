@@ -50,6 +50,7 @@ export function dispose() {
   if (!initialized && initializing === null && unlisten === null) return;
 
   lifecycle += 1;
+  command = { id: "", seq: 0 };
   initialized = false;
   initializing = null;
   unlisten?.();

@@ -404,8 +404,11 @@ test("classic mode draws today's new tab without a mode switch", async () => {
   expect(document.querySelector('[aria-label="Switch between Browse and Work"]')).toBeNull();
   expect(document.querySelector(".search-head")).toBeNull();
   expect(document.querySelector(".desk-head")).toBeNull();
-  expect(spaceBar()?.querySelector(".space-new-tab")).toBe(newTabPlus());
-  expect(newTabPlus()).not.toBeNull();
+  // The area switcher moved into the head's row in c32416925; a new tab is the first row under it.
+  await expect.poll(() => spaceBar()?.closest(".sidebar-head")).not.toBeNull();
+  expect(spaceBar()!.querySelector(".space-new-tab")).toBeNull();
+  await expect.poll(newTabPlus).not.toBeNull();
+  expect(newTabPlus()!.matches(".new-tab-slot .new-tab")).toBe(true);
   expect(one("[data-zephium-new-tab]")).toHaveLength(1);
   await new Promise((done) => setTimeout(done, 500));
   expect(document.querySelector(".home-canvas")).toBeNull();

@@ -383,10 +383,17 @@ const deskRow = (name: string) =>
     .getByRole("region", { name: "Desks", exact: true })
     .getByRole("button", { name, exact: true })
     .first();
-const groupHeads = () =>
-  [...document.querySelectorAll(".group-head button")].map((head) =>
-    head.getAttribute("aria-label"),
-  );
+/** The left side top to bottom: each desk by its fold, its pages under it, then loose pages. */
+const leftSide = () =>
+  [...document.querySelectorAll<HTMLElement>(".desks .fold, .pages-head, [data-zephium-tab-id]")]
+    .map((node) =>
+      node.dataset.zephiumTabId
+        ? `tab:${node.dataset.zephiumTabId}`
+        : (node.getAttribute("aria-label") ?? node.textContent?.trim()),
+    )
+    .filter((entry) => entry !== "tab:home");
+const shown = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-zephium-tab-id="${id}"]`)?.checkVisibility();
 
 function useShelf() {
   const scene = deskScene(undefined, undefined, { space: "space-a" });
@@ -629,20 +636,37 @@ test("draws the new desk snapshot and keeps every desk's pages under their desk"
   const newTab = page.getByRole("button", { name: "New tab", exact: true });
   const ordinaryTab = page.getByRole("button", { name: "Ordinary tab", exact: true });
   await expect.element(oldTab).toBeVisible();
-  await expect.element(newTab).toBeVisible();
   await expect.element(ordinaryTab).toBeVisible();
+  // The desk in front shows its pages; another keeps its own folded under its row.
   await expect
-    .poll(groupHeads)
-    .toEqual(["Lisbon in March, 1 page", "standing desk under 400, 1 page"]);
+    .poll(leftSide)
+    .toEqual([
+      "Hide the pages of Lisbon in March",
+      "tab:old",
+      "Show the pages of standing desk under 400",
+      "tab:new",
+      "Pages",
+      "tab:loose",
+    ]);
+  await expect.poll(() => shown("new")).toBe(false);
   const oldSearch = page.getByText("Old search", { exact: true }).first();
   await expect.element(oldSearch).toBeVisible();
   await deskRow("standing desk under 400").click();
   await expect.element(page.getByText("New search", { exact: true }).first()).toBeVisible();
   await expect.element(oldSearch).not.toBeInTheDocument();
+  // Desks keep their places when another comes to the front (c32416925).
   await expect
-    .poll(groupHeads)
-    .toEqual(["standing desk under 400, 1 page", "Lisbon in March, 1 page"]);
-  for (const tab of [oldTab, newTab, ordinaryTab]) await expect.element(tab).toBeVisible();
+    .poll(leftSide)
+    .toEqual([
+      "Show the pages of Lisbon in March",
+      "tab:old",
+      "Hide the pages of standing desk under 400",
+      "tab:new",
+      "Pages",
+      "tab:loose",
+    ]);
+  for (const tab of [newTab, ordinaryTab]) await expect.element(tab).toBeVisible();
+  await expect.poll(() => shown("old")).toBe(false);
   for (const id of ["old", "new", "loose"])
     expect(document.querySelectorAll(`[data-zephium-tab-id="${id}"]`)).toHaveLength(1);
   expect(tabs.tabs().map((tab) => tab.id)).toEqual(["home", "old", "new", "loose"]);
@@ -687,9 +711,14 @@ test("native menu intents show every desk and create a desk once", async () => {
   useShelf();
   await open();
   await expect.element(deskRow("Lisbon in March")).toBeVisible();
+  // The menu's desk switch opens the Desks overview since 54a448836.
   emitNativeEvent("uiCommand", "desk.switch");
-  await expect.element(deskRow("standing desk under 400")).toHaveFocus();
-  await expect.element(deskRow("Show fewer desks")).toBeVisible();
+  const overview = page.getByRole("dialog", { name: "Desks" });
+  await expect.element(overview).toBeVisible();
+  await expect.element(overview.getByRole("combobox", { name: "Find a desk" })).toHaveFocus();
+  await expect.poll(() => overview.getByRole("option").elements().length).toBe(6);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(overview).not.toBeInTheDocument();
 
   sidebar.adoptMode("compact");
   emitNativeEvent("uiCommand", "desk.new");
@@ -707,17 +736,18 @@ const inboxCounts = (needs_you: number, results: number) => ({
   counts: { needs_you, results, updates: 0, captures: 0 },
 });
 
-test("the day's line says what waits in the Inbox, and a word of it opens the Inbox", async () => {
+// Tasks replaced the Inbox tool in c32416925: what waits leads the Tasks page.
+test("the day's line says what waits in the Inbox, and a word of it opens Tasks", async () => {
   await page.viewport(1440, 900);
   native.inboxCall.mockResolvedValue(inboxCounts(2, 1));
   await open();
   const line = page.getByLabelText("Your day", { exact: true });
   await expect.element(line.getByRole("button", { name: "2 decisions" })).toBeVisible();
   await expect.element(line.getByRole("button", { name: "1 result" })).toBeVisible();
-  expect(toolHost.activeTool()).not.toBe("inbox");
+  expect(native.runCommand).not.toHaveBeenCalledWith("browser.tasks");
   await line.getByRole("button", { name: "1 result" }).click();
-  await expect.poll(() => toolHost.activeTool()).toBe("inbox");
-  toolHost.close();
+  await expect.poll(() => native.runCommand.mock.calls).toContainEqual(["browser.tasks"]);
+  expect(toolHost.activeTool()).not.toBe("inbox");
 });
 
 test("a quiet Inbox and a private window leave the day's line silent", async () => {

@@ -55,4 +55,18 @@ describe("trusted UI command state", () => {
     ui.dispose();
     expect(native.stop).toHaveBeenCalledOnce();
   });
+
+  it("holds no command once disposed, so a host mounted later replays nothing", async () => {
+    const ui = await import("../ui-commands.svelte");
+    await ui.init();
+    native.emit("desk.switch");
+    expect(ui.uiCommand()).toEqual({ id: "desk.switch", seq: 1 });
+
+    ui.dispose();
+    expect(ui.uiCommand()).toEqual({ id: "", seq: 0 });
+
+    await ui.init();
+    native.emit("desk.new");
+    expect(ui.uiCommand()).toEqual({ id: "desk.new", seq: 2 });
+  });
 });
