@@ -85,7 +85,12 @@
       {#snippet child({ props })}{@render face(props)}{/snippet}
     </Popover.Trigger>
     <Popover.Content
-      class={["work-popover", "ui-shine-sheet", wide && "work-popover-wide", menu && !wide && "work-popover-menu"]
+      class={[
+        "work-popover",
+        "ui-shine-sheet",
+        wide && "work-popover-wide",
+        menu && !wide && "work-popover-menu",
+      ]
         .filter(Boolean)
         .join(" ")}
       side="top"
