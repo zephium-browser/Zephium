@@ -5076,7 +5076,7 @@
   "map_well_label": "{engine}’s page",
   "map_well_hint": "Choose on {engine}’s page. The map goes on once its results load.",
   "map_well_open": "Open in a tab",
-  "map_well_showing": "Showing {engine}’s page",
+  "map_well_showing": "{engine}’s page shows here while all of it is in view.",
   "map_well_missing": "{engine}’s page isn’t open here.",
   "map_well_show": "Show it here",
   "map_no_results": "No results on {engine}.",

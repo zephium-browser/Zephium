@@ -152,6 +152,27 @@ describe("the desk's time spine", () => {
     expect(laid.first).toBe(trailStop(all.at(-1)!.id));
   });
 
+  it("wraps a long overview into rows that read oldest first, with arrows across them", () => {
+    const { threads: all, laid } = desk(fixture.busy(), { overview: true });
+    const cards = trails(laid.nodes);
+    expect(cards.length).toBeGreaterThan(12);
+    const rows = [...new Set(cards.map((card) => card.box.y))].sort((a, b) => a - b);
+    expect(rows.length).toBeGreaterThan(1);
+    const xs = laid.nodes.map((node) => node.box.x + node.box.width);
+    const ys = laid.nodes.map((node) => node.box.y + node.box.height);
+    const span = Math.max(...xs) - Math.min(...laid.nodes.map((node) => node.box.x));
+    const tall = Math.max(...ys) - Math.min(...laid.nodes.map((node) => node.box.y));
+    expect(span / tall).toBeLessThan(4);
+    for (const [index, card] of cards.entries())
+      for (const other of cards.slice(index + 1)) expect(overlaps(card.box, other.box)).toBe(false);
+    expect(cards[0]!.thread.id).toBe(all[0]!.id);
+    const first = laid.stops.find((stop) => stop.id === trailStop(all[0]!.id))!;
+    expect(first.moves.down).toBeDefined();
+    // Without the overview the spine stays one row.
+    const plain = trails(desk(fixture.busy()).laid.nodes);
+    expect(new Set(plain.map((card) => card.box.y)).size).toBe(1);
+  });
+
   it("draws one search alone with no spine at all", () => {
     const { laid } = desk(fixture.home([fixture.raycast()]));
     expect(trails(laid.nodes)).toEqual([]);

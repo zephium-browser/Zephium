@@ -25,6 +25,8 @@ const DROP = 64;
 /** From a moment's right edge to the follow-up that grew from it. */
 const FOLLOW = 96;
 const ROOM = 48;
+/** An overview longer than a row reads as a page of cards, at most this wide. */
+const SHEET = { row: 6, columns: 8, aspect: 2.2 } as const;
 const SPINE_Y = -(TRAIL.height + DROP);
 
 export type SpineView = View & {
@@ -228,14 +230,21 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
       if (blocked) rowY = snap(Math.min(...hit.map((box) => box.y)) - ROOM - TRAIL.height);
     }
   }
+  // The overview of a long spine wraps into rows, oldest at the top left, so all of it fits.
+  const columns =
+    view.overview && row.length > SHEET.row
+      ? Math.min(SHEET.columns, Math.ceil(Math.sqrt(row.length * SHEET.aspect)))
+      : row.length;
   const cards: string[] = [];
-  for (const { item, x: at, width } of row) {
-    const left = at + dx;
+  for (const [index, { item, x: at, width }] of row.entries()) {
+    const sheet = columns < row.length;
+    const left = sheet ? (index % columns) * (TRAIL.width + TRAIL.gap) : at + dx;
+    const top = rowY + (sheet ? Math.floor(index / columns) * (TRAIL.height + TRAIL.gap * 2) : 0);
     if ("thread" in item) {
       if (!drawn) continue;
       const { thread } = item;
       const id = trailStop(thread.id);
-      let box = { x: left, y: rowY, width, height: TRAIL.height };
+      let box = { x: left, y: top, width, height: TRAIL.height };
       for (const other of taken)
         if (overlaps(box, other)) box = { ...box, y: other.y - TRAIL.height - ROOM };
       put(
@@ -272,7 +281,7 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     const id = `t:${address.id}`;
     const box = {
       x: left,
-      y: drawn ? rowY + (TRAIL.height - SIZE.address.height) / 2 : 0,
+      y: drawn ? top + (TRAIL.height - SIZE.address.height) / 2 : 0,
       ...SIZE.address,
     };
     put(
@@ -295,6 +304,10 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     const stop = stops.find((one) => one.id === id)!;
     if (index > 0) stop.moves.left = cards[index - 1]!;
     if (index < cards.length - 1) stop.moves.right = cards[index + 1]!;
+    if (columns < cards.length) {
+      if (index >= columns) stop.moves.up = cards[index - columns]!;
+      if (index + columns < cards.length) stop.moves.down = cards[index + columns]!;
+    }
   });
   let looseY = drawn ? rowY : 0;
   const start = (row[0]?.x ?? 0) + dx;
