@@ -23,10 +23,12 @@
   import * as m from "$shared/i18n/messages";
   let {
     diagram,
+    added,
     width,
     ask,
     way,
   }: {
+    added?: readonly string[];
     diagram: DiagramView["diagram"];
     /** The room the picture has; a wider picture is drawn smaller to fit. */
     width: number;
@@ -204,7 +206,7 @@
               />{/if}</span
           >
           <span class="words">
-            <strong class="name">{node.name}</strong>
+            <strong class="name" class:added={added?.includes(node.name)}>{node.name}</strong>
             {#if said}<span class="line">{said}</span>{/if}
           </span>
         </button>
@@ -494,5 +496,12 @@
 
   .ask:hover {
     background: var(--color-control-hover);
+  }
+
+  .added {
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 </style>

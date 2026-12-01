@@ -116,6 +116,28 @@ function subjects(
       : {}),
   }));
 }
+export function diagramContent(
+  data: Extract<WorkArtifactDataV1, { kind: "diagram" }>,
+): Extract<ArtifactContent, { kind: "diagram" }> {
+  return {
+    kind: "diagram",
+    nodes: data.nodes.map((node) => ({
+      id: node.id,
+      name: node.name,
+      kind: node.kind,
+      ...(node.vendor ? { vendor: node.vendor } : {}),
+      ...(node.note ? { note: node.note } : {}),
+      ...(node.layer ? { layer: node.layer } : {}),
+    })),
+    edges: data.edges.map((edge) => ({
+      from: edge.from,
+      to: edge.to,
+      ...(edge.label ? { label: edge.label } : {}),
+    })),
+    layers: data.layers ?? [],
+  };
+}
+
 function content(data: WorkArtifactDataV1, refs: Refs): ArtifactContent {
   switch (data.kind) {
     case "document":
@@ -221,23 +243,7 @@ function content(data: WorkArtifactDataV1, refs: Refs): ArtifactContent {
     case "browser_resource_preview":
       return { kind: "browser", title: data.title, location: data.url, summary: data.summary };
     case "diagram":
-      return {
-        kind: "diagram",
-        nodes: data.nodes.map((node) => ({
-          id: node.id,
-          name: node.name,
-          kind: node.kind,
-          ...(node.vendor ? { vendor: node.vendor } : {}),
-          ...(node.note ? { note: node.note } : {}),
-          ...(node.layer ? { layer: node.layer } : {}),
-        })),
-        edges: data.edges.map((edge) => ({
-          from: edge.from,
-          to: edge.to,
-          ...(edge.label ? { label: edge.label } : {}),
-        })),
-        layers: data.layers ?? [],
-      };
+      return diagramContent(data);
     case "answer":
       return { kind: "answer", markdown: data.markdown, blocks: answerBlocks(data.markdown) };
     case "code":
@@ -261,38 +267,70 @@ function content(data: WorkArtifactDataV1, refs: Refs): ArtifactContent {
  * Recognizable source labels: the citation's title, else its site, else what
  * kind of source it is. Never a number: "Source 10" tells a person nothing.
  */
-function evidenceReferences(
-  links: readonly WorkEvidenceLink[],
+export function artifactEvidence(
+  artifact: WorkArtifactV1,
   execution: WorkExecutionFact,
+  history: readonly WorkExecutionFact[] = [execution],
 ): EvidenceReference[] {
-  return links.map((link) => {
-    const key = `${link.extraction_id}:${link.source_id}`;
-    const record = execution.provider_evidence?.find((record) => record.id === link.extraction_id);
-    const citation = record?.evidence.citations[link.source_id - 1];
-    const origin = displayHost(citation?.url);
-    if (!citation?.url)
-      // A granted folder is not a web address: a file cites its own name.
-      for (const entry of execution.file_evidence ?? [])
-        if (entry.id === link.extraction_id)
-          return {
+  const edit = execution.user_artifacts?.find((entry) => entry.artifact === artifact.id);
+  const links = edit?.edited_data ? edit.evidence : artifact.evidence;
+  if (!links.length) return [];
+  const keyOf = (link: WorkEvidenceLink) => `${link.extraction_id}:${link.source_id}`;
+  const references = new Map<string, EvidenceReference>();
+  const wanted = new Set(links.map(keyOf));
+  for (let at = history.length - 1; at >= 0 && references.size < wanted.size; at--) {
+    const run = history[at]!;
+    for (const link of links) {
+      const key = keyOf(link);
+      if (references.has(key)) continue;
+      const citation = run.provider_evidence?.find((r) => r.id === link.extraction_id)?.evidence
+        .citations[link.source_id - 1];
+      if (citation?.url) {
+        const origin = displayHost(citation.url);
+        references.set(key, {
+          key,
+          label: citation.title?.trim() || origin || m.work_env_page(),
+          origin,
+          url: citation.url,
+        });
+        continue;
+      }
+      const file = run.file_evidence?.find((e) => e.id === link.extraction_id)?.file;
+      if (file)
+        references.set(key, {
+          key,
+          label: file.name,
+          origin: fileFolder(file.path),
+          file: { record: link.extraction_id, path: file.path },
+        });
+    }
+    for (const step of run.steps ?? []) {
+      if (step.kind.kind !== "read" || step.status !== "succeeded") continue;
+      for (const id of step.artifacts ?? []) {
+        const record = run.artifacts.find((a) => a.id === id);
+        for (const link of record?.evidence ?? []) {
+          const key = keyOf(link);
+          if (!wanted.has(key) || references.has(key)) continue;
+          const url = step.kind.url;
+          const origin = displayHost(url);
+          references.set(key, {
             key,
-            label: entry.file.name,
-            origin: fileFolder(entry.file.path),
-            file: { record: entry.id, path: entry.file.path },
-          };
-    return {
-      key,
-      label: citation?.title?.trim() || origin || m.work_env_page(),
-      ...(origin ? { origin } : {}),
-      ...(citation?.url ? { url: citation.url } : {}),
-    };
-  });
+            label: step.local?.page_title || origin || m.work_env_page(),
+            origin,
+            url,
+          });
+        }
+      }
+    }
+  }
+  return links.map(
+    (link) => references.get(keyOf(link)) ?? { key: keyOf(link), label: m.work_env_page() },
+  );
 }
 
 export function artifactView(artifact: WorkArtifactV1, execution: WorkExecutionFact): ArtifactView {
   const user = execution.user_artifacts?.find((value) => value.artifact === artifact.id);
-  const links = user?.edited_data ? user.evidence : artifact.evidence;
-  const evidence = evidenceReferences(links, execution);
+  const evidence = artifactEvidence(artifact, execution);
   const refs: Refs = (indices) =>
     (indices ?? []).flatMap((index) => (evidence[index] ? [evidence[index]] : []));
   return {

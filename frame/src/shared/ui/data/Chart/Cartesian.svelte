@@ -8,6 +8,7 @@
   /** Bars, stacks, ranges, lines and areas on two axes, drawn in one SVG. */
   let {
     spec,
+    added,
     shape,
     labels,
     detail,
@@ -19,6 +20,7 @@
     glyph,
   }: {
     spec: ChartSpec;
+    added?: readonly string[];
     shape: Plan;
     labels: Card;
     detail: "full" | "overview" | "tile";
@@ -468,6 +470,7 @@
           {#each shown as row (row.key)}
             {#if lying}<text
                 class="tick name"
+                class:added={added?.includes(row.label)}
                 x={left - 8}
                 y={bands.start(row.index) + bands.width / 2}
                 text-anchor="end"
@@ -475,6 +478,7 @@
                 ><title>{row.label}</title>{fit(row.label, nameRoom - 12)}</text
               >{:else}<text
                 class="tick"
+                class:added={added?.includes(row.label)}
                 class:on={active?.index === row.index}
                 x={middle(row)}
                 y={bottom + 16}
@@ -526,6 +530,11 @@
 </div>
 
 <style>
+  .tick.added {
+    fill: var(--color-accent);
+    font-weight: 650;
+  }
+
   .cartesian {
     position: relative;
     inline-size: 100%;

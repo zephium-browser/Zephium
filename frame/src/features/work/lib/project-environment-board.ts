@@ -220,6 +220,7 @@ function leadEntries(
     artifact: WorkArtifactV1;
     execution: WorkExecutionFact;
     updated?: string;
+    previous?: WorkArtifactV1["data"];
   }[] = [];
   const revised: string[] = [];
   for (const element of snapshot.elements) {
@@ -231,7 +232,8 @@ function leadEntries(
     )
       continue;
     const own = all.get(reference.artifact);
-    if (!own || !leadObject(own.artifact) || !onCanvas(own.artifact, own.execution)) continue;
+    if (!own || !leadObject(own.artifact, own.execution) || !onCanvas(own.artifact, own.execution))
+      continue;
     const root = rootOf(reference.artifact);
     const holder = root !== reference.artifact ? placed.get(root) : undefined;
     if (holder) {
@@ -239,11 +241,15 @@ function leadEntries(
       continue;
     }
     const newest = all.get(newestOf(reference.artifact))!;
+    const parent = newest.artifact.revises ? all.get(newest.artifact.revises) : undefined;
     const at = newest.artifact.id !== reference.artifact ? ulidTime(newest.execution.id) : null;
     entries.push({
       element: element.id,
       artifact: newest.artifact,
       execution: newest.execution,
+      previous:
+        parent?.execution.user_artifacts?.find((edit) => edit.artifact === parent.artifact.id)
+          ?.edited_data ?? parent?.artifact.data,
       ...(at ? { updated: m.work_object_updated({ time: clock.format(at) }) } : {}),
     });
   }
@@ -473,6 +479,7 @@ export function environmentStages(
             ? m.work_line_waiting_for_you()
             : m.work_board_pending(),
         lead: lead.entries,
+        history: projection.executions,
         ...(options.fetched ? { fetched: options.fetched } : {}),
       });
       const legacyFound = foundByPart(board, parts);

@@ -6,7 +6,9 @@ import type {
   WorkRuntimeProjection,
 } from "$shared/ipc/bindings";
 import { filledSheet, onCanvas, pickName, ownedView } from "../lib/board/objects";
+import { resultChanges } from "../lib/board/result-changes";
 import type { SheetView } from "../lib/board/types";
+import { artifactEvidence } from "../lib/project-work";
 import { environmentStages } from "../lib/project-environment-board";
 import { environmentRequests } from "../lib/project-environment-thread";
 import { projection, snapshot } from "./environment-fixtures";
@@ -321,4 +323,110 @@ test("a table drops the columns no row fills, and one column left reads as a lis
     rows: [{ cells: ["First", ""] }],
   });
   expect(own?.kind === "sheet" && own.columns.length).toBe(2);
+});
+
+test("the latest comparison revision marks additions on the displayed axes", () => {
+  const { scene, objectives } = leadRun();
+  const state = objectives.get("objective")!;
+  const run = state.executions[0]!;
+  const sheet: Data = {
+    kind: "sheet",
+    columns: [
+      { label: "Browser", kind: "entity" },
+      { label: "Workflow", kind: "text" },
+      { label: "Platform", kind: "text" },
+    ],
+    rows: [
+      { cells: ["Atlas", "Page tasks", "macOS"] },
+      { cells: ["Comet", "Research", "Windows"] },
+    ],
+  };
+  run.artifacts = [
+    object("homes", sheet),
+    object(
+      "second",
+      { ...sheet, rows: [...sheet.rows, { cells: ["Aside", "Tab research", "macOS"] }] },
+      { revises: "homes" },
+    ),
+  ];
+  const entry = () =>
+    environmentStages(scene, objectives)[0]!.objects.find((o) => o.id === "homes-card")!.view;
+  expect(entry()).toMatchObject({
+    updated: "Updated · +1 column (Aside)",
+    addedRows: ["Aside"],
+    addedColumns: [],
+  });
+  const current = run.artifacts[1]!.data;
+  if (current.kind !== "sheet") throw new Error("expected sheet");
+  run.artifacts.push(
+    object(
+      "third",
+      {
+        ...current,
+        columns: [...current.columns, { label: "License", kind: "text" }],
+        rows: current.rows.map((row) => ({ cells: [...row.cells, "Commercial"] })),
+      },
+      { revises: "second" },
+    ),
+  );
+  expect(entry()).toMatchObject({
+    updated: "Updated · +1 row (License)",
+    addedRows: [],
+    addedColumns: ["License"],
+  });
+});
+
+test("citations on a revised result keep the page each run actually read", () => {
+  const prior = leadRun().objectives.get("objective")!.executions[0]!;
+  const link = { extraction_id: "extraction", source_id: 1 };
+  const page = object(
+    "page",
+    { kind: "document", paragraphs: ["Page tasks"] },
+    { evidence: [link] },
+  );
+  prior.artifacts = [page];
+  prior.steps = [
+    {
+      id: "read",
+      turn: 1,
+      kind: { kind: "read", url: "https://atlas.example.com/" },
+      status: "succeeded",
+      artifacts: ["page"],
+    },
+  ];
+  const current = { ...prior, id: "followup", steps: [], artifacts: [] };
+  const sheet = object("revision", { kind: "sheet", columns: [], rows: [] }, { evidence: [link] });
+  const citations = () => artifactEvidence(sheet, current, [prior, current]);
+  expect(citations()).toMatchObject([
+    { origin: "atlas.example.com", url: "https://atlas.example.com/" },
+  ]);
+  prior.steps[0]!.status = "failed";
+  expect(citations()[0]).not.toHaveProperty("url");
+});
+
+test("a new pricing category is marked when the existing series is extended", () => {
+  const prior: Data = {
+    kind: "plot",
+    style: "bar_horizontal",
+    x: { kind: "category" },
+    y: { format: "money", currency: "USD" },
+    series: [
+      {
+        name: "Team cost",
+        points: [
+          { x: "Linear", y: "100" },
+          { x: "Jira", y: "80" },
+        ],
+      },
+    ],
+    basis: "Per month for ten seats",
+  };
+  const next = ownedView("prices", "Monthly team cost", {
+    ...prior,
+    series: prior.series.map((s) => ({ ...s, points: [...s.points, { x: "YouTrack", y: "0" }] })),
+  });
+  expect(resultChanges(next!, prior)).toMatchObject({
+    addedSections: ["YouTrack"],
+    updated: "Updated · +1 section (YouTrack)",
+  });
 });

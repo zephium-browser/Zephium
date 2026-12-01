@@ -4,6 +4,7 @@
     type TableRow,
     type TableSort,
   } from "$shared/ui/data/DataTable";
+  import EvidenceChips from "$shared/ui/data/Artifact/EvidenceChips.svelte";
   import * as m from "$shared/i18n/messages";
   import type { ObjectActions, SheetView } from "../../lib/types";
   import {
@@ -127,6 +128,16 @@
   });
 </script>
 
+{#snippet citation(index: number)}
+  {@const key = object.rows[index]?.sources?.[0]}
+  {@const reference = key ? object.sources?.[key] : undefined}
+  {#if reference}<EvidenceChips
+      references={[reference]}
+      compact
+      onevidence={actions.evidence}
+    />{/if}
+{/snippet}
+
 {#snippet subject(index: number, size: number)}
   {@const row = object.rows[index]}
   {#if row?.entity?.picture}<span class="picture"
@@ -190,23 +201,30 @@
         <span class="measure" role="columnheader"></span>
         {#each object.rows as row, index (index)}<div
             class="contender"
+            class:added={object.addedRows?.includes(row.cells[0] ?? "")}
             class:pick={pick === index}
             role="columnheader"
           >
             <span class="face">{@render subject(index, 28)}</span>
             <span class="who">{row.cells[0] ?? ""}</span>
+            {@render citation(index)}
             {#if pick === index}<span class="pick-tag">{m.work_sheet_pick()}</span>{/if}
           </div>{/each}
       </div>
       {#each said as at (at)}{@const column = object.columns[at]!}
         <div class="line" role="row">
-          <span class="measure" role="rowheader"
+          <span
+            class="measure"
+            class:added={object.addedColumns?.includes(column.label)}
+            role="rowheader"
             >{column.unit && column.kind !== "money"
               ? `${column.label} (${column.unit})`
               : column.label}</span
           >
           {#each object.rows as _, index (index)}<span
               class="value"
+              class:added={object.addedRows?.includes(object.rows[index]?.cells[0] ?? "") ||
+                object.addedColumns?.includes(column.label)}
               class:pick={pick === index}
               class:centred={column.kind === "yes_no" || column.kind === "rating"}
               role="cell">{@render value(index, at)}</span
@@ -238,11 +256,16 @@
         {limit}
       >
         {#snippet head(row)}
-          <span class="subject"
+          <span class="subject" class:added={object.addedRows?.includes(row.label)}
             >{@render subject(Number(row.key), 18)}<span class="name">{row.label}</span></span
           >
+          {@render citation(Number(row.key))}
         {/snippet}
-        {#snippet cell(row, column)}{@render value(Number(row.key), Number(column.key))}{/snippet}
+        {#snippet cell(row, column)}
+          {#if object.addedRows?.includes(row.label) || object.addedColumns?.includes(object.columns[Number(column.key)]!.label)}
+            <span class="added">{@render value(Number(row.key), Number(column.key))}</span>
+          {:else}{@render value(Number(row.key), Number(column.key))}{/if}
+        {/snippet}
       </DataTable>
     </div>
     {#if object.rows.length > limit || object.note || (hidden > 0 && !centre)}
@@ -508,5 +531,10 @@
 
   .versus footer {
     padding-block-start: 2px;
+  }
+
+  .sheet .added {
+    background: var(--color-accent-soft);
+    box-shadow: inset 0 -2px var(--color-accent);
   }
 </style>

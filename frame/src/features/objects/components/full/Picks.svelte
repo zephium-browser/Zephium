@@ -76,7 +76,11 @@
   {/if}
   <div class="set" class:sourced>
     {#each object.items as pick, index (index)}
-      {#if flights && routed(pick)}<FlightCard {pick} {actions} />
+      {#if flights && routed(pick)}<FlightCard
+          added={object.addedSections?.includes(pick.name)}
+          {pick}
+          {actions}
+        />
       {:else if sourced}<div
           class="cell"
           class:lit={lit === index}
@@ -97,6 +101,7 @@
               aria-hidden="true"
             ></span><span class="stem none" aria-hidden="true"></span>{/if}
           <PickCard
+            added={object.addedSections?.includes(pick.name)}
             {pick}
             {actions}
             video={object.facet === "video"}
@@ -105,6 +110,7 @@
           />
         </div>
       {:else}<PickCard
+          added={object.addedSections?.includes(pick.name)}
           {pick}
           {actions}
           video={object.facet === "video"}

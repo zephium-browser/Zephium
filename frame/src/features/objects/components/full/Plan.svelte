@@ -132,7 +132,7 @@
             </span>
             <div class="what">
               <div class="head">
-                <h4>{step.title}</h4>
+                <h4 class:added={object.addedSections?.includes(step.title)}>{step.title}</h4>
                 {#if step.pick}
                   {#if step.pick.picture}<img
                       class="thumb"
@@ -467,5 +467,12 @@
   footer {
     grid-column: 3 / -1;
     padding-block-start: 16px;
+  }
+
+  .added {
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 </style>

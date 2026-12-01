@@ -30,6 +30,7 @@ export type ObjectBase = {
   state?: "pending" | "ready";
   /** It revises an earlier object: "Updated · 14:20" opens its history. */
   updated?: string;
+  addedSections?: readonly string[];
   /** Sources its facts name by key, drawn as favicon chips on hover. */
   sources?: Readonly<Record<string, EvidenceReference>>;
 };
@@ -183,6 +184,8 @@ export type SheetRow = {
   sources?: readonly string[];
 };
 export type SheetView = ObjectBase & {
+  addedRows?: readonly string[];
+  addedColumns?: readonly string[];
   kind: "sheet";
   columns: readonly SheetColumn[];
   rows: readonly SheetRow[];

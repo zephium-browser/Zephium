@@ -102,3 +102,26 @@ test("a calendar of one's own takes an event on the day it is clicked", async ()
   await userEvent.keyboard("Dentist{Enter}");
   expect(made.data()).toMatchObject({ steps: [{ title: "Dentist", date: iso, kind: "event" }] });
 });
+
+test("the comparison marks the added contender beside the original contenders", async () => {
+  const sheet: SheetView = {
+    id: "comparison",
+    title: "Browser shortlist",
+    kind: "sheet",
+    updated: "Updated · +1 column (Aside)",
+    columns: [
+      { label: "Browser", kind: "entity" },
+      { label: "Workflow", kind: "text" },
+      { label: "Platforms", kind: "text" },
+    ],
+    rows: [{ cells: ["Atlas", "Page tasks", "macOS"] }, { cells: ["Aside", "Research", "macOS"] }],
+    addedRows: ["Aside"],
+  };
+  const screen = await render(ObjectsSheet, { rows: [{ object: sheet, width: 650 }], zooms: [1] });
+  await expect.element(screen.getByText("Updated · +1 column (Aside)")).toBeVisible();
+  await expect.element(screen.getByRole("columnheader", { name: "Aside" })).toHaveClass("added");
+  await expect
+    .element(screen.getByRole("columnheader", { name: "Atlas" }))
+    .not.toHaveClass("added");
+  await expect.element(screen.getByRole("cell", { name: "Research" })).toHaveClass("added");
+});

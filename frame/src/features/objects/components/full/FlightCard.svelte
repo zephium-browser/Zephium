@@ -9,8 +9,10 @@
   /** A flight as its route: times over the airports, the stops as dots on the way. */
   let {
     pick,
+    added = false,
     actions = {},
   }: {
+    added?: boolean;
     pick: PickView & { route: NonNullable<PickView["route"]> };
     actions?: ObjectActions;
   } = $props();
@@ -28,7 +30,7 @@
 <article class="flight" class:recommended={pick.recommended} class:chosen={pick.chosen}>
   <header>
     {#if carrier && hasMark(carrier)}<Mark address={carrier} size={20} />{/if}
-    <span class="carrier">{route.carrier ?? pick.name}</span>
+    <span class="carrier" class:added>{route.carrier ?? pick.name}</span>
     {#if pick.recommended}<span class="flag"><Star size={11} />{m.work_pick_top()}</span>{/if}
     {#if pick.price}<span class="price">{pick.price.display}</span>{/if}
   </header>
@@ -300,5 +302,12 @@
   .actions button:hover {
     background: var(--color-lit);
     color: var(--color-on-lit);
+  }
+
+  .added {
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 </style>

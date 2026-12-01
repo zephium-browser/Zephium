@@ -5,8 +5,10 @@
    */
   let {
     entries,
+    added,
     layout = "row",
   }: {
+    added?: readonly string[];
     entries: readonly { key: string; label: string; color: string; share?: string }[];
     layout?: "row" | "rows" | "list";
   } = $props();
@@ -15,8 +17,9 @@
 <ul class="chart-legend {layout}">
   {#each entries as entry (entry.key)}
     <li>
-      <span class="swatch" style:background={entry.color}></span><span class="name"
-        >{entry.label}</span
+      <span class="swatch" style:background={entry.color}></span><span
+        class="name"
+        class:added={added?.includes(entry.label)}>{entry.label}</span
       >{#if entry.share}<span class="share">{entry.share}</span>{/if}
     </li>
   {/each}
@@ -85,6 +88,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .name.added {
+    text-decoration: underline var(--color-accent) 2px;
+    text-underline-offset: 3px;
   }
 
   .share {
