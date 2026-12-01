@@ -51,7 +51,7 @@ test("a request just sent stands in the middle of what can be seen, clear of the
   await screen.unmount();
 });
 
-test("the live desk camera leads persistence, rejects a racing restore and admits the next revision", async () => {
+test("the live desk camera leads persistence, and no camera native saved moves it", async () => {
   const view = { x: 80, y: 120, zoom: 0.75 };
   const initialView = { positions: { note: { x: 0, y: 0 } }, viewport: view };
   const onviewport = vi.fn();
@@ -84,7 +84,29 @@ test("the live desk camera leads persistence, rejects a racing restore and admit
   await screen.rerender({ remoteView: { sequence: 2, revision: "5", view: initialView } });
   expect(onviewport.mock.lastCall?.[0]).toEqual(panned);
   await screen.rerender({ remoteView: { sequence: 3, revision: "6", view: initialView } });
+  await new Promise((done) => setTimeout(done, 300));
+  expect(onviewport.mock.lastCall?.[0]).toEqual(panned);
+  await screen.unmount();
+});
+
+test("a canvas that is not a desk admits the next saved camera once the person is still", async () => {
+  const view = { x: 80, y: 120, zoom: 0.75 };
+  const initialView = { positions: { note: { x: 0, y: 0 } }, viewport: view };
+  const onviewport = vi.fn();
+  const screen = await render(WorkCanvas, {
+    items: [request("note", "Research")],
+    links: [],
+    authoritative: new Set<string>(),
+    initialView,
+    viewRevision: "4",
+    onviewport,
+    oninspect: vi.fn(),
+  });
+  screen.container.style.height = "600px";
   await expect.poll(() => onviewport.mock.lastCall?.[0]).toEqual(view);
+  const saved = { ...initialView, viewport: { x: 10, y: 20, zoom: 1 } };
+  await screen.rerender({ remoteView: { sequence: 1, revision: "5", view: saved } });
+  await expect.poll(() => onviewport.mock.lastCall?.[0]).toEqual(saved.viewport);
   await screen.unmount();
 });
 

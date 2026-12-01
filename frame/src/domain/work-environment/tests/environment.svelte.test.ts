@@ -741,3 +741,46 @@ test("a confirmed desk mounts read-only and rejects the reply from a desk left b
   next.dispose();
   first.dispose();
 });
+
+test("a desk camera refused for a stale revision is written again on the latest, keeping native's arrangement", async () => {
+  const { environmentSession } = await import("../environment.svelte");
+  const placed = { element, x: 10, y: 20, width: 320, height: 200 };
+  let stored = snapshot();
+  const writes: WorkCallV1[] = [];
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind !== "environment") throw new Error("Unexpected call");
+    const { request } = call;
+    if (request.kind === "read_selected")
+      return response({ kind: "environment", reply: { kind: "snapshot", snapshot: stored } });
+    if (request.kind !== "checkpoint") throw new Error("Unexpected request");
+    writes.push(call);
+    if (request.expected !== stored.view.revision)
+      return response({ kind: "error", error: "conflict" });
+    const applied = (BigInt(request.expected) + 1n).toString();
+    stored = { ...stored, view: { ...request.view, revision: applied } };
+    return response({
+      kind: "environment",
+      reply: {
+        kind: "checkpointed",
+        expected: request.expected,
+        applied_view_revision: applied,
+        replayed: false,
+        snapshot: stored,
+      },
+    });
+  });
+  const desk = environmentSession(profile, space, id)!;
+  await desk.start("Unused");
+  stored = { ...stored, view: { ...stored.view, revision: "2", placements: [placed] } };
+  desk.checkpoint({ ...desk.snapshot!.view, x: 42, y: -7, zoom_milli: 1250 });
+  expect(await desk.flushView()).toBe(false);
+  await vi.waitFor(() => expect(stored.view.revision).toBe("3"));
+  expect(stored.view).toMatchObject({ x: 42, y: -7, zoom_milli: 1250, placements: [placed] });
+  expect(writes.map((call) => call.kind === "environment" && call.request)).toMatchObject([
+    { kind: "checkpoint", expected: "1" },
+    { kind: "checkpoint", expected: "2" },
+  ]);
+  expect(desk.delivery).toBe("ready");
+  expect(desk.failure).toBeNull();
+  desk.dispose();
+});

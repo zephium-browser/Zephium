@@ -521,7 +521,26 @@ export class WorkEnvironmentSession {
       error === "conflict" ? "conflict" : error === "outcome_unknown" ? "unknown" : "rejected";
     if (this.delivery !== "unknown") this.pending = null;
     if (pending.kind === "checkpoint" && this.delivery === "rejected") this.releaseDraft(error);
+    if (pending.kind === "checkpoint" && this.delivery === "conflict") this.rebaseCamera(pending);
     return false;
+  }
+  /** A desk's camera refused only for a stale revision is held and written again on the latest. */
+  private rebaseCamera(pending: Extract<Pending, { kind: "checkpoint" }>) {
+    const draft = this.viewDraft;
+    const snapshot = this.snapshot;
+    if (
+      !this.desk ||
+      draft?.view !== pending.view ||
+      !snapshot ||
+      arranged(snapshot.view, draft.view)
+    )
+      return;
+    const { x, y, zoom_milli } = draft.view;
+    this.viewDraft = null;
+    this.camera = { id: draft.id, x, y, zoom_milli };
+    this.delivery = "ready";
+    this.failure = null;
+    if (this.active) void this.refresh().then((read) => read && this.flushView());
   }
   /** A refused arrangement save never holds the person: a busy refusal is
    * retried briefly, then the saved arrangement stands and is re-read. */
