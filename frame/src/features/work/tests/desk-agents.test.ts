@@ -68,6 +68,24 @@ describe("desk agents", () => {
       }),
     );
     expect(lines.map((line) => line.text)).toEqual(["two lines", "three", "four"]);
+    const plain = liveLines(
+      tile({
+        tail: [
+          entry("1", "command", "/bin/zsh -lc 'touch hello && ls -l hello'"),
+          entry(
+            "2",
+            "message",
+            "Created **an empty** file named [hello](/Users/x/hello) with `touch`",
+          ),
+          entry("3", "command", "pnpm test"),
+        ] as SessionTile["tail"],
+      }),
+    );
+    expect(plain.map((line) => line.text)).toEqual([
+      "touch hello && ls -l hello",
+      "Created an empty file named hello with touch",
+      "pnpm test",
+    ]);
   });
 
   test("a newcomer lands clear of what is there", () => {

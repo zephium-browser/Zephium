@@ -57,10 +57,21 @@ export function agentRound(tile: SessionTile, links: readonly SessionLink[]) {
   return tile.pair ? { round: tile.pair.round, limit: tile.pair.limit } : null;
 }
 
+/** A command as typed, not the shell that ran it; words without their markup. */
+function spoken(kind: SessionTile["tail"][number]["kind"], text: string) {
+  const line = text.replace(/\s+/gu, " ").trim();
+  if (kind === "command") return line.replace(/^(?:\S*\/)?(?:ba|z)?sh -l?c (["'])(.*)\1$/u, "$2");
+  return line
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/`([^`]*)`/gu, "$1")
+    .replace(/(\*\*|__)(.+?)\1/gu, "$2")
+    .replace(/^#{1,6} /u, "");
+}
+
 /** The last few lines of work, newest last, each one line of words. */
 export function liveLines(tile: SessionTile, count = 3) {
   return tile.tail
-    .map((entry) => ({ ...entry, text: entry.text.replace(/\s+/gu, " ").trim() }))
+    .map((entry) => ({ ...entry, text: spoken(entry.kind, entry.text) }))
     .filter((entry) => entry.text && entry.kind !== "thinking")
     .slice(-count);
 }
