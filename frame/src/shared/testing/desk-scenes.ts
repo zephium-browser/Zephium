@@ -85,7 +85,12 @@ function put(
   thing: DeskThingRef_Deserialize,
   placement: DeskPoint | null,
 ) {
-  if (thing.search !== undefined) {
+  if (thing.session !== undefined) {
+    canvas.sessions = [
+      ...canvas.sessions.filter((row) => row.session !== thing.session),
+      { session: thing.session, placement },
+    ];
+  } else if (thing.search !== undefined) {
     canvas.searches = [
       ...canvas.searches.filter((row) => row.search !== thing.search),
       { search: thing.search, placement },
@@ -203,6 +208,7 @@ export function deskScene(
     const current = canvases.get(intent.desk) ?? {
       id: intent.desk,
       view_revision: "1",
+      sessions: [],
       searches: [],
       requests: [],
       pages: [],

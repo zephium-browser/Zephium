@@ -35,7 +35,25 @@ export type SessionTile = {
   lit: boolean;
   startedAt: number;
   updatedAt: number;
+  /** The desk it lives on, when it has one. */
+  desk?: string | null;
+  changedFiles?: number;
+  plan?: { done: number; total: number } | null;
 };
+export type SessionLinkState =
+  "idle" | "passing" | "reviewing" | "returning" | "passed" | "stopped" | "needs_you";
+/** One agent works on what another produces; `back` repeats until the second says it passes. */
+export type SessionLink = {
+  id: string;
+  from: string;
+  to: string;
+  back: boolean;
+  limit: number;
+  round: number;
+  state: SessionLinkState;
+};
+/** An agent installed on this computer, as the desk offers it. */
+export type SessionInstalled = { agent: SessionAgent; label: string };
 export type SessionViewProps = {
   profile: string;
   session: string;
@@ -53,6 +71,8 @@ export type SessionStartProps = {
   /** Words the person already wrote for the agent, set in its composer. */
   text?: string;
   mode: "new" | "continue";
+  /** The desk a session started or continued here lives on. */
+  desk?: string | null;
   onclose: () => void;
   onstarted: (session: string) => void;
 };
@@ -68,6 +88,13 @@ export interface SessionSource {
     target: string,
     payload: { kind: "session"; session: string } | { kind: "text"; text: string },
   ): Promise<boolean>;
+  installed?(profile: string, space: string): Promise<readonly SessionInstalled[]>;
+  leave?(session: string): Promise<boolean>;
+  links?(profile: string, desk: string): readonly SessionLink[];
+  /** Each resolves to null once native took it, else the words for why not. */
+  link?(desk: string, from: string, to: string): Promise<string | null>;
+  linkBack?(link: string, back: boolean): Promise<string | null>;
+  unlink?(link: string): Promise<string | null>;
 }
 
 export { provideSessionSource, sessions } from "./registry.svelte";

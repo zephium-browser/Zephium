@@ -1,0 +1,155 @@
+import type { SessionAgent, SessionLink, SessionTile } from "$domain/sessions";
+import { freeSpot, type Point, type Rect } from "$shared/canvas";
+import * as m from "$shared/i18n/messages";
+import type { CanvasLink } from "./canvas-model";
+
+/** An agent on the desk: one size, so it reads at 60% and lays out like a trail card. */
+export const AGENT_CARD = { width: 296, height: 196 } as const;
+const PREFIX = "desk-agent:";
+
+export const agentCardId = (session: string) => `${PREFIX}${session}`;
+export const agentOfCard = (id: string) => (id.startsWith(PREFIX) ? id.slice(PREFIX.length) : null);
+
+export type AgentProvider = "open_ai" | "anthropic" | "google" | "compatible";
+export function agentProvider(agent: SessionAgent): AgentProvider | null {
+  switch (agent) {
+    case "codex":
+      return "open_ai";
+    case "claude_code":
+      return "anthropic";
+    case "gemini":
+      return "google";
+    case "acp":
+      return "compatible";
+    default:
+      return null;
+  }
+}
+
+export function agentName(agent: SessionAgent) {
+  switch (agent) {
+    case "codex":
+      return m.work_agent_codex();
+    case "claude_code":
+      return m.work_agent_claude();
+    case "gemini":
+      return m.work_agent_gemini();
+    case "zephium":
+      return m.work_agent_zephium();
+    default:
+      return m.desk_agent_other();
+  }
+}
+
+/** How long it has been at it, in the fewest words. */
+export function elapsed(since: number, now: number) {
+  if (!since || now < since) return "";
+  const minutes = Math.floor((now - since) / 60_000);
+  if (minutes < 1) return m.desk_agent_now();
+  if (minutes < 60) return m.desk_agent_minutes({ count: minutes });
+  return m.desk_agent_hours({ count: Math.floor(minutes / 60) });
+}
+
+/** The round a session stands in: its back line's, else its pair's. */
+export function agentRound(tile: SessionTile, links: readonly SessionLink[]) {
+  const line = links.find((link) => link.back && (link.from === tile.id || link.to === tile.id));
+  if (line && line.round > 0) return { round: line.round, limit: line.limit };
+  return tile.pair ? { round: tile.pair.round, limit: tile.pair.limit } : null;
+}
+
+/** The last few lines of work, newest last, each one line of words. */
+export function liveLines(tile: SessionTile, count = 3) {
+  return tile.tail
+    .map((entry) => ({ ...entry, text: entry.text.replace(/\s+/gu, " ").trim() }))
+    .filter((entry) => entry.text && entry.kind !== "thinking")
+    .slice(-count);
+}
+
+/**
+ * Where a new agent lands: the free room nearest the middle of the view, clear
+ * of everything already on the desk, as a top-left corner.
+ */
+export function landing(near: { x: number; y: number }, taken: readonly Rect[]) {
+  const centre = freeSpot(near, AGENT_CARD, taken);
+  return {
+    x: Math.round(centre.x - AGENT_CARD.width / 2),
+    y: Math.round(centre.y - AGENT_CARD.height / 2),
+  };
+}
+
+/** The desk's lines between its agents, as the canvas draws them. */
+export function cableLinks(
+  links: readonly SessionLink[],
+  shown: ReadonlySet<string>,
+  data: (link: SessionLink) => NonNullable<CanvasLink["cable"]>,
+): CanvasLink[] {
+  return links.flatMap((link) => {
+    const source = agentCardId(link.from);
+    const target = agentCardId(link.to);
+    return shown.has(link.from) && shown.has(link.to)
+      ? [{ id: `cable:${link.id}`, source, target, kind: "cable" as const, cable: data(link) }]
+      : [];
+  });
+}
+
+/** An orthogonal line moved `by` to its right-hand side, its corners kept square. */
+export function sideOf(points: readonly Point[], by: number): Point[] {
+  const runs: ({ level: true; y: number } | { level: false; x: number })[] = [];
+  for (let at = 1; at < points.length; at++) {
+    const a = points[at - 1]!;
+    const b = points[at]!;
+    if (a.x === b.x && a.y === b.y) continue;
+    runs.push(
+      a.y === b.y
+        ? { level: true, y: a.y + by * Math.sign(b.x - a.x) }
+        : { level: false, x: a.x - by * Math.sign(b.y - a.y) },
+    );
+  }
+  const first = points[0]!;
+  const last = points.at(-1)!;
+  if (!runs.length) return [first, last];
+  const end = (point: Point, run: (typeof runs)[number]) =>
+    run.level ? { x: point.x, y: run.y } : { x: run.x, y: point.y };
+  const out = [end(first, runs[0]!)];
+  for (let at = 1; at < runs.length; at++) {
+    const a = runs[at - 1]!;
+    const b = runs[at]!;
+    if (a.level === b.level) continue;
+    out.push(
+      a.level ? { x: (b as { x: number }).x, y: a.y } : { x: a.x, y: (b as { y: number }).y },
+    );
+  }
+  out.push(end(last, runs.at(-1)!));
+  return out;
+}
+
+/** The point halfway along a line. */
+export function halfway(points: readonly Point[]): Point {
+  const lengths = points.slice(1).map((point, at) => {
+    const from = points[at]!;
+    return Math.hypot(point.x - from.x, point.y - from.y);
+  });
+  let left = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (let at = 0; at < lengths.length; at++) {
+    const length = lengths[at]!;
+    if (left <= length && length > 0) {
+      const a = points[at]!;
+      const b = points[at + 1]!;
+      return { x: a.x + ((b.x - a.x) * left) / length, y: a.y + ((b.y - a.y) * left) / length };
+    }
+    left -= length;
+  }
+  return points[0] ?? { x: 0, y: 0 };
+}
+
+/** An open arrowhead where a line ends, pointing the way it arrives. */
+export function arrowAt(points: readonly Point[], size = 6): string {
+  const tip = points.at(-1);
+  const from = points.findLast((point) => point.x !== tip?.x || point.y !== tip.y);
+  if (!tip || !from) return "";
+  const length = Math.hypot(tip.x - from.x, tip.y - from.y);
+  const u = { x: (tip.x - from.x) / length, y: (tip.y - from.y) / length };
+  const back = { x: tip.x - u.x * size, y: tip.y - u.y * size };
+  const n = { x: -u.y * size * 0.62, y: u.x * size * 0.62 };
+  return `M ${back.x + n.x},${back.y + n.y} L ${tip.x},${tip.y} L ${back.x - n.x},${back.y - n.y}`;
+}

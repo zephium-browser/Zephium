@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { focusFrame } from "../geometry";
+import { focusFrame, keepClear } from "../geometry";
 
 const desk = { left: 100, top: 60, width: 1200, height: 800 };
 
@@ -43,4 +43,19 @@ test("a desk smaller than the view's least size is filled, never overrun", () =>
     width: 240,
     height: 150,
   });
+});
+
+test("the room keeps clear of chrome standing over the top and the foot, and ignores what is elsewhere", () => {
+  const field = { left: 400, top: 60, right: 1000, bottom: 142 };
+  const island = { left: 500, top: 800, right: 900, bottom: 852 };
+  const sidebar = { left: 0, top: 0, right: 90, bottom: 900 };
+  expect(keepClear(desk, [field, island, sidebar])).toEqual({
+    left: 100,
+    top: 142,
+    width: 1200,
+    height: 658,
+  });
+  expect(keepClear(desk, [])).toEqual(desk);
+  const everything = { left: 0, top: 0, right: 2000, bottom: 2000 };
+  expect(keepClear(desk, [everything]).height).toBe(0);
 });

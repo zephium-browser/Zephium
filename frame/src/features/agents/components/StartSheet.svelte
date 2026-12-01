@@ -31,7 +31,17 @@
   import SessionOptions from "./SessionOptions.svelte";
   const loadPreviewItem = () => import("./TranscriptItem.svelte");
 
-  let { profile, space, area, agent, text, mode, onclose, onstarted }: SessionStartProps = $props();
+  let {
+    profile,
+    space,
+    area,
+    agent,
+    text,
+    mode,
+    desk = null,
+    onclose,
+    onstarted,
+  }: SessionStartProps = $props();
   const uid = $props.id();
   const noteKey = "zephium:agent-profile-note";
   let dialog: HTMLDialogElement;
@@ -315,6 +325,7 @@
     const choice = folder;
     const result = await intent((client) =>
       client.start({
+        ...(desk ? { desk } : {}),
         space,
         task,
         folder: choice ? { kind: "grant", grant: choice.grant } : { kind: "new_folder" },
@@ -378,8 +389,11 @@
       error = result.reason;
       if (result.reason === "needs_trust" && override) override = { ...override, trusted: false };
     } else {
+      const session = result.value.session;
+      if (desk) await intent((client) => client.place(session, desk));
+      if (!live) return;
       admitted = true;
-      onstarted(result.value.session);
+      onstarted(session);
     }
   }
 

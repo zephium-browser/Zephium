@@ -12,6 +12,8 @@
   import type { MenuEntry } from "$shared/ui/Menu";
   import SearchField from "$shared/ui/SearchField";
   import { holdChromeModal } from "$domain/surface";
+  import { sessions } from "$domain/sessions";
+  import { tabs } from "$domain/tabs";
   import { deskLabel, desks, since, TITLE_BYTES, type DeskCard } from "$domain/desks";
   import { deskState, Overview } from "../lib/overview.svelte";
   import DeskMiniature from "./DeskMiniature.svelte";
@@ -27,6 +29,10 @@
     behind?: HTMLElement | null;
     onclose: () => void;
   } = $props();
+  const agentsOn = (desk: string) =>
+    sessions
+      .tiles(tabs.profile()?.id ?? "", desk)
+      .flatMap((tile) => (tile.desk === desk ? [tile.state] : []));
 
   let view = $state<FocusView>();
   const overview = new Overview(() => view?.close());
@@ -216,7 +222,7 @@
               }}
               onpointerenter={() => (overview.active = desk.id)}
             >
-              <DeskMiniature picture={overview.previews.get(desk.id)} />
+              <DeskMiniature picture={overview.previews.get(desk.id)} agents={agentsOn(desk.id)} />
               <div class="caption">
                 {#if overview.renaming === desk.id}<input
                     class="rename"

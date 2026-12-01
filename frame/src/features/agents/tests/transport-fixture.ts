@@ -31,6 +31,12 @@ export function transportFixture(overrides: Partial<AgentTransport>): AgentTrans
     resolveHandoff: unavailable,
     attach: unavailable,
     recover: unavailable,
+    place: unavailable,
+    leave: unavailable,
+    links: unavailable,
+    link: unavailable,
+    linkBack: unavailable,
+    unlink: unavailable,
     ...overrides,
   };
 }

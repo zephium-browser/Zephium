@@ -25,6 +25,7 @@
     top,
     bottom,
     camera = null,
+    extra = [],
   }: {
     stage: HomeSearchStage;
     children: Snippet<[readonly CanvasSearchGroup[], CanvasKeyboard, string | null]>;
@@ -34,6 +35,8 @@
     bottom: number;
     /** Where the canvas the groups are drawn on is seen from, once it has settled. */
     camera?: Viewport | null;
+    /** What else stands on the desk beside its moments, counted at its edges too. */
+    extra?: readonly CanvasSearchGroup[];
   } = $props();
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
@@ -255,12 +258,12 @@
 {@render children(groups, keyboard, laid.first)}
 <div class="edges" bind:this={host}>
   <EdgePills
-    {groups}
+    groups={extra.length ? [...groups, ...extra] : groups}
     {camera}
     {top}
     {bottom}
     onreveal={(group) => {
-      const stop = groups.find((one) => one.id === group)?.stops[0];
+      const stop = [...groups, ...extra].find((one) => one.id === group)?.stops[0];
       if (stop) focus(stop);
     }}
   />

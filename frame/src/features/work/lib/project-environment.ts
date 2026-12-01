@@ -307,7 +307,12 @@ function elementItems(
         status: area,
       };
     }
-    if (element.reference.kind === "search" || element.reference.kind === "desk_page") return [];
+    if (
+      element.reference.kind === "search" ||
+      element.reference.kind === "desk_page" ||
+      element.reference.kind === "session"
+    )
+      return [];
     const projection = objectives.get(element.reference.objective);
     // A search stage cites many pages; they appear together on one Sources card.
     if (element.reference.kind === "source") return [];
@@ -501,7 +506,10 @@ export function viewPlacements(
     });
   });
 }
-const relationLabels: Record<Exclude<CanvasLink["kind"], "thread" | "flow">, () => string> = {
+const relationLabels: Record<
+  Exclude<CanvasLink["kind"], "thread" | "flow" | "cable">,
+  () => string
+> = {
   dependency: m.work_env_relation_depends_on,
   reference: m.work_env_relation_uses,
   supports: m.work_env_relation_supports,

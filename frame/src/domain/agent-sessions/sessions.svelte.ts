@@ -1,7 +1,8 @@
 import { untrack } from "svelte";
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   AgentHandoffChipV1,
+  AgentLinkV1,
   AgentNeedV1,
   AgentSessionV1,
   AgentTileV1,
@@ -19,10 +20,15 @@ export type HandoffDraft =
 
 const empty: readonly AgentSessionV1[] = [];
 const noNeeds: readonly AgentNeedV1[] = [];
+const noLinks: readonly AgentLinkV1[] = [];
+const LINK_LIMIT = 16;
+const ID_CHARS = 128;
 let scope = $state.raw<AgentScope | null>(null);
 let rows = $state.raw<readonly AgentSessionV1[]>(empty);
 let asks = $state.raw<readonly AgentNeedV1[]>(noNeeds);
 let tiles = $state.raw<ReadonlyMap<string, AgentTileV1>>(new Map());
+let lines = $state.raw<ReadonlyMap<string, readonly AgentLinkV1[]>>(new Map());
+const linksAsked = new SvelteSet<string>();
 const seen = new SvelteMap<string, string>();
 const handoffs = new SvelteMap<string, HandoffDraft>();
 const handoffRequests = new SvelteMap<string, object>();
@@ -40,6 +46,8 @@ function connect(next: AgentScope | null) {
   rows = empty;
   asks = noNeeds;
   tiles = new Map();
+  lines = new Map();
+  linksAsked.clear();
   seen.clear();
   handoffs.clear();
   handoffRequests.clear();
@@ -58,6 +66,7 @@ function connect(next: AgentScope | null) {
       for (const id of handoffs.keys()) if (!current.has(id)) handoffs.delete(id);
       for (const id of seen.keys()) if (!current.has(id)) seen.delete(id);
       for (const id of handoffRequests.keys()) if (!current.has(id)) handoffRequests.delete(id);
+      for (const row of rows) if (row.home_desk) askLinks(row.home_desk, revision);
     },
     tiles(event) {
       if (revision !== generation) return;
@@ -73,9 +82,41 @@ function connect(next: AgentScope | null) {
     needs(event) {
       if (revision === generation && event.space === next.space) asks = event.items;
     },
+    links(event) {
+      if (revision !== generation || !validId(event.desk)) return;
+      linksAsked.add(event.desk);
+      putLinks(event.desk, event.links);
+    },
   });
   if (revision === generation) unsubscribe = stop;
   else stop();
+}
+
+const validId = (id: unknown): id is string =>
+  typeof id === "string" && id.length > 0 && id.length <= ID_CHARS;
+
+function putLinks(desk: string, list: readonly AgentLinkV1[]) {
+  const kept = (Array.isArray(list) ? list : [])
+    .filter(
+      (link) =>
+        link?.desk === desk &&
+        validId(link.id) &&
+        validId(link.from) &&
+        validId(link.to) &&
+        link.from !== link.to,
+    )
+    .slice(0, LINK_LIMIT);
+  lines = new Map([...lines, [desk, kept]]);
+}
+
+function askLinks(desk: string, revision: number) {
+  const client = transport;
+  if (!client || linksAsked.has(desk) || !validId(desk)) return;
+  linksAsked.add(desk);
+  void agentOutcome(() => client.links(desk)).then((result) => {
+    if (revision === generation && result.kind === "settled" && !lines.has(desk))
+      putLinks(desk, result.value);
+  });
 }
 
 export const agentSessions = {
@@ -112,6 +153,23 @@ export const agentSessions = {
   },
   areas(profile: string, space: string, desk: string) {
     return this.matches(profile, space) ? (deskAreas?.({ profile, space }, desk) ?? []) : [];
+  },
+  links(desk: string) {
+    return lines.get(desk) ?? noLinks;
+  },
+  /** A link native just answered with stands until its next event. */
+  linked(link: AgentLinkV1) {
+    const list = lines.get(link.desk);
+    if (!list) return;
+    putLinks(link.desk, [...list.filter((one) => one.id !== link.id), link]);
+  },
+  unlinked(desk: string, link: string) {
+    const list = lines.get(desk);
+    if (list)
+      putLinks(
+        desk,
+        list.filter((one) => one.id !== link),
+      );
   },
   bySpace(space: string) {
     return scope?.space === space ? rows : empty;

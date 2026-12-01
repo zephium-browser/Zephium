@@ -106,3 +106,19 @@ export function secondaryOption(kind: OptionKind) {
 export function fullAccess(mode: string) {
   return mode === "bypassPermissions" || mode === "danger-full-access" || mode === "full_access";
 }
+
+/** Why a line between two agents was refused, in the desk's words. */
+export function linkRefusal(reason: AgentRefusalV1) {
+  switch (reason) {
+    case "full":
+      return m.desk_link_full();
+    case "not_found":
+      return m.desk_link_gone();
+    case "busy":
+    case "unavailable":
+    case "admission_timeout":
+      return m.desk_link_busy();
+    default:
+      return m.desk_link_refused();
+  }
+}

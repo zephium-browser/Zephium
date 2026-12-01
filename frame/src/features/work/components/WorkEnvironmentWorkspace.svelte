@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, onMount, setContext } from "svelte";
+  import { untrack, onMount, setContext, tick } from "svelte";
   import type { CanvasKeyboard } from "$shared/canvas/host";
   import type { CanvasSearchGroup, Rect, Viewport } from "$shared/canvas";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
@@ -135,7 +135,25 @@
   import type { CanvasView, CanvasItem, CanvasPosition } from "../lib/canvas-model";
   import * as m from "$shared/i18n/messages";
   import type { DeskAgentNativeAskV1 } from "$shared/ipc/bindings";
-  import { sessions, type SessionStartAsk } from "$domain/sessions";
+  import {
+    sessions,
+    type SessionAgent,
+    type SessionInstalled,
+    type SessionStartAsk,
+  } from "$domain/sessions";
+  import { desks } from "$domain/desks";
+  import { elbow, roundedPath, type Point } from "$shared/canvas";
+  import AgentCard from "./agents/AgentCard.svelte";
+  import {
+    AGENT_CARD,
+    agentCardId,
+    agentName,
+    agentOfCard,
+    agentRound,
+    arrowAt,
+    cableLinks,
+    landing,
+  } from "../lib/desk-agents";
   let {
     session,
     startAgent = false,
@@ -156,6 +174,7 @@
     onenteragent,
     oncomposer,
     onfocusstop,
+    onagents,
     oncanvasready,
     onviewport,
     onviewrest,
@@ -187,6 +206,8 @@
     onenteragent?: () => void;
     oncomposer?: (composer: DeskComposer | null) => void;
     onfocusstop?: (focus: (id: string) => void) => void;
+    /** The agents standing on this desk, as the desk around it counts them. */
+    onagents?: (groups: readonly CanvasSearchGroup[]) => void;
     oncanvasready?: (enter: () => void) => void;
     onviewport?: (view: Viewport, local: boolean) => void;
     onviewrest?: (view: Viewport) => void;
@@ -837,7 +858,7 @@
     }
   }
   /** The bar's one open panel: a tool's, or the field's own attach. */
-  let panel = $state<"tabs" | "media" | "attach" | "add" | "connect" | null>(null);
+  let panel = $state<"tabs" | "media" | "attach" | "add" | null>(null);
   /** What the Add tool shows: the kinds to add, or the attach panel at a link or an image. */
   let addView = $state<"kinds" | "attach">("kinds");
   setContext(canvasOpenTasks, () => toolHost.open("tasks"));
@@ -934,6 +955,304 @@
   }
   const snapshot = $derived(session.snapshot);
   provideLeadLook(() => session.snapshot?.id);
+
+  /** The coding agents that live on this desk, each a card where native keeps its place. */
+  const placements = $derived(session.desk ? desks.placements(session.desk) : null);
+  const deskTiles = $derived(
+    session.desk && aiEnabled
+      ? sessions.tiles(session.profile, session.desk).filter((tile) => tile.desk === session.desk)
+      : [],
+  );
+  const tileOf = $derived(new Map(deskTiles.map((tile) => [tile.id, tile])));
+  const deskLinks = $derived(
+    session.desk ? (sessions.source?.links?.(session.profile, session.desk) ?? []) : [],
+  );
+  /** Where a newcomer stands while native takes the place it was given. */
+  const landed = new SvelteMap<string, Point>();
+  const agentGroups = $derived<CanvasSearchGroup[]>(
+    deskTiles.flatMap((tile) => {
+      const at = placements?.position({ session: tile.id }) ?? landed.get(tile.id);
+      if (!at) return [];
+      const id = agentCardId(tile.id);
+      const box = { x: at.x, y: at.y, ...AGENT_CARD };
+      return [
+        {
+          id,
+          label: tile.title,
+          box,
+          head: box,
+          stops: [id],
+          draggable: !connecting,
+          ends: true,
+          draw: agentCard,
+          place: async (x, y) =>
+            !!placements?.place([
+              { thing: { session: tile.id }, x: Math.round(x), y: Math.round(y) },
+            ]),
+          tidy: async () => false,
+        },
+      ];
+    }),
+  );
+  const deskGroups = $derived([...groups, ...agentGroups]);
+  $effect(() => onagents?.(agentGroups));
+  const shownAgents = $derived(
+    new Set(agentGroups.flatMap((group) => agentOfCard(group.id) ?? [])),
+  );
+  const nameOf = (id: string) => {
+    const tile = tileOf.get(id);
+    return tile ? tile.title || agentName(tile.agent) : "";
+  };
+  // A newcomer lands in free room in view, once native has said where the others stand.
+  $effect(() => {
+    const list = deskTiles;
+    const model = placements;
+    if (!model?.ready || !snapshot) return;
+    untrack(() => {
+      const fresh = list.filter(
+        (tile) => !model.position({ session: tile.id }) && !landed.has(tile.id),
+      );
+      const near = fresh.length ? placingCentre() : null;
+      if (!near) return;
+      const room = [...taken(null), ...Object.values(searchRects)];
+      const changes = fresh.map((tile) => {
+        const spot = landing(near, room);
+        landed.set(tile.id, spot);
+        room.push({ ...spot, ...AGENT_CARD });
+        return { thing: { session: tile.id }, ...spot };
+      });
+      model.place(changes);
+    });
+  });
+  // One the person just started here is framed once, as it lands.
+  let arriving = $state<string | null>(null);
+  $effect(() => {
+    const id = arriving;
+    const canvas = canvasRef;
+    if (!id || !canvas || !agentGroups.some((group) => group.id === agentCardId(id))) return;
+    arriving = null;
+    untrack(() => canvas.revealSearch(agentCardId(id)));
+  });
+  /** How long each agent has been at it reads to the minute, and only while one works. */
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!deskTiles.some((tile) => tile.state === "working" || tile.state === "starting")) return;
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(timer);
+  });
+  function openAgent(id: string) {
+    if (pane) closePane();
+    if (takeover) endTakeover(true);
+    lifted = null;
+    panel = null;
+    connecting = false;
+    sessions.source?.seen(id);
+    agentSheet = { session: id };
+  }
+  function spawn(agent: SessionAgent | null, mode: "new" | "continue") {
+    if (!sessions.source || !aiEnabled) return;
+    panel = null;
+    startAsk = agent ? { agent } : {};
+    startMode = mode;
+    agentSheet = "start";
+  }
+  let installed = $state.raw<readonly SessionInstalled[] | null>(null);
+  $effect(() => {
+    if (panel !== "add" || installed || !aiEnabled || !session.desk) return;
+    const source = sessions.source;
+    if (!source?.installed) return;
+    void source.installed(session.profile, session.space).then((list) => (installed = list));
+  });
+
+  /** Connect: a line drawn from one agent to another hands the first one's work to the second. */
+  let connecting = $state(false);
+  /** The agent the keyboard picked to draw from, in Connect. */
+  let picked = $state<string | null>(null);
+  let drawing = $state.raw<{
+    from: string;
+    start: Point;
+    end: Point;
+    over: string | null;
+  } | null>(null);
+  let selectedCable = $state<string | null>(null);
+  let linkNote = $state.raw<{ text: string; x: number; y: number } | null>(null);
+  let linkNoteTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(linkNoteTimer));
+  function toggleConnect(on = !connecting) {
+    connecting = on && !!session.desk && !!sessions.source?.link;
+    picked = null;
+    if (connecting) panel = null;
+  }
+  const cables = $derived(
+    cableLinks(deskLinks, shownAgents, (link) => ({
+      link,
+      from: nameOf(link.from),
+      to: nameOf(link.to),
+      selected: selectedCable === link.id,
+      onselect: () => (selectedCable = link.id),
+      onback: (back) => void setBack(link.id, back),
+      onremove: () => void unlink(link.id),
+    })),
+  );
+  /** Why a line could not change, said beside the line itself. */
+  function noteLine(id: string, text: string) {
+    const box = cardHost
+      ?.querySelector(`[data-cable="${CSS.escape(id)}"]`)
+      ?.getBoundingClientRect();
+    noteAt(
+      text,
+      (box && local(box.left + box.width / 2, box.top + box.height / 2)) ?? { x: 24, y: 24 },
+    );
+  }
+  function noteAt(text: string, at: Point) {
+    linkNote = { text, ...at };
+    clearTimeout(linkNoteTimer);
+    linkNoteTimer = setTimeout(() => (linkNote = null), 4000);
+  }
+  async function link(from: string, to: string, at: Point) {
+    const desk = session.desk;
+    const source = sessions.source;
+    if (!desk || !source?.link || from === to) return;
+    if (
+      deskLinks.some(
+        (one) => (one.from === from && one.to === to) || (one.from === to && one.to === from),
+      )
+    )
+      return noteAt(m.desk_link_joined(), at);
+    const refused = await source.link(desk, from, to);
+    if (refused) noteAt(refused, at);
+  }
+  async function setBack(id: string, back: boolean) {
+    const refused = (await sessions.source?.linkBack?.(id, back)) ?? null;
+    if (refused) noteLine(id, refused);
+  }
+  async function unlink(id: string) {
+    if (selectedCable === id) selectedCable = null;
+    const refused = (await sessions.source?.unlink?.(id)) ?? null;
+    if (refused) noteLine(id, refused);
+  }
+  /** Off this desk, where native says so; the agent keeps working. */
+  async function leaveDesk(id: string) {
+    if (await sessions.source?.leave?.(id)) return;
+    const box = cardHost
+      ?.querySelector(`[data-agent-card="${CSS.escape(id)}"]`)
+      ?.getBoundingClientRect();
+    noteAt(m.desk_agent_leave_failed(), (box && local(box.left, box.top)) ?? { x: 24, y: 24 });
+  }
+  /** Where a pointer is, in the desk's own box. */
+  function local(x: number, y: number): Point | null {
+    const box = cardHost?.getBoundingClientRect();
+    return box ? { x: x - box.left, y: y - box.top } : null;
+  }
+  function cardAt(x: number, y: number) {
+    const element = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-agent-card]");
+    return element
+      ? { id: element.dataset.agentCard ?? "", box: element.getBoundingClientRect() }
+      : null;
+  }
+  function beginConnect(from: string, event: PointerEvent) {
+    if (!session.desk || !sessions.source?.link || drawing) return;
+    const card = (event.currentTarget as HTMLElement).closest<HTMLElement>("[data-agent-card]");
+    const box = card?.getBoundingClientRect();
+    const start = box && local(box.right, box.top + box.height / 2);
+    const end = local(event.clientX, event.clientY);
+    if (!start || !end) return;
+    event.preventDefault();
+    selectedCable = null;
+    drawing = { from, start, end, over: null };
+    const life = new AbortController();
+    const finish = (land: boolean) => {
+      life.abort();
+      const line = drawing;
+      drawing = null;
+      if (land && line?.over) void link(from, line.over, line.end);
+    };
+    window.addEventListener(
+      "pointermove",
+      (move) => {
+        const target = cardAt(move.clientX, move.clientY);
+        const over = target && target.id !== from ? target : null;
+        const end = over
+          ? local(over.box.left, over.box.top + over.box.height / 2)
+          : local(move.clientX, move.clientY);
+        if (end && drawing) drawing = { ...drawing, end, over: over?.id ?? null };
+      },
+      { signal: life.signal },
+    );
+    window.addEventListener("pointerup", () => finish(true), { signal: life.signal });
+    window.addEventListener("pointercancel", () => finish(false), { signal: life.signal });
+    window.addEventListener(
+      "keydown",
+      (key) => {
+        if (key.key !== "Escape") return;
+        key.preventDefault();
+        key.stopPropagation();
+        finish(false);
+      },
+      { signal: life.signal, capture: true },
+    );
+  }
+  function activateAgent(id: string) {
+    if (!connecting) return openAgent(id);
+    if (!picked || picked === id) {
+      picked = picked === id ? null : id;
+      return;
+    }
+    const from = picked;
+    picked = null;
+    const box = cardHost
+      ?.querySelector<HTMLElement>(`[data-agent-card="${CSS.escape(id)}"]`)
+      ?.getBoundingClientRect();
+    void link(from, id, (box && local(box.left, box.top)) ?? { x: 0, y: 0 });
+  }
+  /** The desk's keyboard walks its agents too: arrows reach them, Enter opens one. */
+  const deskKeyboard = $derived.by((): CanvasKeyboard | undefined => {
+    const base = keyboard;
+    if (!base && !agentGroups.length) return undefined;
+    return {
+      label: base?.label ?? m.desk_name(),
+      ...(base?.role ? { role: base.role } : {}),
+      get inset() {
+        return base?.inset ?? { top: insetTop, bottom: dockHeight };
+      },
+      stops: () => [
+        ...(base?.stops() ?? []),
+        ...agentGroups.map((group) => ({ id: group.id, rect: group.box })),
+      ],
+      onkey: (id, direction) => (agentOfCard(id) ? false : (base?.onkey?.(id, direction) ?? false)),
+      onmove: (id) => {
+        if (!agentOfCard(id)) base?.onmove?.(id);
+      },
+      onactivate: (id) => {
+        const agent = agentOfCard(id);
+        if (agent) activateAgent(agent);
+        else base?.onactivate?.(id);
+      },
+      onleave: () => {
+        if (connecting) toggleConnect(false);
+        else base?.onleave?.();
+      },
+    };
+  });
+  function agentKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || agentSheet || lifted || pane || takeover) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (target?.closest(TYPED)) return;
+    if (event.key === "Escape" && (selectedCable || connecting)) {
+      event.preventDefault();
+      if (selectedCable) selectedCable = null;
+      else toggleConnect(false);
+    } else if ((event.key === "Backspace" || event.key === "Delete") && selectedCable) {
+      event.preventDefault();
+      void unlink(selectedCable);
+    }
+  }
+  function letGoOfCable(event: PointerEvent) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (selectedCable && !target?.closest("[data-cable], .cable-label, [role='menu']"))
+      selectedCable = null;
+  }
   // A resource that is neither a note nor a file is one of the person's objects: read it.
   $effect(() => {
     const current = snapshot;
@@ -950,7 +1269,7 @@
     );
   });
   const searchItems = $derived<CanvasItem[]>(
-    groups.map((search) => ({
+    deskGroups.map((search) => ({
       id: search.id,
       title: search.label,
       kind: m.search_web(),
@@ -1053,14 +1372,14 @@
       saved,
       view,
       baseItems,
-      groups,
+      deskGroups,
       element && at && { id: element.id, at: at.at },
       (id) => measured.get(measureKey(id, 0, false)),
     );
   });
   const searchRects = $derived(
     Object.fromEntries(
-      groups.map((group) => [
+      deskGroups.map((group) => [
         group.id,
         { ...group.box, ...(session.desk ? ownView?.positions[group.id] : undefined) },
       ]),
@@ -1358,7 +1677,11 @@
     ...environmentSources(stages),
     ...agents.items,
   ]);
-  const links = $derived([...(snapshot ? environmentLinks(snapshot) : []), ...requests.links]);
+  const links = $derived([
+    ...(snapshot ? environmentLinks(snapshot) : []),
+    ...requests.links,
+    ...cables,
+  ]);
   const organizing = new SvelteSet<string>();
   /** A run whose placing was refused, by the revision it was refused at: tried again only after a change. */
   const stalled: Record<string, string> = {};
@@ -1609,6 +1932,7 @@
   }
   let agentSheet = $state<"start" | { session: string } | null>(null);
   let startAsk = $state.raw<SessionStartAsk>({});
+  let startMode = $state<"new" | "continue">("new");
   const loadSessionStart = () => sessions.source!.loadStart();
   const loadSessionView = () => sessions.source!.loadView();
   $effect(() => {
@@ -1617,6 +1941,7 @@
       const asked = startAgent;
       untrack(() => {
         startAsk = typeof asked === "object" ? asked : {};
+        startMode = "new";
         if (pane) closePane();
         if (takeover) endTakeover(true);
         lifted = null;
@@ -2315,7 +2640,7 @@
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
     else if (key === "n") void createBlock("note");
     else if (key === "a") openPanel("add", true);
-    else if (key === "c") openPanel("connect", true);
+    else if (key === "c") toggleConnect();
     else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
     else return;
     event.preventDefault();
@@ -2677,7 +3002,7 @@
   });
   let searchSelection = $state<string[]>([]);
   async function placeSearch(id: string, position: CanvasPosition) {
-    const group = groups.find((entry) => entry.id === id);
+    const group = deskGroups.find((entry) => entry.id === id);
     if (!group || !(await session.flushView()) || !inScope()) return;
     await group.place(position.x, position.y);
     if (inScope()) await session.refresh();
@@ -2774,19 +3099,19 @@
     onopenchange={(open) => openPanel("add", open)}
     >{#snippet content()}{#if addView === "attach"}{@render attachPanel()}{:else}<AddPanel
           {busy}
+          agents={session.desk && aiEnabled && sessions.source ? installed : undefined}
           onpick={add}
+          onagent={(agent) => spawn(agent, agent ? "new" : "continue")}
         />{/if}{/snippet}</BarTool
   >
   <BarTool
     icon={FlowConnectionIcon}
     label={m.work_tool_connect()}
     keys={["C"]}
-    disabled={!snapshot}
-    menu
-    open={panel === "connect"}
-    onopenchange={(open) => openPanel("connect", open)}
-    >{#snippet content()}<p class="soon">{m.work_connect_soon()}</p>{/snippet}</BarTool
-  >
+    disabled={!snapshot || !session.desk || !aiEnabled}
+    pressed={connecting}
+    onclick={() => toggleConnect()}
+  />
   <span class="tool-rule" aria-hidden="true"></span>
   <BarTool
     icon={MinusSignIcon}
@@ -2808,6 +3133,22 @@
     disabled={!snapshot}
     onclick={() => canvasRef?.zoom(1)}
   />
+{/snippet}
+{#snippet agentCard(id: string)}
+  {@const session = agentOfCard(id)}
+  {@const tile = session ? tileOf.get(session) : undefined}
+  {#if tile}<AgentCard
+      {id}
+      {tile}
+      {now}
+      round={agentRound(tile, deskLinks)}
+      {connecting}
+      source={drawing?.from === tile.id || picked === tile.id}
+      target={drawing?.over === tile.id}
+      onopen={() => activateAgent(tile.id)}
+      onconnect={(event) => beginConnect(tile.id, event)}
+      onleave={() => void leaveDesk(tile.id)}
+    />{/if}
 {/snippet}
 {#snippet barAttach()}<BarTool
     icon={PlusSignIcon}
@@ -2905,8 +3246,14 @@
 {/snippet}
 <svelte:window
   onbeforeunload={abandonTakeover}
-  onkeydown={toolKeys}
-  onpointerdowncapture={claimKeys}
+  onkeydown={(event) => {
+    agentKeys(event);
+    toolKeys(event);
+  }}
+  onpointerdowncapture={(event) => {
+    claimKeys(event);
+    letGoOfCable(event);
+  }}
   onfocusin={claimKeys}
   onblur={() => (keysOwned = false)}
 />
@@ -2955,7 +3302,7 @@
                 void commands.faviconProbe(session.profile, [origin]).catch(() => false)}
               fitBottomInset={dockHeight}
               fitTopInset={insetTop}
-              {keyboard}
+              keyboard={deskKeyboard}
               onsearchmove={(id: string, position: CanvasPosition) =>
                 void placeSearch(id, position)}
               deskFrame
@@ -3046,6 +3393,32 @@
       {/key}{:else}<div class="welcome">
         <p>{session.loading ? m.surface_loading() : m.work_env_preparing()}</p>
       </div>{/if}
+    {#if drawing}
+      <svg class="drawing" aria-hidden="true"
+        ><path d={roundedPath(elbow(drawing.start, drawing.end))} /><path
+          d={arrowAt(elbow(drawing.start, drawing.end))}
+        /></svg
+      >
+    {/if}
+    {#if linkNote}<p
+        class="link-note"
+        role="status"
+        style:inset-inline-start={`${linkNote.x}px`}
+        style:inset-block-start={`${linkNote.y}px`}
+      >
+        {linkNote.text}
+      </p>{/if}
+    {#if connecting}<p
+        class="connect-hint"
+        role="status"
+        style:inset-block-end={`${dockHeight + 12}px`}
+      >
+        {picked
+          ? m.desk_connect_pick({ name: nameOf(picked) })
+          : agentGroups.length < 2
+            ? m.desk_connect_need_two()
+            : m.desk_connect_hint()}
+      </p>{/if}
     <div class="canvas-top" style:inset-block-start={`${insetTop}px`}>
       <span class="canvas-top-gap"></span>
       {#if putClear && !troubled}<div class="status" role="status">
@@ -3083,9 +3456,13 @@
           area={null}
           agent={startAsk.agent}
           text={startAsk.text}
-          mode="new"
+          mode={startMode}
+          desk={session.desk}
           onclose={() => (agentSheet = null)}
-          onstarted={(id) => (agentSheet = { session: id })}
+          onstarted={(id) => {
+            arriving = id;
+            agentSheet = { session: id };
+          }}
         />{/snippet}
     </LazyView>
   {:else if agentSheet && agentSheet !== "start" && sessions.source && cardBounds}
@@ -3095,11 +3472,20 @@
       bounds={cardBounds}
       behind={cardHost}
       kind="agent-session"
+      source={shownAgents.has(id) ? agentCardId(id) : null}
       preferred={{ width: 1040, height: cardBounds.height - insetTop - 24 }}
       hug={false}
       flush
       title={m.agent_working_title()}
-      onclose={() => (agentSheet = null)}
+      onclose={() => {
+        agentSheet = null;
+        // Back on the desk, the keys stand on the card the view folded into.
+        void tick().then(() =>
+          cardHost
+            ?.querySelector<HTMLElement>(`[data-canvas-stop="${CSS.escape(agentCardId(id))}"]`)
+            ?.focus({ preventScroll: true }),
+        );
+      }}
     >
       <LazyView
         loader={loadSessionView}
@@ -3469,7 +3855,7 @@
         />{/snippet}</LazyView
     >
   {/if}
-  <div class="bar-dock" data-desk-foot bind:clientHeight={dockHeight}>
+  <div class="bar-dock" data-desk-foot data-focus-clear bind:clientHeight={dockHeight}>
     {#if blockSaveFailed || owned.failed}<p role="alert">{m.resource_conflict()}</p>{/if}
     {#if session.composerFailure}
       <div role="alert">
@@ -3589,13 +3975,65 @@
       translate var(--motion-base) var(--ease-out) 450ms;
   }
 
-  .soon {
-    max-inline-size: 220px;
+  .drawing {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .drawing path {
+    fill: none;
+    stroke: var(--color-text);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0.55;
+  }
+
+  .link-note {
+    position: absolute;
+    z-index: 6;
+    max-inline-size: 260px;
     margin: 0;
-    padding: 6px 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-control);
+    background: var(--home-object);
+    box-shadow: var(--shadow-raised);
+    color: var(--color-muted);
+    font-size: var(--text-label);
+    line-height: 16px;
+    translate: 12px -50%;
+    pointer-events: none;
+    animation: note-in var(--motion-base) var(--ease-out) both;
+  }
+
+  @keyframes note-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  .connect-hint {
+    position: absolute;
+    inset-inline-start: 50%;
+    z-index: 5;
+    max-inline-size: calc(100% - 32px);
+    margin: 0;
+    padding: 5px 12px;
+    border-radius: var(--radius-capsule);
+    background: var(--home-object);
+    box-shadow: var(--shadow-raised);
     color: var(--color-label-secondary);
     font-size: var(--text-label);
-    text-wrap: pretty;
+    line-height: 16px;
+    white-space: nowrap;
+    translate: -50% 0;
+    pointer-events: none;
+    animation: note-in var(--motion-base) var(--ease-out) both;
   }
 
   @media (prefers-reduced-motion: reduce) {

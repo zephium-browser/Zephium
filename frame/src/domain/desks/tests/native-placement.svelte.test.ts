@@ -27,6 +27,7 @@ const contents = (
   contents: {
     id: desk,
     view_revision,
+    sessions: [],
     searches: [],
     pages: [],
     requests: [],
