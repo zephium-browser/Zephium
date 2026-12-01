@@ -8,6 +8,7 @@ import type {
   WorkEnvironmentSummary,
   WorkFailureV1,
   HeldDeskV1,
+  ThreadView,
 } from "$shared/ipc/bindings";
 
 const MINUTE = 60_000;
@@ -21,6 +22,8 @@ type Seed = {
   pages?: number;
   unreadable?: number;
   ago: number;
+  /** Sites its threads opened, drawn in its picture when threads are on. */
+  hosts?: string[];
 };
 
 export const SIX: readonly Seed[] = [
@@ -74,6 +77,8 @@ export type DeskScene = {
 };
 
 const id = (at: number) => `01JDESK${String(at).padStart(19, "0")}`;
+/** Each scene's threads carry their own ids, as moments never repeat in one profile. */
+let scenes = 0;
 
 function put(
   canvas: DeskCanvas_Serialize,
@@ -105,7 +110,7 @@ function put(
 export function deskScene(
   seeds: readonly Seed[] = SIX,
   held: readonly Omit<HeldDeskV1, "confirmation">[] = HELD,
-  options: { now?: number; delay?: number; space?: string } = {},
+  options: { now?: number; delay?: number; space?: string; threads?: boolean } = {},
 ): DeskScene {
   const now = options.now ?? Date.now();
   const space = options.space ?? "space";
@@ -132,6 +137,51 @@ export function deskScene(
     };
   };
   let desks = seeds.map(summary);
+  const threads = new Map<string, ThreadView[]>();
+  const serial = ++scenes;
+  if (options.threads)
+    seeds.forEach((seed, index) => {
+      const desk = desks[index]!;
+      const at = now - seed.ago;
+      threads.set(
+        desk.id,
+        (seed.requests ?? []).map((query, order) => ({
+          id: `thread-${serial}-${index}-${order}`,
+          title: query,
+          created: at - (order + 1) * HOUR,
+          updated: at - order * HOUR,
+          moments: [
+            {
+              id: `moment-${serial}-${index}-${order}`,
+              kind: "search",
+              query,
+              engine: null,
+              agent: null,
+              at: at - order * HOUR,
+              map_ref: `map-${index}-${order}`,
+              result_ref: null,
+              source_moment: null,
+              pages: (seed.hosts ?? []).slice(order, order + 3).map((host, page) => ({
+                id: `page-${index}-${order}-${page}`,
+                title: host,
+                host,
+                frame_ref: null,
+                scroll: 0,
+                opened_at: at,
+                pinned: false,
+              })),
+              contacted_hosts: 0,
+            },
+          ],
+        })),
+      );
+    });
+  const active = (desk: string) =>
+    desks.find((one) => one.id === desk && one.lifecycle === "active") ?? null;
+  const touch = (desk: string) =>
+    (desks = desks.map((one) =>
+      one.id === desk ? { ...bump(one), touched_ms: String(Date.now()) } : one,
+    ));
   let selected: string | null = desks[0]?.id ?? null;
   let aside = held.map((one) => ({ ...one, confirmation: "1" }));
   const refusals = new Map<Step, WorkFailureV1>();
@@ -226,8 +276,9 @@ export function deskScene(
         const desk = desks.find((one) => one.id === intent.id);
         if (!desk) return { kind: "error", error: "not_found" };
         selected = desk.id;
+        // Opening an archived desk brings it back, as native does.
         desks = desks.map((one) =>
-          one.id === desk.id ? { ...one, opened_ms: String(Date.now()) } : one,
+          one.id === desk.id ? { ...one, lifecycle: "active", opened_ms: String(Date.now()) } : one,
         );
         return { kind: "selected", id: desk.id };
       }
@@ -282,7 +333,74 @@ export function deskScene(
         desks = [...desks, { ...desk, id: one.id, space: intent.space }];
         return { kind: "applied" };
       }
-      case "desk_threads":
+      case "desk_threads": {
+        const list = threads.get(intent.desk);
+        if (!list) return { kind: "error", error: "not_found" };
+        return {
+          kind: "threads",
+          view: {
+            profile: "profile",
+            desk: intent.desk,
+            threads: list.slice(0, intent.limit),
+            next: null,
+            pin_limit: 8,
+          },
+        };
+      }
+      case "archive": {
+        const desk = desks.find((one) => one.id === intent.id);
+        if (!desk) return { kind: "error", error: "not_found" };
+        desks = desks.map((one) =>
+          one.id === desk.id ? { ...bump(one), lifecycle: "archived" } : one,
+        );
+        if (selected === desk.id) selected = null;
+        return { kind: "applied" };
+      }
+      case "restore": {
+        const desk = desks.find((one) => one.id === intent.id);
+        if (!desk) return { kind: "error", error: "not_found" };
+        desks = desks.map((one) =>
+          one.id === desk.id ? { ...bump(one), lifecycle: "active" } : one,
+        );
+        return { kind: "applied" };
+      }
+      case "move":
+      case "merge": {
+        if (!active(intent.from)) return { kind: "error", error: "not_found" };
+        let to: string;
+        if (intent.kind === "move" && intent.to.kind === "new") {
+          const desk = summary({ title: intent.to.title, ago: 0 });
+          desks = [desk, ...desks];
+          to = desk.id;
+        } else {
+          to = intent.kind === "merge" ? intent.into : (intent.to as { id: string }).id;
+          if (to === intent.from) return { kind: "error", error: "invalid" };
+          if (!desks.some((one) => one.id === to)) return { kind: "error", error: "not_found" };
+          if (!active(to)) return { kind: "error", error: "conflict" };
+        }
+        const source = threads.get(intent.from) ?? [];
+        const wanted = (thread: ThreadView) =>
+          intent.kind === "merge" ||
+          intent.items.some(
+            (item) =>
+              (item.kind === "thread" && item.thread === thread.id) ||
+              (item.kind === "moment" && thread.moments.some((one) => one.id === item.moment)),
+          );
+        threads.set(
+          intent.from,
+          source.filter((thread) => !wanted(thread)),
+        );
+        threads.set(to, [...(threads.get(to) ?? []), ...source.filter(wanted)]);
+        touch(intent.from);
+        touch(to);
+        if (intent.kind === "merge") {
+          desks = desks.map((one) =>
+            one.id === intent.from ? { ...one, lifecycle: "archived" } : one,
+          );
+          if (selected === intent.from) selected = to;
+        }
+        return { kind: "moved", to, replayed: false };
+      }
       case "moment_ledger":
       case "thread_move_moment":
       case "thread_split":

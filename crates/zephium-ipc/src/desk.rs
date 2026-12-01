@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use zephium_core::ids::ResourceId;
 use zephium_core::work::desk::{
-    DeskCanvas, DeskPlacementChange, DeskPoint, DeskThingKind, DeskThingRef,
+    DeskCanvas, DeskDestination, DeskMoveItem, DeskPlacementChange, DeskPoint, DeskThingKind,
+    DeskThingRef,
 };
 use zephium_core::work::environment::WorkEnvironmentSummary;
 use zephium_core::work::{
@@ -111,6 +112,24 @@ pub enum DeskIntentV1 {
         desk: WorkEnvironmentId,
         page: DeskPageId,
     },
+    Move {
+        command: WorkCommandId,
+        from: WorkEnvironmentId,
+        to: DeskDestination,
+        items: Vec<DeskMoveItem>,
+    },
+    Merge {
+        command: WorkCommandId,
+        from: WorkEnvironmentId,
+        into: WorkEnvironmentId,
+    },
+    Archive {
+        command: WorkCommandId,
+        id: WorkEnvironmentId,
+    },
+    Restore {
+        id: WorkEnvironmentId,
+    },
 }
 
 #[derive(Clone, Serialize, Type)]
@@ -157,6 +176,10 @@ pub enum DeskResponseV1 {
     },
     CanvasApplied {
         view_revision: WorkRevision,
+        replayed: bool,
+    },
+    Moved {
+        to: WorkEnvironmentId,
         replayed: bool,
     },
     Applied,

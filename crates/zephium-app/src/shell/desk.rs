@@ -1383,7 +1383,134 @@ impl Shell {
             Intent::PageRestore { desk, page } | Intent::OpenPage { desk, page } => {
                 self.desk_open_page(profile, space, desk, page)
             }
+            Intent::Move {
+                command,
+                from,
+                to,
+                items,
+            } => {
+                zephium_core::work::desk::validate_desk_move(from, &to, &items)?;
+                self.desk_check_space(profile, space, from)?;
+                if let zephium_core::work::desk::DeskDestination::Desk { id } = &to {
+                    self.desk_check_space(profile, space, *id)?;
+                }
+                let call = DeskCall::Move {
+                    command,
+                    space,
+                    from,
+                    to,
+                    items,
+                };
+                self.desk_moved(profile, space, from, call, false)
+            }
+            Intent::Merge {
+                command,
+                from,
+                into,
+            } => {
+                if from == into {
+                    return Err(WorkError::Invalid);
+                }
+                self.desk_check_space(profile, space, from)?;
+                self.desk_check_space(profile, space, into)?;
+                let call = DeskCall::Merge {
+                    command,
+                    space,
+                    from,
+                    into,
+                };
+                self.desk_moved(profile, space, from, call, true)
+            }
+            Intent::Archive { command, id } => {
+                self.desk_check_space(profile, space, id)?;
+                let front = self.selected_desk(profile, space) == Some(id);
+                self.desk_call(profile, DeskCall::Archive { command, space, id })?;
+                if front {
+                    let _ = self.desk_set_selection(None);
+                }
+                self.desk_reconcile(profile);
+                self.home_changed(profile, space);
+                self.project_items();
+                Ok(Response::Applied)
+            }
+            Intent::Restore { id } => {
+                let WorkEnvironmentReply::Snapshot { snapshot } =
+                    self.desk_environment(profile, WorkEnvironmentCall::Read { id })?
+                else {
+                    return Err(WorkError::NotFound);
+                };
+                if snapshot.space != space {
+                    return Err(WorkError::NotFound);
+                }
+                if snapshot.lifecycle == zephium_core::work::WorkLifecycle::Archived {
+                    let WorkEnvironmentReply::Applied { .. } = self.desk_environment(
+                        profile,
+                        WorkEnvironmentCall::Command {
+                            command: WorkCommandId::generate(),
+                            intent: WorkEnvironmentIntent::Edit {
+                                id,
+                                expected: snapshot.revision,
+                                edit: WorkEnvironmentEdit::SetLifecycle {
+                                    lifecycle: zephium_core::work::WorkLifecycle::Active,
+                                },
+                            },
+                        },
+                    )?
+                    else {
+                        return Err(WorkError::Unavailable);
+                    };
+                }
+                self.desk_reconcile(profile);
+                self.project_items();
+                Ok(Response::Applied)
+            }
         }
+    }
+
+    /// Native moved things between desks: live tabs follow their pages, and a
+    /// desk in front is drawn again from what the store now holds.
+    fn desk_moved(
+        &mut self,
+        profile: ProfileId,
+        space: SpaceId,
+        from: WorkEnvironmentId,
+        call: DeskCall,
+        merge: bool,
+    ) -> Result<DeskResponseV1, WorkError> {
+        let DeskReply::Moved(moved) = self.desk_call(profile, call)? else {
+            return Err(WorkError::Unavailable);
+        };
+        let to = moved.to.ok_or(WorkError::Unavailable)?;
+        for (tab, page) in &moved.tabs {
+            let Some(mut binding) = self
+                .items
+                .tab(*tab)
+                .and_then(|t| t.desk.as_deref().copied())
+            else {
+                continue;
+            };
+            if binding.desk == from && binding.page == *page {
+                binding.desk = to;
+                self.items.set_tab_desk(*tab, Some(binding));
+                self.home.origins.remove(tab);
+            }
+        }
+        let front = self.selected_desk(profile, space);
+        if merge && front == Some(from) {
+            self.desk_select(profile, space, to)?;
+            self.desk_front(profile, space);
+        } else if front.is_some_and(|desk| desk == from || desk == to) {
+            let _ = self.desk_set_selection(None);
+            let _ = self.desk_set_selection(front.map(|desk| (profile, space, desk)));
+        }
+        self.desk_reconcile(profile);
+        self.schedule_persist();
+        self.home_changed(profile, space);
+        self.project_items();
+        Ok(DeskResponseV1::Moved {
+            to,
+            replayed: moved.replayed,
+        })
     }
 
     pub(super) fn record_moment_contact(

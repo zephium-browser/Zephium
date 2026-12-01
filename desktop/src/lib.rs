@@ -4376,7 +4376,12 @@ fn execute_command_or(
     {
         return rejected_operation();
     }
-    if matches!(id, "desk.switch" | "desk.new" | "desk.agent.start") {
+    // The frame holds the order the left side draws, so it picks the desk a digit names.
+    if matches!(id, "desk.switch" | "desk.new" | "desk.agent.start")
+        || id.strip_prefix("desk.select.").is_some_and(|digit| {
+            matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+        })
+    {
         return if mini::focused(app).is_none()
             && try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id)
         {

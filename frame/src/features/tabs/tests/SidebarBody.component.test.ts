@@ -178,20 +178,21 @@ test("the arrows walk the rows: the desks, then their pages", async () => {
   expect(document.activeElement?.textContent).toContain("Weather");
 });
 
-test("Tab walks the area row, the desk in front and its options, then its pages", async () => {
+test("Tab walks the area row, the desks heading, the desk in front and its options, then its pages", async () => {
   await mount();
   await expect
     .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
     .toBeVisible();
   page.getByRole("button", { name: "Areas: Personal" }).element().focus();
   const reached: string[] = [];
-  for (let step = 0; step < 6; step++) {
+  for (let step = 0; step < 7; step++) {
     await userEvent.keyboard(IS_MAC ? "{Alt>}{Tab}{/Alt}" : "{Tab}");
     const focused = document.activeElement;
     reached.push(focused?.getAttribute("aria-label") ?? focused?.textContent?.trim() ?? "");
   }
   // The count is a pointer's way in; the arrows fold from the row itself.
   expect(reached).toEqual([
+    "Desks",
     "New desk",
     "Lisbon",
     "Options for Lisbon",

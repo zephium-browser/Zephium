@@ -7,6 +7,7 @@
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import type { LedgerEntry } from "$domain/home";
+  import { desks } from "$domain/desks";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
   import { TRAIL } from "../../lib/spine";
@@ -89,6 +90,24 @@
   }
   function keys(event: KeyboardEvent) {
     if (event.key === " ") event.preventDefault();
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      askMove(box.left + 16, box.top + 16);
+    }
+  }
+  /** A thread native keeps moves whole; one the desk drew alone moves by its moments. */
+  function askMove(x: number, y: number) {
+    const from = desks.current?.id;
+    if (!from) return;
+    desks.askMove({
+      from,
+      items: thread.id.startsWith("t:")
+        ? thread.moments.map((moment) => ({ kind: "moment" as const, moment: moment.id }))
+        : [{ kind: "thread", thread: thread.id }],
+      label: thread.title,
+      at: { x, y },
+    });
   }
   $effect(() => {
     if (!ledger) return;
@@ -120,6 +139,10 @@
     aria-busy={reading}
     {@attach at(id)}
     onclick={() => top.activate(id)}
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      askMove(event.clientX, event.clientY);
+    }}
     onkeydown={keys}
     onkeyup={(event) => {
       if (event.key === " ") top.activate(id);

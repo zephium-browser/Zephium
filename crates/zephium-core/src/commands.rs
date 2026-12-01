@@ -200,7 +200,12 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+A"),
         Group::File,
     ),
-    command("desk.switch", "Desks", Keys::NONE, Group::File),
+    command(
+        "desk.switch",
+        "Desks",
+        split("CmdOrCtrl+Shift+O", "Ctrl+Shift+L"),
+        Group::File,
+    ),
     command("split.choose", "Split View…", Keys::NONE, Group::File),
     command(
         "page.save",
@@ -624,6 +629,62 @@ pub const REGISTRY: &[CommandSpec] = &[
         "space.select.9",
         "Switch to Area 9",
         split("Ctrl+9", "Ctrl+Shift+9"),
+        Group::Keys,
+    ),
+    // Windows has no free digit chord beside its tab and area keys; the
+    // person can give these one in Keyboard settings.
+    command(
+        "desk.select.1",
+        "Switch to Desk 1",
+        mac_only("Ctrl+Alt+1"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.2",
+        "Switch to Desk 2",
+        mac_only("Ctrl+Alt+2"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.3",
+        "Switch to Desk 3",
+        mac_only("Ctrl+Alt+3"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.4",
+        "Switch to Desk 4",
+        mac_only("Ctrl+Alt+4"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.5",
+        "Switch to Desk 5",
+        mac_only("Ctrl+Alt+5"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.6",
+        "Switch to Desk 6",
+        mac_only("Ctrl+Alt+6"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.7",
+        "Switch to Desk 7",
+        mac_only("Ctrl+Alt+7"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.8",
+        "Switch to Desk 8",
+        mac_only("Ctrl+Alt+8"),
+        Group::Keys,
+    ),
+    command(
+        "desk.select.9",
+        "Switch to Desk 9",
+        mac_only("Ctrl+Alt+9"),
         Group::Keys,
     ),
     command(
