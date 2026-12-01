@@ -404,3 +404,46 @@ test("a page native is still laying follows the camera that moved meanwhile", as
   screen.unmount();
   await expect.poll(() => engine.page).toBeNull();
 }, 60_000);
+
+test("a long desk's overview fits every thread in rows, clear of the chrome", async () => {
+  await look("dark", 1280, 803);
+  const many = Array.from({ length: 16 }, (_, n) =>
+    mapSearchWire({
+      id: `m-${n}`,
+      text: `thread ${n + 1}`,
+      at: BASE + n * 3 * minute,
+      list: Array.from({ length: 5 }, (_, k) => dest(`m${n}${k}`, k, { title: `result ${k + 1}` })),
+    }),
+  ).reverse();
+  const asking = {
+    ...mapSearchWire({ id: "q-consent", text: "tide tables lisbon", list: [], failure: "consent" }),
+    engine: "bing" as const,
+    results_open: true,
+  };
+  const results = tabFixture({
+    id: "results-tab",
+    title: "Bing",
+    url: "https://www.bing.com/search?q=tide+tables+lisbon",
+    search: { id: "q-consent", text: "tide tables lisbon", results: true },
+  } as Partial<TabView>);
+  const screen = await openDesk([asking, ...many], [results]);
+  await expect.poll(() => native.pane.show, { timeout: 10_000 }).toBe(1);
+  emitNativeEvent("uiCommand", "desk.overview");
+  await expect.poll(() => all(".work-canvas .open").length, { timeout: 10_000 }).toBe(17);
+  await settle(2400);
+  await page.screenshot({ path: `${shots}/overview-long-dark-1280.png` });
+  const cards = all(".work-canvas .open").map(boxOf);
+  expect(new Set(cards.map((card) => Math.round(card.top))).size).toBeGreaterThan(1);
+  const under = boxOf(field()).bottom;
+  const island = boxOf(document.querySelector("[data-desk-foot]")!).top;
+  const side = document.querySelector(".browser-sidebar");
+  const start = side ? boxOf(side).right : 0;
+  for (const card of cards) {
+    expect(card.top).toBeGreaterThanOrEqual(under);
+    expect(card.bottom).toBeLessThanOrEqual(island);
+    expect(card.left).toBeGreaterThanOrEqual(start);
+    expect(card.right).toBeLessThanOrEqual(1280);
+  }
+  expect(all(".pills .pill")).toHaveLength(0);
+  screen.unmount();
+}, 60_000);
