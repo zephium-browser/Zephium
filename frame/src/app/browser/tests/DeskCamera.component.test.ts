@@ -1,0 +1,496 @@
+import "$styles/global.css";
+import { afterEach, expect, test, vi } from "vitest";
+import { render } from "vitest-browser-svelte";
+import { page } from "vitest/browser";
+import type { commands, HomeDeskV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
+import { favicons } from "$domain/favicons";
+import { emitNativeEvent } from "$shared/testing/native-events";
+import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
+import { mapSearchWire, TIDES, dest } from "$shared/testing/map-wire";
+import type { TabView } from "$shared/ipc/bindings";
+import { picturedWire } from "$shared/testing/home-pictures";
+import type { Wire } from "$shared/testing/home-wire";
+import Shell from "../Shell.svelte";
+import { disposeDeskShell, initDeskShell, projectDesk } from "./desk-workspace-fixtures";
+import { mockDeskEnvironment } from "./desk-workspace-mocks";
+
+const profile = "profile-a";
+const space = "space-a";
+const native = vi.hoisted(() => ({
+  home: null as HomeDeskV1 | null,
+  searches: [] as Wire[],
+  call: null as null | ((...args: never[]) => unknown),
+}));
+
+vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
+vi.mock("$shared/ipc/bindings", async () => {
+  const { mockDeskBindings } = await import("./desk-workspace-mocks");
+  const { snapshot } = await import("$shared/testing/home-wire");
+  return mockDeskBindings({
+    chromeModal: async () => {},
+    homeSnapshot: async () => ({ ...snapshot(native.searches), desk: native.home }),
+    workCall: (async (...args: never[]) => native.call!(...args)) as never,
+    workPaneShow: async () => ({ accepted: true, operation_id: null }),
+    workPaneSetRect: async () => {},
+    workPaneHide: async () => ({ accepted: true, operation_id: null }),
+  });
+});
+
+afterEach(() => {
+  disposeDeskShell();
+  favicons.dispose();
+  native.home = null;
+  native.searches = [];
+});
+
+const desk: WorkEnvironmentSnapshot = {
+  version: 1,
+  id: "desk",
+  profile,
+  space,
+  title: "Research",
+  lifecycle: "active",
+  revision: "1",
+  areas: [],
+  elements: [],
+  view: { revision: "1", x: 0, y: 0, zoom_milli: 1000, placements: [] },
+};
+
+const minute = 60_000;
+const BASE = Date.now() - 45 * minute;
+const QUERIES = ["rust vs c++ performance", "linear changelog", "best espresso grinder"];
+
+function searches(reading?: number): Wire[] {
+  return [...QUERIES, "how tides work"]
+    .map((text, n) =>
+      mapSearchWire({
+        id: `q-${n}`,
+        text,
+        at: BASE + n * 10 * minute,
+        reading: n === reading,
+        list:
+          n === QUERIES.length
+            ? TIDES
+            : Array.from({ length: 5 }, (_, k) =>
+                dest(`d${n}${k}`, k, { title: `${text} — result ${k + 1}` }),
+              ),
+      }),
+    )
+    .reverse();
+}
+
+let projected = 1200;
+const checkpoints: { x: number; y: number; zoom_milli: number }[] = [];
+/** The desk as native stores it: a camera write against a stale revision is refused. */
+const stored = { snapshot: desk, slow: 0 };
+const next = (revision: string) => String(BigInt(revision) + 1n);
+const changed = () =>
+  setTimeout(() => emitNativeEvent("workEnvironmentChanged", { profile, environment: desk.id }));
+
+function nativeDesk(): typeof commands.workCall {
+  const rest = mockDeskEnvironment(desk);
+  stored.snapshot = desk;
+  stored.slow = 0;
+  checkpoints.length = 0;
+  return async (owner, call) => {
+    if (call.kind !== "environment") return rest(owner, call);
+    const { request } = call;
+    const reply = (inner: unknown) =>
+      ({ version: 1, profile: owner, reply: { kind: "environment", reply: inner } }) as never;
+    if (request.kind === "read_selected") {
+      const snapshot = stored.snapshot;
+      await settle(stored.slow);
+      return reply({ kind: "snapshot", snapshot });
+    }
+    if (request.kind !== "checkpoint") return rest(owner, call);
+    checkpoints.push(request.view);
+    const current = stored.snapshot;
+    if (current.view.revision !== request.expected)
+      return { version: 1, profile: owner, reply: { kind: "error", error: "conflict" } };
+    const applied = next(request.expected);
+    stored.snapshot = { ...current, view: { ...request.view, revision: applied } };
+    changed();
+    return reply({
+      kind: "checkpointed",
+      expected: request.expected,
+      applied_view_revision: applied,
+      replayed: false,
+      snapshot: stored.snapshot,
+    });
+  };
+}
+
+/** Native places something on the desk: the arrangement moves on, the camera it holds does not. */
+function nativePlaces() {
+  const current = stored.snapshot;
+  stored.snapshot = {
+    ...current,
+    view: { ...current.view, revision: next(current.view.revision) },
+  };
+  changed();
+}
+
+function hold(wires: Wire[]) {
+  const held = picturedWire(wires);
+  native.searches = held.wires;
+  emitNativeEvent("favicons", { surface: "chrome", profile_id: profile, entries: held.icons });
+}
+
+async function openDesk(wires: Wire[], pieces = 4) {
+  native.home = {
+    id: desk.id,
+    pages: [],
+    pictures_dropped: false,
+    held: 0,
+    unreadable: 0,
+    assets: [],
+  };
+  native.call = nativeDesk() as never;
+  await initDeskShell();
+  await favicons.init();
+  hold(wires);
+  projectDesk(++projected, desk.id, profile, space);
+  const screen = render(Shell);
+  await expect
+    .poll(() => document.querySelectorAll(".work-canvas .search-node").length, { timeout: 10_000 })
+    .toBeGreaterThan(2);
+  await expect
+    .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
+    .toBeGreaterThan(pieces);
+  await settle(1800);
+  return screen;
+}
+
+const settle = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const frame = () => new Promise((done) => requestAnimationFrame(() => done(null)));
+
+/** Where the desk is seen from, as the flow draws it. */
+function view() {
+  const transform =
+    document.querySelector<HTMLElement>(".work-canvas .svelte-flow__viewport")?.style.transform ??
+    "";
+  const [x, y, zoom] = (transform.match(/-?[\d.]+(?:e-?\d+)?/gu) ?? []).map(Number);
+  return { x: x!, y: y!, zoom: zoom! };
+}
+
+const canvas = () => document.querySelector<HTMLElement>(".work-canvas")!;
+const pane = () => document.querySelector<HTMLElement>(".work-canvas .svelte-flow__pane")!;
+
+/** A trackpad pinch WebKit reads as a held Control wheel, a frame at a time. */
+async function pinch(at: { x: number; y: number }, steps: number, deltaY: number) {
+  for (let step = 0; step < steps; step++) {
+    canvas().dispatchEvent(
+      new WheelEvent("wheel", {
+        clientX: at.x,
+        clientY: at.y,
+        deltaY,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await frame();
+  }
+}
+
+/** Two fingers moving on the trackpad: the flow pans. */
+async function scroll(dx: number, dy: number, steps = 6) {
+  for (let step = 0; step < steps; step++) {
+    pane().dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaX: dx / steps,
+        deltaY: dy / steps,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await frame();
+  }
+}
+
+function expectStill(at: { x: number; y: number; zoom: number }) {
+  const now = view();
+  expect(Math.abs(now.x - at.x)).toBeLessThan(0.5);
+  expect(Math.abs(now.y - at.y)).toBeLessThan(0.5);
+  expect(Math.abs(now.zoom - at.zoom)).toBeLessThan(0.001);
+}
+
+/** Watches the camera for a while: every frame must stand where the person left it. */
+async function watch(at: { x: number; y: number; zoom: number }, ms: number) {
+  const end = performance.now() + ms;
+  while (performance.now() < end) {
+    expectStill(at);
+    await frame();
+  }
+  expectStill(at);
+}
+
+test("a zoom at the pointer stays where the person left it through everything native refreshes", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const box = canvas().getBoundingClientRect();
+  const point = { x: box.left + box.width * 0.3, y: box.top + box.height * 0.6 };
+  const before = view();
+  await pinch(point, 10, -6);
+  const zoomed = view();
+  expect(zoomed.zoom).toBeGreaterThan(before.zoom);
+  // The world point under the pointer stays under it.
+  const anchor = (v: typeof before) => ({
+    x: (point.x - box.left - v.x) / v.zoom,
+    y: (point.y - box.top - v.y) / v.zoom,
+  });
+  expect(anchor(zoomed).x).toBeCloseTo(anchor(before).x, 0);
+  expect(anchor(zoomed).y).toBeCloseTo(anchor(before).y, 0);
+  await scroll(120, -80);
+  await settle(900);
+  const left = view();
+  expect(checkpoints.length).toBeGreaterThan(0);
+
+  // Native reads the desk again: the same searches, then new pictures and icons.
+  emitNativeEvent("homeChanged", { profile, space });
+  await watch(left, 1200);
+  hold(searches());
+  emitNativeEvent("homeChanged", { profile, space });
+  await watch(left, 1200);
+  emitNativeEvent("workEnvironmentChanged", { profile, environment: desk.id });
+  window.dispatchEvent(new Event("focus"));
+  await watch(left, 1200);
+  screen.unmount();
+}, 60_000);
+
+test("an older search's map arriving does not move a camera the person moved", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches(1));
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.6, y: box.top + box.height * 0.4 }, 8, 5);
+  await scroll(-60, 140);
+  await settle(900);
+  const left = view();
+  hold(searches());
+  emitNativeEvent("homeChanged", { profile, space });
+  await watch(left, 2000);
+  screen.unmount();
+}, 60_000);
+
+test("a zoom during the opening hold is the person's, and the desk never snaps back", async () => {
+  await page.viewport(1280, 803);
+  native.home = {
+    id: desk.id,
+    pages: [],
+    pictures_dropped: false,
+    held: 0,
+    unreadable: 0,
+    assets: [],
+  };
+  native.call = nativeDesk() as never;
+  await initDeskShell();
+  await favicons.init();
+  hold(searches());
+  projectDesk(++projected, desk.id, profile, space);
+  const screen = await render(Shell);
+  await expect
+    .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
+    .toBeGreaterThan(4);
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + 400, y: box.top + 300 }, 8, -6);
+  await scroll(0, 120);
+  await settle(400);
+  const left = view();
+  hold(searches());
+  emitNativeEvent("homeChanged", { profile, space });
+  await watch(left, 2400);
+  screen.unmount();
+}, 60_000);
+
+/** The person goes to a page in another tab, then back to the desk's tab. */
+function showTab(active: "page" | "desk") {
+  const rev = revision(++projected);
+  const deskTab = tabFixture({
+    id: "desk-tab",
+    url: null,
+    home: true,
+    desk_id: desk.id,
+    projection_revision: rev,
+  });
+  const pageTab = tabFixture({ id: "page-tab", projection_revision: rev });
+  emitNativeEvent("itemsChanged", {
+    projection_revision: rev,
+    profile: { id: profile, name: "Personal", kind: "default" },
+    spaces: [spaceFixture(space, "Personal")],
+    active_space_id: space,
+    selected_desk_id: desk.id,
+    nodes: [],
+    tabs: [deskTab, pageTab],
+    active: active === "desk" ? deskTab.id : pageTab.id,
+    split_group: null,
+    home: active === "desk",
+  });
+}
+
+test("back on the desk from a page, the camera stands where the person left it", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.7, y: box.top + box.height * 0.5 }, 10, 6);
+  await scroll(-200, 160);
+  await settle(900);
+  const left = view();
+  expect(checkpoints.at(-1)).toEqual({
+    ...checkpoints.at(-1),
+    x: Math.round(left.x),
+    y: Math.round(left.y),
+    zoom_milli: Math.round(left.zoom * 1000),
+  });
+  showTab("page");
+  await expect.poll(() => document.querySelector(".work-canvas")).toBeNull();
+  showTab("desk");
+  await expect
+    .poll(() => document.querySelectorAll(".work-canvas .map-piece").length, { timeout: 10_000 })
+    .toBeGreaterThan(4);
+  await settle(1800);
+  const back = view();
+  expect(Math.abs(back.x - Math.round(left.x))).toBeLessThan(1);
+  expect(Math.abs(back.y - Math.round(left.y))).toBeLessThan(1);
+  expect(Math.abs(back.zoom - left.zoom)).toBeLessThan(0.001);
+  screen.unmount();
+}, 60_000);
+
+test("native placing something keeps the desk where it stands", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const opened = view();
+  nativePlaces();
+  await watch(opened, 1500);
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.4, y: box.top + box.height * 0.5 }, 8, -6);
+  await scroll(80, 60);
+  await settle(900);
+  const left = view();
+  nativePlaces();
+  await watch(left, 1500);
+  await pinch({ x: box.left + box.width * 0.5, y: box.top + box.height * 0.3 }, 6, 6);
+  await settle(900);
+  const last = view();
+  expect(stored.snapshot.view).toMatchObject({
+    x: Math.round(last.x),
+    y: Math.round(last.y),
+    zoom_milli: Math.round(last.zoom * 1000),
+  });
+  screen.unmount();
+}, 60_000);
+
+test("a camera that settles while native is still telling of a placement is kept and saved", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  stored.slow = 600;
+  const box = canvas().getBoundingClientRect();
+  nativePlaces();
+  await pinch({ x: box.left + box.width * 0.5, y: box.top + box.height * 0.5 }, 8, -6);
+  await settle(2500);
+  const left = view();
+  expect(stored.snapshot.view).toMatchObject({
+    x: Math.round(left.x),
+    y: Math.round(left.y),
+    zoom_milli: Math.round(left.zoom * 1000),
+  });
+  expect(document.querySelector(".work-canvas")?.closest("main")?.textContent).not.toContain(
+    "Discard",
+  );
+  screen.unmount();
+}, 60_000);
+
+/** Everything native tells the desk while the person looks at it. */
+async function refreshes(left: { x: number; y: number; zoom: number }) {
+  hold(searches());
+  emitNativeEvent("homeChanged", { profile, space });
+  emitNativeEvent("workEnvironmentChanged", { profile, environment: desk.id });
+  await watch(left, 1200);
+}
+
+test("a WebKit pinch, a drag and the zoom buttons each leave the camera where the person put it", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const box = canvas().getBoundingClientRect();
+  const at = { clientX: box.left + box.width * 0.35, clientY: box.top + box.height * 0.55 };
+  const gesture = (name: string, scale: number) =>
+    canvas().dispatchEvent(Object.assign(new Event(name, { cancelable: true }), at, { scale }));
+  const before = view();
+  gesture("gesturestart", 1);
+  for (const scale of [1.05, 1.1, 1.18, 1.25, 1.3]) {
+    gesture("gesturechange", scale);
+    await frame();
+  }
+  gesture("gestureend", 1.3);
+  await frame();
+  const pinched = view();
+  expect(pinched.zoom).toBeCloseTo(before.zoom * 1.3, 3);
+  expect((at.clientX - box.left - pinched.x) / pinched.zoom).toBeCloseTo(
+    (at.clientX - box.left - before.x) / before.zoom,
+    0,
+  );
+  await settle(600);
+  await refreshes(view());
+
+  const mouse = (type: string, x: number, y: number) =>
+    new MouseEvent(type, {
+      view: window,
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      buttons: type === "mouseup" ? 0 : 1,
+    });
+  const from = { x: box.left + 40, y: box.bottom - 120 };
+  pane().dispatchEvent(mouse("mousedown", from.x, from.y));
+  for (let step = 1; step <= 6; step++) {
+    window.dispatchEvent(mouse("mousemove", from.x + step * 20, from.y - step * 10));
+    await frame();
+  }
+  window.dispatchEvent(mouse("mouseup", from.x + 120, from.y - 60));
+  await settle(600);
+  await refreshes(view());
+
+  await page.getByRole("button", { name: "Zoom out" }).first().click();
+  await settle(900);
+  await refreshes(view());
+  screen.unmount();
+}, 60_000);
+
+test("a glide to the next moment that the person interrupts stops at once", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const opened = view();
+  emitNativeEvent("uiCommand", "desk.previousMoment");
+  await expect.poll(() => view().y !== opened.y || view().x !== opened.x).toBe(true);
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.5, y: box.top + box.height * 0.5 }, 4, -4);
+  const caught = view();
+  await watch(caught, 1500);
+  await refreshes(caught);
+  screen.unmount();
+}, 60_000);
+
+test("the engine's page well opening under a camera the person moved leaves it there", async () => {
+  await page.viewport(1280, 803);
+  const asking = {
+    ...mapSearchWire({ id: "q-consent", text: "tide tables lisbon", list: [], failure: "consent" }),
+    engine: "bing" as const,
+    results_open: true,
+  };
+  const screen = await openDesk([asking, ...searches()], -1);
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.5, y: box.top + box.height * 0.6 }, 8, 6);
+  await scroll(40, -120);
+  await settle(900);
+  const left = view();
+  const results = tabFixture({
+    id: "results-tab",
+    title: "Bing",
+    url: "https://www.bing.com/search?q=tide+tables+lisbon",
+    search: { id: "q-consent", text: "tide tables lisbon", results: true },
+  } as Partial<TabView>);
+  projectDesk(++projected, desk.id, profile, space, [results]);
+  await expect.poll(() => document.querySelector(".work-canvas .hole")).not.toBeNull();
+  await watch(left, 2000);
+  screen.unmount();
+}, 60_000);

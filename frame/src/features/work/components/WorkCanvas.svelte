@@ -1,3 +1,10 @@
+<script lang="ts" module>
+  /** Where the person left each desk in this run: one they come back to opens there again. */
+  const left: string[] = [];
+  const leftKey = (view: { x: number; y: number; zoom: number }) =>
+    `${Math.round(view.x)},${Math.round(view.y)},${Math.round(view.zoom * 1000)}`;
+</script>
+
 <script lang="ts">
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
   import { cameraAuthority } from "../lib/camera-authority";
@@ -533,9 +540,10 @@
   /**
    * A canvas with no saved camera stands on its home run, and keeps standing
    * there as the run's objects measure themselves, until the person moves. A
-   * desk does so on its moment in front even with a saved camera.
+   * desk opens on its moment in front, unless the person left it elsewhere in this run.
    */
-  let homed = !restoredViewport || untrack(() => deskLayout);
+  let homed =
+    !restoredViewport || (untrack(() => deskLayout) && !left.includes(leftKey(restoredViewport)));
   const authority = cameraAuthority(
     untrack(() => viewRevision),
     () => {
@@ -549,7 +557,12 @@
     untrack(() => {
       if (restoredViewport) oncamerasettle?.(restoredViewport, false);
     });
-    return () => authority.destroy();
+    return () => {
+      authority.destroy();
+      if (!deskLayout || homed) return;
+      left.push(leftKey(viewport));
+      if (left.length > 64) left.shift();
+    };
   });
   function reportCamera() {
     if (authority.local) authority.moved();
@@ -784,8 +797,9 @@
     if (!remote || remote.sequence <= appliedRemote) return;
     appliedRemote = remote.sequence;
     untrack(() => {
+      // A desk's camera is the person's: what native saved never moves it.
       const restored = validViewport(remote.view.viewport);
-      if (authority.admit(remote.revision) && restored) {
+      if (authority.admit(remote.revision) && restored && !deskLayout) {
         homed = false;
         arriving = null;
         pendingReveal = null;
