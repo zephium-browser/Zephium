@@ -1,4 +1,11 @@
-export { desks, TITLE_BYTES, type DeskNotice, type Done, type SearchMark } from "./desks.svelte";
+export {
+  desks,
+  TITLE_BYTES,
+  type DeskMoveAsk,
+  type DeskNotice,
+  type Done,
+  type SearchMark,
+} from "./desks.svelte";
 export {
   deskLabel,
   heldWhy,
@@ -6,11 +13,12 @@ export {
   merged,
   movable,
   since,
+  stableOrder,
   type DeskCard,
   type DeskRefusal,
   type HeldWhy,
 } from "./model";
-export { deskRefusalText } from "./words";
+export { deskChangeRefusal, deskRefusalText } from "./words";
 export {
   DESK_COORDINATE_LIMIT,
   deskThingKey,

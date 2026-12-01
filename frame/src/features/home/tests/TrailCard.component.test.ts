@@ -230,6 +230,30 @@ test("the ledger line opens the hosts contacted, and Esc closes it", async () =>
   await expect.poll(() => screen.container.querySelector(".ledger")).toBeNull();
 });
 
+test("right-click or the menu key asks where to move the thread, and nothing moves yet", async () => {
+  await page.viewport(1200, 640);
+  const { desks } = await import("$domain/desks");
+  vi.spyOn(desks, "current", "get").mockReturnValue({ id: "desk-a" } as never);
+  const ask = vi.spyOn(desks, "askMove").mockImplementation(() => {});
+  const list = states();
+  const screen = await render(SpineStage, { nodes: grid(list), top: top() });
+  const opens = [...screen.container.querySelectorAll<HTMLElement>(".open")];
+  opens[2]!.dispatchEvent(
+    new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }),
+  );
+  expect(ask).toHaveBeenLastCalledWith({
+    from: "desk-a",
+    items: list[2]!.id.startsWith("t:")
+      ? list[2]!.moments.map((moment) => ({ kind: "moment", moment: moment.id }))
+      : [{ kind: "thread", thread: list[2]!.id }],
+    label: list[2]!.title,
+    at: { x: 300, y: 200 },
+  });
+  opens[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+  expect(ask).toHaveBeenCalledTimes(2);
+  vi.restoreAllMocks();
+});
+
 for (const theme of ["light", "dark"])
   test(`trail card states, ${theme}`, async () => {
     await page.viewport(1200, 640);

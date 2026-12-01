@@ -42,6 +42,7 @@
     dictation = 0,
     opens = "down",
     task,
+    below,
   }: {
     onsettings?: () => void;
     tabId: string | null;
@@ -68,6 +69,8 @@
       match: (text: string) => string | null;
       capture: (text: string) => Promise<string | null>;
     };
+    /** A quiet line under the field while it is empty, such as a better desk for the last search. */
+    below?: Snippet;
   } = $props();
 
   // The search session is bound to one blank tab for the life of this
@@ -613,6 +616,8 @@
   {/if}
   {#if note || (asking && refusal)}
     <p class="refusal" role="status">{note ?? refusal}</p>
+  {:else if below && !visible && !active && !asking}
+    <div class="below">{@render below()}</div>
   {/if}
 
   {#if visible}
@@ -803,6 +808,15 @@
 
   /* Why the agent did not take the words: one quiet line under the field,
      which keeps them. */
+  .below {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: calc(100% + var(--dock-height, 0px) + 10px);
+    inset-inline: 18px;
+    display: flex;
+    justify-content: center;
+  }
+
   .refusal {
     position: absolute;
     z-index: 1;

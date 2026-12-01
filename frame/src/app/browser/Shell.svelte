@@ -77,6 +77,8 @@
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
   import { desks, deskLabel, deskRefusalText } from "$domain/desks";
+  import { DeskToast, loadDesksOverview, loadMovePicker, loadSuggestChip } from "$features/desks";
+  import { overviewAsked } from "$session/desks-overview.svelte";
   import { automationWatch } from "$session/automation-watch.svelte";
   import { deskAgents } from "$domain/desk-agents";
   import type { DayFacts, FieldAsk } from "$features/newtab";
@@ -503,6 +505,45 @@
   let homeRested = $state(0);
   let homeField: { focus: () => void; ask: (text: string) => void } | null = null;
   let homeEnter: (() => void) | null = null;
+  let stageColumn = $state<HTMLElement>();
+  let desksOverview = $state.raw<DOMRect | null>(null);
+  let DesksOverview = $state.raw<Component<{ bounds: DOMRect; onclose: () => void }> | null>(null);
+  let MovePicker = $state.raw<Component | null>(null);
+  let SuggestChip = $state.raw<Component | null>(null);
+  $effect(() => {
+    if (homeShown && !incognito && !untrack(() => SuggestChip))
+      void loadSuggestChip().then((module) => (SuggestChip = module.default));
+  });
+  function openDesksOverview() {
+    if (!deskSpace || !desks.available || desksOverview || !stageColumn) return;
+    const bounds = stageColumn.getBoundingClientRect();
+    void loadDesksOverview().then((module) => {
+      DesksOverview = module.default;
+      desksOverview = bounds;
+    });
+  }
+  let overviewHandled = 0;
+  $effect(() => {
+    const asked = overviewAsked();
+    if (asked === overviewHandled) return;
+    overviewHandled = asked;
+    untrack(openDesksOverview);
+  });
+  $effect(() => {
+    if (desks.moving && !untrack(() => MovePicker))
+      void loadMovePicker().then((module) => (MovePicker = module.default));
+  });
+  async function selectDesk(command: string) {
+    const desk = desks.listed[Number(command.slice("desk.select.".length)) - 1];
+    if (!deskSpace || !desk) return;
+    const home = tabs.tabs().find((tab) => tab.home)?.id;
+    if (desk.front) {
+      if (home) selectHome(home);
+      return;
+    }
+    const done = await desks.open(desk.id);
+    if (!done.ok && "refusal" in done) notices.show(deskRefusalText[done.refusal]());
+  }
   function selectHome(id: string) {
     if (tabs.activeId() === id) {
       homeRested++;
@@ -742,8 +783,9 @@
       if (command.id === "desk.agent.start" && deskSpace && activeDesk && preferences.aiEnabled()) {
         void startAgentSession();
       }
-      if (command.id === "desk.switch" || command.id === "desk.new")
-        void deskMenu(command.id === "desk.new" ? "new" : "show", command.seq);
+      if (command.id === "desk.switch") openDesksOverview();
+      if (command.id === "desk.new") void deskMenu("new", command.seq);
+      if (command.id.startsWith("desk.select.")) void selectDesk(command.id);
       if (command.id === "split.choose") chooseSplit();
       if (command.id === "launcher.presented") launcherOver = true;
       if (command.id === "launcher.dismissed") launcherOver = false;
@@ -1078,6 +1120,8 @@
             onDeskClose={closeDeskMenu}
             onDeskSelect={selectHome}
           />
+          <!-- A rail has no foot for it, so the line stands over the main view. -->
+          <DeskToast floating />
         {:else}
           <!--
             The switch sits above the address field because it governs the
@@ -1112,6 +1156,7 @@
             {#snippet extras()}<PinnedExtensions />{/snippet}
           </SidebarBody>
           <!-- Brief notices and downloads sit at the foot of the column, by the dock. -->
+          <DeskToast />
           <SidebarNotice />
           {#if tabs.profile()?.id}<DownloadStatus
               profile={tabs.profile()!.id}
@@ -1169,7 +1214,7 @@
           />{/snippet}</LazyView
       >{/snippet}</Sidebar
   >
-  <div class="stage-column">
+  <div class="stage-column" bind:this={stageColumn}>
     {#if browserPage.navigationFailed()}<div class="navigation-error" role="alert">
         {m.browser_nav_failed()}
       </div>{/if}
@@ -1244,6 +1289,7 @@
                 {agentFocus}
                 {dictation}
                 task={fieldTask}
+                below={homeShown && !incognito ? deskSuggestion : undefined}
               />{/snippet}</LazyView
           >{/key}{/snippet}
       <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab data-desk={homeShown || undefined}>
@@ -1385,6 +1431,12 @@
   </div>
 </div>
 {#if ClearSiteData}<ClearSiteData />{/if}
+{#snippet deskSuggestion()}{#if SuggestChip}<SuggestChip />{/if}{/snippet}
+{#if desksOverview && DesksOverview}<DesksOverview
+    bounds={desksOverview}
+    onclose={() => (desksOverview = null)}
+  />{/if}
+{#if desks.moving && MovePicker}<MovePicker />{/if}
 
 <style>
   .stage-column {

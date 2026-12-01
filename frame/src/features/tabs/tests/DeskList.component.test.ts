@@ -100,14 +100,14 @@ test("past seven desks the rest wait behind Show all", async () => {
   expect(rows()).toHaveLength(10);
 });
 
-test("a desk's options rename it, give it a look, and keep Archive for later", async () => {
+test("a desk's options rename it and give it a look", async () => {
   await mount();
   const kitchen = page.getByRole("button", { name: "Kitchen", exact: true });
   await kitchen.hover();
   await page.getByRole("button", { name: "Options for Kitchen" }).click();
   await expect
     .element(page.getByRole("menuitem", { name: /Archive/ }))
-    .toHaveAttribute("aria-disabled", "true");
+    .toHaveAttribute("aria-disabled", "false");
   await page.getByRole("menuitem", { name: /Glyph and color/ }).click();
   const picker = page.getByRole("group", { name: "Glyph and color of Kitchen" });
   await expect.element(picker).toBeVisible();
@@ -125,6 +125,31 @@ test("a desk's options rename it, give it a look, and keep Archive for later", a
 
   await kitchen.dblClick();
   await expect.element(page.getByRole("textbox", { name: "Name of this desk" })).toHaveFocus();
+});
+
+test("Archive sets a desk aside once native agrees, and a busy desk stays", async () => {
+  await mount();
+  scene.refuse("archive", "running");
+  await page.getByRole("button", { name: "Kitchen", exact: true }).hover();
+  await page.getByRole("button", { name: "Options for Kitchen" }).click();
+  await page.getByRole("menuitem", { name: /Archive/ }).click();
+  await expect.poll(() => calls.filter((intent) => intent.kind === "archive")).toHaveLength(1);
+  expect(rows()).toContain("Kitchen");
+
+  await page.getByRole("button", { name: "Kitchen", exact: true }).hover();
+  await page.getByRole("button", { name: "Options for Kitchen" }).click();
+  await page.getByRole("menuitem", { name: /Archive/ }).click();
+  await expect.poll(() => rows().includes("Kitchen")).toBe(false);
+  expect(calls.filter((intent) => intent.kind === "archive")).toHaveLength(2);
+  expect(desks.archived.map((desk) => desk.name)).toEqual(["Kitchen"]);
+});
+
+test("the Desks heading asks for the overview", async () => {
+  await mount();
+  const { overviewAsked } = await import("$session/desks-overview.svelte");
+  const before = overviewAsked();
+  await page.getByRole("button", { name: "Desks", exact: true }).click();
+  expect(overviewAsked()).toBe(before + 1);
 });
 
 test("a rename shows the new name only once native has it, and a refusal keeps the old", async () => {

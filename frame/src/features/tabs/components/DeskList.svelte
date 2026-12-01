@@ -17,10 +17,11 @@
   import { tabs } from "$domain/tabs";
   import { deskAgents } from "$domain/desk-agents";
   import { deskLabel, desks, TITLE_BYTES, type DeskCard, type DeskNotice } from "$domain/desks";
+  import { showDesksOverview } from "$session/desks-overview.svelte";
+  import { archiveDesk } from "$session/desk-toast.svelte";
   import { Shelf } from "../lib/desk-shelf.svelte";
   import { deskFolds } from "../lib/desk-folds.svelte";
   import { chooseDeskLook, deskLook } from "../lib/desk-look.svelte";
-  import { stableOrder } from "../lib/desk-order";
   import TabRow from "./TabRow.svelte";
 
   let {
@@ -61,14 +62,8 @@
     kept ? desks.frontCard(profile, tabs.activeSpaceId(), tabs.selectedDeskId()) : null,
   );
   const currentName = $derived(kept ? deskLabel(current, tabs.activeSpace()?.name) : m.desk_name());
-  const listed = $derived(kept ? desks.all.filter((desk) => !desk.archived) : []);
   // Desks keep their places while the person moves between them; a new one comes in at the top.
-  let order = $state.raw<string[]>([]);
-  $effect(() => {
-    const ids = listed.map((desk) => desk.id);
-    untrack(() => (order = stableOrder(order, ids)));
-  });
-  const ordered = $derived(order.flatMap((id) => listed.find((desk) => desk.id === id) ?? []));
+  const ordered = $derived(kept ? desks.listed : []);
   let expanded = $state(false);
   const more = $derived(ordered.length > SHOWN);
   const shown = $derived.by(() => {
@@ -151,7 +146,7 @@
       target instanceof Element
         ? target.closest<HTMLElement>("li[data-desk-drop]")?.dataset.deskDrop
         : undefined;
-    return id && listed.some((desk) => desk.id === id) ? id : null;
+    return id && ordered.some((desk) => desk.id === id) ? id : null;
   };
 
   function keys(event: KeyboardEvent) {
@@ -214,19 +209,16 @@
     menuFor = null;
     if (action === "rename") shelf.rename(id);
     else if (action === "look") lookFor = id;
-    else if (action === "delete") void shelf.ask(id);
+    else if (action === "archive") {
+      const desk = desks.listed.find((one) => one.id === id);
+      if (desk) void archiveDesk(desk);
+    } else if (action === "delete") void shelf.ask(id);
   }
   const menuEntries = (desk: DeskCard): MenuEntry[] => [
     { kind: "item", id: "rename", label: m.left_desk_rename(), hint: "F2" },
     { kind: "item", id: "look", label: m.left_desk_look() },
     { kind: "separator" },
-    {
-      kind: "item",
-      id: "archive",
-      label: m.left_desk_archive(),
-      hint: m.field_soon(),
-      disabled: true,
-    },
+    { kind: "item", id: "archive", label: m.left_desk_archive() },
     {
       kind: "item",
       id: "delete",
@@ -402,7 +394,14 @@
   {@attach (node) => on(node, "dblclick", renameOnDoubleClick)}
 >
   <div class="head">
-    <h2 id="left-desks-title">{m.left_desks()}</h2>
+    <h2 id="left-desks-title">
+      {#if kept}<button
+          type="button"
+          class="title"
+          title={m.desks_show_all()}
+          onclick={showDesksOverview}>{m.left_desks()}</button
+        >{:else}{m.left_desks()}{/if}
+    </h2>
     {#if kept}<button
         type="button"
         class="add"
@@ -548,6 +547,23 @@
     color: var(--color-faint);
     font-size: var(--text-caption);
     font-weight: 600;
+  }
+
+  .title {
+    margin: 0 -4px;
+    padding: 1px 4px;
+    border: 0;
+    border-radius: var(--radius-inset);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: default;
+  }
+
+  .title:hover,
+  .title:focus-visible {
+    background: var(--row-hover);
+    color: var(--color-text);
   }
 
   .add {

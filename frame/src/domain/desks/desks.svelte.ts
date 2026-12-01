@@ -2,7 +2,9 @@ import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import {
   commands,
+  type DeskDestination,
   type DeskIntentV1,
+  type DeskMoveItem,
   type DeskPageId,
   type DeskResponseV1,
   type DeskSaveRefusal,
@@ -11,7 +13,8 @@ import {
   type ThreadId,
   type WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
-import { cards, refusal, card, type DeskCard, type DeskRefusal } from "./model";
+import { commandId } from "$shared/ipc/work-identity";
+import { cards, refusal, card, stableOrder, type DeskCard, type DeskRefusal } from "./model";
 import { NativeDeskPlacement } from "./native-placement.svelte";
 import { DeskPlacements, type DeskPlacementPort } from "./placement.svelte";
 
@@ -22,6 +25,17 @@ type Rejected = { ok: false; refusal: DeskRefusal } | { ok: false; ignored: true
 type Reply<K extends DeskResponseV1["kind"]> =
   { ok: true; value: Extract<DeskResponseV1, { kind: K }> } | Rejected;
 export type Done = { ok: true } | Rejected;
+export type Moved = { ok: true; to: string } | Rejected;
+/** Someone asked to move things off a desk: the picker shows where to. */
+export type DeskMoveAsk = {
+  serial: number;
+  from: string;
+  items: DeskMoveItem[];
+  /** What moves, in the person's words. */
+  label: string;
+  /** Where the ask came from, in window pixels. */
+  at: { x: number; y: number };
+};
 export type SearchMark = "unsaved" | "failed";
 export type DeskNotice = DeskSaveRefusal | "outcome_unknown";
 
@@ -84,6 +98,19 @@ export class Desks {
   }
   all: DeskCard[] = $derived(cards(this.list, this.selected));
   current: DeskCard | null = $derived(this.all.find((one) => one.front) ?? null);
+  private order = $state.raw<string[]>([]);
+  /** Desks in the left side, in the order they keep there; Control Option 1–9 counts them. */
+  listed: DeskCard[] = $derived(
+    this.order.flatMap((id) => this.all.find((one) => one.id === id && !one.archived) ?? []),
+  );
+  archived: DeskCard[] = $derived(this.all.filter((one) => one.archived));
+  moving = $state.raw<DeskMoveAsk | null>(null);
+  private asks = 0;
+
+  askMove(ask: Omit<DeskMoveAsk, "serial">) {
+    if (!this.available) return;
+    this.moving = { ...ask, serial: ++this.asks };
+  }
 
   projectSummary(profile: string | undefined, summary: WorkEnvironmentSummary | null) {
     this.snapshot = profile && summary ? { profile, summary } : null;
@@ -169,6 +196,8 @@ export class Desks {
     this.generation++;
     this.clearPlacements();
     this.list = [];
+    this.order = [];
+    this.moving = null;
     this.select(null);
     this.held = 0;
     this.ready = false;
@@ -258,6 +287,12 @@ export class Desks {
         this.select(selected);
         this.held = page.held;
         this.list = list;
+        this.order = stableOrder(
+          this.order,
+          cards(list, selected)
+            .filter((one) => !one.archived)
+            .map((one) => one.id),
+        );
         this.failure = null;
         this.ready = true;
         return;
@@ -390,6 +425,35 @@ export class Desks {
     await this.refresh();
     if (this.generation !== generation) return ignored;
     return reply.ok ? done : reply;
+  }
+
+  /** Sets an idle desk aside; native refuses one with work still running. */
+  async archive(id: string, command = commandId()): Promise<Done> {
+    return this.afterWrite(await this.call({ kind: "archive", command, id }, ["applied"]));
+  }
+
+  async restore(id: string): Promise<Done> {
+    return this.afterWrite(await this.call({ kind: "restore", id }, ["applied"]));
+  }
+
+  async move(
+    from: string,
+    to: DeskDestination,
+    items: DeskMoveItem[],
+    command = commandId(),
+  ): Promise<Moved> {
+    return this.moved(await this.call({ kind: "move", command, from, to, items }, ["moved"]));
+  }
+
+  /** Everything on one desk lands on another; the first is archived, never deleted. */
+  async merge(from: string, into: string, command = commandId()): Promise<Moved> {
+    return this.moved(await this.call({ kind: "merge", command, from, into }, ["moved"]));
+  }
+
+  private async moved(reply: Reply<"moved">): Promise<Moved> {
+    const done = await this.afterWrite(reply.ok ? { ok: true } : reply);
+    if (!reply.ok) return reply;
+    return done.ok ? { ok: true, to: reply.value.to } : done;
   }
 
   async openPage(desk: string, page: DeskPageId): Promise<Done> {
