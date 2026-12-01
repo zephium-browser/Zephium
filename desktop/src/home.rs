@@ -768,11 +768,14 @@ impl HomeMaps for HostPort {
         })
     }
     fn restore(&self, start: MapRestore<'_>) -> bool {
-        let Some((mut folded, targets)) = durable::decode(start.body) else {
-            return false;
+        // A map cut off before it read anything ends unanswered, offering to ask again.
+        let (mut folded, targets) = match durable::decode(start.body) {
+            Some(read) => read,
+            None if durable::asked(start.body) => Default::default(),
+            None => return false,
         };
         if !folded.ended() {
-            let Some(seq) = folded.seq().and_then(|seq| seq.checked_add(1)) else {
+            let Some(seq) = folded.seq().map_or(Some(0), |seq| seq.checked_add(1)) else {
                 return false;
             };
             folded.fold(&quiet_map_end(seq));

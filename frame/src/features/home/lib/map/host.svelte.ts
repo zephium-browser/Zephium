@@ -240,14 +240,24 @@ export class MapHost {
 
   /**
    * Folds every map the fold rule says to, the newest last. `started` gives
-   * when each entry was asked; `front` is the page in front, if any.
+   * when each entry was asked; `front` is the page in front, if any; a
+   * `kept` map stays open whatever the rule says.
    */
-  sweep(started: (entry: Entry) => number, front: string | null) {
+  sweep(
+    started: (entry: Entry) => number,
+    front: string | null,
+    kept: (search: string) => boolean = () => false,
+  ) {
     const entries = this.ports.entries();
     let newer: number | null = null;
     for (const entry of entries) {
       const at = started(entry);
-      if (entry.kind === "map" && !this.folded.has(entry.id) && !this.folding.has(entry.id)) {
+      if (
+        entry.kind === "map" &&
+        !kept(entry.id) &&
+        !this.folded.has(entry.id) &&
+        !this.folding.has(entry.id)
+      ) {
         const held = touchedAt(entry.id);
         const touched = Math.max(held ?? 0, at);
         if (held === undefined) touch(entry.id, touched);

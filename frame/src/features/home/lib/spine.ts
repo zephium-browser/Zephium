@@ -23,7 +23,7 @@ export const TRAIL = { width: 248, height: 240, gap: 24, frames: 112 } as const;
 /** From the spine's cards down to the thread drawn open. */
 const DROP = 64;
 /** From a moment's right edge to the follow-up that grew from it. */
-const FOLLOW = 96;
+export const FOLLOW = 96;
 const ROOM = 48;
 /** An overview longer than a row reads as a page of cards, at most this wide. */
 const SHEET = { row: 6, columns: 8, aspect: 2.2 } as const;
@@ -38,6 +38,8 @@ export type SpineView = View & {
   overview: boolean;
   /** Moments the person moved by hand: automatic layout never moves them. */
   pinned?: (thing: DeskThing) => DeskPlacement | undefined;
+  /** Maps their host stands folded: each draws as its chip, even in the open thread. */
+  folded?: (search: string) => boolean;
 };
 
 export const trailStop = (thread: string) => `tr:${thread}`;
@@ -141,7 +143,8 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
   const drawnBoxes: Box[] = [];
   let anchor: Box | undefined;
   if (open) {
-    const shown = { ...view, open: [...view.open, ...open.moments.map((one) => one.id)] };
+    const unfolded = open.moments.filter((one) => !view.folded?.(one.id));
+    const shown = { ...view, open: [...view.open, ...unfolded.map((one) => one.id)] };
     let right = -Infinity;
     for (const [index, moment] of open.moments.entries()) {
       const found = held.get(moment.id);

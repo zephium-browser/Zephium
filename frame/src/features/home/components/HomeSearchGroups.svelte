@@ -57,6 +57,7 @@
       placement: (thing) => stage.placements?.position(thing),
       pinned: (thing) =>
         moved.has(deskThingKey(thing)) ? stage.placements?.position(thing) : undefined,
+      folded: (search) => !(stage.map?.isOpen(search) ?? true),
     }),
   );
   const nodes = $derived(new Map(laid.nodes.map((node) => [node.id, node])));

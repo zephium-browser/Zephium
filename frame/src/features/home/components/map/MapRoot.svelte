@@ -153,29 +153,29 @@
     return `translate(${laid.root.x - box.x}px, ${laid.root.y - box.y}px) scale(0.6)`;
   };
   // Folding: the lines go first, then each node draws in toward the chip's place, last first.
+  // A fold called off before it settles gives the map back whole.
   $effect(() => {
     if (!host.folding.has(search.id)) return;
-    untrack(() => {
-      const id = search.id;
+    const id = untrack(() => search.id);
+    const runs = untrack(() => {
       const all = pieces();
       if (reducedMotion() || !all.length) {
-        root
-          ?.animate([{ opacity: 1 }, { opacity: 0 }], {
-            duration: duration("fast"),
-            fill: "forwards",
-          })
-          .finished.then(
-            () => host.settleFold(id),
-            () => host.settleFold(id),
-          );
-        return;
+        const run = root?.animate([{ opacity: 1 }, { opacity: 0 }], {
+          duration: duration("fast"),
+          fill: "forwards",
+        });
+        run?.finished.then(
+          () => host.settleFold(id),
+          () => host.settleFold(id),
+        );
+        return run ? [run] : [];
       }
-      root?.querySelector(".lines")?.animate([{ opacity: 1 }, { opacity: 0 }], {
+      const lines = root?.querySelector(".lines")?.animate([{ opacity: 1 }, { opacity: 0 }], {
         duration: duration("fast"),
         fill: "forwards",
       });
       const ordered = all.sort((a, b) => Number(b.dataset.rank) - Number(a.dataset.rank));
-      const runs = ordered.map((element, n) =>
+      const nodes = ordered.map((element, n) =>
         element.animate(
           [
             { transform: "none", opacity: 1 },
@@ -189,8 +189,12 @@
           },
         ),
       );
-      void Promise.allSettled(runs.map((run) => run.finished)).then(() => host.settleFold(id));
+      void Promise.allSettled(nodes.map((run) => run.finished)).then(() => host.settleFold(id));
+      return lines ? [lines, ...nodes] : nodes;
     });
+    return () => {
+      if (!host.folded.has(id)) for (const run of runs) run.cancel();
+    };
   });
   // Unfolding: the reverse, grown out of where the chip stood.
   onMount(() => {

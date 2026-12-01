@@ -177,7 +177,7 @@
         host.foldUnder(arrived, front, (search) => !!joined && threadOf.get(search) === joined);
         overview = false;
       }
-      host.sweep((entry) => arrivals.get(entry.id) ?? 0, front);
+      host.sweep((entry) => arrivals.get(entry.id) ?? 0, front, inOpenThread);
     });
   });
   let days = $derived(deskDays(model));
@@ -216,6 +216,24 @@
   const current = $derived(
     (front.lead && threadOf.get(front.lead)) || spine.threads.at(-1)?.id || null,
   );
+  // On the desk the thread drawn open shows its maps whole; only threads on the spine fold.
+  const inOpenThread = (search: string) => !!integrated && threadOf.get(search) === current;
+  const openMoments = $derived(
+    integrated
+      ? (spine.threads
+          .find((thread) => thread.id === current)
+          ?.moments.map((one) => one.id)
+          .join(" ") ?? "")
+      : "",
+  );
+  $effect(() => {
+    const host = maps;
+    const moments = openMoments;
+    if (!host || !moments) return;
+    untrack(() => {
+      for (const id of moments.split(" ")) host.unfold(id);
+    });
+  });
   let overview = $state(false);
   let fit = $state(0);
   // An engine's own page shows inside its moment only on a desk native keeps.
