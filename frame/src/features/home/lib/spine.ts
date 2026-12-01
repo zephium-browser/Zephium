@@ -201,7 +201,14 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
         laid.reach = bounds([laid.reach, area])!;
       }
       anchor ??= laid.head;
-      if (!pinned) right = Math.max(right, laid.box.x + laid.box.width);
+      // A settled map ends where it draws, not where the room it kept for reading ends.
+      const ends = lane.nodes.map((node) => {
+        const at = moved(node.box, delta);
+        return node.kind === "map" && node.search.state !== "reading"
+          ? at.x + node.laid.content.x + node.laid.content.width
+          : at.x + at.width;
+      });
+      if (!pinned) right = Math.max(right, ...ends);
       // What the spine must stand clear of: every place drawn, not the lane's whole extent.
       for (const stop of lane.stops) drawnBoxes.push(moved(stop.rect, delta));
       for (const node of lane.nodes)
