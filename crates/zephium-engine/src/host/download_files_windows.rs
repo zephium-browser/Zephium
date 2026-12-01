@@ -20,12 +20,13 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
-    GetFileInformationByHandleEx, MoveFileExW, SetFileInformationByHandle, DELETE, FILE_ALL_ACCESS,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH, READ_CONTROL,
+    GetFileInformationByHandleEx, MoveFileExW, SetFileInformationByHandle, DELETE,
+    FILE_ACCESS_RIGHTS, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    MOVEFILE_WRITE_THROUGH, READ_CONTROL,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -120,8 +121,15 @@ fn inspect_directory(
     removable: bool,
     share_delete: bool,
 ) -> Result<File, DownloadError> {
+    // A removable handle may have to delete a folder a backup client marked
+    // read-only; ignoring that attribute requires attribute write access.
+    let removal = if removable {
+        DELETE | FILE_WRITE_ATTRIBUTES
+    } else {
+        FILE_ACCESS_RIGHTS(0)
+    };
     let file = OpenOptions::new()
-        .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | if removable { DELETE.0 } else { 0 })
+        .access_mode((READ_CONTROL | FILE_READ_ATTRIBUTES | removal).0)
         .share_mode(
             (FILE_SHARE_READ | FILE_SHARE_WRITE).0
                 | if share_delete { FILE_SHARE_DELETE.0 } else { 0 },
@@ -331,7 +339,9 @@ fn verify_private_directory(file: &File) -> Result<(), DownloadError> {
 fn dispose(file: &File) -> Result<(), DownloadError> {
     // Cloud backup clients mark folders they watch read-only, and Windows
     // refuses the plain disposition for a read-only directory. The extended
-    // form deletes it anyway; volumes or builds without it get the plain one.
+    // form deletes it anyway when the handle also has FILE_WRITE_ATTRIBUTES,
+    // as removable directory handles do; volumes or builds without it get the
+    // plain one.
     let extended = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
             FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
