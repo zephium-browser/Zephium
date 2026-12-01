@@ -301,10 +301,14 @@ fn profile_capacity_and_pagination_bound_large_recipes() {
             panic!()
         };
         assert!(json(&reply).unwrap().len() <= 65536);
-        let AutomationReply::List { items, next } = reply else {
+        let AutomationReply::List { items, next, times } = reply else {
             panic!()
         };
         assert!(!items.is_empty());
+        assert_eq!(
+            times.iter().map(|t| t.automation).collect::<Vec<_>>(),
+            items.iter().map(|a| a.id).collect::<Vec<_>>()
+        );
         for item in items {
             assert!(ids.insert(item.id));
         }
@@ -314,6 +318,49 @@ fn profile_capacity_and_pagination_bound_large_recipes() {
         }
     }
     assert_eq!(ids.len(), MAX_AUTOMATIONS);
+}
+
+#[test]
+fn list_carries_each_automations_newest_run_without_its_diff() {
+    let (db, a) = fixture();
+    let listed = |db: &Connection| {
+        let Response::User(AutomationReply::List { times, .. }) =
+            user(db, a.area, AutomationCall::List { after: None }, 900).unwrap()
+        else {
+            panic!()
+        };
+        times
+    };
+    assert!(
+        matches!(&listed(&db)[..], [t] if t.automation == a.id && t.last_run.is_none() && t.next_run.is_none())
+    );
+    complete(&db, claim(&db, &a, 200), output("one"), 201);
+    let job = claim(&db, &a, 300);
+    let newest = job.run.id;
+    complete(&db, job, output("two words"), 301);
+    let Response::User(AutomationReply::Runs { items, .. }) = user(
+        &db,
+        a.area,
+        AutomationCall::Runs {
+            id: a.id,
+            before: None,
+        },
+        900,
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(items[0].diff.is_some());
+    let times = listed(&db);
+    let run = times[0].last_run.as_ref().unwrap();
+    assert_eq!(run.id, newest);
+    assert_eq!(run.diff, None);
+    assert_eq!(
+        run.summary,
+        AutomationSummary::Output {
+            excerpt: "two words".into()
+        }
+    );
 }
 
 fn waiting() -> Completion {

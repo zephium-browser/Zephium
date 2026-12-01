@@ -22,7 +22,7 @@ export type Written =
   | { ok: false; refusal: AutomationRefusal };
 
 const MAX_PAGES = 3;
-const LATEST_AT_ONCE = 4;
+const DECIMAL = /^\d{1,16}$/u;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -113,6 +113,7 @@ export class AutomationsSession {
   ready = $state(false);
   error = $state<AutomationRefusal | null>(null);
   #latest = $state.raw<Readonly<Record<string, AutomationRun | null>>>({});
+  #next = $state.raw<Readonly<Record<string, number | null>>>({});
   #pending = new SvelteSet<string>();
   #generation = 0;
   #active = false;
@@ -130,6 +131,11 @@ export class AutomationsSession {
 
   latest(id: string): AutomationRun | null {
     return this.#latest[id] ?? null;
+  }
+
+  /** When Rust runs it next, in ms since the epoch; undefined when its list did not say. */
+  nextRun(id: string): number | null | undefined {
+    return id in this.#next ? (this.#next[id] ?? null) : undefined;
   }
 
   /** A write to it is on its way. */
@@ -160,6 +166,8 @@ export class AutomationsSession {
     if (!this.#active) return;
     const generation = ++this.#generation;
     const items: Automation[] = [];
+    const latest: Record<string, AutomationRun | null> = {};
+    const next: Record<string, number | null> = {};
     let after: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
       const reply = await automationCall(this.profile, this.area, { kind: "list", after });
@@ -169,27 +177,26 @@ export class AutomationsSession {
         this.ready = true;
         return;
       }
-      items.push(...reply.items.filter(validAutomation));
+      const listed = reply.items.filter(validAutomation);
+      items.push(...listed);
+      // Each automation's newest run and next run come with the list, so no run is read here.
+      const times: unknown[] = Array.isArray(reply.times) ? reply.times : [];
+      for (const time of times) {
+        if (!isObject(time) || typeof time.automation !== "string") continue;
+        if (!listed.some((one) => one.id === time.automation)) continue;
+        latest[time.automation] = validRun(time.last_run) ? time.last_run : null;
+        next[time.automation] =
+          typeof time.next_run === "string" && DECIMAL.test(time.next_run)
+            ? Number(time.next_run)
+            : null;
+      }
       after = typeof reply.next === "string" ? reply.next : null;
       if (!after) break;
     }
-    const latest: Record<string, AutomationRun | null> = {};
-    for (let at = 0; at < items.length; at += LATEST_AT_ONCE)
-      await Promise.all(
-        items.slice(at, at + LATEST_AT_ONCE).map(async (one) => {
-          const reply = await automationCall(this.profile, this.area, {
-            kind: "runs",
-            id: one.id,
-            before: null,
-          });
-          const run = reply.kind === "runs" && Array.isArray(reply.items) ? reply.items[0] : null;
-          latest[one.id] = validRun(run) ? run : (this.#latest[one.id] ?? null);
-        }),
-      );
-    if (generation !== this.#generation || !this.#active) return;
     this.error = null;
     this.items = items;
     this.#latest = latest;
+    this.#next = next;
     this.ready = true;
   }
 

@@ -25,5 +25,5 @@ export type { Run } from "./reading";
 export const loadMaps = () => import("./maps.svelte");
 export type HomeMaps = Awaited<ReturnType<typeof loadMaps>>;
 export type { ReadingState } from "./maps.svelte";
-export * as threads from "./threads";
-export type { LedgerEntry, MomentSource, ThreadView } from "./threads";
+export * as threads from "./threads.svelte";
+export type { LedgerEntry, ThreadView } from "./threads.svelte";

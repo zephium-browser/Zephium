@@ -14,6 +14,10 @@ use zephium_core::ports::engine::Shortcut;
 const SETTING: &str = "keymap";
 const FEATURES: [&str; 5] = ["ai", "work", "notes", "tasks", "time"];
 const MAX_ACCELERATOR_BYTES: usize = 64;
+/// Work keys that belong to a page opened from a desk map, not to the pane.
+const MAP_PAGE_KEYS: [&str; 1] = ["desk.returnToMoment"];
+/// Keys the desk alone answers, never matched over a page.
+const DESK_KEYS: [&str; 1] = ["desk.overview"];
 
 type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 
@@ -21,6 +25,8 @@ type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 pub(crate) struct Keymap {
     overrides: RwLock<HashMap<String, String>>,
     work_pane_shown: AtomicBool,
+    /// A page opened from a desk map is in front: Escape returns to its moment.
+    map_page_shown: AtomicBool,
     /// Feature switches as stored, in `FEATURES` order; a feature off takes
     /// its keys and menu items away.
     off: [AtomicBool; FEATURES.len()],
@@ -87,11 +93,21 @@ impl Keymap {
     /// registered on its own; pane keys exist only while its native page is shown, so
     /// a bare Escape never leaves an ordinary page.
     fn engine_table(&self) -> Vec<Shortcut> {
-        let shown = self.work_pane_shown.load(Ordering::Acquire);
+        let pane = self.work_pane_shown.load(Ordering::Acquire);
+        let map_page = !pane && self.map_page_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
             .filter(|command| command.group != Group::Global)
-            .filter(|command| shown || command.group != Group::Work)
+            .filter(|command| {
+                command.group != Group::Work
+                    || if MAP_PAGE_KEYS.contains(&command.id) {
+                        map_page
+                    } else {
+                        pane
+                    }
+            })
+            // Desk keys belong to the desk; on a page they stay the page's.
+            .filter(|command| !DESK_KEYS.contains(&command.id))
             .filter(|command| self.offers(command.id))
             .filter_map(|command| shortcut(command.id, command.accelerator.as_deref()?))
             .collect()
@@ -157,6 +173,11 @@ impl Keymap {
         self.work_pane_shown.load(Ordering::Acquire)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn map_page_shown(&self) -> bool {
+        self.map_page_shown.load(Ordering::Acquire)
+    }
+
     fn feature_on(&self, feature: &str) -> bool {
         FEATURES
             .iter()
@@ -204,6 +225,14 @@ impl Keymap {
         self.rebuild_menu_bar(app);
     }
 
+    pub(crate) fn set_map_page_shown(&self, app: &tauri::AppHandle, shown: bool) {
+        if self.map_page_shown.swap(shown, Ordering::AcqRel) == shown {
+            return;
+        }
+        self.refresh_tables();
+        self.rebuild_menu_bar(app);
+    }
+
     /// Off the main thread a menu setter blocks on the main thread, which may
     /// be waiting on this caller; hand the rebuild over instead. It reads the
     /// state when it runs, so out-of-order changes settle on the latest one.
@@ -216,7 +245,13 @@ impl Keymap {
                 let Some(keymap) = handle.try_state::<Keymap>() else {
                     return;
                 };
-                if install_menu_bar(&handle, &keymap.overrides(), keymap.work_pane_shown()).is_err()
+                if install_menu_bar(
+                    &handle,
+                    &keymap.overrides(),
+                    keymap.work_pane_shown(),
+                    keymap.map_page_shown(),
+                )
+                .is_err()
                 {
                     write_diagnostic(format_args!("menu: menu bar was not rebuilt"));
                 }
@@ -247,7 +282,14 @@ impl Keymap {
         }
         self.refresh_tables();
         #[cfg(target_os = "macos")]
-        if install_menu_bar(app, &self.overrides(), self.work_pane_shown()).is_err() {
+        if install_menu_bar(
+            app,
+            &self.overrides(),
+            self.work_pane_shown(),
+            self.map_page_shown(),
+        )
+        .is_err()
+        {
             write_diagnostic(format_args!("keymap: menu bar was not rebuilt"));
         }
         emit_to_privileged(
@@ -527,6 +569,27 @@ mod tests {
                     .map(|shortcut| shortcut.id.as_str()),
                 Some("zoom.in")
             );
+        }
+    }
+
+    #[test]
+    fn page_tables_carry_escape_to_the_desk_only_on_a_map_page_and_never_desk_keys() {
+        let keymap = Keymap::default();
+        let ids = |keymap: &Keymap| -> Vec<String> {
+            keymap.engine_table().into_iter().map(|s| s.id).collect()
+        };
+        let back = "desk.returnToMoment".to_string();
+        assert!(!ids(&keymap).contains(&back));
+        keymap.map_page_shown.store(true, Ordering::Release);
+        assert!(ids(&keymap).contains(&back));
+        assert!(!ids(&keymap).contains(&"work.pane.close".to_string()));
+        // The pane's Escape wins while both are reported.
+        keymap.work_pane_shown.store(true, Ordering::Release);
+        assert!(!ids(&keymap).contains(&back));
+        assert!(ids(&keymap).contains(&"work.pane.close".to_string()));
+        for state in [false, true] {
+            keymap.work_pane_shown.store(state, Ordering::Release);
+            assert!(!ids(&keymap).contains(&"desk.overview".to_string()));
         }
     }
 

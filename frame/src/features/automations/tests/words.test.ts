@@ -34,6 +34,11 @@ test("the next run is the first matching day after now, Monday counted as 1", ()
   expect(nextRun({ kind: "task_due", task: "t" }, now)).toBeNull();
   expect(nextWords(at(9, 0, [2]), "on", now)).toMatch(/^Next Tomorrow 9:00/);
   expect(nextWords(at(9, 0, [1]), "paused", now)).toBe("Paused");
+  // Rust's scheduler wins once a list has said, including that nothing is due.
+  expect(nextWords(at(9, 0, [2]), "on", now, new Date(2026, 11, 1, 7, 15).getTime())).toMatch(
+    /^Next Tomorrow 7:15/,
+  );
+  expect(nextWords(at(9, 0, [2]), "on", now, null)).toBe("On");
   expect(
     nextWords(
       { kind: "page_change", url: "https://a.io", selector: null, threshold: 0 },

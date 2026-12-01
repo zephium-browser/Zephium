@@ -114,7 +114,7 @@
       pending = Math.max(COMPACT_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value));
       // Preview where release lands, including the snap to the rail.
       const landing = resolveDragWidth(pending);
-      pending = landing.mode === "hidden" ? COMPACT_WIDTH : landing.expanded;
+      pending = landing.mode === "default" ? landing.expanded : COMPACT_WIDTH;
     }
     guide = pending;
     if (frame !== 0) return;

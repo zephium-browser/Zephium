@@ -111,6 +111,13 @@
     if (pressed === null) return;
     const command = keymap.commandFor(event, IS_MAC, pressed);
     if (command === null) return;
+    // In a field the arrow moves the caret, as it does everywhere else.
+    if (
+      command === "desk.overview" &&
+      event.target instanceof Element &&
+      event.target.closest("input, textarea, select, [contenteditable]")
+    )
+      return;
     event.preventDefault();
     void commands.runCommand(command);
   }

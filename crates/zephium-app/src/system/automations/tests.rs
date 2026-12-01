@@ -53,6 +53,31 @@ fn wake_skips_elapsed_occurrences_and_low_power_has_no_watch_deadline() {
     assert_eq!(deadline(&c, true, &zone), Some(0));
 }
 #[test]
+fn listed_times_name_the_next_run_only_for_automations_with_a_clock() {
+    let now = ms("2026-11-30T12:00:00Z");
+    let daily = || TriggerV1::Schedule {
+        hour: 9,
+        minute: 0,
+        weekdays: vec![],
+    };
+    let scheduled = clock(daily(), now);
+    let mut queued = clock(daily(), now);
+    queued.id = 2.into();
+    queued.queued = true;
+    let mut times: Vec<_> = [1, 2, 3]
+        .map(|id| AutomationTimes {
+            automation: id.into(),
+            last_run: None,
+            next_run: Some(-1),
+        })
+        .into();
+    fill_next_runs(&mut times, &[scheduled, queued], now, &TimeZone::UTC);
+    assert_eq!(
+        times.iter().map(|t| t.next_run).collect::<Vec<_>>(),
+        [Some(ms("2026-12-01T09:00:00Z")), Some(now), None]
+    );
+}
+#[test]
 fn task_due_follows_local_time_and_settled_or_missing_task_has_no_deadline() {
     let mut c = clock(TriggerV1::TaskDue { task: 1.into() }, 0);
     assert_eq!(deadline(&c, false, &TimeZone::UTC), None);

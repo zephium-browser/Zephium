@@ -13,7 +13,10 @@
   import { commandId, workSession, type WorkSession } from "$domain/work";
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
-  import { setPointerTool } from "../lib/pointer-tool.svelte";
+  import { pointerTool, setPointerTool } from "../lib/pointer-tool.svelte";
+  import SegmentedControl from "$shared/ui/SegmentedControl";
+  import KeyHint from "$shared/ui/KeyHint";
+  import { IS_MAC } from "$shared/platform";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
   import { needWords } from "../lib/run/need";
@@ -42,13 +45,14 @@
     Image01Icon,
     Pdf01Icon,
     PlusSignIcon,
-    ShapeCollectionIcon,
     Cursor01Icon,
+    FlowConnectionIcon,
+    HandGrabIcon,
+    MinusSignIcon,
     Mic01Icon,
-    CheckListIcon,
   } from "../lib/icons";
   import Island from "./bar/Island.svelte";
-  import AgentFaces from "./bar/AgentFaces.svelte";
+  import AddPanel, { type AddKind, type BlockKind } from "./bar/AddPanel.svelte";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
   import {
@@ -60,10 +64,6 @@
     registrableSite,
   } from "./asks/asks";
   import BarTool from "./bar/BarTool.svelte";
-  import { preferences } from "$domain/preferences";
-  import NotePanel from "./bar/NotePanel.svelte";
-  import TasksPanel from "./bar/TasksPanel.svelte";
-  import BlocksPanel, { type BlockKind } from "./bar/BlocksPanel.svelte";
   import AttachPanel, { type AttachKind } from "./bar/AttachPanel.svelte";
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
@@ -240,6 +240,7 @@
     focusStop: (id: string) => void;
     revealSearch: (id: string) => boolean;
     fit: () => void;
+    zoom: (direction: -1 | 0 | 1) => void;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
     selectionBounds: (only?: readonly string[]) => {
@@ -836,10 +837,10 @@
     }
   }
   /** The bar's one open panel: a tool's, or the field's own attach. */
-  let panel = $state<"tabs" | "media" | "attach" | "tasks" | "blocks" | null>(null);
-  /** The blocks panel opens on the kinds of block, or on the person's notes (N). */
-  let blocksView = $state<"blocks" | "notes">("blocks");
-  setContext(canvasOpenTasks, () => openPanel("tasks", true));
+  let panel = $state<"tabs" | "media" | "attach" | "add" | "connect" | null>(null);
+  /** What the Add tool shows: the kinds to add, or the attach panel at a link or an image. */
+  let addView = $state<"kinds" | "attach">("kinds");
+  setContext(canvasOpenTasks, () => toolHost.open("tasks"));
   let attachKind = $state<AttachKind>("tabs");
   let objectivePending = $state(false);
   let sending = $state(false);
@@ -2303,7 +2304,7 @@
     const target = event.target instanceof Element ? event.target : null;
     keysOwned = !!target && !!environment?.contains(target) && !target.closest(TYPED);
   }
-  /** The bar's keys: V and H pick the pointer, N and A open their panels, / goes to the ask. */
+  /** The island's keys: V and H pick the pointer, N adds a note, A opens Add, C Connect, / the ask. */
   function toolKeys(event: KeyboardEvent) {
     if (!keysOwned) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -2312,23 +2313,14 @@
     if (!snapshot || pane || lifted || takeover || agentSheet) return;
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
-    else if (key === "n" && preferences.enabled("notes")) {
-      blocksView = "notes";
-      openPanel("blocks", true);
-    } else if (key === "a") openPanel("media", true);
-    else if (key === "b") {
-      blocksView = "blocks";
-      openPanel("blocks", true);
-    } else if (key === "t" && preferences.enabled("tasks")) openPanel("tasks", true);
+    else if (key === "n") void createBlock("note");
+    else if (key === "a") openPanel("add", true);
+    else if (key === "c") openPanel("connect", true);
     else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
     else return;
     event.preventDefault();
   }
-  /** One of the person's own notes, placed on the canvas as it is. */
-  async function placeNote(id: string) {
-    const reference = { kind: "resource" as const, resource: id };
-    if (await placing.place(reference, "note", clearSpot(null, NOTE_SIZE))) panel = null;
-  }
+
   /** The work this canvas is already talking to, if its request card is here. */
   const runningObjective = $derived(
     !!objectiveSession?.projection &&
@@ -2502,7 +2494,6 @@
       objectivePending = false;
     }
   }
-  let zooming = $state(false);
   function cameraRest(view: Viewport, persist: boolean) {
     camera = view;
     onviewrest?.(view);
@@ -2631,8 +2622,19 @@
       return;
     }
     if (next === "tabs") attachKind = "tabs";
+    if (next === "add") addView = "kinds";
     panel = next;
   }
+  /** A kind picked from Add: a card goes down at once; a link or an image opens its attach view. */
+  function add(kind: AddKind) {
+    if (kind === "link" || kind === "image") {
+      attachKind = kind;
+      addView = "attach";
+      return;
+    }
+    void createBlock(kind);
+  }
+  const MOD = IS_MAC ? "⌘" : "Ctrl";
   // Saving is silent; only a write that did not land says so.
   const troubled = $derived(
     !!session.failure ||
@@ -2744,75 +2746,67 @@
         onattach={(ids) => void attachResources(ids)}
       />{/snippet}</AttachPanel
   >{/snippet}
-{#snippet notesList(back: () => void)}{#if notes}<NotePanel
-      {notes}
-      placed={snapshot?.elements.flatMap((element) =>
-        element.reference.kind === "resource" ? [element.reference.resource] : [],
-      ) ?? []}
-      {busy}
-      oncreate={() => {
-        panel = null;
-        void createNote();
-      }}
-      onpick={(id) => void placeNote(id)}
-      onback={back}
-    />{/if}{/snippet}
 {#snippet barTools()}
-  <div
-    class="zoom-slot"
-    class:hidden-level={session.desk && !zooming}
-    inert={!!session.desk && !zooming}
-    data-work-zoom-slot
-  ></div>
-  <BarTool
-    icon={Cursor01Icon}
+  <SegmentedControl
     label={m.work_tool_pointer()}
-    pressed
-    onclick={() => {
+    iconOnly
+    value={pointerTool()}
+    options={[
+      { value: "select", label: m.work_tool_select(), icon: Cursor01Icon, keys: ["V"] },
+      { value: "hand", label: m.work_tool_hand(), icon: HandGrabIcon, keys: ["H"] },
+    ]}
+    onchange={(next) => {
       panel = null;
-      setPointerTool("hand");
+      setPointerTool(next === "select" ? "select" : "hand");
     }}
   />
-  <span class="tool-rule" aria-hidden="true"></span>
   {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
       >{m.desk_tool_tidy()}</Button
     >{/if}
   <BarTool
-    icon={ShapeCollectionIcon}
-    label={m.work_tool_blocks()}
-    keys={["B"]}
-    disabled={!snapshot}
-    open={panel === "blocks"}
-    onopenchange={(open) => {
-      if (open && panel !== "blocks") blocksView = "blocks";
-      openPanel("blocks", open);
-    }}
-    >{#snippet content()}<BlocksPanel
-        {busy}
-        bind:view={blocksView}
-        notes={preferences.enabled("notes") && notes ? notesList : undefined}
-        onpick={(kind) => void createBlock(kind)}
-      />{/snippet}</BarTool
-  >
-  {#if preferences.enabled("tasks")}<BarTool
-      icon={CheckListIcon}
-      label={m.panel_tasks()}
-      keys={["T"]}
-      disabled={!snapshot}
-      wide
-      open={panel === "tasks"}
-      onopenchange={(open) => openPanel("tasks", open)}
-      >{#snippet content()}<TasksPanel profile={session.profile} />{/snippet}</BarTool
-    >{/if}
-  <BarTool
     icon={PlusSignIcon}
-    label={m.work_tool_attach()}
+    label={m.work_tool_add()}
     keys={["A"]}
     disabled={!snapshot}
-    wide
-    open={panel === "media"}
-    onopenchange={(open) => openPanel("media", open)}
-    content={attachPanel}
+    wide={addView === "attach"}
+    menu
+    open={panel === "add"}
+    onopenchange={(open) => openPanel("add", open)}
+    >{#snippet content()}{#if addView === "attach"}{@render attachPanel()}{:else}<AddPanel
+          {busy}
+          onpick={add}
+        />{/if}{/snippet}</BarTool
+  >
+  <BarTool
+    icon={FlowConnectionIcon}
+    label={m.work_tool_connect()}
+    keys={["C"]}
+    disabled={!snapshot}
+    menu
+    open={panel === "connect"}
+    onopenchange={(open) => openPanel("connect", open)}
+    >{#snippet content()}<p class="soon">{m.work_connect_soon()}</p>{/snippet}</BarTool
+  >
+  <span class="tool-rule" aria-hidden="true"></span>
+  <BarTool
+    icon={MinusSignIcon}
+    label={m.work_zoom_out()}
+    keys={[MOD, "−"]}
+    disabled={!snapshot}
+    onclick={() => canvasRef?.zoom(-1)}
+  />
+  <span class="zoom-hold">
+    <span class="zoom-slot" data-work-zoom-slot></span>
+    <span class="zoom-hint" aria-hidden="true"
+      >{m.work_zoom_reset()}<KeyHint keys={[MOD, "0"]} /></span
+    >
+  </span>
+  <BarTool
+    icon={PlusSignIcon}
+    label={m.work_zoom_in()}
+    keys={[MOD, "+"]}
+    disabled={!snapshot}
+    onclick={() => canvasRef?.zoom(1)}
   />
 {/snippet}
 {#snippet barAttach()}<BarTool
@@ -2945,7 +2939,6 @@
               viewRevision={snapshot.view.revision}
               {onviewport}
               oncamerasettle={session.desk ? cameraRest : undefined}
-              onzooming={(visible) => (zooming = visible)}
               {authoritative}
               deskLayout={!!session.desk}
               expose={(api) => (canvasRef = api)}
@@ -3502,12 +3495,6 @@
     {/if}
     <Island tools={barTools}>
       {#snippet status()}{#if runningObjective && objectiveSession}{@render agentLine()}{/if}{/snippet}
-      {#snippet faces()}<AgentFaces
-          onzephium={() => {
-            if (runningObjective && lineResting) lineResting = false;
-            else focusAgent();
-          }}
-        />{/snippet}
     </Island>
   </div>
 </div>
@@ -3560,31 +3547,64 @@
     gap: 2px;
   }
 
-  .zoom-slot {
-    position: absolute;
-    inset-block-end: calc(100% + 8px);
-    inset-inline: 0;
-    inline-size: max-content;
-    margin-inline: auto;
-    border-radius: var(--radius-capsule);
-    background: var(--color-float);
-    box-shadow: var(--shadow-float);
-    transition: opacity var(--motion-fast) var(--ease-out);
-    pointer-events: auto;
+  /* The level sits in the island between its steps; its hint names what a click does. */
+  .zoom-hold {
+    position: relative;
+    display: flex;
   }
 
-  .hidden-level {
+  .zoom-slot {
+    display: flex;
+  }
+
+  .zoom-hint {
+    position: absolute;
+    inset-block-end: calc(100% + 14px);
+    inset-inline-start: 50%;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px 5px 10px;
+    border-radius: var(--radius-control-compact);
+    background: var(--color-float);
+    box-shadow: var(--shadow-menu);
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 500;
+    white-space: nowrap;
     opacity: 0;
     pointer-events: none;
+    translate: -50% 3px;
+    transition:
+      opacity var(--motion-fast) var(--ease-exit),
+      translate var(--motion-fast) var(--ease-exit);
+  }
+
+  .zoom-hold:hover .zoom-hint,
+  .zoom-hold:focus-within .zoom-hint {
+    opacity: 1;
+    translate: -50% 0;
+    transition:
+      opacity var(--motion-base) var(--ease-out) 450ms,
+      translate var(--motion-base) var(--ease-out) 450ms;
+  }
+
+  .soon {
+    max-inline-size: 220px;
+    margin: 0;
+    padding: 6px 8px;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    text-wrap: pretty;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .zoom-slot {
+    .zoom-hint {
       transition: none;
     }
   }
 
-  :global(:root[data-reduce-motion="true"]) .zoom-slot {
+  :global(:root[data-reduce-motion="true"]) .zoom-hint {
     transition: none;
   }
 

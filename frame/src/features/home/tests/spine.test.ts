@@ -1,15 +1,43 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import type { MomentView, ThreadView } from "$shared/ipc/bindings";
 import { overlaps } from "$shared/canvas";
 import { threads, type HomeModel } from "$domain/home";
 import { spine, trailStop, type SpineView } from "../lib/spine";
 import type { HomeNode } from "../lib/layout";
 import * as fixture from "./fixtures";
 
-const empty = fixture.home([]);
-afterEach(() => void threads.deskThreads(empty));
+/** One native thread holding these moments, each following the one before from its node. */
+function joined(ids: readonly string[]) {
+  const moments = ids.map((id, index): MomentView => ({
+    id,
+    kind: "search",
+    query: id,
+    engine: null,
+    agent: null,
+    at: index + 1,
+    map_ref: null,
+    result_ref: null,
+    source_moment: index ? ids[index - 1]! : null,
+    pages: [],
+    contacted_hosts: 0,
+  }));
+  const thread: ThreadView = {
+    id: "t-joined" as ThreadView["id"],
+    title: ids[0]!,
+    created: 1,
+    updated: ids.length,
+    moments: moments.toReversed(),
+  };
+  const nodes = new Map(ids.slice(1).map((id, index) => [id, `s:${ids[index]}`]));
+  return { native: [thread], nodes };
+}
 
-function desk(model: HomeModel, view: Partial<SpineView> = {}) {
-  const { threads: all } = threads.deskThreads(model);
+function desk(
+  model: HomeModel,
+  view: Partial<SpineView> = {},
+  held: ReturnType<typeof joined> | null = null,
+) {
+  const { threads: all } = threads.deskThreads(model, held?.native ?? null, held?.nodes);
   const laid = spine([model.today, ...model.earlier], {
     expanded: new Set(),
     shown: new Set(),
@@ -94,10 +122,9 @@ describe("the desk's time spine", () => {
   it("grows a follow-up right of everything before it, level with the node it was asked from", () => {
     const model = fixture.home([fixture.raycast(), fixture.stripe()]);
     const [older, newer] = threads
-      .deskThreads(model)
+      .deskThreads(model, null)
       .threads.map((thread) => thread.moments[0]!.id);
-    threads.join(newer!, { moment: older!, node: `s:${older}` });
-    const { threads: all, laid } = desk(model);
+    const { threads: all, laid } = desk(model, {}, joined([older!, newer!]));
     expect(all).toHaveLength(1);
     expect(all[0]!.moments.map((one) => one.from?.moment ?? null)).toEqual([null, older]);
     expect(trails(laid.nodes)).toEqual([]);
@@ -140,10 +167,13 @@ describe("the desk's time spine", () => {
     expect(stop(trailStop(all[0]!.id)).moves.right).toBeDefined();
   });
 
-  it("starts its own thread when a follow-up names a moment the desk no longer holds", () => {
+  it("starts its own thread for a search native has not threaded yet", () => {
     const model = fixture.home([fixture.raycast(), fixture.stripe()]);
-    threads.join("q-payments", { moment: "q-gone", node: "s:q-gone" });
-    threads.join("q-raycast", { moment: "q-raycast", node: "s:q-raycast" });
-    expect(threads.deskThreads(model).threads).toHaveLength(2);
+    const held = joined(["q-gone", "q-payments"]);
+    const all = threads.deskThreads(model, held.native, held.nodes).threads;
+    expect(all.map((thread) => thread.moments.map((one) => [one.id, one.from]))).toEqual([
+      [["q-raycast", null]],
+      [["q-payments", null]],
+    ]);
   });
 });

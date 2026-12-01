@@ -96,12 +96,12 @@ async function mount() {
 }
 
 for (const theme of ["dark", "light"]) {
-  for (const state of ["rest", "hint", "typing", "works", "note", "island"] as const) {
+  for (const state of ["rest", "hint", "typing", "works", "add", "island"] as const) {
     test(`the Work chrome at ${state}, ${theme}`, async () => {
       document.documentElement.dataset.theme = theme;
       const { screen, objective } = await mount();
       if (state === "hint") {
-        await screen.getByRole("button", { name: "Select and move", exact: true }).hover();
+        await screen.getByRole("radio", { name: "Select", exact: true }).hover();
         await new Promise((done) => setTimeout(done, 900));
       } else if (state === "typing") {
         const field = screen.getByRole("textbox", { name: "What do you want to do?" });
@@ -114,10 +114,15 @@ for (const theme of ["dark", "light"]) {
         await screen.getByRole("button", { name: "Works" }).click();
         await expect.element(screen.getByRole("searchbox", { name: "Search works" })).toBeVisible();
         expect(screen.container.querySelector('[aria-label="Account"]')).toBeNull();
-      } else if (state === "note") {
-        await screen.getByRole("button", { name: "Blocks", exact: true }).click();
-        await page.getByRole("button", { name: /^Note/u }).click();
-        await expect.element(screen.getByRole("searchbox", { name: "Search notes" })).toBeVisible();
+      } else if (state === "add") {
+        await screen.getByRole("button", { name: "Add", exact: true }).click();
+        await expect
+          .element(
+            page
+              .getByRole("list", { name: "Add", exact: true })
+              .getByRole("button", { name: "Note", exact: true }),
+          )
+          .toHaveFocus();
       } else if (state === "island") {
         const live = structuredClone(projection);
         const execution = live.executions[0]!;

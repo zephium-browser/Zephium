@@ -18,7 +18,7 @@
   import { automationWatch } from "$session/automation-watch.svelte";
   import * as m from "$shared/i18n/messages";
   import { CATEGORIES, TEMPLATES } from "../lib/templates";
-  import { refusalWords } from "../lib/words";
+  import { draftRefusalWords, refusalWords } from "../lib/words";
   import AutomationDetail from "./AutomationDetail.svelte";
   import AutomationRow from "./AutomationRow.svelte";
   import ReviewCard from "./ReviewCard.svelte";
@@ -73,7 +73,8 @@
 
   let words = $state("");
   let drafting = $state(false);
-  let askError = $state<string | null>(null);
+  let askNote = $state<string | null>(null);
+  let turnOnRefused = $state<string | null>(null);
   let review = $state.raw<Review | null>(null);
   let saving = $state(false);
   let refused = $state<string | null>(null);
@@ -96,11 +97,12 @@
   async function build(text: string, name?: string) {
     const space = area;
     if (!space || drafting) return;
-    askError = null;
+    askNote = null;
     drafting = true;
     const drafted = await automationDraft(text, space, name);
     drafting = false;
-    if (typeof drafted === "string") askError = refusalWords(drafted);
+    if (area !== space) return;
+    if (typeof drafted === "string") askNote = draftRefusalWords(drafted);
     else propose(drafted);
   }
 
@@ -134,10 +136,16 @@
     if (!current || !owner || saving) return;
     saving = true;
     refused = null;
+    const fresh = current.mode === "new" || !current.automation;
+    // A new automation is made off; Turn on is its own step, which grants it.
     const written =
-      current.mode === "edit" && current.automation
+      !fresh && current.automation
         ? await owner.update(current.automation, draft)
-        : await owner.create(draft);
+        : await owner.create({ ...draft, enabled: false });
+    const turned =
+      fresh && draft.enabled && written.ok && "automation" in written
+        ? await owner.setEnabled(written.automation, true)
+        : null;
     saving = false;
     if (review !== current) return;
     if (!written.ok) {
@@ -146,6 +154,7 @@
     }
     review = null;
     words = "";
+    turnOnRefused = turned && !turned.ok ? refusalWords(turned.refusal) : null;
     if ("automation" in written) opened = written.automation.id;
   }
 
@@ -214,6 +223,7 @@
           onedit={() => edit(shown)}
           ondeleted={() => (opened = null)}
           {onwaiting}
+          refusal={turnOnRefused}
         />
       {:else}
         <h1>{m.left_automations()}</h1>
@@ -226,10 +236,9 @@
             placeholder={m.automations_ask_example()}
             rows={2}
             bind:value={words}
-            oninput={() => (askError = null)}
+            oninput={() => (askNote = null)}
             onkeydown={submitOnEnter}
             maxlength={2000}
-            error={askError ?? undefined}
           >
             {#snippet action()}<Button
                 type="submit"
@@ -239,6 +248,7 @@
                 disabled={!words.trim()}>{m.automations_build()}</Button
               >{/snippet}
           </TextArea>
+          {#if askNote}<p class="note" role="status">{askNote}</p>{/if}
         </form>
 
         <section class="yours" aria-labelledby="automations-yours">
@@ -251,8 +261,12 @@
                     automation={one}
                     phase={session.state(one)}
                     last={session.latest(one.id)}
+                    next={session.nextRun(one.id)}
                     {now}
-                    onopen={() => (opened = one.id)}
+                    onopen={() => {
+                      turnOnRefused = null;
+                      opened = one.id;
+                    }}
                   />
                 </li>{/each}
             </ul>
@@ -329,6 +343,15 @@
 
   .ask {
     display: grid;
+    gap: 8px;
+  }
+
+  .note {
+    margin: 0;
+    padding-inline: 2px;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
+    text-wrap: pretty;
   }
 
   h2 {

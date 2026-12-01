@@ -37,6 +37,7 @@
     onedit,
     ondeleted,
     onwaiting,
+    refusal = null,
   }: {
     session: AutomationsSession;
     automation: Automation;
@@ -48,6 +49,8 @@
     ondeleted: () => void;
     /** Opens where its question waits: Tasks' Waiting on you. */
     onwaiting?: () => void;
+    /** Why it could not be turned on as it was made, in words. */
+    refusal?: string | null;
   } = $props();
 
   const uid = $props.id();
@@ -63,7 +66,7 @@
     });
   });
 
-  let notice = $state<string | null>(null);
+  let notice = $state<string | null>(untrack(() => refusal));
   let confirming = $state(false);
   const trigger = $derived(automation.draft.trigger.trigger);
   const busy = $derived(session.pending(automation.id));
@@ -73,7 +76,7 @@
     [
       triggerWords(trigger),
       desk ? m.automation_on_desk({ desk }) : null,
-      nextWords(trigger, phase, now),
+      nextWords(trigger, phase, now, session.nextRun(automation.id)),
     ]
       .filter(Boolean)
       .join(" · "),

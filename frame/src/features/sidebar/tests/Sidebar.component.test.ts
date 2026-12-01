@@ -211,7 +211,7 @@ test.skipIf(IS_WINDOWS)("macOS hidden card resizes live without a native guide",
   expect(native.set).toHaveBeenCalledWith("sidebar.width", "180");
 });
 
-test("Escape closes an open tool, after first leaving a field typed in", async () => {
+test("Escape closes an open tool from an empty field, after first leaving a field typed in", async () => {
   await sidebar.init();
   const screen = await render(SidebarHost);
   const aside = document.querySelector<HTMLElement>(".browser-sidebar")!;
@@ -222,9 +222,18 @@ test("Escape closes an open tool, after first leaving a field typed in", async (
   expect(aside.contains(field)).toBe(false);
   await expect.element(screen.getByRole("textbox", { name: "Sidebar field" })).toBeVisible();
   field.focus();
+  await userEvent.keyboard("draft");
   await userEvent.keyboard("{Escape}");
   expect(document.activeElement).not.toBe(field);
   expect(tools.activeTool()).toBe("notes");
+  await userEvent.keyboard("{Escape}");
+  expect(tools.activeTool()).toBeNull();
+
+  tools.open("notes");
+  await expect.element(screen.getByRole("textbox", { name: "Tool field" })).toBeVisible();
+  const empty = document.querySelector<HTMLInputElement>('input[aria-label="Tool field"]')!;
+  empty.value = "";
+  empty.focus();
   await userEvent.keyboard("{Escape}");
   expect(tools.activeTool()).toBeNull();
 });

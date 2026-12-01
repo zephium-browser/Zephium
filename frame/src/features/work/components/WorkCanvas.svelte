@@ -814,6 +814,8 @@
     focusStop: (id: string) => void;
     revealSearch: (id: string) => boolean;
     fit: () => void;
+    /** A step out (-1) or in (1), or 0 for actual size, as the zoom keys do. */
+    zoom: (direction: -1 | 0 | 1) => void;
     followAgent: () => boolean;
     resumeFollow: () => void;
   };
@@ -867,6 +869,7 @@
       focusStop: (id: string) => camera?.focus(id),
       revealSearch,
       fit: () => void frameFit(),
+      zoom: zoomBy,
       followAgent: () => following,
       resumeFollow,
     });
@@ -1151,6 +1154,11 @@
     const direction = zoomKeyDirection(event, command, IS_MAC);
     if (direction === null) return;
     event.preventDefault();
+    zoomBy(direction);
+  }
+
+  function zoomBy(direction: -1 | 0 | 1) {
+    if (!canvasWidth) return;
     const from = cameraView();
     const middle = { x: canvasWidth / 2, y: (fitTopInset + canvasHeight - fitBottomInset) / 2 };
     const next =
@@ -1327,6 +1335,7 @@
       <ZoomLevel
         label={m.work_canvas_controls()}
         fitLabel={m.work_fit()}
+        level={deskLayout ? { label: m.work_zoom_reset(), onclick: () => zoomBy(0) } : undefined}
         dock="[data-work-zoom-slot]"
         bottomInset={fitBottomInset}
         frame={frameFit}

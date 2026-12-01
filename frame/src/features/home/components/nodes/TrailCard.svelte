@@ -66,7 +66,7 @@
   let ledger = $state<readonly LedgerEntry[] | "reading" | "unavailable" | null>(null);
   const KIND: Record<LedgerEntry["kind"], () => string> = {
     engine: m.spine_ledger_engine,
-    cookieless: m.spine_ledger_cookieless,
+    cookieless_read: m.spine_ledger_cookieless,
     engine_icon: m.spine_ledger_engine_icon,
     fallback_icon: m.spine_ledger_fallback_icon,
   };

@@ -1167,6 +1167,19 @@ impl Shell {
             "tab.recent.previous" => self.operation_recent_tab(true),
             "tab.next" | "tab.below" => self.operation_cycle_tab(false),
             "tab.previous" | "tab.above" => self.operation_cycle_tab(true),
+            // On the desk, Back and Forward step between its moments.
+            "nav.back" | "nav.forward" if active.is_some_and(|id| self.is_home_tab(id)) => {
+                (self.emit)(Projection::UiCommand(
+                    if id == "nav.back" {
+                        "desk.previousMoment"
+                    } else {
+                        "desk.nextMoment"
+                    }
+                    .into(),
+                ));
+                operation_result(OperationOutcome::Applied, OperationReason::MutationApplied)
+            }
+            "desk.returnToMoment" => self.operation_return_to_moment(),
             "nav.back" => active.map_or_else(
                 || operation_result(OperationOutcome::NoOp, OperationReason::NoFocusedWindow),
                 |id| self.operation_history(id, false),

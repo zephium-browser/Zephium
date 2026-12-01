@@ -2,7 +2,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import { threads, type HomeModel, type ThreadView } from "$domain/home";
+import { threads, type HomeModel, type LedgerEntry, type ThreadView } from "$domain/home";
+import type { MomentView, ThreadView as NativeThread } from "$shared/ipc/bindings";
 import { resultsPicture, sitePicture } from "$shared/testing/home-pictures";
 import type { HomeTop } from "../lib/context";
 import type { HomeNode } from "../lib/layout";
@@ -17,10 +18,8 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 const shots = "../../../../../target/look/spine";
-const empty = fixture.home([]);
 afterEach(() => {
   cleanup();
-  threads.deskThreads(empty);
   document.documentElement.dataset.theme = "dark";
 });
 
@@ -40,11 +39,42 @@ function top(activate: (stop: string) => void = () => {}): HomeTop {
     elements: null,
     measure: () => {},
     map: null,
-    ledger: async (moment) => {
-      const answer = await threads.threadCommands.momentLedger(moment);
-      return answer.ok ? answer.value : null;
-    },
+    ledger: async (moment) => LEDGER[moment] ?? null,
   };
+}
+
+/** What native recorded for the stripe search: its engine and one cookieless read. */
+const LEDGER: Record<string, readonly LedgerEntry[]> = {
+  "q-payments": [
+    { host: "google.com", kind: "engine" },
+    { host: "stripe.com", kind: "cookieless_read" },
+  ],
+};
+
+/** Native's thread for these moments, each a follow-up of the one before. */
+function joined(id: string, ids: readonly string[]): NativeThread[] {
+  const moments = ids.map((one, index): MomentView => ({
+    id: one,
+    kind: "search",
+    query: one,
+    engine: null,
+    agent: null,
+    at: index + 1,
+    map_ref: null,
+    result_ref: null,
+    source_moment: index ? ids[index - 1]! : null,
+    pages: [],
+    contacted_hosts: one === "q-payments" ? 2 : 0,
+  }));
+  return [
+    {
+      id: id as NativeThread["id"],
+      title: ids[0]!,
+      created: 1,
+      updated: ids.length,
+      moments: moments.toReversed(),
+    },
+  ];
 }
 
 const ref = (host: string) => ({ origin: host, revision: "1" });
@@ -60,7 +90,10 @@ const page_ = (id: string, title: string, host: string, frame: string | null = n
 
 /** Every state a card can be in, built from a real thread so its ledger answers. */
 function states(): ThreadView[] {
-  const [base] = threads.deskThreads(fixture.home([fixture.stripe()])).threads;
+  const [base] = threads.deskThreads(
+    fixture.home([fixture.stripe()]),
+    joined("t-stripe", ["q-payments"]),
+  ).threads;
   const moment = base!.moments[0]!;
   const thread = (
     id: string,
@@ -178,7 +211,10 @@ test("a trail card says each of its states and reopens its thread from a click",
 
 test("the ledger line opens the hosts contacted, and Esc closes it", async () => {
   await page.viewport(800, 600);
-  const [thread] = threads.deskThreads(fixture.home([fixture.stripe()])).threads;
+  const [thread] = threads.deskThreads(
+    fixture.home([fixture.stripe()]),
+    joined("t-stripe", ["q-payments"]),
+  ).threads;
   const activate = vi.fn();
   const screen = await render(SpineStage, { nodes: grid([thread!], ""), top: top(activate) });
   const line = screen.container.querySelector<HTMLButtonElement>(".contacted button")!;
@@ -205,8 +241,12 @@ for (const theme of ["light", "dark"])
   });
 
 /** A desk of several threads: earlier ones on the spine, the newest open under its card. */
-function desk(model: HomeModel, view: { current?: string; overview?: boolean } = {}) {
-  const all = threads.deskThreads(model).threads;
+function desk(
+  model: HomeModel,
+  view: { current?: string; overview?: boolean } = {},
+  native: readonly NativeThread[] | null = null,
+) {
+  const all = threads.deskThreads(model, native).threads;
   return spine([model.today, ...model.earlier], {
     expanded: new Set(),
     shown: new Set(),
@@ -224,15 +264,13 @@ const scenes: Record<string, () => readonly HomeNode[]> = {
   several: () => desk(pictured(fixture.today())),
   reopened: () => {
     const model = pictured(fixture.today());
-    const first = threads.deskThreads(model).threads[0]!.id;
+    const first = threads.deskThreads(model, null).threads[0]!.id;
     return desk(model, { current: first });
   },
   overview: () => desk(pictured(fixture.today()), { overview: true }),
   followup: () => {
     const model = pictured(fixture.home([fixture.raycast(), fixture.stripe(), fixture.grinders()]));
-    threads.deskThreads(model);
-    threads.join("q-payments", { moment: "q-grinders", node: "s:q-grinders" });
-    return desk(model, { current: "t:q-grinders" });
+    return desk(model, { current: "t-follow" }, joined("t-follow", ["q-grinders", "q-payments"]));
   },
 };
 

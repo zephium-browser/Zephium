@@ -1,5 +1,4 @@
 export { default as AccountSetting01Icon } from "@hugeicons/core-free-icons/AccountSetting01Icon";
-export { default as Add01Icon } from "@hugeicons/core-free-icons/Add01Icon";
 export { default as AiBrain01Icon } from "@hugeicons/core-free-icons/AiBrain01Icon";
 export { default as Alert02Icon } from "@hugeicons/core-free-icons/Alert02Icon";
 export { default as ArrowDown01Icon } from "@hugeicons/core-free-icons/ArrowDown01Icon";
@@ -11,7 +10,6 @@ export { default as ArrowUp02Icon } from "@hugeicons/core-free-icons/ArrowUp02Ic
 export { default as ArrowUpRight01Icon } from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
 export { default as BookOpen01Icon } from "@hugeicons/core-free-icons/BookOpen01Icon";
 export { default as BrowserIcon } from "@hugeicons/core-free-icons/BrowserIcon";
-export { default as Calendar03Icon } from "@hugeicons/core-free-icons/Calendar03Icon";
 export { default as Cancel01Icon } from "@hugeicons/core-free-icons/Cancel01Icon";
 export { default as ChartColumnIcon } from "@hugeicons/core-free-icons/ChartColumnIcon";
 export { default as CheckListIcon } from "@hugeicons/core-free-icons/CheckListIcon";
@@ -45,7 +43,6 @@ export { default as PencilEdit02Icon } from "@hugeicons/core-free-icons/PencilEd
 export { default as Plug01Icon } from "@hugeicons/core-free-icons/Plug01Icon";
 export { default as PlusSignIcon } from "@hugeicons/core-free-icons/PlusSignIcon";
 export { default as Search01Icon } from "@hugeicons/core-free-icons/Search01Icon";
-export { default as ShapeCollectionIcon } from "@hugeicons/core-free-icons/ShapeCollectionIcon";
 export { default as SourceCodeIcon } from "@hugeicons/core-free-icons/SourceCodeIcon";
 export { default as SparklesIcon } from "@hugeicons/core-free-icons/SparklesIcon";
 export { default as StickyNote03Icon } from "@hugeicons/core-free-icons/StickyNote03Icon";
@@ -58,8 +55,6 @@ export { default as UserIcon } from "@hugeicons/core-free-icons/UserIcon";
 export { default as WorkHistoryIcon } from "@hugeicons/core-free-icons/WorkHistoryIcon";
 export { default as StarIcon } from "@hugeicons/core-free-icons/StarIcon";
 export { default as Settings02Icon } from "@hugeicons/core-free-icons/Settings02Icon";
-export { default as ArrowLeft01Icon } from "@hugeicons/core-free-icons/ArrowLeft01Icon";
-export { default as KanbanIcon } from "@hugeicons/core-free-icons/KanbanIcon";
-export { default as ChartGanttIcon } from "@hugeicons/core-free-icons/ChartGanttIcon";
-export { default as MapIcon } from "@hugeicons/core-free-icons/MapIcon";
-export { default as CodeSquareIcon } from "@hugeicons/core-free-icons/CodeSquareIcon";
+export { default as FlowConnectionIcon } from "@hugeicons/core-free-icons/FlowConnectionIcon";
+export { default as HandGrabIcon } from "@hugeicons/core-free-icons/HandGrabIcon";
+export { default as Link01Icon } from "@hugeicons/core-free-icons/Link01Icon";

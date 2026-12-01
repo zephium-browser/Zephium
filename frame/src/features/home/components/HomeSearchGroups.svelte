@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { CanvasKeyboard } from "$shared/canvas/host";
   import { type CanvasSearchGroup, type Viewport } from "$shared/canvas";
   import { deskThingKey } from "$domain/desks";
   import { favicons } from "$domain/favicons";
+  import { uiCommands } from "$domain/ui-commands";
   import * as m from "$shared/i18n/messages";
   import type { HomeSearchStage } from "../lib/search-stage";
   import type { HomeTop } from "../lib/context";
@@ -14,6 +15,7 @@
   import LazyView from "$shared/ui/LazyView";
   import EdgePills from "./EdgePills.svelte";
   const loadGroup = () => import("./HomeSearchGroup.svelte");
+  const DESK_COMMANDS = new Set(["desk.previousMoment", "desk.nextMoment", "desk.overview"]);
 
   let {
     stage,
@@ -196,21 +198,21 @@
   const order = $derived(
     stage.threads.flatMap((thread) => thread.moments.map((moment) => moment.id)),
   );
-  function keys(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
-    if (!(event.metaKey || event.ctrlKey) || !order.length) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))
-      return;
-    if (!(host?.checkVisibility?.() ?? true)) return;
-    if (event.key === "[" || event.key === "]") {
-      event.preventDefault();
-      stage.onstep(event.key === "[" ? -1 : 1);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      stage.onoverview(!stage.overview);
-    }
-  }
+  // Native sends these only for the desk: ⌘[ and ⌘] go back and forward on a page.
+  let handled = untrack(() => uiCommands.uiCommand().seq);
+  $effect(() => {
+    const command = uiCommands.uiCommand();
+    if (command.seq === handled) return;
+    handled = command.seq;
+    if (!DESK_COMMANDS.has(command.id) || !order.length) return;
+    if (!host?.isConnected || !(host.checkVisibility?.() ?? true)) return;
+    const focused = document.activeElement;
+    if (focused?.closest("input, textarea, select, [contenteditable]")) return;
+    untrack(() => {
+      if (command.id === "desk.overview") stage.onoverview(!stage.overview);
+      else stage.onstep(command.id === "desk.previousMoment" ? -1 : 1);
+    });
+  });
   let host = $state<HTMLElement>();
 </script>
 
@@ -232,8 +234,6 @@
     </LazyView>
   {/if}
 {/snippet}
-
-<svelte:window onkeydown={keys} />
 
 {@render children(groups, keyboard, laid.first)}
 <div class="edges" bind:this={host}>

@@ -332,6 +332,18 @@ pub struct AutomationRun {
     pub error: Option<AutomationRefusal>,
 }
 
+/// When a listed automation last ran and runs next, so a list needs no read of runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+pub struct AutomationTimes {
+    pub automation: ResourceId,
+    /// The newest run, without its diff.
+    pub last_run: Option<AutomationRun>,
+    #[serde(default, with = "crate::tasks::decimal::optional")]
+    #[cfg_attr(feature="ipc-types",specta(type=Option<String>))]
+    pub next_run: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -388,6 +400,8 @@ pub enum AutomationReply {
     List {
         items: Vec<Automation>,
         next: Option<ResourceId>,
+        #[serde(default)]
+        times: Vec<AutomationTimes>,
     },
     Saved {
         automation: Automation,
