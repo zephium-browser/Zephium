@@ -885,9 +885,23 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
             picture.seen_ms,
         ))
     };
+    let results_picture = |search: &zephium_core::home::Search| {
+        let desk = records.desk.as_ref()?;
+        let picture = desk.results_picture(search)?;
+        Some(super::media::desk_picture_url(
+            desk.profile,
+            desk.id,
+            &picture.name,
+            picture.seen_ms,
+        ))
+    };
     let page_picture =
         |page: &zephium_core::work::desk::DeskPage| match (page.search, &page.row, page.parent) {
-            (Some(search), None, None) => desk_picture(&DeskPictureNode::Results { search }),
+            (Some(search), None, None) => records
+                .searches
+                .iter()
+                .find(|held| held.id == search)
+                .and_then(results_picture),
             _ => desk_picture(&DeskPictureNode::Page { page: page.id }),
         };
     let preview = |url: &str| {
@@ -1059,8 +1073,7 @@ pub(crate) fn snapshot(host: &Host, records: HomeRecords) -> HomeSnapshotV1 {
                         )
                     })
                     .collect(),
-                results_picture: desk_picture(&DeskPictureNode::Results { search: search.id })
-                    .or_else(|| picture(marks.results)),
+                results_picture: results_picture(search).or_else(|| picture(marks.results)),
                 places: views(&marks.places, true),
                 also: views(&marks.also, false),
             }

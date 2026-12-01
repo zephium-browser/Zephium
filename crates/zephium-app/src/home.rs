@@ -253,6 +253,35 @@ pub struct DeskProjection {
     pub unreadable: u16,
 }
 
+impl DeskProjection {
+    /// The picture kept of `search`'s results page, refused while its root on
+    /// the desk stands at another engine's results, or at its engine's results
+    /// for other words: a moment never shows someone else's frame.
+    pub fn results_picture(
+        &self,
+        search: &Search,
+    ) -> Option<&zephium_core::work::desk::DeskPictureEntry> {
+        let root = self.pages.iter().rev().find(|page| {
+            page.search == Some(search.id) && page.row.is_none() && page.parent.is_none()
+        });
+        if root.is_some_and(|page| !shows_own_results(search, &page.url)) {
+            return None;
+        }
+        let node = zephium_core::work::desk::DeskPictureNode::Results { search: search.id };
+        self.pictures.iter().find(|entry| entry.node == node)
+    }
+}
+
+/// `url` is no engine's results page, or it is `search`'s own.
+fn shows_own_results(search: &Search, url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return true;
+    };
+    SearchEngine::of_results_url(&url).is_none()
+        || search.engine.shows_results_for(&url, &search.text)
+        || search.engine.is_next_results(&search.text, &url)
+}
+
 #[derive(Default)]
 pub struct MarkRequests {
     pub wanted: Vec<String>,
@@ -491,5 +520,129 @@ impl HomeCommand {
                 | Self::FocusSearch { .. }
                 | Self::ForgetSearch { .. }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zephium_core::home::SearchKind;
+    use zephium_core::work::desk::{
+        DeskPage, DeskPictureEntry, DeskPictureMime, DeskPictureName, DeskPictureNode,
+    };
+    use zephium_core::work::{DeskPageId, WorkEnvironmentId};
+
+    use super::*;
+
+    fn search(engine: SearchEngine, text: &str) -> Search {
+        Search {
+            id: SearchId(7),
+            text: text.into(),
+            at_ms: 1,
+            kind: SearchKind::Other,
+            engine,
+            profile: ProfileId::from(1),
+            space: SpaceId::from(1),
+            map: None,
+            results: None,
+            results_url: None,
+            results_seen: false,
+            pages: Vec::new(),
+        }
+    }
+
+    fn root(search: Option<SearchId>, parent: Option<DeskPageId>, url: &str) -> DeskPage {
+        DeskPage {
+            pinned: false,
+            scroll: 0,
+            id: DeskPageId::from(1),
+            search,
+            parent,
+            agent: None,
+            row: None,
+            tab: None,
+            url: url.into(),
+            title: String::new(),
+            host: String::new(),
+            opened_ms: 1,
+            closed_ms: None,
+        }
+    }
+
+    fn desk(pages: Vec<DeskPage>) -> DeskProjection {
+        let node = DeskPictureNode::Results {
+            search: SearchId(7),
+        };
+        DeskProjection {
+            profile: ProfileId::from(1),
+            id: WorkEnvironmentId::from(1),
+            summary: None,
+            pages,
+            pictures: vec![DeskPictureEntry {
+                name: DeskPictureName::of(&node).unwrap(),
+                node,
+                mime: DeskPictureMime::Jpeg,
+                bytes: 3,
+                seen_ms: 1,
+            }],
+            failed: Vec::new(),
+            pictures_dropped: false,
+            held_pictures: 0,
+            unreadable: 0,
+        }
+    }
+
+    #[test]
+    fn a_root_keeps_the_frame_of_its_own_engine_and_words() {
+        let bing = search(SearchEngine::Bing, "how tides work");
+        let own = SearchEngine::Bing.search("how tides work").unwrap();
+        let next = SearchEngine::Bing
+            .next_results("how tides work", None)
+            .unwrap();
+        for url in [own.as_str(), next.as_str(), "https://tides.example/why", ""] {
+            assert!(
+                desk(vec![root(Some(bing.id), None, url)])
+                    .results_picture(&bing)
+                    .is_some(),
+                "{url}"
+            );
+        }
+        assert!(desk(Vec::new()).results_picture(&bing).is_some());
+    }
+
+    #[test]
+    fn a_root_at_another_engine_or_other_words_shows_no_frame() {
+        let bing = search(SearchEngine::Bing, "how tides work");
+        let google = SearchEngine::Google.search("how tides work").unwrap();
+        let other = SearchEngine::Bing.search("moon phases").unwrap();
+        for url in [google.as_str(), other.as_str()] {
+            assert!(
+                desk(vec![root(Some(bing.id), None, url)])
+                    .results_picture(&bing)
+                    .is_none(),
+                "{url}"
+            );
+        }
+        let custom = search(SearchEngine::Custom, "how tides work");
+        assert!(desk(vec![root(Some(custom.id), None, google.as_str())])
+            .results_picture(&custom)
+            .is_none());
+    }
+
+    #[test]
+    fn only_the_search_root_decides_its_frame() {
+        let bing = search(SearchEngine::Bing, "how tides work");
+        let google = SearchEngine::Google.search("how tides work").unwrap();
+        let own = SearchEngine::Bing.search("how tides work").unwrap();
+        let child = root(Some(bing.id), Some(DeskPageId::from(1)), google.as_str());
+        let elsewhere = root(Some(SearchId(8)), None, google.as_str());
+        let kept = desk(vec![
+            root(Some(bing.id), None, own.as_str()),
+            child,
+            elsewhere,
+        ]);
+        assert!(kept.results_picture(&bing).is_some());
+        let mut moved = kept.clone();
+        moved.pages.push(root(Some(bing.id), None, google.as_str()));
+        assert!(moved.results_picture(&bing).is_none());
     }
 }
