@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { agentIntent, type AgentTransport } from "$domain/agent-sessions";
+  import { agentIntent, agentSessions, type AgentTransport } from "$domain/agent-sessions";
   import type { SessionStartProps } from "$domain/sessions";
   import { holdChromeModal, surface } from "$domain/surface";
   import * as m from "$shared/i18n/messages";
@@ -39,6 +39,7 @@
     text,
     mode,
     desk = null,
+    spot,
     onclose,
     onstarted,
   }: SessionStartProps = $props();
@@ -323,9 +324,10 @@
     admitting = true;
     const label = provider.provider;
     const choice = folder;
+    const at = desk ? (spot?.() ?? null) : null;
     const result = await intent((client) =>
       client.start({
-        ...(desk ? { desk } : {}),
+        ...(desk ? { desk, at } : {}),
         space,
         task,
         folder: choice ? { kind: "grant", grant: choice.grant } : { kind: "new_folder" },
@@ -351,7 +353,8 @@
       return false;
     }
     admitted = true;
-    onstarted(result.value.session);
+    agentSessions.expect(result.value.session);
+    onstarted(result.value.session, at);
     return true;
   }
 
@@ -393,7 +396,8 @@
       if (desk) await intent((client) => client.place(session, desk));
       if (!live) return;
       admitted = true;
-      onstarted(session);
+      agentSessions.expect(session);
+      onstarted(session, null);
     }
   }
 

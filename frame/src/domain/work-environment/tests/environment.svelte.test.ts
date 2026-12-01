@@ -784,3 +784,115 @@ test("a desk camera refused for a stale revision is written again on the latest,
   expect(desk.failure).toBeNull();
   desk.dispose();
 });
+
+function deskNative(stored: { current: WorkEnvironmentSnapshot }, writes: WorkCallV1[]) {
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind !== "environment") throw new Error("Unexpected call");
+    const { request } = call;
+    if (request.kind === "read_selected")
+      return response({
+        kind: "environment",
+        reply: { kind: "snapshot", snapshot: stored.current },
+      });
+    if (request.kind !== "checkpoint") throw new Error("Unexpected request");
+    writes.push(call);
+    if (request.expected !== stored.current.view.revision)
+      return response({ kind: "error", error: "conflict" });
+    const applied = (BigInt(request.expected) + 1n).toString();
+    stored.current = { ...stored.current, view: { ...request.view, revision: applied } };
+    return response({
+      kind: "environment",
+      reply: {
+        kind: "checkpointed",
+        expected: request.expected,
+        applied_view_revision: applied,
+        replayed: false,
+        snapshot: stored.current,
+      },
+    });
+  });
+}
+
+test("a desk arrangement refused for a change native made is laid over the latest without a conflict", async () => {
+  const { environmentSession } = await import("../environment.svelte");
+  const mine = { element, x: 10, y: 20, width: 320, height: 200 };
+  const card = { element: "00000000000000000000000005", x: 600, y: 40, width: 120, height: 80 };
+  const stored = { current: { ...snapshot(), view: { ...snapshot().view, placements: [mine] } } };
+  const writes: WorkCallV1[] = [];
+  deskNative(stored, writes);
+  const desk = environmentSession(profile, space, id)!;
+  await desk.start("Unused");
+  const deliveries: string[] = [];
+  const stop = $effect.root(() => {
+    $effect(() => void deliveries.push(desk.delivery));
+  });
+  stored.current = {
+    ...stored.current,
+    view: { ...stored.current.view, revision: "2", placements: [mine, card] },
+  };
+  const moved = { ...mine, x: 400 };
+  desk.checkpoint({ ...desk.snapshot!.view, placements: [moved], x: 30 });
+  await desk.flushView();
+  await vi.waitFor(() => expect(stored.current.view.revision).toBe("3"));
+  expect(stored.current.view).toMatchObject({ x: 30, placements: [moved, card] });
+  expect(writes.map((call) => call.kind === "environment" && call.request)).toMatchObject([
+    { kind: "checkpoint", expected: "1" },
+    { kind: "checkpoint", expected: "2" },
+  ]);
+  await vi.waitFor(() => expect(desk.viewDraft).toBeNull());
+  expect(desk.delivery).toBe("ready");
+  expect(desk.failure).toBeNull();
+  expect(deliveries).not.toContain("conflict");
+  stop();
+  desk.dispose();
+});
+
+test("a desk arrangement both sides changed differently still reports the conflict", async () => {
+  const { environmentSession } = await import("../environment.svelte");
+  const mine = { element, x: 10, y: 20, width: 320, height: 200 };
+  const stored = { current: { ...snapshot(), view: { ...snapshot().view, placements: [mine] } } };
+  const writes: WorkCallV1[] = [];
+  deskNative(stored, writes);
+  const desk = environmentSession(profile, space, id)!;
+  await desk.start("Unused");
+  stored.current = {
+    ...stored.current,
+    view: { ...stored.current.view, revision: "2", placements: [{ ...mine, y: 900 }] },
+  };
+  desk.checkpoint({ ...desk.snapshot!.view, placements: [{ ...mine, x: 400 }] });
+  expect(await desk.flushView()).toBe(false);
+  await vi.waitFor(() => expect(desk.delivery).toBe("conflict"));
+  expect(desk.failure).toBe("conflict");
+  expect(desk.viewDraft?.view.placements).toEqual([{ ...mine, x: 400 }]);
+  expect(writes).toHaveLength(1);
+  expect(stored.current.view.placements).toEqual([{ ...mine, y: 900 }]);
+  desk.dispose();
+});
+
+test("a merge keeps remote additions, removals and focus unless the person changed the same thing", async () => {
+  const { mergeView } = await import("../environment.svelte");
+  const a = { element, x: 0, y: 0, width: 120, height: 80 };
+  const b = { ...a, element: "00000000000000000000000005" };
+  const c = { ...a, element: "00000000000000000000000006" };
+  const area = { area: "00000000000000000000000007", x: 0, y: 0, width: 400, height: 300 };
+  const base = { ...snapshot().view, placements: [a, b], areas: [area] };
+  const remote = {
+    ...base,
+    revision: "4",
+    placements: [a, c],
+    focus: { kind: "area" as const, area: area.area },
+  };
+  expect(
+    mergeView(base, { ...base, placements: [{ ...a, x: 50 }, b], areas: [] }, remote),
+  ).toMatchObject({
+    revision: "4",
+    placements: [{ ...a, x: 50 }, c],
+    areas: [],
+    focus: { kind: "area", area: area.area },
+  });
+  expect(mergeView(base, { ...base, placements: [a, { ...b, x: 9 }] }, remote)).toBeNull();
+  expect(mergeView(base, { ...base, focus: { kind: "element", element } }, remote)).toBeNull();
+  expect(mergeView(base, { ...base, placements: [a] }, remote)).toMatchObject({
+    placements: [a, c],
+  });
+});

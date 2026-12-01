@@ -972,3 +972,27 @@ fn an_unrelated_desk_write_preserves_shipped_work_row_bytes() {
     assert!(state(&mut hub, &legacy) == legacy);
     assert_eq!(row(&mut hub), before);
 }
+
+#[test]
+fn a_new_agent_card_takes_the_nearest_free_room() {
+    use super::super::canvas::free_spot;
+    let want = DeskPoint { x: 96, y: 96 };
+    assert_eq!(free_spot(want, &[]), want);
+    assert_eq!(
+        free_spot(DeskPoint { x: 3, y: 5 }, &[]),
+        DeskPoint { x: 0, y: 8 }
+    );
+    let card = (96, 96, 296, 196);
+    let spot = free_spot(want, &[card]);
+    assert!(
+        spot.x >= 96 + 296 + 32
+            || spot.x + 296 + 32 <= 96
+            || spot.y >= 96 + 196 + 32
+            || spot.y + 196 + 32 <= 96
+    );
+    let wall: Vec<_> = (-60..=60)
+        .flat_map(|i| (-60..=60).map(move |j| (i * 100, j * 100, 100, 100)))
+        .collect();
+    let below = free_spot(want, &wall);
+    assert!(below.y >= 6100 + 32 && below.x == 96);
+}

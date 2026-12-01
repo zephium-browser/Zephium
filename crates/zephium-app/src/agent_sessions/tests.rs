@@ -7,7 +7,12 @@ use zephium_core::{
     profiles::ProfileKind,
     session::{PersistedProfile, PersistedSpace, SessionState},
 };
-struct Desk(Mutex<Option<Scope>>, ResourceId);
+struct Desk(
+    Mutex<Option<Scope>>,
+    ResourceId,
+    std::sync::atomic::AtomicUsize,
+    Mutex<Vec<ResourceId>>,
+);
 impl DeskAdmission for Desk {
     fn home(
         &self,
@@ -47,9 +52,23 @@ impl DeskAdmission for Desk {
             } else if let Some(wanted) = wanted {
                 WorkAreaId::parse(wanted).ok_or(R::Invalid)
             } else {
+                self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(WorkAreaId::generate())
             },
         ))
+    }
+    fn new_task<'a>(&'a self, owner: Scope, _: &'a str) -> DeskReply<'a, ResourceId> {
+        Box::pin(std::future::ready(
+            if Some(owner) == *self.0.lock().unwrap() {
+                Ok(self.1)
+            } else {
+                Err(R::NotFound)
+            },
+        ))
+    }
+    fn drop_task(&self, _: Scope, task: ResourceId) -> DeskReply<'_, ()> {
+        self.3.lock().unwrap().push(task);
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 struct Fixture {
@@ -126,6 +145,8 @@ impl Fixture {
         let desk = Arc::new(Desk(
             Mutex::new(Some(owner)),
             ResourceId::parse(&record.id).unwrap(),
+            Default::default(),
+            Default::default(),
         ));
         let s = Arc::new(AgentSessions::new(
             AgentHost::new(HostConfig::Fake, tx),
@@ -350,6 +371,7 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
     let first = "🦀".repeat(94);
     let intent = AgentStartV1 {
         desk: None,
+        at: None,
         space: f.owner.space.to_string(),
         task: None,
         folder: AgentStartFolderV1::Grant {
@@ -382,6 +404,7 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
 fn new_folder_intent(f: &Fixture) -> AgentStartV1 {
     AgentStartV1 {
         desk: None,
+        at: None,
         space: f.owner.space.to_string(),
         task: Some(f.area.to_string()),
         folder: AgentStartFolderV1::NewFolder,

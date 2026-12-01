@@ -1024,6 +1024,11 @@
       model.place(changes);
     });
   });
+  /** Free room in view for an agent started here; native places the card there or nearest it. */
+  function agentSpot() {
+    const near = placingCentre();
+    return near ? landing(near, [...taken(null), ...Object.values(searchRects)]) : null;
+  }
   // One the person just started here is framed once, as it lands.
   let arriving = $state<string | null>(null);
   $effect(() => {
@@ -3458,8 +3463,10 @@
           text={startAsk.text}
           mode={startMode}
           desk={session.desk}
+          spot={agentSpot}
           onclose={() => (agentSheet = null)}
-          onstarted={(id) => {
+          onstarted={(id, at) => {
+            if (at) landed.set(id, at);
             arriving = id;
             agentSheet = { session: id };
           }}

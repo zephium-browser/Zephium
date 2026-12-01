@@ -1097,11 +1097,35 @@ pub(super) async fn agents_start(
     caller: WebviewWindow,
     input: Bounded<AgentStartV1>,
 ) -> Result<AgentSessionIdV1, AgentRefusalV1> {
-    admission::bounded(async move {
+    let app = caller.app_handle().clone();
+    let (owner, desk, started) = admission::bounded(async move {
         let (owner, s) = context(&caller, "agents_start").await?;
-        s.start_intent(owner, input.0?, std::env::home_dir).await
+        let input = input.0?;
+        let desk = input
+            .desk
+            .as_deref()
+            .and_then(zephium_core::work::WorkEnvironmentId::parse);
+        Ok((
+            owner,
+            desk,
+            s.start_intent(owner, input, std::env::home_dir).await,
+        ))
     })
-    .await
+    .await?;
+    // The card was placed with the start; the desk and its view read it again.
+    if let (Ok(_), Some(environment)) = (&started, desk) {
+        super::home::emit_home_changed(&app, owner.profile.to_string(), owner.space.to_string());
+        super::emit_to_privileged(
+            &app,
+            super::MAIN_LABEL,
+            "zephium:work-environment-changed",
+            &zephium_ipc::work::WorkEnvironmentChangedV1 {
+                profile: owner.profile.to_string(),
+                environment,
+            },
+        );
+    }
+    started
 }
 
 #[tauri::command]

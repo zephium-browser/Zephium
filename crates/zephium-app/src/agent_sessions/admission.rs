@@ -440,20 +440,12 @@ pub(super) async fn existing_task(
     }
 }
 
-pub async fn task(
+/// A Task for an agent's work, owned by the session started for it.
+pub async fn new_task(
     shell: &crate::Handle,
     owner: Scope,
-    desk: Option<WorkEnvironmentId>,
-    wanted: Option<&str>,
     title: &str,
-) -> Result<WorkAreaId> {
-    if let Some(id) = wanted {
-        return existing_task(shell, owner, desk, id)
-            .await
-            .map(|(area, _)| area);
-    }
-    let snapshot = desk_snapshot(shell, owner, desk).await?;
-    let desk = snapshot.id;
+) -> Result<zephium_core::resources::ResourceRecord> {
     let command = ResourceCommand {
         version: 1,
         request_id: new_id(),
@@ -484,7 +476,7 @@ pub async fn task(
             },
         },
     };
-    let ResourceResponse::Applied { record, .. } = resource(
+    match resource(
         shell,
         owner,
         ResourceCall::Mutate {
@@ -492,9 +484,54 @@ pub async fn task(
         },
     )
     .await?
+    {
+        ResourceResponse::Applied { record, .. } => Ok(record),
+        _ => Err(R::Unavailable),
+    }
+}
+
+pub async fn trash_task(shell: &crate::Handle, owner: Scope, id: &str) -> Result<()> {
+    let ResourceResponse::Record { record } =
+        resource(shell, owner, ResourceCall::Get { id: id.into() }).await?
     else {
-        return Err(R::Unavailable);
+        return Err(R::NotFound);
     };
+    if record.trashed {
+        return Ok(());
+    }
+    resource(
+        shell,
+        owner,
+        ResourceCall::Mutate {
+            command: Box::new(ResourceCommand {
+                version: 1,
+                request_id: new_id(),
+                intent: ResourceIntent::Trash {
+                    id: record.id,
+                    expected_revision: record.revision,
+                },
+            }),
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn task(
+    shell: &crate::Handle,
+    owner: Scope,
+    desk: Option<WorkEnvironmentId>,
+    wanted: Option<&str>,
+    title: &str,
+) -> Result<WorkAreaId> {
+    if let Some(id) = wanted {
+        return existing_task(shell, owner, desk, id)
+            .await
+            .map(|(area, _)| area);
+    }
+    let snapshot = desk_snapshot(shell, owner, desk).await?;
+    let desk = snapshot.id;
+    let record = new_task(shell, owner, title).await?;
     let edit = linked_area(title, &record.id)?;
     let response = environment(
         shell,
@@ -526,21 +563,7 @@ pub async fn task(
                 return Err(R::Unavailable);
             };
             if linked(&snapshot).is_none() {
-                resource(
-                    shell,
-                    owner,
-                    ResourceCall::Mutate {
-                        command: Box::new(ResourceCommand {
-                            version: 1,
-                            request_id: new_id(),
-                            intent: ResourceIntent::Trash {
-                                id: record.id.clone(),
-                                expected_revision: record.revision,
-                            },
-                        }),
-                    },
-                )
-                .await?;
+                trash_task(shell, owner, &record.id).await?;
                 return Err(R::Unavailable);
             }
             snapshot

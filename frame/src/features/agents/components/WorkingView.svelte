@@ -62,6 +62,20 @@
   let pending = $state(false);
   let error = $state<AgentRefusalV1 | null>(null);
   let sent = $state<SendDisposition | null>(null);
+  /** The newest message of the person's the transcript shows; a send's note goes once a newer one does. */
+  const lastAsk = $derived.by(() => {
+    const transcript = focus?.transcript;
+    if (!transcript) return null;
+    for (let at = transcript.ids.length - 1; at >= 0; at--) {
+      const id = transcript.ids[at]!;
+      if (transcript.items.get(id)?.body.kind === "user") return id;
+    }
+    return null;
+  });
+  let sentAfter: string | null = null;
+  $effect(() => {
+    if (sent && lastAsk !== sentAfter) sent = null;
+  });
   let dropping = $state(false);
   let handoffError = $state(false);
   let title = $state("");
@@ -116,6 +130,7 @@
   }
 
   async function send(text: string, attachments: AttachmentV1[], handoffRef: HandoffRef | null) {
+    sentAfter = lastAsk;
     const result = await act(() =>
       agentIntent(
         (client) => client.send({ session, text, attachments, handoff: handoffRef }),
@@ -470,7 +485,9 @@
       />
     </div>
   {:else}
-    <p class="notice" role="status">{replacement ? m.agent_loading() : m.agent_not_found()}</p>
+    <p class="notice missing" role="status">
+      {replacement || agentSessions.arriving(session) ? m.agent_loading() : m.agent_not_found()}
+    </p>
   {/if}
 </div>
 
@@ -605,6 +622,10 @@
   .notice {
     margin: 0;
     color: var(--color-muted);
+  }
+
+  .missing {
+    padding: 16px 24px;
   }
 
   .failure {

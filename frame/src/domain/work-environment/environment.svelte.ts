@@ -50,7 +50,15 @@ export class WorkEnvironmentSession {
     composer: ComposerSubmission;
   } | null>(null);
   objectiveToAttach = $state<string | null>(null);
-  viewDraft = $state.raw<{ id: string; expected: string; view: WorkEnvironmentView } | null>(null);
+  /** The person's unsaved arrangement, and the saved view it was drawn from. */
+  viewDraft = $state.raw<{
+    id: string;
+    expected: string;
+    view: WorkEnvironmentView;
+    base: WorkEnvironmentView;
+  } | null>(null);
+  private rebasing = false;
+  private rebases = 0;
   /** Where the person is looking, kept here until the next write or until the Work is left. */
   private camera: { id: string; x: number; y: number; zoom_milli: number } | null = null;
   private active = false;
@@ -474,16 +482,19 @@ export class WorkEnvironmentSession {
             ...draft,
             expected: receipt.applied_view_revision,
             view: { ...draft.view, revision: receipt.applied_view_revision },
+            base: { ...pending.view, revision: receipt.applied_view_revision },
           };
           if (advanced) {
             this.delivery = "conflict";
             this.failure = "conflict";
+            void this.rebaseArrangement();
             return true;
           }
         }
         this.delivery = "ready";
         this.failure = null;
         this.checkpointRetries = 0;
+        this.rebases = 0;
         this.scheduleView();
         return true;
       }
@@ -528,19 +539,55 @@ export class WorkEnvironmentSession {
   private rebaseCamera(pending: Extract<Pending, { kind: "checkpoint" }>) {
     const draft = this.viewDraft;
     const snapshot = this.snapshot;
-    if (
-      !this.desk ||
-      draft?.view !== pending.view ||
-      !snapshot ||
-      arranged(snapshot.view, draft.view)
-    )
+    if (!this.desk || !draft || !snapshot) return;
+    if (draft.view !== pending.view || arranged(snapshot.view, draft.view)) {
+      void this.rebaseArrangement();
       return;
+    }
     const { x, y, zoom_milli } = draft.view;
     this.viewDraft = null;
     this.camera = { id: draft.id, x, y, zoom_milli };
     this.delivery = "ready";
     this.failure = null;
     if (this.active) void this.refresh().then((read) => read && this.flushView());
+  }
+  /**
+   * A desk's arrangement refused because something else moved the desk on is
+   * read again and the person's own changes are laid over the latest. Only a
+   * thing both changed differently stays a conflict for the person to settle.
+   */
+  private async rebaseArrangement() {
+    if (!this.desk || this.rebasing || !this.viewDraft || this.rebases >= 3) return;
+    this.rebases += 1;
+    this.rebasing = true;
+    this.delivery = "pending";
+    this.failure = null;
+    if (this.writing) await this.writing;
+    const read = this.active && (await this.refresh());
+    this.rebasing = false;
+    const draft = this.viewDraft;
+    const latest = this.snapshot;
+    const merged =
+      read && draft && latest?.id === draft.id
+        ? mergeView(draft.base, draft.view, latest.view)
+        : null;
+    if (this.retired) return;
+    if (!merged || !latest) {
+      if (this.viewDraft) {
+        this.delivery = "conflict";
+        this.failure = "conflict";
+      }
+      return;
+    }
+    const revision = latest.view.revision;
+    this.viewDraft = {
+      id: latest.id,
+      expected: revision,
+      base: latest.view,
+      view: { ...merged, revision },
+    };
+    this.delivery = "ready";
+    void this.flushView();
   }
   /** A refused arrangement save never holds the person: a busy refusal is
    * retried briefly, then the saved arrangement stands and is re-read. */
@@ -582,8 +629,9 @@ export class WorkEnvironmentSession {
       return;
     }
     const expected = drafted ? this.viewDraft!.expected : snapshot.view.revision;
+    const base = drafted ? this.viewDraft!.base : snapshot.view;
     this.camera = null;
-    this.viewDraft = { id: snapshot.id, expected, view: { ...view, revision: expected } };
+    this.viewDraft = { id: snapshot.id, expected, base, view: { ...view, revision: expected } };
     this.scheduleView();
   }
   /** A held camera becomes a write against the latest saved arrangement. */
@@ -599,6 +647,7 @@ export class WorkEnvironmentSession {
     this.viewDraft = {
       id: snapshot.id,
       expected,
+      base: snapshot.view,
       view: {
         ...snapshot.view,
         revision: expected,
@@ -610,7 +659,7 @@ export class WorkEnvironmentSession {
   }
   async flushView(): Promise<boolean> {
     clearTimeout(this.timer);
-    if (this.retired) return false;
+    if (this.retired || this.rebasing) return false;
     if (this.writing && !(await this.writing)) return false;
     if (this.retired) return false;
     if (this.pending) return false;
@@ -625,6 +674,80 @@ export class WorkEnvironmentSession {
     return !this.viewDraft && (okay || this.delivery === "rejected");
   }
 }
+type Keyed<T> = Map<string, T>;
+const placementKey = (p: WorkEnvironmentView["placements"][number]) =>
+  [p.element, p.x, p.y, p.width, p.height, p.revision ?? 0].join();
+const areaKey = (a: NonNullable<WorkEnvironmentView["areas"]>[number]) =>
+  [a.area, a.x, a.y, a.width, a.height].join();
+const focusKey = (focus: WorkEnvironmentView["focus"]) =>
+  focus ? `${focus.kind}:${focus.kind === "area" ? focus.area : focus.element}` : "";
+
+/** Lays what changed from `base` to `mine` over `theirs`, keyed by `id`; null when both changed one thing differently. */
+function mergeList<T>(
+  base: readonly T[],
+  mine: readonly T[],
+  theirs: readonly T[],
+  id: (item: T) => string,
+  key: (item: T) => string,
+): T[] | null {
+  const index = (list: readonly T[]): Keyed<T> => new Map(list.map((item) => [id(item), item]));
+  const [b, m, t] = [index(base), index(mine), index(theirs)];
+  const same = (x: T | undefined, y: T | undefined) =>
+    x === undefined || y === undefined ? x === y : key(x) === key(y);
+  const changes: [string, T | undefined][] = [];
+  for (const name of new Set([...b.keys(), ...m.keys()])) {
+    const before = b.get(name);
+    const after = m.get(name);
+    if (same(before, after)) continue;
+    const remote = t.get(name);
+    if (!same(remote, before) && !same(remote, after)) return null;
+    changes.push([name, after]);
+  }
+  const taken = new Map(changes);
+  const kept = theirs.flatMap((item) => {
+    const name = id(item);
+    if (!taken.has(name)) return [item];
+    const mineNow = taken.get(name);
+    return mineNow === undefined ? [] : [mineNow];
+  });
+  const added = [...taken].flatMap(([name, item]) => (item && !t.has(name) ? [item] : []));
+  return [...kept, ...added];
+}
+
+/** The person's arrangement from `base` to `mine`, made again on `theirs`; null on a true collision. */
+export function mergeView(
+  base: WorkEnvironmentView,
+  mine: WorkEnvironmentView,
+  theirs: WorkEnvironmentView,
+): WorkEnvironmentView | null {
+  const placements = mergeList(
+    base.placements,
+    mine.placements,
+    theirs.placements,
+    (p) => p.element,
+    placementKey,
+  );
+  const areas = mergeList(
+    base.areas ?? [],
+    mine.areas ?? [],
+    theirs.areas ?? [],
+    (a) => a.area,
+    areaKey,
+  );
+  if (!placements || !areas) return null;
+  const [was, now, remote] = [focusKey(base.focus), focusKey(mine.focus), focusKey(theirs.focus)];
+  if (was !== now && remote !== was && remote !== now) return null;
+  return {
+    ...theirs,
+    x: mine.x,
+    y: mine.y,
+    zoom_milli: mine.zoom_milli,
+    placements,
+    areas,
+    focus: was === now ? (theirs.focus ?? null) : (mine.focus ?? null),
+  };
+}
+
 function arranged(before: WorkEnvironmentView, after: WorkEnvironmentView) {
   return (
     JSON.stringify([before.placements, before.areas ?? []]) !==

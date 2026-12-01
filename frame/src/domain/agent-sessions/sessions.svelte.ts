@@ -32,6 +32,9 @@ const linksAsked = new SvelteSet<string>();
 const seen = new SvelteMap<string, string>();
 const handoffs = new SvelteMap<string, HandoffDraft>();
 const handoffRequests = new SvelteMap<string, object>();
+/** Sessions native admitted whose first projection has not come yet. */
+const arriving = new SvelteMap<string, ReturnType<typeof setTimeout>>();
+const ARRIVAL_MS = 15_000;
 let transport: AgentTransport | undefined;
 let deskAreas: AgentDeskAreas | undefined;
 let generation = 0;
@@ -51,6 +54,8 @@ function connect(next: AgentScope | null) {
   seen.clear();
   handoffs.clear();
   handoffRequests.clear();
+  for (const timer of arriving.values()) clearTimeout(timer);
+  arriving.clear();
   if (!next || !transport) return;
   const stop = transport.subscribe(next, {
     sessions(event) {
@@ -66,6 +71,11 @@ function connect(next: AgentScope | null) {
       for (const id of handoffs.keys()) if (!current.has(id)) handoffs.delete(id);
       for (const id of seen.keys()) if (!current.has(id)) seen.delete(id);
       for (const id of handoffRequests.keys()) if (!current.has(id)) handoffRequests.delete(id);
+      for (const [id, timer] of arriving)
+        if (current.has(id)) {
+          clearTimeout(timer);
+          arriving.delete(id);
+        }
       for (const row of rows) if (row.home_desk) askLinks(row.home_desk, revision);
     },
     tiles(event) {
@@ -179,6 +189,18 @@ export const agentSessions = {
   },
   session(id: string) {
     return rows.find((row) => row.session === id);
+  },
+  /** A session native just admitted reads as on its way until its first projection. */
+  expect(id: string) {
+    if (!scope || !validId(id) || this.session(id)) return;
+    clearTimeout(arriving.get(id));
+    arriving.set(
+      id,
+      setTimeout(() => arriving.delete(id), ARRIVAL_MS),
+    );
+  },
+  arriving(id: string) {
+    return arriving.has(id) && !this.session(id);
   },
   tile(id: string) {
     return tiles.get(id);

@@ -6,7 +6,7 @@ use zephium_core::resources::ResourceContent;
 use zephium_core::work::{
     artifact::WorkArtifactDataV1,
     environment::{
-        WorkElementPlacement, WorkEnvironmentEdit, WorkEnvironmentElement,
+        valid_work_coordinates, WorkElementPlacement, WorkEnvironmentEdit, WorkEnvironmentElement,
         MAX_ENVIRONMENT_ELEMENTS, MIN_WORK_ELEMENT_HEIGHT, MIN_WORK_ELEMENT_WIDTH,
         WORK_PLACEMENT_DESK_ABSOLUTE,
     },
@@ -183,6 +183,133 @@ fn add_element(
         area: None,
     });
     Ok(id)
+}
+
+/// An agent card as the desk draws it.
+const AGENT_CARD: (i32, i32) = (296, 196);
+/// What anything else on the desk is taken to cover when native has no size for it.
+const OTHER_CARD: (i32, i32) = (360, 280);
+/// The view a placement without the frame's word is centred in.
+const VIEWPORT: (i32, i32) = (1280, 800);
+
+type Rect = (i32, i32, i32, i32);
+
+/// The nearest top-left to `want` where an agent card stands clear of `taken`, on an 8 px grid.
+pub(super) fn free_spot(want: DeskPoint, taken: &[Rect]) -> DeskPoint {
+    const GAP: i32 = 32;
+    const STEP: i32 = 24;
+    const RINGS: i32 = 40;
+    let (width, height) = AGENT_CARD;
+    let snap = |v: i32| (f64::from(v) / 8.0).round() as i32 * 8;
+    let clear = |x: i32, y: i32| {
+        taken.iter().all(|&(bx, by, bw, bh)| {
+            x + width + GAP <= bx
+                || bx + bw + GAP <= x
+                || y + height + GAP <= by
+                || by + bh + GAP <= y
+        })
+    };
+    let at = |dx: i32, dy: i32| (snap(want.x + dx * STEP), snap(want.y + dy * STEP));
+    let (x, y) = at(0, 0);
+    if clear(x, y) {
+        return DeskPoint { x, y };
+    }
+    for ring in 1..=RINGS {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for i in -ring..=ring {
+            for (dx, dy) in [(i, -ring), (i, ring), (-ring, i), (ring, i)] {
+                let (x, y) = at(dx, dy);
+                let distance = dx * dx + dy * dy;
+                if clear(x, y) && best.is_none_or(|(d, _, _)| distance < d) {
+                    best = Some((distance, x, y));
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            return DeskPoint { x, y };
+        }
+    }
+    let bottom = taken
+        .iter()
+        .map(|&(_, y, _, h)| y.saturating_add(h))
+        .fold(want.y, i32::max);
+    DeskPoint {
+        x: snap(want.x),
+        y: snap(bottom.saturating_add(GAP)),
+    }
+}
+
+/// A just-started session's card on its home desk, in free room by `near`
+/// (the frame's word) or else the middle of the saved view. Other agents'
+/// cards are always kept clear; without the frame's word, so is everything
+/// else native knows stands there. A full desk keeps the session homed but unplaced.
+pub(super) fn place_session(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+    session: &str,
+    near: Option<DeskPoint>,
+) -> Result<Option<DeskPoint>, WorkError> {
+    let mut current = read_desk(tx, profile, id)?;
+    let reference = Reference::Session {
+        session: session.into(),
+    };
+    if current.lifecycle != WorkLifecycle::Active
+        || current.elements.iter().any(|e| e.reference == reference)
+    {
+        return Ok(None);
+    }
+    let agents: HashSet<_> = current
+        .elements
+        .iter()
+        .filter(|e| matches!(e.reference, Reference::Session { .. }))
+        .map(|e| e.id)
+        .collect();
+    let taken: Vec<Rect> = current
+        .view
+        .placements
+        .iter()
+        .filter(|p| p.revision == WORK_PLACEMENT_DESK_ABSOLUTE)
+        .filter_map(|p| {
+            if agents.contains(&p.element) {
+                Some((p.x, p.y, AGENT_CARD.0, AGENT_CARD.1))
+            } else if near.is_none() {
+                Some((
+                    p.x,
+                    p.y,
+                    OTHER_CARD.0.max(p.width.into()),
+                    OTHER_CARD.1.max(p.height.into()),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let want = near.unwrap_or_else(|| {
+        let zoom = (f64::from(current.view.zoom_milli) / 1000.0).clamp(0.2, 2.0);
+        let centre = |half: i32, at: i32| ((f64::from(half) - f64::from(at)) / zoom).round() as i32;
+        DeskPoint {
+            x: centre(VIEWPORT.0 / 2, current.view.x) - AGENT_CARD.0 / 2,
+            y: centre(VIEWPORT.1 / 2, current.view.y) - AGENT_CARD.1 / 2,
+        }
+    });
+    let spot = free_spot(want, &taken);
+    if !valid_work_coordinates(spot.x, spot.y) {
+        return Ok(None);
+    }
+    let element = match add_element(&mut current, reference) {
+        Ok(element) => element,
+        Err(WorkError::Capacity) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    current
+        .view
+        .placements
+        .push(absolute_placement(element, spot));
+    current.revision = current.revision.next()?;
+    current.view.revision = current.view.revision.next()?;
+    environment::write(tx, &current, false)?;
+    Ok(Some(spot))
 }
 
 fn absolute_placement(element: WorkElementId, point: DeskPoint) -> WorkElementPlacement {

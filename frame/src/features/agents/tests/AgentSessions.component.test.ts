@@ -293,6 +293,54 @@ test("starts with composer focus, preserves refusals, steers, and interrupts wit
   await ui.unmount();
 });
 
+test("a just-started session waits calmly, and only a session that never comes reads as gone", async () => {
+  let project: ((sessions: (typeof agentSession)[]) => void) | undefined;
+  useAgentFixture({
+    subscribe: (scope, receive) => {
+      project = (sessions) => receive.sessions({ space: scope.space, sessions });
+      project([agentSession]);
+      return () => {};
+    },
+  });
+  agentSessions.expect("new-session");
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: "new-session",
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByRole("status")).toHaveTextContent("Loading…");
+  expect(document.body.textContent).not.toContain("no longer available");
+  project?.([agentSession, { ...agentSession, session: "new-session", title: "Fresh" }]);
+  await expect.element(ui.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  project?.([agentSession]);
+  const gone = ui.getByText("This session is no longer available here.");
+  await expect.element(gone).toBeVisible();
+  expect(getComputedStyle(gone.element()).paddingInlineStart).toBe("24px");
+  await ui.unmount();
+});
+
+test("the note after sending goes once the message shows in the transcript", async () => {
+  const { send, emit } = useAgentFixture();
+  send.mockResolvedValueOnce({ disposition: "started" });
+  const ui = await render(WorkingView, {
+    profile: agentScope.profile,
+    session: agentSession.session,
+    insetTop: 0,
+    onclose: vi.fn(),
+  });
+  await expect.element(ui.getByText("Verified.")).toBeVisible();
+  await ui.getByRole("textbox", { name: "Message" }).fill("Create hello.");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(ui.getByText("Message accepted")).toBeVisible();
+  emit({
+    kind: "item",
+    value: agentItem(90, { kind: "user", text: "Create hello.", attachments: [], handoff: null }),
+  });
+  await expect.element(ui.getByText("Message accepted")).not.toBeInTheDocument();
+  await ui.unmount();
+});
+
 test("shows Queue and limits attachment grants to eight", async () => {
   const { attach, emit } = useAgentFixture();
   for (let index = 0; index < 8; index += 1) {
