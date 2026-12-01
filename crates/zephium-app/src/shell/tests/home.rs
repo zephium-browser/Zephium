@@ -622,6 +622,58 @@ fn a_page_opened_from_a_map_returns_to_home_when_closed() {
 }
 
 #[test]
+fn escape_on_a_map_page_returns_to_its_moment_and_back_steps_moments_on_the_desk() {
+    let (_directory, mut shell, _engine, _maps, seen) = durable_home_shell(Ok(MapKind::Place));
+    let home = front(&shell);
+    let map_page = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|projection| match projection {
+                Projection::MapPage(shown) => Some(*shown),
+                _ => None,
+            })
+    };
+    let commands = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|projection| match projection {
+                Projection::UiCommand(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell).id;
+    assert_eq!(front(&shell), home);
+
+    seen.lock().unwrap().clear();
+    for command in ["nav.back", "nav.forward"] {
+        let stepped = shell.handle_operation(Command::Run(command.into()));
+        assert_eq!(stepped.outcome, OperationOutcome::Applied, "{command}");
+    }
+    assert_eq!(commands(&seen), ["desk.previousMoment", "desk.nextMoment"]);
+    let none = shell.handle_operation(Command::Run("desk.returnToMoment".into()));
+    assert_eq!(none.outcome, OperationOutcome::NoOp);
+
+    let page = open_page(&mut shell, search, "a1");
+    assert_ne!(page, home);
+    assert_eq!(map_page(&seen), Some(true));
+    seen.lock().unwrap().clear();
+    let back = shell.handle_operation(Command::Run("nav.back".into()));
+    assert_ne!(back.outcome, OperationOutcome::Applied);
+    assert!(commands(&seen).is_empty());
+
+    let returned = shell.handle_operation(Command::Run("desk.returnToMoment".into()));
+    assert_ne!(returned.outcome, OperationOutcome::Rejected);
+    assert_eq!(front(&shell), home);
+    assert_eq!(shown(&seen), vec![search.to_string()]);
+    assert_eq!(map_page(&seen), Some(false));
+}
+
+#[test]
 fn home_stays_open_and_a_new_tab_shows_it() {
     let (mut shell, _engine, _maps, _seen) = home_shell(Err(MapRefusal::NotAMap));
     let home = front(&shell);

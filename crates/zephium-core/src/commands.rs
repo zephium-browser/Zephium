@@ -337,6 +337,21 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+0"),
         Group::View,
     ),
+    // On the desk, Back and Forward step between moments; these name the
+    // steps for the menu and the launcher.
+    command(
+        "desk.previousMoment",
+        "Previous Moment",
+        Keys::NONE,
+        Group::View,
+    ),
+    command("desk.nextMoment", "Next Moment", Keys::NONE, Group::View),
+    command(
+        "desk.overview",
+        "Desk Overview",
+        Keys::same("CmdOrCtrl+Up"),
+        Group::View,
+    ),
     command(
         "nav.back",
         "Back",
@@ -648,6 +663,13 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+Return"),
         Group::Work,
     ),
+    // A page opened from a desk map goes back to its moment.
+    command(
+        "desk.returnToMoment",
+        "Back to Moment",
+        Keys::same("Escape"),
+        Group::Work,
+    ),
     // Starts and stops dictation in the desk field.
     command(
         "work.dictate",
@@ -844,7 +866,11 @@ mod tests {
                     );
                 }
                 if let Some(other) = seen.insert(parsed, c.id) {
-                    panic!("{} and {} share {text} on {platform:?}", other, c.id);
+                    // A Work pane and a page opened from a desk map are never
+                    // in front together, so each has Escape to itself.
+                    if [other, c.id] != ["work.pane.close", "desk.returnToMoment"] {
+                        panic!("{} and {} share {text} on {platform:?}", other, c.id);
+                    }
                 }
             }
         }

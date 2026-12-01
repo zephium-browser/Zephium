@@ -4496,6 +4496,9 @@ fn execute_command_or(
             | "tool.history"
             | "tool.history.expand"
             | "desk.fit"
+            | "desk.overview"
+            | "desk.previousMoment"
+            | "desk.nextMoment"
             | "tool.downloads"
             | "tool.bookmarks"
             | "extensions.manage"
@@ -5096,7 +5099,8 @@ fn menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f64) -> b
         return false;
     };
     let keymap = keymap_overrides(&app);
-    let Ok(menu) = build_menu(&app, &keymap, false).and_then(|menu| offered_only(&app, menu))
+    let Ok(menu) =
+        build_menu(&app, &keymap, false, false).and_then(|menu| offered_only(&app, menu))
     else {
         return false;
     };
@@ -6845,6 +6849,9 @@ fn build_quit_menu_item(
 /// Page keystrokes never reach privileged chrome, so the Work pane's
 /// dismissal keys are menu items, present in View only while a pane is shown.
 const WORK_PANE_MENU_COMMAND_IDS: [&str; 2] = ["work.pane.close", "work.pane.openInBrowse"];
+/// Escape back to the desk, present only while a page opened from a desk map
+/// is in front.
+const MAP_PAGE_MENU_COMMAND_IDS: [&str; 1] = ["desk.returnToMoment"];
 
 /// The application menu: the macOS menu bar, and the "more" popup on Windows
 /// and Linux.
@@ -6852,6 +6859,7 @@ fn build_menu(
     handle: &tauri::AppHandle,
     overrides: &std::collections::HashMap<String, String>,
     work_pane: bool,
+    map_page: bool,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{Menu, SubmenuBuilder};
 
@@ -6926,6 +6934,9 @@ fn build_menu(
         .item(&item("zoom.out")?)
         .item(&item("zoom.reset")?)
         .item(&item("desk.fit")?)
+        .item(&item("desk.overview")?)
+        .item(&item("desk.previousMoment")?)
+        .item(&item("desk.nextMoment")?)
         .separator()
         .item(&item("sidebar.toggleCompact")?)
         .item(&appearance)
@@ -6936,6 +6947,12 @@ fn build_menu(
     let view = if work_pane {
         let mut view = view.separator();
         for id in WORK_PANE_MENU_COMMAND_IDS {
+            view = view.item(&item(id)?);
+        }
+        view
+    } else if map_page {
+        let mut view = view.separator();
+        for id in MAP_PAGE_MENU_COMMAND_IDS {
             view = view.item(&item(id)?);
         }
         view
@@ -7002,8 +7019,12 @@ fn install_menu_bar(
     app: &tauri::AppHandle,
     overrides: &std::collections::HashMap<String, String>,
     work_pane: bool,
+    map_page: bool,
 ) -> tauri::Result<()> {
-    app.set_menu(offered_only(app, build_menu(app, overrides, work_pane)?)?)?;
+    app.set_menu(offered_only(
+        app,
+        build_menu(app, overrides, work_pane, map_page)?,
+    )?)?;
     Ok(())
 }
 
@@ -7993,7 +8014,7 @@ fn finish_browser_setup(
     // Windows and Linux get the same menu as a popup from the sidebar
     // "more" button instead of a persistent bar.
     #[cfg(target_os = "macos")]
-    install_menu_bar(&handle, &keymap, false)?;
+    install_menu_bar(&handle, &keymap, false, false)?;
     app.on_menu_event(|app, event| {
         let id = event.id().0.as_str();
         if !mini::on_menu(app, id) {
@@ -8244,6 +8265,11 @@ fn finish_browser_setup(
             EVENT_SEARCH,
             &results,
         ),
+        Projection::MapPage(shown) => {
+            if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
+                keymap.set_map_page_shown(&emit_handle, shown);
+            }
+        }
         Projection::Layout(layout) => {
             if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
                 keymap.set_work_pane_shown(
@@ -9831,12 +9857,23 @@ mod tests {
             .expect("menu builder");
         assert!(!menu.contains("\"Work\""), "the menu bar has no Work menu");
         assert!(menu.contains("for id in WORK_PANE_MENU_COMMAND_IDS"));
+        assert!(menu.contains("for id in MAP_PAGE_MENU_COMMAND_IDS"));
         let pane: Vec<_> = zephium_core::commands::REGISTRY
             .iter()
             .filter(|command| command.group == zephium_core::commands::Group::Work)
             .map(|command| command.id)
             .collect();
-        assert_eq!(pane, super::WORK_PANE_MENU_COMMAND_IDS);
+        assert_eq!(
+            pane,
+            [
+                &super::WORK_PANE_MENU_COMMAND_IDS[..],
+                &super::MAP_PAGE_MENU_COMMAND_IDS[..]
+            ]
+            .concat()
+        );
+        for id in ["desk.overview", "desk.previousMoment", "desk.nextMoment"] {
+            assert_eq!(menu.matches(&format!("item(\"{id}\")")).count(), 1, "{id}");
+        }
         for id in [
             "tool.notes",
             "tool.tasks",

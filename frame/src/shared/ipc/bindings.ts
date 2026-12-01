@@ -1650,9 +1650,9 @@ export type AutomationRefusal = "invalid" | "private" | "not_found" | "conflict"
 
 export type AutomationReply = AutomationReply_Serialize | AutomationReply_Deserialize;
 
-export type AutomationReply_Deserialize = ({ kind: "list"; items: Automation_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Deserialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Deserialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Deserialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+export type AutomationReply_Deserialize = ({ kind: "list"; items: Automation_Deserialize[]; next: ResourceId | null; times?: AutomationTimes_Deserialize[] }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Deserialize }) & { error?: never; items?: never; next?: never; run?: never; times?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Deserialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; times?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Deserialize }) & { automation?: never; error?: never; items?: never; next?: never; times?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Deserialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; times?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; times?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; times?: never; value?: never };
 
-export type AutomationReply_Serialize = ({ kind: "list"; items: Automation_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Serialize }) & { error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Serialize }) & { automation?: never; error?: never; items?: never; next?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Serialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; value?: never };
+export type AutomationReply_Serialize = ({ kind: "list"; items: Automation_Serialize[]; next: ResourceId | null; times: AutomationTimes_Serialize[] }) & { automation?: never; error?: never; run?: never; value?: never } | ({ kind: "saved"; automation: Automation_Serialize }) & { error?: never; items?: never; next?: never; run?: never; times?: never; value?: never } | ({ kind: "runs"; items: AutomationRun_Serialize[]; next: ResourceId | null }) & { automation?: never; error?: never; run?: never; times?: never; value?: never } | ({ kind: "run"; run: AutomationRun_Serialize }) & { automation?: never; error?: never; items?: never; next?: never; times?: never; value?: never } | ({ kind: "result"; value: AutomationResult_Serialize | null }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; times?: never } | ({ kind: "deleted" }) & { automation?: never; error?: never; items?: never; next?: never; run?: never; times?: never; value?: never } | ({ kind: "error"; error: AutomationRefusal }) & { automation?: never; items?: never; next?: never; run?: never; times?: never; value?: never };
 
 export type AutomationResult = AutomationResult_Serialize | AutomationResult_Deserialize;
 
@@ -1701,6 +1701,25 @@ export type AutomationScope = "public_read" | "signed_in_read";
 export type AutomationStatus = "queued" | "running" | "waiting_on_you" | "cancelled" | "done" | "failed" | "skipped";
 
 export type AutomationSummary = { kind: "pending" } | { kind: "baseline_established" } | { kind: "no_change" } | { kind: "output"; excerpt: string } | { kind: "refused"; reason: AutomationRefusal };
+
+/**  When a listed automation last ran and runs next, so a list needs no read of runs. */
+export type AutomationTimes = AutomationTimes_Serialize | AutomationTimes_Deserialize;
+
+/**  When a listed automation last ran and runs next, so a list needs no read of runs. */
+export type AutomationTimes_Deserialize = {
+	automation: ResourceId,
+	/**  The newest run, without its diff. */
+	last_run: AutomationRun_Deserialize | null,
+	next_run?: string | null,
+};
+
+/**  When a listed automation last ran and runs next, so a list needs no read of runs. */
+export type AutomationTimes_Serialize = {
+	automation: ResourceId,
+	/**  The newest run, without its diff. */
+	last_run: AutomationRun_Serialize | null,
+	next_run: string | null,
+};
 
 export type AutomationTrigger = { version: "v1"; trigger: TriggerV1 };
 

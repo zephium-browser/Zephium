@@ -60,8 +60,31 @@ pub(super) enum ArchiveAfter {
 
 impl Shell {
     pub fn back_to_desk_at_history_start(&mut self, tab: ItemId) -> Option<OperationDisposition> {
+        if self.items.tab(tab)?.can_go_back {
+            return None;
+        }
+        self.back_to_desk(tab)
+    }
+
+    /// The page in front, when it was opened from a desk map.
+    pub(super) fn map_page_in_front(&self) -> Option<ItemId> {
+        let tab = self.windows.focused()?.active?;
+        (self.home_on() && self.home_origin(tab).is_some() && !self.is_home_tab(tab)).then_some(tab)
+    }
+
+    /// Escape on a page opened from a desk map: the desk, at the moment and
+    /// row it was opened from.
+    pub(super) fn operation_return_to_moment(&mut self) -> OperationDisposition {
+        self.map_page_in_front()
+            .and_then(|tab| self.back_to_desk(tab))
+            .unwrap_or_else(|| {
+                operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged)
+            })
+    }
+
+    fn back_to_desk(&mut self, tab: ItemId) -> Option<OperationDisposition> {
         let window = self.windows.focused()?;
-        if window.active != Some(tab) || !self.home_on() || self.items.tab(tab)?.can_go_back {
+        if window.active != Some(tab) || !self.home_on() {
             return None;
         }
         let binding = self.desk_current_binding(tab)?;

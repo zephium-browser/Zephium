@@ -1998,6 +1998,9 @@ pub enum Projection {
         id: String,
     },
     Layout(LayoutState),
+    /// The page in front was opened from a desk map, so Escape goes back to
+    /// its moment. Native only; the frame is never told.
+    MapPage(bool),
     /// The page on screen is fullscreen and fills the browser window, which
     /// should itself be fullscreen until this turns false. Only engines that
     /// present fullscreen inside the browser window send it.

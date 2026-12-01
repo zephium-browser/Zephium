@@ -205,9 +205,11 @@ pub(crate) async fn automation_call(
         let _permit = permit()?;
         let store = store().ok_or(AutomationRefusal::Unavailable)?;
         let op = Operation::User { area, call };
-        let Response::User(reply) = automations::operation(&store, scope.profile, op).await? else {
+        let Response::User(mut reply) = automations::operation(&store, scope.profile, op).await?
+        else {
             return Err(AutomationRefusal::Unavailable);
         };
+        automations::with_next_runs(&store, scope.profile, &mut reply).await;
         if matches!(
             reply,
             AutomationReply::Saved { .. } | AutomationReply::Deleted | AutomationReply::Run { .. }

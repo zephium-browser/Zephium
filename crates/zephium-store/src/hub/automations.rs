@@ -115,7 +115,26 @@ fn user(db: &Connection, area: SpaceId, call: AutomationCall, now: i64) -> Resul
                 area.to_string(),
                 after.map(|s| s.to_string()).unwrap_or_default()
             ])?)?;
-            return Ok(Response::User(AutomationReply::List { items, next }));
+            let mut newest = db.prepare_cached(
+                "SELECT body FROM automation_runs WHERE automation=?1 ORDER BY rowid DESC LIMIT 1",
+            )?;
+            let times = items
+                .iter()
+                .map(|a: &Automation| {
+                    let last_run = newest
+                        .query_row([a.id.to_string()], |r| r.get::<_, String>(0))
+                        .optional()?
+                        .map(|body| decode::<AutomationRun>(&body))
+                        .transpose()?
+                        .map(|run| AutomationRun { diff: None, ..run });
+                    Ok(AutomationTimes {
+                        automation: a.id,
+                        last_run,
+                        next_run: None,
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            return Ok(Response::User(AutomationReply::List { items, next, times }));
         }
         Create { draft } => {
             if !desk_matches(db, area, &draft)? {

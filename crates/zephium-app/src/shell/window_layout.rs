@@ -183,6 +183,9 @@ impl Shell {
             dividers,
             work_pane,
         }));
+        (self.emit)(Projection::MapPage(
+            !pane_active && !privileged_overlay_active && self.map_page_in_front().is_some(),
+        ));
         let applied = self.engine.set_content(win.id, tree, l.content);
         self.reconcile_page_permission_placement();
         applied

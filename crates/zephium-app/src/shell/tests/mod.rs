@@ -2514,6 +2514,7 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
         Projection::FindResult(_) => {}
         Projection::Search(_) => {}
         Projection::Layout(_) => {}
+        Projection::MapPage(_) => {}
         Projection::HostFullscreen(_) => {}
         Projection::RaiseWindow => {}
         Projection::RuntimeStatus(_) => {}

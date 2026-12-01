@@ -129,6 +129,30 @@ fn deadline(c: &Clock, low: bool, zone: &TimeZone) -> Option<i64> {
     Some(at.max(c.retry_at))
 }
 
+/// Fills in when each listed automation runs next, as the scheduler would run it.
+pub async fn with_next_runs(store: &SharedStore, profile: ProfileId, reply: &mut AutomationReply) {
+    let AutomationReply::List { times, .. } = reply else {
+        return;
+    };
+    if times.is_empty() {
+        return;
+    }
+    let Ok(Response::Clocks(clocks)) = operation(store, profile, Operation::Clocks).await else {
+        return;
+    };
+    fill_next_runs(times, &clocks, now(), &TimeZone::system());
+}
+
+fn fill_next_runs(times: &mut [AutomationTimes], clocks: &[Clock], now: i64, zone: &TimeZone) {
+    for time in times {
+        time.next_run = clocks
+            .iter()
+            .find(|c| c.id == time.automation)
+            .and_then(|c| deadline(c, false, zone))
+            .map(|at| at.max(now));
+    }
+}
+
 async fn perform<'a>(
     attempt: &'a Attempt,
     reader: &impl WatchReader,
