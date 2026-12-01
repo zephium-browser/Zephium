@@ -337,11 +337,12 @@ fn verify_private_directory(file: &File) -> Result<(), DownloadError> {
     }
 }
 fn dispose(file: &File) -> Result<(), DownloadError> {
-    // Cloud backup clients mark folders they watch read-only, and Windows
-    // refuses the plain disposition for a read-only directory. The extended
-    // form deletes it anyway when the handle also has FILE_WRITE_ATTRIBUTES,
-    // as removable directory handles do; volumes or builds without it get the
-    // plain one.
+    // Cloud backup clients mark folders they watch read-only, and a client
+    // that marks its hard link read-only marks the payload too. Windows
+    // refuses the plain disposition for a read-only object. The extended form
+    // deletes it anyway when the handle also has FILE_WRITE_ATTRIBUTES, as
+    // removable directory handles and payload cleanup handles do; volumes or
+    // builds without it get the plain one.
     let extended = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
             FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
@@ -374,7 +375,9 @@ fn dispose(file: &File) -> Result<(), DownloadError> {
 }
 fn cleanup_payload(path: &Path) -> Result<(), DownloadError> {
     let file = match OpenOptions::new()
-        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+        // Attribute write access lets `dispose` ignore a read-only payload. It
+        // takes no part in sharing checks, so the refusal below still holds.
+        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
         // Refuse cleanup while any handle still has write access, even if
         // a stale runtime has survived its recorded browser process.
         .share_mode((FILE_SHARE_READ | FILE_SHARE_DELETE).0)
@@ -892,6 +895,36 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(path, permissions).unwrap();
     }
+    fn interrupted_record(staging: &Path, identity: FileIdentity) -> DownloadRecord {
+        DownloadRecord {
+            id: DownloadId::parse(
+                staging
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .trim_start_matches(".zephium-download-"),
+            )
+            .unwrap(),
+            session: DownloadId::generate(),
+            revision: 1,
+            created_at: 1,
+            filename: "file.txt".into(),
+            source: "https://example.com".into(),
+            source_is_context: false,
+            state: zephium_core::downloads::DownloadState::Interrupted,
+            received: 7,
+            total: None,
+            error: None,
+            destination: None,
+            staging: Some(staging.to_path_buf()),
+            staging_identity: Some(identity),
+            identity: None,
+            writer: None,
+            writer_released: true,
+            insecure: false,
+        }
+    }
     #[test]
     fn publication_accepts_a_payload_a_backup_client_also_links() {
         // Google Drive links each new file in a backed-up folder into its own
@@ -951,41 +984,54 @@ mod tests {
             Destination::prepare(DownloadId::generate(), root.path().join("file.txt"), None)
                 .unwrap();
         let staging = pending.staging_path.clone();
-        let identity = pending.staging_identity.clone();
-        let id = DownloadId::parse(
-            staging
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .trim_start_matches(".zephium-download-"),
-        )
-        .unwrap();
+        let record = interrupted_record(&staging, pending.staging_identity.clone());
         fs::write(pending.payload(), b"partial").unwrap();
         pending.abandon();
         mark_read_only(&staging);
-        let record = DownloadRecord {
-            id,
-            session: DownloadId::generate(),
-            revision: 1,
-            created_at: 1,
-            filename: "file.txt".into(),
-            source: "https://example.com".into(),
-            source_is_context: false,
-            state: zephium_core::downloads::DownloadState::Interrupted,
-            received: 7,
-            total: None,
-            error: None,
-            destination: None,
-            staging: Some(staging.clone()),
-            staging_identity: Some(identity),
-            identity: None,
-            writer: None,
-            writer_released: true,
-            insecure: false,
-        };
         assert_eq!(recover_staging(&record), Ok(()));
         assert!(!staging.exists());
+    }
+    #[test]
+    fn a_payload_a_backup_client_marked_read_only_is_still_removed() {
+        // Hard links share one set of attributes, so a client that marks its
+        // own link read-only marks the staged payload too.
+        let root = tempfile::tempdir().unwrap();
+        let uploads = tempfile::tempdir_in(root.path()).unwrap();
+        let failed =
+            Destination::prepare(DownloadId::generate(), root.path().join("short.txt"), None)
+                .unwrap();
+        let failed_staging = failed.staging_path.clone();
+        fs::write(failed.payload(), b"short").unwrap();
+        let link = uploads.path().join("222034");
+        fs::hard_link(failed.payload(), &link).unwrap();
+        mark_read_only(&link);
+        assert!(fs::metadata(failed.payload())
+            .unwrap()
+            .permissions()
+            .readonly());
+        mark_read_only(&failed_staging);
+        assert!(matches!(
+            failed.finish("https://example.com", Some(100)),
+            Err(DownloadError::Integrity)
+        ));
+        assert!(!failed_staging.exists());
+        assert!(!root.path().join("short.txt").exists());
+        assert_eq!(fs::read(&link).unwrap(), b"short");
+
+        let abandoned =
+            Destination::prepare(DownloadId::generate(), root.path().join("file.txt"), None)
+                .unwrap();
+        let staging = abandoned.staging_path.clone();
+        let record = interrupted_record(&staging, abandoned.staging_identity.clone());
+        fs::write(abandoned.payload(), b"partial").unwrap();
+        mark_read_only(&abandoned.payload());
+        abandoned.abandon();
+        mark_read_only(&staging);
+        assert_eq!(recover_staging(&record), Ok(()));
+        assert!(!staging.exists());
+
+        uploads.close().unwrap();
+        root.close().unwrap();
     }
     #[test]
     fn native_byte_mismatch_is_rejected_before_publication() {
