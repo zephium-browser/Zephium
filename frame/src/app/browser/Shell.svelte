@@ -548,7 +548,9 @@
     if (!done.ok && "refusal" in done) notices.show(deskRefusalText[done.refusal]());
   }
   function selectHome(id: string) {
-    if (tabs.activeId() === id) {
+    // The desk asked for over Tasks, Automations or another browser page: that page steps back.
+    if (browserPage.currentPage() !== null) void browserPage.close();
+    else if (tabs.activeId() === id) {
       homeRested++;
       homeField?.focus();
     }

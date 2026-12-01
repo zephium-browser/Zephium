@@ -15,6 +15,7 @@ const deskScope = { profile: "profile-a", space: "space-a" };
 const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
   waitForField: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  commands: [] as string[],
 }));
 
 // The new tab is drawn here as on macOS; NewTabMaterial covers Windows' caption band.
@@ -50,6 +51,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     settingGet: async () => null,
     searchShortcutDefaults: async () => [],
     runCommand: async (id) => {
+      native.commands.push(id);
       emitNativeEvent("uiCommand", id);
       return { accepted: true, operation_id: null };
     },
@@ -310,4 +312,17 @@ test("the Desk's open Tools menu updates in place while the search field loads",
   } finally {
     releaseField();
   }
+});
+
+test("the desk row brings the desk back from Tasks", async () => {
+  const { screen, items } = await mountDesk(90);
+  await screen.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect.poll(() => surface.currentPage()).toBe("tasks");
+  native.commands.length = 0;
+  screen.container
+    .querySelector<HTMLElement>(`aside [data-zephium-tab-id="new-tab"] .tab-open`)!
+    .click();
+  await expect.poll(() => native.commands).toContain("browser.return");
+  emitNativeEvent("browserReturn", { ...items, projection_revision: revision(91) });
+  await expect.poll(() => surface.currentPage()).toBeNull();
 });
