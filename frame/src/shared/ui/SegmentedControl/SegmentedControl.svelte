@@ -5,11 +5,14 @@
     label: string;
     icon?: IconSvgElement;
     disabled?: boolean;
+    /** Its shortcut, shown with its name in an icon-only segment's hint. */
+    keys?: string[];
   };
 </script>
 
 <script lang="ts">
   import Icon from "../Icon/Icon.svelte";
+  import KeyHint from "../KeyHint/KeyHint.svelte";
 
   let {
     label,
@@ -27,7 +30,7 @@
     size?: "compact" | "regular";
     /** Fill the inline axis instead of sizing to the widest segment. */
     full?: boolean;
-    /** Glyphs alone; each label stays the segment's accessible name and tooltip. */
+    /** Glyphs alone; each label stays the segment's accessible name, and shows with its keys on hover. */
     iconOnly?: boolean;
     disabled?: boolean;
     onchange?: (value: string) => void;
@@ -93,14 +96,17 @@
       role="radio"
       class="segment"
       aria-checked={option.value === value}
+      aria-keyshortcuts={option.keys?.length ? option.keys.join("+") : undefined}
       tabindex={at === Math.max(0, index) ? 0 : -1}
       disabled={disabled || option.disabled}
-      title={iconOnly ? option.label : undefined}
       onclick={() => pick(option.value)}
       onkeydown={keydown}
     >
-      {#if option.icon}<Icon icon={option.icon} size={13} />{/if}
+      {#if option.icon}<Icon icon={option.icon} size={iconOnly ? 16 : 13} />{/if}
       <span class="text">{option.label}</span>
+      {#if iconOnly}<span class="hint" aria-hidden="true"
+          >{option.label}{#if option.keys?.length}<KeyHint keys={option.keys} />{/if}</span
+        >{/if}
     </button>
   {/each}
 </div>
@@ -224,11 +230,50 @@
   }
 
   .segmented[data-icon-only="true"] .segment {
+    min-inline-size: calc(var(--seg-height) - var(--seg-pad) * 2 + 4px);
     padding-inline: 0;
   }
 
+  /* An icon-only segment's name and keys, after the pointer has rested a moment. */
+  .hint {
+    position: absolute;
+    inset-block-end: calc(100% + 10px);
+    inset-inline-start: 50%;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px 5px 10px;
+    border-radius: var(--radius-control-compact);
+    background: var(--color-float);
+    box-shadow: var(--shadow-menu);
+    color: var(--color-text);
+    font-size: var(--text-label);
+    font-weight: 500;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    translate: -50% 3px;
+    transition:
+      opacity var(--motion-fast) var(--ease-exit),
+      translate var(--motion-fast) var(--ease-exit);
+  }
+
+  :global(:root[data-reduce-motion="true"]) .hint {
+    transition: none;
+  }
+
+  .segment:focus-visible .hint,
+  .segment:hover:not(:disabled) .hint {
+    opacity: 1;
+    translate: -50% 0;
+    transition:
+      opacity var(--motion-base) var(--ease-out) 450ms,
+      translate var(--motion-base) var(--ease-out) 450ms;
+  }
+
   @media (prefers-reduced-motion: reduce) {
-    .thumb {
+    .thumb,
+    .hint {
       transition: none;
     }
   }

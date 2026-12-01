@@ -119,14 +119,16 @@ test("the production manual environment attaches a real tab, opens it in the pan
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+  await screen.getByRole("button", { name: "Add", exact: true }).click();
+  await screen.getByRole("button", { name: "Link", exact: true }).click();
+  await screen.getByRole("button", { name: "Tabs", exact: true }).click();
   await screen.getByRole("checkbox", { name: /Research tab/ }).click();
   await screen.getByRole("button", { name: "Add to desk (1)" }).click();
   await expect
     .poll(() => session.snapshot?.elements[0]?.reference)
     .toEqual({ kind: "browser", tab: "retained-tab" });
   expect(onopen).not.toHaveBeenCalled();
-  await screen.getByRole("button", { name: "Add to canvas", exact: true }).click();
+  await screen.getByRole("button", { name: "Add", exact: true }).click();
   await expect.poll(() => screen.container.querySelectorAll(".work-drag-handle").length).toBe(1);
   await screen.container.querySelector<HTMLElement>(".work-drag-handle")!.click();
   await screen.getByRole("button", { name: "Open", exact: true }).click();
@@ -269,20 +271,14 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
   root.style.width = "1100px";
   await expect.poll(() => composer).not.toBeNull();
   const level = root.querySelector<HTMLElement>("[data-island] [data-work-zoom-slot]")!;
-  expect(level.inert).toBe(true);
+  expect(level.inert).toBe(false);
   await expect.poll(() => level.querySelector("button")).not.toBeNull();
-  root.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      key: "0",
-      code: "Digit0",
-      metaKey: IS_MAC,
-      ctrlKey: !IS_MAC,
-    }),
-  );
-  await expect.poll(() => level.inert).toBe(false);
-  await expect.poll(() => level.inert).toBe(true);
+  const percent = () => level.querySelector("button")!.textContent!.trim();
+  const before = percent();
+  await screen.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(percent).not.toBe(before);
+  await screen.getByRole("button", { name: "Zoom out", exact: true }).click();
+  await expect.poll(percent).toBe(before);
   const longObjective =
     "Find a keyboard with quiet switches and compare available options, delivery dates, prices, and compatibility for my workspace.";
   const field = () => composer!;
@@ -392,7 +388,7 @@ test("desk composer submits a scoped Work run and shows clarification in the bot
       ctrlKey: !IS_MAC,
     }),
   );
-  await screen.getByRole("button", { name: "Fit view", exact: true }).click();
+  await screen.getByRole("button", { name: /^Actual size, \d+%$/u }).click();
   await expect.element(screen.getByText("Reviewed findings", { exact: true })).toBeVisible();
   expect(screen.container.querySelector(".detail")).toBeNull();
   // The card carries the answer; its citations live in the lift, named by kind, never numbered.

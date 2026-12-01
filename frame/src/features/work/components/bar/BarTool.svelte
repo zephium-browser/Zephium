@@ -13,6 +13,7 @@
     disabled = false,
     small = false,
     wide = false,
+    menu = false,
     keys = [],
     pressed,
     also,
@@ -27,6 +28,8 @@
     /** The field's own controls: a size down from the bar's tools. */
     small?: boolean;
     wide?: boolean;
+    /** A short list of choices: as wide as its rows. */
+    menu?: boolean;
     /** Its shortcut, shown with its name while the pointer rests on it. */
     keys?: string[];
     /** A mode it switches on: shown pressed. */
@@ -82,7 +85,7 @@
       {#snippet child({ props })}{@render face(props)}{/snippet}
     </Popover.Trigger>
     <Popover.Content
-      class={["work-popover", "ui-shine-sheet", wide && "work-popover-wide"]
+      class={["work-popover", "ui-shine-sheet", wide && "work-popover-wide", menu && !wide && "work-popover-menu"]
         .filter(Boolean)
         .join(" ")}
       side="top"
@@ -235,6 +238,11 @@
     outline: none;
     transform-origin: var(--bits-floating-transform-origin, bottom);
     animation: work-popover-in var(--motion-slow) var(--ease-smooth);
+  }
+
+  :global(.work-popover-menu) {
+    inline-size: min(232px, calc(100vw - 24px));
+    padding: 6px;
   }
 
   :global(.work-popover-wide) {
