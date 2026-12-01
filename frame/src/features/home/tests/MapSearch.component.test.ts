@@ -141,15 +141,16 @@ test("a map still reading says so and a failed one offers its way on", async () 
   await mount([mapSearchWire({ at: NOW, reading: true, failure: "challenge" })]);
   const root = stop("s:q-tides")!.closest(".map")!;
   expect(root.textContent).toContain("wants to check you’re a person");
-  const button = [...root.querySelectorAll("button")].find((one) =>
-    one.textContent?.includes("Open results"),
-  );
-  expect(button).toBeDefined();
-  button!.click();
+  // The engine's page shows in the moment; with none open here the moment says so calmly.
+  const well = root.querySelector<HTMLElement>(".well")!;
+  expect(well.textContent).toContain("Google’s page isn’t open here.");
+  const press = (words: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>("button")]
+      .find((one) => one.textContent?.trim() === words)!
+      .click();
+  press("Open in a tab");
   await expect.poll(() => named("results").length).toBe(1);
-  root.querySelectorAll<HTMLButtonElement>("button").forEach((button) => {
-    if (button.textContent?.trim() === "Retry") button.click();
-  });
+  press("Show it here");
   await expect.poll(() => named("retryResults").length).toBe(1);
 });
 

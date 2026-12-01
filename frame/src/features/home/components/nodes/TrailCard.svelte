@@ -25,7 +25,7 @@
       .toSorted((a, b) => Number(!a.frame) - Number(!b.frame))
       .slice(0, 4),
   );
-  let results = $derived(thread.moments.findLast((moment) => moment.results)?.results ?? null);
+  let results = $derived(newest.results);
   let reading = $derived(newest.state === "reading" && pages.length === 0);
   let finding = $derived(thread.moments.findLast((moment) => moment.finding)?.finding ?? null);
   let contacted = $derived(thread.moments.reduce((sum, moment) => sum + moment.contacted, 0));

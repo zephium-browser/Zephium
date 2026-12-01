@@ -11,6 +11,8 @@ export type CanvasSearchGroup = {
    * failed. `content` is what is drawn of it, in canvas space, inside the room it keeps.
    */
   map?: { born: boolean; content?: Rect };
+  /** Part of the moment in front, or its card on the spine: what the camera frames at rest. */
+  focus?: "moment" | "card";
   stops: readonly string[];
   draggable: boolean;
   draw: Snippet<[id: string]>;

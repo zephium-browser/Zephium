@@ -111,6 +111,8 @@
                 onviewrest={rested}
                 onviewport={(view, local) => {
                   leaving = local ? view : null;
+                  // The desk's own moves (opening, gliding to a moment) rest nowhere else.
+                  if (!local) rested(view);
                   stage.onviewport(view);
                 }}
                 onwork={stage.onwork}

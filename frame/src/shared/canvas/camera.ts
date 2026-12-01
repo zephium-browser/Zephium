@@ -63,6 +63,52 @@ export function frameArrival(
   return { x: ARRIVAL.start - trunk.x * level, y: middle - trunk.y * level, zoom: level };
 }
 
+/**
+ * How the current moment is framed: `top` clears the field's dock under the
+ * chrome, `row` is the nearest its card on the spine is still taken in with it.
+ */
+export const MOMENT = { least: 0.6, row: 0.75, top: 40, side: 48, air: 24 } as const;
+
+/**
+ * Where the moment in front is seen from: it and its card on the spine above
+ * it centred in the band between the field and the island, as close as both
+ * fit up to 100%. Where the card would take the moment too far off, the
+ * moment is held whole on its own, as low as it sits, so as much of the
+ * spine shows above it as there is room for. Nothing is placed under the
+ * field: a moment taller than the band keeps its top in view.
+ */
+export function frameMoment(moment: Rect, card: Rect | null, room: Room): Viewport {
+  const top = room.top + MOMENT.top;
+  const bottom = Math.max(top + 1, room.height - room.bottom - MOMENT.air);
+  const band = bottom - top;
+  const across = Math.max(1, room.width - MOMENT.side * 2);
+  const fit = (rect: Rect) =>
+    Math.min(1, across / Math.max(1, rect.width), band / Math.max(1, rect.height));
+  const both = card ? union(moment, card) : moment;
+  const together = fit(both) >= Math.min(MOMENT.row, fit(moment));
+  const shown = together ? both : moment;
+  const zoom = Math.max(MOMENT.least, fit(shown));
+  const x = Math.max(MOMENT.side, (room.width - shown.width * zoom) / 2) - shown.x * zoom;
+  const y =
+    shown.height * zoom > band
+      ? top - shown.y * zoom
+      : together
+        ? top + (band - shown.height * zoom) / 2 - shown.y * zoom
+        : bottom - (moment.y + moment.height) * zoom;
+  return { x, y, zoom };
+}
+
+function union(a: Rect, b: Rect): Rect {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
 /** How near a desk opening on all it holds is seen from; further off, it opens on a part of it. */
 export const OPENING = { least: 0.6, air: 48 } as const;
 

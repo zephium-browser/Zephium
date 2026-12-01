@@ -20,6 +20,8 @@ export const MAP = {
   branchGap: 28,
   stub: 120,
   card: { width: 320, least: 240, maxHeight: 440, margin: 16, gap: 12 },
+  /** The engine's own page, live inside the moment, where it asks the person to choose. */
+  well: { width: 640, height: 440, head: 40 },
 } as const;
 
 /** How far one column of each kind reaches, from its spine to the next one's. */

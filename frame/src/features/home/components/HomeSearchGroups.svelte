@@ -11,7 +11,7 @@
   import type { HomeTop } from "../lib/context";
   import { choose } from "../lib/selection";
   import type { HomeNode } from "../lib/layout";
-  import { spine } from "../lib/spine";
+  import { spine, trailStop } from "../lib/spine";
   import LazyView from "$shared/ui/LazyView";
   import EdgePills from "./EdgePills.svelte";
   const loadGroup = () => import("./HomeSearchGroup.svelte");
@@ -142,6 +142,9 @@
       return stage.map;
     },
     ledger: (moment) => stage.ledger(moment),
+    get well() {
+      return stage.well ?? null;
+    },
   };
   $effect(() => {
     const host = stage.map;
@@ -156,6 +159,14 @@
       ),
     ),
   );
+  // The thread drawn open and its card: the overview marks the card alone.
+  const open = $derived(
+    stage.overview
+      ? null
+      : (stage.threads.find((thread) => thread.id === stage.current) ?? stage.threads.at(-1)),
+  );
+  const moments = $derived(new Set(open?.moments.map((moment) => moment.id) ?? []));
+  const card = $derived(open ? trailStop(open.id) : null);
   const groups = $derived(
     Object.entries(laid.lanes).map(([key, lane]): CanvasSearchGroup => {
       const head = lane.root ? nodes.get(lane.root) : nodes.get(lane.nodes.at(-1) ?? "");
@@ -175,6 +186,11 @@
                 : entry.text,
         box,
         head: lane.head,
+        ...(moments.has(key)
+          ? { focus: "moment" as const }
+          : key === card
+            ? { focus: "card" as const }
+            : {}),
         ...(entry?.kind === "map" && head?.kind === "map"
           ? { map: { born: entry.state !== "reading", content: contentOf(entry.id) } }
           : {}),
@@ -206,8 +222,9 @@
     handled = command.seq;
     if (!DESK_COMMANDS.has(command.id) || !order.length) return;
     if (!host?.isConnected || !(host.checkVisibility?.() ?? true)) return;
-    const focused = document.activeElement;
-    if (focused?.closest("input, textarea, select, [contenteditable]")) return;
+    // A menu choice is the person's word, the field's focus at rest included;
+    // only an editor writing rich text keeps its own brackets.
+    if (document.activeElement?.closest('[contenteditable]:not([contenteditable="false"])')) return;
     untrack(() => {
       if (command.id === "desk.overview") stage.onoverview(!stage.overview);
       else stage.onstep(command.id === "desk.previousMoment" ? -1 : 1);

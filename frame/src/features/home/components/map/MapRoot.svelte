@@ -10,7 +10,7 @@
   import type { HomeNode } from "../../lib/layout";
   import { mapKey } from "../../lib/map/keyboard";
   import { mapKeys } from "../../lib/map/keys";
-  import type { MapPiece } from "../../lib/map/layout";
+  import { needsPerson, type MapPiece } from "../../lib/map/layout";
   import { MAP } from "../../lib/map/size";
   import {
     branchLabel,
@@ -20,6 +20,7 @@
     failureText,
   } from "../../lib/map/words";
   import DestinationNode from "./DestinationNode.svelte";
+  import ResultsWell from "./ResultsWell.svelte";
   import StationLines from "./StationLines.svelte";
   import SubNode from "./SubNode.svelte";
 
@@ -44,8 +45,9 @@
   const failure = $derived(
     search.state === "failed" ? (offline ? m.map_offline() : failureText(search)) : null,
   );
+  const well = $derived(laid.well && needsPerson(search) ? laid.well : null);
   const action = $derived(
-    search.state !== "failed" ? null : offline ? "retry" : failureAction(search),
+    search.state !== "failed" || well ? null : offline ? "retry" : failureAction(search),
   );
   const status = $derived(
     search.state === "reading"
@@ -320,6 +322,21 @@
       {/if}
     {/if}
   </div>
+  {#if well}
+    <div
+      class="well"
+      style:translate={`${well.x}px ${well.y}px`}
+      style:inline-size={`${well.width}px`}
+      style:block-size={`${well.height}px`}
+    >
+      <ResultsWell
+        {search}
+        well={top.well ?? null}
+        onopen={() => top.intent({ kind: "results", search: search.id })}
+        onretry={() => top.intent({ kind: "retryResults", search: search.id })}
+      />
+    </div>
+  {/if}
   {#each laid.branches as branch, n (branch.id)}
     <div class="branch" role="group" aria-label={branchName(branch)}>
       <p
@@ -372,6 +389,7 @@
 
   /* Placed by translate, so a branch that grows glides rather than jumps. */
   .root,
+  .well,
   .map-piece,
   .label {
     position: absolute;

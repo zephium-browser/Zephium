@@ -9,9 +9,12 @@
   import Chip from "$shared/ui/Chip";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
-  import { outside, type Side } from "../lib/edges";
+  import { onScreen, outside, pillSpot, PILL } from "../lib/edges";
 
-  /** One pill on each edge past which something on the desk stands, counting what is there. */
+  /**
+   * One pill on each edge past which something on the desk stands, counting
+   * what is there, in a clear gutter at that edge; never over anything drawn.
+   */
   let {
     groups,
     camera,
@@ -27,11 +30,17 @@
   } = $props();
   let width = $state(0);
   let height = $state(0);
-  let sides = $derived(
-    camera && width && height
-      ? outside(groups, camera, { width, height, top, bottom })
-      : new Map<Side, { count: number; nearest: string }>(),
-  );
+  const drawn = (group: CanvasSearchGroup) => group.map?.content ?? group.box;
+  let pills = $derived.by(() => {
+    if (!camera || !width || !height) return [];
+    const room = { width, height, top, bottom };
+    const seen = groups.map((group) => ({ id: group.id, box: drawn(group) }));
+    const taken = seen.map(({ box }) => onScreen(box, camera));
+    return [...outside(seen, camera, room)].flatMap(([side, { count, nearest }]) => {
+      const spot = pillSpot(side, room, taken);
+      return spot ? [{ side, count, nearest, spot }] : [];
+    });
+  });
   const ICON = {
     left: ArrowLeft01Icon,
     right: ArrowRight01Icon,
@@ -46,15 +55,18 @@
   };
 </script>
 
-<div
-  class="pills"
-  bind:clientWidth={width}
-  bind:clientHeight={height}
-  style:--top={`${top}px`}
-  style:--bottom={`${bottom}px`}
->
-  {#each [...sides] as [side, { count, nearest }] (side)}
-    <span class="pill" data-side={side}>
+<div class="pills" bind:clientWidth={width} bind:clientHeight={height}>
+  {#each pills as { side, count, nearest, spot } (side)}
+    <span
+      class="pill"
+      data-side={side}
+      style:inset-block-start={`${spot.y}px`}
+      style:left={side === "right"
+        ? undefined
+        : `${side === "left" ? spot.x : spot.x + PILL.width / 2}px`}
+      style:right={side === "right" ? `${width - spot.x - PILL.width}px` : undefined}
+      style:block-size={`${PILL.height}px`}
+    >
       <Chip label={WORDS[side]({ count })} size="compact" onclick={() => onreveal(nearest)}>
         {#snippet leading()}<Icon icon={ICON[side]} size={12} />{/snippet}
       </Chip>
@@ -71,31 +83,14 @@
 
   .pill {
     position: absolute;
+    display: flex;
+    align-items: center;
     pointer-events: auto;
     animation: show var(--motion-base) var(--ease-out) both;
   }
 
-  .pill[data-side="left"] {
-    inset-block-start: 50%;
-    left: 16px;
-    translate: 0 -50%;
-  }
-
-  .pill[data-side="right"] {
-    inset-block-start: 50%;
-    right: 16px;
-    translate: 0 -50%;
-  }
-
-  .pill[data-side="top"] {
-    inset-block-start: calc(var(--top) + 12px);
-    left: 50%;
-    translate: -50% 0;
-  }
-
+  .pill[data-side="top"],
   .pill[data-side="bottom"] {
-    inset-block-end: calc(var(--bottom) + 12px);
-    left: 50%;
     translate: -50% 0;
   }
 

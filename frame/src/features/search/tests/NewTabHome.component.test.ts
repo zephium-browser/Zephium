@@ -142,6 +142,33 @@ test("a search that became a map on Home clears the field and puts the list away
   expect(document.activeElement).toBe(field.element());
 });
 
+test("after a search went to the desk, the list stays shut until the person types again", async () => {
+  native.settled = { outcome: "applied", disposition: { reason: "home_map_started" } };
+  const screen = await mount();
+  const field = screen.getByRole("combobox");
+  await field.fill("stripe");
+  await reply("stripe", [search("stripe")]);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).toHaveValue("");
+  // An answer for the emptied field lands while the field goes away and is clicked again.
+  emitNativeEvent("searchChanged", {
+    context: native.search.mock.calls.at(-1)![1],
+    query: "",
+    results: [tab("Stripe dashboard")],
+    completion: null,
+    pending: false,
+  });
+  (field.element() as HTMLTextAreaElement).blur();
+  await field.click();
+  await new Promise((done) => setTimeout(done, 100));
+  expect(options()).toEqual([]);
+  await expect.element(field).toHaveAttribute("aria-expanded", "false");
+
+  await field.fill("lin");
+  await reply("lin", [search("lin")]);
+  await expect.poll(() => options().length).toBe(1);
+});
+
 test("ArrowDown with no list open goes on to the page below; with a list it moves in it", async () => {
   const onleave = vi.fn();
   const screen = await mount({ onleave });

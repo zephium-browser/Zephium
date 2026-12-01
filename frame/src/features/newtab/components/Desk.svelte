@@ -281,6 +281,7 @@
   {#if tools}<div
       class="tools"
       data-desk-foot
+      data-desk-chrome
       class:measured={primaryWidth > 0}
       style:height={`${FOOT.height}px`}
       style:inset-inline-start={primaryWidth ? `${toolsStart}px` : undefined}
@@ -292,6 +293,8 @@
   <div
     bind:this={field}
     class="field"
+    data-desk-chrome
+    data-desk-field
     data-mode={mode}
     data-open={open}
     data-away={away || undefined}

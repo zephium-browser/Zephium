@@ -6,6 +6,8 @@ export {
   fitContent,
   fitZoom,
   frameArrival,
+  frameMoment,
+  MOMENT,
   frameSpan,
   OPENING,
   reveal,

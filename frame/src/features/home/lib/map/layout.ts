@@ -75,7 +75,13 @@ export type MapLaid = {
   stub: Box | null;
   /** What is drawn, inside the room kept for it: the view frames this. */
   content: Box;
+  /** Where the engine's own page stands while it asks the person to choose. */
+  well?: Box;
 };
+
+/** The engine answered with a page only the person can get past: its consent or its check. */
+export const needsPerson = (search: MapSearch) =>
+  search.state === "failed" && (search.failure === "consent" || search.failure === "challenge");
 
 /** Where the trunk was born; zero lets the branches centre it. */
 export type MapBirth = { trunk: number };
@@ -170,6 +176,27 @@ export function mapLayout(
   const head = `s:${id}`;
   const rootHeight = search.state === "failed" ? MAP.root.failed : MAP.root.minHeight;
   const gathered = gather(search.destinations, search.lead);
+  if (!gathered.length && needsPerson(search)) {
+    const trunk = Math.max(birth.trunk, MAP.well.height / 2);
+    const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
+    const left = MAP.root.width + MAP.trunk + MAP.arm;
+    const well = { x: left, y: trunk - MAP.well.height / 2, ...MAP.well };
+    const width = left + MAP.well.width;
+    return {
+      width,
+      height: trunk * 2,
+      trunk,
+      root,
+      head,
+      pieces: [],
+      branches: [],
+      columns: [],
+      paths: [{ id: "trunk", d: `M ${MAP.root.width} ${trunk} H ${left}` }],
+      stub: null,
+      content: { x: 0, y: well.y, width, height: MAP.well.height },
+      well: { x: well.x, y: well.y, width: well.width, height: well.height },
+    };
+  }
   if (!gathered.length) {
     const reading = search.state === "reading";
     const trunk = Math.max(birth.trunk, rootHeight / 2);
