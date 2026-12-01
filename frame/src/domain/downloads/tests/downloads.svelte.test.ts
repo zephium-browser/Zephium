@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import type { DownloadResponse, DownloadView } from "$shared/ipc/bindings";
+import type { DownloadCall, DownloadResponse, DownloadView } from "$shared/ipc/bindings";
 
 const host = vi.hoisted(() => ({
   call: vi.fn(),
@@ -289,6 +289,120 @@ test("a download started during a history read survives an older empty page", as
   });
   await loading;
   expect(session.entries).toEqual([entry]);
+});
+
+test.each([false, true])(
+  "live updates recover after a failed read (transport error: %s)",
+  async (transportError) => {
+    const { DownloadSession } = await import("../downloads.svelte");
+    const session = new DownloadSession(profile);
+    if (transportError) host.call.mockRejectedValueOnce(new Error("native call failed"));
+    else host.call.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+    await session.refresh();
+    expect(session.error).toBe("unavailable");
+
+    host.call.mockResolvedValueOnce({
+      kind: "updates",
+      entries: [entry],
+      removed: [],
+      cleanup: { running: false, error: null },
+    });
+    await session.refresh();
+    expect(session.entries).toEqual([entry]);
+    expect(session.error).toBeNull();
+  },
+);
+
+test("retrying a live update failure removes deleted downloads from loaded history", async () => {
+  const latest = { ...entry, id: "00000000000000000000000004" };
+  const deleted: DownloadView = { ...entry, id: "00000000000000000000000003", state: "completed" };
+  const completed: DownloadView = {
+    ...entry,
+    revision: "00000002",
+    state: "completed",
+    received: "100",
+  };
+  const cleanup = { running: false, error: null };
+  let older = [deleted, entry];
+  let failUpdates = false;
+  host.call.mockImplementation(async (_profile: string, call: DownloadCall) => {
+    if (call.kind === "list") {
+      return {
+        kind: "page",
+        entries: call.before ? older : [latest],
+        next: call.before ? null : latest.id,
+        supported: true,
+        cleanup,
+      };
+    }
+    if (failUpdates) return { kind: "error", error: "unavailable" };
+    return { kind: "updates", entries: [], removed: [], cleanup };
+  });
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  await session.start();
+  await session.reload(true);
+
+  failUpdates = true;
+  older = [completed];
+  await session.refresh();
+  expect(session.error).toBe("unavailable");
+  expect(session.entries).toEqual([latest, deleted, entry]);
+
+  failUpdates = false;
+  await session.retry();
+  expect(session.entries).toEqual([latest, completed]);
+  expect(session.error).toBeNull();
+  session.stop();
+});
+
+test("stopping downloads discards a recovery queued behind a history read", async () => {
+  const cleanup = { running: false, error: null };
+  const first = {
+    kind: "page",
+    entries: [entry],
+    next: entry.id,
+    supported: true,
+    cleanup,
+  } as const;
+  const pending = deferred();
+  host.call.mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise);
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  await session.start();
+  const loading = session.reload(true);
+
+  host.call.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  await session.refresh();
+  await session.retry();
+  session.stop();
+  pending.resolve({ ...first, entries: [], next: null });
+  await loading;
+
+  host.call.mockResolvedValueOnce(first);
+  await session.start();
+  expect(host.call).toHaveBeenCalledTimes(4);
+  expect(session.entries).toEqual([entry]);
+  session.stop();
+});
+
+test("live reads cannot replace or dismiss a failed download action", async () => {
+  const { DownloadSession } = await import("../downloads.svelte");
+  const session = new DownloadSession(profile);
+  host.call.mockResolvedValueOnce({ kind: "error", error: "destination" });
+  await session.perform({ kind: "resume", id: entry.id });
+  host.call.mockResolvedValueOnce({ kind: "error", error: "unavailable" });
+  await session.refresh();
+  expect(session.error).toBe("destination");
+
+  host.call.mockResolvedValueOnce({
+    kind: "updates",
+    entries: [entry],
+    removed: [],
+    cleanup: { running: false, error: null },
+  });
+  await session.refresh();
+  expect(session.error).toBe("destination");
 });
 
 test("cleanup failures remain visible without hiding history and retries request native cleanup", async () => {
