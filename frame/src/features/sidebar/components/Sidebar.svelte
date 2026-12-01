@@ -3,6 +3,7 @@
   import * as m from "$shared/i18n/messages";
   import type { Snippet } from "svelte";
   import { IS_WINDOWS } from "$shared/platform";
+  import { isComposing } from "$shared/lib/keyboard";
   import * as motion from "$session/motion.svelte";
   import { surface as browserPage } from "$domain/surface";
   import { tabs } from "$domain/tabs";
@@ -69,8 +70,7 @@
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
+      isComposing(event) ||
       fullColumnShown() ||
       tool === null
     )
