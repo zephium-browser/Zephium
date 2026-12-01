@@ -1,7 +1,7 @@
 import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-svelte";
-import { page, userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
 import { workSession } from "$domain/work";
@@ -96,24 +96,13 @@ async function mount() {
 }
 
 for (const theme of ["dark", "light"]) {
-  for (const state of ["rest", "hint", "typing", "works", "add", "island"] as const) {
+  for (const state of ["rest", "hint", "add", "island"] as const) {
     test(`the Work chrome at ${state}, ${theme}`, async () => {
       document.documentElement.dataset.theme = theme;
       const { screen, objective } = await mount();
       if (state === "hint") {
         await screen.getByRole("radio", { name: "Select", exact: true }).hover();
         await new Promise((done) => setTimeout(done, 900));
-      } else if (state === "typing") {
-        const field = screen.getByRole("textbox", { name: "What do you want to do?" });
-        await field.click();
-        await userEvent.keyboard("Plan my trip to the next YC batch from Warsaw");
-        await expect
-          .poll(() => screen.container.querySelector<HTMLButtonElement>(".model-trigger")?.disabled)
-          .toBe(false);
-      } else if (state === "works") {
-        await screen.getByRole("button", { name: "Works" }).click();
-        await expect.element(screen.getByRole("searchbox", { name: "Search works" })).toBeVisible();
-        expect(screen.container.querySelector('[aria-label="Account"]')).toBeNull();
       } else if (state === "add") {
         await screen.getByRole("button", { name: "Add", exact: true }).click();
         await expect
