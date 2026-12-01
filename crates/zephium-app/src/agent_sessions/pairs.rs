@@ -25,6 +25,31 @@ enum Step {
     Pause(&'static str),
     Wait,
 }
+#[derive(PartialEq)]
+pub(super) enum RoundStep {
+    Review,
+    Return,
+    End,
+    Limit,
+    Wait,
+}
+
+pub(super) fn round_step(
+    builder: bool,
+    reviewing: bool,
+    approved: bool,
+    round: u8,
+    limit: u8,
+) -> RoundStep {
+    match (builder, reviewing) {
+        (true, false) => RoundStep::Review,
+        (false, true) if approved => RoundStep::End,
+        (false, true) if round < limit => RoundStep::Return,
+        (false, true) => RoundStep::Limit,
+        _ => RoundStep::Wait,
+    }
+}
+
 impl Pair {
     pub(super) fn progress(&self) -> AgentPairProgressV1 {
         AgentPairProgressV1 {
@@ -36,33 +61,40 @@ impl Pair {
         if self.paused {
             return Step::Wait;
         }
-        if !self.reviewing && id == self.builder {
-            if diff.trim().is_empty() {
-                return Step::Wait;
+        let verdict = message.trim_end().lines().next_back();
+        if self.reviewing
+            && id == self.reviewer
+            && !matches!(verdict, Some("VERDICT: approve" | "VERDICT: changes"))
+        {
+            return Step::Pause("Reviewer gave no verdict");
+        }
+        match round_step(
+            id == self.builder,
+            self.reviewing,
+            verdict == Some("VERDICT: approve"),
+            self.round,
+            self.limit,
+        ) {
+            RoundStep::Review if !diff.trim().is_empty() => {
+                self.reviewing = true;
+                Step::Send(
+                    self.reviewer.clone(),
+                    format!(
+                        "{}\n{INSTRUCTION}\n\n{diff}\n\n{}",
+                        self.prompt,
+                        clipped(message, 160 * 1024)
+                    ),
+                )
             }
-            self.reviewing = true;
-            return Step::Send(
-                self.reviewer.clone(),
-                format!(
-                    "{}\n{INSTRUCTION}\n\n{diff}\n\n{}",
-                    self.prompt,
-                    clipped(message, 160 * 1024)
-                ),
-            );
+            RoundStep::End if id == self.reviewer => Step::End,
+            RoundStep::Limit if id == self.reviewer => Step::Pause("Round limit reached"),
+            RoundStep::Return if id == self.reviewer => {
+                self.round += 1;
+                self.reviewing = false;
+                Step::Send(self.builder.clone(), message.into())
+            }
+            _ => Step::Wait,
         }
-        if self.reviewing && id == self.reviewer {
-            return match message.trim_end().lines().next_back() {
-                Some("VERDICT: approve") => Step::End,
-                Some("VERDICT: changes") if self.round < self.limit => {
-                    self.round += 1;
-                    self.reviewing = false;
-                    Step::Send(self.builder.clone(), message.into())
-                }
-                Some("VERDICT: changes") => Step::Pause("Round limit reached"),
-                _ => Step::Pause("Reviewer gave no verdict"),
-            };
-        }
-        Step::Wait
     }
 }
 

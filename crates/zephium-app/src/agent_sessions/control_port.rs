@@ -369,6 +369,7 @@ impl AgentSessions {
             .map(|(_, p)| (p.owner, p.need.session))
             .collect::<Vec<_>>();
         for (owner, id) in removed {
+            let _ = self.deliver_links(&mut b, owner, &id);
             self.dirty(&mut b, owner, &id);
         }
     }
@@ -459,7 +460,9 @@ impl AgentSessions {
                             self.task_record(owner, home)?;
                             StartSite::Task(home)
                         }
-                        None => StartSite::Desk(self.desk.area(owner, None, &title).await?),
+                        None => {
+                            StartSite::Desk(self.desk.area(owner, None, None, &title).await?, None)
+                        }
                     };
                     self.launch(
                         Start {
@@ -486,7 +489,7 @@ impl AgentSessions {
                 }
                 _ => {}
             }
-            return Ok(());
+            return self.deliver_links(&mut self.book(), owner, id);
         }
         let mut b = self.book();
         let l = b

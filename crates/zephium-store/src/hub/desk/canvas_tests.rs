@@ -259,7 +259,7 @@ fn placement_survives_restart_replays_and_reuses_materialized_elements() {
     assert_eq!(initial.pages[0].placement, None);
     assert!(state(&mut hub, &desk).elements.is_empty());
 
-    let first = place(search, -MAX_WORK_COORDINATE, MAX_WORK_COORDINATE);
+    let first = place(search.clone(), -MAX_WORK_COORDINATE, MAX_WORK_COORDINATE);
     let rev = applied(
         view(&mut hub, &desk, initial.view_revision, first.clone()),
         false,
@@ -280,15 +280,26 @@ fn placement_survives_restart_replays_and_reuses_materialized_elements() {
         rev
     );
     assert!(matches!(
-        view(&mut hub, &desk, initial.view_revision, place(search, 5, 6)),
+        view(
+            &mut hub,
+            &desk,
+            initial.view_revision,
+            place(search.clone(), 5, 6)
+        ),
         Err(WorkError::Conflict)
     ));
-    let rev = applied(view(&mut hub, &desk, rev, place(search, 5, 6)), false);
+    let rev = applied(
+        view(&mut hub, &desk, rev, place(search.clone(), 5, 6)),
+        false,
+    );
     let materialized = state(&mut hub, &desk);
     assert_eq!(materialized.elements.len(), 1);
     assert_eq!(materialized.elements[0].id, element);
 
-    let rev = applied(view(&mut hub, &desk, rev, place(page, -7, 8)), false);
+    let rev = applied(
+        view(&mut hub, &desk, rev, place(page.clone(), -7, 8)),
+        false,
+    );
     let readback = contents(&mut hub, &desk);
     assert_eq!(
         readback.searches[0].placement,
@@ -397,17 +408,17 @@ fn invalid_or_unowned_placement_batches_change_nothing() {
                 &desk,
                 revision,
                 DeskViewChange::Place {
-                    changes: vec![change(local), change(thing)]
+                    changes: vec![change(local.clone()), change(thing)]
                 }
             ),
             Err(WorkError::NotFound)
         ));
     }
     for invalid in [
-        place(local, MAX_WORK_COORDINATE + 1, 0),
-        place(local, 0, -MAX_WORK_COORDINATE - 1),
+        place(local.clone(), MAX_WORK_COORDINATE + 1, 0),
+        place(local.clone(), 0, -MAX_WORK_COORDINATE - 1),
         DeskViewChange::Place {
-            changes: vec![change(local), change(local)],
+            changes: vec![change(local.clone()), change(local.clone())],
         },
         DeskViewChange::Tidy { things: vec![] },
     ] {
@@ -418,10 +429,10 @@ fn invalid_or_unowned_placement_batches_change_nothing() {
     }
     for over in [
         DeskViewChange::Place {
-            changes: vec![change(local); MAX_DESK_PLACEMENT_CHANGES + 1],
+            changes: vec![change(local.clone()); MAX_DESK_PLACEMENT_CHANGES + 1],
         },
         DeskViewChange::Tidy {
-            things: vec![local; MAX_DESK_PLACEMENT_CHANGES + 1],
+            things: vec![local.clone(); MAX_DESK_PLACEMENT_CHANGES + 1],
         },
     ] {
         assert!(matches!(
@@ -438,7 +449,7 @@ fn invalid_or_unowned_placement_batches_change_nothing() {
         &[&desk.id.to_string()],
     );
     assert!(matches!(
-        view(&mut hub, &desk, revision, place(local, 1, 2)),
+        view(&mut hub, &desk, revision, place(local.clone(), 1, 2)),
         Err(WorkError::Unavailable)
     ));
 }
@@ -732,7 +743,7 @@ fn request_forget_and_desk_erasure_clear_geometry_and_relations() {
             &mut hub,
             &desk,
             with_work.view.revision,
-            place(request, 70, 80),
+            place(request.clone(), 70, 80),
         ),
         false,
     );

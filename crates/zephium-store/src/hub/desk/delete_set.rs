@@ -129,6 +129,8 @@ impl DeleteSet {
 }
 
 const DESK_CHILD_ROWS: &[&str] = &[
+    "SELECT id,home_desk FROM agent_sessions WHERE home_desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
+    "SELECT * FROM agent_links WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
     "SELECT * FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1) ORDER BY id",
     "SELECT * FROM automation_runs WHERE automation IN (SELECT id FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY automation,id",
     "SELECT * FROM automation_versions WHERE automation IN (SELECT id FROM automations WHERE desk=(SELECT id FROM work_environments WHERE rowid=?1)) ORDER BY automation,version",
@@ -459,7 +461,7 @@ mod tests {
         let deleted: BTreeSet<_> = projected
             .iter()
             .copied()
-            .filter(|table| *table != "work_memories")
+            .filter(|table| !matches!(*table, "work_memories" | "agent_sessions"))
             .chain(["work_environments"])
             .collect();
         let actual: BTreeSet<_> = conn
@@ -490,6 +492,14 @@ mod tests {
             ("desk_searches", "desk_moments", "search", "id", "CASCADE"),
             ("works", "desk_moments", "work", "id", "CASCADE"),
             ("desk_pages", "page_frames", "page", "id", "CASCADE"),
+            (
+                "work_environments",
+                "agent_sessions",
+                "home_desk",
+                "id",
+                "SET NULL",
+            ),
+            ("work_environments", "agent_links", "desk", "id", "CASCADE"),
             ("work_environments", "automations", "desk", "id", "CASCADE"),
             (
                 "automations",

@@ -623,6 +623,7 @@ fn scrub_profile_database(path: &Path) -> rusqlite::Result<()> {
          INSERT INTO work_memories_fts(work_memories_fts, rank) VALUES('secure-delete', 1);
          INSERT INTO desk_fts(desk_fts, rank) VALUES('secure-delete', 1);
          DELETE FROM agent_session_items;
+         DELETE FROM agent_links;
          DELETE FROM agent_sessions;
          DELETE FROM agent_pairs;
          DELETE FROM agent_folder_trust;
@@ -1023,6 +1024,7 @@ mod tests {
         let expected_tables = [
             "agent_acp_agents",
             "agent_folder_trust",
+            "agent_links",
             "agent_pairs",
             "agent_session_items",
             "agent_sessions",

@@ -9,7 +9,8 @@ pub(crate) const STARTUP_DRAFT: crate::migrations::Migration = crate::migrations
     },
 };
 
-pub struct Database<'a>(&'a mut Connection);
+mod desks;
+pub struct Database<'a>(&'a mut Connection, zephium_core::ids::ProfileId);
 impl super::Hub {
     pub(crate) fn session_database(
         &mut self,
@@ -18,7 +19,8 @@ impl super::Hub {
         if !self.knows(profile) {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        self.profile_conn(profile).map(Database)
+        self.profile_conn(profile)
+            .map(|conn| Database(conn, profile))
     }
 }
 
@@ -30,6 +32,8 @@ pub struct Record {
     pub id: String,
     pub space: String,
     pub desk_area: Option<String>,
+    pub home_desk: Option<String>,
+    pub parent_native: Option<String>,
     pub home_task: Option<String>,
     pub provider: String,
     pub acp_agent: Option<String>,
@@ -79,6 +83,13 @@ pub(super) fn reconcile(conn: &mut Connection) -> Result<()> {
             AND julianday(updated_at)<julianday('now','-30 days'))",
         [],
     )?;
+    tx.execute(
+        "UPDATE agent_sessions SET attention=?1 WHERE id IN (
+            SELECT CASE state WHEN 'returning' THEN source ELSE target END FROM agent_links
+            WHERE state IN ('passing','reviewing','returning'))",
+        [encode(&AgentAttentionReasonV1::Asked)?],
+    )?;
+    tx.execute("UPDATE agent_links SET state='needs_you' WHERE state IN ('passing','reviewing','returning')",[])?;
     tx.commit()
 }
 
@@ -132,7 +143,7 @@ impl Database<'_> {
         let mut statement = self.0.prepare(
             "SELECT id,space,task,provider,acp_agent,program,version,native_id,origin,origin_native,
                     folder,title,model,effort,mode,state,browser_access,pair,pair_role,updated_at,
-                    last_turn_at,last_text,attention,created_at,request,tail,home_task
+                    last_turn_at,last_text,attention,created_at,request,tail,home_task,home_desk,parent_native
              FROM agent_sessions WHERE space=?1 ORDER BY updated_at DESC,id LIMIT 512")?;
         let rows = statement.query_map([space], |r| {
             Ok(Record {
@@ -143,6 +154,8 @@ impl Database<'_> {
                 space: r.get(1)?,
                 desk_area: r.get(2)?,
                 home_task: r.get(26)?,
+                home_desk: r.get(27)?,
+                parent_native: r.get(28)?,
                 provider: r.get(3)?,
                 acp_agent: r.get(4)?,
                 program: r.get(5)?,
@@ -210,6 +223,11 @@ impl Database<'_> {
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let tx = self.0.transaction()?;
+        if let Some(id) = &row.home_desk {
+            if !desks::active(&tx, self.1, &row.space, id)? {
+                return Ok(false);
+            }
+        }
         if let Some(task) = &row.home_task {
             if !tx.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE kind='task' AND id=?1 AND task_area=?2 AND trashed=0 AND stop_request IS NULL)",params![task,row.space],|r|r.get(0))? { return Ok(false) }
         }
@@ -219,7 +237,7 @@ impl Database<'_> {
         {
             let removed = tx.execute(
                 "DELETE FROM agent_sessions WHERE id=(
-                    SELECT id FROM agent_sessions WHERE json_extract(state,'$.kind') IN ('stopped','failed')
+                    SELECT id FROM agent_sessions WHERE home_desk IS NULL AND json_extract(state,'$.kind') IN ('stopped','failed')
                     ORDER BY updated_at,id LIMIT 1)",
                 [],
             )?;
@@ -230,13 +248,13 @@ impl Database<'_> {
         tx.execute(
             "INSERT INTO agent_sessions(id,space,task,provider,acp_agent,program,version,native_id,
                 origin,origin_native,folder,title,model,effort,mode,state,browser_access,pair,pair_role,
-                created_at,updated_at,request,startup_draft,home_task)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
+                created_at,updated_at,request,startup_draft,home_task,home_desk)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
             params![
                 row.id, row.space, row.desk_area, row.provider, row.acp_agent, row.program, row.version,
                 row.native, row.origin, row.origin_native, row.folder, row.title, row.model,
                 row.effort, row.mode, encode(&row.state)?, row.browser_access, row.pair,
-                row.pair_role, row.created_at, row.updated_at, row.request, draft,row.home_task,
+                row.pair_role, row.created_at, row.updated_at, row.request, draft,row.home_task,row.home_desk,
             ],
         )?;
         tx.commit()?;
@@ -252,7 +270,7 @@ impl Database<'_> {
         let changed = self.0.execute(
             "UPDATE agent_sessions SET program=?2,version=?3,native_id=?4,title=?5,model=?6,
                 effort=?7,mode=?8,state=?9,failure=?10,browser_access=?11,updated_at=?12,
-                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17,tail=?18,folder=?19,
+                last_turn_at=?13,pair=?14,pair_role=?15,last_text=?16,attention=?17,tail=?18,folder=?19,parent_native=?20,
                 startup_draft=CASE WHEN ?4 IS NULL THEN startup_draft END WHERE id=?1",
             params![
                 row.id,
@@ -274,6 +292,7 @@ impl Database<'_> {
                 row.attention.as_ref().map(encode).transpose()?,
                 encode(&row.tail)?,
                 row.folder,
+                row.parent_native,
             ],
         )?;
         if changed != 1 {
@@ -449,13 +468,15 @@ fn bounded_item(item: &mut Item) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use zephium_agents::{ItemId, Phase, TurnId};
-    fn row(i: u128) -> Record {
+    pub(super) fn row(i: u128) -> Record {
         let id = ulid::Ulid::from(i).to_string();
         let stamp = "2026-11-29T12:00:00Z".to_owned();
         Record {
             id: id.clone(),
             space: id.clone(),
             desk_area: Some(id),
+            home_desk: None,
+            parent_native: None,
             home_task: None,
             provider: "codex".into(),
             acp_agent: None,
@@ -482,7 +503,7 @@ mod tests {
             attention: None,
         }
     }
-    fn conn() -> Connection {
+    pub(super) fn conn() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
         crate::migrations::apply(&mut conn, &crate::migrations::PROFILE[..45]).unwrap();
@@ -502,7 +523,7 @@ mod tests {
     #[test]
     fn retry_draft_survives_reconciliation_and_clears_when_a_native_session_is_known() {
         let mut conn = conn();
-        let mut db = Database(&mut conn);
+        let mut db = Database(&mut conn, 1.into());
         let mut session = row(1);
         let draft = Launch::New {
             prompt: Some(zephium_agents::TurnInput {
@@ -530,7 +551,7 @@ mod tests {
     #[test]
     fn migration_reconciles_active_rows_and_bounds_profile_capacity() {
         let mut conn = conn();
-        let mut db = Database(&mut conn);
+        let mut db = Database(&mut conn, 1.into());
         for i in 1..=512 {
             assert!(db.insert(&row(i)).unwrap())
         }
@@ -552,7 +573,7 @@ mod tests {
     #[test]
     fn recovery_prunes_old_stopped_items_and_preserves_recent_and_live_history() {
         let mut conn = conn();
-        let mut db = Database(&mut conn);
+        let mut db = Database(&mut conn, 1.into());
         let mut old = row(1);
         old.state = State::Stopped(StopReason::Person);
         old.updated_at = "2000-01-01T00:00:00Z".into();
@@ -573,7 +594,7 @@ mod tests {
     #[test]
     fn native_identity_uniqueness_includes_providers_without_an_acp_id() {
         let mut conn = conn();
-        let mut db = Database(&mut conn);
+        let mut db = Database(&mut conn, 1.into());
         let mut first = row(1);
         first.native = Some("native-session".into());
         db.insert(&first).unwrap();
@@ -586,7 +607,7 @@ mod tests {
     #[test]
     fn transaction_retains_newest_items_and_bounds_encoded_bytes() {
         let mut conn = conn();
-        let mut db = Database(&mut conn);
+        let mut db = Database(&mut conn, 1.into());
         let r = row(1);
         db.insert(&r).unwrap();
         for start in (0..512).step_by(32) {
@@ -631,5 +652,134 @@ mod tests {
             matches!(&got[1].body,ItemBody::Agent{markdown} if markdown.ends_with("…(trimmed)"))
         );
         assert!(db.items(&r.id, None, 101).is_err());
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::tests::{conn, row};
+    use super::*;
+    use zephium_core::{
+        ids::{ProfileId, SpaceId},
+        work::{environment::WorkEnvironmentSnapshot, WorkEnvironmentId},
+    };
+    use zephium_ipc::agent_session::{AgentLinkStateV1 as Phase, AgentRefusalV1 as R};
+
+    fn id(n: u128) -> String {
+        WorkEnvironmentId::from(n).to_string()
+    }
+
+    fn desk(conn: &Connection, n: u128, space: u128) {
+        let d = WorkEnvironmentSnapshot::create(
+            n.into(),
+            ProfileId::from(1),
+            SpaceId::from(space),
+            "Desk".into(),
+        )
+        .unwrap();
+        conn.execute("INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES(?1,?2,1,1,?3,?4)",params![id(n),id(space),encode(&d).unwrap(),encode(&d.view).unwrap()]).unwrap();
+    }
+    fn members(db: &mut Database<'_>, count: u128) {
+        desk(db.0, 100, 1);
+        for n in 1..=count {
+            let mut r = row(n);
+            r.space = id(1);
+            r.home_desk = Some(id(100));
+            assert!(db.insert(&r).unwrap());
+        }
+    }
+
+    #[test]
+    fn graph_refuses_nonmembers_duplicate_pairs_cycles_invalid_limits_and_the_seventeenth_edge() {
+        let mut c = conn();
+        let db = &mut Database(&mut c, 1.into());
+        members(db, 19);
+        desk(db.0, 101, 2);
+        let edge = |db: &mut Database<'_>, from, to| {
+            db.create_link(&id(1), &id(100), &id(from), &id(to))
+                .unwrap()
+        };
+        assert_eq!(edge(db, 1, 1), Err(R::Invalid));
+        assert_eq!(edge(db, 1, 20), Err(R::NotFound));
+        assert_eq!(
+            db.create_link(&id(2), &id(100), &id(1), &id(2)).unwrap(),
+            Err(R::NotFound)
+        );
+        assert_eq!(
+            db.create_link(&id(2), &id(101), &id(1), &id(2)).unwrap(),
+            Err(R::NotFound)
+        );
+        let ab = edge(db, 1, 2).unwrap();
+        for (x, y) in [(1, 2), (2, 1)] {
+            assert_eq!(edge(db, x, y), Err(R::Invalid));
+        }
+        edge(db, 2, 3).unwrap();
+        assert_eq!(edge(db, 3, 1), Err(R::Invalid));
+        let ac = edge(db, 1, 3).unwrap();
+        assert_eq!(
+            db.edit_link(&id(1), &ac.id, Some((true, None))).unwrap(),
+            Err(R::Invalid)
+        );
+        for limit in [0, 9] {
+            assert_eq!(
+                db.edit_link(&id(1), &ab.id, Some((true, Some(limit))))
+                    .unwrap(),
+                Err(R::Invalid)
+            );
+        }
+        db.edit_link(&id(1), &ab.id, Some((true, Some(8))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.edit_link(&id(2), &ab.id, None).unwrap(),
+            Err(R::NotFound)
+        );
+        for n in 4..=16 {
+            edge(db, 1, n).unwrap();
+        }
+        assert_eq!(db.links(&id(1), &id(100)).unwrap().unwrap().len(), 16);
+        assert_eq!(edge(db, 1, 17), Err(R::Full));
+        db.edit_link(&id(1), &ab.id, None).unwrap().unwrap();
+        edge(db, 1, 17).unwrap();
+    }
+
+    #[test]
+    fn recovery_never_requeues_an_unsettled_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.db");
+        let mut c = Connection::open(&path).unwrap();
+        crate::migrations::apply(&mut c, crate::migrations::PROFILE).unwrap();
+        let db = &mut Database(&mut c, 1.into());
+        members(db, 6);
+        for (i, state) in [
+            Phase::Passing,
+            Phase::Reviewing,
+            Phase::Returning,
+            Phase::Passed,
+            Phase::Idle,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut link = db
+                .create_link(&id(1), &id(100), &id(1), &id(i as u128 + 2))
+                .unwrap()
+                .unwrap();
+            link.state = state;
+            assert!(db.advance_link(&id(1), &link, Phase::Idle).unwrap());
+        }
+        drop(c);
+        for _ in 0..2 {
+            let mut c = Connection::open(&path).unwrap();
+            let db = Database(&mut c, 1.into());
+            reconcile(db.0).unwrap();
+            let links = db.links(&id(1), &id(100)).unwrap().unwrap();
+            assert_eq!(
+                links.iter().filter(|l| l.state == Phase::NeedsYou).count(),
+                3
+            );
+            assert_eq!(links.iter().filter(|l| l.state == Phase::Idle).count(), 1);
+            assert_eq!(links.iter().filter(|l| l.state == Phase::Passed).count(), 1);
+        }
     }
 }

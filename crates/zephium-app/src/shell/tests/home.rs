@@ -6603,7 +6603,7 @@ fn desk_canvas_uses_the_main_frame_when_it_has_no_focus() {
                 desk,
                 expected: contents.view_revision,
                 changes: vec![DeskPlacementChange {
-                    thing,
+                    thing: thing.clone(),
                     x: 40,
                     y: 60,
                 }],

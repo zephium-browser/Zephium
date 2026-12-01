@@ -75,6 +75,8 @@ pub enum AgentStartFolderV1 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStartV1 {
+    #[serde(default)]
+    pub desk: Option<String>,
     pub space: String,
     pub task: Option<String>,
     pub folder: AgentStartFolderV1,
@@ -259,6 +261,10 @@ pub struct AgentTailEntryV1 {
 #[serde(deny_unknown_fields)]
 pub struct AgentTileV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_desk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_task: Option<zephium_core::ids::ResourceId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request: String,
@@ -403,6 +409,38 @@ pub struct AgentAcpV1 {
     pub name: String,
     pub program: String,
     pub args: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLinkStateV1 {
+    Idle,
+    Passing,
+    Reviewing,
+    Returning,
+    Passed,
+    Stopped,
+    NeedsYou,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLinkV1 {
+    pub id: String,
+    pub desk: String,
+    pub from: String,
+    pub to: String,
+    pub back: bool,
+    pub limit: u8,
+    pub round: u8,
+    pub state: AgentLinkStateV1,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLinksChanged {
+    pub desk: String,
+    pub links: Vec<AgentLinkV1>,
 }
 
 #[cfg(test)]

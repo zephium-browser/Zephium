@@ -37,6 +37,12 @@ export const commands = {
 	agentsRename: (session: string, title: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_rename", { session, title })),
 	agentsItems: (session: string, before: string | null, limit: number) => typedError<AgentItemsPageV1, AgentRefusalV1>(__TAURI_INVOKE("agents_items", { session, before, limit })),
 	agentsResolveHandoff: (payloadFrom: HandoffRef) => typedError<AgentHandoffChipV1, AgentRefusalV1>(__TAURI_INVOKE("agents_resolve_handoff", { payloadFrom })),
+	agentSessionPlaceOnDesk: (session: string, desk: string) => __TAURI_INVOKE<OperationAdmission>("agent_session_place_on_desk", { session, desk }),
+	agentSessionLeaveDesk: (session: string) => __TAURI_INVOKE<OperationAdmission>("agent_session_leave_desk", { session }),
+	agentLink: (desk: string, from: string, to: string) => typedError<AgentLinkV1, AgentRefusalV1>(__TAURI_INVOKE("agent_link", { desk, from, to })),
+	agentLinkBack: (link: string, back: boolean, limit: number | null) => typedError<AgentLinkV1, AgentRefusalV1>(__TAURI_INVOKE("agent_link_back", { link, back, limit })),
+	agentUnlink: (link: string) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agent_unlink", { link })),
+	agentLinks: (desk: string) => __TAURI_INVOKE<AgentLinkV1[]>("agent_links", { desk }),
 	agentsPairs: () => typedError<AgentPairV1[], AgentRefusalV1>(__TAURI_INVOKE("agents_pairs")),
 	agentsPairSave: (input: AgentPairV1) => typedError<null, AgentRefusalV1>(__TAURI_INVOKE("agents_pair_save", { input })),
 	agentsPairStart: (pair: string, space: string, task: string | null, folder: string, text: string) => typedError<string[], AgentRefusalV1>(__TAURI_INVOKE("agents_pair_start", { pair, space, task, folder, text })),
@@ -861,6 +867,7 @@ export const events = {
 	workChanged: makeEvent<WorkChanged>("work-changed"),
 	workEnvironmentChanged: makeEvent<WorkEnvironmentChanged>("work-environment-changed"),
 	zephiumAccountChanged: makeEvent<AccountChanged>("zephium:account-changed"),
+	zephiumAgentLinksChanged: makeEvent<SessionLinksChanged>("zephium:agent-links-changed"),
 	zephiumAgentNeedsChanged: makeEvent<SessionNeedsChanged>("zephium:agent-needs-changed"),
 	zephiumAgentSessionsChanged: makeEvent<SessionListChanged_Deserialize>("zephium:agent-sessions-changed"),
 	zephiumAgentTilesChanged: makeEvent<SessionTilesChanged_Deserialize>("zephium:agent-tiles-changed"),
@@ -1309,6 +1316,24 @@ export type AgentLabel = {
 	acp_agent: string | null,
 };
 
+export type AgentLinkStateV1 = "idle" | "passing" | "reviewing" | "returning" | "passed" | "stopped" | "needs_you";
+
+export type AgentLinkV1 = {
+	id: string,
+	desk: string,
+	from: string,
+	to: string,
+	back: boolean,
+	limit: number,
+	round: number,
+	state: AgentLinkStateV1,
+};
+
+export type AgentLinksChanged = {
+	desk: string,
+	links: AgentLinkV1[],
+};
+
 export type AgentModeRule = "ask" | "read_only" | "edits";
 
 export type AgentNeedV1 = {
@@ -1432,6 +1457,7 @@ export type AgentSessionsChanged_Serialize = {
 export type AgentStartFolderV1 = { kind: "grant"; grant: string } | { kind: "new_folder" };
 
 export type AgentStartV1 = {
+	desk?: string | null,
 	space: string,
 	task: string | null,
 	folder: AgentStartFolderV1,
@@ -1470,6 +1496,8 @@ export type AgentTailKindV1 = "message" | "thinking" | "tool" | "command" | "dif
 export type AgentTileV1 = AgentTileV1_Serialize | AgentTileV1_Deserialize;
 
 export type AgentTileV1_Deserialize = {
+	parent?: string | null,
+	home_desk?: string | null,
 	home_task?: ResourceId | null,
 	request?: string,
 	started_at?: string,
@@ -1495,6 +1523,8 @@ export type AgentTileV1_Deserialize = {
 };
 
 export type AgentTileV1_Serialize = {
+	parent?: string | null,
+	home_desk?: string | null,
 	home_task?: ResourceId | null,
 	request?: string,
 	started_at?: string,
@@ -2467,6 +2497,7 @@ export type DeskAgentsChangedV1 = {
 export type DeskCanvas = DeskCanvas_Serialize | DeskCanvas_Deserialize;
 
 export type DeskCanvas_Deserialize = {
+	sessions: DeskSessionPlacement[],
 	id: WorkEnvironmentId,
 	view_revision: WorkRevision,
 	searches: DeskSearchPlacement_Deserialize[],
@@ -2476,6 +2507,7 @@ export type DeskCanvas_Deserialize = {
 };
 
 export type DeskCanvas_Serialize = {
+	sessions: DeskSessionPlacement[],
 	id: WorkEnvironmentId,
 	view_revision: WorkRevision,
 	searches: DeskSearchPlacement_Serialize[],
@@ -2558,6 +2590,11 @@ export type DeskSearchPlacement_Serialize = {
 	placement: DeskPoint | null,
 };
 
+export type DeskSessionPlacement = {
+	session: string,
+	placement: DeskPoint | null,
+};
+
 export type DeskThing = {
 	element: WorkElementId,
 	kind: DeskThingKind,
@@ -2570,9 +2607,9 @@ export type DeskThingKind = "note" | "checklist" | "table" | "calendar";
 
 export type DeskThingRef = DeskThingRef_Serialize | DeskThingRef_Deserialize;
 
-export type DeskThingRef_Deserialize = ({ search: string }) & { element?: never; page?: never; request?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never };
+export type DeskThingRef_Deserialize = ({ session: string }) & { element?: never; page?: never; request?: never; search?: never } | ({ search: string }) & { element?: never; page?: never; request?: never; session?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never; session?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never; session?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never; session?: never };
 
-export type DeskThingRef_Serialize = ({ search: string }) & { element?: never; page?: never; request?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never };
+export type DeskThingRef_Serialize = ({ session: string }) & { element?: never; page?: never; request?: never; search?: never } | ({ search: string }) & { element?: never; page?: never; request?: never; session?: never } | ({ request: WorkId }) & { element?: never; page?: never; search?: never; session?: never } | ({ page: DeskPageId }) & { element?: never; request?: never; search?: never; session?: never } | ({ element: WorkElementId }) & { page?: never; request?: never; search?: never; session?: never };
 
 export type DeskThreads = {
 	profile: ProfileId,
@@ -5543,6 +5580,8 @@ export type SeparateReason = "danger" | "always_allow" | "no_option" | "multiple
 
 export type SessionId = string;
 
+export type SessionLinksChanged = AgentLinksChanged;
+
 export type SessionListChanged = SessionListChanged_Serialize | SessionListChanged_Deserialize;
 
 export type SessionListChanged_Deserialize = AgentSessionsChanged_Deserialize;
@@ -7904,63 +7943,63 @@ export type WorkEnvironmentIntent_Serialize = ({ kind: "create"; space: SpaceId;
 
 export type WorkEnvironmentReference = WorkEnvironmentReference_Serialize | WorkEnvironmentReference_Deserialize;
 
-export type WorkEnvironmentReference_Deserialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+export type WorkEnvironmentReference_Deserialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A retained result from one historical execution, not a mutable copy or
  *  a capability to rerun its producer.
  */
-({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**  One subject inside an immutable artifact, addressed by index. */
-({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**  One finding inside an immutable artifact, addressed by index. */
-({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  One cited source entry inside an immutable sources artifact. A card,
  *  never a navigation grant: opening it goes through the ordinary pane.
  */
-({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A folder the person placed on this canvas. Runs started here may
  *  read and, with approval, change files inside it; the application
  *  admitted the path before it was placed.
  */
-({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A public link the person placed on this canvas: a card and a page
  *  the agent may read, never a navigation grant by itself.
  */
-({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never } |
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never } |
 /**  A search asked on this desk, held in its own record. */
-({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; tab?: never; title?: never; url?: never };
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "session"; session: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; session?: never; tab?: never; title?: never; url?: never };
 
-export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+export type WorkEnvironmentReference_Serialize = ({ kind: "browser"; tab: ItemId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; title?: never; url?: never } | ({ kind: "resource"; resource: ResourceId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "objective"; objective: WorkId }) & { artifact?: never; execution?: never; index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A retained result from one historical execution, not a mutable copy or
  *  a capability to rerun its producer.
  */
-({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "artifact"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId }) & { index?: never; name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**  One subject inside an immutable artifact, addressed by index. */
-({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "subject"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**  One finding inside an immutable artifact, addressed by index. */
-({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "finding"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  One cited source entry inside an immutable sources artifact. A card,
  *  never a navigation grant: opening it goes through the ordinary pane.
  */
-({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "source"; objective: WorkId; execution: WorkExecutionId; artifact: WorkArtifactId; index: number }) & { name?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A folder the person placed on this canvas. Runs started here may
  *  read and, with approval, change files inside it; the application
  *  admitted the path before it was placed.
  */
-({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } |
+({ kind: "folder"; path: string; name: string }) & { artifact?: never; execution?: never; index?: never; objective?: never; page?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } |
 /**
  *  A public link the person placed on this canvas: a card and a page
  *  the agent may read, never a navigation grant by itself.
  */
-({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never } |
+({ kind: "link"; url: string; title: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never } |
 /**  A search asked on this desk, held in its own record. */
-({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; tab?: never; title?: never; url?: never };
+({ kind: "search"; search: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "session"; session: string }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; resource?: never; resource_kind?: never; search?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_page"; page: DeskPageId }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; path?: never; resource?: never; resource_kind?: never; search?: never; session?: never; tab?: never; title?: never; url?: never } | ({ kind: "desk_resource"; resource: ResourceId; resource_kind: DeskThingKind }) & { artifact?: never; execution?: never; index?: never; name?: never; objective?: never; page?: never; path?: never; search?: never; session?: never; tab?: never; title?: never; url?: never };
 
 export type WorkEnvironmentReply = WorkEnvironmentReply_Serialize | WorkEnvironmentReply_Deserialize;
 

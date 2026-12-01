@@ -392,6 +392,7 @@ impl From<&str> for Outstanding {
 pub(crate) struct Driver {
     pub provider: Provider,
     pub native: NativeId,
+    pub parent: Option<NativeId>,
     pub caps: Capabilities,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -416,6 +417,7 @@ impl Driver {
         Self {
             provider: spec.provider.clone(),
             native: NativeId(String::new()),
+            parent: None,
             caps: Capabilities::default(),
             model: spec.model.clone(),
             effort: spec.effort.clone(),
@@ -442,6 +444,7 @@ impl Driver {
     pub fn started(&self) -> SessionEvent {
         SessionEvent::Started {
             native: self.native.clone(),
+            parent: self.parent.clone(),
             model: self.model.clone(),
             capabilities: self.caps.clone(),
         }

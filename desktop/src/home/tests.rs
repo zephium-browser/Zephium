@@ -1195,6 +1195,7 @@ fn desk_canvas_decoder_bounds_batches_coordinates_and_exclusive_references() {
     let work = zephium_core::work::WorkId::from(2).to_string();
     let place = |changes| json!({"kind":"place","desk":desk,"expected":"1","changes":changes});
     let tidy = |things| json!({"kind":"tidy","desk":desk,"expected":"1","things":things});
+    assert!(decode_desk_intent(Some(&tidy(json!([{"session":work}])))).is_ok());
     let thing = json!({"request":work});
     let change = json!({"thing":thing,"x":-MAX_WORK_COORDINATE,"y":MAX_WORK_COORDINATE});
     assert!(decode_desk_intent(Some(&place(json!(vec![
@@ -1225,6 +1226,7 @@ fn desk_canvas_decoder_bounds_batches_coordinates_and_exclusive_references() {
         tidy(json!([{"request":work,"search":"0000000000000001"}])),
         tidy(json!([{"request":work,"extra":true}])),
         tidy(json!([{"page":[]} ])),
+        tidy(json!([{"session":"bad"}])),
         tidy(json!([{"search":"0000000000000000"}])),
     ] {
         assert!(matches!(

@@ -97,7 +97,8 @@ fn element_refs(snapshot: &WorkEnvironmentSnapshot) -> BTreeSet<(String, String)
             }
             WorkEnvironmentReference::Browser { tab } => ("browser", tab.to_string()),
             WorkEnvironmentReference::Search { search } => ("search", search.to_string()),
-            WorkEnvironmentReference::DeskPage { .. }
+            WorkEnvironmentReference::Session { .. }
+            | WorkEnvironmentReference::DeskPage { .. }
             | WorkEnvironmentReference::Folder { .. }
             | WorkEnvironmentReference::Link { .. } => {
                 continue;
@@ -1225,6 +1226,7 @@ fn select_doomed_with_media(
                 AND NOT EXISTS (SELECT 1 FROM work_environment_selection s WHERE s.environment_id=e.id)
                 AND CASE WHEN json_valid(body) THEN json_array_length(body,'$.elements')=0 AND json_array_length(body,'$.areas')=0 ELSE 0 END
                 AND NOT EXISTS (SELECT 1 FROM work_environment_refs r WHERE r.environment_id=e.id)
+                AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.home_desk=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_searches s WHERE s.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pages p WHERE p.environment_id=e.id)
                 AND NOT EXISTS (SELECT 1 FROM desk_pictures p WHERE p.environment_id=e.id)
@@ -2406,6 +2408,24 @@ fn require_tab_claim(conn: &Connection, binding: TabDesk, tab: ItemId) -> Result
     }
 }
 
+pub(in crate::hub) fn remove_session_placement(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+    session: &str,
+) -> Result<(), WorkError> {
+    let mut snapshot = read_desk(tx, profile, id)?;
+    let element = snapshot.elements.iter().find(|e| {
+        matches!(&e.reference, WorkEnvironmentReference::Session { session: id } if id == session)
+    });
+    if let Some(element) = element {
+        snapshot.remove_element(element.id)?;
+        snapshot.revision = snapshot.revision.next()?;
+        super::environment_store::write(tx, &snapshot, false)?;
+    }
+    Ok(())
+}
+
 fn require_desk(conn: &Connection, id: WorkEnvironmentId) -> Result<(), WorkError> {
     if desk_exists(conn, id)? {
         Ok(())
@@ -2764,7 +2784,8 @@ fn validate_agent_context(
                     | WorkEnvironmentReference::Source { objective, .. } => {
                         owner_of(conn, *objective)? == Some(desk)
                     }
-                    WorkEnvironmentReference::DeskPage { .. }
+                    WorkEnvironmentReference::Session { .. }
+                    | WorkEnvironmentReference::DeskPage { .. }
                     | WorkEnvironmentReference::DeskResource { .. } => false,
                     _ => true,
                 }

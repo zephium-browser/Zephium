@@ -380,8 +380,15 @@ async fn selected_desk(
     selected.ok_or(R::NotFound)
 }
 
-async fn desk_snapshot(shell: &crate::Handle, owner: Scope) -> Result<WorkEnvironmentSnapshot> {
-    let desk = selected_desk(shell, owner).await?;
+async fn desk_snapshot(
+    shell: &crate::Handle,
+    owner: Scope,
+    requested: Option<WorkEnvironmentId>,
+) -> Result<WorkEnvironmentSnapshot> {
+    let desk = match requested {
+        Some(id) => id,
+        None => selected_desk(shell, owner).await?,
+    };
     let WorkEnvironmentReply::Snapshot { snapshot } =
         environment(shell, owner, WorkEnvironmentCall::Read { id: desk }).await?
     else {
@@ -396,9 +403,10 @@ async fn desk_snapshot(shell: &crate::Handle, owner: Scope) -> Result<WorkEnviro
 pub(super) async fn home(
     shell: &crate::Handle,
     owner: Scope,
+    desk: Option<WorkEnvironmentId>,
     area: WorkAreaId,
 ) -> Result<zephium_core::ids::ResourceId> {
-    let desk = desk_snapshot(shell, owner).await?;
+    let desk = desk_snapshot(shell, owner, desk).await?;
     desk.areas
         .iter()
         .find(|a| a.id == area)
@@ -408,10 +416,11 @@ pub(super) async fn home(
 pub(super) async fn existing_task(
     shell: &crate::Handle,
     owner: Scope,
+    desk: Option<WorkEnvironmentId>,
     wanted: &str,
 ) -> Result<(WorkAreaId, String)> {
     let area = WorkAreaId::parse(wanted).ok_or(R::Invalid)?;
-    let snapshot = desk_snapshot(shell, owner).await?;
+    let snapshot = desk_snapshot(shell, owner, desk).await?;
     let found = snapshot
         .areas
         .iter()
@@ -422,7 +431,7 @@ pub(super) async fn existing_task(
         ResourceResponse::Record { record }
             if !record.trashed && record.draft.kind() == ResourceKind::Task =>
         {
-            if selected_desk(shell, owner).await? != snapshot.id {
+            if desk.is_none() && selected_desk(shell, owner).await? != snapshot.id {
                 return Err(R::NotFound);
             }
             Ok((area, record.draft.title))
@@ -434,13 +443,16 @@ pub(super) async fn existing_task(
 pub async fn task(
     shell: &crate::Handle,
     owner: Scope,
+    desk: Option<WorkEnvironmentId>,
     wanted: Option<&str>,
     title: &str,
 ) -> Result<WorkAreaId> {
     if let Some(id) = wanted {
-        return existing_task(shell, owner, id).await.map(|(area, _)| area);
+        return existing_task(shell, owner, desk, id)
+            .await
+            .map(|(area, _)| area);
     }
-    let snapshot = desk_snapshot(shell, owner).await?;
+    let snapshot = desk_snapshot(shell, owner, desk).await?;
     let desk = snapshot.id;
     let command = ResourceCommand {
         version: 1,

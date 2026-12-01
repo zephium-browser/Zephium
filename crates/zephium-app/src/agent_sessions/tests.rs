@@ -9,9 +9,14 @@ use zephium_core::{
 };
 struct Desk(Mutex<Option<Scope>>, ResourceId);
 impl DeskAdmission for Desk {
-    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId> {
+    fn home(
+        &self,
+        owner: Scope,
+        desk: Option<WorkEnvironmentId>,
+        area: WorkAreaId,
+    ) -> DeskReply<'_, ResourceId> {
         Box::pin(async move {
-            self.area(owner, Some(&area.to_string()), "").await?;
+            self.area(owner, desk, Some(&area.to_string()), "").await?;
             Ok(self.1)
         })
     }
@@ -21,16 +26,18 @@ impl DeskAdmission for Desk {
     fn existing_task<'a>(
         &'a self,
         owner: Scope,
+        desk: Option<WorkEnvironmentId>,
         wanted: &'a str,
     ) -> DeskReply<'a, (WorkAreaId, String)> {
         Box::pin(async move {
-            let area = self.area(owner, Some(wanted), "").await?;
+            let area = self.area(owner, desk, Some(wanted), "").await?;
             Ok((area, "Review: weather".into()))
         })
     }
     fn area<'a>(
         &'a self,
         owner: Scope,
+        _desk: Option<WorkEnvironmentId>,
         wanted: Option<&'a str>,
         _: &'a str,
     ) -> DeskReply<'a, WorkAreaId> {
@@ -342,6 +349,7 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
     f.s.trust(f.owner, &folder.grant).unwrap();
     let first = "🦀".repeat(94);
     let intent = AgentStartV1 {
+        desk: None,
         space: f.owner.space.to_string(),
         task: None,
         folder: AgentStartFolderV1::Grant {
@@ -373,6 +381,7 @@ async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
 
 fn new_folder_intent(f: &Fixture) -> AgentStartV1 {
     AgentStartV1 {
+        desk: None,
         space: f.owner.space.to_string(),
         task: Some(f.area.to_string()),
         folder: AgentStartFolderV1::NewFolder,
@@ -1551,3 +1560,5 @@ fn idle_coordinator_parks_until_an_external_wake_and_observes_retirement() {
             assert!(worker.await.is_ok());
         });
 }
+
+mod desks;

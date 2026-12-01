@@ -1624,10 +1624,17 @@ fn validate_desk_batch(
         for (name, id) in fields {
             let limit = match name.as_str() {
                 "search" => SEARCH_ID_BYTES,
-                "request" | "page" | "element" => ULID_BYTES,
+                "request" | "page" | "element" | "session" => ULID_BYTES,
                 _ => return Err(WorkError::Invalid),
             };
-            if id.as_str().ok_or(WorkError::Invalid)?.len() > limit {
+            let raw = id.as_str().ok_or(WorkError::Invalid)?;
+            if name == "session"
+                && raw.len() <= limit
+                && zephium_core::work::WorkAreaId::parse(raw).is_none()
+            {
+                return Err(WorkError::Invalid);
+            }
+            if raw.len() > limit {
                 return Err(WorkError::Capacity);
             }
         }

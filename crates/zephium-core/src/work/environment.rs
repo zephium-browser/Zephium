@@ -126,6 +126,9 @@ pub enum WorkEnvironmentReference {
         #[cfg_attr(feature = "ipc-types", specta(type = String))]
         search: crate::home::SearchId,
     },
+    Session {
+        session: String,
+    },
     DeskPage {
         page: DeskPageId,
     },
@@ -423,6 +426,7 @@ impl WorkEnvironmentSnapshot {
         let mut references = BTreeSet::new();
         for element in &self.elements {
             if !elements.insert(element.id)
+                || matches!(&element.reference,WorkEnvironmentReference::Session{session} if WorkAreaId::parse(session).is_none())
                 || !references.insert(&element.reference)
                 || element.area.is_some_and(|id| !areas.contains(&id))
             {
@@ -460,6 +464,21 @@ impl WorkEnvironmentSnapshot {
         }
         Ok(())
     }
+    pub fn remove_element(&mut self, element: WorkElementId) -> Result<(), WorkError> {
+        let count = self.elements.len();
+        self.elements.retain(|e| e.id != element);
+        if count == self.elements.len() {
+            return Err(WorkError::NotFound);
+        }
+        self.view.placements.retain(|p| p.element != element);
+        self.relations
+            .retain(|r| r.from != element && r.to != element);
+        self.decisions.retain(|d| d.element != element);
+        self.view.revision = self.view.revision.next()?;
+        self.normalize_focus();
+        Ok(())
+    }
+
     /// Pure edit: the imperative caller supplies freshly minted identities.
     pub fn edit(
         &self,
@@ -498,16 +517,7 @@ impl WorkEnvironmentSnapshot {
                 });
             }
             WorkEnvironmentEdit::Remove { element } => {
-                let count = next.elements.len();
-                next.elements.retain(|e| e.id != element);
-                if count == next.elements.len() {
-                    return Err(WorkError::NotFound);
-                }
-                next.view.placements.retain(|p| p.element != element);
-                next.relations
-                    .retain(|r| r.from != element && r.to != element);
-                next.decisions.retain(|d| d.element != element);
-                next.view.revision = next.view.revision.next()?;
+                next.remove_element(element)?;
             }
             WorkEnvironmentEdit::Decide { element, choice } => {
                 if !next.elements.iter().any(|e| e.id == element) {

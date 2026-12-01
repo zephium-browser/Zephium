@@ -17,6 +17,7 @@ pub(super) fn register_types(builder: Builder<tauri::Wry>) -> Builder<tauri::Wry
         .typ::<AgentItemsPageV1>()
         .typ::<AgentHandoffChipV1>()
         .typ::<AgentPairV1>()
+        .typ::<AgentLinksChanged>()
         .typ::<AgentAcpV1>()
         .typ::<AgentSessionsChanged>()
         .typ::<AgentTilesChanged>()
@@ -52,6 +53,9 @@ pub(super) struct SessionTilesChanged(AgentTilesChanged);
 #[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "zephium:agent-needs-changed")]
 pub(super) struct SessionNeedsChanged(AgentNeedsChanged);
+#[derive(Clone, Serialize, Deserialize, specta::Type, Event)]
+#[tauri_specta(event_name = "zephium:agent-links-changed")]
+pub(super) struct SessionLinksChanged(AgentLinksChanged);
 
 pub(super) struct Bounded<T>(Reply<T>);
 impl<T: specta::function::FunctionArg> specta::function::FunctionArg for Bounded<T> {
@@ -83,7 +87,17 @@ fn budget(v: &serde_json::Value, key: &str, depth: usize, left: &mut usize) -> b
         String(s) => {
             if matches!(
                 key,
-                "session" | "task" | "space" | "folder" | "folder_override" | "grant" | "pair"
+                "session"
+                    | "task"
+                    | "space"
+                    | "folder"
+                    | "folder_override"
+                    | "grant"
+                    | "pair"
+                    | "desk"
+                    | "link"
+                    | "from"
+                    | "to"
             ) {
                 return sessions::session_id(s).is_ok();
             }
@@ -134,7 +148,12 @@ impl<'de, T: DeserializeOwned + Serialize, Rt: tauri::Runtime> tauri::ipc::Comma
 {
     fn from_command(c: tauri::ipc::CommandItem<'de, Rt>) -> Result<Self, tauri::ipc::InvokeError> {
         Ok(Self(match c.message.payload() {
-            tauri::ipc::InvokeBody::Json(v) => decode(v.get(c.key), c.key),
+            tauri::ipc::InvokeBody::Json(v) => {
+                let value = v
+                    .get(c.key)
+                    .or_else(|| (c.key == "limit").then_some(&serde_json::Value::Null));
+                decode(value, c.key)
+            }
             _ => Err(R::Invalid),
         }))
     }
@@ -266,6 +285,23 @@ async fn publish_changes(
     sessions: &AgentSessions,
     batch: &mut TileBatch,
 ) -> Reply<()> {
+    let desks = sessions.take_link_changes();
+    if !desks.is_empty() {
+        let owner = active(app).await?;
+        for (_, _, desk) in desks
+            .into_iter()
+            .filter(|(p, s, _)| *p == owner.profile && *s == owner.space.to_string())
+        {
+            if let Ok(links) = sessions.links(owner, &desk) {
+                super::emit_to_privileged(
+                    app,
+                    super::MAIN_LABEL,
+                    SessionLinksChanged::NAME,
+                    &AgentLinksChanged { desk, links },
+                );
+            }
+        }
+    }
     let changes = sessions.take_changes();
     if changes.is_empty() {
         return Ok(());
@@ -424,9 +460,12 @@ async fn observe(
     let mut deltas_at = None;
     let mut text = Deltas::new();
     let mut archive_clean = true;
+    let wake_links = sessions.wake_link_targets();
+    tokio::pin!(wake_links);
     loop {
         tokio::select! {
             biased;
+            () = &mut wake_links => break,
             () = deadline(deltas_at) => {
                 deltas_at = None;
                 publish_deltas(&app, &stream, &mut text).await;
@@ -481,6 +520,108 @@ async fn observe(
 }
 pub(crate) fn native_config() -> host::NativeConfig {
     host::NativeConfig::default()
+}
+
+async fn change_home(
+    caller: WebviewWindow,
+    command: &'static str,
+    session: String,
+    desk: Option<String>,
+) -> zephium_ipc::OperationAdmission {
+    use zephium_ipc::{OperationDisposition, OperationOutcome, OperationReason};
+    let Ok((owner, s)) = context(&caller, command).await else {
+        return super::rejected_operation();
+    };
+    let app = caller.app_handle();
+    let Some(ledger) = app.try_state::<super::OperationLedger>() else {
+        return super::rejected_operation();
+    };
+    let Ok(seq) = super::NEXT_OPERATION_ID.fetch_update(
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+        |n| n.checked_add(1),
+    ) else {
+        return super::rejected_operation();
+    };
+    let id = format!("{seq:016x}");
+    if !ledger.reserve(&id) {
+        return super::rejected_operation();
+    }
+    if s.set_home(owner, session, desk).await.is_err() {
+        return super::finish_operation_admission(&ledger, id, false);
+    }
+    let disposition = OperationDisposition {
+        operation_id: id.clone(),
+        outcome: OperationOutcome::Applied,
+        reason: OperationReason::MutationApplied,
+    };
+    super::record_and_deliver_operation(&ledger, disposition, |d| {
+        super::try_emit_to_privileged(app, super::MAIN_LABEL, super::EVENT_OPERATION_PROCESSED, d)
+    });
+    super::finish_operation_admission(&ledger, id, true)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_session_place_on_desk(
+    caller: WebviewWindow,
+    session: Bounded<String>,
+    desk: Bounded<String>,
+) -> zephium_ipc::OperationAdmission {
+    let (Ok(session), Ok(desk)) = (session.0, desk.0) else {
+        return super::rejected_operation();
+    };
+    change_home(caller, "agent_session_place_on_desk", session, Some(desk)).await
+}
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_session_leave_desk(
+    caller: WebviewWindow,
+    session: Bounded<String>,
+) -> zephium_ipc::OperationAdmission {
+    let Ok(session) = session.0 else {
+        return super::rejected_operation();
+    };
+    change_home(caller, "agent_session_leave_desk", session, None).await
+}
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_link(
+    caller: WebviewWindow,
+    desk: Bounded<String>,
+    from: Bounded<String>,
+    to: Bounded<String>,
+) -> Result<AgentLinkV1, AgentRefusalV1> {
+    let (scope, s) = context(&caller, "agent_link").await?;
+    s.link(scope, desk.0?, from.0?, to.0?)
+}
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_link_back(
+    caller: WebviewWindow,
+    link: Bounded<String>,
+    back: bool,
+    limit: Bounded<Option<u8>>,
+) -> Result<AgentLinkV1, AgentRefusalV1> {
+    let (scope, s) = context(&caller, "agent_link_back").await?;
+    s.edit_link(scope, link.0?, Some((back, limit.0?)))
+}
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_unlink(
+    caller: WebviewWindow,
+    link: Bounded<String>,
+) -> Result<(), AgentRefusalV1> {
+    let (scope, s) = context(&caller, "agent_unlink").await?;
+    s.edit_link(scope, link.0?, None).map(drop)
+}
+#[tauri::command]
+#[specta::specta]
+pub(super) async fn agent_links(caller: WebviewWindow, desk: Bounded<String>) -> Vec<AgentLinkV1> {
+    let (Ok((scope, s)), Ok(desk)) = (context(&caller, "agent_links").await, desk.0) else {
+        return Vec::new();
+    };
+    s.links(scope, &desk).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1094,7 +1235,7 @@ async fn continue_session(
     s.preflight(owner, &folder, &row.provider, "ask", false)
         .await?;
     let shell = caller.state::<zephium_app::Handle>();
-    let area = admission::task(&shell, owner, input.task.as_deref(), &row.title).await?;
+    let area = admission::task(&shell, owner, None, input.task.as_deref(), &row.title).await?;
     let launch = match input.how {
         AgentContinueHowV1::Copy => Launch::Fork(row.native),
         AgentContinueHowV1::Continue => Launch::Continue(row.native),
@@ -1335,6 +1476,7 @@ pub(super) async fn agents_pair_start(
     let area = admission::task(
         &shell,
         owner,
+        None,
         task.as_deref(),
         &sessions::title(&text, &template.builder.provider),
     )

@@ -2,6 +2,7 @@ pub mod admission;
 mod attachments;
 pub use attachments::AttachmentSource;
 mod control_port;
+mod links;
 mod pairs;
 mod projection;
 pub(crate) use projection::failure as task_failure;
@@ -17,7 +18,10 @@ use std::{
 };
 use zephium_agents::*;
 use zephium_control::grants::*;
-use zephium_core::{ids::ProfileId, work::WorkAreaId};
+use zephium_core::{
+    ids::ProfileId,
+    work::{WorkAreaId, WorkEnvironmentId},
+};
 use zephium_ipc::agent_session::{AgentRefusalV1 as R, *};
 use zephium_store::{
     agent_sessions::{FinishedItem, Record},
@@ -131,6 +135,8 @@ struct Live {
     files: u32,
     diff: Option<(TurnId, String)>,
     final_message: Option<(TurnId, String)>,
+    link_turn: Option<links::Turn>,
+    linked_input: Option<String>,
     pending: Vec<FinishedItem>,
 }
 impl Live {
@@ -153,6 +159,8 @@ impl Live {
             files: 0,
             diff: None,
             final_message: None,
+            link_turn: None,
+            linked_input: None,
             pending: Vec::new(),
         }
     }
@@ -164,6 +172,8 @@ struct Book {
     live: HashMap<String, Live>,
     folders: VecDeque<(ProfileId, String, PathBuf)>,
     pairs: HashMap<String, pairs::Pair>,
+    held_links: HashMap<String, links::Delivery>,
+    link_changes: HashSet<(ProfileId, String, String)>,
     confirms: HashMap<String, control_port::Pending>,
     closed: bool,
     dirty: HashSet<(ProfileId, String, String)>,
@@ -189,8 +199,13 @@ pub fn title(text: &str, p: &ProviderSel) -> String {
 use zephium_core::ids::ResourceId;
 
 enum StartSite {
-    Desk(WorkAreaId),
+    Desk(WorkAreaId, Option<WorkEnvironmentId>),
     Task(ResourceId),
+    Existing {
+        area: Option<WorkAreaId>,
+        task: ResourceId,
+        desk: Option<WorkEnvironmentId>,
+    },
     Pickup {
         task: ResourceId,
         revision: String,
@@ -201,7 +216,7 @@ enum StartSite {
 }
 impl From<WorkAreaId> for StartSite {
     fn from(area: WorkAreaId) -> Self {
-        Self::Desk(area)
+        Self::Desk(area, None)
     }
 }
 
@@ -255,23 +270,35 @@ struct PreparedStart {
 
 pub type DeskReply<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub trait DeskAdmission: Send + Sync {
-    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId>;
+    fn home(
+        &self,
+        owner: Scope,
+        desk: Option<WorkEnvironmentId>,
+        area: WorkAreaId,
+    ) -> DeskReply<'_, ResourceId>;
     fn active(&self) -> DeskReply<'_, Scope>;
     fn existing_task<'a>(
         &'a self,
         owner: Scope,
+        desk: Option<WorkEnvironmentId>,
         wanted: &'a str,
     ) -> DeskReply<'a, (WorkAreaId, String)>;
     fn area<'a>(
         &'a self,
         owner: Scope,
+        desk: Option<WorkEnvironmentId>,
         wanted: Option<&'a str>,
         title: &'a str,
     ) -> DeskReply<'a, WorkAreaId>;
 }
 impl DeskAdmission for crate::Handle {
-    fn home(&self, owner: Scope, area: WorkAreaId) -> DeskReply<'_, ResourceId> {
-        Box::pin(admission::home(self, owner, area))
+    fn home(
+        &self,
+        owner: Scope,
+        desk: Option<WorkEnvironmentId>,
+        area: WorkAreaId,
+    ) -> DeskReply<'_, ResourceId> {
+        Box::pin(admission::home(self, owner, desk, area))
     }
     fn active(&self) -> DeskReply<'_, Scope> {
         Box::pin(admission::scope(self))
@@ -279,13 +306,15 @@ impl DeskAdmission for crate::Handle {
     fn existing_task<'a>(
         &'a self,
         owner: Scope,
+        desk: Option<WorkEnvironmentId>,
         wanted: &'a str,
     ) -> DeskReply<'a, (WorkAreaId, String)> {
-        Box::pin(admission::existing_task(self, owner, wanted))
+        Box::pin(admission::existing_task(self, owner, desk, wanted))
     }
     fn area<'a>(
         &'a self,
         owner: Scope,
+        desk: Option<WorkEnvironmentId>,
         wanted: Option<&'a str>,
         title: &'a str,
     ) -> DeskReply<'a, WorkAreaId> {
@@ -293,7 +322,7 @@ impl DeskAdmission for crate::Handle {
             if self.active().await? != owner {
                 return Err(R::NotFound);
             }
-            let area = admission::task(self, owner, wanted, title).await?;
+            let area = admission::task(self, owner, desk, wanted, title).await?;
             if self.active().await? != owner {
                 return Err(R::NotFound);
             }
@@ -316,6 +345,7 @@ pub struct AgentSessions {
     grant_changes: Mutex<()>,
     archived_host: bool,
     pub changed: tokio::sync::Notify,
+    wake_links: tokio::sync::Notify,
     lifecycle: tokio::sync::Mutex<()>,
 }
 
@@ -366,6 +396,7 @@ impl AgentSessions {
             archived_host: false,
             grant_changes: Default::default(),
             changed: Default::default(),
+            wake_links: Default::default(),
             lifecycle: Default::default(),
         }
     }
@@ -433,7 +464,7 @@ impl AgentSessions {
             return Err(R::NotFound);
         }
         if let Some(task) = task.as_deref() {
-            self.desk.existing_task(owner, task).await?;
+            self.desk.existing_task(owner, None, task).await?;
         }
         let sessions = self.clone();
         let chosen = tokio::task::spawn_blocking(move || {
@@ -501,11 +532,22 @@ impl AgentSessions {
                 .agent_sessions(owner.profile, move |db| db.list(&space)),
         )
     }
+    fn stored_home(&self, owner: Scope, id: &str) -> Result<Option<String>> {
+        let session = id.to_owned();
+        saved(self.store.agent_sessions(owner.profile, move |d| {
+            d.session_home(&owner.space.to_string(), &session)
+        }))
+    }
+
     pub fn record(&self, owner: Scope, id: &str) -> Result<Record> {
         session_id(id)?;
         if let Some(l) = self.book().live.get(id) {
             return if l.owner == owner {
-                Ok(l.row.clone())
+                let mut row = l.row.clone();
+                if row.home_desk.is_some() {
+                    row.home_desk = self.stored_home(owner, id)?;
+                }
+                Ok(row)
             } else {
                 Err(R::NotFound)
             };
@@ -631,6 +673,11 @@ impl AgentSessions {
     ) -> Result<AgentSessionIdV1> {
         let _gate = self.lifecycle.lock().await;
         admission::space_matches(owner, &input.space)?;
+        let desk = input
+            .desk
+            .as_deref()
+            .map(|id| self.require_desk(owner, id))
+            .transpose()?;
         let provider = provider(input.provider, input.acp_agent)?;
         let title = title(&input.text, &provider);
         let original_request = short(&input.text, 2000);
@@ -655,7 +702,7 @@ impl AgentSessions {
                 self.available_provider(owner, &provider, &input.mode, input.confirm_full_access)
                     .await?;
                 let existing = match input.task.as_deref() {
-                    Some(task) => Some(self.desk.existing_task(owner, task).await?),
+                    Some(task) => Some(self.desk.existing_task(owner, desk, task).await?),
                     None => None,
                 };
                 if self.desk.active().await? != owner {
@@ -675,14 +722,18 @@ impl AgentSessions {
         };
         let area = match existing_area {
             Some(area) => area,
-            None => self.desk.area(owner, input.task.as_deref(), &title).await?,
+            None => {
+                self.desk
+                    .area(owner, desk, input.task.as_deref(), &title)
+                    .await?
+            }
         };
         let prompt = (!msg.text.is_empty() || !msg.attachments.is_empty()).then_some(msg);
         let session = self
             .launch_checked(
                 Start {
                     owner,
-                    area,
+                    area: StartSite::Desk(area, desk),
                     folder,
                     provider,
                     launch: Launch::New { prompt },
@@ -759,8 +810,17 @@ impl AgentSessions {
             } => Some((revision.clone(), *rules_revision, *claim)),
             _ => None,
         };
+        let home_desk = match &site {
+            StartSite::Desk(_, desk) | StartSite::Existing { desk, .. } => {
+                desk.map(|id| id.to_string())
+            }
+            _ => None,
+        };
         let (area, home) = match site {
-            StartSite::Desk(area) => (Some(area), Some(self.desk.home(s.owner, area).await?)),
+            StartSite::Desk(area, desk) => {
+                (Some(area), Some(self.desk.home(s.owner, desk, area).await?))
+            }
+            StartSite::Existing { area, task, .. } => (area, Some(task)),
             StartSite::Task(task) => {
                 self.task_record(s.owner, task)?;
                 (None, Some(task))
@@ -815,6 +875,8 @@ impl AgentSessions {
             id: new_id(),
             space: s.owner.space.to_string(),
             desk_area: None,
+            home_desk,
+            parent_native: None,
             home_task: home.map(|id| id.to_string()),
             provider: match &s.provider {
                 ProviderSel::Codex => "codex",
@@ -982,6 +1044,11 @@ impl AgentSessions {
             if let Some((revision, rules, claim)) = pickup {
                 if !db.admits_pickup(&new, &revision, rules, claim)? {
                     return Ok(Err(R::Busy));
+                }
+            }
+            if let Some(desk) = &new.home_desk {
+                if !db.active_desk(&new.space, desk)? {
+                    return Ok(Err(R::NotFound));
                 }
             }
             if restarting {
@@ -1226,25 +1293,45 @@ impl AgentSessions {
             self.task_record(owner, id)?;
         }
         if let Some(area) = row.desk_area.as_deref().and_then(WorkAreaId::parse) {
-            let desk_home = self.desk.home(owner, area).await?;
-            if home.is_some_and(|id| id != desk_home) {
-                return Err(R::NotFound);
+            let task = home.ok_or(R::NotFound)?;
+            let desk = row.home_desk.as_deref().and_then(WorkEnvironmentId::parse);
+            match self.desk.home(owner, desk, area).await {
+                Ok(found) if found == task => {}
+                Err(R::NotFound) => {
+                    // The session may have moved while its original task area stayed on another desk.
+                    if self.desk.active().await? != owner {
+                        return Err(R::NotFound);
+                    }
+                    if !saved(self.store.agent_sessions(owner.profile, move |db| {
+                        db.has_task_area(
+                            &owner.space.to_string(),
+                            &area.to_string(),
+                            &task.to_string(),
+                        )
+                    }))? {
+                        return Err(R::NotFound);
+                    }
+                }
+                Ok(_) => return Err(R::NotFound),
+                Err(why) => return Err(why),
             }
         } else if home.is_none() {
             return Err(R::NotFound);
         }
         Ok(())
     }
-    fn site(&self, row: &Record) -> Result<StartSite> {
-        if let Some(area) = row.desk_area.as_deref().and_then(WorkAreaId::parse) {
-            Ok(StartSite::Desk(area))
-        } else {
-            row.home_task
-                .as_deref()
-                .and_then(ResourceId::parse)
-                .map(StartSite::Task)
-                .ok_or(R::NotFound)
-        }
+    async fn site(&self, owner: Scope, row: &Record) -> Result<StartSite> {
+        self.validate_home(owner, row).await?;
+        let task = row
+            .home_task
+            .as_deref()
+            .and_then(ResourceId::parse)
+            .ok_or(R::NotFound)?;
+        Ok(StartSite::Existing {
+            area: row.desk_area.as_deref().and_then(WorkAreaId::parse),
+            task,
+            desk: row.home_desk.as_deref().and_then(WorkEnvironmentId::parse),
+        })
     }
 
     pub async fn copy_session(&self, owner: Scope, id: &str) -> Result<String> {
@@ -1253,7 +1340,7 @@ impl AgentSessions {
         self.launch_checked(
             Start {
                 owner,
-                area: self.site(&row)?,
+                area: self.site(owner, &row).await?,
                 provider: from_row(&row),
                 folder: row.folder.into(),
                 launch: Launch::Fork(NativeId(row.native.ok_or(R::NotFound)?)),
@@ -1330,7 +1417,7 @@ impl AgentSessions {
                 rules_revision: sys.area(owner.space).map_err(|_| R::NotFound)?.revision,
             }
         } else {
-            self.site(&row)?
+            self.site(owner, &row).await?
         };
         let s = Start {
             owner,
@@ -1418,6 +1505,13 @@ impl AgentSessions {
 
     fn mark_stopping(&self, owner: Scope, id: &str) -> Result<()> {
         let mut b = self.book();
+        let key = id.to_owned();
+        let home = saved(self.store.agent_sessions(owner.profile, move |db| {
+            db.session_home(&owner.space.to_string(), &key)
+        }))?;
+        if let Some(desk) = home {
+            self.link_settled(&mut b, owner, id, &desk, None)?;
+        }
         if let Some(l) = b.live.get_mut(id) {
             l.row.state = State::Stopping;
             l.row.browser_access = false;
@@ -1617,6 +1711,7 @@ impl AgentSessions {
             b.closed = true;
             b.attachments.clear();
             b.pairs.clear();
+            b.held_links.clear();
             b.confirms.clear();
             b.live
                 .values_mut()
@@ -1633,6 +1728,7 @@ impl AgentSessions {
         let ids = {
             let mut b = self.book();
             b.task_changes.retain(|(p, _), _| *p != profile);
+            b.held_links.retain(|_, h| h.owner.profile != profile);
             b.folders.retain(|(p, _, _)| *p != profile);
             b.attachments.retain(|(s, _, _)| s.profile != profile);
             b.confirms.retain(|_, p| p.owner.profile != profile);
