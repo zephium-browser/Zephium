@@ -1,9 +1,10 @@
-import type {
-  AutomationGrant,
-  AutomationRecipe,
-  AutomationRefusal,
-  AutomationTrigger,
-  TriggerV1,
+import {
+  commands,
+  type AutomationDraft,
+  type AutomationGrant,
+  type AutomationRecipe,
+  type AutomationRefusal,
+  type AutomationTrigger,
 } from "$shared/ipc/bindings";
 
 /** What Zephium proposes from a person's words, for them to review before anything runs. */
@@ -17,8 +18,6 @@ export type AutomationProposal = {
 
 export const NAME_LIMIT = 160;
 const INSTRUCTION_LIMIT = 4096;
-
-const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
 /** An https page with a host, as native admits for a page watch; null otherwise. */
 export function watchable(raw: string): string | null {
@@ -35,63 +34,58 @@ export function watchable(raw: string): string | null {
   }
 }
 
-function schedule(text: string): TriggerV1 {
-  const lower = text.toLowerCase();
-  let weekdays: number[];
-  if (/\bweekdays?\b/u.test(lower)) weekdays = [1, 2, 3, 4, 5];
-  else {
-    weekdays = DAYS.flatMap((day, index) => (lower.includes(day) ? [index + 1] : []));
-    if (!weekdays.length && /\b(weekly|each week|every week)\b/u.test(lower)) weekdays = [1];
-  }
-  let hour = /\bmorning\b/u.test(lower) ? 8 : /\bevening\b/u.test(lower) ? 18 : 9;
-  let minute = 0;
-  const at = /\bat (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/u.exec(lower);
-  if (at) {
-    const h = Number(at[1]);
-    const m = Number(at[2] ?? 0);
-    const pm = at[3] === "pm" && h < 12 ? 12 : at[3] === "am" && h === 12 ? -12 : 0;
-    if (h + pm >= 0 && h + pm < 24 && m < 60) {
-      hour = h + pm;
-      minute = m;
-    }
-  }
-  return { kind: "schedule", hour, minute, weekdays };
-}
+const REFUSALS = new Set<AutomationRefusal>([
+  "invalid",
+  "private",
+  "not_found",
+  "capacity",
+  "unavailable",
+  "disabled",
+  "trigger_unavailable",
+  "executor_unavailable",
+  "model_refused",
+  "time_limit",
+]);
 
-function nameOf(text: string): string {
-  const clause = text
-    .replace(/https?:\/\/\S+/gu, "")
-    .split(/[.,;:\n]/u)
-    .map((part) => part.trim())
-    .find(Boolean);
-  const words = (clause ?? text.trim()).split(/\s+/u).slice(0, 6).join(" ");
-  const name = words.charAt(0).toUpperCase() + words.slice(1);
-  return name.slice(0, NAME_LIMIT);
-}
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
 /**
- * Frame-local stand-in for native's `automation_draft { text, area }`, which reads the words
- * with the area's rules. Replace with `commands.automationDraft` once bindings carry it. The
- * desk is left for the review to choose.
+ * Native reads the words with the area's rules and proposes an automation, off until the
+ * person turns it on; or says why it cannot. Anything else it answers is unavailable.
  */
 export async function automationDraft(
   text: string,
-  _area: string,
+  area: string,
   name?: string,
 ): Promise<AutomationProposal | AutomationRefusal> {
-  const words = text.trim().slice(0, INSTRUCTION_LIMIT);
-  if (!words) return "invalid";
-  const url = /https:\/\/\S+/u.exec(words);
-  const page = url ? watchable(url[0].replace(/[.,;)]+$/u, "")) : null;
-  const trigger: TriggerV1 = page
-    ? { kind: "page_change", url: page, selector: null, threshold: 0 }
-    : schedule(words);
+  const words = text.trim();
+  if (!words || new TextEncoder().encode(words).length > INSTRUCTION_LIMIT) return "invalid";
+  let answer: Awaited<ReturnType<typeof commands.automationDraft>>;
+  try {
+    answer = await commands.automationDraft(words, area);
+  } catch {
+    return "unavailable";
+  }
+  if (answer.status === "error") return REFUSALS.has(answer.error) ? answer.error : "unavailable";
+  const draft: unknown = answer.data;
+  if (
+    !isObject(draft) ||
+    typeof draft.name !== "string" ||
+    !isObject(draft.trigger) ||
+    !isObject(draft.recipe) ||
+    typeof draft.recipe.instruction !== "string" ||
+    !Array.isArray(draft.grants)
+  )
+    return "unavailable";
+  const { trigger, recipe, grants } = draft as AutomationDraft;
   return {
-    name: (name ?? nameOf(words)).slice(0, NAME_LIMIT),
-    trigger: { version: "v1", trigger },
-    recipe: { version: "v1", instruction: words, desk: "" },
-    grants: [],
-    summary: words,
+    name: (name ?? draft.name).slice(0, NAME_LIMIT),
+    trigger,
+    recipe,
+    grants,
+    summary:
+      typeof draft.summary === "string" && draft.summary ? draft.summary : recipe.instruction,
   };
 }
 

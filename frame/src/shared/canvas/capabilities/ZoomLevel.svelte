@@ -6,6 +6,7 @@
     label,
     fitLabel,
     dock,
+    level,
     bottomInset = 0,
     onfit,
     frame,
@@ -14,6 +15,8 @@
     fitLabel: string;
     /** A selector for an edge slot its owner keeps for the level; without one it stands in the flow's corner. */
     dock?: string;
+    /** What a click on the level does instead of fitting; its owner draws its hint. */
+    level?: { label: string; onclick: () => void };
     bottomInset?: number;
     /** The person asked for the whole picture. */
     onfit?: () => void;
@@ -93,9 +96,9 @@
     <button
       type="button"
       class="level"
-      aria-label={fitLabel}
-      title={`${fitLabel} (0)`}
-      onclick={fit}>{percent}%</button
+      aria-label={level ? `${level.label}, ${percent}%` : fitLabel}
+      title={level ? undefined : `${fitLabel} (0)`}
+      onclick={level ? level.onclick : fit}>{percent}%</button
     >
   </div>
 {/snippet}

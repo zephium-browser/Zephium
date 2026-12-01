@@ -13,6 +13,7 @@ import type {
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
+import * as deskFollow from "$session/desk-follow";
 import { createSearchController, type SearchSnapshot } from "./search-controller";
 import { calculate, type Calculation } from "./calculator";
 import {
@@ -24,6 +25,9 @@ import {
   type ResultSection,
 } from "./search-model";
 import { deskSearchOf } from "./kinds";
+
+/** The rows native runs as a search, which alone can follow from a desk moment. */
+const FOLLOWS = new Set(["search", "suggestion"]);
 
 export type Destination = {
   kind: ToolKind;
@@ -318,11 +322,26 @@ export function createSearchSurface(options: {
     failed = false;
     const deskResult = options.watchDesk?.();
     try {
-      const admission = anchored
+      const action = row.result.action;
+      const base = plain ? { ...expected, plain: true } : expected;
+      // A search asked soon after holding a desk node follows from its moment;
+      // native refuses a source it no longer holds, and the search then runs alone.
+      const follow =
+        anchored && !plain && FOLLOWS.has(row.result.kind) ? deskFollow.recent() : null;
+      let admission = anchored
         ? await settle(
-            commands.newtabRun(row.result.action, plain ? { ...expected, plain: true } : expected),
+            commands.newtabRun(action, follow ? { ...base, source_moment: follow.moment } : base),
           )
-        : await commands.launcherRun(row.result.action, expected, background);
+        : await commands.launcherRun(action, expected, background);
+      if (
+        follow &&
+        "disposition" in admission &&
+        admission.outcome === "rejected" &&
+        admission.disposition?.reason === "invalid_input"
+      ) {
+        deskFollow.drop();
+        admission = await settle(commands.newtabRun(action, base));
+      }
       const observed = "disposition" in admission && deskResult?.(admission.disposition);
       if (disposed || startedIn !== presentation) return;
       const rejected =

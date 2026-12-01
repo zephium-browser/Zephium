@@ -19,7 +19,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 const profile = "bar-profile";
-const shots = "../../../../../target/work-shell";
+const shots = "../../../../../target/look/round-c";
 const settle = () => new Promise((done) => setTimeout(done, 450));
 
 afterEach(() => {
@@ -99,7 +99,7 @@ async function shoot(name: string) {
   }
 }
 
-test("the desk field takes requests while one bottom island keeps tools, agents and run status", async () => {
+test("the desk field takes requests while one bottom island keeps the canvas tools and run status", async () => {
   await page.viewport(1200, 800);
   const tab = tabFixture({
     id: "tab-1",
@@ -119,7 +119,11 @@ test("the desk field takes requests while one bottom island keeps tools, agents 
   const open = vi.spyOn(objective, "open").mockResolvedValue(true);
   const screen = await mountDesk(snapshot, [tab]);
   const tools = screen.getByRole("toolbar", { name: "Desk tools" });
-  for (const name of ["Blocks", "Add to canvas"])
+  const pointer = tools.getByRole("radiogroup", { name: "Select and move", exact: true });
+  await expect
+    .element(pointer.getByRole("radio", { name: "Hand", exact: true }))
+    .toHaveAttribute("aria-checked", "true");
+  for (const name of ["Add", "Connect", "Zoom out", "Zoom in"])
     await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
   await expect
     .element(
@@ -135,31 +139,28 @@ test("the desk field takes requests while one bottom island keeps tools, agents 
   await expect.poll(() => open.mock.calls.at(-1)).toEqual(["objective"]);
   const island = () => screen.container.querySelectorAll("[data-island]");
   expect(island()).toHaveLength(1);
-  const faces = screen.getByRole("group", { name: "Agents", exact: true });
-  await expect
-    .element(faces.getByRole("button", { name: "Zephium agent", exact: true }))
-    .toHaveAttribute("aria-pressed", "true");
+  expect(screen.container.querySelector("[aria-label='Agents']")).toBeNull();
   await shoot("bar-rest");
-  await faces.getByRole("button", { name: "Claude Code · Not connected yet", exact: true }).click();
-  const soon = page.getByRole("dialog", { name: "Claude Code", exact: true });
-  await expect.element(soon.getByText("Not connected yet", { exact: true })).toBeVisible();
-  await shoot("bar-agent-soon");
-  await userEvent.keyboard("{Escape}");
-  await expect.element(soon).not.toBeInTheDocument();
-  await tools.getByRole("button", { name: "Blocks", exact: true }).click();
-  const blocks = page.getByRole("list", { name: "Blocks", exact: true });
-  await expect.element(blocks.getByRole("button", { name: "Table", exact: true })).toBeVisible();
+  await pointer.getByRole("radio", { name: "Select", exact: true }).click();
   await expect
-    .element(blocks.getByRole("button", { name: "Chart", exact: true }))
-    .toHaveAttribute("aria-disabled", "true");
-  await shoot("bar-blocks");
+    .element(pointer.getByRole("radio", { name: "Select", exact: true }))
+    .toHaveAttribute("aria-checked", "true");
+  await pointer.getByRole("radio", { name: "Hand", exact: true }).click();
+  await tools.getByRole("button", { name: "Add", exact: true }).click();
+  const add = page.getByRole("list", { name: "Add", exact: true });
+  for (const name of ["Note", "Checklist", "Table", "Link", "Image"])
+    await expect.element(add.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect.element(add.getByRole("button", { name: "Note", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(add.getByRole("button", { name: "Checklist", exact: true })).toHaveFocus();
+  await shoot("bar-add");
   await userEvent.keyboard("{Escape}");
-  await expect.element(blocks).not.toBeInTheDocument();
+  await expect.element(add).not.toBeInTheDocument();
 
   const field = await switchToAgent(screen);
   await field.fill("Plan the trip");
   await expect.element(field).toHaveValue("Plan the trip");
-  await expect.element(tools.getByRole("button", { name: "Blocks", exact: true })).toBeVisible();
+  await expect.element(tools.getByRole("button", { name: "Add", exact: true })).toBeVisible();
   expect(screen.container.querySelector(".bar-dock textarea")).toBeNull();
   await shoot("bar-focus");
   await field.fill("");

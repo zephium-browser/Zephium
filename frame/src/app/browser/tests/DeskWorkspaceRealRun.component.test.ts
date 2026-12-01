@@ -605,12 +605,12 @@ test("blocks from the island land in free room beside an answer, never on it", a
   await expect
     .element(screen.getByRole("heading", { name: savedAnswer, exact: true }))
     .toBeVisible();
-  const blocks = ["Calendar", "Checklist", "Table"];
+  const blocks = ["Checklist", "Table", "Checklist"];
   for (const [index, name] of blocks.entries()) {
-    await screen.getByRole("button", { name: "Blocks", exact: true }).click();
-    await screen
-      .getByRole("button", { name: new RegExp(`^${name}`, "u") })
-      .first()
+    await screen.getByRole("button", { name: "Add", exact: true }).click();
+    await page
+      .getByRole("list", { name: "Add", exact: true })
+      .getByRole("button", { name, exact: true })
       .click();
     await expect
       .poll(() => card(screen.container, `placed-made-${index + 1}`), { timeout: 5000 })
@@ -638,8 +638,7 @@ test("blocks from the island land in free room beside an answer, never on it", a
     document.documentElement.dataset.theme = theme;
     await page.screenshot({ path: `../../../../../target/desk-look/answer-blocks-${theme}.png` });
   }
-  const calendar = card(screen.container, "placed-made-1");
-  expect(calendar?.offsetWidth).toBeLessThanOrEqual(560);
+  expect(card(screen.container, "placed-made-1")?.offsetWidth).toBeLessThanOrEqual(560);
   expect(card(screen.container, "placed-made-2")?.offsetWidth).toBeGreaterThanOrEqual(320);
   await screen.unmount();
 });

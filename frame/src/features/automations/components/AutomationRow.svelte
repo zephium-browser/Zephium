@@ -10,12 +10,15 @@
     automation,
     phase,
     last,
+    next,
     now,
     onopen,
   }: {
     automation: Automation;
     phase: AutomationState;
     last: AutomationRun | null;
+    /** When Rust runs it next, once its list said. */
+    next?: number | null;
     now: Date;
     onopen: () => void;
   } = $props();
@@ -28,7 +31,7 @@
         ? m.automation_needs_answer()
         : summaryWords(last.summary),
   );
-  const status = $derived(nextWords(trigger, phase, now));
+  const status = $derived(nextWords(trigger, phase, now, next));
 </script>
 
 <ListRow

@@ -1,6 +1,7 @@
 import type {
   AutomationCall,
   AutomationDraft,
+  AutomationRefusal,
   AutomationReply_Serialize as AutomationReply,
   AutomationResult,
   AutomationRun_Serialize as AutomationRun,
@@ -150,7 +151,9 @@ export function scene() {
 }
 
 /** A native that keeps automations in memory and answers as Rust does. */
-export function fakeNative(seed = scene()) {
+export function fakeNative(
+  seed: ReturnType<typeof scene> & { next?: Map<string, string> } = scene(),
+) {
   const items = [...seed.items];
   const runs = seed.runs;
   const results = seed.results;
@@ -166,7 +169,19 @@ export function fakeNative(seed = scene()) {
     }
     switch (call.kind) {
       case "list":
-        return { kind: "list", items: [...items], next: null };
+        return {
+          kind: "list",
+          items: [...items],
+          next: null,
+          times: items.map((one) => {
+            const last = runs.get(one.id)?.[0];
+            return {
+              automation: one.id,
+              last_run: last ? { ...last, diff: null } : null,
+              next_run: seed.next?.get(one.id) ?? null,
+            };
+          }),
+        };
       case "runs":
         return { kind: "runs", items: runs.get(call.id) ?? [], next: null };
       case "result":
@@ -246,5 +261,60 @@ export function needsInbox(automation: string | null) {
         next: null,
       };
     return { kind: "error", error: { kind: "invalid" } };
+  };
+}
+
+/**
+ * Native's `automation_draft`, reading the words as plainly as a test needs: a page to watch,
+ * or a time on some weekdays. It proposes the area's first desk, off, as Rust does.
+ */
+export function fakeDraft() {
+  let refuse: AutomationRefusal | null = null;
+  const texts: string[] = [];
+  const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const answer = async (text: string, _area: string) => {
+    texts.push(text);
+    if (refuse) {
+      const error = refuse;
+      refuse = null;
+      return { status: "error" as const, error };
+    }
+    const lower = text.toLowerCase();
+    const url = /https:\/\/[^\s,;)]+/u.exec(text)?.[0];
+    const at = /\bat (\d{1,2})\b/u.exec(lower);
+    const trigger: AutomationDraft["trigger"]["trigger"] = url
+      ? { kind: "page_change", url, selector: null, threshold: 0 }
+      : {
+          kind: "schedule",
+          hour: at ? Number(at[1]) : /\bmorning\b/u.test(lower) ? 8 : 9,
+          minute: 0,
+          weekdays: /\bweekdays?\b/u.test(lower)
+            ? [1, 2, 3, 4, 5]
+            : days.flatMap((day, index) => (lower.includes(day) ? [index + 1] : [])),
+        };
+    const name = text
+      .split(/[.,;:]/u)[0]!
+      .trim()
+      .split(/\s+/u)
+      .slice(0, 6)
+      .join(" ");
+    return {
+      status: "ok" as const,
+      data: {
+        name,
+        enabled: false,
+        trigger: { version: "v1" as const, trigger },
+        recipe: { version: "v1" as const, instruction: text, desk: DESKS[0]!.id },
+        location: "local" as const,
+        grants: [],
+      } satisfies AutomationDraft,
+    };
+  };
+  return {
+    answer,
+    texts,
+    refuseNext(refusal: AutomationRefusal) {
+      refuse = refusal;
+    },
   };
 }

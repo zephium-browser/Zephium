@@ -5,6 +5,7 @@ import type { eventHub } from "$shared/testing/event-hub";
 const host = vi.hoisted(() => ({
   automation: null as null | ((call: AutomationCall) => Promise<unknown>),
   inbox: null as null | ((call: InboxCallV1) => Promise<unknown>),
+  draft: null as null | ((text: string, area: string) => Promise<unknown>),
   hub: null as null | ReturnType<typeof eventHub<"systemChanged">>,
 }));
 vi.mock("$shared/ipc/bindings", async () => {
@@ -12,6 +13,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     automationCall: (_profile, _area, call) => host.automation!(call) as never,
     inboxCall: (_profile, call) => host.inbox!(call) as never,
+    automationDraft: (text, area) => host.draft!(text, area) as never,
   });
 });
 vi.mock("$shared/ipc/native-events", async () => {
@@ -72,7 +74,17 @@ beforeEach(() => {
   });
   host.automation = async (call) => {
     calls.push(call);
-    if (call.kind === "list") return { kind: "list", items, next: null };
+    if (call.kind === "list")
+      return {
+        kind: "list",
+        items,
+        next: null,
+        times: Object.entries(runs).map(([automation, held]) => ({
+          automation,
+          last_run: held[0] ?? null,
+          next_run: null,
+        })),
+      };
     if (call.kind === "runs") return { kind: "runs", items: runs[call.id] ?? [], next: null };
     return { kind: "error", error: "invalid" };
   };
@@ -136,26 +148,52 @@ test("only an https page with a host is watchable", () => {
   expect(watchProposal("https://linear.app/", "", "Watch.").name).toBe("linear.app");
 });
 
-test("the stand-in draft reads a schedule or a page from the words", async () => {
-  const weekly = await automationDraft("Every Friday at 4pm, gather what was new", area);
-  expect(weekly).toMatchObject({
+test("a native draft becomes a proposal; a typed refusal is kept and anything else is unavailable", async () => {
+  const drafted = {
     name: "Every Friday at 4pm",
-    trigger: { trigger: { kind: "schedule", hour: 16, minute: 0, weekdays: [5] } },
-    recipe: { desk: "" },
+    summary: "Gathers what was new every Friday at 4pm.",
+    enabled: false,
+    trigger: { version: "v1", trigger: { kind: "schedule", hour: 16, minute: 0, weekdays: [5] } },
+    recipe: { version: "v1", instruction: "Gather what was new", desk: "d" },
+    location: "local",
     grants: [],
+  };
+  const asked: string[] = [];
+  host.draft = async (text) => {
+    asked.push(text);
+    return { status: "ok", data: drafted };
+  };
+  expect(await automationDraft("  Every Friday at 4pm, gather what was new ", area)).toEqual({
+    name: "Every Friday at 4pm",
+    trigger: drafted.trigger,
+    recipe: drafted.recipe,
+    grants: [],
+    summary: "Gathers what was new every Friday at 4pm.",
   });
-  const page = await automationDraft("Tell me when https://stripe.com/pricing. changes", area);
-  expect(page).toMatchObject({
-    trigger: { trigger: { kind: "page_change", url: "https://stripe.com/pricing" } },
-  });
-  expect(
-    await automationDraft("Each morning, summarise reviews", area, "Review summary"),
-  ).toMatchObject({
+  expect(asked).toEqual(["Every Friday at 4pm, gather what was new"]);
+  expect(await automationDraft("Each morning", area, "Review summary")).toMatchObject({
     name: "Review summary",
-    trigger: { trigger: { kind: "schedule", hour: 8, weekdays: [] } },
   });
-  expect(await automationDraft("Weekdays at 25:00 check", area)).toMatchObject({
-    trigger: { trigger: { hour: 9, weekdays: [1, 2, 3, 4, 5] } },
-  });
+
+  for (const error of ["trigger_unavailable", "model_refused", "invalid", "time_limit"]) {
+    host.draft = async () => ({ status: "error", error });
+    expect(await automationDraft("Do it", area)).toBe(error);
+  }
+  for (const answer of [
+    async () => ({ status: "error", error: "made_up" }),
+    async () => ({ status: "ok", data: { ...drafted, recipe: null } }),
+    async () => ({ status: "ok", data: "draft" }),
+    async () => {
+      throw new Error("gone");
+    },
+  ]) {
+    host.draft = answer;
+    expect(await automationDraft("Do it", area)).toBe("unavailable");
+  }
+
+  asked.length = 0;
+  host.draft = async (text) => (asked.push(text), { status: "ok", data: drafted });
   expect(await automationDraft("   ", area)).toBe("invalid");
+  expect(await automationDraft("é".repeat(2049), area)).toBe("invalid");
+  expect(asked).toEqual([]);
 });

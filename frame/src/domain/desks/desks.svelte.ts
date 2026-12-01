@@ -8,6 +8,7 @@ import {
   type DeskSaveRefusal,
   type HeldDeskV1,
   type OperationDisposition,
+  type ThreadId,
   type WorkEnvironmentSummary,
 } from "$shared/ipc/bindings";
 import { cards, refusal, card, type DeskCard, type DeskRefusal } from "./model";
@@ -28,6 +29,7 @@ const LIST_PAGE = 32;
 const HELD_PAGE = 64;
 const MAX_DESKS = 2048;
 const FIND_LIMIT = 32;
+const THREAD_PAGE = 32;
 const QUERY_BYTES = 256;
 export const TITLE_BYTES = 512;
 
@@ -202,7 +204,14 @@ export class Desks {
     try {
       reply = await port.call(intent);
     } catch {
-      const mutation = !["list", "find", "held_list", "confirm_delete"].includes(intent.kind);
+      const mutation = ![
+        "list",
+        "find",
+        "held_list",
+        "confirm_delete",
+        "desk_threads",
+        "moment_ledger",
+      ].includes(intent.kind);
       return current() ? rejected(mutation ? "unknown" : "busy") : ignored;
     }
     if (!current() && !allow?.(reply)) return ignored;
@@ -388,6 +397,45 @@ export class Desks {
     const reply = await this.call({ kind: "open_page", desk, page }, ["applied", "selected"]);
     if (!reply.ok) return reply;
     return reply.value.kind === "selected" && reply.value.id !== desk ? rejected("busy") : done;
+  }
+
+  /** Brings a kept page back from its captured frame, where it was left. */
+  async restorePage(desk: string, page: DeskPageId): Promise<Done> {
+    if (this.selected !== null && this.selected !== desk) return ignored;
+    const reply = await this.call({ kind: "page_restore", desk, page }, ["applied", "selected"]);
+    if (!reply.ok) return reply;
+    return reply.value.kind === "selected" && reply.value.id !== desk ? rejected("busy") : done;
+  }
+
+  /** One page of a desk's threads, newest moments first. */
+  async threads(
+    desk: string,
+    after: string | null,
+    limit = THREAD_PAGE,
+  ): Promise<Reply<"threads">> {
+    return this.call({ kind: "desk_threads", desk, after, limit }, ["threads"]);
+  }
+
+  /** Every host a moment contacted, and how, as native recorded it. */
+  async momentLedger(desk: string, moment: string): Promise<Reply<"moment_ledger">> {
+    return this.call({ kind: "moment_ledger", desk, moment }, ["moment_ledger"]);
+  }
+
+  async moveMoment(desk: string, moment: string, thread: ThreadId): Promise<Done> {
+    const reply = await this.call({ kind: "thread_move_moment", desk, moment, thread }, [
+      "applied",
+    ]);
+    return reply.ok ? done : reply;
+  }
+
+  async splitMoment(desk: string, moment: string): Promise<Done> {
+    const reply = await this.call({ kind: "thread_split", desk, moment }, ["applied"]);
+    return reply.ok ? done : reply;
+  }
+
+  async pinPage(desk: string, page: DeskPageId, pinned: boolean): Promise<Done> {
+    const reply = await this.call({ kind: "page_pin", desk, page, pinned }, ["applied"]);
+    return reply.ok ? done : reply;
   }
 
   observe(disposition: OperationDisposition | null | undefined): DeskNotice | null {

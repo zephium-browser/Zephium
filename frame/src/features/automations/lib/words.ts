@@ -98,12 +98,19 @@ export function moment(at: Date, now = new Date()): string {
 }
 
 /** When it runs next, for its row and its header. */
-export function nextWords(trigger: TriggerV1, state: AutomationState, now = new Date()): string {
+/** `native` is when Rust's scheduler runs it next (ms), once a list has said; it wins over the clock here. */
+export function nextWords(
+  trigger: TriggerV1,
+  state: AutomationState,
+  now = new Date(),
+  native?: number | null,
+): string {
   if (state === "paused") return m.automation_state_paused();
   if (state === "running") return m.automation_state_running();
   if (state === "waiting") return m.automation_state_waiting();
   if (trigger.kind === "page_change") return m.automation_checks({ minutes: WATCH_MINUTES });
-  const next = nextRun(trigger, now);
+  const next =
+    native === undefined ? nextRun(trigger, now) : native === null ? null : new Date(native);
   return next ? m.automation_next({ when: moment(next, now) }) : m.automation_state_on();
 }
 
@@ -149,6 +156,24 @@ export function refusalWords(refusal: AutomationRefusal): string {
       return m.automation_refused_selector();
     case "interrupted":
       return m.automation_refused_interrupted();
+  }
+}
+
+/** Why native would not draft from these words, said as a next step. */
+export function draftRefusalWords(refusal: AutomationRefusal): string {
+  switch (refusal) {
+    case "invalid":
+      return m.automations_draft_invalid();
+    case "trigger_unavailable":
+      return m.automations_draft_trigger();
+    case "model_refused":
+      return m.automations_draft_model();
+    case "time_limit":
+      return m.automations_draft_time_limit();
+    case "executor_unavailable":
+      return m.automations_draft_executor();
+    default:
+      return refusalWords(refusal);
   }
 }
 

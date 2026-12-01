@@ -8,7 +8,6 @@
   import {
     home,
     threads,
-    type MomentSource,
     type Entry,
     type HomeModel,
     type Place,
@@ -25,6 +24,7 @@
     type DeskThing,
   } from "$domain/desks";
   import { latest as shownByNative, taken as shownTaken } from "$session/home-show.svelte";
+  import * as deskFollow from "$session/desk-follow";
   import type HomeCanvas from "./HomeCanvas.svelte";
   import { Front } from "../lib/front.svelte";
   import type { HomeIntent } from "../lib/intent";
@@ -170,8 +170,8 @@
         if (fresh && entry.kind !== "address") arrived ??= entry.id;
       }
       if (arrived) {
-        const from = source && Date.now() - source.at < FOLLOW_MS ? source : null;
-        if (from && from.moment !== arrived) threads.join(arrived, from);
+        const from = deskFollow.recent();
+        if (from && from.moment !== arrived) nodes.set(arrived, from.node);
         const joined = from && threadOf.get(from.moment);
         host.foldUnder(arrived, front, (search) => !!joined && threadOf.get(search) === joined);
         overview = false;
@@ -190,7 +190,23 @@
   // Said once native has answered, so the welcome does not flash back while Home is read again.
   const front = new Front();
   // The desk's threads: the one in front open, every other settled on the spine.
-  const spine = $derived(threads.deskThreads(model));
+  // Read again from native whenever what the desk draws changes: a search, a page or a frame.
+  const drawn = $derived(
+    entries
+      .map((entry) =>
+        entry.kind === "address"
+          ? ""
+          : `${entry.id}:${entry.pages.map((page) => `${page.id}${page.picture ?? ""}`).join(",")}`,
+      )
+      .join(";"),
+  );
+  $effect(() => {
+    void drawn;
+    return threads.follow(kept ? desk : null);
+  });
+  /** Where each follow-up was drawn from on the desk; which moment it follows is native's. */
+  const nodes = new SvelteMap<string, string>();
+  const spine = $derived(threads.deskThreads(model, threads.native(desk), nodes));
   const threadOf = $derived(
     new Map(
       spine.threads.flatMap((thread) => thread.moments.map((one) => [one.id, thread.id] as const)),
@@ -202,9 +218,7 @@
   let overview = $state(false);
   let fit = $state(0);
   /** The node last in the person's hand: a search asked soon after grows from it. */
-  let source: (MomentSource & { at: number }) | null = null;
-  const FOLLOW_MS = 30_000;
-  const hold = (moment: string, node: string) => (source = { moment, node, at: Date.now() });
+  const hold = (moment: string, node: string) => deskFollow.hold(moment, node);
   $effect(() => {
     const aimed = maps?.aimed();
     if (aimed) hold(aimed.search, `d:${aimed.search}/${aimed.id}`);
@@ -257,7 +271,8 @@
         reopening = false;
         toolNotice = null;
         overview = false;
-        source = null;
+        deskFollow.drop();
+        nodes.clear();
         resulted.clear();
       }
       if (front.follow(newest, held) && newest) {
@@ -581,12 +596,12 @@
       ),
   );
   const mark = (place: Place) => favicons.image(place.icon);
-  // A page kept from before opens again in its own place on the desk.
+  // A page kept from before comes back from its captured frame, in its own place on the desk.
   const reopen = (page: string) => {
     if (!desk || !kept || !desks.available || reopening) return;
     reopening = true;
     const serial = ++reopenSerial;
-    void desks.openPage(desk, page).then((done) => {
+    void desks.restorePage(desk, page).then((done) => {
       if (serial !== reopenSerial) return;
       reopening = false;
       if (!done.ok && "refusal" in done) pageRefusal = done.refusal;
@@ -694,7 +709,8 @@
         },
         onstep: step,
         ledger: async (moment) => {
-          const answer = await threads.threadCommands.momentLedger(moment);
+          if (!desk) return null;
+          const answer = await threads.threadCommands.momentLedger(desk, moment);
           return answer.ok ? answer.value : null;
         },
       })}
