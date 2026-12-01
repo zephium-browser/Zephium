@@ -207,6 +207,25 @@ describe("map layout", () => {
     expect(new Births().of(map(SHOPPING)).trunk).toBe(0);
   });
 
+  it("opens a well for the engine's own page where the engine asks the person first", () => {
+    for (const failure of ["consent", "challenge"] as const) {
+      const laid = mapLayout(map([], { failure }), BORN, NONE);
+      expect(laid.pieces).toEqual([]);
+      expect(laid.well).toMatchObject({ width: MAP.well.width, height: MAP.well.height });
+      expect(laid.well!.x).toBeGreaterThan(laid.root.x + laid.root.width);
+      expect(laid.root.y + laid.root.height / 2).toBe(laid.trunk);
+      expect(laid.well!.y + laid.well!.height / 2).toBe(laid.trunk);
+      expect(laid.content).toEqual({
+        x: 0,
+        y: laid.well!.y,
+        width: laid.well!.x + laid.well!.width,
+        height: laid.well!.height,
+      });
+    }
+    expect(mapLayout(map([], { failure: "blocked" }), BORN, NONE).well).toBeUndefined();
+    expect(mapLayout(map(SHOPPING, { failure: "consent" }), BORN, NONE).well).toBeUndefined();
+  });
+
   it("lays out twenty destinations in well under a millisecond", () => {
     const search = map(many(20));
     const runs = 200;

@@ -47,3 +47,69 @@ export function outside(
     [...sides].map(([side, { count, nearest }]) => [side, { count, nearest }] as const),
   );
 }
+
+type Room = { width: number; height: number; top: number; bottom: number };
+
+/** The room a pill is given: its gutter at the edge, and the clearance it keeps from what is drawn. */
+export const PILL = { width: 132, height: 28, gutter: 16, gap: 12, under: 32, step: 8 } as const;
+
+/**
+ * Where a side's pill stands, in screen space: in the gutter at that edge, as
+ * near the edge's middle as it can be without coming near anything drawn
+ * (`taken`, in screen space). Null when nothing along the gutter is clear.
+ */
+export function pillSpot(
+  side: Side,
+  room: Room,
+  taken: readonly Rect[],
+): { x: number; y: number } | null {
+  const along = side === "left" || side === "right";
+  const first = along ? room.top + PILL.gap : PILL.gutter;
+  const last = along
+    ? room.height - room.bottom - PILL.gap - PILL.height
+    : room.width - PILL.gutter - PILL.width;
+  if (last < first) return null;
+  const fixed =
+    side === "left"
+      ? PILL.gutter
+      : side === "right"
+        ? room.width - PILL.gutter - PILL.width
+        : side === "top"
+          ? room.top + PILL.under
+          : room.height - room.bottom - PILL.gap - PILL.height;
+  const middle = (first + last) / 2;
+  const clear = (at: number) => {
+    const x = along ? fixed : at;
+    const y = along ? at : fixed;
+    const pill = {
+      x: x - PILL.gap,
+      y: y - PILL.gap,
+      width: PILL.width + PILL.gap * 2,
+      height: PILL.height + PILL.gap * 2,
+    };
+    return taken.every(
+      (box) =>
+        box.x >= pill.x + pill.width ||
+        box.x + box.width <= pill.x ||
+        box.y >= pill.y + pill.height ||
+        box.y + box.height <= pill.y,
+    )
+      ? { x, y }
+      : null;
+  };
+  for (let offset = 0; middle - offset >= first || middle + offset <= last; offset += PILL.step) {
+    const spot =
+      (middle + offset <= last ? clear(middle + offset) : null) ??
+      (offset && middle - offset >= first ? clear(middle - offset) : null);
+    if (spot) return spot;
+  }
+  return null;
+}
+
+/** A box on the canvas as it stands on screen through the camera. */
+export const onScreen = (box: Rect, camera: Viewport): Rect => ({
+  x: box.x * camera.zoom + camera.x,
+  y: box.y * camera.zoom + camera.y,
+  width: box.width * camera.zoom,
+  height: box.height * camera.zoom,
+});

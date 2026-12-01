@@ -40,12 +40,14 @@
     fitContent,
     fitZoom,
     frameArrival,
+    frameMoment,
     frameSpan,
     OPENING,
     reveal,
     stepZoom,
     toCanvas,
     toScreen,
+    type Rect,
     zoomAt,
     zoomGestures,
     zoomKeyDirection,
@@ -312,8 +314,36 @@
       deskRoom(),
     );
   }
+  /** The moment in front and its card on the spine, as drawn; null on a desk with no moment open. */
+  function momentBoxes() {
+    let moment: Rect | null = null;
+    let card: Rect | null = null;
+    for (const node of nodes) {
+      if (!isItemNode(node) || node.hidden || !node.data.search?.focus) continue;
+      const { box, map, focus } = node.data.search;
+      const at = absolutePosition(node, nodes);
+      const drawn = map?.content ?? box;
+      const placed = {
+        x: at.x + drawn.x - box.x,
+        y: at.y + drawn.y - box.y,
+        width: drawn.width,
+        height: drawn.height,
+      };
+      if (focus === "card") card = placed;
+      else moment = moment ? bounds([moment, placed]) : placed;
+    }
+    return moment ? { moment, card } : null;
+  }
+  /** Where the desk rests: the moment in front centred, its card on the spine above it. */
+  function momentView() {
+    const held = deskLayout ? momentBoxes() : null;
+    return held && canvasWidth && canvasHeight
+      ? frameMoment(held.moment, held.card, deskRoom())
+      : null;
+  }
+  const inMoment = (node: WorkNode) => isItemNode(node) && node.data.search?.focus === "moment";
   function frameMap(node: WorkNode, ms: number) {
-    const view = mapView(node);
+    const view = (inMoment(node) && momentView()) || mapView(node);
     if (view) glide({ view, ms: reducedMotion() ? 0 : ms });
   }
   /** What is drawn on the canvas, each thing by the room it takes; a map by all it draws. */
@@ -343,6 +373,8 @@
    * open on it, else its newest run; never where the last fit left it.
    */
   function openingView() {
+    const moment = momentView();
+    if (moment) return moment;
     const all = bounds(contentBoxes());
     if (!all || !canvasWidth || !canvasHeight) return null;
     const room = deskRoom();
@@ -384,6 +416,11 @@
     }
     // A chip asked open draws as its map a moment later; it is framed then.
     arriving = id;
+    const moment = inMoment(node) ? momentView() : null;
+    if (moment) {
+      glide({ view: moment, ms: glideMs(reducedMotion(), duration("page")) });
+      return true;
+    }
     glide({
       view: centreOn(
         { ...head, x: at.x + head.x - box.x, y: at.y + head.y - box.y },
@@ -495,9 +532,10 @@
   let viewport = $state.raw(restoredViewport ?? { x: 0, y: 0, zoom: 1 });
   /**
    * A canvas with no saved camera stands on its home run, and keeps standing
-   * there as the run's objects measure themselves, until the person moves.
+   * there as the run's objects measure themselves, until the person moves. A
+   * desk does so on its moment in front even with a saved camera.
    */
-  let homed = !restoredViewport;
+  let homed = !restoredViewport || untrack(() => deskLayout);
   const authority = cameraAuthority(
     untrack(() => viewRevision),
     () => {
@@ -527,6 +565,18 @@
     if (deskLayout) {
       if (!canvasHeight) return;
       void nodes;
+      // A desk opens on its moment in front, held there while it measures itself.
+      const moment = untrack(momentView);
+      if (moment) {
+        const at = untrack(() => viewport);
+        if (at.x !== moment.x || at.y !== moment.y || at.zoom !== moment.zoom) {
+          viewport = moment;
+          // Where the desk stands is where what it adds lands; it is not saved.
+          untrack(() => oncamerasettle?.(moment, false));
+        }
+        return;
+      }
+      if (restoredViewport) return;
       const opening = untrack(openingView);
       if (opening) {
         homed = false;

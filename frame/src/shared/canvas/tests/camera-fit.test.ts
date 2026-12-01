@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest";
-import { actualSize, fitContent, fitZoom, OPENING } from "..";
+import {
+  actualSize,
+  fitContent,
+  fitZoom,
+  frameMoment,
+  MOMENT,
+  OPENING,
+  type Rect,
+  type Viewport,
+} from "..";
 
 const room = { width: 1200, height: 800, top: 100, bottom: 80 };
 
@@ -68,5 +77,54 @@ describe("actual size", () => {
     const next = actualSize(view, room, []);
     expect(next.zoom).toBe(1);
     expect(at(next, { x: middle.x / 0.5, y: middle.y / 0.5 })).toEqual(middle);
+  });
+});
+
+describe("the moment in front", () => {
+  const desk = { width: 1280, height: 803, top: 72, bottom: 84 };
+  const band = { top: desk.top + MOMENT.top, bottom: desk.height - desk.bottom - MOMENT.air };
+  const seen = (rect: Rect, view: Viewport) => ({
+    left: rect.x * view.zoom + view.x,
+    top: rect.y * view.zoom + view.y,
+    right: (rect.x + rect.width) * view.zoom + view.x,
+    bottom: (rect.y + rect.height) * view.zoom + view.y,
+  });
+
+  test("it and its card above are centred together in the band at 100% when both fit", () => {
+    const card = { x: 900, y: 0, width: 248, height: 240 };
+    const moment = { x: 600, y: 304, width: 760, height: 260 };
+    const view = frameMoment(moment, card, desk);
+    expect(view.zoom).toBe(1);
+    const top = seen(card, view).top;
+    const bottom = seen(moment, view).bottom;
+    expect(top).toBeGreaterThanOrEqual(band.top);
+    expect(bottom).toBeLessThanOrEqual(band.bottom);
+    expect(Math.abs(top - band.top - (band.bottom - bottom))).toBeLessThan(1);
+    const across = seen({ x: 600, y: 0, width: 760, height: 1 }, view);
+    expect(Math.abs(across.left - (desk.width - across.right))).toBeLessThan(1);
+  });
+
+  test("a moment too tall to take its card along is held whole, as low as it sits", () => {
+    const card = { x: 900, y: 0, width: 248, height: 240 };
+    const moment = { x: 600, y: 304, width: 760, height: 520 };
+    const view = frameMoment(moment, card, desk);
+    const at = seen(moment, view);
+    expect(at.top).toBeGreaterThanOrEqual(band.top - 0.5);
+    expect(Math.abs(at.bottom - band.bottom)).toBeLessThan(1);
+    expect(seen(card, view).bottom).toBeGreaterThan(desk.top);
+  });
+
+  test("nothing of a moment taller than the band goes under the field", () => {
+    const moment = { x: 0, y: 0, width: 600, height: 2000 };
+    const view = frameMoment(moment, null, desk);
+    expect(view.zoom).toBe(MOMENT.least);
+    expect(seen(moment, view).top).toBe(band.top);
+  });
+
+  test("a wide moment comes no further off than the least zoom and keeps its start in view", () => {
+    const moment = { x: 100, y: 0, width: 4000, height: 300 };
+    const view = frameMoment(moment, null, desk);
+    expect(view.zoom).toBe(MOMENT.least);
+    expect(seen(moment, view).left).toBe(MOMENT.side);
   });
 });

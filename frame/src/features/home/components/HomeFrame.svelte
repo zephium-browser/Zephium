@@ -35,6 +35,7 @@
   const loadDeskTools = () => import("./DeskTools.svelte");
   import type { MapHost } from "../lib/map/host.svelte";
   import { loadMapKit } from "../lib/map/kit";
+  import { EngineWell } from "../lib/map/well.svelte";
   import { deskDays } from "../lib/desk-days";
   // Fetched once the desk holds something of the person's, or they put something on it.
   const loadResources = () => import("../lib/desk-resources.svelte");
@@ -217,6 +218,9 @@
   );
   let overview = $state(false);
   let fit = $state(0);
+  // An engine's own page shows inside its moment only on a desk native keeps.
+  const well = untrack(() => integrated) ? new EngineWell(() => (kept ? desk : null)) : null;
+  onMount(() => () => well?.dispose());
   /** The node last in the person's hand: a search asked soon after grows from it. */
   const hold = (moment: string, node: string) => deskFollow.hold(moment, node);
   $effect(() => {
@@ -708,6 +712,7 @@
           else if (current) openThread(current, front.lead ?? undefined);
         },
         onstep: step,
+        well,
         ledger: async (moment) => {
           if (!desk) return null;
           const answer = await threads.threadCommands.momentLedger(desk, moment);

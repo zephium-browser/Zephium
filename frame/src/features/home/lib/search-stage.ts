@@ -2,6 +2,7 @@ import type { DeskPlacements, SearchMark } from "$domain/desks";
 import type { HomeModel, LedgerEntry, Place, ThreadView } from "$domain/home";
 import type { HomeIntent } from "./intent";
 import type { MapHost } from "./map/host.svelte";
+import type { EngineWell } from "./map/well.svelte";
 
 export type HomeSearchStage = {
   home: HomeModel;
@@ -27,4 +28,6 @@ export type HomeSearchStage = {
   /** Goes to the moment before or after the one in front, along the spine. */
   onstep: (step: -1 | 1) => void;
   ledger: (moment: string) => Promise<readonly LedgerEntry[] | null>;
+  /** Lays an engine's own page inside its moment while the engine asks the person to choose. */
+  well?: EngineWell | null;
 };

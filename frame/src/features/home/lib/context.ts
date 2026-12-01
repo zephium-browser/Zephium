@@ -6,6 +6,7 @@ import type { NoteSession } from "$domain/notes";
 import type { OwnedObjects } from "$domain/resources";
 import type { HomeIntent } from "./intent";
 import type { MapHost } from "./map/host.svelte";
+import type { EngineWell } from "./map/well.svelte";
 
 /** Draws what a thing the person put on the desk holds, by what owns its kind. */
 export type ElementView = () => Promise<{
@@ -58,4 +59,6 @@ export type HomeTop = {
   map?: MapHost | null;
   /** The hosts a moment contacted, all without cookies; null until native answers. */
   ledger?: (moment: string) => Promise<readonly LedgerEntry[] | null>;
+  /** Lays an engine's own page inside its moment while the engine asks the person to choose. */
+  well?: EngineWell | null;
 };

@@ -209,6 +209,41 @@ test("a trail card says each of its states and reopens its thread from a click",
   expect(activate).toHaveBeenCalledWith("tr:bare");
 });
 
+test("a card shows only its newest moment's results, never an earlier engine's frame", async () => {
+  await page.viewport(800, 600);
+  const [base] = threads.deskThreads(
+    fixture.home([fixture.stripe()]),
+    joined("t-stripe", ["q-payments"]),
+  ).threads;
+  const moment = base!.moments[0]!;
+  const google = resultsPicture("tides", "google", "how tides work", [
+    { title: "Tide", host: "en.wikipedia.org" },
+  ]);
+  const thread = (newest: string | null): ThreadView => ({
+    ...base!,
+    id: "mixed",
+    moments: [
+      { ...moment, engine: "google", pages: [], results: google },
+      { ...moment, id: `${moment.id}-2`, engine: "bing", pages: [], results: newest },
+    ],
+  });
+  const screen = await render(SpineStage, { nodes: grid([thread(null)], ""), top: top() });
+  const card = screen.container.querySelector<HTMLElement>(".open")!;
+  await expect.poll(() => card.querySelector(".well .results .face")).not.toBeNull();
+  await new Promise((done) => setTimeout(done, 300));
+  expect(card.querySelector(".well .results canvas")).toBeNull();
+  expect(card.querySelector(".well .badge")).toBeNull();
+  cleanup();
+
+  const own = resultsPicture("tides", "bing", "how tides work", [
+    { title: "Tide", host: "en.wikipedia.org" },
+  ]);
+  const shown = await render(SpineStage, { nodes: grid([thread(own)], ""), top: top() });
+  const kept = shown.container.querySelector<HTMLElement>(".open")!;
+  await expect.poll(() => kept.querySelector(".well .results canvas")).not.toBeNull();
+  expect(kept.querySelector(".well .badge")).not.toBeNull();
+});
+
 test("the ledger line opens the hosts contacted, and Esc closes it", async () => {
   await page.viewport(800, 600);
   const [thread] = threads.deskThreads(

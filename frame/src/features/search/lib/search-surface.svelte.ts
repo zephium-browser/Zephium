@@ -92,6 +92,8 @@ export function createSearchSurface(options: {
   let failed = $state(false);
   let running = $state(false);
   let open = $state(!anchored);
+  /** A search just went to the desk: the list stays shut until the person types again. */
+  let sent = false;
   let selected = $state<string | null>(null);
   /** The user has aimed at a row. Until then the default is row 0, which is
    *  always the action for what they typed. */
@@ -357,6 +359,7 @@ export function createSearchSurface(options: {
         // The search went to Home as a map: the field is ready for the next one.
         changed("");
         open = false;
+        sent = true;
       } else if (anchored) open = false;
       else if (background) announce("opened");
       else fulfilled = true;
@@ -430,6 +433,7 @@ export function createSearchSurface(options: {
   }
 
   function changed(value: string) {
+    sent = false;
     captured = null;
     if (forgotten.length) forgotten = [];
     // Replacing the selected suffix with another typed character shortens
@@ -574,6 +578,7 @@ export function createSearchSurface(options: {
   }
 
   function focused() {
+    if (sent) return;
     if (!open && query) controller?.change(query);
     open = true;
   }

@@ -493,11 +493,12 @@ test("selecting a request or answer deliberately targets its objective", async (
   await screen.unmount();
 });
 
-test("legacy desks restore their saved camera and Fit keeps every card in view", async () => {
+test("legacy desks open on their moment in front, not the far camera they saved, and Fit keeps every card in view", async () => {
   await page.viewport(1440, 900);
   const { screen } = await setup();
   const level = () => screen.container.querySelector("[data-work-zoom-slot] button")?.textContent;
-  await expect.poll(level).toBe(`${desk.view.zoom_milli / 10}%`);
+  expect(desk.view.zoom_milli).toBeLessThan(600);
+  await expect.poll(() => parseInt(level() ?? "0", 10)).toBeGreaterThanOrEqual(60);
   await expect.element(screen.getByText(noteTitle, { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Sample references", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Sample A", exact: true })).toBeVisible();

@@ -31,7 +31,7 @@ async function mount() {
   return { screen, onstep, onoverview };
 }
 
-test("native's desk commands step the moments and open the overview, never inside a field", async () => {
+test("native's desk commands step the moments and open the overview, the field's focus included", async () => {
   const { screen, onstep, onoverview } = await mount();
   (document.activeElement as HTMLElement | null)?.blur();
   emitNativeEvent("uiCommand", "desk.previousMoment");
@@ -42,19 +42,30 @@ test("native's desk commands step the moments and open the overview, never insid
   await expect.poll(() => onoverview.mock.calls).toEqual([[true]]);
 
   emitNativeEvent("uiCommand", "nav.back");
-  const field = document.body.appendChild(document.createElement("input"));
+  const field = document.body.appendChild(document.createElement("textarea"));
+  field.setAttribute("role", "combobox");
   field.focus();
   emitNativeEvent("uiCommand", "desk.nextMoment");
+  await expect.poll(() => onstep.mock.calls).toEqual([[-1], [1], [1]]);
+  emitNativeEvent("uiCommand", "desk.overview");
+  await expect.poll(() => onoverview.mock.calls).toEqual([[true], [true]]);
+  expect(document.activeElement).toBe(field);
+  field.remove();
+
+  const editor = document.body.appendChild(document.createElement("div"));
+  editor.contentEditable = "true";
+  editor.focus();
+  emitNativeEvent("uiCommand", "desk.previousMoment");
   emitNativeEvent("uiCommand", "desk.overview");
   await settle();
-  field.remove();
-  expect(onstep).toHaveBeenCalledTimes(2);
-  expect(onoverview).toHaveBeenCalledTimes(1);
+  editor.remove();
+  expect(onstep).toHaveBeenCalledTimes(3);
+  expect(onoverview).toHaveBeenCalledTimes(2);
 
   (screen.container.querySelector(".stage") as HTMLElement).style.display = "none";
   emitNativeEvent("uiCommand", "desk.nextMoment");
   await settle();
-  expect(onstep).toHaveBeenCalledTimes(2);
+  expect(onstep).toHaveBeenCalledTimes(3);
 });
 
 test("a command sent before the desk was drawn is not replayed when it appears", async () => {
