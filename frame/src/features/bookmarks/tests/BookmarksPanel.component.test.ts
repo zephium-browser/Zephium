@@ -137,6 +137,32 @@ test("a requested bookmark opens where it lives, drawn apart", async () => {
   delete document.documentElement.dataset.theme;
 });
 
+test("Escape during composition keeps the add-bookmark draft", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await render(BookmarksPanel, { profile: "p", query: "" });
+  await expect.element(screen.getByRole("button", { name: /Zephium/u })).toBeVisible();
+  compose.request("link");
+  const address = screen.getByRole("textbox", { name: "Address" });
+  const name = screen.getByRole("textbox", { name: "Name (optional)" });
+  await address.fill("https://example.com/");
+  await name.fill("日本語");
+
+  name
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }),
+    );
+  await expect.element(name).toHaveValue("日本語");
+  address
+    .element()
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, keyCode: 229 }));
+  await expect.element(address).toHaveValue("https://example.com/");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(address).not.toBeInTheDocument();
+  expect(native.call).not.toHaveBeenCalledWith("p", expect.objectContaining({ kind: "add_link" }));
+});
+
 test("adds a page by its address and says when it is not one", async () => {
   native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => {
     if (call.kind === "add_link")

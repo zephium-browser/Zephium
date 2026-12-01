@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isComposing } from "$shared/lib/keyboard";
   import Icon from "$shared/ui/Icon";
   import { fitTextarea, scrollParent } from "$shared/lib/fit";
   import { untrack } from "svelte";
@@ -143,7 +144,7 @@
   }
 
   function titleKeydown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (isComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       commitRename();
