@@ -3085,13 +3085,17 @@ pub(crate) fn private_artifact_texts<'a>(
 pub(crate) fn has_private_blocks(projection: &WorkRuntimeProjection) -> bool {
     use zephium_core::work::context::{WorkContextItemKind, WorkContextVisibility};
     projection.executions.iter().any(|execution| {
-        execution.spec.context.as_ref().is_some_and(|context| {
-            context.blocks
-                || context.items.iter().any(|item| {
-                    item.kind == WorkContextItemKind::Object
-                        && item.visibility == WorkContextVisibility::Private
-                })
-        })
+        execution
+            .user_artifacts
+            .iter()
+            .any(|edit| edit.edited_data.is_some())
+            || execution.spec.context.as_ref().is_some_and(|context| {
+                context.blocks
+                    || context.items.iter().any(|item| {
+                        item.kind == WorkContextItemKind::Object
+                            && item.visibility == WorkContextVisibility::Private
+                    })
+            })
     })
 }
 
@@ -3100,8 +3104,14 @@ pub(crate) fn projection_private_artifact_texts(projection: &WorkRuntimeProjecti
         projection
             .executions
             .iter()
-            .flat_map(|e| &e.artifacts)
-            .map(|a| a.data.plain_text())
+            .flat_map(|e| {
+                e.artifacts.iter().map(|a| &a.data).chain(
+                    e.user_artifacts
+                        .iter()
+                        .filter_map(|edit| edit.edited_data.as_ref()),
+                )
+            })
+            .map(WorkArtifactDataV1::plain_text)
             .filter(|s| !s.is_empty())
             .collect()
     } else {

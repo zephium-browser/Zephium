@@ -5,6 +5,7 @@
 //! Rust admits every tool call.
 pub(crate) mod blocks;
 mod call;
+pub(crate) mod continuation;
 mod folders;
 mod found;
 mod hands;
@@ -378,15 +379,32 @@ impl WorkLeadService {
             .await;
         }
         let unnamed = !projection.executions.iter().any(|e| e.title.is_some());
+        let canvas = objects::canvas(&projection, receipt.execution);
+        let target = continuation::target(&canvas, &execution.spec, earlier.last().copied())
+            .filter(|_| grant.draft.is_none() && !continues(&objective));
+        let result_id = target.map(|object| object.artifact.id);
         let mut context = context_text(
             &objective,
-            &projection,
+            (&projection, &canvas),
             receipt.execution,
             &bodies,
             &tabs,
             attempt.decisions(),
             &grant,
         );
+        if let Some(target) = target {
+            let id = target.artifact.id.to_string();
+            let boundary = zephium_agentic::PageDataBoundary::for_run(receipt.execution.bytes());
+            context.push_str(
+                "\nPrior result in this work (structured data with this run's source keys):\n",
+            );
+            context.push_str(&boundary.evidence(objects::read(&run, &canvas, &[id])));
+            if continuation::additive(&objective) {
+                let id = target.artifact.id;
+                context.push_str(&format!("\nExtend result {id} with revise. Keep its fields, values and citations and add the requested material before finish.\n"));
+            }
+        }
+        drop(canvas);
         context.push_str(&folders::context(&run, &named));
         if run.blocks.available() {
             context.push_str("\nCanvas blocks: read_block resolves only the specifically requested checklist, table or calendar. Read it before revise_block; do not inspect unrelated blocks or replace unseen rows. If several match, ask the person to select one.\n");
@@ -421,6 +439,7 @@ impl WorkLeadService {
             context,
             memory,
         );
+        lead.result_id = result_id;
         lead.name_work = unnamed;
         let outcome = lead.drive().await;
         drop(lead);
@@ -773,7 +792,7 @@ fn continues(objective: &str) -> bool {
 /// before in this work and what the person attached. Never whole objects.
 fn context_text(
     objective: &str,
-    projection: &WorkRuntimeProjection,
+    (projection, objects): (&WorkRuntimeProjection, &[objects::CanvasObject]),
     current: WorkExecutionId,
     bodies: &[context::WorkContextBody],
     tabs: &[context::WorkContextTabV1],
@@ -797,7 +816,7 @@ fn context_text(
     out.push_str(&crate::work_agent::WorkAgentService::site_blocker_context(
         projection,
     ));
-    let canvas = objects::view(&objects::canvas(projection, current));
+    let canvas = objects::view(objects);
     if !canvas.is_empty() {
         out.push_str("\nOn the canvas (read_canvas returns an object's data):\n");
         out.push_str(&canvas);

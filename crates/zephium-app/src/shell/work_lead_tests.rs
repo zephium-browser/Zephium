@@ -2735,7 +2735,18 @@ async fn a_public_cross_site_redirect_is_isolated_and_chains_stop_at_their_bound
                     seen.contains("https://round.example.org/a redirects to https://round.example.org/b; this is a read of https://round.example.org/b.\nFailed: The page redirects to https://round.example.org/a\n"),
                     "{seen}"
                 );
-                finish()
+                let mut calls = vec![call(
+                    "sources",
+                    "create",
+                    json!({
+                        "kind":"list", "title":"Sources read", "data":{"style":"reading","items":[
+                            {"title":"The destination lists its plans","source":first_key(seen.lines().find(|line| line.contains("The destination lists its plans")).unwrap())},
+                            {"title":"Example Domain is for examples","source":first_key(seen.lines().find(|line| line.contains("Example Domain is for examples")).unwrap())}
+                        ]}
+                    }),
+                )];
+                calls.extend(finish());
+                calls
             }
             _ => panic!("the run finished at turn 1"),
         }
@@ -4378,3 +4389,6 @@ async fn vault_refusals_fail_the_lead_turn_before_outbound_work_or_charge() {
         }
     }
 }
+
+#[path = "work_result_tests.rs"]
+mod result_continuations;
