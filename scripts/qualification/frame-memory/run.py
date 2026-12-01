@@ -59,8 +59,8 @@ def bundle(path):
         info = plistlib.load(f)
     if info["CFBundleIdentifier"] != QA or info["CFBundleExecutable"] != "zephium-desktop":
         raise ValueError("unexpected QA bundle identity")
-    subprocess.run(["codesign", "--verify", "--strict", "-R",
-                    'identifier "app.zephium.home-qa" and anchor apple generic', path], check=True)
+    subprocess.run(["codesign", "--verify", "--strict",
+                    '-R=identifier "app.zephium.home-qa" and anchor apple generic', path], check=True)
     exe = path / "Contents/MacOS/zephium-desktop"
     with exe.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as binary:
         if binary.find(b"ZEPHIUM_FRAME_MEMORY") < 0:
