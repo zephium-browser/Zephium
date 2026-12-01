@@ -761,9 +761,12 @@ pub const MAX_DESK_PLACEMENT_CHANGES: usize = 64;
 pub const MAX_DESK_NON_REQUEST_ELEMENTS: usize = MAX_ENVIRONMENT_ELEMENTS - MAX_DESK_AGENTS;
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum DeskThingRef {
+    Session {
+        session: String,
+    },
     Search {
         #[serde(with = "search_hex")]
         #[cfg_attr(feature = "ipc-types", specta(type = String))]
@@ -875,6 +878,13 @@ pub struct DeskPagePlacement {
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Debug, Serialize)]
+pub struct DeskSessionPlacement {
+    pub session: String,
+    pub placement: Option<DeskPoint>,
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Debug, Serialize)]
 pub struct DeskRequestPlacement {
     pub request: WorkId,
     pub placement: Option<DeskPoint>,
@@ -893,6 +903,7 @@ pub struct DeskThing {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Debug, Serialize)]
 pub struct DeskCanvas {
+    pub sessions: Vec<DeskSessionPlacement>,
     pub id: WorkEnvironmentId,
     pub view_revision: WorkRevision,
     pub searches: Vec<DeskSearchPlacement>,

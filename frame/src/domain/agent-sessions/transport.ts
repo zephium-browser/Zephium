@@ -9,6 +9,8 @@ import type {
   AgentHandoffChipV1,
   AgentItemV1,
   AgentItemsPageV1,
+  AgentLinksChanged,
+  AgentLinkV1,
   AgentNeedsChanged,
   AgentProviderLabelV1,
   AgentProviderV1,
@@ -39,6 +41,7 @@ export interface AgentTransport {
       sessions: (event: AgentSessionsChanged) => void;
       tiles: (event: AgentTilesChanged) => void;
       needs: (event: AgentNeedsChanged) => void;
+      links?: (event: AgentLinksChanged) => void;
     },
   ): () => void;
   providers(refresh: boolean): Promise<AgentProviderV1[]>;
@@ -65,6 +68,12 @@ export interface AgentTransport {
   resolveHandoff(target: string, from: AgentResultRef): Promise<AgentHandoffChipV1>;
   attach(kind: AttachmentV1["kind"], tab: string | null): Promise<AttachmentV1 | null>;
   recover(session: string, action: "sign_in" | "update"): Promise<void>;
+  place(session: string, desk: string): Promise<void>;
+  leave(session: string): Promise<void>;
+  links(desk: string): Promise<AgentLinkV1[]>;
+  link(desk: string, from: string, to: string): Promise<AgentLinkV1>;
+  linkBack(link: string, back: boolean, limit: number | null): Promise<AgentLinkV1>;
+  unlink(link: string): Promise<void>;
 }
 
 export type AgentOutcome<T> =

@@ -39,6 +39,7 @@
   import AreaNode from "./AreaNode.svelte";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
+  import AgentCable from "./agents/AgentCable.svelte";
   import {
     actualSize,
     arrivals,
@@ -614,7 +615,7 @@
   const scene = $derived(sanitizeScene(items, links));
   let valid = $derived(validScene(scene.items, scene.links));
   const nodeTypes = { work: CanvasNode, area: AreaNode, agent: AgentMark };
-  const edgeTypes = { work: WorkEdge };
+  const edgeTypes = { work: WorkEdge, cable: AgentCable };
   let selection: string[] = [];
   let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
   let hovered = $state<string | null>(null);
@@ -632,7 +633,22 @@
   let edges = $derived.by<Edge[]>(() => {
     if (!valid) return [];
     arrival.see(scene.items);
-    return scene.links.flatMap((link) => {
+    return scene.links.flatMap((link): Edge[] => {
+      if (link.cable)
+        return [
+          {
+            id: link.id,
+            source: link.source,
+            target: link.target,
+            type: "cable",
+            data: { cable: link.cable },
+            deletable: false,
+            selectable: false,
+            focusable: false,
+            class: "work-edge kind-cable",
+            ariaLabel: m.desk_link_label({ from: link.cable.from, to: link.cable.to }),
+          },
+        ];
       if (link.hover && !focused.has(link.source) && !focused.has(link.target)) return [];
       const rest = restLink(link);
       if (!rest && !lit.has(link.id)) return [];

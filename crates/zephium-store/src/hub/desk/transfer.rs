@@ -93,7 +93,8 @@ fn travels(
 fn spine(reference: &WorkEnvironmentReference) -> bool {
     !matches!(
         reference,
-        WorkEnvironmentReference::DeskResource { .. }
+        WorkEnvironmentReference::Session { .. }
+            | WorkEnvironmentReference::DeskResource { .. }
             | WorkEnvironmentReference::Link { .. }
             | WorkEnvironmentReference::Folder { .. }
             | WorkEnvironmentReference::Resource { .. }
@@ -477,6 +478,31 @@ pub(super) fn transfer(
     tx.pragma_update(None, "defer_foreign_keys", true)
         .map_err(db)?;
     environment::write(tx, &target, created)?;
+    let sessions: Vec<_> = arriving
+        .iter()
+        .filter_map(|e| match &e.reference {
+            WorkEnvironmentReference::Session { session } => Some(session),
+            _ => None,
+        })
+        .collect();
+    if matches!(scope, Scope::All) || !sessions.is_empty() {
+        tx.execute("UPDATE agent_sessions SET home_desk=?2 WHERE home_desk=?1 AND (?3 OR id IN (SELECT value FROM json_each(?4)))",params![a,b,matches!(scope,Scope::All),json(&sessions)?]).map_err(db)?;
+        tx.execute("DELETE FROM agent_links WHERE desk=?1 AND
+            (SELECT home_desk FROM agent_sessions WHERE id=source)<>(SELECT home_desk FROM agent_sessions WHERE id=target)",[&a]).map_err(db)?;
+        tx.execute("UPDATE agent_sessions SET attention=json_quote('asked') WHERE id IN (SELECT target FROM agent_links WHERE desk=?1 AND state IN ('passing','reviewing','returning')) AND home_desk=?2", params![a,b]).map_err(db)?;
+        tx.execute("UPDATE agent_links SET desk=?2,state=CASE WHEN state IN ('passing','reviewing','returning') THEN 'needs_you' ELSE state END WHERE desk=?1 AND source IN (SELECT id FROM agent_sessions WHERE home_desk=?2)",params![a,b]).map_err(db)?;
+        if tx
+            .query_row(
+                "SELECT count(*) FROM agent_links WHERE desk=?1",
+                [&b],
+                |r| r.get::<_, usize>(0),
+            )
+            .map_err(db)?
+            > 16
+        {
+            return Err(WorkError::Capacity);
+        }
+    }
     tx.execute(
         "UPDATE desk_searches SET environment_id=?2 WHERE environment_id=?1 AND id IN (SELECT value FROM json_each(?3))",
         params![a, b, searches_json],

@@ -7,7 +7,14 @@ import {
 } from "$domain/agent-sessions";
 import { provideSessionSource, type SessionSource } from "$domain/sessions";
 import { tabs } from "$domain/tabs";
-import { agentKind, failureLabel, secondaryOption, stateLabel, tileState } from "./words";
+import {
+  agentKind,
+  failureLabel,
+  linkRefusal,
+  secondaryOption,
+  stateLabel,
+  tileState,
+} from "./words";
 import { textHandoff } from "./handoff";
 
 export function areaTask(profile: string, space: string, area: string) {
@@ -29,6 +36,16 @@ export async function handResult(target: string, from: AgentResultRef) {
 
 type SessionViews = Pick<SessionSource, "loadView" | "loadStart">;
 
+function linkOf(id: string) {
+  const space = tabs.activeSpaceId();
+  for (const row of space ? agentSessions.bySpace(space) : []) {
+    if (!row.home_desk) continue;
+    const found = agentSessions.links(row.home_desk).find((link) => link.id === id);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 const base: Omit<SessionSource, keyof SessionViews> = {
   tiles(profile, desk) {
     const space = tabs.activeSpaceId();
@@ -37,9 +54,13 @@ const base: Omit<SessionSource, keyof SessionViews> = {
     const needs = agentSessions.needs(space);
     const areas = agentSessions.areas(profile, space, desk);
     return agentSessions.bySpace(space).flatMap((row) => {
-      const area = areas.find((entry) => entry.area === row.task && entry.task)?.area;
-      if (!area) return [];
       const tile = agentSessions.tile(row.session) ?? row;
+      const home = tile.home_desk ?? row.home_desk ?? null;
+      const area =
+        home === desk
+          ? row.task
+          : areas.find((entry) => entry.area === row.task && entry.task)?.area;
+      if (area === undefined) return [];
       const ask = needs.find((need) => need.session === row.session && need.task === row.task);
       const updatedAt = Date.parse(tile.updated_at) || 0;
       return [
@@ -85,6 +106,9 @@ const base: Omit<SessionSource, keyof SessionViews> = {
           lit: agentSessions.lit(tile),
           startedAt: Date.parse(tile.started_at ?? "") || 0,
           updatedAt,
+          desk: home,
+          changedFiles: tile.changed_files,
+          plan: tile.plan,
         },
       ];
     });
@@ -111,6 +135,45 @@ const base: Omit<SessionSource, keyof SessionViews> = {
     return (await agentIntent((client) => client.stop(session), session)).kind === "settled";
   },
   seen: (session) => agentSessions.seen(session),
+  async installed(profile, space) {
+    const result = await agentIntent((client) => client.providers(false), { profile, space });
+    if (result.kind !== "settled") return [];
+    const rows = result.value.filter((row) => row.path && !row.below_floor);
+    return rows.flatMap((row, at) => {
+      const agent = agentKind(row.provider);
+      return rows.findIndex((one) => agentKind(one.provider) === agent) === at
+        ? [{ agent, label: row.provider.label }]
+        : [];
+    });
+  },
+  async leave(session) {
+    return (await agentIntent((client) => client.leave(session), session)).kind === "settled";
+  },
+  links(profile, desk) {
+    return agentSessions.matches(profile) ? agentSessions.links(desk) : [];
+  },
+  async link(desk, from, to) {
+    const result = await agentIntent((client) => client.link(desk, from, to), from);
+    if (result.kind === "refused") return linkRefusal(result.reason);
+    agentSessions.linked(result.value);
+    return null;
+  },
+  async linkBack(link, back) {
+    const known = linkOf(link);
+    if (!known) return linkRefusal("not_found");
+    const result = await agentIntent((client) => client.linkBack(link, back, null), known.from);
+    if (result.kind === "refused") return linkRefusal(result.reason);
+    agentSessions.linked(result.value);
+    return null;
+  },
+  async unlink(link) {
+    const known = linkOf(link);
+    if (!known) return linkRefusal("not_found");
+    const result = await agentIntent((client) => client.unlink(link), known.from);
+    if (result.kind === "refused") return linkRefusal(result.reason);
+    agentSessions.unlinked(known.desk, link);
+    return null;
+  },
   async handoff(target, payload) {
     if (!agentSessions.session(target)) return false;
     if (payload.kind === "session") return handResult(target, { session: payload.session });

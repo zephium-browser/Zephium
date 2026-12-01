@@ -65,6 +65,7 @@ pub(super) fn read(
         .collect();
     let mut search_points = HashMap::new();
     let mut page_points = HashMap::new();
+    let mut session_points = HashMap::new();
     let mut requests = Vec::new();
     let mut things = Vec::new();
     let mut title = conn
@@ -76,6 +77,9 @@ pub(super) fn read(
     for element in snapshot.elements {
         let placement = points.get(&element.id).copied();
         match element.reference {
+            Reference::Session { session } => {
+                session_points.insert(session, placement);
+            }
             Reference::Search { search } => {
                 search_points.insert(search, placement);
             }
@@ -135,6 +139,21 @@ pub(super) fn read(
         .collect();
     Ok(DeskReply::Canvas(Box::new(DeskCanvas {
         id,
+        sessions: conn
+            .prepare_cached(
+                "SELECT id FROM agent_sessions WHERE home_desk=?1 AND space=?2 ORDER BY id",
+            )
+            .map_err(db)?
+            .query_map(params![id.to_string(), space.to_string()], |row| {
+                let session: String = row.get(0)?;
+                Ok(DeskSessionPlacement {
+                    placement: session_points.remove(&session).flatten(),
+                    session,
+                })
+            })
+            .map_err(db)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db)?,
         view_revision: snapshot.view.revision,
         searches,
         pages,
@@ -193,6 +212,7 @@ fn resolve(
             read_objective(conn, current.profile, request)?;
             Reference::Objective { objective: request }
         }
+        DeskThingRef::Session { session } => Reference::Session { session },
         DeskThingRef::Element { element } => {
             return current
                 .elements
@@ -225,28 +245,45 @@ pub(super) fn view(
 ) -> Result<DeskReply, WorkError> {
     let mut current = selected(tx, profile, space, id)?;
     let digest = digest(("desk-view", space, &edit))?;
+    let changes: Vec<_> = match edit {
+        DeskViewChange::Place { changes } => changes
+            .into_iter()
+            .map(|change| {
+                (
+                    change.thing,
+                    Some(DeskPoint {
+                        x: change.x,
+                        y: change.y,
+                    }),
+                )
+            })
+            .collect(),
+        DeskViewChange::Tidy { things } => things.into_iter().map(|thing| (thing, None)).collect(),
+    };
+    for (thing, _) in &changes {
+        if let DeskThingRef::Session { session } = thing {
+            if WorkAreaId::parse(session).is_none() {
+                return Err(WorkError::Invalid);
+            }
+            let home = tx
+                .prepare_cached("SELECT home_desk FROM agent_sessions WHERE id=?1 AND space=?2")
+                .map_err(db)?
+                .query_row(params![session, space.to_string()], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()
+                .map_err(db)?
+                .flatten();
+            if home.as_deref() != Some(&id.to_string()) {
+                return Err(WorkError::NotFound);
+            }
+        }
+    }
     let (view_revision, replayed) =
         environment::checkpoint_receipt(tx, &current, expected, &digest)?;
     if !replayed {
-        let changes: Vec<_> = match edit {
-            DeskViewChange::Place { changes } => changes
-                .into_iter()
-                .map(|change| {
-                    (
-                        change.thing,
-                        Some(DeskPoint {
-                            x: change.x,
-                            y: change.y,
-                        }),
-                    )
-                })
-                .collect(),
-            DeskViewChange::Tidy { things } => {
-                things.into_iter().map(|thing| (thing, None)).collect()
-            }
-        };
         let mut seen = BTreeSet::new();
-        if changes.iter().any(|(thing, _)| !seen.insert(*thing)) {
+        if changes.iter().any(|(thing, _)| !seen.insert(thing)) {
             return Err(WorkError::Invalid);
         }
         let mut searches = HashSet::new();

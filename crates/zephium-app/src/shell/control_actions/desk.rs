@@ -444,6 +444,7 @@ impl Context<'_> {
                 .tab(*tab)
                 .map(|t| t.title.clone())
                 .unwrap_or_default(),
+            Session { .. } => String::new(),
             DeskPage { page } => contents
                 .and_then(|c| c.pages.iter().find(|p| p.id == *page))
                 .map(|p| p.title.clone())

@@ -354,6 +354,7 @@ impl AgentHost {
         let mut batch = vec![
             SessionEvent::Started {
                 native: NativeId(spec.id.0.to_string()),
+                parent: None,
                 model: spec.model,
                 capabilities: Capabilities::default(),
             },
@@ -380,8 +381,37 @@ impl AgentHost {
         input: TurnInput,
         images: Vec<StagedImage>,
     ) -> Result<SendDisposition, SessionRefusal> {
+        self.submit_input(id, input, images, None)
+    }
+
+    pub fn send_linked(
+        &self,
+        source: &SessionId,
+        id: &SessionId,
+        link: &str,
+        wake: bool,
+        text: String,
+    ) -> Result<SendDisposition, SessionRefusal> {
+        self.submit_input(
+            id,
+            TurnInput {
+                text,
+                ..Default::default()
+            },
+            Vec::new(),
+            Some((source, link, wake)),
+        )
+    }
+
+    fn submit_input(
+        &self,
+        id: &SessionId,
+        input: TurnInput,
+        images: Vec<StagedImage>,
+        linked: Option<(&SessionId, &str, bool)>,
+    ) -> Result<SendDisposition, SessionRefusal> {
         if let Some(rt) = &self.native {
-            return rt.send(id, input, images);
+            return rt.send(id, input, images, linked);
         }
         let mut state = self.sessions.lock().expect("session lock");
         let focused = state.focus.as_ref() == Some(id);
@@ -398,6 +428,9 @@ impl AgentHost {
                 mpsc::error::TrySendError::Closed(()) => SessionRefusal::Unavailable,
             })?;
         let mut batch = Vec::new();
+        if let Some((_, link, _)) = linked {
+            batch.push(SessionEvent::LinkedInput { link: link.into() });
+        }
         session.turn(input, focused, &mut batch);
         permit.send(Batch::Events(id.clone(), batch));
         Ok(SendDisposition::Started)

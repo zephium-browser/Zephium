@@ -88,7 +88,21 @@
 </script>
 
 {#if data.search}
+  {#if data.search.ends}<Handle
+      type="target"
+      position={Position.Left}
+      isConnectable={false}
+      tabindex={-1}
+      aria-hidden="true"
+    />{/if}
   {@render data.search.draw(id)}
+  {#if data.search.ends}<Handle
+      type="source"
+      position={Position.Right}
+      isConnectable={false}
+      tabindex={-1}
+      aria-hidden="true"
+    />{/if}
 {:else}
   <Handle
     type="target"

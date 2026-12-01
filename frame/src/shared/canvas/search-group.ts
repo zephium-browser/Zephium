@@ -15,6 +15,8 @@ export type CanvasSearchGroup = {
   focus?: "moment" | "card";
   stops: readonly string[];
   draggable: boolean;
+  /** Lines may end on it, so the flow gives it ends to draw them to. */
+  ends?: boolean;
   draw: Snippet<[id: string]>;
   place: (x: number, y: number) => Promise<boolean>;
   tidy: () => Promise<boolean>;

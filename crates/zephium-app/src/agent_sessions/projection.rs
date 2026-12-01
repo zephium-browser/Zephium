@@ -132,6 +132,8 @@ fn project(
     }
     AgentSessionV1 {
         tile: AgentTileV1 {
+            parent: None,
+            home_desk: r.home_desk.clone(),
             home_task: r
                 .home_task
                 .as_deref()
@@ -192,6 +194,11 @@ impl AgentSessions {
 
     fn project_sessions(&self, owner: Scope, control: bool) -> Result<Vec<AgentSessionV1>> {
         let rows = self.rows(owner)?;
+        let parents: HashMap<_, _> = rows
+            .iter()
+            .filter(|r| r.provider == "codex")
+            .filter_map(|r| Some((r.native.as_deref()?, &r.id)))
+            .collect();
         let b = self.book();
         let needs = self.pending_needs(&b, owner);
         Ok(rows
@@ -205,6 +212,14 @@ impl AgentSessions {
                     &needs,
                     &self.host,
                 );
+                s.tile.home_desk.clone_from(&r.home_desk);
+                s.tile.parent = r
+                    .parent_native
+                    .as_deref()
+                    .filter(|_| r.provider == "codex")
+                    .and_then(|id| parents.get(id))
+                    .filter(|id| ***id != r.id)
+                    .map(|id| (*id).clone());
                 if control {
                     s.tile.task = r.home_task.clone().unwrap_or_default();
                 }
@@ -298,6 +313,11 @@ impl AgentSessions {
         let mut persist = false;
         let mut terminal = false;
         let mut pair_step = None;
+        let mut link_end = None;
+        let retry_link = matches!(
+            &event,
+            SessionEvent::State(State::Ready { .. }) | SessionEvent::RequestSettled { .. }
+        );
         let changes_task = matches!(
             &event,
             SessionEvent::State(_)
@@ -317,10 +337,12 @@ impl AgentSessions {
             }
             SessionEvent::Started {
                 native,
+                parent,
                 model,
                 capabilities,
             } => {
                 l.row.native = Some(native.0);
+                l.row.parent_native = parent.map(|id| id.0);
                 l.row.model = model;
                 l.caps = capabilities;
                 persist = true;
@@ -340,7 +362,14 @@ impl AgentSessions {
                 persist = true;
                 Some(AgentStreamV1::State(AgentStateV1(state)))
             }
+            SessionEvent::LinkedInput { link } => {
+                l.linked_input = Some(link);
+                return Ok(None);
+            }
             SessionEvent::Item(mut i) => {
+                if let Some(t) = &mut l.link_turn {
+                    t.item(&i);
+                }
                 i.seq = i.seq.checked_add(l.base).ok_or(R::Invalid)?;
                 update_tail(&mut l.row.tail, &i);
                 if i.status == ItemStatus::Running {
@@ -435,7 +464,8 @@ impl AgentSessions {
                 l.diff = Some((turn.clone(), clipped(&diff, 65536).into()));
                 Some(AgentStreamV1::Diff { turn: turn.0, diff })
             }
-            SessionEvent::TurnStarted { .. } => {
+            SessionEvent::TurnStarted { turn } => {
+                l.link_turn = Some(links::Turn::new(turn, l.linked_input.take()));
                 l.line.clear();
                 l.final_message = None;
                 l.completed_turn = None;
@@ -452,6 +482,12 @@ impl AgentSessions {
                 l.row.last_turn_at = Some(now());
                 l.line.clear();
                 persist = true;
+                if outcome != TurnOutcome::Completed {
+                    l.link_turn = None;
+                    link_end = Some(None);
+                } else if l.link_turn.as_ref().is_some_and(|t| t.id == turn) {
+                    link_end = Some(l.link_turn.take());
+                }
                 if outcome == TurnOutcome::Completed {
                     if l.settled_turn.as_ref() != Some(&turn) {
                         l.completed_turn = Some(turn.clone());
@@ -487,6 +523,22 @@ impl AgentSessions {
         let changed_home = l.row.home_task.as_deref().and_then(ResourceId::parse);
         let terminal_state = terminal.then(|| l.row.state.clone());
         let pair = l.row.pair.clone();
+        if l.row.home_desk.is_some() && (terminal || link_end.is_some()) {
+            l.row.home_desk = self.stored_home(owner, id)?;
+        }
+        if let Some(desk) = l
+            .row
+            .home_desk
+            .as_ref()
+            .filter(|_| terminal || link_end.is_some() || retry_link)
+            .cloned()
+        {
+            if let Some(turn) = if terminal { Some(None) } else { link_end } {
+                self.link_settled(&mut b, owner, id, &desk, turn)?;
+            } else if retry_link {
+                self.deliver_links(&mut b, owner, id)?;
+            }
+        }
         if let Some(home) = changed_home.filter(|_| changes_task) {
             b.task_changes.insert((owner.profile, home), terminal_state);
             crate::system::coordinator::wake();

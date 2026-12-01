@@ -22,6 +22,7 @@ import {
 } from "./placement.svelte";
 
 const SEARCH_LIMIT = 32;
+const SESSION_LIMIT = 64;
 const PAGE_LIMIT = 256;
 const REQUEST_LIMIT = 32;
 const done = { ok: true } as const;
@@ -34,6 +35,7 @@ type Call = (intent: DeskIntentV1_Deserialize) => Promise<DeskResponseV1_Seriali
 function project(canvas: DeskCanvas_Serialize) {
   const things = admitElements(canvas.things);
   const groups: [keyof DeskThing, (DeskThing & { placement: DeskPlacement | null })[], number][] = [
+    ["session", canvas.sessions, SESSION_LIMIT],
     ["search", canvas.searches, SEARCH_LIMIT],
     ["page", canvas.pages, PAGE_LIMIT],
     ["request", canvas.requests, REQUEST_LIMIT],
@@ -72,6 +74,10 @@ export class NativeDeskPlacement implements DeskPlacementPort {
     return this.projection?.things ?? [];
   }
 
+  ready() {
+    return this.projection !== null;
+  }
+
   async refresh(): Promise<PlacementResult> {
     if (!this.current()) return busy;
     const read = ++this.reads;
@@ -87,7 +93,9 @@ export class NativeDeskPlacement implements DeskPlacementPort {
     if (
       canvas?.id !== this.desk ||
       !validRevision(canvas.view_revision) ||
-      ![canvas.searches, canvas.pages, canvas.requests, canvas.things].every(Array.isArray)
+      ![canvas.sessions, canvas.searches, canvas.pages, canvas.requests, canvas.things].every(
+        Array.isArray,
+      )
     )
       return busy;
 

@@ -8,7 +8,7 @@
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import { IS_MAC } from "$shared/platform";
   import * as m from "$shared/i18n/messages";
-  import { focusFrame, type FocusSize } from "./geometry";
+  import { focusFrame, keepClear, type FocusFrame, type FocusSize } from "./geometry";
   import {
     claimCentre,
     ghostOf,
@@ -64,7 +64,35 @@
 
   let current = $state<FocusSize>(untrack(() => size ?? rememberedSize(kind)));
   let natural = $state(0);
-  const frame = $derived(focusFrame(bounds, preferred, current, hug && natural ? natural : null));
+  /** Chrome its owner marks `data-focus-clear` stays in sight: the view keeps to the room between. */
+  const CHROME = "[data-focus-clear]";
+  const roomIn = (within: DOMRect): FocusFrame =>
+    keepClear(
+      within,
+      [...document.querySelectorAll(CHROME)].flatMap((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 ? [box] : [];
+      }),
+    );
+  let room = $state.raw<FocusFrame>(untrack(() => roomIn(bounds)));
+  $effect(() => {
+    const within = bounds;
+    const measure = () => {
+      const next = roomIn(within);
+      if (
+        next.top !== room.top ||
+        next.height !== room.height ||
+        next.left !== room.left ||
+        next.width !== room.width
+      )
+        room = next;
+    };
+    untrack(measure);
+    const watch = new ResizeObserver(measure);
+    for (const element of document.querySelectorAll(CHROME)) watch.observe(element);
+    return () => watch.disconnect();
+  });
+  const frame = $derived(focusFrame(room, preferred, current, hug && natural ? natural : null));
 
   let panel = $state<HTMLElement>();
   let face = $state<HTMLElement>();

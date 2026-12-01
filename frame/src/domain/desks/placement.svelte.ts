@@ -19,6 +19,8 @@ export type PlacementResult = { ok: true } | { ok: false; refusal: DeskRefusal }
 export interface DeskPlacementPort {
   placement(thing: DeskThing): DeskPlacement | undefined;
   things(): readonly DeskElement[];
+  /** Whether what native holds for the desk has been read at least once. */
+  ready?(): boolean;
   // Successful writes settle after this desk’s authoritative projection is updated.
   place(changes: DeskMove[]): Promise<PlacementResult>;
   tidy(things: DeskThing[]): Promise<PlacementResult>;
@@ -34,13 +36,15 @@ const TITLE_CHARS = 200;
 const KINDS: readonly DeskElementKind[] = ["note", "checklist", "table", "calendar"];
 
 export const deskThingKey = (thing: DeskThing) =>
-  thing.search !== undefined
-    ? `s:${thing.search}`
-    : thing.request !== undefined
-      ? `g:${thing.request}`
-      : thing.page !== undefined
-        ? `page:${thing.page}`
-        : `e:${thing.element}`;
+  thing.session !== undefined
+    ? `a:${thing.session}`
+    : thing.search !== undefined
+      ? `s:${thing.search}`
+      : thing.request !== undefined
+        ? `g:${thing.request}`
+        : thing.page !== undefined
+          ? `page:${thing.page}`
+          : `e:${thing.element}`;
 
 function deskPoint({ x, y }: DeskPlacement): DeskPlacement {
   const clamp = (n: number) =>
@@ -94,6 +98,10 @@ export class DeskPlacements {
 
   get connected() {
     return this.port !== null;
+  }
+
+  get ready() {
+    return !!this.port && (this.port.ready?.() ?? true);
   }
 
   things: readonly DeskElement[] = $derived.by(() => admitElements(this.port?.things() ?? []));

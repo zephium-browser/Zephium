@@ -378,10 +378,14 @@ pub enum Answer {
 pub enum SessionEvent {
     Started {
         native: NativeId,
+        parent: Option<NativeId>,
         model: Option<String>,
         capabilities: Capabilities,
     },
     State(State),
+    LinkedInput {
+        link: String,
+    },
     TurnStarted {
         turn: TurnId,
     },

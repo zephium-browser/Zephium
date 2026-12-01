@@ -282,6 +282,7 @@
       class="tools"
       data-desk-foot
       data-desk-chrome
+      data-focus-clear
       class:measured={primaryWidth > 0}
       style:height={`${FOOT.height}px`}
       style:inset-inline-start={primaryWidth ? `${toolsStart}px` : undefined}
@@ -295,6 +296,7 @@
     class="field"
     data-desk-chrome
     data-desk-field
+    data-focus-clear
     data-mode={mode}
     data-open={open}
     data-away={away || undefined}
@@ -311,6 +313,7 @@
       class="switch"
       role="none"
       data-field-dock
+      data-focus-clear
       data-agent={offered ? "offered" : "refused"}
       title={agentRefusal ?? undefined}
       style:inset-block-start={`${notch.height}px`}

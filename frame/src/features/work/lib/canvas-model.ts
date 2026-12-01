@@ -1,3 +1,4 @@
+import type { SessionLink } from "$domain/sessions";
 import type { CanvasSearchGroup } from "$shared/canvas";
 import type { WorkPicture } from "$domain/resources";
 import type { MediaAssetV1 } from "$domain/resources";
@@ -250,8 +251,18 @@ export type CanvasLink = {
   source: string;
   target: string;
   /** `thread` joins one request to the next; relation kinds show only while an end is hovered or selected. */
-  kind: "dependency" | "reference" | "thread" | "flow" | RelationKind;
+  kind: "dependency" | "reference" | "thread" | "flow" | "cable" | RelationKind;
   label?: string;
+  /** A line between two agents on the desk: what it carries, and what it can be asked. */
+  cable?: {
+    link: SessionLink;
+    from: string;
+    to: string;
+    selected: boolean;
+    onselect: () => void;
+    onback: (back: boolean) => void;
+    onremove: () => void;
+  };
   /** A run's line while work is moving along it. */
   live?: boolean;
   /** Drawn only while one of its ends is under the pointer or selected: it would cross a run to reach the other. */

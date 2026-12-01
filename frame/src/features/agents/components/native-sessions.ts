@@ -12,6 +12,9 @@ async function value<T>(
 async function done(result: Parameters<typeof value<null>>[0]) {
   await value(result);
 }
+async function admitted(result: Promise<{ accepted: boolean }>) {
+  if (!(await result).accepted) throw "invalid";
+}
 
 export const nativeTransport: AgentTransport = {
   subscribe({ space }, receive) {
@@ -30,6 +33,7 @@ export const nativeTransport: AgentTransport = {
       }
     });
     listen("zephium:agent-tiles-changed", receive.tiles);
+    if (receive.links) listen("zephium:agent-links-changed", receive.links);
     listen<Parameters<typeof receive.needs>[0]>("zephium:agent-needs-changed", (event) => {
       if (event.space === space) {
         needsChanged = true;
@@ -94,4 +98,10 @@ export const nativeTransport: AgentTransport = {
   },
   attach: (kind, tab) => value(commands.agentsAttach(kind, tab)),
   recover: (session, action) => done(commands.agentsRecover(session, action)),
+  place: (session, desk) => admitted(commands.agentSessionPlaceOnDesk(session, desk)),
+  leave: (session) => admitted(commands.agentSessionLeaveDesk(session)),
+  links: (desk) => commands.agentLinks(desk),
+  link: (desk, from, to) => value(commands.agentLink(desk, from, to)),
+  linkBack: (link, back, limit) => value(commands.agentLinkBack(link, back, limit)),
+  unlink: (link) => done(commands.agentUnlink(link)),
 };

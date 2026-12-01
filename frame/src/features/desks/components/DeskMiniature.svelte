@@ -1,8 +1,17 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
+  import type { SessionTile } from "$domain/sessions";
   import type { Miniature } from "../lib/miniature";
 
-  let { picture }: { picture: Miniature | null | undefined } = $props();
+  let {
+    picture,
+    agents = [],
+  }: {
+    picture: Miniature | null | undefined;
+    /** The coding agents standing on the desk, each a small card in the picture. */
+    agents?: readonly SessionTile["state"][];
+  } = $props();
+  const shownAgents = $derived(agents.slice(0, 3));
 
   const threads = $derived(picture?.threads ?? []);
   const current = $derived(threads.at(-1) ?? null);
@@ -26,7 +35,7 @@
 >
   {#if !picture}
     <span class="waiting"></span>
-  {:else if !current}
+  {:else if !current && !shownAgents.length}
     <span class="field"
       >{picture.pages
         ? picture.pages === 1
@@ -35,7 +44,7 @@
         : m.desks_nothing_yet()}</span
     >
   {:else}
-    <span class="spine"></span>
+    {#if current}<span class="spine"></span>{/if}
     {#each earlier as thread, index (index)}
       <span class="card small" style:--step={index + 1}>
         <span class="frames">
@@ -47,13 +56,20 @@
         <span class="bar short"></span>
       </span>
     {/each}
-    <span class="card lead">
-      <span class="frames" data-count={Math.min(current.hosts.length, 4)}>
-        {#each current.hosts as host (host)}<span class="frame" data-tint={tint(host)}
-            >{initial(host)}</span
-          >{:else}<span class="frame blank"></span>{/each}
-      </span>
-      <span class="title" dir="auto">{current.title}</span>
+    {#if current}<span class="card lead">
+        <span class="frames" data-count={Math.min(current.hosts.length, 4)}>
+          {#each current.hosts as host (host)}<span class="frame" data-tint={tint(host)}
+              >{initial(host)}</span
+            >{:else}<span class="frame blank"></span>{/each}
+        </span>
+        <span class="title" dir="auto">{current.title}</span>
+      </span>{/if}
+  {/if}
+  {#if picture && shownAgents.length}
+    <span class="agents">
+      {#each shownAgents as state, index (index)}<span class="card agent" data-state={state}
+          ><span class="dot"></span><span class="bar"></span><span class="bar short"></span></span
+        >{/each}
     </span>
   {/if}
 </span>
@@ -202,6 +218,47 @@
     font-size: 7px;
   }
 
+  .agents {
+    position: absolute;
+    inset-block-end: 7%;
+    inset-inline-start: 5%;
+    display: flex;
+    gap: 3%;
+    inline-size: 58%;
+    block-size: 22%;
+  }
+
+  .agent {
+    position: relative;
+    flex: 0 0 30%;
+    gap: 10%;
+    padding: 3% 3.5%;
+  }
+
+  .dot {
+    flex: none;
+    inline-size: 5px;
+    block-size: 5px;
+    border-radius: 50%;
+    background: var(--color-faint);
+  }
+
+  .agent[data-state="working"] .dot {
+    background: var(--color-text);
+  }
+
+  .agent[data-state="needs_you"] .dot {
+    background: var(--color-accent);
+  }
+
+  .agent[data-state="done"] .dot {
+    background: var(--color-success);
+  }
+
+  .agent[data-state="failed"] .dot {
+    background: var(--color-danger);
+  }
+
   .bar {
     flex: none;
     block-size: 7%;
@@ -211,6 +268,10 @@
 
   .bar.short {
     inline-size: 60%;
+  }
+
+  .agent .bar {
+    block-size: 13%;
   }
 
   .title {

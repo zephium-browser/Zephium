@@ -24,6 +24,7 @@ enum Intent {
 }
 #[derive(Clone)]
 struct Message {
+    link: Option<String>,
     input: Arc<TurnInput>,
     turn: Option<TurnId>,
     steer: Option<TurnId>,
@@ -32,6 +33,7 @@ struct Message {
 impl Message {
     fn new(provider: &Provider, input: TurnInput) -> Self {
         Self {
+            link: None,
             input: Arc::new(input),
             steer: None,
             revision: None,
@@ -310,12 +312,36 @@ impl Runtime {
         id: &SessionId,
         input: TurnInput,
         images: Vec<StagedImage>,
+        linked: Option<(&SessionId, &str, bool)>,
     ) -> Result<SendDisposition, SessionRefusal> {
         if !crate::attachments::valid(&input) {
             return Err(SessionRefusal::Invalid);
         }
         let e = self.entry(id)?;
-        let mut v = e.view.lock().expect("view");
+        let source = linked
+            .map(|(source, _, _)| self.entry(source))
+            .transpose()?;
+        if source.as_ref().is_some_and(|s| Arc::ptr_eq(s, &e)) {
+            return Err(SessionRefusal::Invalid);
+        }
+        // Acquire both views in session order for an atomic approval check and admission.
+        let (source_view, mut v) = match &source {
+            Some(s) if s.id.0 < id.0 => {
+                let guard = s.view.lock().expect("view");
+                (Some(guard), e.view.lock().expect("view"))
+            }
+            other => {
+                let guard = e.view.lock().expect("view");
+                (other.as_ref().map(|s| s.view.lock().expect("view")), guard)
+            }
+        };
+        if source_view.as_ref().is_some_and(|s| {
+            !s.requests.is_empty()
+                || v.busy
+                || (!v.awake && !linked.is_some_and(|(_, _, wake)| wake))
+        }) {
+            return Err(SessionRefusal::Busy);
+        }
         if !v.ready || !v.requests.is_empty() || v.queued >= 32 {
             return Err(SessionRefusal::Busy);
         }
@@ -350,6 +376,7 @@ impl Runtime {
             )
         };
         let mut message = Message::new(&e.provider, input);
+        message.link = linked.map(|(_, id, _)| id.into());
         if disposition == SendDisposition::Steered {
             message.steer = Some(v.active_turn.clone().ok_or(SessionRefusal::Busy)?);
         }
@@ -1059,6 +1086,10 @@ async fn drive(
         idle_since = None;
         match cmd {
             Intent::Send(input, _, images) => {
+                if let Some(link) = &input.link {
+                    env.emit(SessionEvent::LinkedInput { link: link.clone() })
+                        .await?;
+                }
                 env.hold_images(&input, images, d.turn.as_ref());
                 let steered = input.steer.is_some();
                 let events = d
@@ -1173,6 +1204,10 @@ async fn run(
             initialized?;
             let transport = link.as_mut().expect("initialized");
             if let Some(input) = prompt.take() {
+                if let Some(link) = &input.link {
+                    env.emit(SessionEvent::LinkedInput { link: link.clone() })
+                        .await?;
+                }
                 env.hold_images(&input, std::mem::take(&mut images), d.turn.as_ref());
                 {
                     let mut v = env.entry.view.lock().expect("view");

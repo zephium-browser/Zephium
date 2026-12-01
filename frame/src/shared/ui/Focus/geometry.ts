@@ -38,3 +38,24 @@ export function focusFrame(
     height,
   };
 }
+
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * The room left in `bounds` once the chrome standing over it stays in sight:
+ * what stands in its upper half pushes the top down, the rest lifts the bottom.
+ */
+export function keepClear(bounds: FocusFrame, chrome: readonly Box[]): FocusFrame {
+  const right = bounds.left + bounds.width;
+  const end = bounds.top + bounds.height;
+  const middle = bounds.top + bounds.height / 2;
+  let top = bounds.top;
+  let bottom = end;
+  for (const box of chrome) {
+    if (box.right <= bounds.left || box.left >= right || box.bottom <= bounds.top || box.top >= end)
+      continue;
+    if ((box.top + box.bottom) / 2 < middle) top = Math.max(top, box.bottom);
+    else bottom = Math.min(bottom, box.top);
+  }
+  return { left: bounds.left, top, width: bounds.width, height: Math.max(0, bottom - top) };
+}

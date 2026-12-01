@@ -88,6 +88,11 @@ pub(crate) async fn start(
     }
     let result = link.call(method, params, &mut d.backlog).await?;
     d.native = NativeId(ident(&result["thread"]["id"])?);
+    let thread = &result["thread"];
+    d.parent = ident(&thread["parentThreadId"])
+        .or_else(|_| ident(&thread["source"]["subAgent"]["thread_spawn"]["parent_thread_id"]))
+        .ok()
+        .map(NativeId);
     if load_history && !matches!(spec.launch, Launch::New { .. }) {
         d.history = history(link, &d.native, &mut d.backlog, ITEMS, true).await?;
     }

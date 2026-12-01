@@ -157,7 +157,8 @@ fn validate_reference(
                 return Err(WorkError::NotFound);
             }
         }
-        WorkEnvironmentReference::DeskPage { .. }
+        WorkEnvironmentReference::Session { .. }
+        | WorkEnvironmentReference::DeskPage { .. }
         | WorkEnvironmentReference::DeskResource { .. } => {
             return Err(WorkError::Invalid);
         }

@@ -431,6 +431,7 @@ impl WorkContextAdmission {
             // A folder reaches the agent as a grant, never as context text.
             WorkEnvironmentReference::Folder { .. } => Err(WorkError::Invalid),
             WorkEnvironmentReference::Search { .. }
+            | WorkEnvironmentReference::Session { .. }
             | WorkEnvironmentReference::DeskPage { .. }
             | WorkEnvironmentReference::DeskResource { .. } => Err(WorkError::Invalid),
             // A placed link is public by construction; the agent may read it.
