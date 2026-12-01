@@ -66,7 +66,7 @@ export function boardOf(input: BoardInput): Board {
     if (!execution || !artifact || !onCanvas(artifact, execution)) continue;
     if (reference.kind === "artifact") {
       // The lead's objects are drawn as themselves, not through a legacy block.
-      if (leadObject(artifact)) continue;
+      if (leadObject(artifact, execution)) continue;
       placed.push({ element: element.id, execution, view: artifactView(artifact, execution) });
       continue;
     }

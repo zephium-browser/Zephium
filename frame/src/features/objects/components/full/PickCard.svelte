@@ -20,11 +20,13 @@
    */
   let {
     pick,
+    added = false,
     video = false,
     product = false,
     actions = {},
     onopen,
   }: {
+    added?: boolean;
     pick: PickView;
     /** A video: the picture is its poster, with its length and a play mark. */
     video?: boolean;
@@ -121,7 +123,7 @@
     <header>
       {#if logo}<Mark address={logo} size={20} />{/if}
       <div class="names" bind:clientWidth={room}>
-        <h4 style:--longest={longest} class:hyphenate title={pick.name}>
+        <h4 class:added style:--longest={longest} class:hyphenate title={pick.name}>
           {#if pick.url}<a
               class="nodrag"
               href={pick.url}
@@ -510,5 +512,12 @@
 
   .actions button.on {
     color: var(--color-success);
+  }
+
+  .added {
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 </style>

@@ -62,5 +62,14 @@
     frame={from.frame}
   />{/snippet}
 
+{#if object.updated && !centre}<p class="revision">{object.updated}</p>{/if}
 {#if held(object.kind)}{#if Drawn}<Drawn {object} {actions} {centre} />{/if}
 {:else}<MadeObject object={object as MadeView} {actions} {centre} />{/if}
+
+<style>
+  .revision {
+    margin: 0 0 4px;
+    color: var(--color-muted);
+    font-size: var(--text-caption);
+  }
+</style>

@@ -4,7 +4,8 @@ import type { CellView, DocumentNodeView, EvidenceReference } from "$shared/ui/d
 import { styleSpec, type ChartSpec } from "$shared/ui/data/Chart";
 import { workChartSpec } from "$shared/ui/data/Artifact/work-chart";
 import { mediaUrl } from "$domain/resources";
-import { artifactView } from "../project-work";
+import { artifactEvidence, diagramContent } from "../project-work";
+import { resultChanges } from "./result-changes";
 import { plain } from "./text";
 import { siteKey, siteName } from "../run/site";
 import { leadRun } from "../agent-steps";
@@ -57,7 +58,8 @@ const NEW_KINDS = new Set([
   "subject",
 ]);
 /** Whether an artifact is one of the lead's objects rather than a legacy result. */
-export const leadObject = (artifact: WorkArtifactV1) => NEW_KINDS.has(artifact.data.kind);
+export const leadObject = (artifact: WorkArtifactV1, execution: WorkExecutionFact) =>
+  NEW_KINDS.has(artifact.data.kind) || (artifact.data.kind === "diagram" && leadRun(execution));
 
 /**
  * Whether an artifact stands on the canvas. A lead run shows only what its
@@ -610,8 +612,11 @@ function leadView(
   artifact: Pick<WorkArtifactV1, "title" | "data"> & Partial<WorkArtifactV1>,
   execution: WorkExecutionFact | null,
   fetched: ReadonlyMap<string, Picture> = new Map(),
+  history?: readonly WorkExecutionFact[],
 ): ObjectView | null {
-  const evidence = execution ? artifactView(artifact as WorkArtifactV1, execution).evidence : [];
+  const evidence = execution
+    ? artifactEvidence(artifact as WorkArtifactV1, execution, history)
+    : [];
   const sources: Record<string, EvidenceReference> = Object.fromEntries(
     evidence.map((reference) => [reference.key, reference]),
   );
@@ -622,8 +627,12 @@ function leadView(
     return key ? { sources: [key] } : {};
   };
   const base = { id, ...(artifact.title ? { title: artifact.title } : {}), sources };
-  const data = artifact.data;
+  const data =
+    execution?.user_artifacts?.find((edit) => edit.artifact === artifact.id)?.edited_data ??
+    artifact.data;
   switch (data.kind) {
+    case "diagram":
+      return { ...base, kind: "diagram", diagram: diagramContent(data) };
     case "reply":
       return {
         ...base,
@@ -941,11 +950,13 @@ export type ObjectsInput = {
   /** Pictures the canvas admitted from the web, by the address they came from. */
   fetched?: ReadonlyMap<string, Picture>;
   /** Lead objects placed on the canvas, by element, newest version resolved. */
+  history?: readonly WorkExecutionFact[];
   lead: readonly {
     element: string;
     artifact: WorkArtifactV1;
     execution: WorkExecutionFact;
     updated?: string;
+    previous?: WorkArtifactV1["data"];
   }[];
 };
 
@@ -968,9 +979,17 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
   const objects: RunObject[] = [];
   let reply: RunObject | undefined;
   for (const entry of input.lead) {
-    const view = leadView(entry.element, entry.artifact, entry.execution, input.fetched);
+    const view = leadView(
+      entry.element,
+      entry.artifact,
+      entry.execution,
+      input.fetched,
+      input.history,
+    );
     if (!view) continue;
-    const shown = entry.updated ? { ...view, updated: entry.updated } : view;
+    const shown = entry.previous
+      ? { ...view, updated: entry.updated, ...resultChanges(view, entry.previous) }
+      : view;
     // The reply stands as its own element, so opening it opens what the agent wrote.
     if (shown.kind === "reply" && !reply) {
       reply = { id: entry.element, view: shown, emphasis: "hero" };

@@ -1,0 +1,513 @@
+[
+  {
+    "requests": [
+      "best agentic browsers 2026 shortlist",
+      "what about Aside?"
+    ],
+    "pages": [
+      {
+        "url": "https://atlas.example.com/",
+        "claim": "Atlas · Page tasks · macOS"
+      },
+      {
+        "url": "https://comet.example.com/",
+        "claim": "Comet · Research · Windows"
+      },
+      {
+        "url": "https://aside.example.com/",
+        "claim": "Aside · Tab research · macOS"
+      }
+    ],
+    "runs": [
+      [
+        [
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://atlas.example.com/"
+            }
+          },
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://comet.example.com/"
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
+            }
+          }
+        ],
+        [
+          {
+            "name": "create",
+            "arguments": {
+              "kind": "sheet",
+              "title": "Browser comparison",
+              "data": {
+                "columns": [
+                  {
+                    "label": "Browser",
+                    "kind": "entity"
+                  },
+                  {
+                    "label": "Workflow",
+                    "kind": "text"
+                  },
+                  {
+                    "label": "Platform",
+                    "kind": "text"
+                  }
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "Atlas",
+                      "Page tasks",
+                      "macOS"
+                    ],
+                    "source": "s1"
+                  },
+                  {
+                    "cells": [
+                      "Comet",
+                      "Research",
+                      "Windows"
+                    ],
+                    "source": "s2"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "finish",
+            "arguments": {
+              "title": "Browser comparison",
+              "reply": {
+                "headline": "Browser shortlist",
+                "text": "Choose Comet for research on Windows."
+              },
+              "reply_sources": [
+                "s1",
+                "s2"
+              ]
+            }
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://aside.example.com/"
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
+            }
+          }
+        ],
+        [
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$result",
+              "data": {
+                "columns": [
+                  {
+                    "label": "Browser",
+                    "kind": "entity"
+                  },
+                  {
+                    "label": "Workflow",
+                    "kind": "text"
+                  },
+                  {
+                    "label": "Platform",
+                    "kind": "text"
+                  }
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "Aside",
+                      "Tab research",
+                      "macOS"
+                    ],
+                    "source": "s3"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        [
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$result",
+              "data": {
+                "columns": [
+                  {
+                    "label": "Browser",
+                    "kind": "entity"
+                  },
+                  {
+                    "label": "Workflow",
+                    "kind": "text"
+                  },
+                  {
+                    "label": "Platform",
+                    "kind": "text"
+                  }
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "Atlas",
+                      "Page tasks",
+                      "macOS"
+                    ],
+                    "source": "s1"
+                  },
+                  {
+                    "cells": [
+                      "Comet",
+                      "Research",
+                      "Windows"
+                    ],
+                    "source": "s2"
+                  },
+                  {
+                    "cells": [
+                      "Aside",
+                      "Tab research",
+                      "macOS"
+                    ],
+                    "source": "s3"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "finish",
+            "arguments": {
+              "title": "Browser comparison",
+              "reply": {
+                "headline": "Browser shortlist",
+                "text": "Aside adds tab research on macOS. Its Windows availability could not be verified."
+              },
+              "reply_sources": [
+                "s1",
+                "s2",
+                "s3"
+              ]
+            }
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "requests": [
+      "compare Linear and Jira pricing for a 10-person team",
+      "add YouTrack"
+    ],
+    "pages": [
+      {
+        "url": "https://linear.example.com/",
+        "claim": "Linear · 10 · 100"
+      },
+      {
+        "url": "https://jira.example.com/",
+        "claim": "Jira · 8 · 80"
+      },
+      {
+        "url": "https://youtrack.example.com/",
+        "claim": "YouTrack · 0 · 0"
+      }
+    ],
+    "runs": [
+      [
+        [
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://linear.example.com/"
+            }
+          },
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://jira.example.com/"
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
+            }
+          }
+        ],
+        [
+          {
+            "name": "create",
+            "arguments": {
+              "kind": "sheet",
+              "title": "Product comparison",
+              "data": {
+                "columns": [
+                  {
+                    "label": "Product",
+                    "kind": "entity"
+                  },
+                  {
+                    "label": "Seat / month",
+                    "kind": "money",
+                    "currency": "USD"
+                  },
+                  {
+                    "label": "10 seats / month",
+                    "kind": "money",
+                    "currency": "USD"
+                  }
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "Linear",
+                      "10",
+                      "100"
+                    ],
+                    "source": "s1"
+                  },
+                  {
+                    "cells": [
+                      "Jira",
+                      "8",
+                      "80"
+                    ],
+                    "source": "s2"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "finish",
+            "arguments": {
+              "title": "Product comparison",
+              "reply": {
+                "headline": "Team pricing",
+                "text": "At the fixture rates, Jira costs $80 per month for ten seats."
+              },
+              "reply_sources": [
+                "s1",
+                "s2"
+              ]
+            }
+          },
+          {
+            "name": "create",
+            "arguments": {
+              "kind": "plot",
+              "title": "Monthly team cost",
+              "data": {
+                "style": "bar_horizontal",
+                "x": {
+                  "label": "Product",
+                  "kind": "category"
+                },
+                "y": {
+                  "label": "Monthly total",
+                  "format": "money",
+                  "currency": "USD"
+                },
+                "series": [
+                  {
+                    "name": "Team cost",
+                    "points": [
+                      {
+                        "x": "Linear",
+                        "y": "100"
+                      },
+                      {
+                        "x": "Jira",
+                        "y": "80"
+                      }
+                    ]
+                  }
+                ],
+                "basis": "USD per month for ten seats, from the vendor pricing pages."
+              },
+              "sources": [
+                "s1",
+                "s2"
+              ]
+            }
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "name": "web_fetch",
+            "arguments": {
+              "url": "https://youtrack.example.com/"
+            }
+          }
+        ],
+        [
+          {
+            "name": "finish",
+            "arguments": {
+              "say": "Done"
+            }
+          }
+        ],
+        [
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$result",
+              "data": {
+                "columns": [
+                  {
+                    "label": "Product",
+                    "kind": "entity"
+                  },
+                  {
+                    "label": "Seat / month",
+                    "kind": "money",
+                    "currency": "USD"
+                  },
+                  {
+                    "label": "10 seats / month",
+                    "kind": "money",
+                    "currency": "USD"
+                  }
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      "YouTrack",
+                      "0",
+                      "0"
+                    ],
+                    "source": "s3"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        [
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$result",
+              "data": {
+                "append": {
+                  "cells": [
+                    "YouTrack"
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        [
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$result",
+              "data": {
+                "append": [
+                  {
+                    "cells": [
+                      "YouTrack",
+                      "0",
+                      "0"
+                    ],
+                    "source": "s3"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "name": "revise",
+            "arguments": {
+              "id": "$plot",
+              "data": {
+                "style": "bar_horizontal",
+                "x": {
+                  "label": "Product",
+                  "kind": "category"
+                },
+                "y": {
+                  "label": "Monthly total",
+                  "format": "money",
+                  "currency": "USD"
+                },
+                "series": [
+                  {
+                    "name": "Team cost",
+                    "points": [
+                      {
+                        "x": "Linear",
+                        "y": "100"
+                      },
+                      {
+                        "x": "Jira",
+                        "y": "80"
+                      },
+                      {
+                        "x": "YouTrack",
+                        "y": "0"
+                      }
+                    ]
+                  }
+                ],
+                "basis": "USD per month for ten seats, from the vendor pricing pages."
+              },
+              "sources": [
+                "s1",
+                "s2",
+                "s3"
+              ]
+            }
+          },
+          {
+            "name": "finish",
+            "arguments": {
+              "title": "Product comparison",
+              "reply": {
+                "headline": "Team pricing",
+                "text": "YouTrack fits ten seats at $0. Annual terms could not be verified."
+              },
+              "reply_sources": [
+                "s1",
+                "s2",
+                "s3"
+              ]
+            }
+          }
+        ]
+      ]
+    ]
+  }
+]

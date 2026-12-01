@@ -23,9 +23,11 @@
     height,
     detail = "full",
     onevidence,
+    added,
     glyph,
   }: {
     spec: ChartSpec;
+    added?: readonly string[];
     /** Names the chart for assistive technology and captions the values table. */
     title: string;
     /** A spark's or a tile's height; without it they fill their container. */
@@ -201,6 +203,7 @@
           />
         {:else}
           <Cartesian
+            {added}
             {spec}
             {shape}
             {labels}
@@ -215,6 +218,7 @@
         {/if}
         {#if legend.length}<ChartLegend
             entries={legend}
+            {added}
             layout={round ? "list" : spec.compact ? "rows" : "row"}
           />{/if}
       </div>
@@ -236,7 +240,9 @@
               <tr>
                 <th scope="col">{spec.x?.label ?? ""}</th>
                 {#each spec.series as series, order (order)}
-                  <th scope="col">{series.name || spec.y?.label || ""}</th>
+                  <th scope="col" class:added={added?.includes(series.name)}
+                    >{series.name || spec.y?.label || ""}</th
+                  >
                 {/each}
                 {#if cited}<th scope="col">{m.chart_sources()}</th>{/if}
               </tr>
@@ -244,7 +250,7 @@
             <tbody>
               {#each shape.rows as row (row.key)}
                 <tr>
-                  <th scope="row">{row.label}</th>
+                  <th scope="row" class:added={added?.includes(row.label)}>{row.label}</th>
                   {#each row.points as point, order (order)}<td>{pointText(point, spec.y)}</td
                     >{/each}
                   {#if cited}
@@ -382,6 +388,11 @@
   .values {
     max-block-size: 280px;
     overflow: auto;
+  }
+
+  th.added {
+    text-decoration: underline var(--color-accent) 2px;
+    text-underline-offset: 3px;
   }
 
   table {

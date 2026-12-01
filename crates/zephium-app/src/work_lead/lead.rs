@@ -61,6 +61,7 @@ struct LeadState {
     reply_sources: Vec<String>,
     finish_refusals: u8,
     final_records: Option<Value>,
+    extended: bool,
     title_refused: bool,
     /// Objects refused in this run, by what they are, and how often.
     refused: std::collections::BTreeMap<String, u8>,
@@ -89,6 +90,7 @@ pub(crate) struct Lead<'a, B> {
     pub base_limits: WorkExecutionLimits,
     /// No run of this work has named it yet: finish gives it a title.
     pub name_work: bool,
+    pub result_id: Option<WorkArtifactId>,
     pub slots: tokio::sync::Semaphore,
     state: Mutex<LeadState>,
 }
@@ -161,6 +163,7 @@ where
             memory,
             base_limits: run.limits(),
             name_work: false,
+            result_id: None,
             slots: tokio::sync::Semaphore::new(parts::PARALLEL_PARTS),
             state: Mutex::new(LeadState::default()),
         }
@@ -995,6 +998,14 @@ where
         }
         let canvas = objects::canvas(&projection, execution);
         let title = args.get("title").and_then(Value::as_str).unwrap_or("");
+        if !helper && part.is_none() {
+            if let Some(id) = self.result_id {
+                if objects::newest(&canvas, id).is_some_and(|o| o.artifact.data.kind_name() == kind)
+                {
+                    return self.revise(&with_id(args, id)).await;
+                }
+            }
+        }
         if helper {
             if let Some(placed) = canvas
                 .iter()
@@ -1223,8 +1234,34 @@ where
             })
             .unwrap_or(&target.artifact.title)
             .to_owned();
-        let data = args.get("data").cloned().unwrap_or(Value::Null);
-        let sources = strings(args.get("sources"));
+        let mut data = args.get("data").cloned().unwrap_or(Value::Null);
+        let mut sources = strings(args.get("sources"));
+        if data.get("append").is_some() {
+            let Some(field) = super::continuation::members(&target.artifact.data) else {
+                return ("This kind cannot append members.".into(), true);
+            };
+            let Some(additions) = data
+                .as_object_mut()
+                .filter(|map| map.len() == 1)
+                .and_then(|map| map.get_mut("append"))
+                .and_then(Value::as_array_mut)
+                .filter(|a| !a.is_empty())
+            else {
+                return (
+                    "data.append must be a nonempty array and the only field in data.".into(),
+                    true,
+                );
+            };
+            let (mut original, mut original_sources) =
+                objects::source_data(self.run, &target.artifact);
+            let Some(items) = original[field].as_array_mut() else {
+                return ("The original members could not be read.".into(), true);
+            };
+            items.append(additions);
+            original_sources.append(&mut sources);
+            sources = original_sources;
+            data = original;
+        }
         let inherited = objects::revised_evidence(&canvas, &target);
         let mut proposed = match objects::propose(
             self.run, &canvas, kind, &title, data, &sources, &inherited, lenient,
@@ -1239,6 +1276,29 @@ where
                 self.run.profile,
                 self.run.probe.work(),
             );
+        }
+        let extending = self
+            .result_id
+            .and_then(|id| objects::newest(&canvas, id))
+            .is_some_and(|object| object.artifact.id == target.artifact.id);
+        if extending {
+            if id != target.artifact.id {
+                return (
+                    "This result was revised. Read its current version before adding to it.".into(),
+                    true,
+                );
+            }
+            if target.artifact.data == proposed.data
+                && target.artifact.evidence == proposed.evidence
+            {
+                return ("This revision has no changes. Update the result with what the follow-up established.".into(), true);
+            }
+            if super::continuation::additive(&self.objective)
+                && (!super::continuation::extends(&target.artifact.data, &proposed.data)
+                    || !super::continuation::keeps_sources(&target.artifact, &proposed))
+            {
+                return ("Keep the existing fields, values and their source keys. Add a distinct sourced row, column or section to the same result.".into(), true);
+            }
         }
         if let Err(fault) = objects::honest(
             &proposed.data,
@@ -1255,6 +1315,9 @@ where
         let part = target.in_this_run.then_some(target.artifact.part).flatten();
         match objects::publish(self.run, proposed, part, Some(target.artifact.id)).await {
             Ok(new) => {
+                if extending {
+                    self.state().extended = true;
+                }
                 self.placed(&key);
                 if kind == "reply" {
                     self.state().reply = Some(new);
@@ -1397,6 +1460,16 @@ where
         (skill.body.clone(), false)
     }
 
+    async fn missing_result(&self) -> Option<&'static str> {
+        if self.result_id.is_some() && !self.state().extended {
+            return Some("The previous result still needs its requested addition. Call revise on that result, then finish.");
+        }
+        let Ok(run) = self.run.execution().await else {
+            return Some("The published result could not be checked.");
+        };
+        super::continuation::depth_fault(&run)
+    }
+
     async fn finish(&self, args: &Value) -> (String, bool) {
         if let Err((message, reason)) = self.check_finish_records(args) {
             return self.refuse("finish records", reason, message);
@@ -1418,14 +1491,6 @@ where
         } else {
             None
         };
-        if self.state().reply.is_none() {
-            if let Some(request) = finish_reply_args(args) {
-                let result = self.create(&request, None, false).await;
-                if result.1 {
-                    return result;
-                }
-            }
-        }
         if let Some(records) = args.get("records") {
             let layout = args
                 .get("layout")
@@ -1443,6 +1508,17 @@ where
                     let result = self.create(&request, None, false).await;
                     if result.1 { return result; }
                     self.state().final_records = Some(request);
+                }
+            }
+        }
+        if let Some(reason) = self.missing_result().await {
+            return (reason.into(), true);
+        }
+        if self.state().reply.is_none() {
+            if let Some(request) = finish_reply_args(args) {
+                let result = self.create(&request, None, false).await;
+                if result.1 {
+                    return result;
                 }
             }
         }
@@ -1737,7 +1813,7 @@ where
                 .iter()
                 .any(|o| o.in_this_run && o.artifact.data.kind_name() != "reply")
         });
-        if found_nothing {
+        if found_nothing && self.result_id.is_none() {
             let proposed = {
                 let records = self.run.records.lock().unwrap_or_else(|e| e.into_inner());
                 records
@@ -1767,6 +1843,7 @@ where
             .find(|e| e.id == execution)
             .map(|e| e.parts.clone())
             .unwrap_or_default();
+        let missing = self.missing_result().await;
         let reply_stood = self.state().reply.is_some();
         if !reply_stood {
             let (headline, text) = closing(&placed, &parts, stall);
@@ -1799,7 +1876,9 @@ where
             None,
         );
         step.note = Some(
-            if stall == Stall::Budget {
+            if missing.is_some() {
+                "The requested result could not be completed."
+            } else if stall == Stall::Budget {
                 "This run reached its budget."
             } else if stall == Stall::OutputLimit && reply_stood {
                 "The reply is ready; further details could not be completed."
@@ -1811,7 +1890,11 @@ where
             .into(),
         );
         self.run.begin(step, vec![]).await?;
-        Ok(WorkAttemptStatus::Succeeded)
+        Ok(if missing.is_some() {
+            WorkAttemptStatus::Failed
+        } else {
+            WorkAttemptStatus::Succeeded
+        })
     }
 }
 

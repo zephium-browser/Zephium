@@ -33,7 +33,7 @@
 <section class="plot" bind:this={root} aria-label={object.title}>
   {#if object.title}<Title text={object.title} />{/if}
   <div class="figure">
-    {#if near && Drawn}<Drawn title={object.title ?? ""} {spec} />{/if}
+    {#if near && Drawn}<Drawn title={object.title ?? ""} {spec} added={object.addedSections} />{/if}
   </div>
 </section>
 

@@ -68,6 +68,7 @@ pub(crate) fn canvas(
     current: WorkExecutionId,
 ) -> Vec<CanvasObject> {
     let mut objects = Vec::new();
+    let mut superseded = std::collections::BTreeSet::new();
     for execution in &projection.executions {
         for step in &execution.steps {
             if !matches!(step.kind, WorkStepKindV1::Publish) {
@@ -75,6 +76,23 @@ pub(crate) fn canvas(
             }
             for id in &step.artifacts {
                 if let Some(artifact) = execution.artifacts.iter().find(|a| a.id == *id) {
+                    superseded.extend(artifact.revises);
+                    let edit = execution
+                        .user_artifacts
+                        .iter()
+                        .find(|edit| edit.artifact == *id);
+                    if edit
+                        .is_some_and(|edit| edit.decision == Some(WorkArtifactDecision::Rejected))
+                    {
+                        continue;
+                    }
+                    let mut artifact = artifact.clone();
+                    if let Some((data, evidence)) = edit.and_then(|edit| {
+                        edit.edited_data.as_ref().map(|data| (data, &edit.evidence))
+                    }) {
+                        artifact.data.clone_from(data);
+                        artifact.evidence.clone_from(evidence);
+                    }
                     let part_title = artifact.part.and_then(|part| {
                         execution
                             .parts
@@ -83,7 +101,7 @@ pub(crate) fn canvas(
                             .map(|p| p.title.clone())
                     });
                     objects.push(CanvasObject {
-                        artifact: artifact.clone(),
+                        artifact,
                         current: true,
                         in_this_run: execution.id == current,
                         part_title,
@@ -92,9 +110,8 @@ pub(crate) fn canvas(
             }
         }
     }
-    let revised: Vec<WorkArtifactId> = objects.iter().filter_map(|o| o.artifact.revises).collect();
     for object in &mut objects {
-        object.current = !revised.contains(&object.artifact.id);
+        object.current = !superseded.contains(&object.artifact.id);
     }
     objects
 }
@@ -111,7 +128,7 @@ pub(crate) fn newest(objects: &[CanvasObject], id: WorkArtifactId) -> Option<&Ca
             None => break,
         }
     }
-    Some(at)
+    at.current.then_some(at)
 }
 
 /// A canvas draft as the person last left it, labelled for a page task to
@@ -216,6 +233,26 @@ pub(crate) fn view(objects: &[CanvasObject]) -> String {
     out
 }
 
+pub(super) fn source_data(run: &LeadRun, artifact: &WorkArtifactV1) -> (Value, Vec<String>) {
+    let keys: Vec<String> = artifact
+        .evidence
+        .iter()
+        .map(|link| run.cite(link.clone(), "", None))
+        .collect();
+    let mut data = serde_json::to_value(&artifact.data).unwrap_or(Value::Null);
+    strip_native_media(&mut data);
+    items_mut(&mut data, |item| {
+        for field in ["source", "record_source"] {
+            if let Some(index) = item.get(field).and_then(Value::as_u64) {
+                if let Some(key) = keys.get(index as usize) {
+                    item.insert(field.into(), Value::String(key.clone()));
+                }
+            }
+        }
+    });
+    (data, keys)
+}
+
 /// Full data of the named objects, their items' sources given as keys.
 pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> String {
     let mut out = Vec::new();
@@ -228,22 +265,7 @@ pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> S
             continue;
         };
         let artifact = &found.artifact;
-        let keys: Vec<String> = artifact
-            .evidence
-            .iter()
-            .map(|link| run.cite(link.clone(), "", None))
-            .collect();
-        let mut data = serde_json::to_value(&artifact.data).unwrap_or(Value::Null);
-        strip_native_media(&mut data);
-        items_mut(&mut data, |item| {
-            for field in ["source", "record_source"] {
-                if let Some(index) = item.get(field).and_then(Value::as_u64) {
-                    if let Some(key) = keys.get(index as usize) {
-                        item.insert(field.into(), Value::String(key.clone()));
-                    }
-                }
-            }
-        });
+        let (data, keys) = source_data(run, artifact);
         let mut record = serde_json::json!({
             "id": artifact.id.to_string(),
             "title": artifact.title,
@@ -256,9 +278,21 @@ pub(crate) fn read(run: &LeadRun, objects: &[CanvasObject], ids: &[String]) -> S
                 record["newer_version"] = Value::String(newer.artifact.id.to_string());
             }
         }
-        let size = record.to_string().len();
+        let mut size = record.to_string().len();
+        if ids.len() == 1 && size > MAX_READ_BYTES {
+            let field = super::continuation::members(&artifact.data);
+            if let Some(items) = field.and_then(|key| record["data"][key].as_array_mut()) {
+                let total = items.len();
+                items.truncate(1);
+                record["total_members"] = total.into();
+                record["excerpt"] = "First member shown. Use revise with data.append to add members while retaining all originals.".into();
+                size = record.to_string().len();
+            }
+        }
         if bytes + size > MAX_READ_BYTES {
-            out.push(serde_json::json!({"id": id, "error": "too large to return with the others; read it alone"}));
+            out.push(
+                serde_json::json!({"id": id, "error": "object data exceeds this read budget"}),
+            );
             continue;
         }
         bytes += size;

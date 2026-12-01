@@ -55,7 +55,9 @@
             >
               <span class="face obverse" aria-hidden={turned.has(index)}>
                 <span class="number">{index + 1}</span>
-                <span class="question">{item.title}</span>
+                <span class="question" class:added={object.addedSections?.includes(item.title)}
+                  >{item.title}</span
+                >
                 {#if item.detail}<span class="hint">{m.work_list_show_answer()}</span>{/if}
               </span>
               <span class="face reverse" aria-hidden={!turned.has(index)}>
@@ -81,7 +83,7 @@
             {:else}<span class="lead" aria-hidden="true"></span>{/if}
             <div class="body">
               <div class="line">
-                <h4>{item.title}</h4>
+                <h4 class:added={object.addedSections?.includes(item.title)}>{item.title}</h4>
                 {#if item.priority === "high" || item.due}<span class="when">
                     {#if item.priority === "high"}<span class="priority">{m.work_list_high()}</span
                       >{/if}{#if item.due}<span class="due">{item.due}</span>{/if}
@@ -371,5 +373,12 @@
 
   footer {
     padding-inline-start: 34px;
+  }
+
+  .added {
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
   }
 </style>
