@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { MomentView, ThreadView } from "$shared/ipc/bindings";
 import { overlaps } from "$shared/canvas";
-import { threads, type HomeModel } from "$domain/home";
-import { spine, trailStop, type SpineView } from "../lib/spine";
+import { loadMaps, threads, type HomeModel, type MapSearch } from "$domain/home";
+import { wireSearch } from "$shared/testing/home-wire";
+import { mapSearchWire, TIDES } from "$shared/testing/map-wire";
+import { FOLLOW, spine, trailStop, type SpineView } from "../lib/spine";
 import type { HomeNode } from "../lib/layout";
+import { mapKeys } from "../lib/map/keys";
+import { mapLayout } from "../lib/map/layout";
 import * as fixture from "./fixtures";
+
+const maps = await loadMaps();
+maps.start();
 
 /** One native thread holding these moments, each following the one before from its node. */
 function joined(ids: readonly string[]) {
@@ -197,4 +204,66 @@ describe("the desk's time spine", () => {
       [["q-payments", null]],
     ]);
   });
+});
+
+describe("a desk reopened on a thread of a map and its follow-up", () => {
+  const map = {
+    lay: (search: MapSearch) => {
+      const laid = mapLayout(search, { trunk: 0 }, new Set());
+      return { laid, keys: mapKeys(laid) };
+    },
+  };
+  const apple = mapSearchWire({
+    id: "q-apple",
+    text: "apple",
+    list: TIDES,
+    at: fixture.NOW - 2 * 3_600_000,
+  });
+  const followUps = {
+    results: wireSearch({
+      id: "q-zephium",
+      text: "zephium",
+      kind: "other",
+      engine: "duckduckgo",
+      at: fixture.NOW - 3_600_000,
+    }),
+    reading: mapSearchWire({
+      id: "q-zephium",
+      text: "zephium",
+      reading: true,
+      live: true,
+      at: fixture.NOW - 3_600_000,
+    }),
+  };
+  const reopened = (follow: keyof typeof followUps, view: Partial<SpineView>) =>
+    desk(
+      fixture.home([followUps[follow], apple]),
+      { map, ...view },
+      joined(["q-apple", "q-zephium"]),
+    ).laid;
+  const node = (laid: ReturnType<typeof reopened>, id: string) =>
+    laid.nodes.find((one) => one.id === id);
+
+  for (const follow of ["results", "reading"] as const)
+    it(`grows the ${follow} follow-up FOLLOW right of what the map before it draws`, () => {
+      const open = reopened(follow, {});
+      const drawn = node(open, "m:q-apple");
+      expect(drawn?.kind).toBe("map");
+      if (drawn?.kind !== "map") return;
+      const { content } = drawn.laid;
+      const edge = drawn.box.x + content.x + content.width;
+      expect(open.lanes["q-zephium"]!.head.x - edge).toBe(FOLLOW);
+    });
+
+  for (const follow of ["results", "reading"] as const)
+    it(`stands a map its host folded as its chip, the ${follow} follow-up FOLLOW right of it`, () => {
+      const laid = reopened(follow, { folded: (search) => search === "q-apple" });
+      expect(node(laid, "m:q-apple")).toBeUndefined();
+      const chip = node(laid, "c:q-apple");
+      expect(chip?.kind).toBe("chip");
+      const head = laid.lanes["q-zephium"]!.head;
+      expect(head.x - (chip!.box.x + chip!.box.width)).toBe(FOLLOW);
+      const line = node(laid, "f:q-zephium")!.box;
+      expect(line.width).toBe(FOLLOW);
+    });
 });

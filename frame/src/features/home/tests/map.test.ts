@@ -452,6 +452,25 @@ it("removing a map drops its fold, expansion and layout state without changing i
   expect(births.of(loaded).trunk).toBe(0);
 });
 
+it("folds a reopened desk's old maps, but never one kept open with the thread in front", () => {
+  const long = Date.now() - FOLD_AFTER_MS * 4;
+  const older = map(TIDES, { id: "q-kept-older", at: long });
+  const newer = map(SHOPPING, { id: "q-kept-newer", at: long + 1000 });
+  const host = new MapHost({
+    entries: () => [newer, older],
+    intent: () => {},
+    canAsk: () => false,
+    domain,
+  });
+  const started = (entry: { id: string }) => (entry.id === older.id ? long : long + 1000);
+  host.sweep(started, null, (search) => search === older.id);
+  expect(host.folding.has(older.id)).toBe(false);
+  expect(host.folding.has(newer.id)).toBe(true);
+  host.sweep(started, null);
+  expect(host.folding.has(older.id)).toBe(true);
+  host.dispose();
+});
+
 it("W on a destination watches it; with a modifier or off a destination it does nothing", () => {
   const watch = vi.fn();
   const where = {

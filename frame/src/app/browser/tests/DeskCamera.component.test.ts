@@ -2,14 +2,20 @@ import "$styles/global.css";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
-import type { commands, HomeDeskV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
+import type {
+  commands,
+  HomeDeskV1,
+  MomentView,
+  ThreadView,
+  WorkEnvironmentSnapshot,
+} from "$shared/ipc/bindings";
 import { favicons } from "$domain/favicons";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, spaceFixture, tabFixture } from "$shared/testing/fixtures";
 import { mapSearchWire, TIDES, dest } from "$shared/testing/map-wire";
 import type { TabView } from "$shared/ipc/bindings";
 import { picturedWire } from "$shared/testing/home-pictures";
-import type { Wire } from "$shared/testing/home-wire";
+import { wireSearch, type Wire } from "$shared/testing/home-wire";
 import Shell from "../Shell.svelte";
 import { disposeDeskShell, initDeskShell, projectDesk } from "./desk-workspace-fixtures";
 import { mockDeskEnvironment } from "./desk-workspace-mocks";
@@ -19,6 +25,7 @@ const space = "space-a";
 const native = vi.hoisted(() => ({
   home: null as HomeDeskV1 | null,
   searches: [] as Wire[],
+  threads: null as ThreadView[] | null,
   call: null as null | ((...args: never[]) => unknown),
 }));
 
@@ -29,6 +36,19 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockDeskBindings({
     chromeModal: async () => {},
     homeSnapshot: async () => ({ ...snapshot(native.searches), desk: native.home }),
+    deskCall: (async (intent: { kind: string; desk?: string }) =>
+      intent.kind === "desk_threads" && native.threads
+        ? {
+            kind: "threads",
+            view: {
+              profile: "profile-a",
+              desk: intent.desk,
+              threads: native.threads,
+              next: null,
+              pin_limit: 8,
+            },
+          }
+        : { kind: "listed", desks: [], next: null, selected: null, held: 0 }) as never,
     workCall: (async (...args: never[]) => native.call!(...args)) as never,
     workPaneShow: async () => ({ accepted: true, operation_id: null }),
     workPaneSetRect: async () => {},
@@ -41,6 +61,7 @@ afterEach(() => {
   favicons.dispose();
   native.home = null;
   native.searches = [];
+  native.threads = null;
 });
 
 const desk: WorkEnvironmentSnapshot = {
@@ -492,5 +513,146 @@ test("the engine's page well opening under a camera the person moved leaves it t
   projectDesk(++projected, desk.id, profile, space, [results]);
   await expect.poll(() => document.querySelector(".work-canvas .hole")).not.toBeNull();
   await watch(left, 2000);
+  screen.unmount();
+}, 60_000);
+
+/** One native thread of searches, each after the first asked from the one before it. */
+function thread(id: string, moments: readonly { id: string; text: string; at: number }[]) {
+  const views = moments.map((one, index): MomentView => ({
+    id: one.id,
+    kind: "search",
+    query: one.text,
+    engine: null,
+    agent: null,
+    at: one.at,
+    map_ref: null,
+    result_ref: null,
+    source_moment: index ? moments[index - 1]!.id : null,
+    pages: [],
+    contacted_hosts: 0,
+  }));
+  return {
+    id: id as ThreadView["id"],
+    title: moments[0]!.text,
+    created: moments[0]!.at,
+    updated: moments.at(-1)!.at,
+    moments: views.toReversed(),
+  };
+}
+
+test("a desk reopened hours later opens on its map and the follow-up beside it, both whole", async () => {
+  await page.viewport(1280, 803);
+  const hour = 60 * minute;
+  const asked = { notion: Date.now() - 5 * hour, apple: Date.now() - 3 * hour };
+  const zephium = asked.apple + 4 * minute;
+  native.threads = [
+    thread("t-notion", [{ id: "q-notion", text: "notion", at: asked.notion }]),
+    thread("t-apple", [
+      { id: "q-apple", text: "apple", at: asked.apple },
+      { id: "q-zephium", text: "zephium", at: zephium },
+    ]),
+  ];
+  const screen = await openDesk(
+    [
+      wireSearch({
+        id: "q-zephium",
+        text: "zephium",
+        kind: "other",
+        engine: "duckduckgo",
+        at: zephium,
+      }),
+      mapSearchWire({ id: "q-apple", text: "apple", list: TIDES, at: asked.apple }),
+      mapSearchWire({
+        id: "q-notion",
+        text: "notion",
+        at: asked.notion,
+        list: [dest("n0", 0), dest("n1", 1)],
+      }),
+    ],
+    4,
+  );
+  const map = () =>
+    document.querySelector<HTMLElement>('.work-canvas [aria-label="Map for apple"]');
+  await expect.poll(() => map()?.querySelectorAll(".map-piece").length ?? 0).toBeGreaterThan(4);
+  const pieces = () => [...map()!.querySelectorAll<HTMLElement>(".map-piece")];
+  await expect
+    .poll(() => pieces().every((piece) => Number(getComputedStyle(piece).opacity) > 0.99))
+    .toBe(true);
+  expect(
+    document.querySelector('.work-canvas [data-canvas-stop="s:q-apple"][aria-expanded]'),
+  ).toBeNull();
+
+  const { zoom } = view();
+  expect(zoom).toBeGreaterThanOrEqual(0.6);
+  const rect = (element: Element) => element.getBoundingClientRect();
+  const drawn = Math.max(...pieces().map((piece) => rect(piece).right));
+  const follow = rect(document.querySelector('[data-canvas-stop="s:q-zephium"]')!);
+  expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
+
+  const card = rect(document.querySelector('[data-canvas-stop="tr:t-apple"]')!);
+  const root = rect(document.querySelector('[data-canvas-stop="s:q-apple"]')!);
+  const moment = {
+    left: Math.min(root.left, ...pieces().map((piece) => rect(piece).left)),
+    right: rect(document.querySelector('[data-canvas-stop="r:q-zephium"]')!).right,
+    top: Math.min(root.top, ...pieces().map((piece) => rect(piece).top), follow.top),
+    bottom: Math.max(root.bottom, ...pieces().map((piece) => rect(piece).bottom), follow.bottom),
+  };
+  const box = canvas().getBoundingClientRect();
+  for (const seen of [moment, card]) {
+    expect(seen.left).toBeGreaterThanOrEqual(box.left);
+    expect(seen.right).toBeLessThanOrEqual(box.right);
+    expect(seen.top).toBeGreaterThanOrEqual(box.top);
+    expect(seen.bottom).toBeLessThanOrEqual(box.bottom);
+  }
+  expect(Math.abs(moment.left - box.left - (box.right - moment.right))).toBeLessThan(2);
+  screen.unmount();
+}, 60_000);
+
+test("a follow-up native joins to a map's thread leaves that map whole, the follow-up beside it", async () => {
+  await page.viewport(1280, 803);
+  const asked = Date.now() - 20 * minute;
+  const apple = mapSearchWire({ id: "q-apple", text: "apple", list: TIDES, at: asked });
+  const notion = mapSearchWire({
+    id: "q-notion",
+    text: "notion",
+    at: asked - 60 * minute,
+    list: [dest("n0", 0), dest("n1", 1)],
+  });
+  const first = { id: "q-apple", text: "apple", at: asked };
+  native.threads = [
+    thread("t-notion", [{ id: "q-notion", text: "notion", at: asked - 60 * minute }]),
+    thread("t-apple", [first]),
+  ];
+  const screen = await openDesk([apple, notion], 4);
+  const map = () =>
+    document.querySelector<HTMLElement>('.work-canvas [aria-label="Map for apple"]');
+  await expect.poll(() => map()?.querySelectorAll(".map-piece").length ?? 0).toBeGreaterThan(4);
+
+  const at = Date.now();
+  native.threads = [
+    native.threads[0]!,
+    thread("t-apple", [first, { id: "q-zephium", text: "zephium", at }]),
+  ];
+  hold([
+    wireSearch({ id: "q-zephium", text: "zephium", kind: "other", engine: "duckduckgo", at }),
+    apple,
+    notion,
+  ]);
+  emitNativeEvent("homeChanged", { profile, space });
+  await expect
+    .poll(() => document.querySelector('[data-canvas-stop="s:q-zephium"]'), { timeout: 10_000 })
+    .not.toBeNull();
+  await settle(2500);
+  const pieces = () => [...(map()?.querySelectorAll<HTMLElement>(".map-piece") ?? [])];
+  expect(pieces().length).toBeGreaterThan(4);
+  await expect
+    .poll(() => pieces().every((piece) => Number(getComputedStyle(piece).opacity) > 0.99))
+    .toBe(true);
+  const { zoom } = view();
+  const drawn = Math.max(...pieces().map((piece) => piece.getBoundingClientRect().right));
+  const follow = document
+    .querySelector('[data-canvas-stop="s:q-zephium"]')!
+    .getBoundingClientRect();
+  expect(Math.abs(follow.left - drawn - 96 * zoom)).toBeLessThan(3);
   screen.unmount();
 }, 60_000);

@@ -116,6 +116,17 @@ pub(super) fn encode(folded: &Folded, targets: &Targets) -> Option<DeskSearchBod
     None
 }
 
+/// The body a map is saved with as it is asked, before it has read anything.
+pub(super) fn asked(body: &DeskSearchBody) -> bool {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Asked {
+        v: u8,
+        pending: bool,
+    }
+    serde_json::from_str::<Asked>(body.as_str()).is_ok_and(|asked| asked.v == 1 && asked.pending)
+}
+
 pub(super) fn decode(body: &DeskSearchBody) -> Option<(Folded, Targets)> {
     let Body {
         v,

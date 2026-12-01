@@ -836,6 +836,63 @@ fn the_host_holds_a_map_while_it_keeps_its_driver() {
     assert!(!port.holds(MapId(1)));
 }
 
+#[test]
+fn a_map_cut_off_by_a_quit_restores_ended_unanswered_and_claims_nothing_unread() {
+    use zephium_app::home::ResultsState;
+    use zephium_core::work::desk::DeskSearchBody;
+    let host = idle_host();
+    let port = HostPort(host.clone());
+    let restore = |map: u64, body: &str| {
+        port.restore(MapRestore {
+            map: MapId(map),
+            search: SearchId(map),
+            window: 1,
+            profile: ProfileId::generate(),
+            body: &DeskSearchBody::new(body.into()).unwrap(),
+        })
+    };
+    // Asked, then quit before anything was read; and read in part, then quit before it ended.
+    let partial = serde_json::json!({"v": 2, "changes": [first_layer(0, 0)], "targets": []});
+    assert!(restore(1, r#"{"v":1,"pending":true}"#));
+    assert!(restore(2, &partial.to_string()));
+    for map in [MapId(1), MapId(2)] {
+        assert!(!port.holds(map), "nothing reads on after a restore");
+        assert!(matches!(port.results_state(map), ResultsState::Failed));
+        let view = host.view(map).unwrap();
+        assert!(!view.live);
+        assert!(matches!(
+            view.changes.last(),
+            Some(MapChange::End {
+                outcome: wire::MapOutcome::Failed {
+                    failure: wire::MapFailure::Unavailable
+                },
+                ..
+            })
+        ));
+    }
+    assert_eq!(host.view(MapId(1)).unwrap().changes.len(), 1);
+    assert!(matches!(
+        host.view(MapId(2)).unwrap().changes.as_slice(),
+        [MapChange::FirstLayer { .. }, MapChange::End { .. }]
+    ));
+    // A search that was never a map, or a body that cannot be trusted, restores no map.
+    let ended = r#"{"type":"end","seq":0,"outcome":{"kind":"done"},"elapsed_ms":1}"#;
+    for (map, body) in (3..).zip([
+        r#"{"v":1}"#.to_owned(),
+        r#"{"v":1,"pending":false}"#.to_owned(),
+        r#"{"v":2,"pending":true}"#.to_owned(),
+        r#"{"v":1,"pending":true,"changes":[]}"#.to_owned(),
+        r#"{"v":1,"failed":true}"#.to_owned(),
+        r#"{"v":2,"changes":[{"type":"first_layer","seq":0}],"targets":[]}"#.to_owned(),
+        format!(r#"{{"v":2,"changes":[{ended},{ended}],"targets":[]}}"#),
+    ]) {
+        assert!(!restore(map, &body), "{body}");
+        assert!(host.view(MapId(map)).is_none());
+    }
+    // A body cut short is not one the store keeps.
+    assert!(DeskSearchBody::new(r#"{"v":2,"changes":[{"type":"first_la"#.into()).is_err());
+}
+
 const ACME_RESULTS: &str =
     "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article></main>";
 const ACME_NAV: &str =
