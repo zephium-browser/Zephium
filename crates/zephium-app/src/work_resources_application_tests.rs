@@ -254,6 +254,7 @@ struct GatedStore {
     // Answers the first CAS to this disposition Uncertain without writing it.
     refuse_once: AtomicU8,
     prove_admission_refusal: AtomicBool,
+    hold_admission_refusal: AtomicBool,
     pending_artifact: Arc<Mutex<Option<HeldArtifact>>>,
     refuse_artifact_read: AtomicBool,
     wakes: Arc<AtomicUsize>,
@@ -306,6 +307,15 @@ impl AgentWorkJournalPort for GatedStore {
             let disposition = mutation.next().disposition() as u8;
             if mutation.expected().is_none() && self.prove_admission_refusal.load(Ordering::Acquire)
             {
+                if self.hold_admission_refusal.load(Ordering::Acquire) {
+                    assert!(self
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .replace((Err(AgentWorkJournalError::PreAdmissionRefused), completion))
+                        .is_none());
+                    return Ok(());
+                }
                 if self.hold.load(Ordering::Acquire) == disposition {
                     // Fault injection: a callback arrives despite dispatch refusing it.
                     assert!(self
@@ -425,6 +435,7 @@ fn coordinator_with_storage(
         resent: Arc::new(Mutex::new(Vec::new())),
         refuse_once: AtomicU8::new(0),
         prove_admission_refusal: AtomicBool::new(false),
+        hold_admission_refusal: AtomicBool::new(false),
         pending_artifact: Arc::new(Mutex::new(None)),
         refuse_artifact_read: AtomicBool::new(false),
         wakes: Arc::new(AtomicUsize::new(0)),
@@ -2225,6 +2236,75 @@ fn late_admission_ack_after_proven_refusal_cannot_reopen_the_page() {
     assert!(!work.reconcile());
     assert_eq!(native.destructions.load(Ordering::Acquire), 1);
     assert_eq!(native.reads.load(Ordering::Acquire), 0);
+    for server in servers.lock().unwrap().drain(..) {
+        assert_eq!(server.join().unwrap(), 0);
+    }
+}
+
+#[test]
+fn stopped_tentative_admission_with_proven_refusal_keeps_group_healthy() {
+    if child("stopped_tentative_admission_with_proven_refusal_keeps_group_healthy") {
+        return;
+    }
+    let _serial = crate::WORK_RUNTIME_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let (first, _, store) = coordinator(directory.path());
+    let mut first = Some(first);
+    let servers = Servers::default();
+    for stop in [AgentWorkFailure::Deadline, AgentWorkFailure::Cancelled] {
+        let mut work = first.take().unwrap_or_else(|| peer_coordinator(&store).0);
+        let group = RetainedWorkGroup::try_new(WorkId::generate(), 2).unwrap();
+        work.set_runtime_group(group.clone());
+        poll_until(&mut work, RetainedWork::ready);
+        store.prove_admission_refusal.store(true, Ordering::Release);
+        store.hold_admission_refusal.store(true, Ordering::Release);
+        assert!(work
+            .submit(
+                request(ContextRunId::generate(), vec![], servers.clone()),
+                now()
+            )
+            .is_ok());
+        poll_until(&mut work, |_| store.pending.lock().unwrap().is_some());
+        assert_eq!(work.phase(), AdmissionPhase::Admitting);
+        if stop == AgentWorkFailure::Deadline {
+            work.poll(AgentPolicyInstant::from_millis(600_003));
+        } else {
+            work.cancel();
+        }
+        assert_eq!(work.failures(), (Some(stop), None));
+        assert!(
+            !group.is_failed(),
+            "admission is still pending after {stop:?}"
+        );
+        store.release(0);
+        audit_grouped(&mut work, true);
+        assert_eq!(work.failures(), (Some(stop), None));
+        assert!(work.record().is_none());
+        assert!(
+            !group.is_failed(),
+            "group failed after {stop:?} and refusal"
+        );
+
+        store
+            .prove_admission_refusal
+            .store(false, Ordering::Release);
+        let (mut next, _) = peer_coordinator(&store);
+        next.set_runtime_group(group.clone());
+        // Stop the successor at Running ACK so the test only needs admission.
+        fail_first_member(&mut next, &store, &group, &servers);
+        assert_eq!(
+            next.record().unwrap().disposition(),
+            AgentWorkDisposition::Admitted
+        );
+        store.release(0);
+        poll_until(&mut next, |work| {
+            work.record()
+                .is_some_and(|record| record.disposition() == AgentWorkDisposition::FailedClosed)
+        });
+        audit_grouped(&mut next, false);
+    }
     for server in servers.lock().unwrap().drain(..) {
         assert_eq!(server.join().unwrap(), 0);
     }
