@@ -67,14 +67,20 @@ pub use work::{
 
 mod about;
 mod account;
+mod agent_sessions;
 #[cfg(feature = "adblock-qa")]
 mod blocker_bench;
 mod blocker_service;
 mod browser_credentials;
 mod browser_import;
 mod content_fullscreen;
+mod control;
+mod control_install;
 mod data_export;
 mod default_browser;
+mod desk_agent;
+#[cfg(feature = "work-product")]
+mod desk_agent_projection;
 mod diagnostic_report;
 mod diagnostics;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -86,6 +92,7 @@ mod focus_alerts;
 mod haptics;
 mod help;
 mod history_menu;
+mod home;
 mod intro_sound;
 mod keymap;
 mod launcher_trigger;
@@ -117,6 +124,7 @@ mod private_window;
 #[cfg(target_os = "windows")]
 mod privileged_runtime_windows;
 mod profiles;
+mod raster;
 mod recently_closed;
 mod relaunch;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -439,6 +447,7 @@ struct HardExitWatchdog {
 
 #[derive(Clone)]
 struct UiStartupGate {
+    after_onboarding: Arc<Mutex<Option<zephium_ipc::onboarding::OnboardingAfterV1>>>,
     expected_url: Arc<Mutex<tauri::Url>>,
     /// Set when this launch opened onboarding first: the window then shows
     /// onboarding, and later hands over to the browser in place.
@@ -470,6 +479,7 @@ impl UiStartupGate {
         Self {
             expected_url: Arc::new(Mutex::new(expected_url)),
             handover: None,
+            after_onboarding: Arc::new(Mutex::new(None)),
             document_loaded: Arc::new(AtomicBool::new(false)),
             frontend_ready: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(false)),
@@ -692,7 +702,11 @@ impl UiStartupGate {
     /// is hidden until the browser has initialized, under the same two facts
     /// startup requires, so neither a half-built browser nor its opaque
     /// first paint is ever shown; the window keeps only its material.
-    fn hand_over(&self, window: &WebviewWindow) -> bool {
+    fn hand_over(
+        &self,
+        window: &WebviewWindow,
+        after: Option<zephium_ipc::onboarding::OnboardingAfterV1>,
+    ) -> bool {
         let Some(handover) = &self.handover else {
             return false;
         };
@@ -705,6 +719,10 @@ impl UiStartupGate {
         {
             return false;
         }
+        *self
+            .after_onboarding
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = after;
         *self
             .expected_url
             .lock()
@@ -1168,7 +1186,9 @@ impl ShutdownCoordinator {
             let operations = work.operations.clone();
             let coordinator = self.clone();
             tauri::async_runtime::spawn(async move {
-                if !operations.shutdown().await {
+                let (work_clean, agents_clean) =
+                    tokio::join!(operations.shutdown(), agent_sessions::shutdown(&app));
+                if !work_clean || !agents_clean {
                     coordinator.terminal_failure.store(true, Ordering::Release);
                     diagnostic!("shutdown: Work operation cleanup was not proven");
                 }
@@ -1176,7 +1196,13 @@ impl ShutdownCoordinator {
             });
             return;
         }
-        self.request_after_work(app, shell, deadline);
+        let coordinator = self.clone();
+        tauri::async_runtime::spawn(async move {
+            if !agent_sessions::shutdown(&app).await {
+                coordinator.terminal_failure.store(true, Ordering::Release);
+            }
+            coordinator.request_after_work(app, shell, deadline);
+        });
     }
 
     fn request_after_work(
@@ -1532,6 +1558,14 @@ fn request_startup_failure(app: &tauri::AppHandle, error: impl std::fmt::Display
 /// A failure of the setup transaction: one that knows what the person can do
 /// about it says so, any other is classified from its text.
 fn request_setup_failure(app: &tauri::AppHandle, error: Box<dyn std::error::Error>) {
+    let error = match error.downcast::<zephium_store::StoreOpenError>() {
+        Ok(error) if matches!(*error, zephium_store::StoreOpenError::AlreadyOpen) => {
+            let problem = startup_alert::StartupProblem::from_store_open(&error);
+            return request_classified_startup_failure(app, problem, &error.to_string(), "");
+        }
+        Ok(error) => error,
+        Err(error) => error,
+    };
     match error.downcast::<startup_alert::StartupFailure>() {
         Ok(failure) => request_classified_startup_failure(
             app,
@@ -1725,6 +1759,10 @@ fn request_unrecoverable_native_failure(app: &tauri::AppHandle, reason: &str) {
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 struct WorkChanged(zephium_ipc::work::WorkChangedV1);
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
+#[tauri_specta(event_name = "zephium:desk-agents-changed")]
+struct DeskAgentsChanged(zephium_ipc::desk_agent::DeskAgentsChangedV1);
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]
 #[tauri_specta(event_name = "zephium:work-human-changed")]
@@ -1965,8 +2003,43 @@ fn record_and_deliver_operation(
 }
 
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::<tauri::Wry>::new()
+    let builder = agent_sessions::register_types(tauri_specta::Builder::<tauri::Wry>::new());
+    control::register_types(builder)
         .commands(collect_commands![
+            agent_sessions::agents_installed,
+            agent_sessions::agents_providers,
+            agent_sessions::agents_launch_options,
+            agent_sessions::agents_copy,
+            agent_sessions::agents_restart_in_folder,
+            agent_sessions::agents_recover,
+            agent_sessions::agents_attach,
+            agent_sessions::agents_pick_folder,
+            agent_sessions::agents_default_folder,
+            agent_sessions::agents_trust_folder,
+            agent_sessions::agents_sessions,
+            agent_sessions::agents_needs,
+            agent_sessions::agents_start,
+            agent_sessions::agents_send,
+            agent_sessions::agents_discover,
+            agent_sessions::agents_preview,
+            agent_sessions::agents_continue,
+            agent_sessions::agents_interrupt,
+            agent_sessions::agents_stop,
+            agent_sessions::agents_restart,
+            agent_sessions::agents_answer,
+            agent_sessions::agents_configure,
+            agent_sessions::agents_browser_access,
+            agent_sessions::agents_rename,
+            agent_sessions::agents_items,
+            agent_sessions::agents_resolve_handoff,
+            agent_sessions::agents_pairs,
+            agent_sessions::agents_pair_save,
+            agent_sessions::agents_pair_start,
+            agent_sessions::agents_pair_pause,
+            agent_sessions::agents_pair_resume,
+            agent_sessions::agents_acp_add,
+            agent_sessions::agents_acp_remove,
+            agent_sessions::agents_focus,
             work_product::work_call,
             work_product::work_save_calendar,
             work_product::work_edit_draft,
@@ -2086,9 +2159,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tabs_set_essential,
             essentials_keep,
             essentials_release,
-            profile_rename,
             onboarding_play_intro,
             onboarding_finish,
+            onboarding_after_take,
             tabs_navigate,
             tabs_reload,
             tabs_answer_page_request,
@@ -2229,6 +2302,16 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             time_call,
             zoom_call,
             focus_control,
+            control_install::control_cli_status,
+            control_install::control_cli_install,
+            control_install::control_cli_remove,
+            control::control_desk_visits,
+            control::control_settings,
+            control::control_set_cli_browser_access,
+            control::control_revoke,
+            control::control_needs,
+            control::control_answer_confirm,
+            control::control_answer_pair,
             page_find,
             browser_import::import_sources,
             browser_import::import_start,
@@ -2237,6 +2320,14 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             data_export::export_browser_data,
             history_menu::history_menu_popup,
             page_source::page_source,
+            home::home_snapshot,
+            home::desk_call,
+            desk_agent::desk_agent_call,
+            home::home_open_target,
+            home::home_open_inside,
+            home::home_open_results,
+            home::home_focus_search,
+            home::home_forget_search,
             resource_close_ready,
             tab_drop,
             divider_grab,
@@ -2248,10 +2339,14 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             mini::mini_space_menu
         ])
         .events(collect_events![
+            agent_sessions::SessionListChanged,
+            agent_sessions::SessionTilesChanged,
+            agent_sessions::SessionNeedsChanged,
             keymap::KeymapChanged,
             browser_import::ImportJobView,
             WorkEnvironmentChanged,
             WorkChanged,
+            DeskAgentsChanged,
             WorkHumanChanged,
             WorkDecisionPreferenceChanged,
             work_models::WorkModelsChanged,
@@ -2266,6 +2361,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             notes::NotesChanged,
             DownloadsChanged,
             NoteOpenRequested,
+            home::HomeMapChangedV1,
+            home::HomeChangedV1,
+            home::HomeShowV1,
             TabChanged,
             MiniChanged,
             ExtensionActionsChanged,
@@ -3282,23 +3380,6 @@ fn essentials_release(
 
 #[tauri::command]
 #[specta::specta]
-fn profile_rename(
-    caller: WebviewWindow,
-    shell: State<'_, Handle>,
-    name: String,
-) -> zephium_ipc::OperationAdmission {
-    if !authorize_onboarding(&caller, "profile_rename") || !bounded(&name, MAX_PROFILE_NAME_BYTES) {
-        return rejected_operation();
-    }
-    dispatch_operation(
-        caller.app_handle(),
-        &shell,
-        Command::RenameFocusedProfile(name),
-    )
-}
-
-#[tauri::command]
-#[specta::specta]
 fn tabs_navigate(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
@@ -3537,13 +3618,17 @@ fn trusted_web_url(url: &str) -> bool {
 fn work_pane_show(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
+    desk: String,
     target: zephium_ipc::WorkPaneTarget,
     rect: zephium_ipc::WorkPaneRect,
 ) -> zephium_ipc::OperationAdmission {
     if !authorize(&caller, CallerPolicy::Main, "work_pane_show") {
         return rejected_operation();
     }
-    let Some(rect) = work_pane_rect(rect) else {
+    let (Some(desk), Some(rect)) = (
+        zephium_core::work::WorkEnvironmentId::parse(&desk),
+        work_pane_rect(rect),
+    ) else {
         return rejected_operation();
     };
     let target = match target {
@@ -3566,7 +3651,7 @@ fn work_pane_show(
     dispatch_operation(
         caller.app_handle(),
         &shell,
-        Command::WorkPaneShow { target, rect },
+        Command::WorkPaneShow { desk, target, rect },
     )
 }
 
@@ -3592,12 +3677,16 @@ fn work_pane_set_rect(
 fn work_pane_hide(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
+    generation: u32,
 ) -> zephium_ipc::OperationAdmission {
     if !authorize(&caller, CallerPolicy::Main, "work_pane_hide") {
         return rejected_operation();
     }
-    work_product::release_human_presentations(caller.app_handle());
-    dispatch_operation(caller.app_handle(), &shell, Command::WorkPaneHide)
+    dispatch_operation(
+        caller.app_handle(),
+        &shell,
+        Command::WorkPaneHide { generation },
+    )
 }
 
 #[tauri::command]
@@ -4244,6 +4333,15 @@ fn execute_command_or(
     {
         return rejected_operation();
     }
+    if matches!(id, "desk.switch" | "desk.new" | "desk.agent.start") {
+        return if mini::focused(app).is_none()
+            && try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id)
+        {
+            accepted_ui_operation()
+        } else {
+            rejected_operation()
+        };
+    }
     if id == help::DIAGNOSTICS {
         return execute_command(app, "settings.about");
     }
@@ -4317,26 +4415,6 @@ fn execute_command_or(
             rejected_operation()
         };
     }
-    if id == "mode.work" {
-        return execute_command(app, "browser.work");
-    }
-    if id == "mode.browse" {
-        return execute_command(app, "browser.return");
-    }
-    if id == "mode.choose" {
-        use tauri::menu::{Menu, MenuItemBuilder};
-        let menu = (|| -> tauri::Result<_> {
-            let browse =
-                MenuItemBuilder::with_id("mode.browse", menu_text::label("Browse")).build(app)?;
-            let work =
-                MenuItemBuilder::with_id("mode.work", menu_text::label("Work")).build(app)?;
-            Menu::with_items(app, &[&browse, &work])
-        })();
-        return match (app.get_webview_window(MAIN_LABEL), menu) {
-            (Some(window), Ok(menu)) if window.popup_menu(&menu).is_ok() => accepted_ui_operation(),
-            _ => rejected_operation(),
-        };
-    }
     // Site protection acts on the frame's focused page state, and an
     // extension's button opens from the frame, which holds its action.
     if matches!(
@@ -4383,7 +4461,6 @@ fn execute_command_or(
     }
     if let Some(destination) = id.strip_prefix("browser.") {
         let page = match destination {
-            "work" => Some(zephium_app::BrowserPage::Work),
             "settings" => Some(zephium_app::BrowserPage::Settings),
             "extensions" => Some(zephium_app::BrowserPage::Extensions),
             "history" => Some(zephium_app::BrowserPage::History),
@@ -6094,11 +6171,15 @@ fn onboarding_first(store: &SqliteStore) -> bool {
     if blocker_bench::enabled() {
         return false;
     }
+    let forced =
+        cfg!(debug_assertions) && std::env::var("ZEPHIUM_ONBOARDING").as_deref() == Ok("1");
+    let onboarding = forced || zephium_app::onboarding_due(store);
+    zephium_app::decide_desk_intro(store, onboarding, forced);
     #[cfg(debug_assertions)]
-    if std::env::var("ZEPHIUM_ONBOARDING").as_deref() == Ok("1") {
-        return true;
+    if !onboarding && std::env::var("ZEPHIUM_DESK_INTRO").as_deref() == Ok("1") {
+        let _ = store.set_app_setting("notice.desk-intro".into(), "pending".into());
     }
-    zephium_app::onboarding_due(store)
+    onboarding
 }
 
 /// Onboarding's commands answer only the onboarding page, and only until it
@@ -6125,7 +6206,11 @@ fn onboarding_play_intro(caller: WebviewWindow, app: tauri::AppHandle) -> bool {
 /// the new tab the closing scene ends on, whatever was chosen there.
 #[tauri::command]
 #[specta::specta]
-fn onboarding_finish(caller: WebviewWindow, gate: State<'_, UiStartupGate>) -> bool {
+fn onboarding_finish(
+    caller: WebviewWindow,
+    gate: State<'_, UiStartupGate>,
+    after: Option<zephium_ipc::onboarding::OnboardingAfterV1>,
+) -> bool {
     if !authorize_onboarding(&caller, "onboarding_finish") {
         return false;
     }
@@ -6137,7 +6222,33 @@ fn onboarding_finish(caller: WebviewWindow, gate: State<'_, UiStartupGate>) -> b
     {
         diagnostic!("onboarding: finishing could not be recorded");
     }
-    gate.hand_over(&caller)
+    gate.hand_over(&caller, after)
+}
+
+#[tauri::command]
+#[specta::specta]
+fn onboarding_after_take(
+    caller: WebviewWindow,
+    gate: State<'_, UiStartupGate>,
+) -> Option<zephium_ipc::onboarding::OnboardingAfterV1> {
+    if !authorize(&caller, CallerPolicy::Main, "onboarding_after_take") {
+        return None;
+    }
+    take_onboarding_after(&gate, &caller.url().ok()?)
+}
+
+fn take_onboarding_after(
+    gate: &UiStartupGate,
+    url: &tauri::Url,
+) -> Option<zephium_ipc::onboarding::OnboardingAfterV1> {
+    let handover = gate.handover.as_ref()?;
+    if url != &handover.browser || !gate.handed_over.load(Ordering::Acquire) {
+        return None;
+    }
+    gate.after_onboarding
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
 }
 
 /// Opens the launcher on the current page's address. At rail width the field
@@ -6519,6 +6630,8 @@ fn build_menu(
         .item(&item("window.newPrivate")?)
         .item(&item("window.newMini")?)
         .item(&item("note.new")?)
+        .item(&item("desk.new")?)
+        .item(&item("desk.agent.start")?)
         .item(&item("split.choose")?)
         .separator()
         .item(&item("page.save")?)
@@ -6552,6 +6665,9 @@ fn build_menu(
         .item(&item("theme.dark")?)
         .build()?;
     let view = SubmenuBuilder::new(handle, menu_text::label("View"))
+        .item(&item("desk.switch")?)
+        .item(&item("tool.tasks")?)
+        .separator()
         .item(&item("nav.reload")?)
         .item(&item("nav.hardReload")?)
         .item(&item("nav.stop")?)
@@ -6609,7 +6725,6 @@ fn build_menu(
         .item(&item("tab.above")?)
         .separator()
         .item(&item("tool.notes")?)
-        .item(&item("tool.tasks")?)
         .item(&item("tool.time")?)
         .item(&item("tool.history")?)
         .item(&item("tool.downloads")?)
@@ -7074,6 +7189,9 @@ fn build_profile_menu(
         MenuItemBuilder::with_id("settings.account", menu_text::label("Account…")).build(handle)?;
     let first = PredefinedMenuItem::separator(handle)?;
     let new_tab = item("tab.new")?;
+    let today = item("desk.switch")?;
+    let new_task = item("desk.new")?;
+    let new_agent = item("desk.agent.start")?;
     let new_private = item("window.newPrivate")?;
     let sides = private_window::items(handle, &resolved)?;
     let split =
@@ -7090,8 +7208,16 @@ fn build_profile_menu(
     let third = PredefinedMenuItem::separator(handle)?;
     let settings = item("browser.settings")?;
     let quit = build_quit_menu_item(handle)?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        vec![&profile, &account, &first, &new_tab, &new_private];
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
+        &profile,
+        &account,
+        &first,
+        &new_tab,
+        &new_private,
+        &today,
+        &new_task,
+        &new_agent,
+    ];
     items.extend(private_window::refs(&sides));
     items.extend([
         &split as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
@@ -7111,6 +7237,9 @@ fn build_profile_menu(
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    if matches!(&event, tauri::RunEvent::Exit) {
+        control::shutdown(app);
+    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     if matches!(event, tauri::RunEvent::Exit)
         && tao::event_loop::system_termination_deadline()
@@ -7679,10 +7808,34 @@ fn finish_browser_setup(
     let emit_handle = handle.clone();
     let disposition_ledger = operation_ledger.clone();
     let emit: EmitFn = Box::new(move |projection| match projection {
-        Projection::WorkEnvironmentChanged(change) => emit_to_privileged(
+        Projection::WorkEnvironmentChanged(change) => {
+            control::event(
+                &emit_handle,
+                change.profile.clone(),
+                zephium_control::wire::Topic::Tasks,
+                "changed",
+                None,
+                None,
+                None,
+            );
+            emit_to_privileged(
+                &emit_handle,
+                MAIN_LABEL,
+                "zephium:work-environment-changed",
+                &change,
+            )
+        }
+        Projection::WorkWaiting {
+            profile,
+            work,
+            steps,
+        } => {
+            work_product::work_waiting(&emit_handle, profile, work, steps);
+        }
+        Projection::DeskAgentsChanged(change) => emit_to_privileged(
             &emit_handle,
             MAIN_LABEL,
-            "zephium:work-environment-changed",
+            "zephium:desk-agents-changed",
             &change,
         ),
         Projection::WorkChanged(change) => {
@@ -7811,7 +7964,10 @@ fn finish_browser_setup(
         ),
         Projection::Layout(layout) => {
             if let Some(keymap) = emit_handle.try_state::<keymap::Keymap>() {
-                keymap.set_work_pane_shown(&emit_handle, layout.work_pane.is_some());
+                keymap.set_work_pane_shown(
+                    &emit_handle,
+                    layout.work_pane.as_ref().is_some_and(|pane| pane.presented),
+                );
             }
             emit_to_privileged(&emit_handle, MAIN_LABEL, EVENT_LAYOUT, &layout)
         }
@@ -7865,6 +8021,7 @@ fn finish_browser_setup(
             }
         }
         Projection::Profiles(view) => {
+            control::profiles(&emit_handle, &view);
             #[cfg(feature = "adblock-qa")]
             blocker_bench::profiles(&view);
             private_window::follow(&emit_handle, &view);
@@ -7878,6 +8035,24 @@ fn finish_browser_setup(
         Projection::Mini(view) => mini::project(&emit_handle, &view),
         Projection::MiniClosed(closed) => mini::close(&emit_handle, closed),
         Projection::ExternalTabsOpened => external_links::forward_pending(&emit_handle),
+        Projection::DeskErased { profile, erasure } => {
+            media::desk_erased(&emit_handle, profile, erasure)
+        }
+        Projection::HomeChanged { profile, space } => {
+            home::emit_home_changed(&emit_handle, profile, space)
+        }
+        Projection::HomeShow {
+            search,
+            slot,
+            entry,
+        } => home::emit_home_show(
+            &emit_handle,
+            home::HomeShowV1 {
+                search,
+                slot,
+                entry,
+            },
+        ),
     });
 
     let chrome: SharedChrome = platform::imp::make_chrome(&window, dispatch.clone());
@@ -7948,6 +8123,9 @@ fn finish_browser_setup(
     });
     let cleanup_app = app.clone();
     let profile_cleanup = zephium_app::profile_cleanup::CleanupWorker::start(move |profile| {
+        if !agent_sessions::retire(&cleanup_app, profile) {
+            return false;
+        }
         #[cfg(feature = "work-product")]
         {
             let Some(connections) = zephium_app::work_connections::store::shared() else {
@@ -8022,10 +8200,9 @@ fn finish_browser_setup(
         );
         return Err(error.into());
     }
-    #[cfg(feature = "work-product")]
+    control::mount(app, store.clone(), &data_dir, &shell, engine.clone())?;
     let public_routes = {
-        let routes =
-            zephium_agentic::public_asset::RouteSource::new(tauri::async_runtime::handle().inner());
+        let routes = zephium_public_fetch::RouteSource::new(tauri::async_runtime::handle().inner());
         let reported = routes.clone();
         if !shell.dispatch(Command::AttachAppProxy(zephium_app::AppProxyAttachment(
             Arc::new(move |proxy| reported.set_app_proxy(proxy)),
@@ -8037,15 +8214,11 @@ fn finish_browser_setup(
         app.manage(routes.clone());
         routes
     };
+    if !home::install(app, &shell, public_routes.clone()) {
+        write_diagnostic(format_args!("home: the shell refused its map host"));
+    }
     #[cfg(feature = "work-product")]
-    if !work_product::install(
-        app,
-        engine.clone(),
-        store.clone(),
-        app.try_state::<work_product::WorkFrames>()
-            .map(|frames| frames.0.clone()),
-        public_routes.clone(),
-    ) {
+    if !work_product::install(app, engine.clone(), store.clone(), public_routes.clone()) {
         let error = std::io::Error::other("Work product owner is already installed");
         shutdown.request_terminal_startup_failure(
             app.clone(),
@@ -8562,9 +8735,9 @@ pub fn run() {
     // A launch that stops before setup has nowhere else to say why.
     #[cfg(all(target_os = "windows", not(feature = "webext-qa")))]
     platform::imp::open_startup_log(&context.config().identifier);
-    #[cfg(target_os = "windows")]
-    if zephium_credentials::set_windows_identity(&context.config().identifier).is_err() {
-        diagnostic!("security: could not initialize the Windows credential namespace");
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if zephium_credentials::set_identity(&context.config().identifier).is_err() {
+        diagnostic!("security: could not initialize the credential namespace");
     }
     #[cfg(target_os = "macos")]
     let runtime_security_advisories = match platform::imp::enforce_runtime_security_floor() {
@@ -9346,6 +9519,26 @@ mod tests {
     }
 
     #[test]
+    fn desk_commands_use_the_shared_file_and_view_menus() {
+        let source = include_str!("lib.rs");
+        for (menu, ids) in [
+            ("file", ["desk.new", "desk.agent.start"]),
+            ("view", ["desk.switch", "tool.tasks"]),
+        ] {
+            let body = source
+                .split_once(&format!("let {menu} = SubmenuBuilder::new"))
+                .unwrap()
+                .1
+                .split_once(".build()?")
+                .unwrap()
+                .0;
+            for id in ids {
+                assert!(body.contains(&format!("item(\"{id}\")")));
+            }
+        }
+    }
+
+    #[test]
     fn menu_bar_hosts_pane_keys_in_view_and_lists_each_panel_once() {
         let source = include_str!("lib.rs");
         let menu = source
@@ -9595,13 +9788,32 @@ mod tests {
             .join("\n")
             + "\n";
         std::fs::write(path, normalized).expect("normalize generated bindings");
-        std::fs::write(
-            "../frame/src/shared/ipc/work-constants.ts",
-            format!(
-                "// Generated by export_typescript_bindings. Do not edit.\nexport const WORK_PLACEMENT_PIN = {} as const;\n",
-                zephium_core::work::environment::WORK_PLACEMENT_PIN
-            ),
-        ).expect("export Work constants");
+        use zephium_core::work::runtime::{routine_agent_intent, WorkRuntimeIntent};
+        let WorkRuntimeIntent::BeginAgent { grant, limits } = routine_agent_intent() else {
+            panic!("routine agent intent");
+        };
+        let constant = |name, value: serde_json::Value| {
+            let mut output = format!("export const {name} = {{\n");
+            for (key, value) in value.as_object().expect("flat Work constant") {
+                output.push_str(&format!("  {key}: {value},\n"));
+            }
+            output.push_str("} as const;\n");
+            output
+        };
+        let mut work_constants = format!(
+            "// Generated by export_typescript_bindings. Do not edit.\nexport const WORK_PLACEMENT_PIN = {} as const;\n",
+            zephium_core::work::environment::WORK_PLACEMENT_PIN
+        );
+        work_constants.push_str(&constant(
+            "ROUTINE_WORK_AGENT_GRANT",
+            serde_json::to_value(grant).expect("serialize Work grant"),
+        ));
+        work_constants.push_str(&constant(
+            "ROUTINE_WORK_AGENT_LIMITS",
+            serde_json::to_value(limits).expect("serialize Work limits"),
+        ));
+        std::fs::write("../frame/src/shared/ipc/work-constants.ts", work_constants)
+            .expect("export Work constants");
         std::fs::write(
             "../frame/src/shared/ipc/theme-presets.json",
             zephium_core::theme::presets_json(),
@@ -10419,6 +10631,42 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_intent_is_available_once_and_only_to_the_browser_document() {
+        use zephium_ipc::onboarding::{InstalledAgentV1, OnboardingAfterV1};
+        let onboarding = Url::parse("https://onboarding.invalid/onboarding.html").unwrap();
+        let browser = Url::parse("http://tauri.localhost/browser.html").unwrap();
+        let gate = super::UiStartupGate::onboarding_first(onboarding.clone(), browser.clone());
+        let intent = OnboardingAfterV1::StartAgent {
+            agent: InstalledAgentV1::ClaudeCode,
+        };
+        *gate.after_onboarding.lock().unwrap() = Some(intent);
+        assert_eq!(super::take_onboarding_after(&gate, &browser), None);
+        gate.handed_over
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(super::take_onboarding_after(&gate, &onboarding), None);
+        assert_eq!(super::take_onboarding_after(&gate, &browser), Some(intent));
+        assert_eq!(super::take_onboarding_after(&gate, &browser), None);
+    }
+
+    #[test]
+    fn passive_agent_lookup_uses_main_and_non_private_scope_before_touching_the_filesystem() {
+        let source = include_str!("agent_sessions.rs");
+        let command = source.split("fn agents_installed(").nth(1).unwrap();
+        let authorize = command
+            .find(r#"context(&caller, "agents_installed")"#)
+            .unwrap();
+        assert!(authorize < command.find("spawn_blocking").unwrap());
+        let context = source.split("fn context(").nth(1).unwrap();
+        assert!(context.contains("CallerPolicy::Main"));
+        assert!(context.contains("active(app).await?"));
+        assert!(source.contains("admission::scope(&shell).await"));
+        assert!(!super::caller_allowed(
+            super::CallerPolicy::Main,
+            super::overlay::PANEL_LABEL
+        ));
+    }
+
+    #[test]
     fn onboarding_hands_the_window_to_the_browser_without_showing_it_unready() {
         let source = include_str!("lib.rs");
         let production = source
@@ -10426,7 +10674,7 @@ mod tests {
             .next()
             .expect("desktop production source");
         let hand_over = production
-            .split("fn hand_over(&self, window: &WebviewWindow) -> bool {")
+            .split("fn hand_over(")
             .nth(1)
             .and_then(|body| body.split("fn reveal_browser").next())
             .expect("onboarding handover");
@@ -10487,7 +10735,6 @@ mod tests {
             "onboarding_finish",
             "essentials_keep",
             "essentials_release",
-            "profile_rename",
         ] {
             assert!(
                 production.contains(&format!("authorize_onboarding(&caller, \"{command}\")")),

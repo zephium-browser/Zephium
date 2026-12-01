@@ -85,7 +85,7 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
                 // Every privileged page draws these; the error boundary rides
                 // along so each page loads it without a request of its own.
                 name: "ui-core",
-                test: /[\\/]src[\\/]shared[\\/]ui[\\/](Icon|Button|FavIcon|RenderBoundary)[\\/]/u,
+                test: /[\\/]src[\\/]shared[\\/]ui[\\/](Icon|Button|FavIcon|RenderBoundary|LazyView)[\\/]/u,
                 tags: ["$initial"],
               },
               {
@@ -97,6 +97,25 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
                 // in this one chunk rather than splitting per set of pages.
                 test: /[\\/]src[\\/](?:shared[\\/](ipc[\\/]|platform\.ts|lib[\\/](?:motion\.ts|locale\.svelte\.ts)|i18n[\\/]runtime\.js)|domain[\\/](?:preferences|appearance)[\\/])|[\\/]@tauri-apps[\\/]api[\\/](?:window|dpi|image)\.js$/u,
                 tags: ["$initial"],
+              },
+              {
+                // Lazy icons follow the destinations that draw them, so one
+                // destination never loads another's chunk for an icon.
+                name: "icons-lazy",
+                test: /[\\/]@hugeicons[\\/]core-free-icons[\\/]/u,
+                entriesAware: true,
+                entriesAwareMergeThreshold: 0,
+              },
+              {
+                // The canvas and its flow library serve Work and Home; grouped
+                // by the destinations that use them, neither loads the other.
+                name: "canvas",
+                priority: 1,
+                test: /[\\/](?:@xyflow[\\/]|@svelte-put[\\/]|d3-[a-z]+[\\/])|[\\/]src[\\/]shared[\\/]canvas[\\/]/u,
+                entriesAware: true,
+                entriesAwareMergeThreshold: 0,
+                // Svelte's runtime under the flow library stays where the startup graph has it.
+                includeDependenciesRecursively: false,
               },
             ],
           },

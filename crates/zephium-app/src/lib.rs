@@ -32,7 +32,10 @@ macro_rules! contract_failure {
 pub(crate) use contract_failure;
 
 mod actor;
+pub mod agent_sessions;
 mod api;
+pub mod control;
+pub mod home;
 mod lookup;
 mod onboarding;
 pub mod profile_cleanup;
@@ -94,7 +97,7 @@ pub use api::{
     WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
-pub use onboarding::{finish_onboarding, onboarding_due};
+pub use onboarding::{decide_desk_intro, finish_onboarding, onboarding_due};
 #[cfg(feature = "work-planning")]
 pub mod work_context;
 pub use shell::{

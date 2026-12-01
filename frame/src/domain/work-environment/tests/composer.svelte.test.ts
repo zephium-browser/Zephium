@@ -229,7 +229,12 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
       const clear = vi.fn((submitted: Awaited<ReturnType<typeof composer.prepare>>) =>
         composer.clear(submitted!),
       );
-      const objective = { steer, enqueue };
+      const objective = {
+        steer,
+        enqueue,
+        projection: { work: { id: "selected-request" } },
+        start: async () => {},
+      };
       if (file === "AgentLine") {
         await handler(file, "steer", {
           session: objective,
@@ -247,11 +252,19 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
             prepareComposer: () => composer.prepare(),
             clearComposer: clear,
           },
+          aiEnabled: true,
+          agentEnabled: true,
+          snapshot: {},
+          inScope: () => true,
+          sending: false,
+          m: { work_request_failed: () => "Run refused" },
           busy: false,
           blockSaveFailed: false,
           owned: { flushAll: async () => true },
           objectiveSession: objective,
-          runningObjective: true,
+          workSession: () => objective,
+          deskStage: { focus: { kind: "task", area: "task-a" } },
+          composerObjective: "selected-request",
           contextSel: null,
           openTabs: false,
           activeExecution: true,

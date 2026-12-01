@@ -232,7 +232,7 @@ const INHERITED_EXECUTIONS: usize = 3;
 /// How long a run waits on the person's answer or decision. The wait never
 /// spends the run's deadline; past it, the run stops on the question and the
 /// next request answers it.
-const WAIT_PATIENCE: Duration = Duration::from_secs(30 * 60);
+const WAIT_PATIENCE: Duration = zephium_core::work::runtime::WORK_HUMAN_WAIT;
 const ASK_SUSPENDED: &str = "Waiting for your answer";
 const DECISION_SUSPENDED: &str = "Waiting for your decision";
 const BUDGET_SPENT: &str = "The run used its turns, steps or budget before it could finish";
@@ -1298,6 +1298,7 @@ impl Driver {
                 self.probe.record_activity(WorkActivityV1::Finishing);
                 let mut step = self.step(
                     WorkStepKindV1::Finish {
+                        budget_ended: false,
                         followups: turn.followups,
                         title: None,
                     },
@@ -2123,6 +2124,10 @@ impl Driver {
                 .iter()
                 .find(|s| s.id == id)
                 .ok_or(WorkError::NotFound)?;
+            if asked.ask_declined() {
+                self.resume(since);
+                return Ok(Err(WorkAttemptStatus::Cancelled));
+            }
             if asked.status == WorkStepStatus::Succeeded {
                 self.resume(since);
                 let WorkStepKindV1::Ask {

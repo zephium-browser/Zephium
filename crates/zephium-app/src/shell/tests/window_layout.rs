@@ -303,10 +303,12 @@ fn divider_drag_updates_ratio_and_projects_strips() {
         profile: None,
         spaces: Vec::new(),
         active_space_id: None,
+        selected_desk_id: None,
         nodes: Vec::new(),
         tabs: Vec::new(),
         active: None,
         split_group: None,
+        home: false,
     }));
     let (sink, strip_sink) = (screen.clone(), strips.clone());
     let mut shell = Shell::new(

@@ -1,5 +1,5 @@
 //! A bounded visual handoff, independent of navigation/security admission.
-//! The native cover owns no page pixels and never changes website styles.
+//! The native cover never changes website styles.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,14 +29,10 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 // shows the engine's empty white page, which reads as a flash.
 const MAX_COVER_TIME: Duration = Duration::from_millis(1200);
 const FIRST_FRAME: &str = "await new Promise(resolve => { const settle = () => requestAnimationFrame(() => resolve()); try { if (performance.getEntriesByName('first-contentful-paint').length) return settle(); const observer = new PerformanceObserver(list => { if (list.getEntriesByName('first-contentful-paint').length) { observer.disconnect(); settle(); } }); observer.observe({type: 'paint', buffered: true}); } catch (_) { requestAnimationFrame(settle); } }); return true;";
-// A restored page reloads from cache under its last frame. Hold that frame
-// until the document has parsed and painted twice, within a short bound.
-const MAX_RESTORE_COVER_TIME: Duration = Duration::from_millis(1500);
-const RESTORED_FRAME: &str = "if (document.readyState === 'loading') await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {once: true})); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); return true;";
 const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const SNAPSHOT_QUALITY: f64 = 0.7;
 
-/// The last frame of a page, JPEG-compressed at the display's resolution.
+/// The last frame of a page, JPEG-compressed and downsampled for sleeping tabs.
 /// Volatile: never written to disk or IPC, and painted only over the same
 /// page while it reloads or repaints, at the size it was taken.
 pub(crate) struct PageSnapshot {
@@ -58,12 +54,20 @@ impl PageSnapshot {
 
     /// Returns false when no completion will be delivered.
     pub(crate) fn capture(view: &wry::WebView, done: impl FnOnce(Option<Self>) + 'static) -> bool {
-        Self::capture_page(&view.webview(), done)
+        Self::capture_at(&view.webview(), true, done)
     }
 
     /// As `capture`, for a page the caller holds as its WebKit view.
     pub(crate) fn capture_page(
         page: &objc2_web_kit::WKWebView,
+        done: impl FnOnce(Option<Self>) + 'static,
+    ) -> bool {
+        Self::capture_at(page, false, done)
+    }
+
+    fn capture_at(
+        page: &objc2_web_kit::WKWebView,
+        bounded: bool,
         done: impl FnOnce(Option<Self>) + 'static,
     ) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -81,6 +85,15 @@ impl PageSnapshot {
             configuration.setRect(bounds);
             configuration.setAfterScreenUpdates(false);
         }
+        let mut capture_scale = None;
+        if bounded {
+            let scale = page.window().map_or(1.0, |w| w.backingScaleFactor());
+            let Some(width) = super::tab_preview::snapshot_width(size, scale) else {
+                return false;
+            };
+            unsafe { configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width))) };
+            capture_scale = Some(scale);
+        }
         let pending = RefCell::new(Some(done));
         let callback = block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
             let Some(done) = pending.borrow_mut().take() else {
@@ -90,7 +103,7 @@ impl PageSnapshot {
                 .then(|| {
                     objc2::exception::catch(AssertUnwindSafe(|| {
                         // SAFETY: WebKit keeps a non-null image valid for the callback.
-                        encode(unsafe { &*image }, size)
+                        encode(unsafe { &*image }, size, capture_scale)
                     }))
                     .ok()
                     .flatten()
@@ -120,11 +133,16 @@ fn same_frame(taken: (NSSize, f64), size: NSSize, scale: Option<f64>) -> bool {
     })
 }
 
-fn encode(image: &NSImage, size: NSSize) -> Option<PageSnapshot> {
+fn encode(image: &NSImage, size: NSSize, capture_scale: Option<f64>) -> Option<PageSnapshot> {
     // SAFETY: AppKit accepts a null proposed rectangle; nothing is retained.
     let cg =
         unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
-    let scale = CGImage::width(Some(&cg)) as f64 / size.width;
+    if capture_scale.is_some()
+        && CGImage::width(Some(&cg)).max(CGImage::height(Some(&cg))) > super::tab_preview::MAX_SIDE
+    {
+        return None;
+    }
+    let scale = capture_scale.unwrap_or_else(|| CGImage::width(Some(&cg)) as f64 / size.width);
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
     let quality = NSNumber::new_f64(SNAPSHOT_QUALITY);
     // SAFETY: the key is an immutable AppKit constant.
@@ -135,11 +153,96 @@ fn encode(image: &NSImage, size: NSSize) -> Option<PageSnapshot> {
     let data = unsafe {
         rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &properties)
     }?;
-    (!data.is_empty() && data.len() <= MAX_SNAPSHOT_BYTES).then_some(PageSnapshot {
-        data,
-        size,
-        scale,
-    })
+    (!data.is_empty()
+        && data.len()
+            <= if capture_scale.is_some() {
+                80 * 1024
+            } else {
+                MAX_SNAPSHOT_BYTES
+            })
+    .then_some(PageSnapshot { data, size, scale })
+}
+
+pub(super) fn draw_restore(
+    view: &objc2_app_kit::NSView,
+    restore: &zephium_core::ports::engine::TabRestoreCover,
+) {
+    use objc2::MainThreadOnly;
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions as Mask, NSColor, NSImageScaling, NSImageView, NSTextField,
+    };
+    use objc2_core_foundation::CFData;
+    use objc2_core_graphics::{
+        CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImageAlphaInfo,
+    };
+    use objc2_foundation::{NSPoint, NSRect};
+    let mtm = view.mtm();
+    let bounds = view.bounds();
+    if let Some(image) = restore
+        .preview
+        .as_ref()
+        .and_then(|bytes| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)))
+    {
+        let picture = NSImageView::initWithFrame(NSImageView::alloc(mtm), bounds);
+        picture.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        picture.setImage(Some(&image));
+        picture.setAutoresizingMask(Mask::ViewWidthSizable | Mask::ViewHeightSizable);
+        view.addSubview(&picture);
+        return;
+    }
+    let cx = bounds.size.width / 2.0;
+    let cy = bounds.size.height / 2.0;
+    let centered =
+        Mask::ViewMinXMargin | Mask::ViewMaxXMargin | Mask::ViewMinYMargin | Mask::ViewMaxYMargin;
+    let icon = restore
+        .favicon
+        .as_deref()
+        .and_then(zephium_core::icon::validated_rgba32)
+        .and_then(|bytes| {
+            let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(bytes)))?;
+            let space = CGColorSpace::new_device_rgb()?;
+            unsafe {
+                CGImage::new(
+                    32,
+                    32,
+                    8,
+                    32,
+                    128,
+                    Some(&space),
+                    CGBitmapInfo(CGImageAlphaInfo::Last.0),
+                    Some(&provider),
+                    std::ptr::null(),
+                    false,
+                    CGColorRenderingIntent::RenderingIntentDefault,
+                )
+            }
+        });
+    let has_icon = icon.is_some();
+    if let Some(cg) = icon {
+        let size = NSSize::new(32.0, 32.0);
+        let image = NSImage::initWithCGImage_size(NSImage::alloc(), &cg, size);
+        let mark = NSImageView::initWithFrame(
+            NSImageView::alloc(mtm),
+            NSRect::new(NSPoint::new(cx - 16.0, cy - 5.0), size),
+        );
+        mark.setImage(Some(&image));
+        mark.setAutoresizingMask(centered);
+        view.addSubview(&mark);
+    }
+    let label = NSTextField::labelWithString(&NSString::from_str(&restore.title), mtm);
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+    label.sizeToFit();
+    let mut size = label.frame().size;
+    size.width = size.width.min((bounds.size.width - 32.0).max(0.0));
+    let y = if has_icon {
+        cy - 12.0 - size.height
+    } else {
+        cy - size.height / 2.0
+    };
+    label.setFrame(NSRect::new(NSPoint::new(cx - size.width / 2.0, y), size));
+    label.setAutoresizingMask(centered);
+    view.addSubview(&label);
 }
 
 struct State {
@@ -173,13 +276,14 @@ impl PaintCover {
         view: &wry::WebView,
         stages: impl Iterator<Item = Retained<ContentStage>>,
         snapshot: Option<PageSnapshot>,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
     ) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let token = NEXT_TOKEN
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()?;
         let stages: Vec<_> = stages
-            .filter(|stage| stage.cover(id, token, snapshot.as_ref()))
+            .filter(|stage| stage.cover(id, token, snapshot.as_ref(), restore))
             .map(|stage| Weak::from_retained(&stage))
             .collect();
         if stages.is_empty() {
@@ -192,38 +296,42 @@ impl PaintCover {
             finished: Cell::new(false),
             timeout: RefCell::new(None),
         });
-        let timeout_state = MainThreadBound::new(state.clone(), mtm);
-        let (limit, script) = if snapshot.is_some() {
-            (MAX_RESTORE_COVER_TIME, RESTORED_FRAME)
-        } else {
-            (MAX_COVER_TIME, FIRST_FRAME)
-        };
-        let Some(timeout) = super::schedule_presentation_timeout(limit, move || {
-            if let Some(mtm) = MainThreadMarker::new() {
-                timeout_state.get(mtm).finish();
-            }
-        }) else {
-            state.finish();
-            return None;
-        };
-        *state.timeout.borrow_mut() = Some(timeout);
-        let completed = state.clone();
+        let waking = restore.is_some() || snapshot.is_some();
+        if !waking {
+            let timeout_state = MainThreadBound::new(state.clone(), mtm);
+            let Some(timeout) = super::schedule_presentation_timeout(MAX_COVER_TIME, move || {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    timeout_state.get(mtm).finish();
+                }
+            }) else {
+                state.finish();
+                return None;
+            };
+            *state.timeout.borrow_mut() = Some(timeout);
+        }
+        let completed = Rc::downgrade(&state);
         let callback = block2::RcBlock::new(move |_: *mut AnyObject, _: *mut NSError| {
             // A renderer answer is only a hint to remove an inert cover. It
             // grants no visibility, IPC, navigation or native input authority.
-            completed.finish();
+            if let Some(state) = completed.upgrade() {
+                state.finish();
+            }
         });
         let page = view.webview();
         // SAFETY: the view and world are retained on WebKit's main thread;
         // WebKit copies the completion block. The script returns a primitive,
-        // touches no DOM, and its paint observer disconnects at first paint.
+        // its paint observer disconnects after the handoff.
         // It runs in the page's own world: a named world would build a second
         // realm in every document for its lifetime, and a page that delays or
         // forges this hint only moves the bounded cover's removal.
         unsafe {
             let world = WKContentWorld::pageWorld(mtm);
             page.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(script),
+                &NSString::from_str(if waking {
+                    concat!("return await ", include_str!("../restore_paint.js"))
+                } else {
+                    FIRST_FRAME
+                }),
                 None,
                 None,
                 &world,
@@ -243,6 +351,28 @@ impl Drop for PaintCover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_capture_is_bounded_in_backing_pixels_on_retina_and_portrait_displays() {
+        for (size, scale) in [
+            (NSSize::new(1920., 1080.), 2.),
+            (NSSize::new(1080., 1920.), 2.),
+            (NSSize::new(320., 240.), 1.),
+        ] {
+            let width = super::super::tab_preview::snapshot_width(size, scale).unwrap() * scale;
+            let height = (width * size.height / size.width).ceil();
+            assert!(width.max(height) <= 480.);
+            println!(
+                "restore on {}×{} at {scale}x: {width}×{height}, {} RGBA bytes",
+                size.width,
+                size.height,
+                width * height * 4.
+            );
+        }
+        assert!(
+            super::super::tab_preview::snapshot_width(NSSize::new(f64::NAN, 480.), 2.).is_none()
+        );
+    }
 
     #[test]
     fn a_frame_fits_only_the_size_and_scale_it_was_taken_at() {

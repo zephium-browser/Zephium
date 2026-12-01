@@ -63,7 +63,9 @@ impl Shell {
         // residency, or split topology. A captured divider path cannot cross
         // that boundary; resize/sidebar geometry updates deliberately bypass
         // `commit` and remain draggable through path-based recomputation.
-        self.capture_departed_tab_preview();
+        if !tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.drop_divider();
         let mut native = self.apply(effects);
         self.schedule_persist();
@@ -71,8 +73,12 @@ impl Shell {
         // suspend request for an already-hidden controller; recording the
         // request first would permanently lose the transition.
         native.record(self.relayout());
+        if tab_previews::CAPTURES_ONLY_ON_SCREEN {
+            self.capture_departed_tab_preview();
+        }
         self.maintain_views();
         self.reconcile_recent_tabs();
+        self.desk_prepare_home();
         self.project_items();
         self.project_private_if_changed();
         self.project_recently_closed_if_changed();
@@ -172,10 +178,15 @@ impl Shell {
                     }
                     self.clear_capacity_status(id);
                     let url = self.https_first(id, &url).unwrap_or(url);
-                    if !self
-                        .engine
-                        .create_view(id, self.partition_of(id), &url, bounds)
-                    {
+                    let cover = self.restore_cover(id, &url);
+                    let restoring = cover.is_some();
+                    if !self.engine.create_view_with_cover(
+                        id,
+                        self.partition_of(id),
+                        &url,
+                        bounds,
+                        cover,
+                    ) {
                         crate::diagnostic!("view-create: native dispatch refused");
                         // Dispatch rejection is synchronous and must not rely
                         // on a callback entering an already-overloaded queue.
@@ -184,6 +195,9 @@ impl Shell {
                         rejected_creates.insert(id);
                         native.rejected = true;
                         continue;
+                    }
+                    if restoring {
+                        self.presentation.restoring.insert(id);
                     }
                     self.record_view_creation(id);
                     self.restore_tab_mute(id);

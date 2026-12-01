@@ -283,6 +283,17 @@ fn the_projection_bounds_a_hostile_place() {
     let places = [(&source.key, source.site.clone())];
     let preview = first_layer(&layer, &places);
     assert_eq!(
+        preview.delivery,
+        ResultDelivery {
+            found: 6,
+            sent: 3,
+            official_site: 1,
+            social: 1,
+            invalid: 1,
+            ..ResultDelivery::default()
+        }
+    );
+    assert_eq!(
         preview
             .also
             .iter()
@@ -298,7 +309,13 @@ fn the_projection_bounds_a_hostile_place() {
             rank as u32,
         ));
     }
+    layer.video.push(results::Link {
+        url: Url::parse("https://forum.example/hidden").unwrap(),
+        title: "Repeated hit".into(),
+    });
     let projected = first_layer(&layer, &places);
+    assert_eq!(projected.delivery.repeat, 1);
+    assert_eq!(projected.delivery.limit, 3);
     assert_eq!(projected.also.len(), MAX_ALSO);
     assert_eq!(projected.also[0].title, "plain.example");
     assert_eq!(projected.also[1].host, "forum.example");

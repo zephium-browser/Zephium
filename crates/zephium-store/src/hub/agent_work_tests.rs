@@ -63,7 +63,9 @@ pub(crate) fn work_test_storage(directory: &std::path::Path) -> super::super::Wi
         .unwrap()
 }
 
-pub(crate) fn open_hub(directory: impl AsRef<std::path::Path>) -> rusqlite::Result<Hub> {
+pub(crate) fn open_hub(
+    directory: impl AsRef<std::path::Path>,
+) -> Result<Hub, crate::StoreOpenError> {
     #[cfg(windows)]
     return Hub::open_with_windows_work_storage(
         directory.as_ref().into(),
@@ -150,12 +152,12 @@ fn transition(
 fn namespace_fences_live_and_replaced_store_owners_until_process_exit() {
     let _process = work_test_guard();
     let (directory, first, owner) = open();
-    let mut second = open_hub(directory.path()).unwrap();
     assert!(matches!(
-        second.agent_work(Request::Claim),
-        Err(Error::Fenced)
+        open_hub(directory.path()),
+        Err(crate::StoreOpenError::AlreadyOpen)
     ));
     drop(first);
+    let mut second = open_hub(directory.path()).unwrap();
     assert!(matches!(
         second.agent_work(Request::Claim),
         Err(Error::Fenced)
@@ -598,7 +600,7 @@ fn process_fence_outlives_store_and_is_released_by_real_child_process_exit() {
             "bounded process-fence fixture failed"
         );
     };
-    child("unavailable");
+    child("root-busy");
     drop(hub);
     child("unavailable");
     simulate_process_exit();
@@ -612,14 +614,34 @@ fn process_fence_outlives_store_and_is_released_by_real_child_process_exit() {
 fn process_fence_child() {
     let directory =
         std::path::PathBuf::from(std::env::var_os("ZEPHIUM_TEST_WORK_DIRECTORY").unwrap());
-    let mut hub = open_hub(&directory).unwrap();
-    let result = hub.agent_work(Request::Claim);
     match std::env::var("ZEPHIUM_TEST_WORK_EXPECTED")
         .unwrap()
         .as_str()
     {
-        "unavailable" => assert!(matches!(result, Err(Error::Unavailable))),
-        "claimed" => assert!(matches!(result, Ok(Reply::Claimed { .. }))),
+        "root-busy" => assert!(matches!(
+            open_hub(&directory),
+            Err(crate::StoreOpenError::AlreadyOpen)
+        )),
+        "unavailable" => {
+            let mut hub = open_hub(&directory).unwrap();
+            assert!(matches!(
+                hub.agent_work(Request::Claim),
+                Err(Error::Unavailable)
+            ));
+        }
+        "claimed" => {
+            let mut hub = open_hub(&directory).unwrap();
+            assert!(matches!(
+                hub.agent_work(Request::Claim),
+                Ok(Reply::Claimed { .. })
+            ));
+            drop(hub);
+            let mut replacement = open_hub(&directory).unwrap();
+            assert!(matches!(
+                replacement.agent_work(Request::Claim),
+                Err(Error::Fenced)
+            ));
+        }
         _ => panic!("invalid process fixture expectation"),
     }
 }

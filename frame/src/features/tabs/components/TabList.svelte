@@ -10,8 +10,10 @@
   import {
     sidebarDisplayUnits,
     collapsedSidebarUnits,
+    homeDisplayUnits,
     type SidebarEntry,
   } from "../lib/sidebar-model";
+  import SearchGroupHead from "./SearchGroupHead.svelte";
   import SplitGroupRow from "./SplitGroupRow.svelte";
   import TabRow from "./TabRow.svelte";
   import { untrack } from "svelte";
@@ -32,6 +34,7 @@
     splitting,
     cascadeFrom = 0,
     columns,
+    flow = "up",
     onSelect,
     selection,
     rangeOrder,
@@ -40,6 +43,8 @@
   }: {
     /** Lay the tiles out in rows of this many even columns, filling upwards. */
     columns?: number;
+    /** Which way a stack of tiles grows: up from a foot, or down from a head. */
+    flow?: "up" | "down";
     selection?: TabSelection;
     rangeOrder?: readonly string[];
     onVisibleOrder?: (order: string[]) => void;
@@ -55,7 +60,13 @@
     onSelect: (id: string) => void;
   } = $props();
 
-  let displayUnits = $derived(sidebarDisplayUnits(section, entries, tabs.splitGroup()));
+  // While Home is on, today's pages gather under the searches they came from.
+  let homed = $derived(section === "today" && variant === "list" && tabs.homeOn());
+  let displayUnits = $derived.by(() => {
+    const visible = entries.filter((entry) => entry.kind === "folder" || tabs.isListed(entry.tab));
+    const units = sidebarDisplayUnits(section, visible, tabs.splitGroup());
+    return homed ? homeDisplayUnits(units, tabs.activeId()) : units;
+  });
   const folded = new SvelteSet<string>();
   let hiddenUnits = $derived(collapsedSidebarUnits(displayUnits, folded, tabs.activeId()));
 
@@ -63,7 +74,7 @@
   const selectedIds = $derived(selectable ? (selection?.value.ids ?? []) : []);
   const visibleOrder = $derived(
     displayUnits.flatMap((unit) => {
-      if (hiddenUnits.has(unit.key) || unit.kind === "folder") return [];
+      if (hiddenUnits.has(unit.key) || unit.kind === "folder" || unit.kind === "search") return [];
       return unit.kind === "split" ? unit.tabs.map((entry) => entry.tab.id) : [unit.tab.id];
     }),
   );
@@ -73,9 +84,9 @@
   $effect(() => {
     const current = selection;
     if (!current) return;
-    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
+    const scope = JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId(), tabs.selectedDeskId()]);
     const order = rangeOrder ?? visibleOrder;
-    const ids = tabs.tabs().flatMap((tab) => (order.includes(tab.id) ? [tab.id] : []));
+    const ids = order;
     const split = splitting;
     untrack(() => {
       current.reconcile(scope, ids);
@@ -159,6 +170,8 @@
     void shape;
     untrack(() => {
       motion.capture(list);
+      const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
+      if (dragged && !tabs.isListed(dragged)) drag.abandon();
       // A drop's rows are held where they were drawn until the reordered
       // list arrives; the capture above has just recorded exactly that, so
       // the list's own motion lands them from there.
@@ -219,7 +232,7 @@
 <nav
   class={["tab-list", variant === "essentials" && "tab-list-flush"]}
   aria-label={label}
-  hidden={entries.length === 0}
+  hidden={displayUnits.length === 0}
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
 >
@@ -229,6 +242,7 @@
     class:dock-row={variant === "essentials" && columns === undefined}
     class:dock-stack={variant === "essentials" && columns !== undefined}
     style:--dock-columns={columns}
+    data-flow={columns !== undefined ? flow : undefined}
     class:flex-col={variant === "list"}
     class:tab-list-rows={variant === "list"}
     data-tab-list-background={variant === "list" || undefined}
@@ -246,6 +260,13 @@
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
           ].join(" ")}
+        />
+      {:else if unit.kind === "search"}
+        <SearchGroupHead
+          motionKey={unit.key}
+          search={unit.search}
+          text={unit.text}
+          class={hiddenUnits.has(unit.key) ? "hidden" : ""}
         />
       {:else if unit.kind === "split"}
         <SplitGroupRow
@@ -291,6 +312,7 @@
           class={[
             variant === "essentials" ? "col-span-full" : "",
             hiddenUnits.has(unit.key) ? "hidden" : "",
+            homed && unit.depth > 0 ? "tree-leaf" : "",
           ].join(" ")}
           splitCandidate={splitting && unit.tab.id !== tabs.activeId()}
           onSelect={select}
@@ -345,8 +367,27 @@
     gap: var(--dock-gap);
   }
 
+  .dock-stack[data-flow="down"] {
+    flex-wrap: wrap;
+  }
+
   .dock-stack > :global(li) {
     flex: 0 0 calc((100% - (var(--dock-columns) - 1) * var(--dock-gap)) / var(--dock-columns));
+  }
+
+  /* A search's pages hang from it on one quiet thread, under its glyph. */
+  .tab-list-rows > :global(li.tree-leaf) {
+    position: relative;
+  }
+
+  .tab-list-rows > :global(li.tree-leaf)::before {
+    content: "";
+    position: absolute;
+    inset-block: calc(var(--sidebar-row-gap) / -2);
+    inset-inline-start: 15.5px;
+    inline-size: 1px;
+    background: var(--color-border);
+    pointer-events: none;
   }
 
   /* One pixel between rows read as a stack of stripes rather than a list. */

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { boardLayout, BOARD, type LayoutBlock } from "../lib/board/layout";
 import { boardOf } from "../lib/board/adapter";
 import { runTrail } from "../lib/board/trail";
-import { DIAGRAM, layoutDiagram } from "../lib/diagram";
+import { DIAGRAM, layoutDiagram } from "$features/objects";
 import { environmentStages } from "../lib/project-environment-board";
 import { siteKey } from "../lib/run/site";
 import { viewPlacements } from "../lib/project-environment";

@@ -1,4 +1,4 @@
-import { measure } from "./diagram-text";
+import { measure } from "$features/objects";
 import { WORK_PLACEMENT_PIN } from "$shared/ipc/work-constants";
 import type {
   WorkEnvironmentElement,
@@ -10,7 +10,7 @@ import type {
 } from "$shared/ipc/bindings";
 import type { MediaAssetV1 } from "$domain/resources";
 import { isLive } from "./agent-steps";
-import { clipText, type CanvasPosition } from "./canvas-model";
+import { clipText, MIN_ELEMENT_PLACEMENT_HEIGHT, type CanvasPosition } from "./canvas-model";
 import {
   threadOf,
   type RunTurn,
@@ -33,7 +33,7 @@ import { siteName } from "./run/site";
 import { computerRows, computerView } from "./parts/computer";
 import { foundByPart } from "./run/found";
 import { provenance } from "./run/provenance";
-import { freeSpot, touches } from "./free-space";
+import { freeSpot, touches } from "$shared/canvas";
 import * as m from "$shared/i18n/messages";
 
 /** A placement written in board terms: the person moved the block; `x, y` are from the result's corner. */
@@ -120,8 +120,10 @@ export function requestTextSize(text: string, open: boolean) {
   const perLine = 36;
   const lines = Math.max(1, Math.ceil(text.length / perLine));
   const shown = open ? lines : Math.min(2, lines);
-  // Never under 80: a checkpoint refuses a shorter placement.
-  return { width: RUN.request, height: Math.max(80, 20 + shown * 24 + (lines > 2 ? 24 : 0)) };
+  return {
+    width: RUN.request,
+    height: Math.max(MIN_ELEMENT_PLACEMENT_HEIGHT, 20 + shown * 24 + (lines > 2 ? 24 : 0)),
+  };
 }
 
 /** A block's height as it last measured itself at this width, open or not. */
@@ -170,6 +172,7 @@ export type StageOptions = {
   exchange?: (runs: readonly WorkExecutionFact[]) => RunTurn[];
   /** Where the person's own things stand, by element: every run is laid out clear of them. */
   around?: Readonly<Record<string, Box>>;
+  deskPositions?: Readonly<Record<string, CanvasPosition>>;
 };
 
 /** An input's mark: its name over what kind of thing it is, its tile where its line leaves. */
@@ -356,9 +359,7 @@ export function environmentStages(
   const stages: WorkStage[] = [];
   // A folder a run read is drawn as that run's input, not where it was put.
   const claimed = runInputFolders(snapshot, objectives);
-  const around = Object.entries(options.around ?? {}).flatMap(([id, box]) =>
-    claimed.has(id) ? [] : [box],
-  );
+  const around = Object.entries(options.around ?? {}).filter(([id]) => !claimed.has(id));
   let top = 0;
   for (const element of snapshot.elements) {
     if (element.reference.kind !== "objective") continue;
@@ -521,8 +522,11 @@ export function environmentStages(
       }
       const open = options.open ?? undefined;
       const range = (object: RunObject) => objectWidth(object.view);
-      const sized = (object: RunObject, width: number, opened: boolean) =>
-        measured.get(measureKey(object.id, width, opened)) ?? objectHeight(object.view, width);
+      const sized = (object: RunObject, width: number, opened: boolean) => {
+        const height =
+          measured.get(measureKey(object.id, width, opened)) ?? objectHeight(object.view, width);
+        return options.deskPositions ? Math.max(MIN_ELEMENT_PLACEMENT_HEIGHT, height) : height;
+      };
       const pinned = new Set(objects.flatMap((object) => (pins.has(object.id) ? [object.id] : [])));
       const layout = boardLayout(
         objects
@@ -609,14 +613,19 @@ export function environmentStages(
         board: layout,
         pins: pinSizes,
       };
-      let lane = placeRun(top, run);
-      // The person's own things never move for a run: the run starts lower instead.
-      // Each step clears at least one of them, so this ends.
-      for (let left = around.length; left > 0; left -= 1) {
-        const below = clearBelow(lane.rects, pinSizes, around);
+      const fixed = draft.card === element.id ? options.deskPositions?.[element.id] : undefined;
+      const previous = options.deskPositions ? stages.at(-1) : undefined;
+      const column = draft.card !== element.id ? previous?.place.x : undefined;
+      const placeAt = (y: number) =>
+        placeRun(y, run, fixed ?? (column === undefined ? undefined : { x: column, y }));
+      const taken = around.flatMap(([id, box]) => (fixed && id === draft.card ? [] : [box]));
+      if (options.deskPositions)
+        for (const stage of stages) taken.push(...Object.values(stage.lane.rects));
+      let lane = placeAt(fixed?.y ?? top);
+      for (let left = taken.length; left > 0; left -= 1) {
+        const below = clearBelow(lane.rects, pinSizes, taken, fixed && draft.card);
         if (below === null) break;
-        top = below;
-        lane = placeRun(top, run);
+        lane = placeAt(below);
       }
       const place = lane.rects[draft.card]!;
       stages.push({
@@ -698,10 +707,11 @@ function clearBelow(
   rects: Readonly<Record<string, Box>>,
   pins: ReadonlyMap<string, unknown>,
   around: readonly Box[],
+  request?: string,
 ): number | null {
   let below: number | null = null;
   for (const [id, rect] of Object.entries(rects)) {
-    if (pins.has(id)) continue;
+    if (id === request || pins.has(id)) continue;
     for (const thing of around)
       if (touches(rect, [thing]))
         below = Math.max(below ?? -Infinity, thing.y + thing.height + RUN.gutter);
@@ -723,12 +733,14 @@ export function ownPlaces(
   /** The person's things with no place yet. */
   loose: readonly string[] = [],
   near?: CanvasPosition | null,
+  reserved: readonly Box[] = [],
 ): Record<string, CanvasPosition> {
   const placed: Record<string, CanvasPosition> = { ...positions };
   const unplaced = loose.filter((id) => !positions[id]);
   if (!unplaced.length) return placed;
   const sizeOf = (id: string) => sizes[id] ?? { width: 280, height: 160 };
   const taken: Box[] = [
+    ...reserved,
     ...stages.map((stage) => stage.lane.box),
     ...Object.entries(positions).map(([id, at]) => ({ ...at, ...sizeOf(id) })),
   ];

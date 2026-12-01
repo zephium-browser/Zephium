@@ -792,13 +792,13 @@ impl State {
         self.pump();
     }
 
-    fn commit(&mut self, epoch: u64) {
+    fn commit(&mut self, epoch: u64, url: &str) {
         self.committed = Some(epoch);
         self.overlay = self.overlay.filter(|drawn| *drawn == epoch);
         self.leaving = self.leaving.filter(|drawn| *drawn == epoch);
         self.lease_until = None;
         self.lease_timer = None;
-        crate::page_reader::publish_commit(self.tab(), epoch);
+        crate::page_reader::publish_commit(self.tab(), epoch, url);
         crate::page_reader::publish_ready(self.tab(), epoch, self.enabled);
         if self
             .context
@@ -914,9 +914,9 @@ impl BrowseReader {
     /// Each ask joins a fresh world on WebView2, so restores need nothing.
     pub(crate) fn back_forward(&self, _back_forward: bool) {}
 
-    pub(crate) fn commit(&self, epoch: u64, _url: &str) {
+    pub(crate) fn commit(&self, epoch: u64, url: &str) {
         if let Ok(mut state) = self.state.try_borrow_mut() {
-            state.commit(epoch);
+            state.commit(epoch, url);
             state.pump();
         }
     }

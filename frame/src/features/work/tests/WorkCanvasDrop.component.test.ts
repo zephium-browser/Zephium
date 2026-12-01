@@ -3,8 +3,7 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import WorkCanvas from "../components/WorkCanvas.svelte";
-import { setPointerTool } from "../lib/pointer-tool.svelte";
-import { dropSpot } from "../lib/free-space";
+import { dropSpot } from "$shared/canvas";
 import type { CanvasItem, CanvasView } from "../lib/canvas-model";
 
 const card = (id: string, title: string): CanvasItem => ({
@@ -20,7 +19,6 @@ const RUN = { x: 40, y: 40, width: 400, height: 300 };
 
 async function canvas(onviewchange: (view: CanvasView) => void) {
   await page.viewport(1200, 800);
-  setPointerTool("select");
   const placeDrop = vi.fn((id: string, rect: Parameters<typeof dropSpot>[0]) =>
     id === "note" ? dropSpot(rect, [RUN]) : null,
   );

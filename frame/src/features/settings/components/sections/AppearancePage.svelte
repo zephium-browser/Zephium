@@ -55,16 +55,16 @@
       ]
     : [
         { value: "auto", label: m.settings_material_automatic() },
-        { value: "liquid_glass", label: m.settings_material_glass() },
         { value: "vibrancy", label: m.settings_material_vibrancy() },
         { value: "none", label: m.settings_material_solid() },
       ];
-  // A choice the system cannot install right now, such as glass on an older
-  // macOS or any material under Reduce Transparency, says what is showing.
-  let fallback = $derived.by(() => {
-    const chosen = preferences.value("ui.material");
-    return chosen !== "auto" && material !== "" && chosen !== material;
+  const materialChoice = $derived.by(() => {
+    const saved = preferences.value("ui.material");
+    return !IS_WINDOWS && saved === "liquid_glass" ? "vibrancy" : saved;
   });
+  const fallback = $derived(
+    materialChoice !== "auto" && material !== "" && materialChoice !== material,
+  );
   const materials: Record<string, () => string> = {
     liquid_glass: m.settings_material_glass,
     vibrancy: m.settings_material_vibrancy,
@@ -130,7 +130,7 @@
     ><Select
       label={m.settings_material()}
       labelHidden
-      value={preferences.value("ui.material")}
+      value={materialChoice}
       disabled={preferences.saving()}
       options={materialOptions}
       onchange={(v) => void preferences.set("ui.material", v)}

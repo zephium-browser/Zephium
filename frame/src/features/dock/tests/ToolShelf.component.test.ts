@@ -62,14 +62,14 @@ test("the tools stay out of reach until the case is pressed", async () => {
   await expect.element(tools).toHaveAttribute("aria-expanded", "true");
 
   // Picking one puts the stack away; the panel it opened is the answer now.
-  await screen.getByRole("menuitem", { name: "Notes", exact: true }).click();
+  await screen.getByRole("menuitem", { name: "History", exact: true }).click();
   await expect.poll(() => stack.inert).toBe(true);
   await expect.poll(() => screen.container.querySelector(".case-lit")).not.toBeNull();
 
   await tools.click();
   await expect.poll(() => stack.inert).toBe(false);
   await expect
-    .element(screen.getByRole("menuitem", { name: "Notes", exact: true }))
+    .element(screen.getByRole("menuitem", { name: "History", exact: true }))
     .toHaveAttribute("aria-current", "true");
 });
 
@@ -110,21 +110,12 @@ test("the profile opens on a switcher of who you are, then the tools", async () 
   await expect
     .poll(() => screen.container.querySelector(".shelf-me-name")?.textContent)
     .toBe("Personal");
-  expect(names(screen.container)).toEqual([
-    "Ask Zephium",
-    "Notes",
-    "Tasks",
-    "Time",
-    "History",
-    "Downloads",
-    "Bookmarks",
-    "Settings",
-  ]);
+  expect(names(screen.container)).toEqual(["History", "Downloads", "Bookmarks", "Settings"]);
   // Nearest the case settles first, so each row's step counts from the foot.
   const steps = [...screen.container.querySelectorAll<HTMLElement>(".shelf-item, .shelf-head")].map(
     (item) => Number(item.style.getPropertyValue("--step")),
   );
-  expect(steps).toEqual([8, 7, 6, 5, 4, 3, 2, 1, 0]);
+  expect(steps).toEqual([4, 3, 2, 1, 0]);
   expect(screen.container.textContent).not.toContain("Manage Profiles");
   // The account is not this profile's: it lives on the New Tab page and in Work.
   expect(screen.getByRole("menuitem", { name: /^Account|^Sign in/u }).query()).toBeNull();
@@ -173,18 +164,21 @@ test("the private chip becomes the way back while the private window is set asid
   expect(native.run).toHaveBeenLastCalledWith("window.newPrivate");
 });
 
-test("a feature switched off takes its tool out, and an empty group its rule", async () => {
+test("the profile menu keeps only browser records and settings as tool preferences change", async () => {
   await preferences.init();
   const screen = await render(ToolShelf);
-  for (const feature of ["notes", "tasks", "time"])
-    emitNativeEvent("uiCommand", `preference.${feature}.enabled=false`);
-  await expect
-    .poll(() => names(screen.container))
-    .toEqual(["Ask Zephium", "History", "Downloads", "Bookmarks", "Settings"]);
-  expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(3);
-  for (const feature of ["notes", "tasks", "time"])
-    emitNativeEvent("uiCommand", `preference.${feature}.enabled=true`);
-  preferences.dispose();
+  try {
+    for (const enabled of [false, true]) {
+      for (const feature of ["notes", "tasks", "time"])
+        emitNativeEvent("uiCommand", `preference.${feature}.enabled=${enabled}`);
+      await expect
+        .poll(() => names(screen.container))
+        .toEqual(["History", "Downloads", "Bookmarks", "Settings"]);
+      expect(screen.container.querySelectorAll(".shelf-rule")).toHaveLength(1);
+    }
+  } finally {
+    preferences.dispose();
+  }
 });
 
 test("at rail width a notice is its glyph on the case, and then it goes", async () => {

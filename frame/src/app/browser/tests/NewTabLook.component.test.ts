@@ -76,7 +76,10 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 vi.mock("$domain/tabs", () => ({
-  tabs: { profile: () => ({ id: native.profile, name: "Alex Rivera", kind: "default" }) },
+  tabs: {
+    profile: () => ({ id: native.profile, name: "Alex Rivera", kind: "default" }),
+    homeOn: () => false,
+  },
 }));
 const ontasks = vi.fn();
 
@@ -168,7 +171,7 @@ test("the field hangs from the top, and the name and the day stand in the sky", 
   await expect.element(screen.getByRole("combobox")).toHaveFocus();
 
   const pane = screen.container.querySelector(".newtab")!.getBoundingClientRect();
-  const field = screen.container.querySelector(".ui-search")!.getBoundingClientRect();
+  const field = screen.container.querySelector(".bar")!.getBoundingClientRect();
   expect(field.top - pane.top).toBeLessThan(12);
   // The page is the sky less the notch the field hangs in.
   const ground = screen.container.querySelector<HTMLElement>(".page")!;

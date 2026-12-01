@@ -148,6 +148,8 @@ const THREAD: usize = 12;
 const CONTEXT_BODY_CHARS: usize = 1_500;
 
 pub struct WorkLeadService {
+    computer: bool,
+    desk_selection: Option<zephium_core::work::desk::DeskAgentSelection>,
     handle: crate::Handle,
     diagnostic: Option<fn(WorkLeadDiagnostic)>,
 }
@@ -156,11 +158,26 @@ impl WorkLeadService {
     pub fn new(handle: crate::Handle) -> Self {
         Self {
             handle,
+            computer: true,
             diagnostic: None,
+            desk_selection: None,
         }
     }
     pub fn with_diagnostic(mut self, diagnostic: fn(WorkLeadDiagnostic)) -> Self {
         self.diagnostic = Some(diagnostic);
+        self
+    }
+
+    pub fn without_computer(mut self) -> Self {
+        self.computer = false;
+        self
+    }
+
+    pub fn with_desk_context(
+        mut self,
+        context: Option<zephium_core::work::desk::DeskAgentSelection>,
+    ) -> Self {
+        self.desk_selection = context;
         self
     }
 
@@ -206,11 +223,19 @@ impl WorkLeadService {
         let work = command.work;
         let command_id = command.command;
         let block_selection = selection.clone();
-        let (mut request, bodies, tabs) = match selection {
-            Some(selection) => {
-                let admitted = crate::work_context::WorkContextAdmission::new(self.handle.clone())
+        let admission = crate::work_context::WorkContextAdmission::new(self.handle.clone());
+        let admitted = match (self.desk_selection.clone(), selection) {
+            (Some(selection), None) => Some(admission.admit_desk(profile, selection).await?),
+            (None, Some(selection)) => Some(
+                admission
                     .admit(profile, context::WorkContextPurpose::Agent, &selection)
-                    .await?;
+                    .await?,
+            ),
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err(WorkError::Invalid),
+        };
+        let (mut request, bodies, tabs) = match admitted {
+            Some(admitted) => {
                 let tabs = admitted.disclosure.tabs.clone();
                 let zephium_ipc::work::WorkCommandV1 {
                     work,
@@ -299,7 +324,7 @@ impl WorkLeadService {
         let original = attempt.attempt();
         let limits = attempt.specification().limits;
         let (granted, allowed) = folders::earlier(&projection, receipt.execution);
-        let run = run::LeadRun::new(
+        let mut run = run::LeadRun::new(
             attempt.probe(),
             self.handle.clone(),
             profile,
@@ -309,6 +334,7 @@ impl WorkLeadService {
             attempt.node().outputs[0].clone(),
             self.diagnostic,
         );
+        run.computer = self.computer;
         let objective = attempt.disclosure_objective()?;
         run.blocks.bind(block_selection, &objective);
         let named = if grant.private {

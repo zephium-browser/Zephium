@@ -7,6 +7,7 @@ import type {
   WorkEnvironmentSnapshot,
   WorkEnvironmentSummary,
   WorkEnvironmentView,
+  WorkStageFocus,
   WorkReplyV1,
 } from "$shared/ipc/bindings";
 import { commandId, validRevision } from "$domain/work";
@@ -15,13 +16,17 @@ import { observe } from "$shared/lib/observe";
 import { registerCloseTask } from "$shared/lib/close";
 import { onDraftsForgotten } from "$shared/lib/drafts";
 import { WorkComposer, type ComposerSubmission } from "./composer.svelte";
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 type Pending = Extract<WorkEnvironmentCall, { kind: "command" | "checkpoint" }>;
 /** Profile/Space-scoped native projections plus document-lifetime unresolved operands. */
 export class WorkEnvironmentSession {
   readonly profile: string;
   readonly space: string;
+  readonly desk: string | null;
+  get observing() {
+    return this.active && !this.retired;
+  }
   snapshot = $state.raw<WorkEnvironmentSnapshot | null>(null);
   works = $state.raw<WorkEnvironmentSummary[]>([]);
   selected = $state<string | null>(null);
@@ -50,6 +55,8 @@ export class WorkEnvironmentSession {
   /** Where the person is looking, kept here until the next write or until the Work is left. */
   private camera: { id: string; x: number; y: number; zoom_milli: number } | null = null;
   private active = false;
+  private mounted = false;
+  private readonly readers = new SvelteSet<(snapshot: WorkEnvironmentSnapshot) => void>();
   private retired = false;
   private launched = false;
   private generation = 0;
@@ -61,10 +68,14 @@ export class WorkEnvironmentSession {
   private writing: Promise<boolean> | null = null;
   private checkpointRetries = 0;
   private readonly removeCloseTask: () => void;
-  constructor(profile: string, space: string) {
+  constructor(profile: string, space: string, desk: string | null = null) {
     this.profile = profile;
     this.space = space;
-    this.words = new WorkComposer(profile, space, (request) => this.call(request));
+    this.desk = desk;
+    this.selected = desk;
+    this.words = desk
+      ? composerFor(profile, space, (request) => this.call(request, true))
+      : new WorkComposer(profile, space, (request) => this.call(request));
     this.removeCloseTask = registerCloseTask(async () => {
       if (this.retired) return true;
       if (!(await this.flushComposer())) return this.retired;
@@ -98,6 +109,7 @@ export class WorkEnvironmentSession {
     if (this.retired) return;
     this.retired = true;
     this.words.forget();
+    this.readers.clear();
     this.stopObserving();
     this.pending = null;
     this.viewDraft = null;
@@ -128,22 +140,50 @@ export class WorkEnvironmentSession {
         !this.objectiveToAttach)
     );
   }
-  async start(defaultTitle: string) {
+  observeDesk(read: (snapshot: WorkEnvironmentSnapshot) => void) {
+    if (!this.desk || this.retired) return () => {};
+    this.readers.add(read);
+    if (this.snapshot) read(this.snapshot);
+    void this.startObserving("").catch(() => {
+      this.failure = "unavailable";
+    });
+    return () => {
+      this.readers.delete(read);
+      if (!this.readers.size && !this.mounted) this.endObservation();
+    };
+  }
+  start(defaultTitle: string) {
+    this.mounted = true;
+    return this.startObserving(defaultTitle);
+  }
+  private async startObserving(defaultTitle: string) {
     if (this.retired || this.active) return;
     this.active = true;
+    if (this.desk) this.loading = true;
     const generation = ++this.generation;
     const refresh = () => {
       clearTimeout(this.invalidation);
       this.invalidation = setTimeout(() => {
         if (this.active && generation === this.generation) {
-          void this.reload();
+          if (!this.desk) void this.reload();
           void this.refresh();
         }
       }, 80);
     };
-    const stop = await events.workEnvironmentChanged.listen(({ payload }) => {
-      if (payload.profile === this.profile) refresh();
-    });
+    let stop: () => void;
+    try {
+      stop = await events.workEnvironmentChanged.listen(({ payload }) => {
+        if (payload.profile === this.profile && (!this.desk || payload.environment === this.desk))
+          refresh();
+      });
+    } catch {
+      if (generation === this.generation) {
+        this.active = false;
+        this.loading = false;
+        this.failure = "unavailable";
+      }
+      return;
+    }
     if (!this.active || generation !== this.generation) {
       stop();
       return;
@@ -155,6 +195,10 @@ export class WorkEnvironmentSession {
     };
     if (this.pending) await this.retry();
     if (!this.active || generation !== this.generation || this.pending) return;
+    if (this.desk) {
+      await this.refresh();
+      return;
+    }
     const listed = await this.reload();
     if (!this.active || generation !== this.generation || !listed) return;
     // The first visit after launch starts on a clean work; an empty one is reused.
@@ -180,12 +224,16 @@ export class WorkEnvironmentSession {
   }
   /** Shows `id` when the canvas opens next, or at once while it is open. */
   show(id: string) {
-    if (this.retired) return;
+    if (this.retired || this.desk) return;
     this.selected = id;
     this.launched = true;
     if (this.active) void this.open(id);
   }
   stopObserving() {
+    this.mounted = false;
+    if (!this.readers.size) this.endObservation();
+  }
+  private endObservation() {
     this.active = false;
     ++this.generation;
     ++this.reads;
@@ -194,7 +242,14 @@ export class WorkEnvironmentSession {
     clearTimeout(this.invalidation);
     this.stop?.();
     this.stop = null;
-    if (!this.retired) void this.flushView();
+    if (!this.retired) {
+      this.draftCamera();
+      void this.flushView();
+    }
+    if (this.desk) {
+      this.snapshot = null;
+      this.remoteView = null;
+    }
     this.loading = false;
   }
   dispose() {
@@ -203,19 +258,19 @@ export class WorkEnvironmentSession {
     void this.flushComposer();
     this.removeCloseTask();
   }
-  private async call(request: WorkEnvironmentCall): Promise<WorkReplyV1> {
-    if (this.retired) return { kind: "error", error: "unavailable" };
+  private async call(request: WorkEnvironmentCall, composer = false): Promise<WorkReplyV1> {
+    if (this.retired && !composer) return { kind: "error", error: "unavailable" };
     try {
       const result = await observe(
         Promise.resolve().then(() =>
-          this.retired
+          this.retired && !composer
             ? null
             : commands.workCall(this.profile, { kind: "environment", version: 1, request }),
         ),
         9000,
       );
       if (
-        this.retired ||
+        (this.retired && !composer) ||
         result.state !== "received" ||
         !result.value ||
         result.value.version !== 1 ||
@@ -234,6 +289,7 @@ export class WorkEnvironmentSession {
       snapshot.profile !== this.profile ||
       snapshot.space !== this.space ||
       (id && snapshot.id !== id) ||
+      (this.desk && (snapshot.id !== this.desk || snapshot.lifecycle !== "active")) ||
       !validRevision(snapshot.revision) ||
       !validRevision(snapshot.view.revision) ||
       snapshot.elements.length > 500 ||
@@ -254,21 +310,38 @@ export class WorkEnvironmentSession {
       !this.pending
     )
       this.publishRemoteView(snapshot.view);
-    this.snapshot = snapshot;
+    if (!this.desk || this.active) {
+      this.snapshot = snapshot;
+      for (const read of this.readers) read(snapshot);
+    }
     this.selected = snapshot.id;
+    if (this.desk) return true;
     const known = this.works.find((work) => work.id === snapshot.id);
+    // What only the list says (its runs, when the desk was opened, the desk's
+    // searches and pages) is kept from the last list until the change event
+    // reads it again. A work not listed yet says none of it, and is never
+    // taken for an empty one, since its desk may hold searches.
     this.works = [
       {
         name: null,
         requests: [],
         touched_ms: "0",
+        opened_ms: "0",
+        searches: 0,
+        pages: 0,
+        pictures: 0,
         ...known,
         id: snapshot.id,
         space: snapshot.space,
         title: snapshot.title,
         lifecycle: snapshot.lifecycle,
         revision: snapshot.revision,
-        empty: !snapshot.elements.length && !snapshot.areas.length,
+        empty:
+          !!known &&
+          !snapshot.elements.length &&
+          !snapshot.areas.length &&
+          known.searches === 0 &&
+          known.pages === 0,
       },
       ...this.works.filter((work) => work.id !== snapshot.id),
     ].slice(0, 256);
@@ -308,7 +381,7 @@ export class WorkEnvironmentSession {
     );
   }
   async open(id: string): Promise<boolean> {
-    if (this.pending || !(await this.flushView())) return false;
+    if (this.desk || this.pending || !(await this.flushView())) return false;
     const request = ++this.reads;
     this.loading = true;
     const reply = await this.call({ kind: "open", id });
@@ -330,8 +403,9 @@ export class WorkEnvironmentSession {
     const id = this.selected;
     if (!id || this.pending) return false;
     const request = ++this.reads;
-    const reply = await this.call({ kind: "read", id });
+    const reply = await this.call({ kind: this.desk ? "read_selected" : "read", id });
     if (!this.active || request !== this.reads) return false;
+    this.loading = false;
     if (
       reply.kind === "environment" &&
       reply.reply.kind === "snapshot" &&
@@ -366,7 +440,7 @@ export class WorkEnvironmentSession {
   }
   /** A new work: the one untouched draft when there is one, so empty works never pile up. */
   async create(title: string) {
-    if (!(await this.flushView())) return false;
+    if (this.desk || !(await this.flushView())) return false;
     const draft = this.draft(title);
     if (draft) return draft.id === this.snapshot?.id || this.open(draft.id);
     return this.mutate({ kind: "create", space: this.space, title });
@@ -379,8 +453,9 @@ export class WorkEnvironmentSession {
     if (this.snapshot?.id !== id && !(await this.open(id))) return false;
     return this.edit(edit);
   }
-  async edit(edit: WorkEnvironmentEdit) {
-    if (!(await this.flushView()) || !this.snapshot) return false;
+  async edit(edit: WorkEnvironmentEdit, expected?: string) {
+    if (!(await this.flushView()) || !this.snapshot || (this.desk && !this.observing)) return false;
+    if (expected !== undefined && this.snapshot.revision !== expected) return false;
     return this.mutate({
       kind: "edit",
       id: this.snapshot.id,
@@ -517,6 +592,18 @@ export class WorkEnvironmentSession {
    * the Work is left, so panning never writes.
    */
   checkpoint(view: WorkEnvironmentView) {
+    this.stageView({ ...view, focus: (this.viewDraft?.view ?? this.snapshot?.view)?.focus });
+  }
+  checkpointFocus(focus: WorkStageFocus | null) {
+    const current = this.viewDraft?.view ?? this.snapshot?.view;
+    if (!current) return;
+    const camera = this.camera;
+    const view = camera
+      ? { ...current, x: camera.x, y: camera.y, zoom_milli: camera.zoom_milli }
+      : current;
+    this.stageView({ ...view, focus: focus ?? undefined });
+  }
+  private stageView(view: WorkEnvironmentView) {
     if (this.retired) return;
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.lifecycle !== "active") return;
@@ -571,21 +658,47 @@ export class WorkEnvironmentSession {
 }
 function arranged(before: WorkEnvironmentView, after: WorkEnvironmentView) {
   return (
-    JSON.stringify([before.placements, before.areas ?? []]) !==
-    JSON.stringify([after.placements, after.areas ?? []])
+    JSON.stringify([before.placements, before.areas ?? [], before.focus]) !==
+    JSON.stringify([after.placements, after.areas ?? [], after.focus])
   );
+}
+const composers = new SvelteMap<string, { profile: string; space: string; words: WorkComposer }>();
+function composerFor(
+  profile: string,
+  space: string,
+  call: (request: WorkEnvironmentCall) => Promise<WorkReplyV1>,
+) {
+  const key = JSON.stringify([profile, space]);
+  const existing = composers.get(key);
+  if (existing) return existing.words;
+  const words = new WorkComposer(profile, space, call);
+  if (composers.size >= 16) {
+    const unused = [...composers].find(([, entry]) => entry.words.disposable);
+    if (unused) composers.delete(unused[0]);
+  }
+  if (composers.size < 16) composers.set(key, { profile, space, words });
+  return words;
 }
 const sessions = new SvelteMap<string, WorkEnvironmentSession>();
 // A deleted profile or space takes the words in its ask bar with it.
 onDraftsForgotten((profile, space) => {
+  for (const [key, entry] of composers)
+    if (entry.profile === profile && (space === undefined || entry.space === space)) {
+      entry.words.forget();
+      composers.delete(key);
+    }
   for (const [key, session] of sessions)
     if (session.profile === profile && (space === undefined || session.space === space)) {
       session.retire();
       sessions.delete(key);
     }
 });
-export function environmentSession(profile: string, space: string): WorkEnvironmentSession | null {
-  const key = `${profile}:${space}`;
+export function environmentSession(
+  profile: string,
+  space: string,
+  desk: string | null = null,
+): WorkEnvironmentSession | null {
+  const key = JSON.stringify([profile, space, desk]);
   const existing = sessions.get(key);
   if (existing) return existing;
   if (sessions.size >= 16) {
@@ -594,7 +707,7 @@ export function environmentSession(profile: string, space: string): WorkEnvironm
     candidate[1].dispose();
     sessions.delete(candidate[0]);
   }
-  const session = new WorkEnvironmentSession(profile, space);
+  const session = new WorkEnvironmentSession(profile, space, desk);
   sessions.set(key, session);
   return session;
 }

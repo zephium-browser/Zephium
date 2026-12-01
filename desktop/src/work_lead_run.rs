@@ -233,6 +233,7 @@ impl WorkProviders {
         profile: ProfileId,
         command: zephium_ipc::work::WorkCommandV1,
         context: Option<zephium_core::work::context::WorkContextSelectionV1>,
+        desk_context: Option<zephium_core::work::desk::DeskAgentSelection>,
         models: WorkLeadModels,
     ) -> Result<WorkOperationStateV1, WorkError> {
         use zephium_agentic::AgentProviderTransportConfig;
@@ -275,9 +276,12 @@ impl WorkProviders {
         let callback = shell.callback_handle();
         let work = command.work;
         let started = std::time::Instant::now();
-        let service = WorkLeadService::new(shell).with_diagnostic(|event| {
-            record_diagnostic(format_args!("work: phase=lead event={event:?}"));
-        });
+        let service = WorkLeadService::new(shell)
+            .without_computer()
+            .with_desk_context(desk_context)
+            .with_diagnostic(|event| {
+                record_diagnostic(format_args!("work: phase=lead event={event:?}"));
+            });
         let local_models = models.all_free();
         let projection = service
             .run(

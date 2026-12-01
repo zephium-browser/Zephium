@@ -5,12 +5,16 @@ import type { ItemsState, SpaceLookInputV1, TabMenuContext, TabView } from "$sha
 import { settle } from "$domain/operations";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
-import { TabProjectionModel } from "./tabs-model";
+import { isTabListed, snapshotSelectedDesk, TabProjectionModel } from "./tabs-model";
 
 const model = new TabProjectionModel();
 let state = $state.raw<ItemsState>(model.value);
 
 export const tabs = () => state.tabs;
+export const selectedDeskId = () => snapshotSelectedDesk(state);
+export const isListed = (tab: TabView) => isTabListed(tab.desk_id, selectedDeskId());
+const listed = $derived(state.tabs.filter(isListed));
+export const listedTabs = () => listed;
 export const activeId = () => state.active;
 export const splitGroup = () => state.split_group;
 export const profile = () => state.profile;
@@ -18,6 +22,8 @@ export const spaces = () => state.spaces;
 export const activeSpaceId = () => state.active_space_id;
 export const activeSpace = () => state.spaces.find((space) => space.id === state.active_space_id);
 export const sidebarNodes = () => state.nodes;
+/** A new tab in the focused scope is Home, as native says. */
+export const homeOn = () => state.home === true;
 export const activeTab = (): TabView | undefined =>
   state.tabs.find((tab) => tab.id === state.active);
 
@@ -145,14 +151,18 @@ export const keepSite = (site: string) => settle(commands.essentialsKeep(site));
 /** Lets go of a site kept and never opened; closing an Essential keeps it. */
 export const releaseSite = (site: string) => settle(commands.essentialsRelease(site));
 /** Names the focused profile, which is who the browser greets. */
-export const renameProfile = (name: string) => settle(commands.profileRename(name));
 
 /** A tab pairs with the active one, so it must exist and not already be it. */
 export const canSplitWith = (id: string) =>
-  state.tabs.length > 1 && state.active !== null && state.active !== id;
+  listed.length > 1 &&
+  listed.some((tab) => tab.id === id) &&
+  listed.some((tab) => tab.id === state.active && tab.id !== id);
 
 /** A new tab has nothing to pair, so split stays unavailable until it loads. */
-export const canSplitActive = () => state.tabs.length > 1 && (activeTab()?.url ?? null) !== null;
+export const canSplitActive = () => {
+  const tab = activeTab();
+  return listed.length > 1 && !!tab?.url && isListed(tab);
+};
 
 // Native holds the authoritative menu target; this mirror exists only so the
 // clipboard action can resolve a URL privileged chrome already projects.
@@ -166,7 +176,7 @@ function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
   const open = state.nodes
     .filter((node) => node.section === "today" && node.parent_id === null)
     .map(tabOf)
-    .filter((candidate) => candidate !== null);
+    .filter((candidate) => listed.some((tab) => tab.id === candidate));
   const at = open.indexOf(id);
   return {
     page: (tab?.content ?? "web") === "web" && (tab?.url ?? null) !== null,

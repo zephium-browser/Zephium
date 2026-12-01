@@ -23,6 +23,9 @@ pub struct Migration {
 
 // Bound both the merged schema and historical Work QA schemas during upgrade.
 const MAX_SCHEMA_OBJECTS: i64 = 192;
+const MAX_PROFILE_V44_SCHEMA_OBJECTS: i64 = 200;
+const MAX_PROFILE_V45_SCHEMA_OBJECTS: i64 = 214;
+const MAX_PROFILE_V46_SCHEMA_OBJECTS: i64 = MAX_PROFILE_V45_SCHEMA_OBJECTS + 13;
 const MAX_SCHEMA_IDENTIFIER_BYTES: i64 = 256;
 const MAX_SCHEMA_SQL_BYTES: i64 = 256 * 1024;
 
@@ -51,12 +54,14 @@ pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Resul
         integrate_legacy_profile_v14(conn)?;
         return apply(conn, migrations);
     }
+    let mut reference = None;
     for m in migrations.iter().filter(|m| m.version > current) {
         let tx = conn.transaction()?;
         (m.up)(&tx)?;
         tx.pragma_update(None, "user_version", m.version)?;
         tx.commit()?;
-        validate_manifest(conn, migrations, m.version)?;
+        let expected = expected_prefix(migrations, m.version, &mut reference)?;
+        verify_schema(conn, expected)?;
     }
     Ok(())
 }
@@ -200,9 +205,11 @@ fn validate_manifest(
     migrations: &[Migration],
     version: i64,
 ) -> rusqlite::Result<()> {
-    let actual = schema_manifest(conn)?;
-    let expected = expected_manifest(migrations, version)?;
-    if actual != expected {
+    verify_schema(conn, expected_manifest(migrations, version)?)
+}
+
+fn verify_schema(conn: &Connection, expected: Vec<SchemaObject>) -> rusqlite::Result<()> {
+    if schema_manifest(conn)? != expected {
         return Err(invalid_schema(
             "database sqlite_schema does not match the claimed migration version",
         ));
@@ -213,6 +220,14 @@ fn validate_manifest(
 fn expected_manifest(
     migrations: &[Migration],
     version: i64,
+) -> rusqlite::Result<Vec<SchemaObject>> {
+    expected_prefix(migrations, version, &mut None)
+}
+
+fn expected_prefix(
+    migrations: &[Migration],
+    version: i64,
+    cursor: &mut Option<(Connection, i64)>,
 ) -> rusqlite::Result<Vec<SchemaObject>> {
     let family = if std::ptr::eq(migrations.as_ptr(), META.as_ptr()) {
         1
@@ -233,17 +248,21 @@ fn expected_manifest(
         return Ok(manifest);
     }
 
-    let mut reference = Connection::open_in_memory()?;
+    if cursor.is_none() {
+        *cursor = Some((Connection::open_in_memory()?, 0));
+    }
+    let (reference, previous) = cursor.as_mut().expect("reference initialized");
     for migration in migrations
         .iter()
-        .filter(|migration| migration.version <= version)
+        .filter(|migration| migration.version > *previous && migration.version <= version)
     {
         let tx = reference.transaction()?;
         (migration.up)(&tx)?;
         tx.pragma_update(None, "user_version", migration.version)?;
         tx.commit()?;
     }
-    let manifest = schema_manifest(&reference)?;
+    *previous = version;
+    let manifest = schema_manifest(reference)?;
     cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -310,7 +329,14 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
     let count = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
         row.get::<_, i64>(0)
     })?;
-    if !(0..=MAX_SCHEMA_OBJECTS).contains(&count) {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let max_objects = match version {
+        44 => MAX_PROFILE_V44_SCHEMA_OBJECTS,
+        45 => MAX_PROFILE_V45_SCHEMA_OBJECTS,
+        46..=48 => MAX_PROFILE_V46_SCHEMA_OBJECTS,
+        _ => MAX_SCHEMA_OBJECTS,
+    };
+    if !(0..=max_objects).contains(&count) {
         return Err(invalid_schema("database schema object count exceeds limit"));
     }
 
@@ -345,7 +371,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
             _ => {
                 return Err(invalid_schema(
                     "schema SQL exceeds limit or has invalid type",
-                ))
+                ));
             }
         };
         manifest.push(SchemaObject {
@@ -668,10 +694,18 @@ fn migrate_local_external_native_source(tx: &Transaction) -> rusqlite::Result<()
         1,
     );
     for (existing, local) in [
-        ("x'e3da979db873ec00b4f1b8be4496b5428f961db187b5c4588f3d5b30d60426da',x'4e86c0e24ae61e3cc7078300975eaff4a296bcf1192df0285140e21715fc9239'", "56ffb419362f319ef825913f3727022f7c12c7e69890dc91324a2b7e8cd7b5aa"),
-        ("x'9378c48279f1efef79cd8fb2a8c0227214e13961084dd2c5f64585248c3d1368',x'b8d3da2d3adb78aaa3a4c44ae0402664bd6e9a2600de328b192bd7116076a71e'", "64340b026ee26f834b57ac14d459f241ce92ad2d60a86a6c887288ae98b9a750"),
+        (
+            "x'e3da979db873ec00b4f1b8be4496b5428f961db187b5c4588f3d5b30d60426da',x'4e86c0e24ae61e3cc7078300975eaff4a296bcf1192df0285140e21715fc9239'",
+            "56ffb419362f319ef825913f3727022f7c12c7e69890dc91324a2b7e8cd7b5aa",
+        ),
+        (
+            "x'9378c48279f1efef79cd8fb2a8c0227214e13961084dd2c5f64585248c3d1368',x'b8d3da2d3adb78aaa3a4c44ae0402664bd6e9a2600de328b192bd7116076a71e'",
+            "64340b026ee26f834b57ac14d459f241ce92ad2d60a86a6c887288ae98b9a750",
+        ),
     ] {
-        if create.matches(existing).count() != 2 { return Err(invalid_schema("native v19 domain template changed")); }
+        if create.matches(existing).count() != 2 {
+            return Err(invalid_schema("native v19 domain template changed"));
+        }
         create = create.replace(existing, &format!("{existing},x'{local}'"));
     }
     rebuild_native_source_table(
@@ -1853,6 +1887,21 @@ pub static META: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 30,
+        up: |tx| {
+            // Desk generations: every process start and session commit
+            // advances the counter; the session keeps the one it was saved at.
+            tx.execute_batch(
+                "ALTER TABLE state ADD COLUMN desk_generation INTEGER NOT NULL DEFAULT 0 CHECK(desk_generation>=0);
+                 ALTER TABLE state ADD COLUMN desk_session_generation INTEGER CHECK(desk_session_generation IS NULL OR desk_session_generation>=0);",
+            )
+        },
+    },
+    Migration {
+        version: 31,
+        up: |tx| tx.execute_batch(include_str!("control_clients_v31.sql")),
+    },
 ];
 
 fn record_media(tx: &Transaction) -> rusqlite::Result<()> {
@@ -2815,7 +2864,130 @@ pub static PROFILE: &[Migration] = &[
             )
         },
     },
+    Migration {
+        version: 42,
+        up: |tx| {
+            // Desks keep searches, pages and pictures; references are derived
+            // once here from every stored body.
+            tx.execute_batch(include_str!("desk_schema_v1.sql"))?;
+            crate::hub::backfill_desks(tx)
+        },
+    },
+    Migration {
+        version: 43,
+        up: |tx| tx.execute_batch(include_str!("desk_schema_v2.sql")),
+    },
+    Migration {
+        version: 44,
+        up: crate::hub::reconcile_desks_v44,
+    },
+    Migration {
+        version: 45,
+        up: desk_agents_v45,
+    },
+    Migration {
+        version: 46,
+        up: |tx| tx.execute_batch(include_str!("agent_sessions_v46.sql")),
+    },
+    Migration {
+        version: 47,
+        up: |tx| {
+            tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN request TEXT NOT NULL DEFAULT '' CHECK(length(request)<=2000);
+            ALTER TABLE agent_sessions ADD COLUMN tail TEXT NOT NULL DEFAULT '[]' CHECK(length(CAST(tail AS BLOB))<=16384);")
+        },
+    },
+    crate::hub::agent_sessions::STARTUP_DRAFT,
 ];
+
+fn desk_agents_v45(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    use zephium_core::work::{
+        desk::{MAX_DESK_AGENTS, MAX_DESK_AGENT_COMMANDS, MAX_DESK_AGENT_CONTEXT_BYTES},
+        MAX_WORKS_PER_PROFILE,
+    };
+
+    let has_origin: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_pages') WHERE name='agent_origin')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_origin {
+        tx.execute_batch(
+            "ALTER TABLE desk_pages ADD COLUMN agent_origin TEXT
+             CHECK(agent_origin IS NULL OR length(CAST(agent_origin AS BLOB))=53);",
+        )?;
+    }
+
+    let count = |row| {
+        format!(
+            "(SELECT count(*) FROM json_each(CASE WHEN json_valid({row}.body)
+              THEN {row}.body ELSE '{{}}' END, '$.elements')
+              WHERE json_extract(CASE WHEN type='object' THEN value ELSE '{{}}' END,
+                                 '$.reference.kind')='objective')"
+        )
+    };
+    let incoming = count("NEW");
+    let prior = count("OLD");
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS works_capacity;
+         CREATE TRIGGER works_capacity BEFORE INSERT ON works
+         WHEN (SELECT count(*) FROM works)>={MAX_WORKS_PER_PROFILE}
+         BEGIN SELECT RAISE(ABORT,'Work capacity exceeded'); END;
+
+         CREATE TRIGGER IF NOT EXISTS desk_agents_capacity_insert BEFORE INSERT ON work_environments
+         WHEN {incoming}>{MAX_DESK_AGENTS}
+         BEGIN SELECT RAISE(ABORT,'Desk agent capacity'); END;
+
+         CREATE TRIGGER IF NOT EXISTS desk_agents_capacity_update BEFORE UPDATE OF body ON work_environments
+         WHEN {incoming}>{MAX_DESK_AGENTS} AND {incoming}>{prior}
+         BEGIN SELECT RAISE(ABORT,'Desk agent capacity'); END;
+
+         CREATE TABLE IF NOT EXISTS desk_agent_commands (
+            command_id TEXT PRIMARY KEY CHECK(length(CAST(command_id AS BLOB))=26),
+            environment_id TEXT NOT NULL REFERENCES work_environments(id) ON DELETE CASCADE,
+            work_id TEXT UNIQUE REFERENCES works(id) ON DELETE SET NULL,
+            digest BLOB NOT NULL CHECK(length(digest)=32),
+            root_id TEXT CHECK(root_id IS NULL OR length(CAST(root_id AS BLOB))=26),
+            about_id TEXT CHECK(about_id IS NULL OR length(CAST(about_id AS BLOB))=26),
+            context TEXT NOT NULL CHECK(length(CAST(context AS BLOB))<={MAX_DESK_AGENT_CONTEXT_BYTES})
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS desk_agent_commands_by_desk
+            ON desk_agent_commands(environment_id, root_id);
+         CREATE TRIGGER IF NOT EXISTS desk_agent_commands_capacity BEFORE INSERT ON desk_agent_commands
+         WHEN (SELECT count(*) FROM desk_agent_commands)>={MAX_DESK_AGENT_COMMANDS}
+         BEGIN SELECT RAISE(ABORT,'Desk command capacity'); END;
+         CREATE TRIGGER IF NOT EXISTS desk_agent_commands_scrub AFTER UPDATE OF work_id ON desk_agent_commands
+         WHEN NEW.work_id IS NULL
+         BEGIN UPDATE desk_agent_commands SET digest=zeroblob(32),root_id=NULL,about_id=NULL,context='[]'
+               WHERE command_id=NEW.command_id; END;
+         CREATE TABLE IF NOT EXISTS desk_agent_starts (
+            command_id TEXT PRIMARY KEY CHECK(length(command_id)=26),
+            profile_id TEXT NOT NULL CHECK(length(profile_id)=26),
+            space_id TEXT NOT NULL CHECK(length(space_id)=26),
+            environment_id TEXT NOT NULL CHECK(length(environment_id)=26),
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            owner_session TEXT NOT NULL CHECK(length(owner_session)=26),
+            state TEXT NOT NULL CHECK(state IN ('pending','cancelled','consumed')),
+            execution_id TEXT CHECK(execution_id IS NULL OR length(execution_id)=26),
+            cancel_command_id TEXT CHECK(cancel_command_id IS NULL OR length(cancel_command_id)=26),
+            CHECK((state='consumed')=(execution_id IS NOT NULL)),
+            CHECK(cancel_command_id IS NULL OR state='cancelled')
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_work ON desk_agent_starts(work_id,state);
+         CREATE UNIQUE INDEX IF NOT EXISTS desk_agent_one_pending_start
+            ON desk_agent_starts(work_id,owner_session) WHERE state='pending';
+         CREATE INDEX IF NOT EXISTS desk_agent_starts_by_desk ON desk_agent_starts(environment_id,state);
+         CREATE TRIGGER IF NOT EXISTS desk_agent_starts_capacity BEFORE INSERT ON desk_agent_starts
+         WHEN (SELECT count(*) FROM desk_agent_starts)>={MAX_DESK_AGENT_COMMANDS}
+         BEGIN SELECT RAISE(ABORT,'Desk command capacity'); END;
+         CREATE TABLE IF NOT EXISTS work_human_waits (
+            work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+            execution_id TEXT NOT NULL CHECK(length(execution_id)=26),
+            step_id TEXT NOT NULL CHECK(length(step_id)=26),
+            deadline_tick_ms INTEGER NOT NULL CHECK(deadline_tick_ms>=0),
+            PRIMARY KEY (work_id,execution_id,step_id)
+         ) STRICT, WITHOUT ROWID;"
+    ))
+}
 
 #[cfg(test)]
 mod tests {
@@ -2872,6 +3044,8 @@ mod tests {
         (27, 0x6c555aa33142ef81),
         (28, 0xdce79131820ba8c9),
         (29, 0xe7926065f4d26c22),
+        (30, 0x04e258ec8546a086),
+        (31, 0xbbed947d40a93a1f),
     ];
     const PROFILE_SCHEMA_FINGERPRINTS: &[(i64, u64)] = &[
         (1, 0x10b8_b7a3_094f_23d7),
@@ -2915,6 +3089,13 @@ mod tests {
         (39, 0xd1ea23938fb85e46),
         (40, 0x7ff9aa66128d00ab),
         (41, 0x98234ca2f9d7e6bb),
+        (42, 0x0a776a657630d8f3),
+        (43, 0x0bf3bbb551d0ab21),
+        (44, 0xe128a91a56c8feb2),
+        (45, 0x45865edda1411930),
+        (46, 0xeb52a68fb02d32e9),
+        (47, 0x1234f3e2d962276a),
+        (48, 0x5ae3a326b7547674),
     ];
 
     #[test]
@@ -3135,7 +3316,10 @@ mod tests {
             assert_eq!(validate_current(&conn, PROFILE).unwrap(), version as i64);
             apply(&mut conn, PROFILE).unwrap();
             apply(&mut conn, PROFILE).unwrap();
-            assert_eq!(validate_current(&conn, PROFILE).unwrap(), 41);
+            assert_eq!(
+                validate_current(&conn, PROFILE).unwrap(),
+                PROFILE.last().unwrap().version
+            );
             assert_eq!(
                 conn.query_row("SELECT title FROM history", [], |r| r.get::<_, String>(0))
                     .unwrap(),
@@ -3274,7 +3458,10 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 41);
+        assert_eq!(
+            validate_current(&conn, PROFILE).unwrap(),
+            PROFILE.last().unwrap().version
+        );
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3317,7 +3504,10 @@ mod tests {
         .unwrap();
         apply(&mut conn, PROFILE).unwrap();
         apply(&mut conn, PROFILE).unwrap();
-        assert_eq!(validate_current(&conn, PROFILE).unwrap(), 41);
+        assert_eq!(
+            validate_current(&conn, PROFILE).unwrap(),
+            PROFILE.last().unwrap().version
+        );
         assert_eq!(
             conn.query_row("SELECT title FROM history", [], |row| row
                 .get::<_, String>(0))
@@ -4641,7 +4831,71 @@ mod tests {
                 .unwrap(),
             14
         );
-        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(41));
+        assert_eq!(PROFILE.last().map(|migration| migration.version), Some(48));
+    }
+
+    #[test]
+    fn v46_sessions_keep_their_start_and_load_with_an_empty_preview() {
+        let mut db = Connection::open_in_memory().unwrap();
+        apply(&mut db, &PROFILE[..46]).unwrap();
+        db.execute_batch("INSERT INTO agent_sessions(id,space,task,provider,program,origin,folder,title,mode,state,created_at,updated_at)
+            VALUES ('00000000000000000000000001','00000000000000000000000002','00000000000000000000000003','codex','codex','new','/workspace','Existing','ask','ready','start','later')").unwrap();
+        apply(&mut db, PROFILE).unwrap();
+        let record = db
+            .query_row(
+                "SELECT created_at,updated_at,request,tail FROM agent_sessions",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            record,
+            ("start".into(), "later".into(), String::new(), "[]".into())
+        );
+        assert!(db
+            .execute("UPDATE agent_sessions SET request=?1", ["x".repeat(2001)])
+            .is_err());
+    }
+
+    #[test]
+    fn profile_v45_keeps_a_v44_page_and_is_idempotent() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn, &PROFILE[..44]).unwrap();
+        conn.execute(
+            "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view)
+             VALUES (?1,?1,1,1,'{}','{}')",
+            ["00000000000000000000000001"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO desk_pages(id,environment_id,url,title,host,opened_ms)
+             VALUES (?1,?1,'https://example.com/','Kept','example.com',1)",
+            ["00000000000000000000000001"],
+        )
+        .unwrap();
+
+        apply(&mut conn, PROFILE).unwrap();
+        let manifest = schema_manifest(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        desk_agents_v45(&tx).unwrap();
+        tx.commit().unwrap();
+        apply(&mut conn, PROFILE).unwrap();
+        assert_eq!(schema_manifest(&conn).unwrap(), manifest);
+        assert_eq!(
+            conn.query_row("SELECT title,agent_origin FROM desk_pages", [], |row| Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?
+            )))
+            .unwrap(),
+            ("Kept".to_owned(), None)
+        );
     }
 
     #[test]
@@ -5650,5 +5904,41 @@ mod tests {
             .query_row("SELECT count(*) FROM favicons", [], |row| row.get(0))
             .unwrap();
         assert_eq!((history, favicons), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod desk_agent_migration_review {
+    use super::*;
+
+    #[test]
+    fn rolling_back_v45_preserves_v44_and_the_next_open_can_upgrade() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        apply(&mut conn, &PROFILE[..44]).unwrap();
+        let before = schema_manifest(&conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        desk_agents_v45(&tx).unwrap();
+        tx.pragma_update(None, "user_version", 45).unwrap();
+        tx.rollback().unwrap();
+        drop(conn);
+
+        let mut reopened = Connection::open(path).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            44
+        );
+        assert_eq!(schema_manifest(&reopened).unwrap(), before);
+        apply(&mut reopened, PROFILE).unwrap();
+        apply(&mut reopened, PROFILE).unwrap();
+        assert_eq!(
+            reopened
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            48
+        );
     }
 }

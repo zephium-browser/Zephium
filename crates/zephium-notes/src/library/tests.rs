@@ -495,3 +495,42 @@ fn wiki_links_resolve_and_report_backlinks() {
         other => panic!("expected a page, got {other:?}"),
     }
 }
+
+#[test]
+fn desk_note_titles_bind_live_owned_notes_and_follow_edits() {
+    use zephium_core::ids::ResourceId;
+    use zephium_core::work::desk::MAX_DESK_NON_REQUEST_ELEMENTS;
+    let (_base, mut library) = library();
+    let note = create(&mut library, 1, "# First");
+    let id = ResourceId::parse(&note.id).unwrap();
+    let missing = ResourceId::from(1);
+    let lookup = |library: &mut Library| {
+        let (NoteResponse::DeskTitles { titles }, _) = library.call(
+            NoteCall::DeskTitles {
+                ids: vec![id, missing],
+            },
+            NOW,
+        ) else {
+            panic!("desk titles")
+        };
+        titles
+    };
+    assert_eq!(
+        lookup(&mut library).get(&id).map(String::as_str),
+        Some("First")
+    );
+    let updated = applied(settle(&mut library, 2, &note, "# Renamed"));
+    assert_eq!(
+        lookup(&mut library).get(&id).map(String::as_str),
+        Some("Renamed")
+    );
+    assert!(matches!(
+        library.call(NoteCall::Trash { id: updated.id }, NOW).0,
+        NoteResponse::Applied { .. }
+    ));
+    assert!(lookup(&mut library).is_empty());
+    assert!(!NoteCall::DeskTitles {
+        ids: vec![id; MAX_DESK_NON_REQUEST_ELEMENTS + 1]
+    }
+    .validate());
+}

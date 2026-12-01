@@ -8,11 +8,13 @@ import { reducedMotion } from "$shared/lib/motion";
  */
 type Launch = "armed" | "running" | "idle";
 
-let launch = $state<Launch>(reducedMotion() ? "idle" : "armed");
+const armed = !reducedMotion();
+let launch = $state<Launch>(armed ? "armed" : "idle");
 let launchTimer: ReturnType<typeof setTimeout> | undefined;
 // Rows must never stay held if the reveal is lost: past this, they show.
-const fallback: ReturnType<typeof setTimeout> | undefined =
-  launch === "armed" ? setTimeout(() => (launch = "idle"), 2500) : undefined;
+const fallback: ReturnType<typeof setTimeout> | undefined = armed
+  ? setTimeout(() => (launch = "idle"), 2500)
+  : undefined;
 let launched = false;
 
 export const launchState = () => launch;

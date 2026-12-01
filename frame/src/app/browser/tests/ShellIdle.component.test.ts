@@ -9,7 +9,6 @@ import { surface } from "$domain/surface";
 import Shell from "../Shell.svelte";
 import { loadSettings } from "$features/settings";
 
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({

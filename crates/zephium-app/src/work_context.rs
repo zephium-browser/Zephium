@@ -231,6 +231,147 @@ impl WorkContextAdmission {
     }
 
     /// The focused window's open HTTPS tabs as title, host and path, capped.
+    pub(crate) async fn admit_desk(
+        &self,
+        profile: ProfileId,
+        selection: zephium_core::work::desk::DeskAgentSelection,
+    ) -> Result<WorkAdmittedContext, WorkError> {
+        use zephium_core::work::desk::{DeskCall, DeskContextItem, DeskReply};
+
+        let request = self.handle.submit_work_document(
+            WorkRequest::Desk {
+                call: DeskCall::AgentContext {
+                    environment: selection.desk,
+                    space: selection.space,
+                    items: selection.items.clone(),
+                },
+                space_available: true,
+            },
+            Some(profile),
+        )?;
+        let checked = tokio::time::timeout(READ_TIMEOUT, request)
+            .await
+            .map_err(|_| WorkError::Unavailable)??;
+        if checked.profile != profile || !matches!(checked.reply, WorkReply::Desk(DeskReply::Saved))
+        {
+            return Err(WorkError::NotFound);
+        }
+        let environment = self.environment(profile, selection.desk).await?;
+        if environment.space != selection.space || environment.lifecycle != WorkLifecycle::Active {
+            return Err(WorkError::NotFound);
+        }
+        let contents = if selection.items.iter().any(|item| {
+            matches!(
+                item,
+                DeskContextItem::Page { .. } | DeskContextItem::Search { .. }
+            )
+        }) {
+            let request = self.handle.submit_work_document(
+                WorkRequest::Desk {
+                    call: DeskCall::Contents { id: selection.desk },
+                    space_available: true,
+                },
+                Some(profile),
+            )?;
+            let result = tokio::time::timeout(READ_TIMEOUT, request)
+                .await
+                .map_err(|_| WorkError::Unavailable)??;
+            match result.reply {
+                WorkReply::Desk(DeskReply::Contents(contents))
+                    if result.profile == profile && contents.space == selection.space =>
+                {
+                    Some(contents)
+                }
+                _ => return Err(WorkError::NotFound),
+            }
+        } else {
+            None
+        };
+        let mut items = Vec::with_capacity(selection.items.len());
+        let mut sources = Vec::with_capacity(selection.items.len());
+        for selected in selection.items {
+            let id = WorkElementId::generate();
+            let source = match selected {
+                DeskContextItem::Element { element } => {
+                    let element = environment
+                        .elements
+                        .iter()
+                        .find(|node| node.id == element)
+                        .ok_or(WorkError::NotFound)?;
+                    self.resolve(profile, element).await?
+                }
+                DeskContextItem::Artifact {
+                    work,
+                    execution,
+                    artifact,
+                } => {
+                    self.resolve(
+                        profile,
+                        &WorkEnvironmentElement {
+                            id,
+                            area: None,
+                            reference: WorkEnvironmentReference::Artifact {
+                                objective: work,
+                                execution,
+                                artifact,
+                            },
+                        },
+                    )
+                    .await?
+                }
+                DeskContextItem::Page { page } => {
+                    let page = contents
+                        .as_ref()
+                        .and_then(|desk| desk.pages.iter().find(|node| node.id == page))
+                        .ok_or(WorkError::NotFound)?;
+                    WorkContextSource {
+                        element: id,
+                        kind: WorkContextItemKind::Tab,
+                        title: page.title.clone(),
+                        revision: url_revision(&page.url),
+                        visibility: WorkContextVisibility::Private,
+                        text: format!("{}\n{}", page.title, page.url),
+                    }
+                }
+                DeskContextItem::Search { search } => {
+                    let search = contents
+                        .as_ref()
+                        .and_then(|desk| desk.searches.iter().find(|node| node.id == search))
+                        .ok_or(WorkError::NotFound)?;
+                    WorkContextSource {
+                        element: id,
+                        kind: WorkContextItemKind::Objective,
+                        title: "Desk search".to_owned(),
+                        revision: search.id.to_string(),
+                        visibility: WorkContextVisibility::Private,
+                        text: search.text.clone(),
+                    }
+                }
+            };
+            for text in [&source.title, &source.revision, &source.text] {
+                require_model_safe_text(text)?;
+            }
+            items.push(WorkContextSelectionItem {
+                element: source.element,
+                revision: source.revision.clone(),
+            });
+            sources.push(source);
+        }
+        WorkAdmittedContext::admit(
+            environment.id,
+            environment.revision,
+            WorkContextPurpose::Agent,
+            &WorkContextSelectionV1 {
+                environment: environment.id,
+                items,
+                tabs: false,
+                blocks: false,
+            },
+            sources,
+            Vec::new(),
+        )
+    }
+
     async fn window_tabs(&self, profile: ProfileId) -> Result<Vec<WorkContextTabV1>, WorkError> {
         let receiver = self.handle.window_tabs(profile);
         let tabs = tokio::task::spawn_blocking(move || receiver.recv_timeout(READ_TIMEOUT))
@@ -289,6 +430,9 @@ impl WorkContextAdmission {
             }
             // A folder reaches the agent as a grant, never as context text.
             WorkEnvironmentReference::Folder { .. } => Err(WorkError::Invalid),
+            WorkEnvironmentReference::Search { .. }
+            | WorkEnvironmentReference::DeskPage { .. }
+            | WorkEnvironmentReference::DeskResource { .. } => Err(WorkError::Invalid),
             // A placed link is public by construction; the agent may read it.
             WorkEnvironmentReference::Link { url, title } => Ok(WorkContextSource {
                 element: id,

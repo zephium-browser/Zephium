@@ -470,6 +470,25 @@ impl Library {
                 Some(row) => self.record(&row)?,
                 None => error(NoteError::NotFound),
             },
+            NoteCall::DeskTitles { ids } => {
+                let mut titles = zephium_core::notes::DeskNoteTitles::new();
+                for id in ids {
+                    let Some(row) = self.index.get(&id.to_string())? else {
+                        continue;
+                    };
+                    if row.trashed() {
+                        continue;
+                    }
+                    match self.folder.stat(&row.path) {
+                        Ok(_) => {
+                            titles.insert(id, row.title);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                NoteResponse::DeskTitles { titles }
+            }
             NoteCall::Create {
                 request_id,
                 markdown,

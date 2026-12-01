@@ -19,7 +19,7 @@ use crate::content::{self, Admission};
 use crate::decode::{Coding, Pipeline};
 use crate::guard::{self, ResolverSlots};
 use crate::limits::{
-    ReaderLimits, MAX_LOCATION_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
+    ReaderLimits, MAX_LOCATION_BYTES, MAX_RASTER_BYTES, MAX_REDIRECTS, RESOLVER_SLOTS_PER_READ,
     SESSION_IDLE_PER_HOST, SESSION_IDLE_TIMEOUT, SNIFF_BYTES,
 };
 use crate::probe::{ConnectTiming, ReadProbe};
@@ -173,6 +173,15 @@ impl PublicReader {
         ReadSession {
             reader: self.clone(),
             client: Mutex::new(None),
+            direct_only: None,
+        }
+    }
+
+    /// Refuse proxy routes and check each request URL before sending it.
+    pub fn direct_session(&self, admits: fn(&url::Url) -> bool) -> ReadSession {
+        ReadSession {
+            direct_only: Some(admits),
+            ..self.session()
         }
     }
 
@@ -207,6 +216,7 @@ struct SessionClient {
 pub struct ReadSession {
     reader: PublicReader,
     client: Mutex<Option<SessionClient>>,
+    direct_only: Option<fn(&url::Url) -> bool>,
 }
 
 struct HostPermit {
@@ -340,6 +350,9 @@ fn accept(expect: Expect) -> &'static str {
         Expect::Html => "text/html,application/xhtml+xml;q=0.9",
         Expect::Xml => "application/xml,text/xml;q=0.9,application/gzip;q=0.8",
         Expect::Text => "text/plain,text/markdown;q=0.9",
+        Expect::Raster => {
+            "image/png,image/jpeg,image/webp,image/gif,image/x-icon;q=0.9,image/vnd.microsoft.icon;q=0.9"
+        }
     }
 }
 
@@ -422,7 +435,26 @@ fn send_refusal(error: &reqwest::Error, probe: &ReadProbe) -> ReadRefusal {
 }
 
 impl ReadSession {
+    fn admits(&self, url: &url::Url) -> bool {
+        self.reader.inner.policy.admits(url) && self.direct_only.is_none_or(|admits| admits(url))
+    }
+
+    fn redirect_target(
+        &self,
+        headers: &HeaderMap,
+        current: &url::Url,
+    ) -> Result<url::Url, ReadRefusal> {
+        let next = location(headers, current)?;
+        if !self.admits(&next) {
+            return Err(ReadRefusal::RedirectRefused);
+        }
+        Ok(next)
+    }
+
     fn client(&self, generation: u64, route: &Route) -> Result<reqwest::Client, ReadRefusal> {
+        if self.direct_only.is_some() && *route != Route::Direct {
+            return Err(ReadRefusal::ProxyUnsupported);
+        }
         let inner = &self.reader.inner;
         let mut slot = self.client.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(current) = slot
@@ -500,12 +532,16 @@ impl ReadSession {
         let limits = inner.limits;
         let mut current = request.url.clone();
         current.set_fragment(None);
-        if !inner.policy.admits(&current) {
+        if !self.admits(&current) {
             return Err(ReadRefusal::NotPublicHttps);
         }
         let (generation, route) = admission;
         let client = self.client(generation, &route)?;
-        let cap = request.max_bytes.clamp(1, limits.max_decoded_bytes);
+        let ceiling = match request.expect {
+            Expect::Raster => limits.max_decoded_bytes.min(MAX_RASTER_BYTES),
+            _ => limits.max_decoded_bytes,
+        };
+        let cap = request.max_bytes.clamp(1, ceiling);
         let mut host = host_permit(inner, &current).await?;
         let mut global = inner
             .global
@@ -559,10 +595,7 @@ impl ReadSession {
             match response.status().as_u16() {
                 200 | 203 => break (response, first_byte),
                 301 | 302 | 303 | 307 | 308 => {
-                    let next = location(headers, &current)?;
-                    if !inner.policy.admits(&next) {
-                        return Err(ReadRefusal::RedirectRefused);
-                    }
+                    let next = self.redirect_target(headers, &current)?;
                     hops += 1;
                     if hops > MAX_REDIRECTS || visited.contains(&next) {
                         return Err(ReadRefusal::TooManyRedirects);
@@ -630,6 +663,9 @@ impl ReadSession {
             bytes.clear();
             truncated = true;
         }
+        if truncated && request.expect == Expect::Raster {
+            return Err(ReadRefusal::TooLarge(SizeLimit::Wire));
+        }
         let (media_type, charset) = declared
             .map(|declared| (Some(declared.essence), declared.charset))
             .unwrap_or_default();
@@ -649,6 +685,92 @@ impl ReadSession {
                 total: started.elapsed(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn direct_only_reads_refuse_the_proxy_route_without_connecting() {
+        let fixture = Arc::new(crate::fixture::Fixture::default());
+        *fixture.system.lock().unwrap() = Some(crate::route::http_proxy("proxy.example.com:8080"));
+        let reader = PublicReader::fixture(ReaderLimits::default(), fixture.clone());
+        let session = reader.direct_session(|url| url.query().is_none());
+        let denied = session
+            .read(ReadRequest {
+                url: url::Url::parse("https://example.com/page").unwrap(),
+                expect: Expect::Html,
+                max_bytes: 1024,
+                deadline: Instant::now() + std::time::Duration::from_secs(1),
+            })
+            .await;
+        assert!(matches!(denied, Err(ReadRefusal::ProxyUnsupported)));
+        assert_eq!(reader.counters().connections, 0);
+        assert!(fixture.lookups.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_only_reads_refuse_credential_queries_and_private_redirects() {
+        let fixture = Arc::new(crate::fixture::Fixture::default());
+        fixture.names.lock().unwrap().insert(
+            "docs.example.com".into(),
+            vec![std::net::Ipv4Addr::LOCALHOST.into()],
+        );
+        let reader = PublicReader::fixture(ReaderLimits::default(), fixture.clone());
+        let session = reader.direct_session(|url| url.query().is_none());
+        let initial = url::Url::parse("https://example.com/page").unwrap();
+        for (expect, target) in [
+            (Expect::Html, "https://example.com/reset?next=opaque"),
+            (Expect::Raster, "https://example.com/image?invite=opaque"),
+        ] {
+            let url = url::Url::parse(target).unwrap();
+            assert!(matches!(
+                session
+                    .read(ReadRequest {
+                        url,
+                        expect,
+                        max_bytes: 1024,
+                        deadline: Instant::now() + std::time::Duration::from_secs(1),
+                    })
+                    .await,
+                Err(ReadRefusal::NotPublicHttps)
+            ));
+        }
+        for target in [
+            "https://127.0.0.1/image",
+            "https://internal.local/image",
+            "/reset?next=opaque",
+            "/image?invite=opaque",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                LOCATION,
+                reqwest::header::HeaderValue::from_str(target).unwrap(),
+            );
+            assert_eq!(
+                session.redirect_target(&headers, &initial),
+                Err(ReadRefusal::RedirectRefused)
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            LOCATION,
+            reqwest::header::HeaderValue::from_static("https://docs.example.com/public"),
+        );
+        let url = session.redirect_target(&headers, &initial).unwrap();
+        let result = session
+            .read(ReadRequest {
+                url,
+                expect: Expect::Raster,
+                max_bytes: 1024,
+                deadline: Instant::now() + std::time::Duration::from_secs(2),
+            })
+            .await;
+        assert!(matches!(result, Err(ReadRefusal::DnsRefused)));
+        assert_eq!(*fixture.lookups.lock().unwrap(), ["docs.example.com"]);
+        assert_eq!(reader.counters().connections, 0);
     }
 }
 

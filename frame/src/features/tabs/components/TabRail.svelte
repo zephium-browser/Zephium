@@ -4,8 +4,14 @@
   import { tabs } from "$domain/tabs";
   import FavIcon from "$shared/ui/FavIcon";
   import { favicons } from "$domain/favicons";
-  import { Add01Icon, Cancel01Icon, GridViewIcon } from "@hugeicons/core-free-icons";
+  import {
+    Add01Icon,
+    Calendar03Icon,
+    Cancel01Icon,
+    GridViewIcon,
+  } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
+  import { homeRailTabs } from "../lib/sidebar-model";
   import Icon from "$shared/ui/Icon";
   import * as m from "$shared/i18n/messages";
   import { untrack } from "svelte";
@@ -30,6 +36,8 @@
     switcher,
     spaces = true,
     roomy = false,
+    ontoday,
+    today = false,
   }: {
     entries: TabView[];
     /** Tabs the expanded list shows a close button for. */
@@ -42,6 +50,8 @@
     spaces?: boolean;
     /** With room beside it, the spaces open as a menu that names them. */
     roomy?: boolean;
+    ontoday?: () => void;
+    today?: boolean;
   } = $props();
 
   function handleContextMenu(event: MouseEvent, tab: TabView) {
@@ -83,7 +93,7 @@
   $effect(() => {
     const id = tabs.activeSpaceId();
     const nodes = tabs.sidebarNodes();
-    const all = tabs.tabs();
+    const all = tabs.listedTabs();
     const active = tabs.activeId();
     const spaces = tabs.spaces();
     if (id) untrack(() => remember(id, { nodes, tabs: all, active }, spaces));
@@ -106,17 +116,23 @@
   // Making or editing a space from a menu opens the column in place for it.
   $effect(() => {
     const command = ui.uiCommand();
-    if (command.id !== "space.new" && command.id !== "space.edit") return;
+    if (!spaces || (command.id !== "space.new" && command.id !== "space.edit")) return;
     untrack(() => {
       if (!requests.claim(command.seq) || space === undefined) return;
       requests.openInColumn(command.id === "space.new" ? "new" : "edit");
     });
   });
-  let shape = $derived(entries.map((tab) => tab.id).join(" "));
+  let homed = $derived(tabs.homeOn());
+  const listed = $derived(entries.filter(tabs.isListed));
+  let shown = $derived(homed ? homeRailTabs(listed, tabs.activeId()) : listed);
+  const detachedDesk = $derived(homed && !shown.some((tab) => tab.home));
+  let shape = $derived(shown.map((tab) => tab.id).join(" "));
   $effect.pre(() => {
     void shape;
     untrack(() => {
       motion.capture(list);
+      const dragged = tabs.tabs().find((tab) => tab.id === tabDrag.draggedId());
+      if (dragged && !tabs.isListed(dragged)) drag.abandon();
       drag.landed();
     });
   });
@@ -127,17 +143,101 @@
   $effect(() => () => drag.abandon());
 </script>
 
+{#snippet todayButton()}
+  <button
+    type="button"
+    class="rail-item"
+    data-today-row
+    title={m.desk_today()}
+    aria-label={m.desk_today()}
+    aria-current={today ? "page" : undefined}
+    onclick={ontoday}
+  >
+    <Icon icon={Calendar03Icon} size={16} />
+  </button>
+{/snippet}
+
 <!--
-  The rail reads top-down like the expanded list it stands in for. It opens
-  with the spaces, which switch from a short stack and take the column in place
-  to be made or edited, and ends
-  the way the list does, with the row that opens a new tab after the last one.
+  The rail starts with the spaces and ends with the row that opens a new tab.
   `title` gives a real OS tooltip, which is the only label that can appear
   outside the chrome WebView's rectangle.
 -->
+{#snippet row(tab: TabView)}
+  {@const active = tab.id === tabs.activeId()}
+  {@const home = homed && !!tab.home}
+  <!-- Each search's pages start under a hairline, as their title does in the list. -->
+  {@const at = shown.indexOf(tab)}
+  {@const opens = homed && !!tab.search && shown[at - 1]?.search?.id !== tab.search.id && at > 0}
+  <li
+    class:rail-group={opens}
+    data-cascade
+    style:--cascade={at + 1}
+    data-motion-key={`tab:${tab.id}`}
+    data-zephium-tab-id={tab.id}
+    data-zephium-tab-url={tab.url ?? ""}
+    data-zephium-projection-revision={tab.projection_revision}
+    data-audio-host
+  >
+    {#if home && ontoday}
+      {@render todayButton()}
+    {:else}
+      <button
+        type="button"
+        class="rail-item"
+        data-plate
+        title={tab.title || m.untitled_tab()}
+        aria-current={active ? "page" : undefined}
+        aria-label={tab.title || m.untitled_tab()}
+        oncontextmenu={(event) => handleContextMenu(event, tab)}
+        onpointerdown={(event) => drag.down(event, tab.id)}
+        onpointermove={(event) => drag.move(event)}
+        onpointerup={(event) => drag.up(event)}
+        onpointercancel={(event) => drag.cancel(event)}
+        onclick={() => !drag.swallowClick() && onSelect(tab.id)}
+        {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
+      >
+        <FavIcon
+          image={favicons.image(tab.icon)}
+          tone={favicons.tone(tab.icon)}
+          loading={tab.loading}
+          lit={active}
+          size={16}
+          fallback={tabFallbackIcon(tab.content)}
+          notched={!!tab.audio}
+        />
+      </button>
+    {/if}
+    <span data-zephium-tab-label class="sr-only" aria-hidden="true">{tab.title}</span>
+    {#if tab.capture}<span class="rail-capture"
+        ><CaptureControl
+          badge
+          site={tab.url ?? tab.title}
+          capture={tab.capture}
+          onOpen={(x, y) => tabs.openMediaMenu(tab.id, x, y)}
+        /></span
+      >{/if}
+    {#if tab.audio}<AudioControl
+        audio={tab.audio}
+        size={16}
+        onToggle={(muted) => void tabs.setMuted(tab.id, muted)}
+      />{/if}
+    <!-- A rail has no row to put a close control in, so it rides the
+           mark's corner, the way a notification's does. -->
+    {#if !home && !tabs.loneNewTab(tab.id)}<button
+        type="button"
+        class="rail-close"
+        title={m.close_tab()}
+        aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
+        onclick={() => tabs.close(tab.id)}
+        ><Icon icon={Cancel01Icon} size={8} strokeWidth={2.4} /></button
+      >{/if}
+  </li>
+{/snippet}
+
 {#if space && spaces}<div class="rail-spaces-slot" data-cascade style:--cascade={0}>
     <RailSpaces active={space} {roomy} />
   </div>{/if}
+
 <div
   bind:this={stage}
   class="rail-stage"
@@ -162,70 +262,13 @@
         role="list"
         aria-label={m.open_tabs()}
       >
-        {#each entries as tab, index (tab.id)}
-          {@const active = tab.id === tabs.activeId()}
-          <li
-            data-cascade
-            style:--cascade={index + 1}
-            data-motion-key={`tab:${tab.id}`}
-            data-zephium-tab-id={tab.id}
-            data-zephium-tab-url={tab.url ?? ""}
-            data-zephium-projection-revision={tab.projection_revision}
-            data-audio-host
-          >
-            <button
-              type="button"
-              class="rail-item"
-              data-plate
-              title={tab.title || m.untitled_tab()}
-              aria-current={active ? "page" : undefined}
-              aria-label={tab.title || m.untitled_tab()}
-              oncontextmenu={(event) => handleContextMenu(event, tab)}
-              onpointerdown={(event) => drag.down(event, tab.id)}
-              onpointermove={(event) => drag.move(event)}
-              onpointerup={(event) => drag.up(event)}
-              onpointercancel={(event) => drag.cancel(event)}
-              onclick={() => !drag.swallowClick() && onSelect(tab.id)}
-              {...closable.has(tab.id) ? closeOnMiddleClick(() => tabs.close(tab.id)) : {}}
-            >
-              <FavIcon
-                image={favicons.image(tab.icon)}
-                tone={favicons.tone(tab.icon)}
-                loading={tab.loading}
-                lit={active}
-                size={16}
-                fallback={tabFallbackIcon(tab.content)}
-                notched={!!tab.audio}
-              />
-              <span data-zephium-tab-label class="sr-only">{tab.title}</span>
-            </button>
-            {#if tab.capture}<span class="rail-capture"
-                ><CaptureControl
-                  badge
-                  site={tab.url ?? tab.title}
-                  capture={tab.capture}
-                  onOpen={(x, y) => tabs.openMediaMenu(tab.id, x, y)}
-                /></span
-              >{/if}
-            {#if tab.audio}<AudioControl
-                audio={tab.audio}
-                size={16}
-                onToggle={(muted) => void tabs.setMuted(tab.id, muted)}
-              />{/if}
-            <!-- A rail has no row to put a close control in, so it rides the
-             mark's corner, the way a notification's does. -->
-            {#if !tabs.loneNewTab(tab.id)}<button
-                type="button"
-                class="rail-close"
-                title={m.close_tab()}
-                aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
-                onclick={() => tabs.close(tab.id)}
-                ><Icon icon={Cancel01Icon} size={8} strokeWidth={2.4} /></button
-              >{/if}
-          </li>
+        {#if detachedDesk && ontoday}<li>{@render todayButton()}</li>{/if}
+        {#each shown as tab (tab.id)}{@render row(tab)}
         {/each}
-        <li data-cascade style:--cascade={entries.length + 1}>
-          {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button
+        <li data-cascade style:--cascade={shown.length + 1}>
+          {#if switcher}{@const label = m.tab_switcher_all({
+              count: tabs.listedTabs().length,
+            })}<button
               type="button"
               class="rail-item rail-new"
               title={label}
@@ -303,6 +346,21 @@
     flex-direction: column;
     align-items: center;
     gap: var(--sidebar-row-gap);
+  }
+
+  /* A search's pages begin under a hairline, the rail's form of their title. */
+  .rail-group {
+    position: relative;
+    margin-block-start: 7px;
+  }
+
+  .rail-group::before {
+    position: absolute;
+    inset-block-start: -5px;
+    inset-inline: 25%;
+    block-size: 1px;
+    background: var(--color-border);
+    content: "";
   }
 
   /* The expanded row with its label taken away: the same plate, corner, rim

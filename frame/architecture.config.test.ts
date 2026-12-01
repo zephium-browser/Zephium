@@ -54,6 +54,20 @@ describe("frontend architecture enforcement", () => {
       ),
     ).not.toContain("boundaries/dependencies");
   });
+  it("allows session installation through the public agents API", async () => {
+    expect(
+      await violations(
+        "src/app/browser/Probe.svelte",
+        '<script>import { installAgentSessions } from "$features/agents";</script>',
+      ),
+    ).not.toContain("boundaries/dependencies");
+    expect(
+      await violations(
+        "src/app/browser/Probe.svelte",
+        '<script>import { installSessionSource } from "$features/agents/components/session-source";</script>',
+      ),
+    ).toContain("boundaries/dependencies");
+  });
 });
 
 describe("feature module roles", () => {

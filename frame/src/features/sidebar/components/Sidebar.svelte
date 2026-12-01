@@ -17,6 +17,7 @@
     isHidden,
     sidebarResizeActive,
     sidebarResizeSettlement,
+    setMode,
     toggleMode,
   } from "$session/sidebar-mode.svelte";
   import { commands } from "$shared/ipc/bindings";
@@ -38,29 +39,7 @@
     dock: Snippet<[boolean]>;
   } = $props();
   let settings = $derived(browserPage.currentPage() === "settings");
-  // Work gives the window to its canvas: the column is always the rail there,
-  // and only there.
-  let inWork = $derived(browserPage.currentPage() === "work");
-  // Work keeps the column as its compact rail, always: a panel open in Browse
-  // closes on the way in, and a tool asked for while in Work opens over its
-  // canvas instead of beside it.
-  let settledInWork = false;
-  $effect(() => {
-    const tool = tools.activeTool();
-    const work = inWork;
-    untrack(() => {
-      if (work && tool !== null) {
-        tools.close();
-        if (settledInWork)
-          window.dispatchEvent(new CustomEvent("zephium:work-tool", { detail: tool }));
-      }
-      settledInWork = work;
-    });
-  });
-  // A tool stands in a panel beside the rail, which keeps the spaces, the
-  // current tab, the way to all the others and the kept sites. Settings takes
-  // the whole column for its sections.
-  let tool = $derived(inWork ? null : tools.activeTool());
+  let tool = $derived(tools.activeTool());
   let navigating = $derived(settings);
   let paneled = $derived(settings || tool !== null);
   // Escape leaves a field typed in first, then the tool; whatever is open
@@ -98,12 +77,12 @@
   }
   // A tool in full keeps the column as Work does, as the rail beside it;
   // put away, the column stays put away.
-  let railed = $derived(!fullColumnShown() && (inWork || (browserPage.toolPage() && !isHidden())));
+  let railed = $derived(!fullColumnShown() && browserPage.toolPage() && !isHidden());
   let compact = $derived(!fullColumnShown() && (railed || tool !== null || isCompact()));
   // Work's rail and Settings' sections want the column in view; a tool opened
   // while the column is put away comes out on the card instead.
   $effect(() => {
-    holdShown(navigating || inWork);
+    holdShown(navigating);
   });
 
   // Hidden, the column waits off to the side, beneath the page, and comes
@@ -134,11 +113,7 @@
       getComputedStyle(document.documentElement).getPropertyValue("--ease-emphasized").trim() ||
       "ease-out",
   });
-  let workBefore = untrack(() => inWork);
   $effect(() => {
-    const work = untrack(() => inWork);
-    const fromWork = hidden && workBefore && !work;
-    workBefore = work;
     if (!hidden && untrack(() => away && peeking && overPage && !reducedMotion())) {
       // Shown from the card, the card is the column at once, its window
       // controls with it, while native slides the page out from beside it;
@@ -172,9 +147,7 @@
       return;
     }
     if (untrack(() => away)) return;
-    // Back from Work, the rail it held out goes straight back to being the
-    // card: the column it would open into is never seen.
-    if (reducedMotion() || fromWork) {
+    if (reducedMotion()) {
       away = true;
       return;
     }
@@ -489,6 +462,12 @@
     });
   });
   let width = $derived(railed ? COMPACT_WIDTH : effectiveWidth());
+  // With the desk in front there is no page for back, forward or reload to act on.
+  let deskInFront = $derived(
+    tabs.homeOn() && !!tabs.activeTab()?.home && browserPage.currentPage() === null,
+  );
+  // Icons only, as the person's own width, offers the way back to the full side.
+  let chosenCompact = $derived(isCompact() && !railed && tool === null && !fullColumnShown());
 
   // Dispatch runs untracked and behind a sequence guard. Handlers read the
   // state they mutate (the sidebar shape, the tab projection), so a tracked
@@ -596,8 +575,9 @@
       compact={headerCompact}
       launcher={tool !== null && !fullColumnShown()}
       ontoggle={toggleShape}
-      pageControls={!railed}
-      search={!railed || inWork}
+      pageControls={!railed && !deskInFront}
+      search={!railed}
+      onexpand={chosenCompact ? () => setMode("default") : undefined}
     />{/if}
   <div
     bind:this={columns}

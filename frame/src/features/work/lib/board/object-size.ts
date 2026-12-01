@@ -1,10 +1,18 @@
-import { diagramLayout, diagramWidth } from "../diagram";
+import {
+  calendarHeight,
+  calendarRowsFor,
+  calendarWidth,
+  diagramLayout,
+  diagramWidth,
+  versus,
+} from "$features/objects";
 import { BOARD } from "./layout";
 import type { ObjectView, SheetColumn } from "./types";
-import { versus } from "./versus";
-import { calendarHeight, calendarRowsFor, calendarWidth } from "./plan-calendar";
 
 type Range = { min: number; ideal: number; max: number };
+
+/** The card a plated object stands on: its padding across and down, as `ObjectHost` draws it. */
+export const PLATE = { across: 40, down: 36 } as const;
 
 /** A pick's card at its natural width; a set shows up to four across. */
 const CARD = { pictured: 232, plain: 272, row: 208, gap: 16, across: 4 } as const;
@@ -55,9 +63,12 @@ export function objectWidth(view: ObjectView): Range {
       return { min: width(Math.min(2, across)), ideal: width(across), max: width(across) + 160 };
     }
     case "plan": {
-      if (!calendarRowsFor(view)) return { min: 440, ideal: 640, max: 760 };
-      const width = calendarWidth();
-      return { min: width, ideal: width, max: width };
+      const calendar = calendarRowsFor(view);
+      if (!calendar) return { min: 440, ideal: 640, max: 760 };
+      const width = calendarWidth(calendar.month) + (calendar.month ? PLATE.across : 0);
+      return calendar.month
+        ? { min: 7 * 56 + PLATE.across, ideal: width, max: 960 }
+        : { min: width, ideal: width, max: width };
     }
     case "list":
       return view.style === "questions"
@@ -107,7 +118,7 @@ export function objectWidth(view: ObjectView): Range {
       return { min: 360, ideal: 480, max: 560 };
     case "diagram": {
       // A diagram reads to the right at its own drawn width: the run grows to hold it.
-      const ideal = Math.min(BOARD.reach, diagramWidth(view.diagram));
+      const ideal = Math.min(BOARD.reach, diagramWidth(view.diagram) + PLATE.across);
       return { min: Math.min(ideal, 720), ideal, max: ideal };
     }
   }
@@ -143,7 +154,8 @@ export function objectHeight(view: ObjectView, width: number): number {
         // The head holds the title, the add-to-calendar link or a month's turns; the foot, the tasks button.
         const head = calendar.month ? 26 : view.title ? 23 : dated ? 15 : 0;
         const foot = view.checkable ? 16 + 16 + 26 : 0;
-        return (head ? head + 16 : 0) + calendarHeight(calendar.rows, calendar.month) + foot;
+        const gap = calendar.month ? 12 : 16;
+        return (head ? head + gap : 0) + calendarHeight(calendar.rows, calendar.month) + foot;
       }
       return (view.title ? 40 : 0) + view.steps.length * 56 + (view.total ? 48 : 0) + 16;
     }
@@ -227,6 +239,6 @@ export function objectHeight(view: ObjectView, width: number): number {
     case "document":
       return 320;
     case "diagram":
-      return Math.ceil(diagramLayout(view.diagram).bounds.height) + 80;
+      return Math.ceil(diagramLayout(view.diagram).bounds.height) + 80 + PLATE.down;
   }
 }

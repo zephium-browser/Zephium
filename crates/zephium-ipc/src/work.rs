@@ -449,6 +449,8 @@ pub enum WorkFailureV1 {
     Invalid,
     Capacity,
     Conflict,
+    Running,
+    CorruptRun,
     NotFound,
     ProfileUnavailable,
     Unavailable,
@@ -462,12 +464,15 @@ impl From<WorkError> for WorkFailureV1 {
             WorkError::Invalid => Self::Invalid,
             WorkError::Capacity => Self::Capacity,
             WorkError::Conflict => Self::Conflict,
+            WorkError::Running => Self::Running,
+            WorkError::CorruptRun => Self::CorruptRun,
             WorkError::NotFound => Self::NotFound,
             WorkError::ProfileUnavailable => Self::ProfileUnavailable,
             WorkError::Unavailable => Self::Unavailable,
             WorkError::Shutdown => Self::Shutdown,
             WorkError::OutcomeUnknown => Self::OutcomeUnknown,
             WorkError::ReviewRequired => Self::ReviewRequired,
+            WorkError::Expired | WorkError::AiOff => Self::Conflict,
         }
     }
 }
@@ -520,6 +525,7 @@ impl WorkResponseV1 {
                 | port::WorkReply::SiteAccess(_)
                 | port::WorkReply::ScreenshotAccess(_)
                 | port::WorkReply::Personal(_)
+                | port::WorkReply::Desk(_)
                 | port::WorkReply::MediaContext(_)
                 | port::WorkReply::RecordMedia(_)
                 | port::WorkReply::RecordMediaStored(_),

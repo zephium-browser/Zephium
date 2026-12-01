@@ -157,7 +157,18 @@
   --color-success: #7fcaa1;
   --color-warning: #dcb977;
   --color-info: #8fbcf7;
+  --color-state-running: var(--color-info);
+  --color-state-needs: var(--color-warning);
+  --color-state-needs-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-state-done: var(--color-success);
+  --color-state-waiting: var(--color-muted);
+  --color-state-todo: var(--color-faint);
+  --color-line: color-mix(in srgb, var(--color-text) 24%, transparent);
+  --color-line-live: color-mix(in srgb, var(--color-info) 70%, transparent);
+  --text-card-title: 15px;
+  --task-card-min: 248px;
   --color-product-plate: #e9e9ec;
+  --color-product-ink: var(--gray-900);
 
   /* Code, lightly: each kind a quiet tone of the text rather than a colour of
      its own, so a block reads as text first. Mixed from the theme's tints, so
@@ -286,6 +297,10 @@
   --color-agent-deep: #17162b;
   --color-agent-eye: #15151d;
   --color-agent-ground: rgb(0 0 0 / 0.5);
+
+  /* The desk agent's one mark: two halves of one lilac, the near one lit. */
+  --color-agent-mark: #c9bcff;
+  --color-agent-mark-deep: #8270e8;
 
   /* The lead's looks: a two-tone body per figure, so the lead never reads as a
      helper. The visor is dark glass in both themes; the eyes are lit. */
@@ -423,6 +438,31 @@
   /* Light crossing the name on the new tab as it arrives. */
   --color-glint: rgb(255 255 255 / 0.34);
 
+  /* The desk's sheet, its grain and its light. */
+  --desk-sheet: color-mix(in oklab, #121214 74%, transparent);
+
+  /* The field's dock under the notch: a step from the window's material toward the desk. */
+  --desk-dock: color-mix(in oklab, #121214 34%, transparent);
+
+  /* What is chosen on the desk stands on the window's own material, showing through. */
+  --desk-chosen: color-mix(in oklab, var(--color-chrome) 86%, transparent);
+
+  /* The Space's desks, folded out of the Desk row: the desk's own wash, lighter. */
+  --desk-shelf: color-mix(in oklab, #121214 30%, transparent);
+  --ground-dot: rgb(255 255 255 / 0.2);
+
+  /* The desk's nodes and the lines between them. */
+  --home-object: var(--color-surface);
+  --home-object-soft: color-mix(in oklab, var(--color-surface) 70%, transparent);
+  --home-line-strength: 0.2;
+  --home-line-lit: color-mix(in oklab, var(--color-text) 60%, transparent);
+  --home-node-radius: var(--radius-control);
+  --home-row-radius: var(--radius-row);
+  --home-child-radius: var(--radius-inset);
+  --home-sheet-radius: var(--radius-row);
+  --shadow-home-object:
+    0 1px 1px var(--black-a22), 0 2px 3px var(--black-a18), 0 4px 3px -2px var(--black-a14);
+
   /* A small control riding the corner of something else. */
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(0 0 0 / 0.18);
 
@@ -504,6 +544,7 @@
   --motion-base: 200ms;
   --motion-slow: 300ms;
   --motion-page: 400ms;
+  --motion-task-running: 1.2s;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-smooth: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
@@ -733,6 +774,16 @@
   --color-success: #2f7f5a;
   --color-warning: #8c6a2a;
   --color-info: #2f6fd6;
+  --color-state-running: var(--color-info);
+  --color-state-needs: var(--color-warning);
+  --color-state-needs-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-state-done: var(--color-success);
+  --color-state-waiting: var(--color-muted);
+  --color-state-todo: var(--color-faint);
+  --color-line: color-mix(in srgb, var(--color-text) 24%, transparent);
+  --color-line-live: color-mix(in srgb, var(--color-info) 70%, transparent);
+  --text-card-title: 15px;
+  --task-card-min: 248px;
   --color-product-plate: #f4f4f6;
   --color-soft-sky: #4f8fe0;
   --color-soft-mint: #2f9c77;
@@ -753,6 +804,8 @@
   --color-agent-connection: #a795ee;
   --color-agent-deep: #2b2a4a;
   --color-agent-ground: rgb(24 24 48 / 0.2);
+  --color-agent-mark: #8a72ea;
+  --color-agent-mark-deep: #4f3fb0;
   --color-lead-orb: #7584f5;
   --color-lead-orb-to: #b673f2;
   --color-lead-drop: #45b2f0;
@@ -793,6 +846,15 @@
   --shine: inset 0 1px 0 0 rgb(255 255 255 / 0.3);
   --shine-top: inset 0 1px 0 0 rgb(255 255 255 / 0.55);
   --shadow-sheet: 0 -10px 40px -20px rgb(24 24 27 / 0.14);
+  --desk-sheet: color-mix(in oklab, #ffffff 62%, transparent);
+  --desk-dock: color-mix(in oklab, #ffffff 34%, transparent);
+  --desk-shelf: color-mix(in oklab, #ffffff 34%, transparent);
+  --ground-dot: rgb(24 24 27 / 0.2);
+  --home-object-soft: color-mix(in oklab, var(--color-surface) 78%, transparent);
+  --home-line-strength: 0.2;
+  --home-line-lit: color-mix(in oklab, var(--color-text) 55%, transparent);
+  --shadow-home-object:
+    0 0.5px 1px var(--ink-a9), 0 1px 3px var(--ink-a7), 0 4px 3px -2px var(--ink-a5);
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(24 24 27 / 0.14);
   --color-glint: rgb(255 255 255 / 0.62);
 

@@ -7,6 +7,7 @@ pub mod artifact;
 pub mod authoring;
 pub mod collection;
 pub mod context;
+pub mod desk;
 pub mod document;
 pub mod environment;
 pub mod execution_proposal;
@@ -33,7 +34,7 @@ use std::collections::BTreeSet;
 
 pub const WORK_SCHEMA_VERSION: u16 = 2;
 pub const MAX_ACTIVE_WORKS_PER_PROFILE: usize = 256;
-pub const MAX_WORKS_PER_PROFILE: usize = 512;
+pub const MAX_WORKS_PER_PROFILE: usize = 2048;
 pub const MAX_WORK_PLAN_REVISIONS: usize = 32;
 pub const MAX_WORK_NODES: usize = 64;
 pub const MAX_WORK_QUESTIONS: usize = 32;
@@ -85,11 +86,15 @@ pub enum WorkError {
     Invalid,
     Capacity,
     Conflict,
+    Running,
+    CorruptRun,
     NotFound,
     ProfileUnavailable,
     Unavailable,
     Shutdown,
     OutcomeUnknown,
+    Expired,
+    AiOff,
     /// Private context was selected for a route that discloses public data
     /// only; the request needs the reviewed-plan path and one approval.
     ReviewRequired,

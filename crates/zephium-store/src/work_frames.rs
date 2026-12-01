@@ -10,6 +10,13 @@ pub const MAX_PROFILE_FRAMES: usize = 256;
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 const MAX_URL_BYTES: usize = 2048;
 
+pub(crate) fn publication_guard() -> std::io::Result<std::sync::MutexGuard<'static, ()>> {
+    static FRAME_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FRAME_PUBLICATION
+        .lock()
+        .map_err(|_| std::io::Error::other("frame publication unavailable"))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkFrameRecord {
     pub work: WorkId,
@@ -67,6 +74,7 @@ impl WorkFrameStore {
         record: &WorkFrameRecord,
         png: &[u8],
     ) -> std::io::Result<()> {
+        let _publication = publication_guard()?;
         let retired = self.retired.lock().unwrap_or_else(|p| p.into_inner());
         if retired.contains(&profile) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));

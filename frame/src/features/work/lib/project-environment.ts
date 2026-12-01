@@ -24,12 +24,15 @@ import { pageName } from "./run/sources";
 import { PART } from "./run/part-size";
 import { settleNeeds } from "./run/needs";
 import { fileName } from "./work-files";
-import { isBareTitle, linkVideo, splitLinkTitle } from "./link-media";
+import { youtubeId, splitLinkTitle } from "./link-media";
 import { ownedView } from "./board/objects";
+import { DESK_ABSOLUTE, searchGroupId, searchHeadOffset } from "./project-desk-view";
+import type { CanvasSearchGroup } from "$shared/canvas";
 import { heldPage, humanPage, phaseLabel } from "./work-human";
 import { mediaUrl, pageFrameUrl } from "$domain/resources";
 import {
   clipText,
+  MIN_ELEMENT_PLACEMENT_HEIGHT,
   type PartNeed,
   type PartPage,
   type CanvasItem,
@@ -59,6 +62,8 @@ function subjectPictures(snapshot: WorkEnvironmentSnapshot): Set<string> {
     if (
       element.reference.kind === "subject" ||
       element.reference.kind === "link" ||
+      element.reference.kind === "browser" ||
+      element.reference.kind === "desk_page" ||
       element.reference.kind === "artifact"
     )
       subjects.add(element.id);
@@ -144,7 +149,9 @@ export function environmentItems(
         : pictures.get(item.id);
     // A video's admitted thumbnail is its poster, read from the profile rather than the web.
     const src =
-      image && item.object?.view.kind === "media" ? mediaUrl(image.profile, image.digest) : null;
+      image && item.object?.view.kind === "media"
+        ? mediaUrl(image.profile, image.digest, 640)
+        : null;
     if (src && item.object?.view.kind === "media")
       item = {
         ...item,
@@ -197,7 +204,7 @@ function elementItems(
         icon: tab.icon ?? null,
       };
     }
-    if (element.reference.kind === "resource") {
+    if (element.reference.kind === "resource" || element.reference.kind === "desk_resource") {
       const resourceId = element.reference.resource;
       const asset = media.get(resourceId);
       if (asset) {
@@ -271,31 +278,10 @@ function elementItems(
         observedTitle(objectives, link.url) || stored.title || host(link.url) || link.url,
         TITLE_TEXT,
       );
-      // A video is its poster, played in place; the poster is the admitted thumbnail.
-      // Its caption is the video's own name when one is known, never the bare host
-      // a pasted link is stored with.
-      const bare = isBareTitle(stored.title, link.url);
-      const observed = observedTitle(objectives, link.url);
-      const named = observed || (bare ? "" : stored.title);
-      const video = linkVideo(element.id, link.url, {
-        ...(named ? { title: clipText(named, TITLE_TEXT) } : {}),
-        // The channel belongs to the title it was stored with, not to a read's title.
-        ...(!observed && stored.channel ? { channel: stored.channel } : {}),
-      });
-      if (video)
-        return {
-          id: element.id,
-          type: "object" as const,
-          area: element.area,
-          kind: m.work_env_link(),
-          title,
-          detail: origin,
-          status: area,
-          object: { view: video, live: false },
-        };
       return {
         id: element.id,
         type: "link" as const,
+        video: !!youtubeId(link.url),
         area: element.area,
         kind: m.work_env_link(),
         // A read's observed page title names the card; the stored title stays as it is.
@@ -304,6 +290,7 @@ function elementItems(
         status: area,
       };
     }
+    if (element.reference.kind === "search" || element.reference.kind === "desk_page") return [];
     const projection = objectives.get(element.reference.objective);
     // A search stage cites many pages; they appear together on one Sources card.
     if (element.reference.kind === "source") return [];
@@ -408,7 +395,11 @@ export function environmentView(snapshot: WorkEnvironmentSnapshot): CanvasView {
  * The bounds Rust holds a checkpoint to; one card outside them refuses the
  * whole save.
  */
-const PLACEMENT = { coordinate: 1_000_000, width: [120, 4096], height: [80, 4096] } as const;
+const PLACEMENT = {
+  coordinate: 1_000_000,
+  width: [120, 4096],
+  height: [MIN_ELEMENT_PLACEMENT_HEIGHT, 4096],
+} as const;
 const bounded = (value: number, min: number, max: number, fallback: number) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 function contractPlacement(place: WorkElementPlacement): WorkElementPlacement {
@@ -432,26 +423,46 @@ export function viewPlacements(
   stages: readonly WorkStage[],
   /** Blocks the person dragged since the canvas opened. */
   moved: ReadonlySet<string> = new Set(),
+  deskGroups?: readonly CanvasSearchGroup[],
 ): WorkElementPlacement[] {
   const boards = new Map<string, WorkStage>();
   for (const stage of stages) {
     for (const block of stage.board.blocks) boards.set(block.id, stage);
     for (const object of stage.objects) boards.set(object.id, stage);
   }
-  return snapshot.elements.map((element) => {
-    const previous = snapshot.view.placements.find((place) => place.element === element.id);
-    const point = view.positions[element.id];
+  const previousById = new Map(snapshot.view.placements.map((place) => [place.element, place]));
+  const groups = new Map(deskGroups?.map((group) => [group.id, group]));
+  return snapshot.elements.flatMap((element) => {
+    const previous = previousById.get(element.id);
+    const id =
+      deskGroups && element.reference.kind === "search"
+        ? searchGroupId(element.reference.search)
+        : element.id;
+    const point = view.positions[id];
+    const lane = laneElement(snapshot, element);
     const size = {
-      width: view.sizes?.[element.id]?.width ?? previous?.width ?? 280,
-      height: view.sizes?.[element.id]?.height ?? previous?.height ?? 160,
+      width: view.sizes?.[id]?.width ?? previous?.width ?? 280,
+      height: view.sizes?.[id]?.height ?? previous?.height ?? 160,
     };
-    if (!laneElement(snapshot, element))
+    if (deskGroups && !point) {
+      if (lane && element.reference.kind !== "objective" && previous?.revision !== BOARD_PIN)
+        return [];
+      return previous ?? [];
+    }
+    if (!lane || (deskGroups && element.reference.kind === "objective")) {
+      const group = groups.get(id);
+      const absolute =
+        deskGroups &&
+        (previous?.revision === DESK_ABSOLUTE || (!lane && element.reference.kind !== "search"));
+      const offset = group && absolute ? searchHeadOffset(group) : { x: 0, y: 0 };
       return contractPlacement({
         element: element.id,
-        x: point?.x ?? previous?.x ?? 0,
-        y: point?.y ?? previous?.y ?? 0,
+        x: point ? point.x + offset.x : (previous?.x ?? 0),
+        y: point ? point.y + offset.y : (previous?.y ?? 0),
         ...size,
+        ...(absolute ? { revision: DESK_ABSOLUTE } : {}),
       });
+    }
     const stage = boards.get(element.id);
     const target = stage?.targets[element.id];
     const pinned =
@@ -462,6 +473,7 @@ export function viewPlacements(
           !!target &&
           Math.hypot(point.x - target.x, point.y - target.y) > 2));
     if (!pinned) {
+      if (deskGroups && point) return contractPlacement({ element: element.id, ...point, ...size });
       const kept = previous?.revision === BOARD_PIN ? undefined : previous;
       return contractPlacement(kept ?? { element: element.id, x: 0, y: 0, ...size });
     }

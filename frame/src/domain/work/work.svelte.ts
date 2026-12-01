@@ -425,7 +425,12 @@ export class WorkSession {
   }
   async run(
     context: WorkContextSelectionV1 | null = null,
-    options: { private?: boolean; skill?: string | null; draft?: string } = {},
+    options: {
+      private?: boolean;
+      skill?: string | null;
+      draft?: string;
+      desk?: string | null;
+    } = {},
   ): Promise<boolean> {
     const scope = this.continuationScope();
     return scope ? (await this.beginRun(scope, context, options)).accepted : false;
@@ -433,7 +438,7 @@ export class WorkSession {
   private async beginRun(
     scope: ContinuationScope,
     context: WorkContextSelectionV1 | null,
-    options: { private?: boolean; skill?: string | null; draft?: string },
+    options: { private?: boolean; skill?: string | null; draft?: string; desk?: string | null },
   ): Promise<ContinuationResult> {
     const notStarted = { accepted: false, operation: null, failure: "unavailable" };
     if (!this.sameContinuation(scope) || this.pending || this.operations.busy(scope.work))
@@ -449,27 +454,30 @@ export class WorkSession {
     if (!this.sameContinuation(scope) || this.pending || this.operations.busy(scope.work))
       return notStarted;
     const work = this.projection!.work;
-    const operation = await this.operations.begin({
-      kind: "run",
-      ...(context ? { context } : {}),
-      command: {
-        version: 1,
-        work: work.id,
-        expected_revision: work.revision,
-        command: commandId(),
-        intent: {
-          kind: "begin_agent",
-          grant: {
-            ...AGENT_GRANT,
-            ...(this.folders.length ? { folders: this.folders } : {}),
-            ...(options.private ? { private: true } : {}),
-            ...(options.skill ? { skill: options.skill } : {}),
-            ...(options.draft ? { draft: options.draft } : {}),
+    const operation = await this.operations.begin(
+      {
+        kind: "run",
+        ...(context ? { context } : {}),
+        command: {
+          version: 1,
+          work: work.id,
+          expected_revision: work.revision,
+          command: commandId(),
+          intent: {
+            kind: "begin_agent",
+            grant: {
+              ...AGENT_GRANT,
+              ...(this.folders.length ? { folders: this.folders } : {}),
+              ...(options.private ? { private: true } : {}),
+              ...(options.skill ? { skill: options.skill } : {}),
+              ...(options.draft ? { draft: options.draft } : {}),
+            },
+            limits: AGENT_LIMITS,
           },
-          limits: AGENT_LIMITS,
         },
       },
-    });
+      options.desk,
+    );
     const accepted = runAccepted(operation);
     const failure = accepted ? null : runFailure(operation);
     if (failure && this.sameContinuation(scope)) this.refused(failure);
@@ -479,7 +487,7 @@ export class WorkSession {
   async continueWith(
     text: string,
     context: WorkContextSelectionV1 | null = null,
-    options: { private?: boolean; draft?: string } = {},
+    options: { private?: boolean; draft?: string; desk?: string | null } = {},
   ): Promise<boolean> {
     const scope = this.continuationScope();
     return scope ? (await this.continueRequest(scope, text, context, options)).accepted : false;
@@ -488,7 +496,7 @@ export class WorkSession {
     scope: ContinuationScope,
     text: string,
     context: WorkContextSelectionV1 | null = null,
-    options: { private?: boolean; draft?: string } = {},
+    options: { private?: boolean; draft?: string; desk?: string | null } = {},
   ): Promise<ContinuationResult> {
     const message = text.trim();
     const notStarted = () => ({

@@ -2,7 +2,6 @@ export { default as AccountSetting01Icon } from "@hugeicons/core-free-icons/Acco
 export { default as Add01Icon } from "@hugeicons/core-free-icons/Add01Icon";
 export { default as AiBrain01Icon } from "@hugeicons/core-free-icons/AiBrain01Icon";
 export { default as Alert02Icon } from "@hugeicons/core-free-icons/Alert02Icon";
-export { default as Archive01Icon } from "@hugeicons/core-free-icons/Archive01Icon";
 export { default as ArrowDown01Icon } from "@hugeicons/core-free-icons/ArrowDown01Icon";
 export { default as ArrowLeft02Icon } from "@hugeicons/core-free-icons/ArrowLeft02Icon";
 export { default as ArrowReloadHorizontalIcon } from "@hugeicons/core-free-icons/ArrowReloadHorizontalIcon";
@@ -20,7 +19,6 @@ export { default as Clock01Icon } from "@hugeicons/core-free-icons/Clock01Icon";
 export { default as CommandLineIcon } from "@hugeicons/core-free-icons/CommandLineIcon";
 export { default as ComputerTerminal01Icon } from "@hugeicons/core-free-icons/ComputerTerminal01Icon";
 export { default as CubeIcon } from "@hugeicons/core-free-icons/CubeIcon";
-export { default as Cursor01Icon } from "@hugeicons/core-free-icons/Cursor01Icon";
 export { default as Doc01Icon } from "@hugeicons/core-free-icons/Doc01Icon";
 export { default as File01Icon } from "@hugeicons/core-free-icons/File01Icon";
 export { default as FileEditIcon } from "@hugeicons/core-free-icons/FileEditIcon";
@@ -29,7 +27,6 @@ export { default as Folder01Icon } from "@hugeicons/core-free-icons/Folder01Icon
 export { default as FolderAddIcon } from "@hugeicons/core-free-icons/FolderAddIcon";
 export { default as GitCompareIcon } from "@hugeicons/core-free-icons/GitCompareIcon";
 export { default as GlobalIcon } from "@hugeicons/core-free-icons/GlobalIcon";
-export { default as HandIcon } from "@hugeicons/core-free-icons/HandIcon";
 export { default as HelpCircleIcon } from "@hugeicons/core-free-icons/HelpCircleIcon";
 export { default as Image01Icon } from "@hugeicons/core-free-icons/Image01Icon";
 export { default as Key01Icon } from "@hugeicons/core-free-icons/Key01Icon";
@@ -37,9 +34,7 @@ export { default as LayoutGridIcon } from "@hugeicons/core-free-icons/LayoutGrid
 export { default as Link04Icon } from "@hugeicons/core-free-icons/Link04Icon";
 export { default as LockIcon } from "@hugeicons/core-free-icons/LockIcon";
 export { default as Message01Icon } from "@hugeicons/core-free-icons/Message01Icon";
-export { default as Mic01Icon } from "@hugeicons/core-free-icons/Mic01Icon";
 export { default as MinusSignIcon } from "@hugeicons/core-free-icons/MinusSignIcon";
-export { default as MoreHorizontalIcon } from "@hugeicons/core-free-icons/MoreHorizontalIcon";
 export { default as Navigation03Icon } from "@hugeicons/core-free-icons/Navigation03Icon";
 export { default as Note01Icon } from "@hugeicons/core-free-icons/Note01Icon";
 export { default as NoteAddIcon } from "@hugeicons/core-free-icons/NoteAddIcon";
@@ -48,7 +43,6 @@ export { default as PencilEdit02Icon } from "@hugeicons/core-free-icons/PencilEd
 export { default as Plug01Icon } from "@hugeicons/core-free-icons/Plug01Icon";
 export { default as PlusSignIcon } from "@hugeicons/core-free-icons/PlusSignIcon";
 export { default as Search01Icon } from "@hugeicons/core-free-icons/Search01Icon";
-export { default as ShapeCollectionIcon } from "@hugeicons/core-free-icons/ShapeCollectionIcon";
 export { default as SourceCodeIcon } from "@hugeicons/core-free-icons/SourceCodeIcon";
 export { default as SparklesIcon } from "@hugeicons/core-free-icons/SparklesIcon";
 export { default as StickyNote03Icon } from "@hugeicons/core-free-icons/StickyNote03Icon";
@@ -62,3 +56,7 @@ export { default as WorkHistoryIcon } from "@hugeicons/core-free-icons/WorkHisto
 export { default as StarIcon } from "@hugeicons/core-free-icons/StarIcon";
 export { default as Settings02Icon } from "@hugeicons/core-free-icons/Settings02Icon";
 export { default as ArrowLeft01Icon } from "@hugeicons/core-free-icons/ArrowLeft01Icon";
+export { default as KanbanIcon } from "@hugeicons/core-free-icons/KanbanIcon";
+export { default as ChartGanttIcon } from "@hugeicons/core-free-icons/ChartGanttIcon";
+export { default as MapIcon } from "@hugeicons/core-free-icons/MapIcon";
+export { default as CodeSquareIcon } from "@hugeicons/core-free-icons/CodeSquareIcon";

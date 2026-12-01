@@ -303,7 +303,7 @@ impl MediaStore {
         Ok(())
     }
 
-    fn retry_orphan_scan(&self, profile: ProfileId) {
+    pub(super) fn retry_orphan_scan(&self, profile: ProfileId) {
         self.scans
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -337,13 +337,24 @@ impl MediaStore {
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?;
         std::fs::create_dir_all(dir)?;
+        if !crate::desk_pictures::real_directory(&self.root)?
+            || !crate::desk_pictures::real_directory(dir)?
+        {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&self.root, std::fs::Permissions::from_mode(0o700)).ok();
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        if path.is_file() {
+        let replace = match path.symlink_metadata() {
+            Ok(metadata) if metadata.file_type().is_file() => false,
+            Ok(_) => return Err(std::io::Error::from(std::io::ErrorKind::InvalidData)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(error),
+        };
+        if !replace {
             sync(SyncPoint::File, &path)?;
         } else {
             use std::io::Write;
@@ -378,7 +389,12 @@ impl MediaStore {
             return None;
         }
         let path = self.blob_path(profile, digest)?;
-        let metadata = std::fs::metadata(&path).ok()?;
+        if !crate::desk_pictures::real_directory(&self.root).ok()?
+            || !crate::desk_pictures::real_directory(path.parent()?).ok()?
+        {
+            return None;
+        }
+        let metadata = path.symlink_metadata().ok()?;
         if !metadata.is_file() || metadata.len() > max as u64 {
             return None;
         }
@@ -394,6 +410,13 @@ impl MediaStore {
 }
 
 impl Hub {
+    pub(crate) fn issue_fetched_request(&mut self, profile: ProfileId) -> Option<String> {
+        if !self.knows(profile) {
+            return None;
+        }
+        super::work_document::desk_store::issue_media_request(self.profile_conn(profile).ok()?).ok()
+    }
+
     pub fn import_media(&mut self, profile: ProfileId, import: MediaImport) -> ResourceResponse {
         if !valid_request(&import.request_id) || !self.knows(profile) {
             return ResourceResponse::Error {
@@ -414,26 +437,20 @@ impl Hub {
             ) => {
                 return ResourceResponse::Error {
                     error: ResourceError::Invalid,
-                }
+                };
             }
             Err(MediaAdmissionError::TooLarge) => {
                 return ResourceResponse::Error {
                     error: ResourceError::Capacity,
-                }
+                };
             }
         };
+        let allow_cleanup = self.require_complete_desk_inventory().is_ok();
         let Ok(conn) = self.profile_conn(profile) else {
             return ResourceResponse::Error {
                 error: ResourceError::Unavailable,
             };
         };
-        if let Some(record) = super::resources::existing_fetched_media(conn, &asset) {
-            return ResourceResponse::Applied {
-                request_id: import.request_id,
-                applied_revision: record.revision.clone(),
-                record,
-            };
-        }
         let digest = asset.digest.clone();
         let title = asset.name.clone();
         let command = ResourceCommand {
@@ -449,15 +466,33 @@ impl Hub {
             },
         };
         let mut publication_failed = false;
-        let result = super::resources::mutate_before_commit(conn, profile, command, || {
-            media
-                .put(profile, &digest, &import.bytes)
-                .map(|_| ())
-                .map_err(|error| {
+        let result =
+            super::resources::mutate_before_commit(conn, profile, command, false, |content| {
+                let ResourceContent::Media { asset } = content else {
                     publication_failed = true;
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
-                })
-        });
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                let verify = || {
+                    let size = asset.bytes as usize;
+                    if size > MAX_MEDIA_FILE_BYTES as usize {
+                        return None;
+                    }
+                    let bytes = media.read(profile, &asset.digest, size)?;
+                    (bytes.len() == size && hex(&Sha256::digest(&bytes)) == asset.digest)
+                        .then_some(())
+                };
+                if verify().is_some() {
+                    return Ok(());
+                }
+                if asset.digest == digest
+                    && media.put(profile, &digest, &import.bytes).is_ok()
+                    && verify().is_some()
+                {
+                    return Ok(());
+                }
+                publication_failed = true;
+                Err(rusqlite::Error::InvalidQuery)
+            });
         let response = result.unwrap_or(ResourceResponse::Error {
             error: if publication_failed {
                 ResourceError::Unavailable
@@ -465,7 +500,7 @@ impl Hub {
                 ResourceError::OutcomeUnknown
             },
         });
-        if !matches!(response, ResourceResponse::Applied { .. }) {
+        if allow_cleanup && !matches!(response, ResourceResponse::Applied { .. }) {
             media.retry_orphan_scan(profile);
             // A publication may precede a failed SQLite commit. The Store
             // actor is serialized: reclaim only after proving that no live or

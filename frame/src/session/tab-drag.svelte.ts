@@ -6,6 +6,21 @@ let over = $state(false);
 let failed = $state(false);
 let pending = false;
 let gesture = 0;
+let taskDrop: ((tab: string, area: string) => void) | null = null;
+
+export function onTaskDrop(handler: NonNullable<typeof taskDrop>) {
+  taskDrop = handler;
+  return () => {
+    if (taskDrop === handler) taskDrop = null;
+  };
+}
+
+export function dropOnTask(target: Element | null, tab: string) {
+  const area = target?.closest<HTMLElement>("[data-task-row]")?.dataset.taskRow;
+  if (!area) return false;
+  if (keepable(tab)) taskDrop?.(tab, area);
+  return true;
+}
 export const draggedId = () => id;
 export const overEssentials = () => over;
 export const moveFailed = () => failed;
@@ -17,7 +32,7 @@ export function begin(value: string) {
 /** Only a web page can be kept: a tab with nothing open yet, or one the
  *  browser itself owns, has no site to keep. */
 export function keepable(value: string) {
-  const tab = tabs.tabs().find((candidate) => candidate.id === value);
+  const tab = tabs.listedTabs().find((candidate) => candidate.id === value);
   return !!tab?.url && (tab.content ?? "web") === "web";
 }
 export function hover(x: number, y: number) {

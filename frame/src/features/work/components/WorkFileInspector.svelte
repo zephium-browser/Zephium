@@ -16,7 +16,7 @@
     /** What one settled file step disclosed: a listing, an excerpt, hits, or a diff. */
     file?: WorkFileEvidenceV1;
     /** A change a run is proposing, with the session that can answer it. */
-    proposal?: { session: WorkSession; step: string };
+    proposal?: { session: WorkSession; step: string; execution?: string };
     onback?: () => void;
     /** Shows the file where it lives; silent when the application declines. */
     onreveal?: (path: string) => void;
@@ -32,8 +32,10 @@
   const step = $derived.by(() => {
     const wanted = proposal?.step;
     if (!wanted) return undefined;
-    for (const execution of session?.projection?.executions ?? [])
+    for (const execution of session?.projection?.executions ?? []) {
+      if (proposal?.execution && execution.id !== proposal.execution) continue;
       for (const entry of execution.steps ?? []) if (entry.id === wanted) return entry;
+    }
     return undefined;
   });
   const change = $derived.by(() => {
@@ -81,7 +83,15 @@
     if (!current || !waiting || blocked || deciding) return;
     deciding = true;
     try {
-      if (await current.session.approveStep(current.step, approve)) ondecided?.();
+      const saved = current.execution
+        ? await current.session.execute({
+            kind: "approve_step",
+            execution: current.execution,
+            step: current.step,
+            approve,
+          })
+        : await current.session.approveStep(current.step, approve);
+      if (saved) ondecided?.();
     } finally {
       deciding = false;
     }
@@ -106,7 +116,7 @@
   {#if change?.kind === "run_command" && step && session}
     {#key loadAttempt}
       {#await import("./local/CommandInspector.svelte") then module}
-        <module.default {step} {session} {ondecided} />
+        <module.default {step} {session} {ondecided} executionId={proposal?.execution} />
       {:catch}
         <Button onclick={() => loadAttempt++}>{m.work_local_approval_failed()}</Button>
       {/await}

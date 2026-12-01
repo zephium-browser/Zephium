@@ -17,10 +17,9 @@ use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn,
-    CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GetDC, ReleaseDC, SelectObject,
-    SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, HDC, RGN_AND,
+    ClientToScreen, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, DeleteDC,
+    DeleteObject, GetDC, ReleaseDC, SelectObject, SetWindowRgn, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC, RGN_AND,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -605,6 +604,32 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
+    pub(crate) fn prepare_tab_preview(&self, id: ItemId) -> bool {
+        let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
+            (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
+                .then(|| (state.revision, state.dirty.contains(&id)))
+        }) else {
+            return false;
+        };
+        if needs_placement {
+            sync(&self.state);
+        }
+        self.state.try_borrow().is_ok_and(|state| {
+            state.revision == revision
+                && !state.hidden
+                && state.visible.contains(&id)
+                && state.ready.contains(&id)
+                && !state.visibility_uncertain.contains(&id)
+                && state.views.get(&id).is_some_and(|view| {
+                    let placement = view.applied.get();
+                    view.consecutive_failures.get() == 0
+                        && placement.container_rect.is_some()
+                        && placement.window_visible == Some(true)
+                        && placement.controller_visible == Some(true)
+                })
+        })
+    }
+
     /// A coalesced layout may run before a later-queued controller creation.
     /// The stage retains that desired tree so creation can attach and schedule
     /// the missing child at the already-authoritative geometry.
@@ -716,7 +741,12 @@ impl Stage {
     /// shows the ground instead of WebView2's white default; the container's
     /// region clips it, it never takes focus, and it absorbs pointer input
     /// until the page has painted. It grants no presentation authority.
-    pub fn cover(&self, id: ItemId, token: u64) -> bool {
+    pub fn cover(
+        &self,
+        id: ItemId,
+        token: u64,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
+    ) -> bool {
         // Only a page the window is about to show needs hiding until it
         // paints; a hidden tab's navigation would poll for nothing.
         let Some((container, parent)) = self.state.try_borrow().ok().and_then(|state| {
@@ -745,7 +775,9 @@ impl Stage {
         }) else {
             return false;
         };
-        unsafe { SetWindowLongPtrW(cover, GWLP_USERDATA, page_ground(parent).0 as isize) };
+        let ground = page_ground(parent);
+        let content = Box::new(CoverContent::new(ground, dark_theme(parent), restore));
+        unsafe { SetWindowLongPtrW(cover, GWLP_USERDATA, Box::into_raw(content) as isize) };
         let _ = unsafe {
             SetWindowPos(
                 cover,
@@ -1098,6 +1130,153 @@ fn cover_class() -> PCWSTR {
     PCWSTR(name.as_ptr())
 }
 
+struct CoverContent {
+    ground: COLORREF,
+    ink: COLORREF,
+    title: RefCell<Vec<u16>>,
+    bitmap: Option<(i32, i32, Vec<u8>)>,
+    preview: bool,
+}
+
+impl CoverContent {
+    fn new(
+        ground: COLORREF,
+        dark: bool,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
+    ) -> Self {
+        #[cfg(feature = "agentic-browser")]
+        let preview = restore
+            .and_then(|cover| cover.preview.as_deref())
+            .and_then(|bytes| {
+                let mut reader = image::ImageReader::with_format(
+                    std::io::Cursor::new(bytes),
+                    image::ImageFormat::Jpeg,
+                );
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(480);
+                limits.max_image_height = Some(480);
+                limits.max_alloc = Some(4 * 1024 * 1024);
+                reader.limits(limits);
+                let image = reader.decode().ok()?.into_rgba8();
+                Some((
+                    image.width() as i32,
+                    image.height() as i32,
+                    image.into_raw(),
+                ))
+            });
+        #[cfg(not(feature = "agentic-browser"))]
+        let preview: Option<(i32, i32, Vec<u8>)> = None;
+        let has_preview = preview.is_some();
+        let mut bitmap = preview.or_else(|| {
+            restore?
+                .favicon
+                .as_deref()
+                .and_then(zephium_core::icon::validated_rgba32)
+                .map(|icon| (32, 32, icon.to_vec()))
+        });
+        if let Some((_, _, bgra)) = &mut bitmap {
+            let bg = ground.0.to_le_bytes();
+            for pixel in bgra.chunks_exact_mut(4) {
+                let a = u16::from(pixel[3]);
+                for i in 0..3 {
+                    pixel[i] =
+                        ((u16::from(pixel[i]) * a + u16::from(bg[i]) * (255 - a)) / 255) as u8;
+                }
+                pixel.swap(0, 2);
+            }
+        }
+        Self {
+            ground,
+            ink: COLORREF(if dark { 0xaaaaaa } else { 0x666666 }),
+            title: RefCell::new(
+                restore
+                    .map(|cover| cover.title.encode_utf16().collect())
+                    .unwrap_or_default(),
+            ),
+            bitmap,
+            preview: has_preview,
+        }
+    }
+
+    fn draw(&self, dc: HDC, mut rect: RECT, dpi: u32) {
+        use windows::Win32::Graphics::Gdi::*;
+        let scale = f64::from(dpi) / 96.0;
+        unsafe {
+            SetDCBrushColor(dc, self.ground);
+            FillRect(dc, &rect, HBRUSH(GetStockObject(DC_BRUSH).0));
+            if let Some((w, h, pixels)) = &self.bitmap {
+                let ratio = if self.preview {
+                    (f64::from(rect.right) / f64::from(*w))
+                        .min(f64::from(rect.bottom) / f64::from(*h))
+                } else {
+                    scale
+                };
+                let width = (f64::from(*w) * ratio).round() as i32;
+                let height = (f64::from(*h) * ratio).round() as i32;
+                let x = (rect.right - width) / 2;
+                let y = (rect.bottom - height) / 2
+                    - if self.preview {
+                        0
+                    } else {
+                        (12.0 * scale) as i32
+                    };
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: *w,
+                        biHeight: -*h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                StretchDIBits(
+                    dc,
+                    x,
+                    y,
+                    width,
+                    height,
+                    0,
+                    0,
+                    *w,
+                    *h,
+                    Some(pixels.as_ptr().cast()),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                if self.preview {
+                    return;
+                }
+                rect.top = y + height + (6.0 * scale) as i32;
+            }
+            let Ok(mut title) = self.title.try_borrow_mut() else {
+                return;
+            };
+            if title.is_empty() {
+                return;
+            }
+            SetTextColor(dc, self.ink);
+            SetBkMode(dc, TRANSPARENT);
+            let previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            let vertical = if self.bitmap.is_some() {
+                DT_TOP
+            } else {
+                DT_VCENTER
+            };
+            DrawTextW(
+                dc,
+                &mut title,
+                &mut rect,
+                DT_CENTER | vertical | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            SelectObject(dc, previous);
+        }
+    }
+}
+
 unsafe extern "system" fn cover_proc(
     hwnd: HWND,
     msg: u32,
@@ -1106,14 +1285,27 @@ unsafe extern "system" fn cover_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => {
-            let color = COLORREF(unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as u32);
-            let brush = unsafe { CreateSolidBrush(color) };
-            let mut rect = RECT::default();
-            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-                unsafe { FillRect(HDC(wparam.0 as _), &rect, brush) };
+            let content = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut CoverContent;
+            if let Some(content) = unsafe { content.as_ref() } {
+                let mut rect = RECT::default();
+                if unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd)
+                        .and_then(|parent| GetClientRect(parent, &mut rect))
+                }
+                .is_ok()
+                {
+                    content.draw(HDC(wparam.0 as _), rect, unsafe { GetDpiForWindow(hwnd) });
+                }
+                return LRESULT(1);
             }
-            let _ = unsafe { DeleteObject(brush.into()) };
-            LRESULT(1)
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
+            let content = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut CoverContent;
+            if !content.is_null() {
+                drop(unsafe { Box::from_raw(content) });
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

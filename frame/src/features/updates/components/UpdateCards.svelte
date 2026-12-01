@@ -6,9 +6,11 @@
   import * as m from "$shared/i18n/messages";
   import SidebarCard from "$shared/ui/SidebarCard";
   import * as notices from "../lib/notices.svelte";
+  import type { Notices } from "../lib/select";
   import { PILL_ICON, activatePill, cardView, pillBusy, pillLabel } from "../lib/present";
 
-  let selected = $derived(notices.current());
+  let { current }: { current?: Notices } = $props();
+  let selected = $derived(current ?? notices.current());
   let card = $derived(selected.card ? cardView(selected.card) : null);
   let pill = $derived(selected.pill);
 </script>

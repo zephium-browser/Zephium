@@ -36,17 +36,6 @@
   }
 }
 
-/* Work places native panes from measured rects, and a scale in flight would be
-   measured: the pane would land off by the amount the page had left to grow,
-   with no resize to say so. Its page only fades. */
-.stage-page[data-page="work"] {
-  animation-name: stage-fade;
-}
-@keyframes stage-fade {
-  from {
-    opacity: 0;
-  }
-}
 .settings-shell,
 .library-shell {
   display: flex;

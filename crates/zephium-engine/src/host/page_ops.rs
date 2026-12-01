@@ -1,10 +1,75 @@
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
+
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
-    EngineEvent, FindRequest, HistoryEntries, HistoryRequestId, ZoomRequestId,
+    DocumentReadId, DocumentReadRefusal, DocumentSnapshot, EngineEvent, FindRequest,
+    HistoryEntries, HistoryRequestId, PageHtml, ZoomRequestId,
 };
 
 use super::scripts::{EXTRACT_HTML_JS, MAX_HTML_CHARS, MAX_HTML_RESULT_BYTES};
-use super::EngineHost;
+use super::{EngineHost, ObservedView};
+use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
+
+type HtmlRead = Result<(String, bool), DocumentReadRefusal>;
+
+struct HtmlReply<F: FnOnce(HtmlRead)>(Mutex<Option<F>>);
+
+impl<F: FnOnce(HtmlRead)> HtmlReply<F> {
+    fn finish(&self, result: HtmlRead) {
+        let done = self
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(done) = done {
+            done(result);
+        }
+    }
+}
+
+impl<F: FnOnce(HtmlRead)> Drop for HtmlReply<F> {
+    fn drop(&mut self) {
+        self.finish(Err(DocumentReadRefusal::CallbackDropped));
+    }
+}
+
+fn decode_html(result: &str) -> HtmlRead {
+    if result.len() > MAX_HTML_RESULT_BYTES {
+        return Err(DocumentReadRefusal::Limit);
+    }
+    if result.is_empty() || result == "null" {
+        return Err(DocumentReadRefusal::Empty);
+    }
+    let value = serde_json::from_str::<String>(result).map_err(|_| DocumentReadRefusal::Invalid)?;
+    let (truncated, html) = if let Some(html) = value.strip_prefix('0') {
+        (false, html)
+    } else if let Some(html) = value.strip_prefix('1') {
+        (true, html)
+    } else {
+        return Err(DocumentReadRefusal::Invalid);
+    };
+    if html.is_empty() {
+        return Err(DocumentReadRefusal::Empty);
+    }
+    if html.encode_utf16().count() > MAX_HTML_CHARS {
+        return Err(DocumentReadRefusal::Limit);
+    }
+    Ok((html.to_owned(), truncated))
+}
+
+fn document_url(
+    navigation: &NavigationEpochTracker,
+    epoch: NavigationEpoch,
+) -> Result<String, DocumentReadRefusal> {
+    if navigation.document_replaced(epoch) {
+        return Err(DocumentReadRefusal::DocumentChanged);
+    }
+    navigation
+        .committed_snapshot()
+        .filter(|(current, _)| *current == epoch)
+        .map(|(_, url)| url)
+        .ok_or(DocumentReadRefusal::DocumentChanged)
+}
 
 fn settled_zoom_scale(previous: f64, requested: f64, succeeded: bool) -> f64 {
     if succeeded {
@@ -120,9 +185,38 @@ impl EngineHost {
         });
     }
 
-    /// Reads the serialized document of the committed page and hands it to
-    /// `done` with whether it was cut, or `None` when the page gave nothing
-    /// usable. `done` never runs for a page that has since navigated.
+    pub(crate) fn read_document(&self, id: ItemId, read: DocumentReadId, token: Arc<AtomicBool>) {
+        let sink = self.sink.clone();
+        let request_token = token.clone();
+        let finish = move |result| {
+            sink.emit_for(token, EngineEvent::DocumentRead { id, read, result });
+        };
+        let Some(view) = self
+            .views
+            .get(&id)
+            .filter(|view| view.event_permit.matches_token(&request_token))
+        else {
+            return finish(Err(DocumentReadRefusal::NoView));
+        };
+        let Some(epoch) = view.navigation.current_committed() else {
+            return finish(Err(DocumentReadRefusal::NotCommitted));
+        };
+        if view.navigation.document_replaced(epoch) {
+            return finish(Err(DocumentReadRefusal::DocumentChanged));
+        }
+        let navigation = view.navigation.clone();
+        Self::evaluate_html(view, epoch, move |read| {
+            let result = read.and_then(|(html, truncated)| {
+                Ok(DocumentSnapshot {
+                    url: document_url(&navigation, epoch)?,
+                    html: PageHtml(html),
+                    truncated,
+                })
+            });
+            finish(result);
+        });
+    }
+
     fn read_html(&self, id: ItemId, done: impl FnOnce(Option<(String, bool)>) + Send + 'static) {
         let Some(view) = self.views.get(&id) else {
             return;
@@ -130,34 +224,28 @@ impl EngineHost {
         let Some(epoch) = view.navigation.current_committed() else {
             return;
         };
+        Self::evaluate_html(view, epoch, move |read| done(read.ok()));
+    }
+
+    fn evaluate_html(
+        view: &ObservedView,
+        epoch: NavigationEpoch,
+        done: impl FnOnce(HtmlRead) + Send + 'static,
+    ) {
         let navigation = view.navigation.clone();
         let script = EXTRACT_HTML_JS.replace("__MAX__", &MAX_HTML_CHARS.to_string());
-        let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+        let done = Arc::new(HtmlReply(Mutex::new(Some(done))));
         let on_result = done.clone();
         let started = view.evaluate_script_with_callback(&script, move |result| {
-            if !navigation.is_current(epoch) {
-                return;
-            }
-            let read = (result.len() <= MAX_HTML_RESULT_BYTES)
-                .then(|| serde_json::from_str::<String>(&result).ok())
-                .flatten()
-                .and_then(|value| {
-                    let (truncated, html) = if let Some(html) = value.strip_prefix('0') {
-                        (false, html)
-                    } else {
-                        (true, value.strip_prefix('1')?)
-                    };
-                    (html.encode_utf16().count() <= MAX_HTML_CHARS)
-                        .then(|| (html.to_owned(), truncated))
-                });
-            if let Some(done) = on_result.lock().ok().and_then(|mut done| done.take()) {
-                done(read);
-            }
+            let read = if navigation.current_committed() == Some(epoch) {
+                decode_html(&result)
+            } else {
+                Err(DocumentReadRefusal::DocumentChanged)
+            };
+            on_result.finish(read);
         });
         if started.is_err() {
-            if let Some(done) = done.lock().ok().and_then(|mut done| done.take()) {
-                done(None);
-            }
+            done.finish(Err(DocumentReadRefusal::Evaluation));
         }
     }
 
@@ -331,6 +419,83 @@ impl EngineHost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn html_evaluation_settles_once_when_the_native_callback_is_dropped() {
+        let mut answers = Vec::new();
+        {
+            let evaluation = Arc::new(HtmlReply(Mutex::new(Some(|answer| answers.push(answer)))));
+            let callback = evaluation.clone();
+            drop(evaluation);
+            drop(callback);
+        }
+        assert_eq!(answers, [Err(DocumentReadRefusal::CallbackDropped)]);
+
+        let mut answers = Vec::new();
+        {
+            let evaluation = HtmlReply(Mutex::new(Some(|answer| answers.push(answer))));
+            evaluation.finish(Err(DocumentReadRefusal::Evaluation));
+            evaluation.finish(Ok(("late".into(), false)));
+        }
+        assert_eq!(answers, [Err(DocumentReadRefusal::Evaluation)]);
+    }
+
+    #[test]
+    fn html_evaluation_checks_the_envelope_and_extractor_limits() {
+        assert_eq!(decode_html("null"), Err(DocumentReadRefusal::Empty));
+        assert_eq!(decode_html("\"0\""), Err(DocumentReadRefusal::Empty));
+        assert_eq!(
+            decode_html("\"not-markup\""),
+            Err(DocumentReadRefusal::Invalid)
+        );
+        assert_eq!(
+            decode_html(&" ".repeat(MAX_HTML_RESULT_BYTES + 1)),
+            Err(DocumentReadRefusal::Limit)
+        );
+        let html = "x".repeat(MAX_HTML_CHARS);
+        assert_eq!(
+            decode_html(&format!("\"1{html}\"")),
+            Ok((html.clone(), true))
+        );
+        assert_eq!(
+            decode_html(&format!("\"1{html}x\"")),
+            Err(DocumentReadRefusal::Limit)
+        );
+    }
+
+    #[test]
+    fn document_read_joins_the_epoch_and_uses_the_latest_same_document_url() {
+        use wry::{NavigationEvent, NavigationEventPhase, NavigationId};
+
+        let navigation = NavigationEpochTracker::new();
+        let initial = "https://duckduckgo.com/?q=acme";
+        let updated = "https://duckduckgo.com/?q=acme&t=zephium";
+        let epoch = navigation.begin(initial).unwrap();
+        for phase in [
+            NavigationEventPhase::Started,
+            NavigationEventPhase::Committed,
+        ] {
+            navigation.observe_navigation(&NavigationEvent {
+                id: NavigationId::from_raw(1),
+                phase,
+                url: initial.into(),
+            });
+        }
+        assert!(navigation.observe_source(epoch, updated));
+        assert_eq!(document_url(&navigation, epoch).as_deref(), Ok(updated));
+        assert!(navigation.mark_document_replaced(epoch));
+        assert_eq!(
+            document_url(&navigation, epoch),
+            Err(DocumentReadRefusal::DocumentChanged)
+        );
+        assert!(navigation
+            .begin("https://duckduckgo.com/?q=other")
+            .is_some());
+        assert_eq!(
+            document_url(&navigation, epoch),
+            Err(DocumentReadRefusal::DocumentChanged)
+        );
+    }
+
     #[test]
     fn refused_find_reports_no_results_but_accepted_find_waits_for_native() {
         for accepted in [false, true] {

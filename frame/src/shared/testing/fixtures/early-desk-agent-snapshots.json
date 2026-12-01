@@ -1,0 +1,208 @@
+[
+  {
+    "kind": "snapshot",
+    "snapshot": {
+      "desk": "00000000000000000000000001",
+      "requests": [
+        {
+          "id": "00000000000000000000000002",
+          "root": null,
+          "about": null,
+          "text": "Find the museum's opening hours and the best time to visit.",
+          "at": 1795521600000,
+          "state": "starting",
+          "now": null,
+          "end": null,
+          "parts": [],
+          "visits": [],
+          "reply": null,
+          "made": [],
+          "asks": [],
+          "detail": {
+            "steps": [],
+            "sources": [],
+            "model": null,
+            "seconds": 0,
+            "cost": null
+          },
+          "omitted": {
+            "parts": 0,
+            "visits": 0,
+            "found": 0,
+            "made": 0,
+            "steps": 0,
+            "sources": 0,
+            "asks": 0,
+            "replies": 0
+          }
+        }
+      ],
+      "elsewhere": [],
+      "running": 1,
+      "omitted": 0,
+      "unreadable": 0
+    }
+  },
+  {
+    "kind": "snapshot",
+    "snapshot": {
+      "desk": "00000000000000000000000001",
+      "requests": [
+        {
+          "id": "00000000000000000000000002",
+          "root": null,
+          "about": null,
+          "text": "Find the museum's opening hours and the best time to visit.",
+          "at": 1795521600000,
+          "state": "working",
+          "now": null,
+          "end": null,
+          "parts": [],
+          "visits": [],
+          "reply": null,
+          "made": [],
+          "asks": [],
+          "detail": {
+            "steps": [],
+            "sources": [],
+            "model": "gpt-6-luna",
+            "seconds": 0,
+            "cost": null
+          },
+          "omitted": {
+            "parts": 0,
+            "visits": 0,
+            "found": 0,
+            "made": 0,
+            "steps": 0,
+            "sources": 0,
+            "asks": 0,
+            "replies": 0
+          }
+        }
+      ],
+      "elsewhere": [],
+      "running": 1,
+      "omitted": 0,
+      "unreadable": 0
+    }
+  },
+  {
+    "kind": "snapshot",
+    "snapshot": {
+      "desk": "00000000000000000000000001",
+      "requests": [
+        {
+          "id": "00000000000000000000000002",
+          "root": null,
+          "about": null,
+          "text": "Find the museum's opening hours and the best time to visit.",
+          "at": 1795521600000,
+          "state": "working",
+          "now": null,
+          "end": null,
+          "parts": [
+            {
+              "id": "00000000000000000000000004",
+              "title": "Opening hours",
+              "state": "working",
+              "now": null,
+              "visits": [],
+              "found": []
+            }
+          ],
+          "visits": [],
+          "reply": null,
+          "made": [],
+          "asks": [],
+          "detail": {
+            "steps": [],
+            "sources": [],
+            "model": "gpt-6-luna",
+            "seconds": 0,
+            "cost": null
+          },
+          "omitted": {
+            "parts": 0,
+            "visits": 0,
+            "found": 0,
+            "made": 0,
+            "steps": 0,
+            "sources": 0,
+            "asks": 0,
+            "replies": 0
+          }
+        }
+      ],
+      "elsewhere": [],
+      "running": 1,
+      "omitted": 0,
+      "unreadable": 0
+    }
+  },
+  {
+    "kind": "snapshot",
+    "snapshot": {
+      "desk": "00000000000000000000000001",
+      "requests": [
+        {
+          "id": "00000000000000000000000002",
+          "root": null,
+          "about": null,
+          "text": "Find the museum's opening hours and the best time to visit.",
+          "at": 1795521600000,
+          "state": "working",
+          "now": null,
+          "end": null,
+          "parts": [
+            {
+              "id": "00000000000000000000000004",
+              "title": "Opening hours",
+              "state": "working",
+              "now": null,
+              "visits": [
+                {
+                  "id": "00000000000000000000000005",
+                  "kind": "page",
+                  "title": "www.louvre.fr",
+                  "host": "www.louvre.fr",
+                  "engine": null,
+                  "icon": null,
+                  "picture": null,
+                  "state": "live",
+                  "tab": null
+                }
+              ],
+              "found": []
+            }
+          ],
+          "visits": [],
+          "reply": null,
+          "made": [],
+          "asks": [],
+          "detail": {
+            "steps": [],
+            "sources": [],
+            "model": "gpt-6-luna",
+            "seconds": 0,
+            "cost": null
+          },
+          "omitted": {
+            "parts": 0,
+            "visits": 0,
+            "found": 0,
+            "made": 0,
+            "steps": 0,
+            "sources": 0,
+            "asks": 0,
+            "replies": 0
+          }
+        }
+      ],
+      "elsewhere": [],
+      "running": 1,
+      "omitted": 0,
+      "unreadable": 0
+    }
+  }
+]

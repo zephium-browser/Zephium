@@ -1,4 +1,4 @@
-use super::{DocLimits, Marks};
+use super::{DocLimits, Marks, Truncation, Truncations};
 use html5ever::{local_name, ns, tendril::StrTendril, Attribute, LocalName};
 
 // Zero is both the document handle and the null link. The document is never a child.
@@ -119,6 +119,7 @@ pub(super) struct Arena {
     pub(super) saw_table: bool,
     pub(super) stopped: bool,
     pub(super) lifted: bool,
+    pub(super) truncations: Truncations,
 }
 
 #[derive(Clone, Copy)]
@@ -205,15 +206,23 @@ impl Arena {
             saw_table: false,
             stopped: false,
             lifted: false,
+            truncations: Truncations::default(),
             limits,
         }
+    }
+    pub(super) fn stop(&mut self, reason: Truncation) {
+        self.truncations.insert(reason);
+        self.stopped = true;
     }
     pub(super) fn node(&self, id: Id) -> NodeRef<'_> {
         NodeRef { arena: self, id }
     }
     pub(super) fn create(&mut self, tag: &LocalName, attrs: Vec<Attribute>) -> Id {
-        if self.stopped || self.elements >= self.limits.arena_elements as usize {
-            self.stopped = true;
+        if self.stopped {
+            return IGNORED;
+        }
+        if self.elements >= self.limits.arena_elements as usize {
+            self.stop(Truncation::ArenaElements);
             return IGNORED;
         }
         self.elements += 1;
@@ -274,7 +283,7 @@ impl Arena {
             if self.attributes.len()
                 >= self.limits.arena_elements as usize * ATTRIBUTES_PER_ELEMENT_BUDGET
             {
-                self.stopped = true;
+                self.stop(Truncation::ArenaAttributes);
                 break;
             }
             let cap = match name {
@@ -283,13 +292,18 @@ impl Arena {
             };
             let len = attr.value.floor_char_boundary(cap);
             if len > self.limits.arena_text_bytes as usize - self.bytes {
-                self.stopped = true;
+                self.stop(Truncation::ArenaTextBytes);
                 break;
             }
             let clipped = len < attr.value.len();
             let n = &mut self.records[id as usize];
             if clipped {
-                n.flags |= LOSS
+                n.flags |= LOSS;
+                self.truncations.insert(if matches!(name, "href" | "src") {
+                    Truncation::UrlBytes
+                } else {
+                    Truncation::AttributeBytes
+                });
             }
             self.attributes.push(Attr {
                 next: n.data,
@@ -354,7 +368,7 @@ impl Arena {
             return;
         }
         if self.limits.arena_depth as usize == 0 {
-            self.stopped = true;
+            self.stop(Truncation::ArenaDepth);
             return;
         }
         let p = &self.records[parent as usize];
@@ -365,6 +379,7 @@ impl Arena {
             && self.records[id as usize].flags & TEXT == 0
         {
             self.lifted = true;
+            self.truncations.insert(Truncation::ArenaDepth);
             let lifted = self.node(parent);
             hidden |= super::hidden(&lifted) || no_text;
             let marks = super::marks(&lifted);
@@ -377,14 +392,14 @@ impl Arena {
             before = 0;
         }
         if id == parent || id == before {
-            self.stopped = true;
+            self.stop(Truncation::ArenaTree);
             return;
         }
         if self.first(id) != 0 {
             let mut ancestor = parent;
             while ancestor != 0 {
                 if ancestor == id {
-                    self.stopped = true;
+                    self.stop(Truncation::ArenaTree);
                     return;
                 }
                 ancestor = self.parent(ancestor);
@@ -448,14 +463,17 @@ impl Arena {
             };
             let json_room = (self.limits.node_text_bytes as usize).saturating_sub(used);
             if value.len() > json_room {
-                self.records[parent as usize].flags |= LOSS
+                self.records[parent as usize].flags |= LOSS;
+                self.truncations.insert(Truncation::NodeTextBytes);
             }
             length = length.min(json_room);
         }
         let room = self.limits.arena_text_bytes as usize - self.bytes;
         let len = value.floor_char_boundary(room.min(length));
         if len == 0 {
-            self.stopped |= length > room;
+            if length > room {
+                self.stop(Truncation::ArenaTextBytes);
+            }
             return;
         }
         if existing {
@@ -463,7 +481,7 @@ impl Arena {
             self.runs[run].push_slice(&value[..len]);
         } else {
             if self.runs.len() > self.limits.arena_elements as usize {
-                self.stopped = true;
+                self.stop(Truncation::ArenaTextRuns);
                 return;
             }
             let id = self.records.len() as Id;
@@ -476,7 +494,9 @@ impl Arena {
             self.insert(id, parent, before);
         }
         self.bytes += len;
-        self.stopped |= length > room;
+        if length > room {
+            self.stop(Truncation::ArenaTextBytes);
+        }
     }
 }
 

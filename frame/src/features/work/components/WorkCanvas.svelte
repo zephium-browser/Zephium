@@ -1,10 +1,10 @@
 <script lang="ts">
-  import "@xyflow/svelte/dist/base.css";
-  import { pointerTool as currentTool, setPointerTool } from "../lib/pointer-tool.svelte";
-  const pointerTool = $derived(currentTool());
-  import { SvelteFlow, Background, type Edge, type useSvelteFlow } from "@xyflow/svelte";
-  import { NodeToolbar, Position, SelectionMode } from "@xyflow/svelte";
+  import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
+  import { type Edge } from "@xyflow/svelte";
+  import { Background, NodeToolbar, Position, SelectionMode } from "@xyflow/svelte";
   import { untrack, setContext, tick } from "svelte";
+  import { on } from "svelte/events";
+  import { SvelteSet } from "svelte/reactivity";
   import { fade } from "svelte/transition";
   import Icon from "$shared/ui/Icon";
   import { Navigation03Icon } from "../lib/icons";
@@ -17,60 +17,62 @@
     canvasFocusResult,
     canvasOpen,
     canvasOpenLink,
-    canvasAreas,
     canvasPictures,
-    canvasAreaActions,
     canvasArrival,
     canvasProbe,
     canvasBoard,
-    canvasSeen,
-    canvasFar,
     canvasWork,
     type BoardActions,
     type DraftReview,
   } from "../lib/canvas-context";
   import CanvasNode from "./CanvasNode.svelte";
-  import AreaNode from "./AreaNode.svelte";
+  import {
+    focusView,
+    revealSessionTile,
+    visibleTilePosition,
+    zoomFold,
+  } from "../lib/workspace/stage";
+  import type { Rect, Viewport } from "$shared/canvas";
   import AgentMark from "./AgentMark.svelte";
   import WorkEdge from "./WorkEdge.svelte";
-  import { arrivals } from "../lib/arrival";
+  import {
+    arrivals,
+    centreOn,
+    dropSpot,
+    frameSpan,
+    reveal,
+    toCanvas,
+    toScreen,
+  } from "$shared/canvas";
   import {
     followMove,
     glideMs,
     settleMove,
     type CameraMove,
     type CameraView,
-  } from "../lib/camera-follow";
-  import { duration, easing, reducedMotion } from "$shared/lib/motion";
+  } from "$shared/canvas/capabilities";
+  import { duration, reducedMotion } from "$shared/lib/motion";
   import { IS_MAC } from "$shared/platform";
-  import CanvasControls from "./CanvasControls.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import {
     alignTo,
     arrange,
-    fitArea,
     moveTo,
     selectedPlacements,
     type Alignment,
     type Arrangement,
   } from "../lib/selection";
-  import CanvasFlowHandle from "./CanvasFlowHandle.svelte";
   import {
     reconcileNodes,
     applyRemoteView,
     absolutePosition,
-    containingArea,
     defaultSize,
     isAgentNode,
-    isAreaNode,
     isItemNode,
     nodesBounds,
     sanitizeScene,
     validScene,
     validViewport,
-    relationLinks,
-    restLink,
-    type CanvasArea,
     type CanvasItem,
     type CanvasLink,
     type CanvasPosition,
@@ -81,18 +83,22 @@
   import * as m from "$shared/i18n/messages";
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
   import type { WorkRuntimeProjection } from "$shared/ipc/bindings";
-  import { layerRelease } from "../lib/workspace/layers";
   let {
     items,
     links,
-    areas = [],
     pictures = new Map(),
     initialView,
     remoteView,
     authoritative,
     fitBottomInset = 0,
+    keyboard,
+    onsearchmove,
+    deskFrame = false,
+    deskLayout = false,
     fitTopInset = 0,
     home,
+    poi,
+    onToday,
     still = false,
     virtualizeFrom = 24,
     oninspect,
@@ -102,19 +108,21 @@
     onevidence,
     onviewchange,
     onselectionchange,
-    onareachange,
     onselectionaction,
-    onareaedit,
     onmoved,
     placeDrop,
     board,
     work,
     onprobe,
     expose,
+    stageSessions,
+    startedSession,
+    sessionBlocked = false,
+    onsessionplace,
+    onsessionready,
   }: {
     items: readonly CanvasItem[];
     links: readonly CanvasLink[];
-    areas?: readonly CanvasArea[];
     /** The admitted picture of each subject, by merge key. */
     pictures?: ReadonlyMap<string, { profile: string; digest: string }>;
     /** Without a camera, the canvas opens on its home run. */
@@ -122,8 +130,14 @@
     remoteView?: { sequence: number; view: CanvasView };
     authoritative: ReadonlySet<string>;
     fitBottomInset?: number;
+    keyboard?: CanvasKeyboard;
+    onsearchmove?: (id: string, position: CanvasPosition) => void;
+    deskFrame?: boolean;
+    deskLayout?: boolean;
     fitTopInset?: number;
     /** The run a canvas with no saved camera opens on: framed to its width, its result whole. */
+    poi?: { point: Rect; head: Rect | null };
+    onToday?: () => void;
     home?: { x: number; y: number; width: number };
     /** A lift, the pane or the takeover is open: the camera does not follow the agent. */
     still?: boolean;
@@ -136,13 +150,8 @@
     onevidence?: (id: string, reference: EvidenceReference) => void;
     onviewchange?: (view: CanvasView) => void;
     onselectionchange?: (ids: string[]) => void;
-    onareachange?: (id: string, area: string | null) => void;
     /** A selection bar action on the selected cards. */
-    onselectionaction?: (action: "area" | "ask" | "remove", ids: string[]) => void;
-    onareaedit?: (
-      area: string,
-      edit: { kind: "rename"; title: string } | { kind: "remove" },
-    ) => void;
+    onselectionaction?: (action: "task" | "ask" | "remove", ids: string[]) => void;
     /** The person dragged these cards to where they stand now. */
     onmoved?: (ids: string[]) => void;
     /**
@@ -157,6 +166,11 @@
     /** Asks native for the icon of an origin no tab has shown. */
     onprobe?: (origin: string) => void;
     expose?: (api: CanvasApi) => void;
+    stageSessions?: readonly string[];
+    startedSession?: string;
+    sessionBlocked?: boolean;
+    onsessionplace?: (id: string, at: CanvasPosition) => void;
+    onsessionready?: (id: string) => void;
   } = $props();
   setContext(canvasWork, (objective: string) => work?.(objective));
   setContext(canvasBoard, {
@@ -193,11 +207,6 @@
   setContext(canvasOpenLink, (href: string) => onopenlink?.(href));
   setContext(canvasInspection, (id: string) => oninspect(id));
   setContext(canvasOpen, (id: string) => onopen?.(id));
-  setContext(canvasAreas, {
-    get list() {
-      return areas;
-    },
-  });
   setContext(canvasPictures, {
     get map() {
       return pictures;
@@ -206,69 +215,131 @@
   let resizing = $state(false);
   setContext(canvasResize, (active: boolean) => (resizing = active));
   let nodes = $state.raw<WorkNode[]>([]);
+  let marquee = $state(false);
+  const dragging = $derived(nodes.some((node) => node.dragging));
   let canvasWidth = $state(0);
   let canvasHeight = $state(0);
   let host = $state<HTMLDivElement>();
-  let layers: ReturnType<typeof layerRelease> | undefined;
-  $effect(() => {
-    const root = host;
-    if (!root) return;
-    const release = layerRelease(root);
-    layers = release;
-    return () => {
-      release.destroy();
-      if (layers === release) layers = undefined;
-    };
-  });
-  // Whatever arrives, leaves or settles on the canvas moves: the layer is let go once it is still.
-  $effect(() => {
-    void nodes;
-    void edges;
-    untrack(() => layers?.moved());
-  });
   const nodeFor = (id: string) => nodes.find((node) => node.id === id);
+  const searchStops = $derived(
+    new Map(
+      nodes.flatMap((node) => {
+        if (!isItemNode(node) || !node.data.search) return [];
+        const at = absolutePosition(node, nodes);
+        const { box, stops } = node.data.search;
+        const offset = { x: at.x - box.x, y: at.y - box.y };
+        return stops.map((id) => [id, offset] as const);
+      }),
+    ),
+  );
+  const canvasKeyboard = $derived(
+    deskLayout
+      ? {
+          ...keyboard,
+          label: keyboard?.label ?? m.work_canvas_label(),
+          onleave: () => {
+            if (!clearSelection()) onToday?.();
+          },
+          onactivate: (id: string) => {
+            if (searchStops.has(id)) keyboard?.onactivate?.(id);
+            else onopen?.(id);
+          },
+          stops: () => [
+            ...nodes.flatMap((n) =>
+              isItemNode(n) && !n.data.search
+                ? [{ id: n.id, rect: { ...n.position, ...defaultSize(n.data) } }]
+                : [],
+            ),
+            ...(keyboard
+              ?.stops()
+              .filter((stop) => searchStops.has(stop.id))
+              .map((stop) => {
+                const offset = searchStops.get(stop.id);
+                return offset
+                  ? {
+                      ...stop,
+                      rect: { ...stop.rect, x: stop.rect.x + offset.x, y: stop.rect.y + offset.y },
+                    }
+                  : stop;
+              }) ?? []),
+          ],
+        }
+      : keyboard,
+  );
   function center(id: string) {
     const node = nodeFor(id);
     if (!node) return;
     homed = false;
-    const position = absolutePosition(node, nodes);
-    viewport = {
-      x: Math.max(24, (canvasWidth - (node.width ?? 480)) / 2) - position.x,
-      y:
-        fitTopInset +
-        Math.max(0, (canvasHeight - fitBottomInset - fitTopInset - (node.height ?? 360)) / 2) -
-        position.y,
-      zoom: 1,
-    };
+    viewport = centreOn(
+      { ...absolutePosition(node, nodes), width: node.width ?? 480, height: node.height ?? 360 },
+      { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+    );
     publishView();
   }
+  function revealSearch(id: string) {
+    const node = nodeFor(id);
+    if (!node || !isItemNode(node) || !node.data.search) return false;
+    const { box, head } = node.data.search;
+    const at = absolutePosition(node, nodes);
+    const room = cameraRoom();
+    if (!canvasWidth || !canvasHeight || !camera) return false;
+    following = false;
+    homed = false;
+    glide({
+      view: centreOn(
+        { ...head, x: at.x + head.x - box.x, y: at.y + head.y - box.y },
+        { ...room, height: canvasHeight, bottom: fitBottomInset },
+        cameraView().zoom,
+      ),
+      ms: glideMs(reducedMotion(), duration("page")),
+    });
+    return true;
+  }
   setContext(canvasFocusResult, center);
-  const AIR = 64;
   const HOME_SETTLE = 1500;
   /**
    * The view that holds a span of the canvas across its width: at 100% when
    * it fits, down to 50%; wider still, its right end stays in view, so a
    * run's result is never cut.
    */
-  function framing(rect: { x: number; y: number; width: number }) {
-    const room = Math.max(1, canvasWidth - AIR * 2);
-    const zoom = Math.max(0.5, Math.min(1, room / Math.max(1, rect.width)));
-    const over = Math.max(0, rect.width * zoom - room);
-    return { x: AIR - rect.x * zoom - over, y: fitTopInset + 40 - rect.y * zoom, zoom };
-  }
+  const framing = (rect: { x: number; y: number; width: number }) =>
+    frameSpan(rect, { width: canvasWidth, top: fitTopInset });
   /**
    * A run that ends while the person follows it: the result's top comes into
    * view if it is not, with one pan at the zoom they have. Never a re-fit.
    */
-  function settle(id: string, span?: number, tries = 30) {
+  function settle(id: string, span?: number, request?: string, tries = 30) {
+    if (!following || still) return;
     const node = nodeFor(id);
     // The answer lands a frame or two after its run ends: wait for it rather than for nothing.
     if (!node && tries > 0) {
-      requestAnimationFrame(() => settle(id, span, tries - 1));
+      requestAnimationFrame(() => settle(id, span, request, tries - 1));
       return;
     }
-    if (!node || !flow) return;
+    if (!node || !camera) return;
     homed = false;
+    const pair = request && nodesBounds([request, id], nodes, 0);
+    if (pair && canvasWidth && canvasHeight) {
+      const room = {
+        width: canvasWidth,
+        height: canvasHeight,
+        top: fitTopInset,
+        bottom: fitBottomInset,
+      };
+      const inset = 24;
+      const view = cameraView();
+      const zoom = Math.max(
+        zoomRange.min,
+        Math.min(
+          view.zoom,
+          (room.width - inset * 2) / pair.width,
+          (room.height - room.top - room.bottom - inset * 2) / pair.height,
+        ),
+      );
+      const next = zoom < view.zoom ? centreOn(pair, room, zoom) : reveal(pair, view, room, inset);
+      if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+      return;
+    }
     const position = absolutePosition(node, nodes);
     const move = settleMove({
       view: cameraView(),
@@ -285,14 +356,55 @@
     });
     if (move) glide(move);
   }
+  function poiView(reset: boolean) {
+    return focusView(
+      poi?.point ?? { x: 0, y: 0, width: 320, height: 80 },
+      poi?.head ?? null,
+      { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+      reset,
+    );
+  }
+  const foldGesture = zoomFold();
+  function wheel(e: WheelEvent) {
+    if (!onToday || (!e.ctrlKey && !e.metaKey)) return;
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvasHeight : 1);
+    if (foldGesture(viewport.zoom, pixels * (e.ctrlKey ? 0.014 : 0.0014), e.timeStamp)) onToday();
+  }
   const restoredViewport = untrack(() => validViewport(initialView?.viewport));
+  const zoomRange = { min: 0.4, max: 2 };
   let viewport = $state(restoredViewport ?? { x: 0, y: 0, zoom: 1 });
   /**
    * A canvas with no saved camera stands on its home run, and keeps standing
    * there as the run's objects measure themselves, until the person moves.
    */
   let homed = !restoredViewport;
+  let previousSessions: ReadonlySet<string> | undefined;
+  let arrivalSession = $state<string>();
+  const placedSessions = new SvelteSet<string>();
   $effect(() => {
+    const ids = stageSessions;
+    if (!ids) return;
+    untrack(() => {
+      const previous = previousSessions;
+      const current = new Set(ids);
+      previousSessions = current;
+      if (!previous) return;
+      for (const id of placedSessions) if (!current.has(id)) placedSessions.delete(id);
+      const fresh = ids.findLast((id) => !previous.has(id));
+      if (fresh) {
+        homed = false;
+        arrivalSession = fresh;
+      } else if (arrivalSession && !current.has(arrivalSession)) {
+        arrivalSession = undefined;
+      }
+    });
+  });
+  $effect(() => {
+    if (poi && canvasWidth && canvasHeight && homed) {
+      if (arrivalPaused) return;
+      viewport = poiView(false);
+      return;
+    }
     const target = home;
     if (!homed || !target || !canvasWidth) return;
     untrack(() => (viewport = framing(target)));
@@ -303,78 +415,23 @@
     const settle = setTimeout(() => (homed = false), HOME_SETTLE);
     return () => clearTimeout(settle);
   });
-  /**
-   * The nodes that have come within a screen of the view. Until one has, it
-   * is an empty box of its size: a large work opens drawing what can be seen,
-   * not every object once before the flow culls it. Once near, a node stays
-   * drawn while the flow keeps it; the set only grows, and only changes when
-   * something new comes near.
-   */
-  let near = $state.raw<ReadonlySet<string>>(new Set());
-  $effect(() => {
-    const view = viewport;
-    // Before the canvas has measured itself, the window stands in for it.
-    const width = canvasWidth || window.innerWidth;
-    const height = canvasHeight || window.innerHeight;
-    const list = nodes;
-    untrack(() => {
-      const left = -view.x / view.zoom - width / view.zoom;
-      const top = -view.y / view.zoom - height / view.zoom;
-      const right = left + (width * 3) / view.zoom;
-      const bottom = top + (height * 3) / view.zoom;
-      const added: string[] = [];
-      for (const node of list) {
-        if (near.has(node.id)) continue;
-        const at = absolutePosition(node, list);
-        const w = node.width ?? node.measured?.width ?? 0;
-        const h = node.height ?? node.measured?.height ?? 0;
-        if (at.x > right || at.y > bottom || at.x + w < left || at.y + h < top) continue;
-        added.push(node.id);
-      }
-      if (added.length) near = new Set([...near, ...added]);
-    });
-  });
-  setContext(canvasSeen, (id: string) => near.has(id));
-  /** Seen from far, with a margin either way so a pinch around the line doesn't flicker. */
-  let far = $state(false);
-  $effect(() => {
-    const zoom = viewport.zoom;
-    untrack(() => {
-      if (!far && zoom < 0.5) far = true;
-      else if (far && zoom > 0.6) far = false;
-    });
-  });
-  setContext(canvasFar, {
-    get far() {
-      return far;
-    },
-  });
   // One bad card never hides the canvas: the scene is repaired, then guarded.
   const scene = $derived(sanitizeScene(items, links));
   let valid = $derived(validScene(scene.items, scene.links));
-  const nodeTypes = { work: CanvasNode, area: AreaNode, agent: AgentMark };
+  const nodeTypes = { work: CanvasNode, agent: AgentMark };
   const edgeTypes = { work: WorkEdge };
   let selection: string[] = [];
-  let selectedIds = $state.raw<ReadonlySet<string>>(new Set());
-  let hovered = $state<string | null>(null);
-  /** Cards whose ties show: the selection and the card under the pointer. */
-  const focused = $derived<ReadonlySet<string>>(
-    hovered ? new Set([...selectedIds, hovered]) : selectedIds,
-  );
   /** What arrived when: only what a live run adds after the canvas opened moves in. */
   const arrival = arrivals();
   setContext(canvasArrival, (id: string) => arrival.motion(id));
   const byId = $derived(new Map(scene.items.map((item) => [item.id, item])));
-  const lit = $derived(relationLinks(scene.links, byId, focused));
   const title = (id: string) => byId.get(id)?.title ?? "";
 
   let edges = $derived.by<Edge[]>(() => {
     if (!valid) return [];
     arrival.see(scene.items);
     return scene.links.flatMap((link) => {
-      if (link.hover && !focused.has(link.source) && !focused.has(link.target)) return [];
-      const rest = restLink(link);
-      if (!rest && !lit.has(link.id)) return [];
+      if (link.kind !== "thread" && link.kind !== "flow") return [];
       return [
         {
           id: link.id,
@@ -383,38 +440,24 @@
           type: "work",
           data: {
             ...(link.route ? { route: link.route } : {}),
-            tone:
-              link.kind === "thread"
-                ? "thread"
-                : link.kind === "flow"
-                  ? "flow"
-                  : rest
-                    ? "rest"
-                    : "relation",
+            tone: link.kind,
             ...(link.live ? { live: true } : {}),
           },
           deletable: false,
           selectable: false,
           focusable: false,
           class: `work-edge kind-${link.kind}`,
-          ariaLabel:
-            link.kind === "dependency" || rest
-              ? m.work_env_dependency_label({
-                  source: title(link.source),
-                  target: title(link.target),
-                })
-              : link.label
-                ? `${title(link.source)} ${link.label} ${title(link.target)}`
-                : m.work_env_reference_label({
-                    source: title(link.source),
-                    target: title(link.target),
-                  }),
+          ariaLabel: m.work_env_dependency_label({
+            source: title(link.source),
+            target: title(link.target),
+          }),
         },
       ];
     });
   });
   /** The positions the last reconcile was given: a card follows only a place that moved. */
   let lastPositions: Readonly<Record<string, CanvasPosition>> = {};
+  let lastSizes: Readonly<Record<string, CanvasSize>> = {};
   /** An agent whose run ended rests where it finished, then fades. */
   let resting: WorkNode[] = [];
   const REST_MS = 1200;
@@ -485,9 +528,9 @@
   $effect(() => () => clearTimeout(glideTimer));
   $effect(() => {
     const next = scene.items;
-    const grouping = areas;
     const ready = valid;
     const placed = initialView?.positions ?? {};
+    const sizes = initialView?.sizes ?? {};
     nodes = untrack(() => {
       if (!ready) return [];
       arrival.see(next);
@@ -495,12 +538,12 @@
         nodes,
         next,
         placed,
-        initialView?.sizes,
-        grouping,
-        { ...initialView?.areas, ...pendingAreas },
+        sizes,
         lastPositions,
+        deskLayout ? lastSizes : undefined,
       );
       lastPositions = placed;
+      lastSizes = sizes;
       return rest(nodes, glideCards(nodes, reconciled));
     });
   });
@@ -508,7 +551,7 @@
   const positionKey = (list: WorkNode[]) =>
     JSON.stringify(
       list
-        .filter((node) => isItemNode(node) || isAreaNode(node))
+        .filter((node) => isItemNode(node))
         .map((node) => [
           node.id,
           node.parentId ?? "",
@@ -555,7 +598,6 @@
   function publishView() {
     if (resizing) return;
     const elements = nodes.filter(isItemNode);
-    const areaNodes = nodes.filter(isAreaNode);
     onviewchange?.({
       positions: Object.fromEntries(
         elements.map((node) => [node.id, absolutePosition(node, nodes)]),
@@ -567,29 +609,21 @@
           { width: Math.round(node.width ?? 280), height: Math.round(node.height ?? 160) },
         ]),
       ),
-      areas: Object.fromEntries(
-        areaNodes.map((node) => [
-          node.id.slice("area:".length),
-          {
-            x: Math.round(node.position.x),
-            y: Math.round(node.position.y),
-            width: Math.round(node.width ?? 640),
-            height: Math.round(node.height ?? 420),
-          },
-        ]),
-      ),
     });
   }
   type CanvasApi = {
+    resetZoom: () => void;
     screenRect: (id: string) => DOMRect | null;
     flowPosition: (clientX: number, clientY: number) => CanvasPosition | null;
     selectionBounds: (
       only?: readonly string[],
     ) => (CanvasPosition & CanvasSize & { ids: string[] }) | null;
-    placeArea: (area: string, rect: CanvasPosition & CanvasSize) => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
     settle: (id: string, span?: number) => void;
+    focusStop: (id: string) => void;
+    returnFocus: () => void;
+    revealSearch: (id: string) => boolean;
     followAgent: () => boolean;
     resumeFollow: () => void;
   };
@@ -605,13 +639,8 @@
     const origin = host?.getBoundingClientRect();
     if (!node || !origin) return null;
     const z = viewport.zoom;
-    const position = absolutePosition(node, nodes);
-    return new DOMRect(
-      origin.left + position.x * z + viewport.x,
-      origin.top + position.y * z + viewport.y,
-      (node.width ?? 280) * z,
-      (node.height ?? 160) * z,
-    );
+    const at = toScreen(absolutePosition(node, nodes), { x: origin.left, y: origin.top }, viewport);
+    return new DOMRect(at.x, at.y, (node.width ?? 280) * z, (node.height ?? 160) * z);
   }
   /** Pans to a card and puts the keyboard on it; the node itself is the stop. */
   async function focusCard(id: string) {
@@ -625,20 +654,26 @@
   function flowPosition(clientX: number, clientY: number): CanvasPosition | null {
     const origin = host?.getBoundingClientRect();
     if (!origin) return null;
-    return {
-      x: (clientX - origin.left - viewport.x) / viewport.zoom,
-      y: (clientY - origin.top - viewport.y) / viewport.zoom,
-    };
+    return toCanvas({ x: clientX, y: clientY }, { x: origin.left, y: origin.top }, viewport);
   }
   $effect(() => {
     expose?.({
+      resetZoom: () => {
+        homed = false;
+        glide({ view: poiView(true), ms: glideMs(reducedMotion(), duration("slow")) });
+      },
       screenRect,
       flowPosition,
       selectionBounds,
-      placeArea,
       center,
       focusCard: (id: string) => void focusCard(id),
       settle,
+      focusStop: (id: string) => camera?.focus(id),
+      returnFocus: () => {
+        homed = false;
+        host?.focus({ preventScroll: true });
+      },
+      revealSearch,
       followAgent: () => following,
       resumeFollow,
     });
@@ -650,8 +685,9 @@
   // or the fit control, never on its own.
   /** The orb and the widest caption it usually carries. */
   const MARK_REACH = { width: 220, height: 24 };
-  let flow: ReturnType<typeof useSvelteFlow> | undefined;
+  let camera = $state.raw<CanvasCamera>();
   let following = $state(true);
+  let moving = $state(false);
   /** Where the camera is bound while a glide runs, so a second move starts from it, not from mid-flight. */
   let aim: CameraView | undefined;
   const cameraView = () => aim ?? viewport;
@@ -660,16 +696,122 @@
     top: fitTopInset,
     bottom: canvasHeight - fitBottomInset,
   });
+  let sessionPan = $state.raw<Viewport>();
   /** The only way the follow moves the camera: one eased glide, which replaces any still running. */
-  function glide(move: CameraMove) {
-    if (!flow) return;
+  function glide(move: CameraMove, session = false) {
+    if (!camera) return;
+    sessionPan = session && move.ms > 0 ? move.view : undefined;
     aim = move.view;
-    void flow.setViewport(move.view, {
-      duration: move.ms,
-      ease: curve(easing("smooth")),
-      interpolate: "linear",
-    });
+    camera.glide(move.view, move.ms);
   }
+  let pointer = $state<number>();
+  let nativeDrag = $state(false);
+  let editor = $state.raw<HTMLElement>();
+  const hasStage = $derived(stageSessions !== undefined);
+  const arrivalPaused = $derived(
+    hasStage &&
+      (sessionBlocked ||
+        still ||
+        pointer !== undefined ||
+        nativeDrag ||
+        editor?.isConnected ||
+        moving ||
+        resizing ||
+        marquee ||
+        dragging),
+  );
+  const trackEditor = (target: EventTarget | null) => {
+    editor =
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.matches("input:not([readonly]), textarea:not([readonly]), select"))
+        ? target
+        : undefined;
+  };
+  $effect(() => {
+    if (!hasStage) return;
+    trackEditor(document.activeElement);
+    const release = (event: PointerEvent) => {
+      if (pointer === event.pointerId) pointer = undefined;
+    };
+    const endDrag = () => (nativeDrag = false);
+    const listeners = [
+      on(window, "pointerup", release, { capture: true }),
+      on(window, "pointercancel", release, { capture: true }),
+      on(window, "dragstart", () => (nativeDrag = true), { capture: true }),
+      on(window, "dragend", endDrag, { capture: true }),
+      on(window, "drop", endDrag, { capture: true }),
+      on(window, "blur", () => {
+        pointer = undefined;
+        endDrag();
+      }),
+      on(window, "focusin", (event) => trackEditor(event.target), { capture: true }),
+      on(window, "focusout", (event) => trackEditor(event.relatedTarget), { capture: true }),
+    ];
+    return () => {
+      for (const remove of listeners) remove();
+    };
+  });
+
+  function stopSessionPan() {
+    sessionPan = undefined;
+    aim = undefined;
+    camera?.glide(viewport, 0);
+  }
+
+  $effect(() => {
+    const explicit = startedSession;
+    const id = explicit ?? arrivalSession;
+    if (arrivalPaused) {
+      if (sessionPan) untrack(stopSessionPan);
+      return;
+    }
+    if (
+      !id ||
+      sessionPan ||
+      !camera ||
+      !canvasWidth ||
+      canvasHeight <= fitTopInset + fitBottomInset
+    )
+      return;
+    const node = nodeFor(id);
+    if (!node || !isItemNode(node)) return;
+    untrack(() => {
+      if (!placedSessions.has(id)) {
+        homed = false;
+        placedSessions.add(id);
+        const rectOf = (item: typeof node) => ({
+          ...absolutePosition(item, nodes),
+          width: item.width ?? defaultSize(item.data).width,
+          height: item.height ?? defaultSize(item.data).height,
+        });
+        const tile = rectOf(node);
+        const occupied: Rect[] = [];
+        for (const item of nodes)
+          if (item !== node && isItemNode(item)) occupied.push(rectOf(item));
+        const room = {
+          width: canvasWidth,
+          height: canvasHeight,
+          top: fitTopInset,
+          bottom: fitBottomInset,
+        };
+        const view = cameraView();
+        const inside = visibleTilePosition(tile, occupied, view, room);
+        const at = inside ?? dropSpot(tile, occupied);
+        if (at && (tile.x !== at.x || tile.y !== at.y)) onsessionplace?.(id, at);
+        const next = inside
+          ? null
+          : revealSessionTile(at ? { ...tile, ...at } : tile, view, room, zoomRange.min);
+        if (next) {
+          const ms = glideMs(reducedMotion(), duration("page"));
+          glide({ view: next, ms }, true);
+          if (ms) return;
+        }
+      }
+      if (arrivalSession === id) arrivalSession = undefined;
+      if (explicit) onsessionready?.(id);
+    });
+  });
   let fitted = false;
   let requestsSeen = false;
   let stands: Record<string, string> = {};
@@ -679,30 +821,14 @@
     const marks = nodes.filter(isAgentNode).filter((node) => !node.class);
     if (marks.length) followMarks(marks.map((node) => node.position));
   }
-  /** A `cubic-bezier()` token as a function of time, for the flow's own tween. */
-  function curve(token: string): (t: number) => number {
-    const [a, b, c, d] = (token.match(/-?[\d.]+/gu) ?? []).map(Number);
-    if ([a, b, c, d].some((value) => value === undefined || Number.isNaN(value))) return (t) => t;
-    const bezier = (p: number, q: number, u: number) =>
-      3 * p * u * (1 - u) ** 2 + 3 * q * u ** 2 * (1 - u) + u ** 3;
-    return (t) => {
-      let low = 0;
-      let high = 1;
-      for (let step = 0; step < 24; step++) {
-        const mid = (low + high) / 2;
-        if (bezier(a!, c!, mid) < t) low = mid;
-        else high = mid;
-      }
-      return bezier(b!, d!, (low + high) / 2);
-    };
-  }
   /**
    * A request just sent stands in the middle of what can be seen: between
    * the island and the composer, at the zoom the person reads at.
    */
   function centreRequest(id: string, tries = 12) {
+    if (!following || still || moving) return;
     const node = nodeFor(id);
-    if (!node || !flow || !canvasWidth || !(node.width ?? node.measured?.width)) {
+    if (!node || !camera || !canvasWidth || !(node.width ?? node.measured?.width)) {
       // A just-sent card is placed and measured a few frames after it exists.
       if (tries > 0) requestAnimationFrame(() => centreRequest(id, tries - 1));
       return;
@@ -726,7 +852,7 @@
   /** Brings the mark that moved into view, by the shortest pan, when it has left it. */
   function followMarks(positions: readonly CanvasPosition[], lead?: CanvasPosition) {
     const at = lead ?? positions.at(-1);
-    if (!at || !flow) return;
+    if (!at || !camera || sessionPan || arrivalPaused) return;
     const move = followMove({
       view: cameraView(),
       room: cameraRoom(),
@@ -746,7 +872,11 @@
   $effect(() => {
     const agents = nodes.filter(isAgentNode).filter((node) => !node.class);
     const cards = scene.items.flatMap((item) =>
-      item.type === "request" || item.type === "objective" ? [item.id] : [],
+      (item.type === "request" || item.type === "objective") &&
+      !item.id.startsWith("session:") &&
+      !item.id.startsWith("session-request:")
+        ? [item.id]
+        : [],
     );
     const paused = still;
     untrack(() => {
@@ -758,7 +888,7 @@
       for (const id of fresh) requests[id] = true;
       const sent = requestsSeen && fresh.length === 1 ? fresh[0] : undefined;
       requestsSeen = true;
-      if (sent) {
+      if (sent && !moving && !paused) {
         following = true;
         requestAnimationFrame(() => centreRequest(sent));
       }
@@ -781,26 +911,10 @@
   });
   let lastClick = { id: "", at: 0 };
   // Selection, marquee, arrange and areas.
-  const pendingAreas: Record<string, CanvasPosition & CanvasSize> = {};
-  /** Where a new area stands: kept until its node exists, or moved in place once it does. */
-  function placeArea(area: string, rect: CanvasPosition & CanvasSize) {
-    const id = `area:${area}`;
-    if (!nodes.some((node) => node.id === id)) {
-      pendingAreas[area] = rect;
-      return;
-    }
-    nodes = nodes.map((node) =>
-      node.id === id
-        ? { ...node, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height }
-        : node,
-    );
-  }
-  let marquee = $state(false);
   let engaged = false;
   const selectedItems = $derived(
     nodes.flatMap((node) => (node.selected && isItemNode(node) ? [node.id] : [])),
   );
-  const dragging = $derived(nodes.some((node) => node.dragging));
   function place(next: WorkNode[]) {
     if (next === nodes) return;
     nodes = next;
@@ -850,13 +964,6 @@
     nodes = nodes.map((node) => (node.selected ? { ...node, selected: false } : node));
     return true;
   }
-  setContext(canvasAreaActions, {
-    fit: (id: string) => place(fitArea(nodes, id)),
-    rename: (id: string, title: string) =>
-      onareaedit?.(id.slice("area:".length), { kind: "rename", title }),
-    remove: (id: string) => onareaedit?.(id.slice("area:".length), { kind: "remove" }),
-  });
-  /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */
   function canvasKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const active = document.activeElement;
@@ -864,78 +971,105 @@
     if (!inside && !(engaged && (!active || active === document.body))) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target?.closest("input, textarea, select, [contenteditable]")) return;
-    const key = event.key.toLowerCase();
-    if (key === "v" || key === "h") {
-      setPointerTool(key === "v" ? "select" : "hand");
+    if (event.key === "Escape") {
+      if (!clearSelection()) onToday?.();
       event.preventDefault();
-    } else if (event.key === "Escape" && clearSelection()) event.preventDefault();
+    } else if ((event.key === "Delete" || event.key === "Backspace") && selectedItems.length) {
+      event.preventDefault();
+      const removable = selectedItems.filter((id) => {
+        const item = byId.get(id);
+        return (
+          item?.owned ||
+          item?.type === "note" ||
+          item?.type === "link" ||
+          item?.type === "tab" ||
+          item?.type === "folder"
+        );
+      });
+      if (removable.length) onselectionaction?.("remove", removable);
+    }
   }
 </script>
 
 <svelte:window
-  onpointerdowncapture={(event) => (engaged = !!host?.contains(event.target as Node))}
+  onpointerdowncapture={(event) => {
+    if (hasStage && event.isPrimary) pointer = event.pointerId;
+    engaged = !!host?.contains(event.target as Node);
+    if (engaged && event.target instanceof Element && event.target.closest("[data-task-head]"))
+      homed = false;
+  }}
   onkeydown={canvasKeys}
 />
 
 <div
+  onwheelcapture={wheel}
   class="work-canvas"
   class:multi={selectedItems.length > 1}
   bind:this={host}
-  bind:clientWidth={canvasWidth}
-  bind:clientHeight={canvasHeight}
   aria-label={m.work_canvas_label()}
+  tabindex="-1"
 >
   {#if valid}
-    <SvelteFlow
+    <CanvasHost
       bind:nodes
       {edges}
       {nodeTypes}
       {edgeTypes}
+      keyboard={canvasKeyboard}
       bind:viewport
-      fitView={scene.items.length > 0 && !restoredViewport && !home}
+      bind:width={canvasWidth}
+      bind:height={canvasHeight}
+      zoom={zoomRange}
+      fitView={scene.items.length > 0 && !restoredViewport && !home && !poi}
       fitViewOptions={{ padding: 0.2, duration: 0 }}
-      minZoom={0.2}
-      maxZoom={2}
-      nodeExtent={[
-        [-1_000_000, -1_000_000],
-        [1_000_000, 1_000_000],
-      ]}
-      proOptions={{ hideAttribution: true }}
-      nodesConnectable={false}
-      edgesFocusable={false}
-      panOnScroll
-      panOnScrollSpeed={1}
-      zoomOnScroll={false}
-      zoomOnPinch
-      zoomOnDoubleClick={false}
-      panOnDrag={pointerTool === "hand"}
-      selectionOnDrag={pointerTool === "select"}
-      selectionKey="Shift"
-      multiSelectionKey={[IS_MAC ? "Meta" : "Control", "Shift"]}
-      panActivationKey=" "
-      selectionMode={SelectionMode.Partial}
-      onselectionstart={() => (marquee = true)}
-      onselectionend={() => {
-        marquee = false;
-        // A marquee that caught cards leaves the areas it touched alone.
-        if (selectedItems.length && nodes.some((node) => node.selected && isAreaNode(node)))
-          nodes = nodes.map((node) =>
-            node.selected && isAreaNode(node) ? { ...node, selected: false } : node,
-          );
+      panOnDrag={false}
+      edgeDescription={m.work_env_edge_readonly()}
+      virtualize={!deskLayout && scene.items.length >= virtualizeFrom}
+      capabilities={{
+        drag: {
+          threshold: 3,
+          autoPan: true,
+          onstart: () => {
+            following = false;
+            homed = false;
+            aim = undefined;
+          },
+          onstop: ({ nodes: carried }) => {
+            const work = [];
+            for (const node of carried) {
+              if (isItemNode(node) && node.data.search)
+                onsearchmove?.(node.id, absolutePosition(node, nodes));
+              else work.push(node.id);
+            }
+            onmoved?.(work);
+            settleDrop(work);
+          },
+        },
+        select: {
+          multiKey: [IS_MAC ? "Meta" : "Control", "Shift"],
+          elevate: true,
+          onchange: ({ nodes: selected }) => {
+            selection = selected.map((node) => node.id);
+            onselectionchange?.(selection);
+          },
+        },
+        marquee: {
+          active: true,
+          key: "Shift",
+          mode: SelectionMode.Partial,
+          onstart: () => (marquee = true),
+          onend: () => {
+            marquee = false;
+          },
+        },
       }}
-      autoPanOnNodeDrag
-      elevateNodesOnSelect
-      nodeDragThreshold={3}
-      ariaLabelConfig={{ "edge.a11yDescription.default": m.work_env_edge_readonly() }}
-      onlyRenderVisibleElements={scene.items.length >= virtualizeFrom}
-      elementsSelectable
-      deleteKey={[]}
       onnodeclick={({ node, event }) => {
         if (
           event.target instanceof Element &&
           event.target.closest(".artifact-body, button, a, input, textarea, select, summary")
         )
           return;
+        if (!host?.contains(document.activeElement)) host?.focus({ preventScroll: true });
         const now = performance.now();
         if (lastClick.id === node.id && now - lastClick.at < 320) {
           lastClick = { id: "", at: 0 };
@@ -947,52 +1081,34 @@
         lastClick = { id: node.id, at: now };
         oninspect(node.id);
       }}
-      onnodepointerenter={({ node }) => {
-        if (isItemNode(node as WorkNode)) hovered = node.id;
-      }}
-      onnodepointerleave={({ node }) => {
-        if (hovered === node.id) hovered = null;
-      }}
       onpaneclick={() => {
         lastClick = { id: "", at: 0 };
         onselectionchange?.([]);
       }}
-      onselectionchange={({ nodes: selected }) => {
-        selection = selected.map((node) => node.id);
-        selectedIds = new Set(selection);
-        onselectionchange?.(selection);
-      }}
-      onnodedragstop={({ targetNode, nodes: carried }) => {
-        onmoved?.(carried.map((node) => node.id));
-        settleDrop(carried.map((node) => node.id));
-        if (!targetNode || !isItemNode(targetNode as WorkNode)) return;
-        const node = nodes.find((candidate) => candidate.id === targetNode.id);
-        if (!node || !isItemNode(node) || !authoritative.has(node.id)) return;
-        const area = containingArea(node, nodes);
-        const current = node.parentId ? node.parentId.slice("area:".length) : null;
-        if (area !== current) onareachange?.(node.id, area);
-      }}
-      onmoveend={() => {
+      onmoveend={(_, view) => {
+        if (
+          sessionPan &&
+          view.zoom === sessionPan.zoom &&
+          Math.abs(view.x - sessionPan.x) < 1 &&
+          Math.abs(view.y - sessionPan.y) < 1
+        )
+          sessionPan = undefined;
+        moving = false;
         aim = undefined;
         publishView();
       }}
       oninit={() => requestAnimationFrame(() => requestAnimationFrame(() => (fitted = true)))}
       onmovestart={(event) => {
         if (!event) return;
+        sessionPan = undefined;
+        moving = true;
         following = false;
         homed = false;
         aim = undefined;
       }}
-      onmove={() => layers?.engage()}
-      onnodedragstart={() => {
-        following = false;
-        homed = false;
-        aim = undefined;
-      }}
+      oncamera={(ready) => (camera = ready)}
     >
-      <CanvasFlowHandle onready={(handle) => (flow = handle)} />
-      <Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />
-      <CanvasControls bottomInset={fitBottomInset} onfit={() => (following = true)} />
+      {#if !deskFrame}<Background patternColor="var(--work-canvas-dot)" gap={20} size={1.5} />{/if}
       <NodeToolbar
         nodeId={selectedItems}
         isVisible={selectedItems.length > 1 && !dragging && !marquee}
@@ -1004,12 +1120,12 @@
           owned={selectedItems.filter((id) => authoritative.has(id)).length}
           onarrange={arrangeSelection}
           onalign={alignSelection}
-          onarea={() => onselectionaction?.("area", selectedItems)}
+          onarea={() => onselectionaction?.("task", selectedItems)}
           onask={() => onselectionaction?.("ask", selectedItems)}
           onremove={() => onselectionaction?.("remove", selectedItems)}
         />
       </NodeToolbar>
-    </SvelteFlow>
+    </CanvasHost>
     {#if live && !following && !still}<button
         type="button"
         class="follow"
@@ -1029,36 +1145,23 @@
     height: 100%;
     min-height: 240px;
 
-    --xy-edge-stroke-default: var(--color-border-strong);
-    --xy-edge-stroke-width-default: 1.5;
-    --xy-handle-background-color-default: transparent;
-    --xy-handle-border-color-default: transparent;
-    --xy-selection-background-color-default: var(--color-accent-soft);
-    --xy-selection-border-default: 1px solid var(--color-accent);
-    --xy-background-color-default: transparent;
     --work-canvas-dot: color-mix(in srgb, var(--color-text) 16%, transparent);
+
+    /* Every card on the desk: one solid rung above the ground, one radius, one soft shadow. */
+
+    --desk-card: var(--home-object);
+    --desk-card-lift: var(--shadow-home-object);
+    --desk-card-shadow: 0 0 0 1px var(--color-border), var(--shadow-home-object);
+    --shadow-raised: var(--desk-card-shadow);
   }
 
-  .work-canvas :global(.svelte-flow) {
-    min-height: 240px;
-    background: transparent;
+  .work-canvas:focus {
+    outline: none;
   }
 
   /* stylelint-disable-next-line selector-class-pattern */
   .work-canvas :global(.svelte-flow__node) {
     transition: none;
-  }
-
-  /* While a person is at the canvas each card is a layer (see layers.ts). */
-  /* stylelint-disable-next-line selector-class-pattern */
-  .work-canvas :global(.svelte-flow__viewport[data-held] .svelte-flow__node) {
-    will-change: transform;
-  }
-
-  /* A handle is where a line meets a card, never a thing to see. */
-  /* stylelint-disable-next-line selector-class-pattern */
-  .work-canvas :global(.svelte-flow__handle) {
-    opacity: 0;
   }
 
   /* A board's block glides where its board makes room; a dragged one follows the pointer. */
@@ -1097,19 +1200,6 @@
   .work-canvas.multi :global(.work-resize-handle) {
     display: none;
   }
-
-  /* An area is taken by its title; its body lets the pane pan or draw a marquee. */
-  /* stylelint-disable-next-line selector-class-pattern */
-  .work-canvas :global(.svelte-flow__node-area) {
-    pointer-events: none;
-  }
-
-  /* stylelint-disable selector-class-pattern */
-  .work-canvas :global(.svelte-flow__node-area .area-title),
-  .work-canvas :global(.svelte-flow__node-area .work-resize-handle) {
-    pointer-events: auto;
-  }
-  /* stylelint-enable selector-class-pattern */
 
   /* A part's row is taken by its name, its windows and its work; the rest of its box lets the pane pan. */
   /* stylelint-disable-next-line selector-class-pattern */

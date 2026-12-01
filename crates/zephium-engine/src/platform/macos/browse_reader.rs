@@ -546,7 +546,7 @@ impl ReaderState {
         self.leaving = self.leaving.filter(|drawn| *drawn == epoch);
         self.committed_url = Some(url.to_owned());
         self.back_forward = std::mem::take(&mut self.back_forward_pending);
-        crate::page_reader::publish_commit(self.tab(), epoch);
+        crate::page_reader::publish_commit(self.tab(), epoch, url);
         if self
             .channel
             .as_ref()

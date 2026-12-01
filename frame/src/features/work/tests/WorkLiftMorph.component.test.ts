@@ -41,6 +41,47 @@ test("the lift grows out of the card it names and folds back into it on Escape",
   card.remove();
 });
 
+test("finishing a lift morph keeps keyboard focus in its message editor", async () => {
+  await page.viewport(1000, 760);
+  const card = document.createElement("article");
+  card.dataset.cardId = "message";
+  document.body.append(card);
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  const transition = vi.spyOn(document, "startViewTransition").mockImplementation((update) => {
+    const updateCallbackDone = Promise.resolve(typeof update === "function" ? update() : undefined);
+    return { finished, updateCallbackDone } as ViewTransition;
+  });
+  const screen = await render(Lift, {
+    origin: null,
+    source: "message",
+    bounds: new DOMRect(0, 0, 1000, 760),
+    hug: false,
+    title: "Session",
+    onclose: vi.fn(),
+    children: createRawSnippet(() => ({
+      render: () => '<textarea aria-label="Message"></textarea>',
+    })),
+  });
+  try {
+    const message = screen.getByRole("textbox", { name: "Message" });
+    await message.click();
+    const editor = message.element();
+    await userEvent.keyboard("Review these");
+    expect(transition).toHaveBeenCalledOnce();
+    finish();
+    await finished;
+    await userEvent.keyboard(" parser changes");
+    await expect.element(message).toHaveValue("Review these parser changes");
+    expect(document.activeElement).toBe(editor);
+  } finally {
+    finish();
+    await screen.unmount();
+    transition.mockRestore();
+    card.remove();
+  }
+});
+
 test("a lift whose card is no longer drawn opens and closes in place", async () => {
   await page.viewport(1000, 760);
   const onclose = vi.fn();

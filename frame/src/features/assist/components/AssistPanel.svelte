@@ -2,7 +2,7 @@
   import { onMount, type Component, type Snippet } from "svelte";
   import type { ToolHostProps } from "$session/tool-drafts.svelte";
   import { tabs } from "$domain/tabs";
-  import { surface } from "$domain/surface";
+  import { desks } from "$domain/desks";
   import { commands } from "$shared/ipc/bindings";
   import { events } from "$shared/ipc/native-events";
   import * as m from "$shared/i18n/messages";
@@ -86,14 +86,46 @@
     };
   });
 
-  /** A started Work opens in Work mode, on that Work. */
   async function openWork(work: string) {
-    const current = session?.space;
-    if (current) {
-      const { environmentSession } = await import("$domain/work-environment");
-      environmentSession(viewProps.profile, current)?.show(work);
+    const current = session;
+    const profile = viewProps.profile;
+    const space = current?.space;
+    if (!space || tabs.activeSpaceId() !== space || tabs.profile()?.id !== profile) return;
+    try {
+      const result = await commands.workCall(profile, {
+        version: 1,
+        kind: "environment",
+        request: { kind: "find_objective", space, objective: work },
+      });
+      if (
+        current !== session ||
+        tabs.activeSpaceId() !== space ||
+        tabs.profile()?.id !== profile ||
+        result.version !== 1 ||
+        result.profile !== profile ||
+        result.reply.kind !== "environment" ||
+        result.reply.reply.kind !== "snapshot"
+      )
+        return;
+      const snapshot = result.reply.reply.snapshot;
+      if (
+        snapshot.space !== space ||
+        snapshot.profile !== profile ||
+        !snapshot.elements.some(
+          (entry) => entry.reference.kind === "objective" && entry.reference.objective === work,
+        )
+      )
+        return;
+      const { deskObjective } = await import("$domain/work-environment");
+      if (current !== session || tabs.activeSpaceId() !== space || tabs.profile()?.id !== profile)
+        return;
+      const target = { profile, space, desk: snapshot.id, objective: work };
+      deskObjective.request(target);
+      const opened = await desks.open(snapshot.id);
+      if (!opened.ok) deskObjective.taken(target);
+    } catch {
+      // The native selection stays in charge if the handoff could not be opened.
     }
-    void surface.open("work");
   }
 
   const empty = $derived(!session?.conversation.messages.length);

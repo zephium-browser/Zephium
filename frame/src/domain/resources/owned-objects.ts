@@ -10,12 +10,66 @@ import { resourceCall } from "./transport";
 import { events } from "$shared/ipc/native-events";
 import { registerCloseTask } from "$shared/lib/close";
 import { newerRevision } from "./resource-model";
+import * as m from "$shared/i18n/messages";
 
 const RETRY_DELAYS = [500, 1500, 4000];
 /** A pause in typing before the words are written: one write per thought, not per key. */
 const WRITE_AFTER_MS = 450;
 
 export type OwnedObject = { id: string; revision: string; title: string; data: ObjectRead };
+export type BlankKind = "checklist" | "table" | "calendar";
+
+/** An empty object of the person's, ready to fill: its name and what it starts as. */
+export function blankObject(kind: BlankKind): { title: string; data: ObjectData } {
+  if (kind === "checklist")
+    return { title: m.work_block_checklist(), data: { kind: "list", style: "todo", items: [] } };
+  if (kind === "table")
+    return {
+      title: m.work_block_table(),
+      data: {
+        kind: "sheet",
+        columns: [
+          { label: m.work_block_name_column(), kind: "text" },
+          { label: m.work_block_notes_column(), kind: "text" },
+        ],
+        rows: [],
+      },
+    };
+  return {
+    title: m.work_block_calendar(),
+    data: { kind: "plan", steps: [], checkable: false, calendar: true },
+  };
+}
+
+export function emptyObject(data: ObjectData | ObjectRead): boolean {
+  switch (data?.kind) {
+    case "list":
+      return (
+        data.style === "todo" &&
+        Array.isArray(data.items) &&
+        data.items.every(
+          (item) =>
+            typeof item?.title === "string" &&
+            !item.title.trim() &&
+            (item.detail == null || (typeof item.detail === "string" && !item.detail.trim())),
+        )
+      );
+    case "sheet":
+      return (
+        Array.isArray(data.columns) &&
+        Array.isArray(data.rows) &&
+        data.rows.every(
+          (row) =>
+            Array.isArray(row?.cells) &&
+            row.cells.every((cell) => typeof cell === "string" && !cell.trim()),
+        )
+      );
+    case "plan":
+      return data.calendar === true && Array.isArray(data.steps) && data.steps.length === 0;
+    default:
+      return false;
+  }
+}
 
 /** What is kept of an edit: a row still being typed (no words yet) is shown, never written. */
 function kept(data: ObjectData): ObjectData {
@@ -138,12 +192,19 @@ export class OwnedObjects {
       this.#loading.add(id);
       void this.#call({ kind: "get", id })
         .then((response) => {
-          if (response.kind === "record" && response.record.draft.content.kind === "object")
+          if (
+            !this.#stopped &&
+            response?.kind === "record" &&
+            response.record?.id === id &&
+            response.record.draft?.content?.kind === "object" &&
+            response.record.draft.content.object?.data
+          )
             this.#admit(response.record);
         })
+        .catch(() => {})
         .finally(() => {
           this.#loading.delete(id);
-          this.#read.add(id);
+          if (!this.#stopped) this.#read.add(id);
         });
     }
   }

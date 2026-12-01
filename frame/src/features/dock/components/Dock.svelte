@@ -4,13 +4,16 @@
 
   let {
     sites,
+    showSites = true,
     above,
     compact = false,
     roomy = false,
     tools = true,
     foot,
+    beside,
   }: {
     sites?: Snippet;
+    showSites?: boolean;
     /** Kept sites that did not fit beside the shelf, in rows over it. */
     above?: Snippet;
     compact?: boolean;
@@ -20,6 +23,8 @@
     tools?: boolean;
     /** What closes the rail at its very foot, below the kept sites. */
     foot?: Snippet;
+    /** Beside the profile: a place to go, such as Work while Home heads the column. */
+    beside?: Snippet;
   } = $props();
 </script>
 
@@ -40,15 +45,13 @@
   {#if above}<div class="dock-above" data-under-panel>{@render above()}</div>{/if}
   <!-- In the row the profile leads; down the rail it closes the column. -->
   <div class="dock-base">
-    {#if tools && !compact}<ToolShelf />
-      <span class="dock-rule" aria-hidden="true"></span>{/if}
-    {#if sites}<div class="dock-sites-slot">
+    {#if tools && !compact}<ToolShelf />{#if beside}{@render beside()}{/if}
+      {#if sites && showSites}<span class="dock-rule" aria-hidden="true"></span>{/if}{/if}
+    {#if sites && showSites}<div class="dock-sites-slot">
         {@render sites()}
       </div>{/if}
-    {#if tools && compact}<span class="dock-rule" aria-hidden="true"></span><ToolShelf
-        compact
-        {roomy}
-      />{/if}
+    {#if tools && compact}{#if sites && showSites}<span class="dock-rule" aria-hidden="true"
+        ></span>{/if}{#if beside}{@render beside()}{/if}<ToolShelf compact {roomy} />{/if}
     {#if foot}<span class="dock-rule" aria-hidden="true"></span>{@render foot()}{/if}
   </div>
 </footer>

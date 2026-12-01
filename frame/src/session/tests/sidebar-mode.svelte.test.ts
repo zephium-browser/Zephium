@@ -83,9 +83,9 @@ describe("temporary full browser column", () => {
 });
 
 describe("resolveDragWidth", () => {
-  it("puts the column away below the threshold", () => {
+  it("snaps to icons only below the threshold", () => {
     for (const value of [0, 1, COMPACT_WIDTH, SNAP_THRESHOLD - 1]) {
-      expect(resolveDragWidth(value).mode).toBe("hidden");
+      expect(resolveDragWidth(value).mode).toBe("compact");
     }
   });
 
@@ -135,13 +135,26 @@ describe("which width changes the page travels with", () => {
 
     // Crossing the snap point is a change of shape, however it was reached.
     applyDragWidth(SNAP_THRESHOLD - 1);
-    expect(last()).toEqual([310, true]);
-    expect(hidden()).toBe(true);
-    applyDragWidth(SNAP_THRESHOLD + 40);
-    expect(last()).toEqual([MIN_EXPANDED_WIDTH, false]);
-    expect(hidden()).toBe(true);
-    toggleMode();
+    expect(last()).toEqual([COMPACT_WIDTH, true]);
     expect(hidden()).toBe(false);
+    expect(sidebarMode()).toBe("compact");
+    applyDragWidth(SNAP_THRESHOLD + 40);
+    expect(last()).toEqual([MIN_EXPANDED_WIDTH, true]);
+    expect(sidebarMode()).toBe("default");
+    applyDragWidth(310);
+  });
+
+  it("brings the column back at the width it was hidden from", () => {
+    setMode("compact");
+    toggleMode();
+    expect(sidebarMode()).toBe("hidden");
+    toggleMode();
+    expect(sidebarMode()).toBe("compact");
+    expect(last()).toEqual([COMPACT_WIDTH, true]);
+    setMode("default");
+    toggleMode();
+    toggleMode();
+    expect(sidebarMode()).toBe("default");
   });
 
   it("keeps a hidden column out while a rail destination holds it", () => {
@@ -154,11 +167,11 @@ describe("which width changes the page travels with", () => {
     toggleMode();
   });
 
-  it("reads a rail chosen before hiding existed as hidden", () => {
+  it("keeps icons only as a width a person chose", () => {
     // The store reports the last toggle's save first, as it would.
     adoptMode("default");
     adoptMode("compact");
-    expect(sidebarMode()).toBe("hidden");
+    expect(sidebarMode()).toBe("compact");
     adoptMode("default");
   });
 

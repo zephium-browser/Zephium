@@ -15,11 +15,10 @@
     canvasAction,
     canvasOpen,
     canvasFocusResult,
-    canvasAreas,
     canvasArrival,
     canvasSeen,
   } from "../lib/canvas-context";
-  import { arrive } from "../lib/arrival";
+  import { arrive } from "$shared/canvas";
   import type { Duration } from "$shared/lib/motion";
   import { ArrowUpRight01Icon, MinusSignIcon, Target01Icon, Tick02Icon } from "../lib/icons";
   import TabCard from "./cards/TabCard.svelte";
@@ -44,9 +43,6 @@
   const action = getContext<(id: string, action?: string) => void>(canvasAction);
   const resize = getContext<(active: boolean) => void>(canvasResize);
   const focusResult = getContext<(id: string) => void>(canvasFocusResult);
-  const areas = getContext<{ readonly list: readonly { id: string; title: string }[] }>(
-    canvasAreas,
-  );
   const arrival = getContext<((id: string) => Duration | null) | undefined>(canvasArrival);
   let { id, data, selected }: NodeProps<WorkItemNode> = $props();
   const seen = getContext<((id: string) => boolean) | undefined>(canvasSeen);
@@ -87,128 +83,138 @@
   );
 </script>
 
-<Handle
-  type="target"
-  position={Position.Left}
-  isConnectable={false}
-  tabindex={-1}
-  aria-hidden="true"
-/>
-<NodeResizer
-  onResizeStart={() => resize(true)}
-  onResizeEnd={() => resize(false)}
-  isVisible={selected && !laid}
-  minWidth={160}
-  minHeight={72}
-  maxWidth={4096}
-  maxHeight={4096}
-  lineClass="work-resize-line"
-  handleClass="work-resize-handle"
-/>
-<NodeToolbar isVisible={selected && tooled} position={Position.Top} offset={10 * scale}>
-  <div class="bar" role="toolbar" aria-label={data.title} style:--scale={scale}>
-    <button type="button" onclick={() => (waiting ? action(id, "help") : open(id))}>
-      <Icon icon={ArrowUpRight01Icon} size={14} />{waiting
-        ? m.work_human_open()
-        : type === "block" && data.block?.open
-          ? m.work_board_close()
-          : m.work_env_open()}
-    </button>
-    {#if data.artifact && !inert}<button
-        type="button"
-        onclick={async () => {
-          focusResult(id);
-          await tick();
-          root?.querySelector<HTMLElement>(".artifact-body")?.focus({ preventScroll: true });
-        }}
-      >
-        <Icon icon={Target01Icon} size={14} />{m.work_env_focus_result()}
-      </button>{/if}
-    {#if !inert}<button type="button" onclick={() => action(id, "ask")}>{m.work_env_ask()}</button
-      >{/if}
-    {#if !inert && !data.actionLabel}<button
-        type="button"
-        class:on={!!data.decision}
-        onclick={() => action(id, data.decision ? "unchoose" : "choose")}
-        >{data.decision ? m.work_env_unchoose() : m.work_env_choose()}</button
-      >{#if areas?.list.length}<select
-          class="area nodrag nopan"
-          aria-label={m.work_env_area_select()}
-          value={data.area ?? ""}
-          onchange={(event) => action(id, `area:${event.currentTarget.value}`)}
+{#if data.face}
+  {@render data.face(id)}
+{:else if data.search}
+  {@render data.search.draw(id)}
+{:else}
+  <Handle
+    type="target"
+    position={Position.Left}
+    isConnectable={false}
+    tabindex={-1}
+    aria-hidden="true"
+  />
+  <NodeResizer
+    onResizeStart={() => resize(true)}
+    onResizeEnd={() => resize(false)}
+    isVisible={selected && !laid}
+    minWidth={160}
+    minHeight={72}
+    maxWidth={4096}
+    maxHeight={4096}
+    lineClass="work-resize-line"
+    handleClass="work-resize-handle"
+  />
+  <NodeToolbar isVisible={selected && tooled} position={Position.Top} offset={10 * scale}>
+    <div class="bar" role="toolbar" aria-label={data.title} style:--scale={scale}>
+      <button type="button" onclick={() => (waiting ? action(id, "help") : open(id))}>
+        <Icon icon={ArrowUpRight01Icon} size={14} />{waiting
+          ? m.work_human_open()
+          : type === "block" && data.block?.open
+            ? m.work_board_close()
+            : m.work_env_open()}
+      </button>
+      {#if data.artifact && !inert}<button
+          type="button"
+          onclick={async () => {
+            focusResult(id);
+            await tick();
+            root?.querySelector<HTMLElement>(".artifact-body")?.focus({ preventScroll: true });
+          }}
         >
-          <option value="">{m.work_env_no_area()}</option>
-          {#each areas.list as area (area.id)}<option value={area.id}>{area.title}</option>{/each}
-        </select>{/if}{/if}
-    {#if !inert && !data.actionLabel}<span class="separator"></span><button
-        type="button"
-        class="danger"
-        onclick={() => action(id, "remove")}
-      >
-        <Icon icon={MinusSignIcon} size={14} />{m.work_env_remove()}
-      </button>{/if}
+          <Icon icon={Target01Icon} size={14} />{m.work_env_focus_result()}
+        </button>{/if}
+      {#if !inert}<button type="button" onclick={() => action(id, "ask")}>{m.work_env_ask()}</button
+        >{/if}
+      {#if !inert && !data.actionLabel}<button
+          type="button"
+          class:on={!!data.decision}
+          onclick={() => action(id, data.decision ? "unchoose" : "choose")}
+          >{data.decision ? m.work_env_unchoose() : m.work_env_choose()}</button
+        >{/if}
+      {#if !inert && !data.actionLabel}<span class="separator"></span><button
+          type="button"
+          class="danger"
+          onclick={() => action(id, "remove")}
+        >
+          <Icon icon={MinusSignIcon} size={14} />{m.work_env_remove()}
+        </button>{/if}
+    </div>
+  </NodeToolbar>
+  <div
+    class="node-root"
+    class:highlighted={data.highlighted}
+    data-canvas-stop={id}
+    tabindex="-1"
+    bind:this={root}
+  >
+    {#if !near}<span class="unseen" aria-hidden="true"></span>{:else}
+      {#if data.decision}<span class="decision" title={data.decision}
+          ><Icon icon={Tick02Icon} size={12} />{m.work_env_decided()}</span
+        >{/if}
+      {#if type === "block" && data.block}<BlockHost {id} item={data} {selected} />
+      {:else if type === "head"}<BoardHead {id} item={data} />
+      {:else if type === "trail"}<Trail item={data} {selected} />
+      {:else if type === "tab" || type === "link"}<TabCard
+          item={data}
+          {selected}
+          onplay={() => action(id, "play")}
+        />
+      {:else if type === "subject"}<SubjectCard item={data} {selected} />
+      {:else if type === "folder"}<FolderCard item={data} {selected} />
+      {:else if type === "page"}<PageCard
+          item={data}
+          {selected}
+          onhelp={() => action(id, "help")}
+          onwait={() => action(id, "wait")}
+        />
+      {:else if type === "note"}<NoteCard item={data} {selected} />
+      {:else if type === "media"}<MediaCard item={data} {selected} />
+      {:else if type === "objective" || type === "request"}<RequestText
+          item={data}
+          {selected}
+          ontoggle={() => action(id, "expand-request")}
+          onaction={() => action(id)}
+        />
+      {:else if type === "object" && data.object}<ObjectHost {id} item={data} {selected} />
+      {:else if type === "input"}<InputMark item={data} />
+      {:else if type === "sources"}<SourcesCard item={data} {selected} />
+      {:else if type === "part"}<PartRow
+          item={data}
+          {selected}
+          onopen={(page) => action(id, `page:${page}`)}
+          onneed={(how) => action(id, `need:${how}`)}
+          onwait={(page) => action(id, `wait:${page}`)}
+          onlist={() => open(id)}
+        />
+      {:else if data.artifact?.content.kind === "matrix"}<CompareCard item={data} {selected} />
+      {:else if type === "result" || data.artifact}<ResultCard
+          {id}
+          item={data}
+          {selected}
+          onaction={() => action(id)}
+        />
+      {:else}<ObjectiveCard item={data} {selected} onaction={() => action(id)} />{/if}
+    {/if}
   </div>
-</NodeToolbar>
-<div class="node-root" bind:this={root}>
-  {#if !near}<span class="unseen" aria-hidden="true"></span>{:else}
-    {#if data.decision}<span class="decision" title={data.decision}
-        ><Icon icon={Tick02Icon} size={12} />{m.work_env_decided()}</span
-      >{/if}
-    {#if type === "block" && data.block}<BlockHost {id} item={data} {selected} />
-    {:else if type === "head"}<BoardHead {id} item={data} />
-    {:else if type === "trail"}<Trail item={data} {selected} />
-    {:else if type === "tab" || type === "link"}<TabCard
-        item={data}
-        {selected}
-        onplay={() => action(id, "play")}
-      />
-    {:else if type === "subject"}<SubjectCard item={data} {selected} />
-    {:else if type === "folder"}<FolderCard item={data} {selected} />
-    {:else if type === "page"}<PageCard
-        item={data}
-        {selected}
-        onhelp={() => action(id, "help")}
-        onwait={() => action(id, "wait")}
-      />
-    {:else if type === "note"}<NoteCard item={data} {selected} />
-    {:else if type === "media"}<MediaCard item={data} {selected} />
-    {:else if type === "objective" || type === "request"}<RequestText
-        item={data}
-        {selected}
-        ontoggle={() => action(id, "expand-request")}
-        onaction={() => action(id)}
-      />
-    {:else if type === "object" && data.object}<ObjectHost {id} item={data} {selected} />
-    {:else if type === "input"}<InputMark item={data} />
-    {:else if type === "sources"}<SourcesCard item={data} {selected} />
-    {:else if type === "part"}<PartRow
-        item={data}
-        {selected}
-        onopen={(page) => action(id, `page:${page}`)}
-        onneed={(how) => action(id, `need:${how}`)}
-        onwait={(page) => action(id, `wait:${page}`)}
-        onlist={() => open(id)}
-      />
-    {:else if data.artifact?.content.kind === "matrix"}<CompareCard item={data} {selected} />
-    {:else if type === "result" || data.artifact}<ResultCard
-        {id}
-        item={data}
-        {selected}
-        onaction={() => action(id)}
-      />
-    {:else}<ObjectiveCard item={data} {selected} onaction={() => action(id)} />{/if}
-  {/if}
-</div>
-<!-- Where a line meets a node is its route's to say; the handles only let the flow draw it. -->
-<Handle
-  type="source"
-  position={Position.Right}
-  isConnectable={false}
-  tabindex={-1}
-  aria-hidden="true"
-/>
+  {@render data.beneath?.(id)}
+  <!-- Where a line meets a node is its route's to say; the handles only let the flow draw it. -->
+  <Handle
+    type="source"
+    position={Position.Right}
+    isConnectable={false}
+    tabindex={-1}
+    aria-hidden="true"
+  />
+{/if}
 
 <style>
+  .highlighted {
+    outline: 3px solid var(--color-lit-soft);
+    border-radius: var(--radius-card);
+  }
+
   .node-root {
     display: contents;
   }
@@ -277,22 +283,6 @@
 
   .bar button.on {
     color: var(--color-success);
-  }
-
-  .bar .area {
-    block-size: 28px;
-    max-inline-size: 140px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: var(--radius-control-compact);
-    background: transparent;
-    color: var(--color-text);
-    font: inherit;
-    font-size: var(--text-label);
-  }
-
-  .bar .area:hover {
-    background: var(--color-control-hover);
   }
 
   .separator {

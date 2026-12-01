@@ -8,11 +8,15 @@ use zephium_ipc::work::{WorkOperationResponseV1, WorkOperationStateV1, WorkOpera
 #[cfg(feature = "work-product")]
 pub(crate) struct WorkProductState {
     pub(crate) operations: super::work_operations::WorkOperations,
-    providers: std::sync::Arc<super::work_provider::WorkProviders>,
+    pub(crate) providers: std::sync::Arc<super::work_provider::WorkProviders>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    alerts: std::sync::Arc<alerts::WorkAlerts>,
 }
 #[cfg(feature = "work-product")]
 impl WorkProductState {
     pub(crate) fn retire_profile(&self, profile: ProfileId) -> std::io::Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.alerts.retire_profile(profile);
         self.providers.activity.retire_profile(profile)
     }
 
@@ -20,8 +24,17 @@ impl WorkProductState {
         &self,
         attempt: zephium_core::work::WorkAttemptId,
         step: zephium_core::work::WorkStepId,
-    ) -> Option<std::sync::Arc<Vec<u8>>> {
-        self.providers.activity.frame(attempt, step)
+        generation: u32,
+    ) -> Option<super::work_activity::FrameSource> {
+        self.providers.activity.frame(attempt, step, generation)
+    }
+
+    pub(crate) fn forget_desks(
+        &self,
+        profile: ProfileId,
+        erasure: &zephium_core::work::desk::DeskErasure,
+    ) {
+        self.providers.activity.forget_desks(profile, erasure);
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn clear_website_data(&self, profile: ProfileId) -> std::sync::mpsc::Receiver<bool> {
@@ -58,7 +71,6 @@ pub(crate) fn install(
     app: &tauri::AppHandle,
     engine: std::sync::Arc<zephium_engine::WebviewEngine>,
     store: std::sync::Arc<zephium_store::SqliteStore>,
-    frames: Option<std::sync::Arc<zephium_store::WorkFrameStore>>,
     public_routes: zephium_agentic::public_asset::RouteSource,
 ) -> bool {
     use zephium_core::ports::store::Store;
@@ -69,9 +81,7 @@ pub(crate) fn install(
     zephium_app::work_screenshots::initialize(store.app_setting_readback("work.screenshots"));
     let ai_enabled = store.app_setting("ai.enabled").as_deref() != Some("false");
     let work_enabled = store.app_setting("work.enabled").as_deref() != Some("false");
-    let providers = std::sync::Arc::new(super::work_provider::WorkProviders::new(
-        engine, store, frames,
-    ));
+    let providers = std::sync::Arc::new(super::work_provider::WorkProviders::new(engine, store));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     providers.browser.set_public_routes(public_routes);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -81,7 +91,9 @@ pub(crate) fn install(
         providers
             .activity
             .set_page_observer(std::sync::Arc::new(move |change| {
-                super::emit_to_privileged(&app, super::MAIN_LABEL, "zephium:work-changed", &change);
+                if let Some(shell) = app.try_state::<zephium_app::Handle>() {
+                    let _ = shell.dispatch(zephium_app::Command::WorkChanged(change));
+                }
             }));
     }
     {
@@ -96,9 +108,11 @@ pub(crate) fn install(
         }));
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let alerts = std::sync::Arc::new(alerts::WorkAlerts::default());
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let app = app.clone();
-        let alerts = alerts::WorkAlerts::default();
+        let alerts = alerts.clone();
         providers
             .browser
             .set_human_page_observer(std::sync::Arc::new(move |change| {
@@ -117,7 +131,29 @@ pub(crate) fn install(
             work_enabled,
         ),
         providers,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        alerts,
     })
+}
+
+pub(crate) fn work_waiting(
+    app: &tauri::AppHandle,
+    profile: ProfileId,
+    work: WorkId,
+    steps: Vec<zephium_core::work::WorkStepId>,
+) {
+    #[cfg(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    ))]
+    if let Some(owner) = app.try_state::<WorkProductState>() {
+        owner.alerts.set_waits(app, profile, work, steps);
+    }
+    #[cfg(not(all(
+        feature = "work-product",
+        any(target_os = "macos", target_os = "windows")
+    )))]
+    let _ = (app, profile, work, steps);
 }
 
 pub(crate) fn preference_processed(
@@ -263,6 +299,7 @@ pub(crate) async fn work_operation(
     expected_profile: String,
     operation: WorkCommandId,
     input: WorkOperationV1,
+    desk: Option<zephium_core::work::WorkEnvironmentId>,
 ) -> WorkOperationResponseV1 {
     let result = async {
         if !super::authorize(&caller, super::CallerPolicy::Main, "work_operation") {
@@ -274,6 +311,30 @@ pub(crate) async fn work_operation(
             return Err(WorkError::Capacity);
         }
         let profile = selected_work(&app, &expected_profile, input.work()).await?;
+        if let Some(id) = desk {
+            use zephium_core::work::environment::{
+                WorkEnvironmentCall, WorkEnvironmentReference, WorkEnvironmentReply,
+            };
+            let request = app.state::<zephium_app::Handle>().work_call(
+                profile,
+                WorkCallV1::Environment { version: 1, request: WorkEnvironmentCall::ReadSelected { id } },
+            )?;
+            let response = tokio::time::timeout(std::time::Duration::from_secs(8), request.response(profile))
+                .await.map_err(|_| WorkError::Unavailable)?;
+            if !matches!(
+                response.reply,
+                zephium_ipc::work::WorkReplyV1::Environment { reply: WorkEnvironmentReply::Snapshot { snapshot } }
+                    if snapshot.id == id && snapshot.profile == profile
+                        && snapshot.lifecycle == zephium_core::work::WorkLifecycle::Active
+                        && snapshot.elements.iter().any(|element| matches!(
+                            element.reference,
+                            WorkEnvironmentReference::Objective { objective } if objective == input.work()
+                        ))
+                        && !matches!(&input, WorkOperationV1::Run { context: Some(context), .. } if context.environment != id)
+            ) {
+                return Err(WorkError::NotFound);
+            }
+        }
         #[cfg(feature = "work-product")]
         {
             let owner = app.state::<WorkProductState>();
@@ -642,7 +703,10 @@ fn call_name(call: &WorkCallV1) -> &'static str {
             WorkEnvironmentCall::Checkpoint { .. } => "environment:checkpoint",
             WorkEnvironmentCall::Command { .. } => "environment:command",
             WorkEnvironmentCall::Open { .. } => "environment:open",
-            WorkEnvironmentCall::Read { .. } => "environment:read",
+            WorkEnvironmentCall::Read { .. } | WorkEnvironmentCall::ReadSelected { .. } => {
+                "environment:read"
+            }
+            WorkEnvironmentCall::FindObjective { .. } => "environment:find_objective",
             WorkEnvironmentCall::List { .. } => "environment:list",
         },
         WorkCallV1::Query { .. } => "query",
@@ -659,21 +723,6 @@ fn call_name(call: &WorkCallV1) -> &'static str {
 mod alerts;
 #[path = "work_human.rs"]
 pub(crate) mod human;
-
-pub(crate) fn release_human_presentations(app: &tauri::AppHandle) {
-    #[cfg(all(
-        feature = "work-product",
-        any(target_os = "macos", target_os = "windows")
-    ))]
-    if let Some(owner) = app.try_state::<WorkProductState>() {
-        owner.providers.browser.release_presented_human_pages();
-    }
-    #[cfg(not(all(
-        feature = "work-product",
-        any(target_os = "macos", target_os = "windows")
-    )))]
-    let _ = app;
-}
 
 #[cfg(test)]
 mod admission_tests {

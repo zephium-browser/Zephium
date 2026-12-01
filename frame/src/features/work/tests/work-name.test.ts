@@ -11,6 +11,10 @@ const work = (over: Partial<WorkEnvironmentSummary>): WorkEnvironmentSummary => 
   name: null,
   requests: [],
   touched_ms: "0",
+  opened_ms: "0",
+  searches: 0,
+  pages: 0,
+  pictures: 0,
   empty: false,
   ...over,
 });

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cover, frame, land, NEWTAB, PAGE, SHOTS, STAGE, WINDOW, type Shot } from "../lib/camera";
+import {
+  cover,
+  frame,
+  land,
+  FOOT_INSET,
+  NEWTAB,
+  PAGE,
+  SHOTS,
+  STAGE,
+  WINDOW,
+  type Shot,
+} from "../lib/camera";
 
 const parse = (transform: string) => transform.match(/-?\d+(\.\d+)?/gu)!.map(Number);
 
@@ -16,11 +27,19 @@ describe("camera", () => {
   });
 
   it("keeps the window of every scene clear of the controls below it", () => {
-    const controls = STAGE.height - 34 - 44;
-    for (const step of ["import", "essentials", "work", "ai", "ready"] as const) {
+    const controls = STAGE.height - FOOT_INSET;
+    for (const step of ["import", "essentials", "basics", "desk", "agents", "ready"] as const) {
       const shot: Shot = SHOTS[step];
       const drawn = shot.fade ?? WINDOW.height;
-      expect(shot.at[1] + shot.scale * (drawn - shot.focus[1]), step).toBeLessThanOrEqual(controls);
+      const [, top] = land(shot, [0, 0]);
+      expect(top, step).toBeGreaterThan(160);
+      const [, bottom] = land(shot, [0, drawn]);
+      if (step === "agents" || step === "basics") {
+        expect(bottom).toBeGreaterThan(controls);
+        expect(land(shot, [0, step === "agents" ? 60 : 528])[1]).toBeLessThan(controls);
+      } else {
+        expect(bottom, step).toBeLessThanOrEqual(controls);
+      }
     }
   });
 
@@ -43,8 +62,8 @@ describe("camera", () => {
     }
   });
 
-  it("keeps the new tab's name inside its sky, above the horizon", () => {
+  it("sets the name at the desk's empty Today position", () => {
     expect(NEWTAB.name.x * 2 + NEWTAB.name.w).toBeCloseTo(PAGE.width, 0);
-    expect(NEWTAB.name.y + NEWTAB.name.h).toBeLessThan(NEWTAB.horizon);
+    expect(NEWTAB.name.y).toBe(Math.round(PAGE.height * 0.34));
   });
 });

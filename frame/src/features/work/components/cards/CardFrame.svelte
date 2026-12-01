@@ -96,8 +96,8 @@
     block-size: 100%;
     min-block-size: 0;
     border-radius: var(--radius-card);
-    background: var(--color-surface);
-    box-shadow: inset 0 0 0 1px var(--color-border);
+    background: var(--desk-card, var(--color-surface));
+    box-shadow: var(--desk-card-shadow, inset 0 0 0 1px var(--color-border));
     color: var(--color-text);
     overflow: hidden;
     transition: box-shadow var(--motion-fast) var(--ease-out);
@@ -105,13 +105,15 @@
 
   .card:hover,
   .card.active {
-    box-shadow: inset 0 0 0 1px var(--color-border-strong);
+    box-shadow:
+      inset 0 0 0 1px var(--color-border-strong),
+      var(--desk-card-lift, 0 0 transparent);
   }
 
   .card.selected {
     box-shadow:
-      0 0 0 1px var(--color-lit),
-      var(--shadow-raised);
+      0 0 0 5px var(--color-lit-soft),
+      var(--desk-card-lift, var(--shadow-raised));
   }
 
   /* stylelint-disable-next-line selector-class-pattern */

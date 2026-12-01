@@ -1,73 +1,32 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import * as m from "$shared/i18n/messages";
   import { tabs } from "$domain/tabs";
-  import { reducedMotion } from "$shared/lib/motion";
-  import { SITES, type Site } from "../../lib/catalog";
-  import { throwMark } from "../../lib/flight";
+  import { SITES } from "../../lib/catalog";
   import Mark from "$shared/ui/BrandMark";
 
   let {
     kept,
-    landing,
-    flights,
     onfailed,
   }: {
-    /** Kept sites by catalog id, as the projection has them. */
     kept: ReadonlyMap<string, string>;
-    /** Where a kept site lands in the window's dock, once it is drawn there. */
-    landing: (site: string) => DOMRect | null;
-    flights: () => HTMLElement | undefined;
-    onfailed: (site: string) => void;
+    onfailed: (message: string) => void;
   } = $props();
 
   const pending = new SvelteSet<string>();
 
-  function source(site: Site) {
-    const dark = document.documentElement.dataset.theme !== "light";
-    return dark && site.mark.dark ? site.mark.dark : site.mark.light;
-  }
-
-  /** Where the site's tile is drawn, once the projection that adds it has
-   *  arrived: it can follow the operation's answer by a few frames, and a
-   *  mark thrown before then has nowhere to land. */
-  async function landed(site: string): Promise<DOMRect | null> {
-    const until = performance.now() + 700;
-    while (performance.now() < until) {
-      if (kept.has(site)) {
-        await tick();
-        return landing(site);
-      }
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
-    return null;
-  }
-
-  async function toggle(site: Site, plate: HTMLElement) {
-    if (pending.has(site.id)) return;
-    pending.add(site.id);
-    if (kept.has(site.id)) {
-      // Refused, the site simply stays kept, and its plate says so.
-      try {
-        await tabs.releaseSite(site.id);
-      } finally {
-        pending.delete(site.id);
-      }
-      return;
-    }
-    const from = plate.querySelector("img")?.getBoundingClientRect() ?? null;
-    try {
-      const result = await tabs.keepSite(site.id);
-      if (result.outcome === "rejected" || result.outcome === "failed") {
-        onfailed(site.name);
-        return;
-      }
-      const to = await landed(site.id);
-      const host = flights();
-      if (from && to && host && !reducedMotion()) void throwMark(host, source(site), from, to);
-    } finally {
-      pending.delete(site.id);
+  async function toggle(id: string, name: string) {
+    if (pending.has(id)) return;
+    const removing = kept.has(id);
+    pending.add(id);
+    const settled = await (removing ? tabs.releaseSite(id) : tabs.keepSite(id)).catch(() => null);
+    pending.delete(id);
+    if (!settled || settled.outcome === "rejected" || settled.outcome === "failed") {
+      onfailed(
+        removing
+          ? m.onb_essentials_release_failed({ site: name })
+          : m.onb_essentials_failed({ site: name }),
+      );
     }
   }
 </script>
@@ -83,7 +42,9 @@
         aria-label={on
           ? m.onb_essentials_remove({ site: site.name })
           : m.onb_essentials_keep({ site: site.name })}
-        onclick={(event) => void toggle(site, event.currentTarget)}
+        aria-busy={pending.has(site.id)}
+        disabled={pending.has(site.id)}
+        onclick={() => void toggle(site.id, site.name)}
       >
         <span class="plate"><Mark mark={site.mark} size={30} /></span>
         <span class="name">{site.name}</span>
@@ -96,7 +57,7 @@
   .apps {
     display: grid;
     grid-template-columns: repeat(4, 64px);
-    gap: 30px 22px;
+    gap: 22px 16px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -128,8 +89,8 @@
     inline-size: 64px;
     block-size: 64px;
     border-radius: var(--radius-card);
-    background: var(--color-card);
-    box-shadow: var(--shadow-raise);
+    background: var(--color-fill);
+    box-shadow: 0 0 0 1px var(--color-border) inset;
     transition:
       background-color var(--motion-fast) var(--ease-out),
       box-shadow var(--motion-fast) var(--ease-out),
@@ -172,6 +133,10 @@
       opacity: 0;
       transform: translateY(10px);
     }
+  }
+
+  :global([data-reduce-motion="true"]) li {
+    animation: none;
   }
 
   @media (prefers-reduced-motion: reduce) {

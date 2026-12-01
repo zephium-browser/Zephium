@@ -11,7 +11,9 @@ work-execution = ["dep:zephium-private-fs"]
 windows-namespace-validation = ["work-execution", "zephium-private-fs/windows-namespace-validation"]
 
 [dependencies]
+zephium-agents.workspace = true
 zephium-agentic.workspace = true
+zephium-ipc.workspace = true
 zephium-core.workspace = true
 zephium-private-fs = { workspace = true, optional = true }
 rusqlite.workspace = true

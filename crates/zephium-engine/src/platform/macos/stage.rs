@@ -936,7 +936,13 @@ impl ContentStage {
 
     /// A transient visual cover never grants document presentation authority.
     /// It is installed while the shared document permit is still revoked.
-    pub fn cover(&self, id: ItemId, token: u64, frame: Option<&super::PageSnapshot>) -> bool {
+    pub fn cover(
+        &self,
+        id: ItemId,
+        token: u64,
+        frame: Option<&super::PageSnapshot>,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
+    ) -> bool {
         if self.ivars().stage_retry_terminal.get() || !self.wants_visible(id) {
             return false;
         }
@@ -982,6 +988,8 @@ impl ContentStage {
                 unsafe { layer.setContents(Some(contents)) };
                 // SAFETY: immutable framework constant.
                 layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResize });
+            } else if let Some(restore) = restore {
+                super::paint::draw_restore(&view, restore);
             }
             if let Some(page_layer) = host.view.layer() {
                 layer.setCornerRadius(page_layer.cornerRadius());
@@ -2630,7 +2638,7 @@ impl ContentStage {
         let serial = self.ivars().return_covers.get().wrapping_add(1);
         self.ivars().return_covers.set(serial);
         let token = RETURN_COVER_TOKENS | (serial & (RETURN_COVER_TOKENS - 1));
-        if !self.cover(id, token, Some(&frame.snapshot)) {
+        if !self.cover(id, token, Some(&frame.snapshot), None) {
             return;
         }
         let Some(mtm) = MainThreadMarker::new() else {

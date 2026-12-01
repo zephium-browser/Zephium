@@ -116,13 +116,16 @@ serde_json.workspace = true
 json-patch = "3"
 
 [dependencies]
+zephium-agents.workspace = true
 tao = "=0.35.3"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "stream", "system-proxy"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
-tokio = { workspace = true, features = ["time", "fs", "io-util"] }
+tokio = { workspace = true, features = ["time", "fs", "io-util", "signal"] }
 getrandom = "=0.4.3"
 tauri.workspace = true
 zephium-core.workspace = true
+zephium-control.workspace = true
+async-trait = "=0.1.89"
 zephium-ipc.workspace = true
 zephium-app.workspace = true
 zephium-account.workspace = true
@@ -132,6 +135,9 @@ zephium-agent-controller = { workspace = true, optional = true }
 zephium-agent-runtime = { workspace = true, optional = true }
 zephium-agent-provider-transport = { workspace = true, optional = true }
 zephium-engine.workspace = true
+zephium-map = { version = "=0.1.0", path = "../crates/zephium-map" }
+zephium-map-driver = { version = "=0.1.0", path = "../crates/zephium-map-driver", features = ["ipc-types"] }
+zephium-public-fetch = { version = "=0.1.0", path = "../crates/zephium-public-fetch" }
 zephium-store.workspace = true
 zephium-notes.workspace = true
 zephium-import.workspace = true
@@ -189,6 +195,7 @@ tauri-plugin-global-shortcut.workspace = true
 rfd = { version = "=0.18.0", default-features = false, features = ["common-controls-v6"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+zephium-credentials.workspace = true
 zephium-work-composition = { workspace = true, optional = true }
 zephium-webext-macos = { path = "../crates/zephium-webext-macos", version = "=0.1.0" }
 zephium-blocker = { workspace = true, features = ["webkit", "runtime", "runtime-exact"] }

@@ -10,6 +10,8 @@ mod bookmarks;
 mod bootstrap;
 mod browsing_data;
 mod certificates;
+pub(crate) mod control_actions;
+mod desk;
 mod effects;
 mod engine_events;
 mod extension_actions;
@@ -22,6 +24,8 @@ mod favicons;
 mod fullscreen;
 mod history;
 mod history_list;
+mod home;
+mod home_pictures;
 mod https_first;
 mod media;
 mod mini;
@@ -166,6 +170,7 @@ fn browsing_activity(cmd: &Command) -> bool {
     match cmd {
         Command::Open
         | Command::Activate(_)
+        | Command::ActivateVisible(_)
         | Command::Close(_)
         | Command::Navigate { .. }
         | Command::Reload(_)
@@ -265,6 +270,7 @@ pub struct Shell {
     extension_data: extension_data::ExtensionDataState,
     history_lists: history_list::HistoryListState,
     sources: page_source::SourceState,
+    home: home::HomeState,
     search: SearchState,
     tab_preferences: tabs::TabPreferences,
     new_tab_destinations: std::collections::HashMap<ItemId, url::Url>,
@@ -541,6 +547,7 @@ impl Shell {
             extension_data: Default::default(),
             history_lists: history_list::HistoryListState::default(),
             sources: page_source::SourceState::default(),
+            home: home::HomeState::default(),
             time: time::TimeState::load(&store),
             search: SearchState {
                 shortcuts: store
@@ -699,21 +706,47 @@ impl Shell {
             Command::CaptureTabPreview => self.capture_tab_preview(),
             Command::TabPreviewReady { request, bytes } => self.tab_preview_ready(request, bytes),
             Command::ReadTabPreview {
+                restoring,
                 window,
                 tab,
                 revision,
                 done,
             } => {
-                let bytes = self.read_tab_preview(window, tab, revision);
+                let allowed = !restoring
+                    || self.presentation.restoring.contains(&tab)
+                        && self
+                            .windows
+                            .focused()
+                            .is_some_and(|w| w.active == Some(tab));
+                let bytes = allowed
+                    .then(|| self.read_tab_preview(window, tab, revision))
+                    .flatten();
                 let _ = done.send(bytes);
             }
             Command::WorkDocument(submission) => self.work_document(submission),
+            Command::DeskStoreSettled(profile) => self.desk_reconcile(profile),
             Command::WorkEnvironmentChanged(change) => {
                 if self.windows.focused().is_some_and(|window| {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    if let Some(profile) = ProfileId::parse(&change.profile) {
+                        self.desk_refresh_selection(profile);
+                    }
                     (self.emit)(Projection::WorkEnvironmentChanged(change));
+                }
+            }
+            Command::WorkWaiting {
+                profile,
+                work,
+                steps,
+            } => {
+                if !self.profile_deletion_quarantines(profile) {
+                    (self.emit)(Projection::WorkWaiting {
+                        profile,
+                        work,
+                        steps,
+                    });
                 }
             }
             Command::WorkChanged(change) => {
@@ -721,6 +754,7 @@ impl Shell {
                     window.profile.to_string() == change.profile
                         && !self.profile_deletion_quarantines(window.profile)
                 }) {
+                    self.desk_agent_work_changed(change.work);
                     (self.emit)(Projection::WorkChanged(change));
                 }
             }
@@ -918,6 +952,9 @@ impl Shell {
             Command::Activate(id) => {
                 let _ = self.operation_activate(id);
             }
+            Command::ActivateVisible(id) => {
+                let _ = self.operation_activate_visible(id);
+            }
             Command::SetTabEssential {
                 id,
                 essential,
@@ -930,9 +967,6 @@ impl Shell {
             }
             Command::ReleaseSite(id) => {
                 let _ = self.operation_release_site(&id);
-            }
-            Command::RenameFocusedProfile(name) => {
-                let _ = self.operation_rename_focused_profile(&name);
             }
             Command::CreateProfile {
                 name,
@@ -1188,6 +1222,7 @@ impl Shell {
                 call,
                 done,
             } => self.bookmark_call(expected_profile, *call, done),
+            Command::Control(request) => self.control_action(&request),
             Command::ImportDestination { done } => done.finish(self.import_destination()),
             Command::Import {
                 destination,
@@ -1197,6 +1232,7 @@ impl Shell {
             Command::Export { kind, done } => self.export_from_focused(kind, done),
             Command::AttachFaviconProber(attachment) => self.attach_favicon_prober(attachment),
             Command::AttachAppProxy(attachment) => self.proxy.attach(attachment.0),
+            Command::Home(command) => self.home_command(*command),
             Command::ProbeFavicons { profile, origins } => self.probe_favicons(profile, origins),
             Command::FaviconProbed {
                 profile,
@@ -1251,11 +1287,11 @@ impl Shell {
             Command::WorkPaneSetRect { rect, generation } => {
                 self.work_pane_set_rect(rect, generation);
             }
-            Command::WorkPaneShow { target, rect } => {
-                let _ = self.operation_work_pane_show(target, rect);
+            Command::WorkPaneShow { desk, target, rect } => {
+                let _ = self.operation_work_pane_show(desk, target, rect);
             }
-            Command::WorkPaneHide => {
-                let _ = self.operation_work_pane_hide();
+            Command::WorkPaneHide { generation } => {
+                let _ = self.operation_work_pane_hide_generation(generation);
             }
             Command::ResourceCall {
                 expected_profile,
@@ -1554,6 +1590,7 @@ impl Shell {
                         return;
                     }
                 }
+                self.desk_maintenance();
                 self.maintain_blocker_statistics();
                 self.flush_visit_titles();
                 self.flush_time(None);
@@ -1572,7 +1609,7 @@ impl Shell {
                 if extension_actions.rejected {
                     crate::diagnostic!("extensions: maintenance could not refresh toolbar actions");
                 }
-                self.archive_idle_tabs();
+                self.archive_idle_tabs(true);
                 self.release_idle_spare();
                 if self.maintain_views() {
                     self.project_items();
@@ -2058,6 +2095,7 @@ impl Shell {
         // teardown after terminal ownership transfer has begun.
         let post_store_coordination_clean =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.desk_finish_session();
                 self.discard_blocker_inbox_for_shutdown();
                 self.finish_pending_blocker_operations_for_shutdown();
                 self.fail_pending_history_calls();

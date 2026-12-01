@@ -18,7 +18,6 @@
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
   import IconButton from "$shared/ui/IconButton";
-  import ModeTabs from "./ModeTabs.svelte";
   import SidebarSearch from "./SidebarSearch.svelte";
   import WindowControls from "$shared/ui/WindowControls";
 
@@ -28,6 +27,7 @@
     pageControls = true,
     launcher = false,
     search = true,
+    onexpand,
   }: {
     compact: boolean;
     ontoggle: () => void;
@@ -37,6 +37,8 @@
     launcher?: boolean;
     /** Tab search in the rail's head; a tool in full has no tabs to search. */
     search?: boolean;
+    /** Set when icons only is the person's own width: the way back to the full side. */
+    onexpand?: () => void;
   } = $props();
 
   let active = $derived(tabs.activeTab());
@@ -121,7 +123,13 @@
     {:else if IS_MAC}
       <div style:height="8px" aria-hidden="true"></div>
     {/if}
-    <ModeTabs compact />
+    {#if onexpand}<IconButton
+        icon={SidebarLeftIcon}
+        label={m.sidebar_show_full()}
+        size={15}
+        buttonSize={26}
+        onclick={onexpand}
+      />{/if}
     {#if pageControls || search}<div class="flex items-center gap-0.5">
         <!-- Its menu acts on the page and the column's shape; Work has neither. -->
         {#if pageControls}<IconButton
@@ -150,13 +158,11 @@
     <!-- Beside a tool panel the panel's own close button already gives the
          column back, so a second way to the same shape would only crowd the
          lights; search stands there instead. -->
-    {#if launcher && IS_WINDOWS}<span class="flex w-14 shrink-0 justify-center"
-        ><ModeTabs compact /></span
-      >{:else if launcher}<span class="ms-1.5 flex"><SidebarSearch /></span>{:else}<IconButton
+    {#if launcher}<span class="ms-1.5 flex"><SidebarSearch /></span>{:else}<IconButton
         icon={SidebarLeftIcon}
         label={m.ui_compact_mode()}
         onclick={ontoggle}
-      />{/if}<span class="flex-1" aria-hidden="true"></span>
+      />{#if search}<SidebarSearch />{/if}{/if}<span class="flex-1" aria-hidden="true"></span>
 
     {#if pageControls}<div
         class="flex items-center gap-0.5"
@@ -189,7 +195,7 @@
           shape="rounded"
           buttonSize={28}
           size={16}
-          disabled={active === undefined}
+          disabled={!active?.url}
           onclick={tabs.reloadActive}
         />
       </div>{/if}

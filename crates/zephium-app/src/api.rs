@@ -167,7 +167,6 @@ pub enum ContentPolicyStatusQueryOutcome {
 /// A bounded browser-owned destination rendered by the existing chrome view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserPage {
-    Work,
     Settings,
     Extensions,
     History,
@@ -183,7 +182,6 @@ pub enum BrowserPage {
 impl BrowserPage {
     pub fn command_id(self) -> &'static str {
         match self {
-            Self::Work => "browser.work",
             Self::Settings => "browser.settings",
             Self::Extensions => "browser.extensions",
             Self::History => "browser.history",
@@ -198,7 +196,6 @@ impl BrowserPage {
     /// The feature switch the page belongs to, if any.
     pub fn feature(self) -> Option<&'static str> {
         match self {
-            Self::Work => Some("work"),
             Self::Tasks => Some("tasks"),
             Self::Notes => Some("notes"),
             Self::Time => Some("time"),
@@ -293,6 +290,7 @@ pub enum PageRequestDecision {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    Control(Arc<crate::control::ControlCommand>),
     BeginTabSwitcher {
         session: u64,
         reverse: bool,
@@ -311,6 +309,7 @@ pub enum Command {
         bytes: Option<Vec<u8>>,
     },
     ReadTabPreview {
+        restoring: bool,
         window: WindowId,
         tab: ItemId,
         revision: u64,
@@ -319,6 +318,12 @@ pub enum Command {
     WorkDocument(crate::WorkDocumentSubmission),
     WorkChanged(zephium_ipc::work::WorkChangedV1),
     WorkEnvironmentChanged(zephium_ipc::work::WorkEnvironmentChangedV1),
+    DeskStoreSettled(ProfileId),
+    WorkWaiting {
+        profile: ProfileId,
+        work: zephium_core::work::WorkId,
+        steps: Vec<zephium_core::work::WorkStepId>,
+    },
     #[cfg(feature = "work-execution")]
     AttachRetainedWork(crate::work_resources::product::RetainedWorkAttachment),
     ResourceCall {
@@ -438,6 +443,7 @@ pub enum Command {
     Bootstrap,
     Open,
     Activate(ItemId),
+    ActivateVisible(ItemId),
     Close(ItemId),
     SetTabEssential {
         id: ItemId,
@@ -448,7 +454,6 @@ pub enum Command {
     KeepSite(String),
     /// Lets go of a catalog site onboarding kept, named by its catalog id.
     ReleaseSite(String),
-    RenameFocusedProfile(String),
     /// A named profile with its own space, engine store and content policy.
     CreateProfile {
         name: String,
@@ -569,6 +574,7 @@ pub enum Command {
     /// Shows the transient Work browser pane over an existing Space tab or a
     /// fresh tab navigated to `Url`. `rect` is window-local and clamped.
     WorkPaneShow {
+        desk: zephium_core::work::WorkEnvironmentId,
         target: WorkPaneTarget,
         rect: Rect,
     },
@@ -577,8 +583,9 @@ pub enum Command {
         rect: Rect,
         generation: u32,
     },
-    /// Hides the pane; its tab keeps every page state.
-    WorkPaneHide,
+    WorkPaneHide {
+        generation: u32,
+    },
     BrowserChromeRestored {
         revision: u64,
         applied: bool,
@@ -866,6 +873,8 @@ pub enum Command {
     /// Hands the shell the port anonymous readers learn the app's proxy
     /// setting from, once, after startup.
     AttachAppProxy(AppProxyAttachment),
+    /// Searches on Home and the maps answering them.
+    Home(Box<crate::home::HomeCommand>),
     /// Icons for origins shown outside a tab: cached or stored rasters are
     /// delivered to chrome, the rest are queued for the origin probe.
     ProbeFavicons {

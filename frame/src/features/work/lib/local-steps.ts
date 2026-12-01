@@ -2,10 +2,14 @@ import type { WorkCommandRecordV1, WorkExecutionFact, WorkStepFact } from "$shar
 import * as m from "$shared/i18n/messages";
 
 /** Only a command explicitly admitted for a person decision opens a review. */
-export function pendingCommand(execution: WorkExecutionFact): WorkStepFact | undefined {
+export function pendingCommand(
+  execution: WorkExecutionFact,
+  stepId?: string,
+): WorkStepFact | undefined {
   if (execution.status !== "running") return undefined;
   return execution.steps?.find(
     (step) =>
+      (stepId === undefined || step.id === stepId) &&
       step.kind.kind === "run_command" &&
       step.status === "running" &&
       step.kind.decision == null &&

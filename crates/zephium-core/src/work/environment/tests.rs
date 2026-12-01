@@ -27,6 +27,7 @@ fn pinned_placement_round_trips_and_remains_admitted() {
         WORK_PLACEMENT_LEGACY,
         WORK_PLACEMENT_LANE,
         WORK_PLACEMENT_PIN,
+        WORK_PLACEMENT_DESK_ABSOLUTE,
     ] {
         let mut pinned = placement(10.into());
         pinned.revision = revision;
@@ -41,7 +42,7 @@ fn pinned_placement_round_trips_and_remains_admitted() {
         assert!(restored == view);
         assert_eq!(restored.fault(), None);
     }
-    for revision in [1, 4, u8::MAX] {
+    for revision in [1, 5, u8::MAX] {
         let mut invalid = placement(10.into());
         invalid.revision = revision;
         assert_eq!(
@@ -116,6 +117,7 @@ fn area_membership_is_exact_and_removal_preserves_elements() {
     let area = edit(
         &initial,
         WorkEnvironmentEdit::CreateArea {
+            task: None,
             title: "Sources".into(),
         },
     )
@@ -235,6 +237,7 @@ fn removal_invalidates_view_revision_even_without_a_placement() {
 #[test]
 fn view_admits_boundary_geometry_and_rejects_overflow_duplicates_and_capacity() {
     let valid = WorkEnvironmentView {
+        focus: None,
         revision: WorkRevision::INITIAL,
         x: -1_000_000,
         y: 1_000_000,
@@ -360,10 +363,18 @@ fn semantic_counts_titles_and_revision_overflow_are_bounded() {
         "x".repeat(MAX_ENVIRONMENT_TITLE_BYTES + 1)
     )
     .is_err());
-    assert!(WorkEnvironmentSnapshot::create(1.into(), 2.into(), 3.into(), "\n".into()).is_err());
+    assert!(edit(
+        &empty(),
+        WorkEnvironmentEdit::CreateArea {
+            task: None,
+            title: "\n".into()
+        }
+    )
+    .is_err());
     let mut snapshot = empty();
     snapshot.areas = (0..MAX_ENVIRONMENT_AREAS)
         .map(|id| WorkArea {
+            task: None,
             id: (id as u128).into(),
             title: "Area".into(),
         })
@@ -373,6 +384,7 @@ fn semantic_counts_titles_and_revision_overflow_are_bounded() {
         edit(
             &snapshot,
             WorkEnvironmentEdit::CreateArea {
+                task: None,
                 title: "One too many".into()
             }
         ),
@@ -408,6 +420,28 @@ fn semantic_counts_titles_and_revision_overflow_are_bounded() {
         ),
         Err(WorkError::Capacity)
     ));
+}
+
+#[test]
+fn environment_titles_can_be_absent_and_are_limited_in_bytes() {
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    for (raw, expected) in [
+        ("", Ok("")),
+        (" \t\u{2003}\u{0}\u{7f}", Ok("")),
+        (limit.as_str(), Ok(limit.as_str())),
+        (&format!("{limit}x"), Err(WorkError::Capacity)),
+        ("name\u{0}", Err(WorkError::Invalid)),
+    ] {
+        assert_eq!(normalize_environment_title(raw), expected);
+        let result = WorkEnvironmentSnapshot::create(1.into(), 2.into(), 3.into(), raw.into());
+        assert_eq!(result.map(|desk| desk.title), expected.map(str::to_owned));
+        let result = edit(&empty(), WorkEnvironmentEdit::Rename { title: raw.into() });
+        assert_eq!(result.map(|desk| desk.title), expected.map(str::to_owned));
+    }
+    assert_eq!(
+        normalize_environment_title(&" ".repeat(MAX_ENVIRONMENT_TITLE_BYTES + 1)),
+        Err(WorkError::Capacity)
+    );
 }
 
 #[test]
@@ -628,4 +662,65 @@ fn a_link_is_named_in_place_and_an_unknown_element_is_not_found() {
         .err(),
         Some(WorkError::NotFound)
     );
+}
+
+#[test]
+fn area_task_link_is_optional_unique_and_survives_serde() {
+    let task = Some(ResourceId::from(12));
+    let create = WorkEnvironmentEdit::CreateArea {
+        title: "Report".into(),
+        task,
+    };
+    let linked = edit(&empty(), create.clone()).unwrap();
+    assert_eq!(linked.areas[0].task, task);
+    assert_eq!(
+        linked.edit(create, 11.into(), 21.into(), 31.into()).err(),
+        Some(WorkError::Invalid)
+    );
+    let json = serde_json::to_value(&linked).unwrap();
+    assert_eq!(
+        serde_json::from_value::<WorkEnvironmentSnapshot>(json.clone()).unwrap(),
+        linked
+    );
+    let mut legacy = json;
+    legacy["areas"][0].as_object_mut().unwrap().remove("task");
+    assert!(legacy["view"].get("focus").is_none());
+    let old: WorkEnvironmentSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+    old.validate().unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), legacy);
+}
+
+#[test]
+fn focus_accepts_well_formed_ids_and_clears_missing_targets() {
+    let mut desk = edit(
+        &empty(),
+        WorkEnvironmentEdit::CreateArea {
+            title: "Report".into(),
+            task: None,
+        },
+    )
+    .unwrap();
+    let area = desk.areas[0].id;
+    desk.view.focus = Some(WorkStageFocus::Area { area });
+    desk.normalize_focus();
+    assert!(desk.view.focus.is_some());
+    let removed = edit(&desk, WorkEnvironmentEdit::RemoveArea { area }).unwrap();
+    assert_eq!(removed.view.focus, None);
+    assert_eq!(removed.view.revision, desk.view.revision.next().unwrap());
+    for focus in [
+        WorkStageFocus::Area { area: 99.into() },
+        WorkStageFocus::Element { element: 99.into() },
+    ] {
+        desk.view.focus = Some(focus);
+        desk.validate().unwrap();
+        desk.normalize_focus();
+        assert_eq!(desk.view.focus, None);
+    }
+    for bad in [
+        serde_json::json!({"kind":"area","area":"bad"}),
+        serde_json::json!({"kind":"area","area":area,"extra":1}),
+        serde_json::json!({"kind":"task","area":area}),
+    ] {
+        assert!(serde_json::from_value::<WorkStageFocus>(bad).is_err());
+    }
 }

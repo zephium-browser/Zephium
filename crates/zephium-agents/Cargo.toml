@@ -1,0 +1,41 @@
+[package]
+name = "zephium-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+fixture = []
+record = []
+ipc-types = ["dep:specta"]
+
+[dependencies]
+tempfile.workspace = true
+ulid = { workspace = true, features = ["serde"] }
+serde.workspace = true
+specta = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time", "io-util", "net", "process", "fs"] }
+zephium-control.workspace = true
+zephium-agentic.workspace = true
+
+serde_json.workspace = true
+base64.workspace = true
+url.workspace = true
+toml = "0.9"
+semver = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bin]]
+name = "fake_agent"
+path = "src/bin/fake_agent.rs"
+required-features = ["fixture"]

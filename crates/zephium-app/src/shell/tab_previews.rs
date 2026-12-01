@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+use zephium_core::ports::engine::{TabPreviewTarget, TabPreviewTiming};
 
 const ENTRIES: usize = 16;
 const CACHE_BYTES: usize = 1024 * 1024 - 4096;
@@ -8,14 +9,13 @@ const ENTRY_BYTES: usize = 80 * 1024;
 const FRESH: Duration = Duration::from_secs(30);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_NATIVE_CAPTURES: usize = ENTRIES;
-/// WebView2 captures only a view on screen, and a switch hides the tab it
-/// leaves before its capture runs. There a tab is captured in front: when it
-/// finishes loading, once it is switched to, and when the switcher opens.
+/// WebView2 requires an on-screen controller, including on tab switches.
 pub(super) const CAPTURES_ONLY_ON_SCREEN: bool = cfg!(target_os = "windows");
 
 struct Preview {
     tab: ItemId,
     url: String,
+    navigation: Option<NavigationPresentationId>,
     revision: u64,
     captured: Instant,
     bytes: Box<[u8]>,
@@ -29,10 +29,18 @@ impl Preview {
 #[derive(Default)]
 struct Cache(VecDeque<Preview>);
 impl Cache {
-    fn fresh(&self, tab: ItemId, url: &str, now: Instant, only_missing: bool) -> bool {
+    fn fresh(
+        &self,
+        tab: ItemId,
+        url: &str,
+        navigation: Option<NavigationPresentationId>,
+        now: Instant,
+        only_missing: bool,
+    ) -> bool {
         self.0.iter().any(|p| {
             p.tab == tab
                 && p.url == url
+                && p.navigation == navigation
                 && (only_missing || now.saturating_duration_since(p.captured) < FRESH)
         })
     }
@@ -69,6 +77,7 @@ struct PendingPreview {
     window: WindowId,
     tab: ItemId,
     url: String,
+    navigation: Option<NavigationPresentationId>,
     deadline: Instant,
     completed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -76,7 +85,7 @@ struct PendingPreview {
 #[derive(Default)]
 pub(super) struct TabPreviews {
     windows: HashMap<WindowId, Cache>,
-    queue: VecDeque<(WindowId, ItemId)>,
+    queue: VecDeque<(WindowId, ItemId, TabPreviewTiming)>,
     pending: Option<PendingPreview>,
     // A timed-out callback still owns native work. Keep its reservation until
     // the callback drains, and never retry that tab around an unknown view.
@@ -89,7 +98,7 @@ impl TabPreviews {
         for cache in self.windows.values_mut() {
             cache.0.retain(|p| p.tab != tab);
         }
-        self.queue.retain(|(_, id)| *id != tab);
+        self.queue.retain(|(_, id, _)| *id != tab);
         self.invalidate_capture(tab);
     }
     pub(super) fn invalidate_capture(&mut self, tab: ItemId) {
@@ -142,7 +151,7 @@ impl TabPreviews {
         for cache in self.windows.values_mut() {
             cache.0.retain(|p| keep(p.tab));
         }
-        self.queue.retain(|(_, id)| keep(*id));
+        self.queue.retain(|(_, id, _)| keep(*id));
         for capture in self.pending.iter_mut().chain(self.abandoned.values_mut()) {
             if !keep(capture.tab) {
                 capture.url.clear();
@@ -151,20 +160,25 @@ impl TabPreviews {
     }
     pub(super) fn retain_windows(&mut self, keep: impl Fn(WindowId) -> bool) {
         self.windows.retain(|id, _| keep(*id));
-        self.queue.retain(|(id, _)| keep(*id));
+        self.queue.retain(|(id, _, _)| keep(*id));
         for capture in self.pending.iter_mut().chain(self.abandoned.values_mut()) {
             if !keep(capture.window) {
                 capture.url.clear();
             }
         }
     }
-    pub(super) fn url(&self, window: WindowId, tab: ItemId, url: Option<&str>) -> Option<String> {
-        let preview = self
-            .windows
-            .get(&window)?
-            .0
-            .iter()
-            .find(|p| p.tab == tab && Some(p.url.as_str()) == url)?;
+    pub(super) fn url(
+        &self,
+        window: WindowId,
+        tab: ItemId,
+        url: Option<&str>,
+        navigation: Option<NavigationPresentationId>,
+    ) -> Option<String> {
+        let preview = self.windows.get(&window)?.0.iter().find(|p| {
+            p.tab == tab
+                && Some(p.url.as_str()) == url
+                && navigation.is_none_or(|generation| p.navigation == Some(generation))
+        })?;
         let prefix = if cfg!(target_os = "windows") {
             "http://zephium-preview.localhost"
         } else {
@@ -175,34 +189,114 @@ impl TabPreviews {
 }
 
 impl Shell {
+    pub(super) fn restore_cover(
+        &self,
+        id: ItemId,
+        url: &str,
+    ) -> Option<zephium_core::ports::engine::TabRestoreCover> {
+        let tab = self.items.tab(id)?;
+        if tab.url.as_ref()?.as_str() != url || tab.content != zephium_core::item::TabContent::Web {
+            return None;
+        }
+        let profile = self.profile_of_item(id)?;
+        let favicon = self
+            .icon_ref(zephium_ipc::IconSurface::Chrome, tab, Some(profile))
+            .and_then(|key| {
+                let record = self.favicons.icon_values.get(&(profile, key.origin))?;
+                zephium_core::icon::decode_rgba32(&record.encoded)
+            });
+        let navigation = self.tab_preview_navigation(id);
+        let preview = self
+            .windows
+            .focused()
+            .filter(|w| w.profile == profile)
+            .and_then(|w| self.tab_previews.windows.get(&w.id))
+            .and_then(|cache| {
+                cache.0.iter().find(|p| {
+                    p.tab == id
+                        && p.url == url
+                        && navigation.is_none_or(|generation| p.navigation == Some(generation))
+                })
+            })
+            .map(|p| p.bytes.to_vec());
+        Some(zephium_core::ports::engine::TabRestoreCover {
+            url: url.into(),
+            title: zephium_core::item::sanitize_page_title(&tab.title),
+            preview,
+            favicon,
+        })
+    }
+
+    pub(super) fn tab_preview_navigation(&self, tab: ItemId) -> Option<NavigationPresentationId> {
+        self.presentation
+            .pending_presentations
+            .get(&tab)
+            .map(|pending| pending.navigation)
+            .or_else(|| {
+                self.presentation
+                    .presented_navigations
+                    .get(&tab)
+                    .map(|(navigation, _)| *navigation)
+            })
+    }
+
     pub(super) fn queue_tab_preview(&mut self, window: WindowId, tab: ItemId, only_missing: bool) {
+        self.queue_preview(window, tab, only_missing, TabPreviewTiming::AfterLayout);
+    }
+
+    pub(super) fn queue_departing_tab_preview(&mut self, window: WindowId, tab: ItemId) {
+        self.queue_preview(window, tab, false, TabPreviewTiming::BeforeLayout);
+    }
+
+    pub(super) fn queue_background_tab_preview(&mut self, window: WindowId, tab: ItemId) {
+        self.queue_preview(window, tab, false, TabPreviewTiming::Background);
+    }
+
+    fn queue_preview(
+        &mut self,
+        window: WindowId,
+        tab: ItemId,
+        only_missing: bool,
+        timing: TabPreviewTiming,
+    ) {
         let Some(state) = self.items.tab(tab).filter(|tab| tab.has_view()) else {
             return;
         };
         let Some(url) = state.url.as_ref() else {
             return;
         };
-        if self
+        if self.presentation.pending_presentations.contains_key(&tab) {
+            return;
+        }
+        let navigation = self.tab_preview_navigation(tab);
+        if self.tab_previews.windows.get(&window).is_some_and(|cache| {
+            cache.fresh(tab, url.as_str(), navigation, Instant::now(), only_missing)
+        }) || self.tab_previews.pending.as_ref().is_some_and(|capture| {
+            capture.window == window
+                && capture.tab == tab
+                && capture.url == url.as_str()
+                && capture.navigation == navigation
+        }) || self
             .tab_previews
-            .windows
-            .get(&window)
-            .is_some_and(|cache| cache.fresh(tab, url.as_str(), Instant::now(), only_missing))
-            || self.tab_previews.queue.contains(&(window, tab))
-            || self.tab_previews.pending.as_ref().is_some_and(|capture| {
-                capture.window == window && capture.tab == tab && capture.url == url.as_str()
-            })
-            || self
-                .tab_previews
-                .abandoned
-                .values()
-                .any(|capture| capture.tab == tab)
+            .abandoned
+            .values()
+            .any(|capture| capture.tab == tab && capture.navigation == navigation)
         {
+            return;
+        }
+        if let Some(queued) = self
+            .tab_previews
+            .queue
+            .iter_mut()
+            .find(|(queued_window, queued_tab, _)| *queued_window == window && *queued_tab == tab)
+        {
+            queued.2 = timing;
             return;
         }
         if self.tab_previews.queue.len() == ENTRIES {
             self.tab_previews.queue.pop_front();
         }
-        self.tab_previews.queue.push_back((window, tab));
+        self.tab_previews.queue.push_back((window, tab, timing));
         if self.tab_previews.pending.is_none() {
             if let Some(queue) = &self.self_queue {
                 let _ = queue.try_push(Command::CaptureTabPreview);
@@ -213,13 +307,22 @@ impl Shell {
     /// A tab that finished loading in front of the focused window is on
     /// screen, the one moment a view that only captures there can be taken.
     pub(super) fn capture_loaded_tab_preview(&mut self, tab: ItemId) {
-        if !CAPTURES_ONLY_ON_SCREEN {
+        if self.items.tab(tab).is_none_or(|tab| tab.loading)
+            || self.presentation.pending_presentations.contains_key(&tab)
+        {
             return;
         }
         let Some(window) = self
             .windows
             .focused()
-            .filter(|window| window.active == Some(tab))
+            .filter(|window| {
+                window.active == Some(tab)
+                    || window
+                        .splits
+                        .as_ref()
+                        .is_some_and(|tree| tree.contains(tab))
+                    || self.work_pane_shows(tab)
+            })
             .map(|window| window.id)
         else {
             return;
@@ -237,8 +340,17 @@ impl Shell {
         let Some(queue) = self.self_queue.clone() else {
             return;
         };
-        while let Some((window, tab)) = self.tab_previews.queue.pop_front() {
-            if self.windows.get(window).is_none() || !self.tab_previews.may_capture(tab) {
+        for _ in 0..self.tab_previews.queue.len() {
+            let Some((window, tab, timing)) = self.tab_previews.queue.pop_front() else {
+                return;
+            };
+            if self.windows.get(window).is_none()
+                || self.presentation.pending_presentations.contains_key(&tab)
+            {
+                continue;
+            }
+            if !self.tab_previews.may_capture(tab) {
+                self.tab_previews.queue.push_back((window, tab, timing));
                 continue;
             }
             let Some(url) = self
@@ -253,6 +365,7 @@ impl Shell {
             let Some(request) = self.tab_previews.revision.checked_add(1) else {
                 return;
             };
+            let navigation = self.tab_preview_navigation(tab);
             self.tab_previews.revision = request;
             let deadline = Instant::now() + CAPTURE_TIMEOUT;
             let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -262,12 +375,18 @@ impl Shell {
                 window,
                 tab,
                 url: url.clone(),
+                navigation,
                 deadline,
             });
             queue.schedule_dormancy(deadline);
             self.engine.capture_tab_preview(
-                tab,
-                url,
+                TabPreviewTarget {
+                    window,
+                    id: tab,
+                    url,
+                    navigation,
+                    timing,
+                },
                 Box::new(move |bytes| {
                     let _ = queue.try_push(Command::TabPreviewReady { request, bytes });
                     // Even a coalesced/dropped actor reply releases the native
@@ -282,18 +401,24 @@ impl Shell {
     pub(super) fn tab_preview_ready(&mut self, request: u64, bytes: Option<Vec<u8>>) {
         self.tab_previews.expire(Instant::now());
         let Some(PendingPreview {
-            window, tab, url, ..
+            window,
+            tab,
+            url,
+            navigation,
+            ..
         }) = self.tab_previews.settle(request)
         else {
             self.capture_tab_preview();
             return;
         };
         if self.windows.get(window).is_some()
+            && self.tab_preview_navigation(tab) == navigation
             && self.items.tab(tab).is_some_and(|t| {
                 t.has_view() && t.url.as_ref().map(|u| u.as_str()) == Some(url.as_str())
             })
         {
             if let Some(bytes) = bytes {
+                self.home_preview_taken(tab, &bytes);
                 self.tab_previews
                     .windows
                     .entry(window)
@@ -301,6 +426,7 @@ impl Shell {
                     .insert(Preview {
                         tab,
                         url,
+                        navigation,
                         revision: request,
                         captured: Instant::now(),
                         bytes: bytes.into_boxed_slice(),
@@ -333,12 +459,14 @@ impl Shell {
             return None;
         }
         let url = self.items.tab(tab)?.url.as_ref()?.as_str();
+        let navigation = self.tab_preview_navigation(tab);
         let cache = self.tab_previews.windows.get_mut(&window)?;
-        if !cache
-            .0
-            .iter()
-            .any(|p| p.tab == tab && p.url == url && p.revision == revision)
-        {
+        if !cache.0.iter().any(|p| {
+            p.tab == tab
+                && p.url == url
+                && p.revision == revision
+                && navigation.is_none_or(|generation| p.navigation == Some(generation))
+        }) {
             return None;
         }
         cache.get(tab, revision)
@@ -352,6 +480,7 @@ mod tests {
         Preview {
             tab: id.into(),
             url: "https://example.test/".into(),
+            navigation: Some(NavigationPresentationId::from_raw(1)),
             revision: id as u64,
             captured: Instant::now(),
             bytes: vec![1; size].into_boxed_slice(),
@@ -363,6 +492,7 @@ mod tests {
             window: 1,
             tab: tab.into(),
             url: "https://example.test/".into(),
+            navigation: None,
             deadline: now + CAPTURE_TIMEOUT,
             completed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -441,16 +571,30 @@ mod tests {
         let mut cache = Cache::default();
         let preview = preview(1, 100);
         let captured = preview.captured;
+        let navigation = preview.navigation;
         cache.insert(preview);
         assert!(cache.fresh(
             1.into(),
             "https://example.test/",
+            navigation,
             captured + Duration::from_secs(29),
             false
         ));
-        assert!(!cache.fresh(1.into(), "https://example.test/", captured + FRESH, false));
-        assert!(!cache.fresh(1.into(), "https://other.test/", captured, false));
-        assert!(cache.fresh(1.into(), "https://example.test/", captured + FRESH, true));
+        assert!(!cache.fresh(
+            1.into(),
+            "https://example.test/",
+            navigation,
+            captured + FRESH,
+            false
+        ));
+        assert!(!cache.fresh(1.into(), "https://other.test/", navigation, captured, false));
+        assert!(cache.fresh(
+            1.into(),
+            "https://example.test/",
+            navigation,
+            captured + FRESH,
+            true
+        ));
     }
     #[test]
     fn close_and_window_retirement_remove_private_bytes() {

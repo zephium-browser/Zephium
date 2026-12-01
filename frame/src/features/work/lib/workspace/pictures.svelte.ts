@@ -6,7 +6,7 @@ import {
 } from "$shared/ipc/bindings";
 import type { MediaAssetV1 } from "$domain/resources";
 import type { WorkEnvironmentSession } from "$domain/work-environment";
-import { isBareTitle, pickCandidates, youtubeId, youtubeThumbnail } from "../link-media";
+import { pickCandidates, youtubeThumbnail } from "../link-media";
 import { subjectImageCandidates, subjectsOf } from "../subjects";
 
 function canonical(url: string): string {
@@ -30,6 +30,7 @@ type Deps = {
   media: () => ReadonlyMap<string, MediaAssetV1>;
   objectives: () => ReadonlyMap<string, WorkRuntimeProjection>;
   /** Elements in or near the view: their pictures are admitted first. */
+  snapshot?: () => WorkEnvironmentSnapshot | null | undefined;
   near?: () => ReadonlySet<string>;
 };
 
@@ -59,7 +60,6 @@ export class PictureQueue {
   /** The media element the backend placed for a candidate address, so the next subject sharing it relates instead of asking again. */
   readonly #admittedMedia = new SvelteMap<string, string>();
   readonly #gallery = new SvelteSet<string>();
-  /** One lookup of a video's name per link per session, whatever it finds. */
   readonly #described = new SvelteSet<string>();
   #running = false;
   #again = false;
@@ -164,22 +164,22 @@ export class PictureQueue {
     }
   }
 
-  /** A pasted video link still carrying its bare host asks Rust, once, what the video is called. */
+  async #describeLink(profile: string, environment: string, element: string) {
+    try {
+      await commands.linkDescribe(profile, environment, element);
+    } catch {
+      // The link card already has a fallback.
+    }
+  }
+
   #describe(snapshot: WorkEnvironmentSnapshot) {
     for (const element of snapshot.elements) {
       const reference = element.reference;
-      if (
-        reference.kind !== "link" ||
-        !youtubeId(reference.url) ||
-        !isBareTitle(reference.title, reference.url)
-      )
-        continue;
+      if (reference.kind !== "link") continue;
       const key = `${snapshot.id} ${element.id}`;
       if (this.#described.has(key)) continue;
       this.#described.add(key);
-      commands
-        .linkDescribe(this.#deps.session().profile, snapshot.id, element.id)
-        .catch(() => undefined);
+      void this.#describeLink(this.#deps.session().profile, snapshot.id, element.id);
     }
   }
 
@@ -193,14 +193,20 @@ export class PictureQueue {
       do {
         this.#again = false;
         const session = this.#deps.session();
-        const current = session.snapshot;
+        const current = this.#deps.snapshot ? this.#deps.snapshot() : session.snapshot;
         if (!current) break;
         this.#describe(current);
         let retry = Infinity;
         for (const { element, key: owed, candidates, done } of this.#unpictured(current)) {
           for (const candidate of candidates) {
             const latest = session.snapshot ?? current;
-            if (latest.id !== current.id || done(latest)) break;
+            if (
+              (this.#deps.snapshot &&
+                !this.#deps.snapshot()?.elements.some((entry) => entry.id === element)) ||
+              latest.id !== current.id ||
+              done(latest)
+            )
+              break;
             const address = canonical(candidate);
             const known = this.#placed(latest, address);
             if (known) {

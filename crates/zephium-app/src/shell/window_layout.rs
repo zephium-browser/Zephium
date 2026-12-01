@@ -80,17 +80,13 @@ impl Shell {
         let Some(win) = self.windows.focused() else {
             return NativeDispatch::Rejected;
         };
-        let browser_page_active = self.active_browser_page().is_some();
+        let pane_active = self.work_pane_tab().is_some();
         // A window-filling fullscreen page stands alone; the split it belongs
         // to is untouched and returns with the next layout after it.
         let tree = if let Some(id) = filling {
             Some(Pane::Leaf(id))
-        } else if browser_page_active {
-            self.work_pane_tree()
-        } else if self.browser_return_hidden {
-            None
         } else {
-            self.pane_tree()
+            self.visible_tree()
         };
         let present = tree.as_ref().is_some_and(|t| self.present(t));
         let mut l = layout::compute(win.size, win.mode, win.metrics, present);
@@ -119,7 +115,9 @@ impl Shell {
         // The Work pane is the one content rect that coexists with full-window
         // chrome: the native leaf floats above the canvas inside a hole the
         // chrome draws around the applied rect. Modal prompts still win.
-        let pane_admitted = browser_page_active
+        let pane_admitted = pane_active
+            && filling.is_none()
+            && !privileged_overlay_active
             && !self.page_permissions.is_visible()
             && self.window_visible
             && native_policy_available;
@@ -136,7 +134,8 @@ impl Shell {
         // one visible leaf completed its exact chrome-verification transition.
         // The content stage itself is transparent and presentation-gated, so
         // it can sit above this real UI without painting an artificial box.
-        let chrome_present = !privileged_overlay_active
+        let chrome_present = !pane_active
+            && !privileged_overlay_active
             && self.window_visible
             && native_policy_available
             && tree.as_ref().is_some_and(|tree| {
@@ -147,7 +146,7 @@ impl Shell {
                                 || tab.content == zephium_core::item::TabContent::ExtensionOwned)
                             // Verified, the layout that admits the page is
                             // the one that makes room for it.
-                            && (!self.presentation.deferred_first_content_layout.contains(id)
+                            && ((!self.presentation.deferred_first_content_layout.contains(id) && !self.presentation.restoring.contains(id))
                                 || self
                                     .presentation
                                     .pending_presentations
@@ -165,7 +164,7 @@ impl Shell {
             return NativeDispatch::Rejected;
         }
         let dividers = match (&tree, l.content) {
-            (Some(tree), Some(region)) if !browser_page_active => {
+            (Some(tree), Some(region)) if !pane_active => {
                 let local = Rect::new(0.0, 0.0, region.width, region.height);
                 split::dividers(tree, local, win.metrics.gap)
                     .into_iter()
@@ -331,6 +330,7 @@ impl Shell {
         if let Some(tree) = win.splits.clone() {
             if tree.contains(active)
                 && self.pane_in_scope(&tree, win.profile, win.space)
+                && self.panes_on_selected_desk(win, &tree)
                 && tree
                     .tabs()
                     .into_iter()

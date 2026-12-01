@@ -41,7 +41,10 @@
     onopenstep,
     working = [],
     ended = null,
+    onshowanswer,
   }: {
+    /** Brings the run's answer into view on the canvas. */
+    onshowanswer?: () => void;
     /** The parts at work now, each with what it is doing, for the island's list. */
     working?: readonly {
       id: string;
@@ -527,6 +530,8 @@
     if (!execution || blocked) return;
     await session.execute({ kind: "cancel", execution: execution.id });
   }
+
+  const answered = $derived(mark === "done" && !!onshowanswer);
 </script>
 
 <svelte:window
@@ -577,7 +582,7 @@
               {:else}<li class="none">{m.work_line_no_agents()}</li>{/each}
             </ul>
           {:else if held === "next"}
-            <ul class="rows" aria-label={m.work_line_next()}>
+            <ul class="rows" aria-label={m.work_line_follow_ups()}>
               {#each followups as followup, index (index)}
                 <li>
                   <button
@@ -654,7 +659,7 @@
             onopenpage={(step) => onopenstep?.(step)}
           />
         </div>{/if}
-      <div class="line">
+      <div class="line" data-shape={thinking ? "working" : "told"} role="presentation">
         <button
           type="button"
           class="avatar"
@@ -744,15 +749,23 @@
             <button type="button" class="action" disabled={blocked} onclick={() => remedy?.run()}
               >{remedy.label}</button
             >
-          {:else if nextRows}
-            <!-- The disclosure of the capsule's growth, not a second surface. -->
-            <button
-              type="button"
-              class="action disclosure"
-              aria-expanded={panel === "next"}
-              onclick={() => (want = want === "next" ? null : "next")}
-              >{m.work_line_next()}<Icon icon={ArrowDown01Icon} size={12} /></button
-            >
+          {:else}
+            {#if answered}<button
+                type="button"
+                class="action"
+                title={m.work_line_show_answer()}
+                onclick={onshowanswer}>{m.work_line_show()}</button
+              >{/if}
+            {#if nextRows}
+              <!-- The disclosure of the capsule's growth, not a second surface. -->
+              <button
+                type="button"
+                class="action disclosure"
+                aria-expanded={panel === "next"}
+                onclick={() => (want = want === "next" ? null : "next")}
+                >{m.work_line_follow_up()}<Icon icon={ArrowDown01Icon} size={12} /></button
+              >
+            {/if}
           {/if}
           {#if live}
             <button
@@ -829,7 +842,7 @@
     padding: 0 6px 0 7px;
   }
 
-  .capsule.open .line {
+  .agent-line .capsule.open .line {
     border-block-end: 1px solid var(--color-border);
   }
 

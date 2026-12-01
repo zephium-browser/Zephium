@@ -1,28 +1,61 @@
 use super::*;
+use zephium_core::ports::engine::TabPreviewTarget;
+#[cfg(target_os = "macos")]
+use zephium_core::ports::engine::TabPreviewTiming;
 
 impl EngineHost {
     pub(crate) fn capture_tab_preview(
         &self,
-        id: ItemId,
-        url: String,
+        target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) {
-        if self.dormant.contains(&id) {
+        if self.dormant.contains(&target.id) {
             done(None);
             return;
         }
-        let Some(view) = self.views.get(&id) else {
+        let Some(view) = self.views.get(&target.id).filter(|view| {
+            view.presentable
+                && view
+                    .presentation_permit
+                    .load(std::sync::atomic::Ordering::Acquire)
+        }) else {
             done(None);
             return;
         };
         let navigation = view.navigation.clone();
-        let Some((epoch, committed)) = navigation
-            .committed_snapshot()
-            .filter(|(_, committed)| *committed == url)
+        let Some((epoch, committed)) =
+            navigation
+                .committed_snapshot()
+                .filter(|(epoch, committed)| {
+                    *committed == target.url && Some(epoch.presentation_id()) == target.navigation
+                })
         else {
             done(None);
             return;
         };
+        #[cfg(target_os = "macos")]
+        if target.timing == TabPreviewTiming::AfterLayout
+            && !self
+                .stages
+                .get(&target.window)
+                .is_some_and(|stage| stage.has_view(target.id) && stage.wants_visible(target.id))
+        {
+            done(None);
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if !self
+            .stages
+            .get(&target.window)
+            .is_some_and(|stage| stage.prepare_tab_preview(target.id))
+            || !view
+                .presentation_permit
+                .load(std::sync::atomic::Ordering::Acquire)
+            || !navigation.matches_committed_snapshot(epoch, &committed)
+        {
+            done(None);
+            return;
+        }
         crate::platform::imp::tab_preview::capture(
             &view.view,
             Box::new(move |bytes| {

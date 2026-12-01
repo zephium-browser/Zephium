@@ -1,4 +1,5 @@
 <script lang="ts">
+  import * as homeShow from "$session/home-show.svelte";
   import { installCloseService } from "$shared/lib/close";
   import "$styles/global.css";
   import { onMount, untrack } from "svelte";
@@ -35,6 +36,7 @@
   import { applySpaceTheme, spaceThemeValues } from "$features/tabs";
   import * as m from "$shared/i18n/messages";
   import Shell from "./Shell.svelte";
+  import { installNativeAgentSessions } from "$features/agents";
 
   // Follows the stored preference and nothing else. Adopting reads the
   // sidebar's own shape; tracked, that read made every toggle re-adopt the
@@ -114,6 +116,7 @@
   }
 
   onMount(installCloseService);
+  onMount(installNativeAgentSessions);
   // The startup read can land before the session has a profile, which lists
   // nothing; read again once the profile is known, and when it changes.
   let extensionProfile = $derived(tabs.profile()?.id);
@@ -163,8 +166,10 @@
     void webext.refresh();
     const stopAccess = webext.listenForAccess();
     const stopStoreClicks = webext.listenForStoreClicks();
-    const stopDrops = webext.listenForDrops(() => browserPage.currentPage() !== "work");
+    const stopDrops = webext.listenForDrops();
     const pagePermissionsReady = pagePermissions.init();
+    // Native may ask Home to show a search before Home's code has loaded.
+    const stopHomeShow = homeShow.init();
 
     // Rasters are emitted immediately before the projection that references
     // them, so this listener must exist before tabs asks native to bootstrap.
@@ -234,6 +239,7 @@
       void stopAccess.then((stop) => stop());
       void stopStoreClicks.then((stop) => stop());
       void stopDrops.then((stop) => stop());
+      void stopHomeShow.then((stop) => stop());
       favicons.dispose();
       tabs.dispose();
       ui.dispose();

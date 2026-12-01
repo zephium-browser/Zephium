@@ -84,7 +84,7 @@ impl Keymap {
     }
 
     /// Commands a page-level key table may fire. The launcher is global and
-    /// registered on its own; Work keys exist only while the pane is shown, so
+    /// registered on its own; pane keys exist only while its native page is shown, so
     /// a bare Escape never leaves an ordinary page.
     fn engine_table(&self) -> Vec<Shortcut> {
         let shown = self.work_pane_shown.load(Ordering::Acquire);
@@ -557,31 +557,15 @@ mod tests {
     }
 
     #[test]
-    fn work_keys_leave_every_table_while_work_is_off() {
+    fn an_existing_preview_can_be_closed_while_desk_agent_is_off() {
         let keymap = Keymap::default();
         keymap.work_pane_shown.store(true, Ordering::Release);
         assert!(keymap.follow_preference("work.enabled", "false"));
-        assert!(!keymap.follow_preference("work.enabled", "false"));
-        assert!(keymap.ai_enabled());
-        assert!(!keymap.offers("work.pane.close"));
-        assert!(!keymap
-            .engine_table()
-            .iter()
-            .any(|s| s.id.starts_with("work.pane.")));
-        #[cfg(target_os = "macos")]
-        assert!(!read(&keymap.key_table)
-            .iter()
-            .any(|(_, id)| id.starts_with("work.pane.")));
-        keymap.follow_preference("work.enabled", "true");
         assert!(keymap.offers("work.pane.close"));
         assert!(keymap
             .engine_table()
             .iter()
             .any(|s| s.id == "work.pane.close"));
-        #[cfg(target_os = "macos")]
-        assert!(read(&keymap.key_table)
-            .iter()
-            .any(|(_, id)| *id == "work.dictate"));
     }
 
     #[test]

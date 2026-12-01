@@ -1,0 +1,3451 @@
+{
+  "agents.handoff": {
+    "params": {
+      "$defs": {
+        "HandoffTarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToSession"
+            },
+            {
+              "$ref": "#/$defs/ToProvider"
+            }
+          ]
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Message": {
+          "maxLength": 16384,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Provider": {
+          "maxLength": 128,
+          "minLength": 3,
+          "pattern": "^(codex|claude|acp:[a-zA-Z0-9_.-]+)$",
+          "type": "string"
+        },
+        "ToProvider": {
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "$ref": "#/$defs/Provider"
+            }
+          },
+          "required": [
+            "provider"
+          ],
+          "type": "object"
+        },
+        "ToSession": {
+          "additionalProperties": false,
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "include_diff": {
+          "default": false,
+          "type": "boolean"
+        },
+        "text": {
+          "$ref": "#/$defs/Message"
+        },
+        "to": {
+          "$ref": "#/$defs/HandoffTarget"
+        }
+      },
+      "required": [
+        "to",
+        "text"
+      ],
+      "title": "Handoff",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "ProposalState": {
+          "enum": [
+            "waiting_for_person"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "proposal": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProposalState"
+        }
+      },
+      "required": [
+        "proposal",
+        "status"
+      ],
+      "title": "Proposal",
+      "type": "object"
+    }
+  },
+  "agents.list": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Title"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "ListAgents",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "AgentProvider": {
+          "enum": [
+            "codex",
+            "claude",
+            "acp"
+          ],
+          "type": "string"
+        },
+        "Session": {
+          "additionalProperties": false,
+          "properties": {
+            "folder_name": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "line": {
+              "type": "string"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AgentProvider"
+            },
+            "state": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "provider",
+            "title",
+            "state",
+            "folder_name",
+            "line",
+            "updated_at"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/Session"
+      },
+      "title": "Array_of_Session",
+      "type": "array"
+    }
+  },
+  "agents.read": {
+    "params": {
+      "$defs": {
+        "Count50Default20": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "last": {
+          "$ref": "#/$defs/Count50Default20",
+          "default": 20
+        },
+        "session": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "ReadAgent",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "AgentProvider": {
+          "enum": [
+            "codex",
+            "claude",
+            "acp"
+          ],
+          "type": "string"
+        },
+        "Item": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/ItemText"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "text"
+          ],
+          "type": "object"
+        },
+        "ItemText": {
+          "maxLength": 4096,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "folder_name": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "line": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/AgentProvider"
+        },
+        "state": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "title",
+        "state",
+        "folder_name",
+        "line",
+        "updated_at",
+        "items"
+      ],
+      "title": "SessionDetail",
+      "type": "object"
+    }
+  },
+  "agents.send": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Message": {
+          "maxLength": 16384,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "session",
+        "text"
+      ],
+      "title": "SendAgent",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Disposition": {
+          "enum": [
+            "started",
+            "steered",
+            "queued"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "disposition": {
+          "$ref": "#/$defs/Disposition"
+        }
+      },
+      "required": [
+        "disposition"
+      ],
+      "title": "SendResult",
+      "type": "object"
+    }
+  },
+  "agents.start": {
+    "params": {
+      "$defs": {
+        "Folder": {
+          "maxLength": 32767,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Message": {
+          "maxLength": 16384,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Mode": {
+          "enum": [
+            "ask",
+            "read_only",
+            "edits",
+            "plan"
+          ],
+          "type": "string"
+        },
+        "Provider": {
+          "maxLength": 128,
+          "minLength": 3,
+          "pattern": "^(codex|claude|acp:[a-zA-Z0-9_.-]+)$",
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/Folder"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Title"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "provider",
+        "folder",
+        "text"
+      ],
+      "title": "StartAgent",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "SessionResult",
+      "type": "object"
+    }
+  },
+  "agents.stop": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "BySession",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "clients.list": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "ClientKind": {
+          "enum": [
+            "cli",
+            "mcp",
+            "session"
+          ],
+          "type": "string"
+        },
+        "ClientSummary": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ClientKind"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "label"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/ClientSummary"
+      },
+      "title": "Array_of_ClientSummary",
+      "type": "array"
+    }
+  },
+  "clients.revoke": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "client"
+      ],
+      "title": "ByClient",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "desk.add": {
+    "params": {
+      "$defs": {
+        "DeskKind": {
+          "enum": [
+            "page",
+            "note",
+            "checklist"
+          ],
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "NavigationUrl": {
+          "maxLength": 16384,
+          "minLength": 1,
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]?|[Aa][Bb][Oo][Uu][Tt]):",
+          "type": "string"
+        },
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DeskKind"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NavigationUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "DeskAdd",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdResult",
+      "type": "object"
+    }
+  },
+  "desk.focus": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "ByTask",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "desk.read": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "SelectSpace",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Card": {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "task": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "task",
+            "title",
+            "state"
+          ],
+          "type": "object"
+        },
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "Task": {
+          "additionalProperties": false,
+          "properties": {
+            "due": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "next": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "$ref": "#/$defs/Owner"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessions": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "space": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "state",
+            "owner",
+            "space",
+            "revision",
+            "updated_at",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        },
+        "Thing": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "title"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/Card"
+          },
+          "type": "array"
+        },
+        "space": {
+          "type": "string"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Task"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "things": {
+          "items": {
+            "$ref": "#/$defs/Thing"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "space",
+        "cards",
+        "things"
+      ],
+      "title": "Desk",
+      "type": "object"
+    }
+  },
+  "needs.list": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Need": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "summary"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/Need"
+      },
+      "title": "Array_of_Need",
+      "type": "array"
+    }
+  },
+  "notes.append": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/NoteText"
+        }
+      },
+      "required": [
+        "note",
+        "text"
+      ],
+      "title": "AppendNote",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "updated_at"
+      ],
+      "title": "Note",
+      "type": "object"
+    }
+  },
+  "notes.create": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "$ref": "#/$defs/NoteText"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Title"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "CreateNote",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "updated_at"
+      ],
+      "title": "Note",
+      "type": "object"
+    }
+  },
+  "notes.delete": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "title": "ByNote",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "notes.list": {
+    "params": {
+      "$defs": {
+        "Count100Default50": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "Cursor": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "$ref": "#/$defs/Count100Default50",
+          "default": 50
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "ListNotes",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Cursor": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Note": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "notes"
+      ],
+      "title": "NoteList",
+      "type": "object"
+    }
+  },
+  "notes.read": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "title": "ByNote",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "updated_at"
+      ],
+      "title": "Note",
+      "type": "object"
+    }
+  },
+  "pages.read": {
+    "params": {
+      "$defs": {
+        "Count32000Default16000": {
+          "default": 16000,
+          "maximum": 32000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "max_chars": {
+          "$ref": "#/$defs/Count32000Default16000",
+          "default": 16000
+        },
+        "tab": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "title": "ReadPage",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "untrusted": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "tab",
+        "title",
+        "host",
+        "text",
+        "truncated",
+        "untrusted"
+      ],
+      "title": "PageContent",
+      "type": "object"
+    }
+  },
+  "search.local": {
+    "params": {
+      "$defs": {
+        "Count50Default50": {
+          "default": 50,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "SearchKind": {
+          "enum": [
+            "task",
+            "note",
+            "tab",
+            "history"
+          ],
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "kinds": {
+          "items": {
+            "$ref": "#/$defs/SearchKind"
+          },
+          "maxItems": 4,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "limit": {
+          "$ref": "#/$defs/Count50Default50",
+          "default": 50
+        },
+        "query": {
+          "$ref": "#/$defs/Title"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "LocalSearch",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Hit": {
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/SearchKind"
+            },
+            "snippet": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "title"
+          ],
+          "type": "object"
+        },
+        "SearchKind": {
+          "enum": [
+            "task",
+            "note",
+            "tab",
+            "history"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/Hit"
+      },
+      "title": "Array_of_Hit",
+      "type": "array"
+    }
+  },
+  "search.web": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/Title"
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "SearchWeb",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        },
+        "WebHit": {
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "snippet": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "host",
+            "url",
+            "snippet"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/WebHit"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "search": {
+          "type": "string"
+        },
+        "untrusted": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "search",
+        "results",
+        "untrusted"
+      ],
+      "title": "WebSearch",
+      "type": "object"
+    }
+  },
+  "spaces.list": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Space": {
+          "additionalProperties": false,
+          "properties": {
+            "current": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "current"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/Space"
+      },
+      "title": "Array_of_Space",
+      "type": "array"
+    }
+  },
+  "spaces.switch": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "space": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "space"
+      ],
+      "title": "SwitchSpace",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "status": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "app_version": {
+          "type": "string"
+        },
+        "due_today": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_you": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "running": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "space": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "app_version",
+        "profile",
+        "space",
+        "running",
+        "needs_you",
+        "due_today"
+      ],
+      "title": "Status",
+      "type": "object"
+    }
+  },
+  "tabs.close": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "title": "ByTab",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "tabs.focus": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "title": "ByTab",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "tabs.list": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "SelectSpace",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Tab": {
+          "additionalProperties": false,
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "host": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "space": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "host",
+            "url",
+            "space",
+            "active"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "$ref": "#/$defs/Tab"
+      },
+      "title": "Array_of_Tab",
+      "type": "array"
+    }
+  },
+  "tabs.navigate": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "NavigationUrl": {
+          "maxLength": 16384,
+          "minLength": 1,
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]?|[Aa][Bb][Oo][Uu][Tt]):",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/Id"
+        },
+        "url": {
+          "$ref": "#/$defs/NavigationUrl"
+        }
+      },
+      "required": [
+        "tab",
+        "url"
+      ],
+      "title": "Navigate",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "host",
+        "url",
+        "space",
+        "active"
+      ],
+      "title": "Tab",
+      "type": "object"
+    }
+  },
+  "tabs.open": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "NavigationUrl": {
+          "maxLength": 16384,
+          "minLength": 1,
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]?|[Aa][Bb][Oo][Uu][Tt]):",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "default": true,
+          "type": "boolean"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "$ref": "#/$defs/NavigationUrl"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "OpenTab",
+      "type": "object"
+    },
+    "result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "host",
+        "url",
+        "space",
+        "active"
+      ],
+      "title": "Tab",
+      "type": "object"
+    }
+  },
+  "tasks.create": {
+    "params": {
+      "$defs": {
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Next": {
+          "maxLength": 500,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Next"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Owner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Title"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "CreateTask",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "space": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "owner",
+        "space",
+        "revision",
+        "updated_at",
+        "sessions"
+      ],
+      "title": "Task",
+      "type": "object"
+    }
+  },
+  "tasks.delete": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "ByTask",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "True": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "$ref": "#/$defs/True"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "OkResult",
+      "type": "object"
+    }
+  },
+  "tasks.list": {
+    "params": {
+      "$defs": {
+        "Count100Default50": {
+          "default": 50,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "Cursor": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "$ref": "#/$defs/Count100Default50",
+          "default": 50
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Owner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "space": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "title": "ListTasks",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Cursor": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "Task": {
+          "additionalProperties": false,
+          "properties": {
+            "due": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "next": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "$ref": "#/$defs/Owner"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessions": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "space": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "state",
+            "owner",
+            "space",
+            "revision",
+            "updated_at",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tasks"
+      ],
+      "title": "TaskList",
+      "type": "object"
+    }
+  },
+  "tasks.read": {
+    "params": {
+      "$defs": {
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "ByTask",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "AgentProvider": {
+          "enum": [
+            "codex",
+            "claude",
+            "acp"
+          ],
+          "type": "string"
+        },
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Note": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoteText"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "NoteText": {
+          "maxLength": 65536,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "Page": {
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "host"
+          ],
+          "type": "object"
+        },
+        "Session": {
+          "additionalProperties": false,
+          "properties": {
+            "folder_name": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "line": {
+              "type": "string"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AgentProvider"
+            },
+            "state": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "provider",
+            "title",
+            "state",
+            "folder_name",
+            "line",
+            "updated_at"
+          ],
+          "type": "object"
+        },
+        "Step": {
+          "additionalProperties": false,
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "done"
+          ],
+          "type": "object"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/Note"
+          },
+          "type": "array"
+        },
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        },
+        "pages": {
+          "items": {
+            "$ref": "#/$defs/Page"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/Session"
+          },
+          "type": "array"
+        },
+        "space": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "owner",
+        "space",
+        "revision",
+        "updated_at",
+        "description",
+        "steps",
+        "notes",
+        "pages",
+        "sessions"
+      ],
+      "title": "TaskDetail",
+      "type": "object"
+    }
+  },
+  "tasks.update": {
+    "params": {
+      "$defs": {
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "EditableState": {
+          "enum": [
+            "todo",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        },
+        "Id": {
+          "maxLength": 26,
+          "minLength": 4,
+          "pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4,26}$",
+          "type": "string"
+        },
+        "Next": {
+          "maxLength": 500,
+          "minLength": 0,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        },
+        "Title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[\\s\\S]*$",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expect_revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Next"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditableState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "$ref": "#/$defs/Id"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Title"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "UpdateTask",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "space": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "owner",
+        "space",
+        "revision",
+        "updated_at",
+        "sessions"
+      ],
+      "title": "Task",
+      "type": "object"
+    }
+  },
+  "time.read": {
+    "params": {
+      "$defs": {
+        "TimeRange": {
+          "enum": [
+            "today",
+            "week"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/TimeRange"
+        }
+      },
+      "required": [
+        "range"
+      ],
+      "title": "ReadTime",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Site": {
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "min": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "min"
+          ],
+          "type": "object"
+        },
+        "TimeRange": {
+          "enum": [
+            "today",
+            "week"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "focus_min": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "range": {
+          "$ref": "#/$defs/TimeRange"
+        },
+        "sites": {
+          "items": {
+            "$ref": "#/$defs/Site"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "total_min": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "range",
+        "total_min",
+        "focus_min",
+        "sites"
+      ],
+      "title": "Time",
+      "type": "object"
+    }
+  },
+  "today": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "Date": {
+          "maxLength": 10,
+          "minLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "Need": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": "string"
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "summary"
+          ],
+          "type": "object"
+        },
+        "Owner": {
+          "enum": [
+            "you",
+            "agent"
+          ],
+          "type": "string"
+        },
+        "Site": {
+          "additionalProperties": false,
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "min": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "host",
+            "min"
+          ],
+          "type": "object"
+        },
+        "Task": {
+          "additionalProperties": false,
+          "properties": {
+            "due": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "next": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "owner": {
+              "$ref": "#/$defs/Owner"
+            },
+            "revision": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sessions": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "space": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/TaskState"
+            },
+            "title": {
+              "type": "string"
+            },
+            "updated_at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "state",
+            "owner",
+            "space",
+            "revision",
+            "updated_at",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        "TaskState": {
+          "enum": [
+            "todo",
+            "running",
+            "needs_you",
+            "waiting",
+            "done"
+          ],
+          "type": "string"
+        },
+        "Time": {
+          "additionalProperties": false,
+          "properties": {
+            "focus_min": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "range": {
+              "$ref": "#/$defs/TimeRange"
+            },
+            "sites": {
+              "items": {
+                "$ref": "#/$defs/Site"
+              },
+              "maxItems": 20,
+              "type": "array"
+            },
+            "total_min": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "range",
+            "total_min",
+            "focus_min",
+            "sites"
+          ],
+          "type": "object"
+        },
+        "TimeRange": {
+          "enum": [
+            "today",
+            "week"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "type": "array"
+        },
+        "finished": {
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "type": "array"
+        },
+        "needs_you": {
+          "items": {
+            "$ref": "#/$defs/Need"
+          },
+          "type": "array"
+        },
+        "running": {
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "type": "array"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "running",
+        "needs_you",
+        "due",
+        "finished"
+      ],
+      "title": "Today",
+      "type": "object"
+    }
+  },
+  "whoami": {
+    "params": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "result": {
+      "$defs": {
+        "ClientKind": {
+          "enum": [
+            "cli",
+            "mcp",
+            "session"
+          ],
+          "type": "string"
+        },
+        "Profile": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ClientKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "space": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "client",
+        "kind",
+        "label",
+        "profile",
+        "scopes"
+      ],
+      "title": "Identity",
+      "type": "object"
+    }
+  }
+}

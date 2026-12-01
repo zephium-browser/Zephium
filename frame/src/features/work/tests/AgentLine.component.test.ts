@@ -142,14 +142,14 @@ test("a finished run closes on its own sentence and a follow-up continues the wo
   await expect
     .element(screen.getByRole("button", { name: "Stop", exact: true }))
     .not.toBeInTheDocument();
-  await screen.getByRole("button", { name: "Next", exact: true }).click();
+  await screen.getByRole("button", { name: "Follow up", exact: true }).click();
   await screen.getByRole("button", { name: "Show me the quietest one", exact: true }).click();
   expect(continueWith).toHaveBeenCalledExactlyOnceWith("Show me the quietest one");
   await screen.unmount();
   session.dispose();
 });
 
-test("follow-ups wait behind Next and open as rows, one whole request each", async () => {
+test("follow-ups wait behind Follow up and open as rows, one whole request each", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
   const done = agentRun("completed");
@@ -172,10 +172,10 @@ test("follow-ups wait behind Next and open as rows, one whole request each", asy
   const continueWith = vi.spyOn(session, "continueWith").mockResolvedValue(true);
   const screen = await render(AgentLine, { session });
   await expect.poll(() => session.followups).toEqual(followups);
-  // No pills: until Next opens the panel, the follow-ups are not on the line.
+  // No pills: until Follow up opens the panel, the follow-ups are not on the line.
   expect(screen.container.querySelector(".expand.shown")).toBeNull();
   expect(screen.container.querySelectorAll(".chip")).toHaveLength(0);
-  const next = screen.getByRole("button", { name: "Next", exact: true });
+  const next = screen.getByRole("button", { name: "Follow up", exact: true });
   await next.click();
   await expect.element(next).toHaveAttribute("aria-expanded", "true");
   const rows = screen.container.querySelectorAll(".expand.shown .rows li button");

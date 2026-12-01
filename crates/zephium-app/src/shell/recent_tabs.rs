@@ -67,12 +67,11 @@ impl Shell {
         if window.active != Some(previous) {
             let (id, active) = (window.id, window.active);
             if tab_previews::CAPTURES_ONLY_ON_SCREEN {
-                // The tab left is hidden by now; the one switched to is not.
                 if let Some(active) = active {
-                    self.queue_tab_preview(id, active, true);
+                    self.capture_loaded_tab_preview(active);
                 }
             } else {
-                self.queue_tab_preview(id, previous, false);
+                self.queue_departing_tab_preview(id, previous);
             }
             self.capture_tab_preview();
         }
@@ -126,12 +125,16 @@ impl Shell {
         }
     }
 
-    /// Every page of the focused space can be switched to: one asleep wakes
+    /// Every visible page can be switched to: one asleep wakes
     /// as it is chosen, as it would from the sidebar, and a browser or
     /// extension page goes in without a preview. A blank web tab has no page
     /// to go back to.
     fn switchable_tab(&self, id: ItemId) -> bool {
         self.item_in_focused_scope(id)
+            && self
+                .windows
+                .focused()
+                .is_some_and(|window| self.tab_on_selected_desk(window, id))
             && self.items.tab(id).is_some_and(|tab| {
                 tab.has_view()
                     || tab.url.is_some()
@@ -159,6 +162,8 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return Vec::new();
         };
+        let tabs = self.visible_tab_order(window);
+        let visible: std::collections::HashSet<_> = tabs.iter().copied().collect();
         let mut order: Vec<_> = self
             .recent_tabs
             .windows
@@ -166,9 +171,9 @@ impl Shell {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|id| self.switchable_tab(*id))
+            .filter(|id| visible.contains(id) && self.switchable_tab(*id))
             .collect();
-        for id in self.keyboard_tabs(window.space) {
+        for id in tabs {
             if self.switchable_tab(id) && !order.contains(&id) {
                 order.push(id);
             }
@@ -181,7 +186,7 @@ impl Shell {
         let Some(index) = self.first_step(&tabs, reverse) else {
             return operation_result(OperationOutcome::NoOp, OperationReason::StateUnchanged);
         };
-        self.operation_activate(tabs[index])
+        self.operation_activate_visible(tabs[index])
     }
 
     pub(super) fn begin_tab_switcher(&mut self, id: u64, reverse: bool, keyboard: bool) {
@@ -270,7 +275,7 @@ impl Shell {
                     _ => None,
                 };
                 if let Some(tab) = target {
-                    let _ = self.operation_activate(tab);
+                    let _ = self.operation_activate_visible(tab);
                 }
                 (self.emit)(Projection::TabSwitcher {
                     session: id,
@@ -340,6 +345,7 @@ impl Shell {
                         session.window,
                         *id,
                         tab.url.as_ref().map(|url| url.as_str()),
+                        self.tab_preview_navigation(*id),
                     ),
                     active: active == Some(*id),
                 })

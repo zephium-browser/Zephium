@@ -119,7 +119,7 @@ button {
    the window's own material shows through. Only once it is there to draw it:
    until then the pane stays solid, so a first load never shows the frame
    through an empty rectangle. */
-.content-pane[data-ground="own"]:has(.newtab) {
+.content-pane[data-ground="own"]:has(.newtab, .desk) {
   background: transparent;
 }
 

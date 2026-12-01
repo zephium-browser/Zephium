@@ -861,6 +861,7 @@ async fn work_owned_terminal_refusal_recovers_a_published_reply_without_hiding_m
                 attempt: original,
                 step: step(
                     WorkStepKindV1::Finish {
+                        budget_ended: false,
                         followups: vec![],
                         title: None,
                     },

@@ -52,7 +52,10 @@ export class WorkOperations {
         operationBasis(job.input).work === work && ["pending", "unknown"].includes(job.state.kind),
     );
   }
-  async begin(input: WorkOperationV1): Promise<OperationObservation | null> {
+  async begin(
+    input: WorkOperationV1,
+    desk: string | null = null,
+  ): Promise<OperationObservation | null> {
     if (this.busy(operationBasis(input).work)) return null;
     // Completed UI observations are disposable; native acknowledgement retains
     // a tombstone so reordered admission cannot restart a finished provider call.
@@ -71,7 +74,10 @@ export class WorkOperations {
     };
     this.jobs.set(id, job);
     this.submitting.add(id);
-    const result = await this.received(() => commands.workOperation(this.profile, id, input), id);
+    const result = await this.received(
+      () => commands.workOperation(this.profile, id, input, desk),
+      id,
+    );
     const observation = await this.accept(job, result);
     this.submitting.delete(id);
     if (this.live) void this.poll();

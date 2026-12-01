@@ -1575,7 +1575,6 @@ mod handoff {
         WorkEnvironmentCall, WorkEnvironmentEdit, WorkEnvironmentIntent, WorkEnvironmentReference,
         WorkEnvironmentReply, WorkEnvironmentSnapshot,
     };
-    use zephium_core::work::runtime::WorkRuntimeIntent;
     use zephium_core::work::{WorkCommandId, WorkError};
     use zephium_ipc::work::{
         WorkAuthoringCommandV1, WorkCallV1, WorkCommandV1, WorkOperationStateV1, WorkOperationV1,
@@ -1635,29 +1634,6 @@ mod handoff {
         }
     }
 
-    /// The panel's own routine grant and limits (`AGENT_GRANT`, `AGENT_LIMITS`
-    /// in `frame/src/domain/work/work-model.ts`).
-    pub(super) fn begin_agent() -> Result<WorkRuntimeIntent, WorkError> {
-        serde_json::from_value(serde_json::json!({
-            "kind": "begin_agent",
-            "grant": {
-                "provider": "open_ai",
-                "model": "gpt-6-luna",
-                "max_turns": 10,
-                "max_steps": 32,
-                "browse_hops": 4
-            },
-            "limits": {
-                "model_tokens": 1_000_000,
-                "cost_micro_usd": 3_000_000,
-                "operations": 256,
-                "timeout_seconds": 1800,
-                "max_workers": 4
-            }
-        }))
-        .map_err(|_| WorkError::Invalid)
-    }
-
     /// Creates a Work in the Space with the handoff's tabs and objective on
     /// its canvas, then begins a run with those tabs as context.
     pub(super) async fn start(
@@ -1668,7 +1644,7 @@ mod handoff {
         tabs: &[(String, String)],
     ) -> Result<String, WorkError> {
         let space = SpaceId::parse(space).ok_or(WorkError::Invalid)?;
-        let intent = begin_agent()?;
+        let intent = zephium_core::work::runtime::routine_agent_intent();
         let title = zephium_work_composition::page_assist::core::text::bounded(
             &zephium_work_composition::page_assist::core::text::clean(&start.title),
             MAX_TITLE_CHARS,
@@ -1717,12 +1693,11 @@ mod handoff {
         else {
             return Err(WorkError::Unavailable);
         };
-        // The objective joins the canvas beside its tabs; the run does not
-        // depend on it, so a refusal here does not stop the run.
+        // The handoff is addressable only after its objective joins its desk.
         let objective = WorkEnvironmentReference::Objective {
             objective: receipt.work,
         };
-        let _ = call(app, profile, environment(added(&snapshot, objective))).await;
+        applied(call(app, profile, environment(added(&snapshot, objective))).await?)?;
         let operation = WorkCommandId::generate();
         let input = WorkOperationV1::Run {
             command: WorkCommandV1 {
@@ -1749,26 +1724,15 @@ mod handoff {
     #[cfg(test)]
     mod tests {
         #[test]
-        fn the_grant_matches_the_panels_own() {
-            assert!(super::begin_agent().is_ok());
-            let frame = include_str!("../../frame/src/domain/work/work-model.ts");
-            for pinned in [
-                "provider: \"open_ai\"",
-                "model: \"gpt-6-luna\"",
-                "max_turns: 10",
-                "max_steps: 32",
-                "browse_hops: 4",
-                "model_tokens: 1_000_000",
-                "cost_micro_usd: 3_000_000",
-                "operations: 256",
-                "timeout_seconds: 1800",
-                "max_workers: 4",
-            ] {
-                assert!(
-                    frame.contains(pinned),
-                    "{pinned} drifted from the panel's grant"
-                );
-            }
+        fn the_routine_grant_is_admissible() {
+            let intent = zephium_core::work::runtime::routine_agent_intent();
+            let zephium_core::work::runtime::WorkRuntimeIntent::BeginAgent { grant, limits } =
+                intent
+            else {
+                panic!("routine agent intent");
+            };
+            assert!(grant.validate().is_ok());
+            assert!(limits.validate().is_ok());
         }
     }
 }

@@ -1,4 +1,11 @@
-use zephium_map::{session::Failure, Doc, DocLimits};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use zephium_core::search::SearchEngine;
+use zephium_map::doc::{Truncation, Truncations};
+use zephium_map::key::KeyError;
+use zephium_map::{
+    read_query, read_results, session::Failure, Doc, DocError, DocLimits, ResultsRead, Wall,
+};
 
 use crate::io::ResultsPage;
 
@@ -15,15 +22,99 @@ const VERBATIM: [&[u8]; 6] = [
     b"noframes",
 ];
 
-pub(crate) fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
-    let text = strip(&page.html)?;
-    Doc::from_html(
+struct ParseRefusal {
+    failure: Failure,
+    truncations: Truncations,
+}
+
+fn parse_bounded(page: &ResultsPage) -> Result<Doc, ParseRefusal> {
+    let (text, limited) = strip(&page.html);
+    let mut truncations = Truncations::default();
+    if limited {
+        truncations.insert(Truncation::InputBytes);
+    }
+    if page.truncated {
+        truncations.insert(Truncation::Snapshot);
+    }
+    if page.html.len() > MAX_RESULTS_SOURCE_BYTES {
+        truncations.insert(Truncation::SourceBytes);
+    }
+    let mut doc = Doc::from_html(
         &page.url,
         text.as_bytes(),
         Some("utf-8"),
         DocLimits::RESULTS,
     )
-    .map_err(|_| Failure::Unreadable)
+    .map_err(|error| {
+        if matches!(
+            error,
+            DocError::Url {
+                error: KeyError::UrlLength
+            }
+        ) {
+            truncations.insert(Truncation::UrlBytes);
+        }
+        ParseRefusal {
+            failure: Failure::Unreadable,
+            truncations,
+        }
+    })?;
+    for reason in truncations.iter() {
+        doc.record_body_truncation(reason);
+    }
+    Ok(doc)
+}
+
+pub fn parse(page: &ResultsPage) -> Result<Doc, Failure> {
+    parse_bounded(page).map_err(|refusal| refusal.failure)
+}
+
+#[derive(Default)]
+pub struct ResultsInspection {
+    pub pending: Option<u64>,
+    pub truncations: Truncations,
+}
+
+/// Fingerprint the bounded document only when another read could help.
+pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> ResultsInspection {
+    let doc = match parse_bounded(page) {
+        Ok(doc) => doc,
+        Err(refusal) => {
+            return ResultsInspection {
+                pending: None,
+                truncations: refusal.truncations,
+            };
+        }
+    };
+    let pending = !doc.body_truncated()
+        && read_query(query).is_ok_and(|query| {
+            matches!(
+                read_results(engine, None, &query, &doc),
+                ResultsRead::Wall {
+                    wall: Wall::Unreadable
+                }
+            )
+        });
+    ResultsInspection {
+        pending: pending.then(|| {
+            let mut fingerprint = DefaultHasher::new();
+            doc.head().title.hash(&mut fingerprint);
+            for node in doc.nodes() {
+                std::mem::discriminant(&node.role).hash(&mut fingerprint);
+                node.parent.hash(&mut fingerprint);
+                node.name.hash(&mut fingerprint);
+                node.text.hash(&mut fingerprint);
+                node.destination.hash(&mut fingerprint);
+                node.hidden.hash(&mut fingerprint);
+            }
+            fingerprint.finish()
+        }),
+        truncations: doc.truncations(),
+    }
+}
+
+pub fn awaits_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> bool {
+    inspect_results(page, engine, query).pending.is_some()
 }
 
 pub(crate) fn floor_boundary(text: &str, at: usize) -> usize {
@@ -37,18 +128,16 @@ pub(crate) fn floor_boundary(text: &str, at: usize) -> usize {
 struct Out(String);
 
 impl Out {
-    fn push(&mut self, text: &str) -> Result<(), Failure> {
-        if self.0.len() + text.len() > MAX_RESULTS_PAGE_BYTES {
-            return Err(Failure::Limit);
-        }
-        self.0.push_str(text);
-        Ok(())
+    fn push(&mut self, text: &str) -> bool {
+        let end = floor_boundary(text, MAX_RESULTS_PAGE_BYTES - self.0.len());
+        self.0.push_str(&text[..end]);
+        end == text.len()
     }
 }
 
 /// Where a script or style ends must agree with the HTML tokenizer, or a
 /// dropped span could swallow markup the parser would have read.
-pub(crate) fn strip(source: &str) -> Result<String, Failure> {
+fn strip(source: &str) -> (String, bool) {
     let source = &source[..floor_boundary(source, MAX_RESULTS_SOURCE_BYTES)];
     let bytes = source.as_bytes();
     let mut out = Out(String::with_capacity(
@@ -71,7 +160,9 @@ pub(crate) fn strip(source: &str) -> Result<String, Failure> {
             let open_end = tag_end(bytes, name_end);
             at = open_end;
             if DROPPED.iter().any(|d| d.eq_ignore_ascii_case(name)) {
-                out.push(&source[copied..open_end])?;
+                if !out.push(&source[copied..open_end]) {
+                    return (out.0, true);
+                }
                 let close = if name.eq_ignore_ascii_case(b"script") {
                     script_end(bytes, open_end)
                 } else {
@@ -92,8 +183,8 @@ pub(crate) fn strip(source: &str) -> Result<String, Failure> {
             at = lt + 1;
         }
     }
-    out.push(&source[copied..])?;
-    Ok(out.0)
+    let complete = out.push(&source[copied..]);
+    (out.0, !complete)
 }
 
 fn find_byte(bytes: &[u8], from: usize, byte: u8) -> Option<usize> {
@@ -194,22 +285,133 @@ fn script_end(bytes: &[u8], from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    fn stripped(source: &str) -> Option<String> {
+        let (text, limited) = strip(source);
+        (!limited).then_some(text)
+    }
+
     use super::*;
+
+    fn results(html: &str) -> ResultsPage {
+        ResultsPage {
+            html: html.to_owned(),
+            url: url::Url::parse("https://duckduckgo.com/?q=acme").unwrap(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn only_a_page_without_results_yet_awaits_them() {
+        let engine = SearchEngine::DuckDuckGo;
+        let drawn = "<main><article><h2><a href='https://acme.com/'>Acme workshop</a></h2></article></main>";
+        assert!(!awaits_results(&results(drawn), engine, "acme"));
+        assert!(awaits_results(&results("<main></main>"), engine, "acme"));
+        assert!(awaits_results(
+            &results("<main><script>render()</script></main>"),
+            engine,
+            "acme"
+        ));
+        assert!(!awaits_results(
+            &results("<main><p>No results found for acme.</p></main>"),
+            engine,
+            "acme"
+        ));
+        assert!(!awaits_results(&results("<main></main>"), engine, ""));
+        let over = "x".repeat(MAX_RESULTS_PAGE_BYTES + 1);
+        assert!(!awaits_results(&results(&over), engine, "acme"));
+    }
+
+    #[test]
+    fn results_before_each_document_limit_are_kept() {
+        const HIT: &str =
+            "<main><article><h2><a href='https://acme.com/'>Acme</a></h2></article></main>";
+        let limits = DocLimits::RESULTS;
+        let nested = |depth: u32| {
+            format!(
+                "{}{}",
+                "<div>".repeat(depth as usize),
+                "</div>".repeat(depth as usize)
+            )
+        };
+        let text = |bytes: u32| "x".repeat(bytes as usize + 1);
+        let cases = [
+            (
+                Truncation::InputBytes,
+                format!("<!--{}-->", " ".repeat(MAX_RESULTS_PAGE_BYTES)),
+            ),
+            (
+                Truncation::SourceBytes,
+                format!("<script>{}</script>", " ".repeat(MAX_RESULTS_SOURCE_BYTES)),
+            ),
+            (
+                Truncation::ArenaElements,
+                "<b></b>".repeat(limits.arena_elements as usize),
+            ),
+            (Truncation::ArenaDepth, nested(limits.arena_depth + 1)),
+            (Truncation::ArenaTextBytes, text(limits.arena_text_bytes)),
+            (Truncation::Nodes, "<p></p>".repeat(limits.nodes as usize)),
+            (Truncation::Depth, nested(limits.depth + 1)),
+            (
+                Truncation::TextBytes,
+                format!("<p>{}</p>", "a".repeat(limits.node_text_bytes as usize))
+                    .repeat((limits.text_bytes / limits.node_text_bytes + 1) as usize),
+            ),
+            (
+                Truncation::NodeTextBytes,
+                format!("<p>{}</p>", text(limits.node_text_bytes)),
+            ),
+            (
+                Truncation::UrlBytes,
+                format!(
+                    "<a href='https://example.org/{}'>Oversized</a>",
+                    text(limits.url_bytes)
+                ),
+            ),
+        ];
+        let query = read_query("acme").unwrap();
+        let engine = SearchEngine::DuckDuckGo;
+        for (reason, tail) in cases {
+            for prefix in [HIT, ""] {
+                let page = results(&format!("{prefix}{tail}"));
+                let doc = parse(&page).unwrap();
+                assert!(doc.truncations().contains(reason), "{reason:?}");
+                assert!(!awaits_results(&page, engine, "acme"), "{reason:?}");
+                match read_results(engine, None, &query, &doc) {
+                    ResultsRead::FirstLayer { layer } if !prefix.is_empty() => {
+                        assert_eq!(layer.organic.len(), 1, "{reason:?}");
+                        assert_eq!(layer.organic[0].url.as_str(), "https://acme.com/");
+                    }
+                    ResultsRead::Wall {
+                        wall: Wall::Unreadable,
+                    } if prefix.is_empty() => {}
+                    _ => panic!("unexpected results at {reason:?}"),
+                }
+            }
+        }
+        let mut snapshot = results(HIT);
+        snapshot.truncated = true;
+        let inspection = inspect_results(&snapshot, engine, "acme");
+        assert!(inspection.pending.is_none());
+        assert!(inspection.truncations.contains(Truncation::Snapshot));
+    }
 
     #[test]
     fn script_and_style_contents_are_dropped_and_their_tags_kept() {
         assert_eq!(
-            strip("<p>a</p><script type='x'>var s = 1 < 2;</script><STYLE>p{}</Style ><p>b</p>")
+            stripped("<p>a</p><script type='x'>var s = 1 < 2;</script><STYLE>p{}</Style ><p>b</p>")
                 .unwrap(),
             "<p>a</p><script type='x'></script><STYLE></Style ><p>b</p>"
         );
-        assert_eq!(strip("<p>a<script>never closed").unwrap(), "<p>a<script>");
         assert_eq!(
-            strip("<scripts>kept</scripts>").unwrap(),
+            stripped("<p>a<script>never closed").unwrap(),
+            "<p>a<script>"
+        );
+        assert_eq!(
+            stripped("<scripts>kept</scripts>").unwrap(),
             "<scripts>kept</scripts>"
         );
         assert_eq!(
-            strip("<script-x>kept</script-x>").unwrap(),
+            stripped("<script-x>kept</script-x>").unwrap(),
             "<script-x>kept</script-x>"
         );
     }
@@ -217,19 +419,19 @@ mod tests {
     #[test]
     fn a_closing_tag_inside_a_string_ends_the_script_as_the_tokenizer_does() {
         assert_eq!(
-            strip("<script>var s = \"</script>\";</script><p>x</p>").unwrap(),
+            stripped("<script>var s = \"</script>\";</script><p>x</p>").unwrap(),
             "<script></script>\";</script><p>x</p>"
         );
         assert_eq!(
-            strip("<script>a</scriptx>b</script >c").unwrap(),
+            stripped("<script>a</scriptx>b</script >c").unwrap(),
             "<script></script >c"
         );
         assert_eq!(
-            strip("<script><!--<script>x</script>y--></script><p>z</p>").unwrap(),
+            stripped("<script><!--<script>x</script>y--></script><p>z</p>").unwrap(),
             "<script></script><p>z</p>"
         );
         assert_eq!(
-            strip("<script><!-- a --></script><p>z</p>").unwrap(),
+            stripped("<script><!-- a --></script><p>z</p>").unwrap(),
             "<script></script><p>z</p>"
         );
     }
@@ -247,21 +449,21 @@ mod tests {
             "<plaintext><script>a",
             "a < b <3 <<script",
         ] {
-            assert_eq!(strip(kept).unwrap(), kept);
+            assert_eq!(stripped(kept).unwrap(), kept);
         }
     }
 
     #[test]
     fn the_page_limit_applies_after_stripping() {
         let at = "a".repeat(MAX_RESULTS_PAGE_BYTES);
-        assert_eq!(strip(&at).unwrap().len(), MAX_RESULTS_PAGE_BYTES);
+        assert_eq!(stripped(&at).unwrap().len(), MAX_RESULTS_PAGE_BYTES);
         let over = "a".repeat(MAX_RESULTS_PAGE_BYTES + 1);
-        assert_eq!(strip(&over), Err(Failure::Limit));
+        assert_eq!(strip(&over), (at, true));
         let wrapped = format!(
             "<p>a</p><script>{}</script>",
             "x".repeat(MAX_RESULTS_PAGE_BYTES)
         );
-        assert_eq!(strip(&wrapped).unwrap(), "<p>a</p><script></script>");
+        assert_eq!(stripped(&wrapped).unwrap(), "<p>a</p><script></script>");
     }
 
     #[test]
@@ -270,7 +472,7 @@ mod tests {
         let fill = MAX_RESULTS_SOURCE_BYTES - lead.len() - 1;
         let source = format!("{lead}{}é<p>after the cap</p>", "x".repeat(fill));
         assert!(!source.is_char_boundary(MAX_RESULTS_SOURCE_BYTES));
-        assert_eq!(strip(&source).unwrap(), "<p>a</p><script>");
+        assert_eq!(stripped(&source).unwrap(), "<p>a</p><script>");
         assert_eq!(floor_boundary("é", 1), 0);
         assert_eq!(floor_boundary("é", 9), 2);
     }

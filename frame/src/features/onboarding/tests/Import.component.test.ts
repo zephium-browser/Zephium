@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
 import "$styles/global.css";
 import { browserImport, type ImportAdapter, type ImportJob } from "$domain/browser-import";
 import Import from "../components/steps/Import.svelte";
@@ -32,7 +31,6 @@ test("new import browsers render their own loaded artwork in both themes", async
   browserImport.provide(fake.adapter);
   await browserImport.detect();
   const screen = await render(Import);
-  await page.viewport(600, 760);
   try {
     for (const theme of ["light", "dark"]) {
       document.documentElement.dataset.theme = theme;
@@ -46,10 +44,6 @@ test("new import browsers render their own loaded artwork in both themes", async
           })
           .toBe(true);
       }
-      await Promise.all(
-        document.getAnimations().map((animation) => animation.finished.catch(() => {})),
-      );
-      await page.screenshot({ path: `../../../../../target/onboarding/import-marks-${theme}.png` });
     }
   } finally {
     delete document.documentElement.dataset.theme;

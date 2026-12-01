@@ -686,6 +686,7 @@ impl Shell {
         }
     }
     pub(super) fn on_view_creation_failed(&mut self, id: ItemId) {
+        self.home_results_failed(id);
         self.record_view_retirement(id);
         crate::diagnostic!("view-create: native failure or presentation retirement");
         self.zoom.pending.remove(&id);
@@ -999,16 +1000,13 @@ impl Shell {
 
     pub(super) fn discard_protected_leaves(&self) -> std::collections::HashSet<ItemId> {
         let mut protected: std::collections::HashSet<ItemId> = self.mini_pages().collect();
+        protected.extend(self.home_reading_tabs());
         let Some(window) = self.windows.focused() else {
             return protected;
         };
-        if self.active_browser_page().is_some() {
-            if let Some(id) = self.work_pane_tab() {
-                if self.item_in_scope(id, window.profile, window.space) {
-                    protected.insert(id);
-                }
-            }
-        } else if let Some(active) = window.active {
+        if let Some(id) = self.work_pane_tab() {
+            protected.insert(id);
+        } else if let Some(active) = self.foreground_tab() {
             if self.item_in_scope(active, window.profile, window.space) {
                 protected.insert(active);
                 if let Some(tree) = &window.splits {
@@ -1336,14 +1334,7 @@ impl Shell {
         let Some(window) = self.windows.focused() else {
             return false;
         };
-        let active = if self.active_browser_page().is_some() {
-            self.work_pane
-                .as_ref()
-                .filter(|pane| pane.window == window.id)
-                .and_then(|_| self.work_pane_tab())
-        } else {
-            window.active
-        };
+        let active = self.foreground_tab();
         active == Some(id) && self.item_in_scope(id, window.profile, window.space)
     }
 
@@ -1376,6 +1367,7 @@ impl Shell {
     }
 
     pub(super) fn record_view_retirement(&mut self, id: ItemId) {
+        self.presentation.restoring.remove(&id);
         self.tab_previews.invalidate_capture(id);
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
@@ -1413,6 +1405,7 @@ impl Shell {
     /// A shown tab's crash is said in its pane. A hidden one (often reclaimed
     /// by the system for memory) just sleeps and reloads when opened.
     fn retire_crashed_view(&mut self, id: ItemId, shown: bool) {
+        self.home_results_failed(id);
         // Renderer death is physical retirement proof and supersedes an
         // unfinished discard. Its old terminal callback may never arrive.
         self.clear_discard_after_retirement(id);
@@ -1516,10 +1509,14 @@ impl Shell {
             // A repeatedly crashing active leaf has no native token. Focus a
             // successfully recreated sibling so layout collapses to that live
             // leaf until the protected tab is explicitly activated again.
-            if let Some(replacement) = visible_order.into_iter().find(|id| {
-                !suppressed_visible.contains(id)
-                    && self.items.tab(*id).is_some_and(TabState::has_view)
-            }) {
+            let replacement = self.windows.focused().and_then(|window| {
+                self.visible_tab_order(window).into_iter().find(|id| {
+                    visible_order.contains(id)
+                        && !suppressed_visible.contains(id)
+                        && self.items.tab(*id).is_some_and(TabState::has_view)
+                })
+            });
+            if let Some(replacement) = replacement {
                 if let Some(window) = self.windows.focused_mut() {
                     window.active = Some(replacement);
                 }

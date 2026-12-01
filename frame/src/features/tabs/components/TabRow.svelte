@@ -6,7 +6,7 @@
 
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
-  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon, DeskIcon } from "@hugeicons/core-free-icons";
   import { tabFallbackIcon } from "../lib/tab-icon";
   import type { TabView } from "$shared/ipc/bindings";
   import FavIcon from "$shared/ui/FavIcon";
@@ -15,7 +15,9 @@
   import CaptureControl from "$shared/ui/CaptureControl";
   import AudioControl from "$shared/ui/AudioControl";
   import { tabs } from "$domain/tabs";
+  import { deskAgents } from "$domain/desk-agents";
   import { closeOnMiddleClick } from "../lib/middle-click";
+  import type { Snippet } from "svelte";
 
   let {
     cascade = 0,
@@ -27,6 +29,9 @@
     depth = 0,
     closable = true,
     class: className = "",
+    home = false,
+    name,
+    trailing,
     splitCandidate,
     onSelect,
     onClose,
@@ -46,6 +51,12 @@
     depth?: number;
     closable?: boolean;
     class?: string;
+    /** The space's Home: named Home, while its row still carries the tab's own title for native. */
+    home?: boolean;
+    /** What the desk in front is called, for the space's Home. */
+    name?: string;
+    /** Set at the row's end, beside the button that opens it. */
+    trailing?: Snippet;
     splitCandidate: boolean;
     onSelect: (id: string, event: MouseEvent) => void;
     onClose: (id: string) => void;
@@ -65,6 +76,10 @@
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
   let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  // A page the agent is using now carries its mark until it lets go.
+  let driven = $derived(!home && !!deskAgents.current?.driving.includes(tab.id));
+  // The mark is fetched the first time a page is the agent's, so startup never pays for it.
+  const loadBadge = () => import("./AgentBadge.svelte");
 </script>
 
 <li
@@ -87,7 +102,9 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-pressed={multiSelecting ? selected : undefined}
-    aria-label={tab.title || m.untitled_tab()}
+    aria-label={home
+      ? (name ?? m.desk_name())
+      : `${tab.title || m.untitled_tab()}${driven ? `. ${m.agent_driving()}` : ""}`}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -96,17 +113,25 @@
     onclick={(event) => onSelect(tab.id, event)}
     {...closable ? closeOnMiddleClick(() => onClose(tab.id)) : {}}
   >
-    <FavIcon
-      image={favicons.image(tab.icon)}
-      tone={favicons.tone(tab.icon)}
-      loading={tab.loading}
-      size={16}
-      lit={active}
-      {fallback}
-      notched={!!tab.audio}
-    />
-    <span data-zephium-tab-label class="tab-label">{tab.title}</span>
+    {#if home}<span class="home-mark"><Icon icon={DeskIcon} size={16} /></span><span
+        class="tab-label"
+        aria-hidden="true">{name ?? m.desk_name()}</span
+      >{:else}<span class="icon"
+        ><FavIcon
+          image={favicons.image(tab.icon)}
+          tone={favicons.tone(tab.icon)}
+          loading={tab.loading}
+          size={16}
+          lit={active}
+          {fallback}
+          notched={!!tab.audio}
+        />{#if driven}{#await loadBadge() then { default: AgentBadge }}<AgentBadge
+              title={m.agent_driving()}
+            />{/await}{/if}</span
+      >{/if}
+    <span data-zephium-tab-label class="tab-label" class:sr-only={home}>{tab.title}</span>
   </button>
+  {@render trailing?.()}
   {#if tab.audio}
     <AudioControl
       audio={tab.audio}
@@ -232,6 +257,20 @@
     white-space: nowrap;
     mask-image: var(--mask-fade-end);
     transition: margin-inline-end var(--motion-fast) var(--ease-out);
+  }
+
+  .icon {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+
+  .home-mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
   }
 
   .tab-label:dir(rtl) {

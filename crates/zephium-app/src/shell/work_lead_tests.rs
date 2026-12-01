@@ -4242,3 +4242,139 @@ async fn a_failed_browser_catalog_keeps_stock_in_the_leads_fallback_detail_read(
     assert_eq!(pick.price.as_ref().unwrap().display, "14.99 PLN");
     assert_eq!(pick.facts[0].value, "InStock");
 }
+
+#[tokio::test]
+async fn vault_refusals_fail_the_lead_turn_before_outbound_work_or_charge() {
+    use crate::work_models::InjectedCredential;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use zephium_agentic::lead::{keys, LeadClient, LeadCredential, LeadSecret, LeadTarget};
+
+    struct Vault {
+        failure: keys::LeadKeyError,
+        block: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        reads: AtomicUsize,
+        accepted: AtomicUsize,
+    }
+
+    impl keys::KeyVault for Vault {
+        fn load(&self, _: WorkModelProvider) -> Result<Arc<LeadSecret>, keys::LeadKeyError> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) != 0 {
+                return Ok(Arc::new(LeadSecret::new("replacement".into()).unwrap()));
+            }
+            if let Some(block) = self.block.lock().unwrap().take() {
+                block.recv().unwrap();
+                return Ok(Arc::new(LeadSecret::new("expired".into()).unwrap()));
+            }
+            Err(self.failure)
+        }
+
+        fn remember(&self, _: WorkModelProvider, _: Arc<LeadSecret>) {
+            self.accepted.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn store(&self, _: WorkModelProvider, _: LeadSecret) -> Result<(), keys::LeadKeyError> {
+            unreachable!()
+        }
+
+        fn clear(&self, _: WorkModelProvider) -> Result<(), keys::LeadKeyError> {
+            unreachable!()
+        }
+
+        fn present(&self, _: WorkModelProvider) -> Result<bool, keys::LeadKeyError> {
+            Ok(true)
+        }
+    }
+
+    for (failure, blocked) in [
+        (keys::LeadKeyError::Inaccessible, false),
+        (keys::LeadKeyError::Invalid, false),
+        (keys::LeadKeyError::AwaitingApproval, true),
+    ] {
+        let (release, wait) = std::sync::mpsc::channel();
+        let vault = Arc::new(Vault {
+            failure,
+            block: Mutex::new(blocked.then_some(wait)),
+            reads: AtomicUsize::new(0),
+            accepted: AtomicUsize::new(0),
+        });
+        let provider = WorkModelProvider::OpenAi;
+        let credential = Arc::new(InjectedCredential {
+            vault: vault.clone(),
+            provider,
+            mutations: tokio::sync::Mutex::new(()),
+        });
+        let client = Arc::new(LeadClient::new(
+            LeadTarget::direct(provider).unwrap(),
+            credential.clone(),
+            None,
+        ));
+        let store = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
+        let (mut shell, queue, handle, profile) = fixture(store);
+        let create = handle
+            .work_document(WorkIntent::Create {
+                objective: "Summarize this request".into(),
+            })
+            .unwrap();
+        let work = create.work_id().unwrap();
+        drive(&mut shell, &queue, create).await.unwrap();
+        let service = WorkLeadService::new(handle);
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            (if blocked {
+                keys::KEY_READ_TIMEOUT
+            } else {
+                Duration::ZERO
+            }) + Duration::from_secs(3),
+            drive(
+                &mut shell,
+                &queue,
+                service.run(
+                    profile,
+                    command(work, WorkRevision::INITIAL),
+                    None,
+                    WorkLeadModels {
+                        lead: model(client.clone()),
+                        page: model(client.clone()),
+                        light: model(client),
+                    },
+                    &Search,
+                    |_, _| async { panic!("a refused turn cannot browse") },
+                    |_| {},
+                ),
+            ),
+        )
+        .await
+        .expect("vault refusal settled within the deadline allowance")
+        .unwrap();
+
+        let execution = &result.executions[0];
+        assert_eq!(execution.attempts[0].status, WorkAttemptStatus::Failed);
+        let turns: Vec<_> = execution
+            .steps
+            .iter()
+            .filter(|step| matches!(step.kind, WorkStepKindV1::Turn))
+            .collect();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].status, WorkStepStatus::Failed);
+        assert_eq!(turns[0].model_fault, Some(WorkModelFaultV1::MissingKey));
+        assert_eq!(turns[0].usage, Some(WorkUsage::default()));
+        let usage = execution.attempts[0].usage.unwrap();
+        assert_eq!((usage.model_tokens, usage.cost_micro_usd), (0, 0));
+        assert_eq!(vault.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(vault.accepted.load(Ordering::SeqCst), 0);
+        if blocked {
+            assert!(started.elapsed() >= keys::KEY_READ_TIMEOUT);
+            let queued = keys::read_before(
+                tokio::time::Instant::now() + Duration::from_millis(20),
+                || panic!("the earlier native read still owns the slot"),
+            )
+            .await;
+            assert_eq!(queued, Err(keys::LeadKeyError::AwaitingApproval));
+            release.send(()).unwrap();
+            assert!(credential.secret().await.is_ok());
+            assert_eq!(vault.reads.load(Ordering::SeqCst), 2);
+            assert_eq!(vault.accepted.load(Ordering::SeqCst), 1);
+        }
+    }
+}

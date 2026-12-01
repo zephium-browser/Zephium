@@ -1,0 +1,626 @@
+use crate::{bounds::*, protocol::*, *};
+use serde_json::{json, Value as V};
+
+pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Failure> {
+    match mode.0.as_str() {
+        "ask" => Ok(("on-request", "workspace-write")),
+        "read_only" | "read-only" => Ok(("on-request", "read-only")),
+        "full_access" | "full-access" => Ok(("never", "danger-full-access")),
+        _ => Err(Failure::Protocol),
+    }
+}
+pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
+    let mut args = vec![];
+    if let Some(m) = &spec.mcp {
+        let fields = [
+            ("command", toml::Value::try_from(&m.program)),
+            ("args", toml::Value::try_from(&m.args)),
+            (
+                "env",
+                toml::Value::try_from(
+                    m.env
+                        .iter()
+                        .cloned()
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                ),
+            ),
+        ];
+        for (key, value) in fields {
+            args.extend([
+                "-c".into(),
+                format!(
+                    "mcp_servers.zephium.{key}={}",
+                    value.map_err(|_| Failure::Protocol)?
+                ),
+            ]);
+        }
+    }
+    args.extend([
+        "-c".into(),
+        "sandbox_workspace_write.network_access=false".into(),
+        "app-server".into(),
+    ]);
+    Ok(args)
+}
+pub(crate) async fn initialize(link: &mut Link, backlog: &mut Vec<V>) -> Result<(), Failure> {
+    link.call("initialize",json!({"clientInfo":{"name":"zephium","title":"Zephium","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}),backlog).await?;
+    link.write(&json!({"jsonrpc":"2.0","method":"initialized"}))
+        .await
+}
+pub(crate) async fn start(
+    d: &mut Driver,
+    link: &mut Link,
+    spec: &StartSpec,
+    load_history: bool,
+    resuming: impl std::future::Future<Output = Result<(), Failure>>,
+) -> Result<(), Failure> {
+    initialize(link, &mut d.backlog).await?;
+    let account = link
+        .call(
+            "account/read",
+            json!({"refreshToken":false}),
+            &mut d.backlog,
+        )
+        .await?;
+    if account["account"].is_null() && account["requiresOpenaiAuth"] == true {
+        return Err(Failure::SignedOut);
+    }
+    let list = link
+        .call("model/list", json!({"limit":100}), &mut d.backlog)
+        .await?;
+    let (approval, sandbox) = policy(&spec.mode)?;
+    let mut params =
+        json!({"cwd":spec.folder,"approvalPolicy":approval,"sandbox":sandbox,"model":spec.model});
+    let method = match &spec.launch {
+        Launch::New { .. } => "thread/start",
+        Launch::Continue(id) => {
+            params["threadId"] = json!(id);
+            "thread/resume"
+        }
+        Launch::Fork(id) => {
+            params["threadId"] = json!(id);
+            "thread/fork"
+        }
+    };
+    if !matches!(spec.launch, Launch::New { .. }) {
+        params["excludeTurns"] = json!(true);
+        resuming.await?
+    }
+    let result = link.call(method, params, &mut d.backlog).await?;
+    d.native = NativeId(ident(&result["thread"]["id"])?);
+    if load_history && !matches!(spec.launch, Launch::New { .. }) {
+        d.history = history(link, &d.native, &mut d.backlog, ITEMS, true).await?;
+    }
+    d.model = result["model"]
+        .as_str()
+        .map(|s| cap(s, 512))
+        .or_else(|| spec.model.clone());
+    let models: Vec<_> = arr(&list["data"]).take(100).collect();
+    let selected = models
+        .iter()
+        .find(|m| m["model"].as_str() == d.model.as_deref())
+        .or_else(|| models.iter().find(|m| m["isDefault"] == true));
+    d.caps = Capabilities {
+        steer: true,
+        fork: true,
+        images: selected.is_none_or(|m| arr(&m["inputModalities"]).any(|v| v == "image")),
+        resume_after_restart: true,
+        modes: vec![
+            mode("ask", "Ask"),
+            mode("read_only", "Read only"),
+            mode("full_access", "Full access"),
+        ],
+        efforts: selected
+            .into_iter()
+            .flat_map(|m| arr(&m["supportedReasoningEfforts"]))
+            .take(16)
+            .filter_map(|e| e["reasoningEffort"].as_str().map(|s| cap(s, 64)))
+            .collect(),
+        models: models
+            .into_iter()
+            .map(|m| ModelChoice {
+                id: cap(s(m, "model"), 512),
+                label: cap(s(m, "displayName"), 512),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    Ok(())
+}
+pub(crate) async fn history(
+    link: &mut Link,
+    native: &NativeId,
+    backlog: &mut Vec<V>,
+    limit: usize,
+    latest: bool,
+) -> Result<Vec<Item>, Failure> {
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    let mut params =
+        json!({"threadId":native,"limit":1,"sortDirection":if latest {"desc"} else {"asc"}});
+    while items.len() < limit {
+        // One item per page keeps unrelated large outputs out of the same protocol line.
+        let page = link
+            .call("thread/items/list", params.clone(), backlog)
+            .await?;
+        let rows = page["data"].as_array().ok_or(Failure::Protocol)?;
+        if rows.len() > 1 {
+            return Err(Failure::Protocol);
+        }
+        let Some(row) = rows.first() else { break };
+        let value = &row["item"];
+        let item = Item {
+            id: ItemId(ident(&value["id"])?),
+            turn: TurnId(ident(&row["turnId"])?),
+            seq: items.len() as u64 + 1,
+            rev: 1,
+            status: match s(value, "status") {
+                "failed" => ItemStatus::Failed,
+                "declined" => ItemStatus::Declined,
+                "inProgress" => ItemStatus::Interrupted,
+                _ => ItemStatus::Done,
+            },
+            body: body(value),
+        };
+        bytes += serde_json::to_vec(&item)
+            .map_err(|_| Failure::Protocol)?
+            .len();
+        if bytes > HISTORY {
+            break;
+        }
+        items.push(item);
+        if page["nextCursor"].is_null() {
+            break;
+        }
+        let cursor = page["nextCursor"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.len() <= 4096)
+            .ok_or(Failure::Protocol)?;
+        if params["cursor"] == cursor {
+            return Err(Failure::Protocol);
+        }
+        params["cursor"] = json!(cursor);
+    }
+    if latest {
+        items.reverse()
+    }
+    Ok(items)
+}
+pub(crate) fn body(v: &V) -> ItemBody {
+    match s(v, "type") {
+        "userMessage" => ItemBody::User {
+            text: cap(
+                &arr(&v["content"])
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                TEXT,
+            ),
+            attachments: vec![],
+            handoff: None,
+        },
+        "agentMessage" => ItemBody::Agent {
+            markdown: field(&v["text"], TEXT),
+        },
+        "reasoning" => ItemBody::Reasoning {
+            summary: cap(
+                &arr(&v["summary"])
+                    .filter_map(V::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                TEXT,
+            ),
+        },
+        "commandExecution" => ItemBody::Command {
+            command: field(&v["command"], TEXT),
+            cwd: field(&v["cwd"], 4096),
+            output_tail: tail(s(v, "aggregatedOutput"), TEXT),
+            exit_code: v["exitCode"].as_i64().and_then(|n| n.try_into().ok()),
+            duration_ms: v["durationMs"].as_u64(),
+        },
+        "fileChange" => ItemBody::FileChange {
+            files: arr(&v["changes"])
+                .take(FILES)
+                .map(|f| {
+                    let from = s(f, "path");
+                    let dest = f["kind"]["move_path"].as_str();
+                    let kind = match s(&f["kind"], "type") {
+                        "add" => FileChangeKind::Add,
+                        "delete" => FileChangeKind::Delete,
+                        _ => dest.map_or(FileChangeKind::Update, |_| FileChangeKind::Move {
+                            from: cap(from, 4096),
+                        }),
+                    };
+                    file(dest.unwrap_or(from), kind, field(&f["diff"], TEXT))
+                })
+                .collect(),
+        },
+        "mcpToolCall" | "dynamicToolCall" => ItemBody::Tool {
+            server: v["server"].as_str().map(|s| cap(s, 256)),
+            name: field(&v["tool"], 256),
+            input: field(&v["arguments"], TOOL_INPUT),
+            result: field(
+                v.get("result")
+                    .or_else(|| v.get("contentItems"))
+                    .unwrap_or(&v["error"]),
+                TOOL_RESULT,
+            ),
+            error: !v["error"].is_null() || v["success"] == false,
+        },
+        "webSearch" => ItemBody::Search {
+            query: field(&v["query"], TOOL_INPUT),
+        },
+        "plan" => ItemBody::Plan {
+            entries: vec![PlanEntry {
+                text: field(&v["text"], TEXT),
+                status: PlanStatus::Pending,
+            }],
+        },
+        "collabToolCall" | "collabAgentToolCall" | "subAgentActivity" => ItemBody::Subagent {
+            label: field(v.get("tool").unwrap_or(&v["agentPath"]), 512),
+            parent: None,
+        },
+        other => ItemBody::Notice {
+            level: Level::Info,
+            text: cap(other, 128),
+        },
+    }
+}
+pub(crate) async fn receive(
+    d: &mut Driver,
+    link: &mut Link,
+    v: &V,
+) -> Result<Vec<SessionEvent>, Failure> {
+    let method = s(v, "method");
+    let p = &v["params"];
+    if p.get("threadId").is_some() && p["threadId"] != d.native.0 {
+        return Ok(vec![]);
+    }
+    if v.get("id").is_some() && !method.is_empty() {
+        return request(d, link, v, method, p).await;
+    }
+    let event = match method {
+        "turn/started" => {
+            let ev = d.begin(TurnId(ident(&p["turn"]["id"])?));
+            if d.held_interrupt {
+                d.held_interrupt = false;
+                d.interrupt(link).await?
+            }
+            ev
+        }
+        "turn/completed" => {
+            return Ok(d.end(match s(&p["turn"], "status") {
+                "completed" => TurnOutcome::Completed,
+                "interrupted" => TurnOutcome::Interrupted,
+                _ => TurnOutcome::Failed(failure(&p["turn"]["error"])),
+            }))
+        }
+        "item/started" | "item/completed" => {
+            let i = &p["item"];
+            let status = if method == "item/started" {
+                ItemStatus::Running
+            } else {
+                match s(i, "status") {
+                    "failed" => ItemStatus::Failed,
+                    "declined" => ItemStatus::Declined,
+                    _ => ItemStatus::Done,
+                }
+            };
+            let id = ItemId(ident(&i["id"])?);
+            d.scoped_edits.remove(&id);
+            if method == "item/started" && i["type"] == "fileChange" {
+                track_edit(d, &id, p, &i["changes"])?;
+            }
+            let mut normalized = body(i);
+            if s(i, "type") == "userMessage" {
+                if let Some(input) = d.user_inputs.get(s(i, "clientId")) {
+                    normalized = ItemBody::User {
+                        text: input.text.clone(),
+                        attachments: input.attachments.clone(),
+                        handoff: input.handoff.clone(),
+                    };
+                }
+                if method == "item/completed" {
+                    d.user_inputs.remove(s(i, "clientId"));
+                }
+            }
+            d.item(id, normalized, status)
+        }
+        "item/fileChange/patchUpdated" => {
+            let id = ItemId(ident(&p["itemId"])?);
+            d.scoped_edits.remove(&id);
+            track_edit(d, &id, p, &p["changes"])?;
+            d.item(
+                id,
+                body(&json!({"type":"fileChange","changes":p["changes"]})),
+                ItemStatus::Running,
+            )
+        }
+        "item/agentMessage/delta"
+        | "item/reasoning/summaryTextDelta"
+        | "item/commandExecution/outputDelta"
+        | "item/plan/delta" => SessionEvent::Delta {
+            item: ItemId(ident(&p["itemId"])?),
+            append: if method == "item/commandExecution/outputDelta" {
+                tail(s(p, "delta"), TEXT)
+            } else {
+                field(&p["delta"], TEXT)
+            },
+        },
+        "turn/plan/updated" => d.item(
+            ItemId(format!("plan-{}", ident(&p["turnId"])?)),
+            plan(&p["plan"], "step"),
+            ItemStatus::Done,
+        ),
+        "turn/diff/updated" => SessionEvent::TurnDiff {
+            turn: TurnId(ident(&p["turnId"])?),
+            diff: field(&p["diff"], TURN_DIFF),
+        },
+        "thread/tokenUsage/updated" => {
+            let u = &p["tokenUsage"];
+            usage(
+                u["total"]["inputTokens"].as_u64().unwrap_or(0),
+                u["total"]["outputTokens"].as_u64().unwrap_or(0),
+                u["modelContextWindow"].as_u64(),
+                None,
+            )
+        }
+        "error" => {
+            if p["willRetry"] == true {
+                d.item(
+                    ItemId(ulid::Ulid::new().to_string()),
+                    ItemBody::Notice {
+                        level: Level::Warning,
+                        text: field(&p["error"]["message"], 2048),
+                    },
+                    ItemStatus::Done,
+                )
+            } else {
+                return Ok(d.end(TurnOutcome::Failed(failure(&p["error"]))));
+            }
+        }
+        "serverRequest/resolved" => {
+            let wire = &p["requestId"];
+            let id = d
+                .requests
+                .iter()
+                .find(|(_, r)| &r.wire_id == wire)
+                .map(|(k, _)| k.clone());
+            if let Some(id) = id {
+                d.requests.remove(&id);
+                SessionEvent::RequestSettled {
+                    id,
+                    outcome: RequestOutcome::Cancelled,
+                }
+            } else {
+                return Ok(vec![]);
+            }
+        }
+        _ => {
+            d.unknown += 1;
+            return Ok(vec![]);
+        }
+    };
+    Ok(vec![event])
+}
+fn failure(e: &V) -> Failure {
+    match e["codexErrorInfo"].as_str() {
+        Some("usageLimitExceeded") => Failure::UsageLimit { resets_at: None },
+        Some("unauthorized") => Failure::SignedOut,
+        _ => Failure::Protocol,
+    }
+}
+fn decision(v: &V) -> Option<RequestOption> {
+    Some(match v.as_str() {
+        Some("accept") => option("accept", "Allow once", OptionKind::AllowOnce),
+        Some("acceptForSession") => option(
+            "acceptForSession",
+            "Allow for session",
+            OptionKind::AllowSession,
+        ),
+        Some("decline") => option("decline", "Decline", OptionKind::Deny),
+        Some("cancel") => option("cancel", "Cancel", OptionKind::Cancel),
+        _ if v.get("acceptWithExecpolicyAmendment").is_some() => option(
+            "acceptWithExecpolicyAmendment",
+            "Always allow this command",
+            OptionKind::AllowAlways,
+        ),
+        _ => return None,
+    })
+}
+fn scope_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+}
+fn track_edit(d: &mut Driver, id: &ItemId, p: &V, changes: &V) -> Result<(), Failure> {
+    let Some(changes) = changes.as_array() else {
+        return Ok(());
+    };
+    if p["threadId"] == d.native.0
+        && d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
+        && !changes.is_empty()
+        && changes.len() <= FILES
+        && changes.iter().all(|f| {
+            f["diff"].is_string()
+                && scope_path(s(f, "path"))
+                && matches!(s(&f["kind"], "type"), "add" | "update" | "delete")
+                && (f["kind"]["move_path"].is_null()
+                    || (f["kind"]["type"] == "update"
+                        && f["kind"]["move_path"].as_str().is_some_and(scope_path)))
+        })
+    {
+        if d.scoped_edits.len() >= ITEMS {
+            return Err(Failure::Overloaded);
+        }
+        d.scoped_edits.insert(id.clone());
+    }
+    Ok(())
+}
+pub(crate) fn scope_edit(request: &mut Request, d: &Driver, history: &crate::history::History) {
+    let RequestKind::Edit { files, diff, .. } = &mut request.kind else {
+        return;
+    };
+    let p = &d.requests[&request.id].params;
+    let changes = request
+        .item
+        .as_ref()
+        .filter(|id| d.scoped_edits.contains(id))
+        .and_then(|id| history.edit(id, p["turnId"].as_str()?));
+    if let Some(changes) = changes {
+        let mut patch = String::new();
+        for f in changes {
+            if let FileChangeKind::Move { from } = &f.kind {
+                files.push(from.clone())
+            }
+            files.push(f.path.clone());
+            if patch.len() < TEXT {
+                patch.push_str(&f.diff);
+                patch.push('\n');
+            }
+        }
+        *diff = Some(cap(&patch, TEXT));
+    }
+    if files.is_empty()
+        || !(p["grantRoot"].is_null() || p["grantRoot"].as_str().is_some_and(scope_path))
+        || p["threadId"] != d.native.0
+        || !d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
+    {
+        request
+            .options
+            .retain(|o| matches!(o.kind, OptionKind::Deny | OptionKind::Cancel));
+    }
+}
+async fn request(
+    d: &mut Driver,
+    link: &mut Link,
+    v: &V,
+    method: &str,
+    p: &V,
+) -> Result<Vec<SessionEvent>, Failure> {
+    let item = p.get("itemId").map(ident).transpose()?.map(ItemId);
+    let reason = p["reason"].as_str().map(|s| cap(s, 2048));
+    let default_options = || {
+        ["accept", "acceptForSession", "decline", "cancel"]
+            .iter()
+            .filter_map(|s| decision(&json!(s)))
+            .collect::<Vec<_>>()
+    };
+    let (kind, opts) = match method {
+        "item/commandExecution/requestApproval" => {
+            let opts = if let Some(choices) = p["availableDecisions"].as_array() {
+                choices.iter().filter_map(decision).collect()
+            } else {
+                let mut opts = default_options();
+                if p["proposedExecpolicyAmendment"].is_array() {
+                    opts.push(option(
+                        "acceptWithExecpolicyAmendment",
+                        "Always allow this command",
+                        OptionKind::AllowAlways,
+                    ))
+                }
+                opts
+            };
+            (
+                RequestKind::Command {
+                    command: field(&p["command"], TEXT),
+                    cwd: field(&p["cwd"], 4096),
+                    reason,
+                },
+                opts,
+            )
+        }
+        "item/fileChange/requestApproval" => {
+            let root = p["grantRoot"].as_str().filter(|s| scope_path(s));
+            let reason = match (root, reason) {
+                (Some(root), Some(text)) => Some(format!("grantRoot = {root}\n{text}")),
+                (Some(root), None) => Some(format!("grantRoot = {root}")),
+                (_, reason) => reason,
+            };
+            (
+                RequestKind::Edit {
+                    files: vec![],
+                    diff: None,
+                    reason,
+                },
+                default_options(),
+            )
+        }
+        "item/permissions/requestApproval" => (
+            RequestKind::Permission {
+                summary: field(&p["permissions"], TOOL_INPUT),
+            },
+            vec![
+                option("turn", "Allow for turn", OptionKind::AllowOnce),
+                option("session", "Allow for session", OptionKind::AllowSession),
+                option("decline", "Decline", OptionKind::Deny),
+            ],
+        ),
+        "item/tool/requestUserInput" | "tool/requestUserInput" => (
+            RequestKind::Question {
+                questions: questions(&p["questions"], false)?,
+            },
+            vec![],
+        ),
+        "mcpServer/elicitation/request" => {
+            if p["mode"] == "form" || p.get("requestedSchema").is_some() {
+                link.write(&json!({"jsonrpc":"2.0","id":v["id"],"result":{"action":"decline"}}))
+                    .await?;
+                return Ok(vec![]);
+            }
+            (
+                RequestKind::Elicitation {
+                    message: field(&p["message"], 2048),
+                },
+                vec![
+                    option("accept", "Accept", OptionKind::AllowOnce),
+                    option("decline", "Decline", OptionKind::Deny),
+                ],
+            )
+        }
+        _ => {
+            d.unknown += 1;
+            link.write(&json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Unsupported method"}})).await?;
+            return Ok(vec![]);
+        }
+    };
+    d.request(&v["id"], p, kind, opts, item)
+}
+pub(crate) fn answer(p: &Pending, a: &Answer) -> Result<V, Failure> {
+    if !valid_answer(&p.request, a) {
+        return Err(Failure::Protocol);
+    }
+    let choice = if let Answer::Option(s) = a {
+        s
+    } else {
+        "cancel"
+    };
+    let result = match &p.request.kind {
+        RequestKind::Permission { .. } => {
+            if choice == "turn" || choice == "session" {
+                json!({"permissions":p.params["permissions"],"scope":choice})
+            } else {
+                json!({"permissions":{}})
+            }
+        }
+        RequestKind::Elicitation { .. } => {
+            json!({"action":if choice=="accept"{"accept"}else{"decline"}})
+        }
+        RequestKind::Question { questions } => {
+            let mut map = serde_json::Map::new();
+            if let Answer::Answers(rows) = a {
+                for (q, row) in questions.iter().zip(rows) {
+                    map.insert(q.id.clone(), json!({"answers":row}));
+                }
+            }
+            json!({"answers":map})
+        }
+        _ => {
+            let value = if choice == "acceptWithExecpolicyAmendment" {
+                arr(&p.params["availableDecisions"]).find(|v|v.get(choice).is_some()).cloned().unwrap_or_else(||json!({"acceptWithExecpolicyAmendment":{"execpolicy_amendment":p.params["proposedExecpolicyAmendment"]}}))
+            } else {
+                json!(choice)
+            };
+            json!({"decision":value})
+        }
+    };
+    Ok(json!({"jsonrpc":"2.0","id":p.wire_id,"result":result}))
+}

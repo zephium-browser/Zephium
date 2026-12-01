@@ -4,6 +4,8 @@ pub const MAX_REDIRECTS: u8 = 3;
 pub const MAX_LOCATION_BYTES: usize = 4096;
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;
+/// Most decoded bytes a raster read returns, whatever its caller asks.
+pub const MAX_RASTER_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_WIRE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CONCURRENT_READS: usize = 16;
 pub const MAX_READS_PER_HOST: usize = 4;

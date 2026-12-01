@@ -26,9 +26,12 @@
     awake,
     loadMenu,
     size = 18,
+    chip = false,
     onpick,
     onsettings,
   }: {
+    /** Named beside its mark: the engine's own place on the field's strip. */
+    chip?: boolean;
     /** Opens where the shortcuts are kept, when the page offers it. */
     onsettings?: () => void;
     /** The menu, loaded by whoever composes the page, so its machinery stays
@@ -158,6 +161,7 @@
       </span>
     {/key}
   </span>
+  {#if chip && shown}<span class="name">{shown.name}</span>{/if}
   {#if shown}<span
       class="chevron"
       transition:slide={{ axis: "x", duration: reducedMotion() ? 0 : 180 }}
@@ -170,7 +174,7 @@
     <MenuView
       label={m.search_menu_label()}
       {entries}
-      triggerClass="engine"
+      triggerClass={chip ? "engine engine-chip" : "engine"}
       contentClass="engine-menu"
       returnFocus={() => false}
       onselect={select}
@@ -180,7 +184,7 @@
   {:else}
     <button
       type="button"
-      class="engine"
+      class={chip ? "engine engine-chip" : "engine"}
       aria-label={m.search_menu_label()}
       aria-haspopup={loadMenu ? "menu" : undefined}
       onpointerenter={() => load()}
@@ -218,8 +222,26 @@
     outline-offset: 0;
   }
 
+  :global(.engine.engine-chip) {
+    gap: 7px;
+    block-size: 28px;
+    margin-inline: 0;
+    padding-inline: 8px 6px;
+    border-radius: var(--radius-control-compact);
+    color: var(--color-label-secondary);
+  }
+
   .host {
     display: contents;
+  }
+
+  .name {
+    overflow: hidden;
+    max-inline-size: 140px;
+    font-size: var(--text-label);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .stack {

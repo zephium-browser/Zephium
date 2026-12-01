@@ -52,6 +52,7 @@ pub const KEYS: &[&str] = &[
     "performance.memory",
     "performance.exceptions",
     "updates.auto-check",
+    "notice.desk-intro",
     "notice.seen-version",
     "notice.security-dismissed",
     "ui.theme",
@@ -70,6 +71,7 @@ pub const KEYS: &[&str] = &[
     "work.favourite-models",
     "zoom.default",
     "privacy.smartscreen",
+    "home.mode",
 ];
 
 /// SmartScreen ships on. Only an explicit persisted false disables the
@@ -221,7 +223,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
             value,
             "auto" | "liquid_glass" | "vibrancy" | "acrylic" | "mica" | "mica_alt" | "none"
         ),
-        "ui.newtab-background" => matches!(value, "sky" | "image"),
+        "ui.newtab-background" => matches!(value, "sky" | "image" | "plain"),
         // An admitted local blob, never a URL or a filesystem path. The media
         // protocol resolves it only inside the current profile's store.
         "ui.newtab-image" => {
@@ -275,6 +277,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         "network.proxy-address" => value.is_empty() || crate::proxy::parse_address(value).is_some(),
         "tabs.home" => value.is_empty() || home_page(value).is_some(),
         "tabs.new-page" => value.is_empty() || new_tab_page(value).is_some(),
+        "home.mode" => crate::home::HomeMode::from_setting(value).is_some(),
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.
         "onboarding" => matches!(value, "pending" | "done"),
@@ -314,6 +317,7 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
             value == percent.to_string() && crate::zoom::DEFAULTS.contains(&percent)
         }),
         // The Zephium version a notice was last acknowledged at.
+        "notice.desk-intro" => value == "done",
         "notice.seen-version" | "notice.security-dismissed" => {
             !value.is_empty()
                 && value.len() <= 64
@@ -354,6 +358,16 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_native_can_mark_desk_intro_pending() {
+        let key = "notice.desk-intro";
+        assert!(KEYS.contains(&key));
+        assert!(value_allowed(key, "done"));
+        for value in ["pending", "", "unknown"] {
+            assert!(!value_allowed(key, value));
+        }
+    }
+
     use super::*;
     #[test]
     fn newtab_customization_accepts_only_local_images_and_closed_choices() {
@@ -368,10 +382,12 @@ mod tests {
             assert!(value_allowed(key, "false"));
             assert!(!value_allowed(key, "1"));
         }
-        for value in ["sky", "image"] {
+        for value in ["sky", "image", "plain"] {
             assert!(value_allowed("ui.newtab-background", value));
         }
-        assert!(!value_allowed("ui.newtab-background", "gradient"));
+        for value in ["gradient", "Plain", ""] {
+            assert!(!value_allowed("ui.newtab-background", value));
+        }
         assert!(KEYS.contains(&"ui.newtab-background"));
         assert!(KEYS.contains(&"ui.newtab-image"));
         assert!(value_allowed("ui.newtab-image", ""));
@@ -387,6 +403,16 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(!value_allowed("ui.newtab-image", value));
+        }
+    }
+
+    #[test]
+    fn home_mode_is_one_of_two_closed_choices() {
+        assert!(KEYS.contains(&"home.mode"));
+        assert!(value_allowed("home.mode", "home"));
+        assert!(value_allowed("home.mode", "classic"));
+        for refused in ["", "Home", "new-tab", "home "] {
+            assert!(!value_allowed("home.mode", refused));
         }
     }
 

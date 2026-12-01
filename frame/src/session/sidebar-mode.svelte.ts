@@ -2,8 +2,8 @@ import { commands } from "$shared/ipc/bindings";
 import { settle } from "$domain/operations";
 import { observe } from "$shared/lib/observe";
 
-/** Compact is the rail that Work, Tasks and tools put the column into; the
- *  shape a person picks is expanded or hidden. */
+/** The three widths a person picks from: full, icons only, hidden. Work and
+ *  tools also hold the column at icons only while they are shown. */
 export type SidebarMode = "default" | "compact" | "hidden";
 
 /** What the toggle puts the column into. */
@@ -15,9 +15,9 @@ export const MIN_EXPANDED_WIDTH = 180;
 export const MAX_EXPANDED_WIDTH = 460;
 
 /**
- * Dragging the handle below this snaps to the rail, and dragging back out of
- * the rail snaps to the minimum expanded width. Nothing settles in the gap,
- * so the sidebar is always in one of its two designed shapes.
+ * Dragging the handle below this snaps to icons only, and dragging back out
+ * of it snaps to the minimum expanded width. Nothing settles in the gap, so
+ * the column is always one of its designed widths. Hiding is the toggle's.
  */
 export const SNAP_THRESHOLD = 140;
 
@@ -26,6 +26,8 @@ const WIDTH_SETTING = "sidebar.width";
 
 let mode = $state.raw<SidebarMode>("default");
 let desiredMode: SidebarMode = "default";
+/** The width the toggle brings the column back to: the last one shown. */
+let shownMode: Exclude<SidebarMode, "hidden"> = "default";
 let expandedWidth = $state.raw(240);
 let drag = $state.raw<{ mode: SidebarMode; expanded: number } | null>(null);
 let resizeSettlement = $state(0);
@@ -116,9 +118,8 @@ async function persistWidth(value: number, revision: number) {
 
 /** Resolves a raw drag width to whichever designed shape it lands in. */
 export function resolveDragWidth(value: number): { mode: SidebarMode; expanded: number } {
-  if (!Number.isFinite(value) || value < SNAP_THRESHOLD) {
-    return { mode: PUT_AWAY, expanded: expandedWidth };
-  }
+  if (!Number.isFinite(value)) return { mode: PUT_AWAY, expanded: expandedWidth };
+  if (value < SNAP_THRESHOLD) return { mode: "compact", expanded: expandedWidth };
   return { mode: "default", expanded: clampExpanded(value) };
 }
 
@@ -155,6 +156,7 @@ export function applyDragWidth(value: number) {
   mode = next.mode;
   if (next.mode === "default") rememberWidth(next.expanded);
   desiredMode = mode;
+  remember(mode);
   publish(modeChanged);
   if (modeChanged) save(mode);
 }
@@ -192,15 +194,10 @@ export function adoptResizeWidth(value: number, revision = resizeRevision) {
   }
   // A fast drag overshoots the bounds; it lands on the nearest one.
   const next = resolveDragWidth(Math.max(COMPACT_WIDTH, Math.min(MAX_EXPANDED_WIDTH, value)));
-  if (next.mode === "hidden") {
-    expandedWidth = next.expanded;
-    resizeSettlement++;
-    setMode("hidden");
-    return;
-  }
   const changed = next.mode !== mode;
   mode = next.mode;
   desiredMode = mode;
+  remember(mode);
   rememberWidth(next.expanded);
   resizeSettlement++;
   if (changed) save(mode);
@@ -241,12 +238,13 @@ function save(next: SidebarMode) {
   void commands.settingSet(MODE_SETTING, next);
 }
 
-/** The rail was once a shape a person picked; it is the hidden one now. */
-const chosen = (stored: SidebarMode): SidebarMode => (stored === "compact" ? PUT_AWAY : stored);
+const remember = (next: SidebarMode) => {
+  if (next !== "hidden") shownMode = next;
+};
 
 /** A stored preference reached this column: from here, or from elsewhere. */
 export function adoptMode(stored: SidebarMode) {
-  const next = chosen(stored);
+  const next = stored;
   if (saving) {
     if (next === saving.mode) {
       clearTimeout(saving.timer);
@@ -258,6 +256,7 @@ export function adoptMode(stored: SidebarMode) {
   if (next === mode) return;
   mode = next;
   desiredMode = next;
+  remember(next);
   publish();
 }
 
@@ -266,6 +265,7 @@ export function setMode(next: SidebarMode) {
   if (next === mode) return;
   mode = next;
   desiredMode = next;
+  remember(next);
   publish(true);
   save(next);
 }
@@ -298,9 +298,10 @@ export function expandBriefly({ fullColumn = false }: { fullColumn?: boolean } =
   };
 }
 
+/** Hides the column, or brings it back at the width it was last shown at. */
 export function toggleMode() {
   cancelSidebarResize();
-  desiredMode = desiredMode === "default" ? PUT_AWAY : "default";
+  desiredMode = desiredMode === PUT_AWAY ? shownMode : PUT_AWAY;
   setMode(desiredMode);
 }
 
@@ -327,8 +328,9 @@ export async function init(): Promise<void> {
       persistedWidth = restored;
     }
     if (stored === "compact" || stored === "hidden") {
-      mode = chosen(stored);
+      mode = stored;
       desiredMode = mode;
+      remember(mode);
     }
   } catch {
     // A missing or unreadable preference is not a startup failure; the

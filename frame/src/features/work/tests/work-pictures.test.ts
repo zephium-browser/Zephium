@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { commands } from "$shared/ipc/bindings";
 
 const admit = vi.fn();
-vi.mock("$shared/ipc/bindings", () => ({ commands: { mediaAdmitRemote: admit } }));
+const describeLink = vi.fn<typeof commands.linkDescribe>();
+vi.mock("$shared/ipc/bindings", () => ({
+  commands: { mediaAdmitRemote: admit, linkDescribe: describeLink },
+}));
 vi.mock("../lib/subjects", () => ({
   subjectsOf: () => [{ name: "one" }, { name: "two" }],
   subjectImageCandidates: () => ["https://cdn.example.com/a.jpg"],
@@ -68,4 +72,58 @@ describe("PictureQueue", () => {
       relation: "uses",
     });
   });
+});
+
+it("describes a stage link once and leaves a link in another task untouched", async () => {
+  describeLink.mockResolvedValue({ status: "ok", data: true });
+  const snapshot = {
+    id: "desk",
+    elements: ["here", "elsewhere"].map((id) => ({
+      id,
+      area: id,
+      reference: { kind: "link", url: "https://example.com/" + id, title: id },
+    })),
+    relations: [],
+  };
+  const queue = new PictureQueue({
+    session: () => ({ profile: "profile", snapshot }) as never,
+    snapshot: () => ({ ...snapshot, elements: snapshot.elements.slice(0, 1) }) as never,
+    media: () => new Map(),
+    objectives: () => new Map(),
+    near: () => new Set(),
+  });
+  await queue.run();
+  await queue.run();
+  expect(describeLink).toHaveBeenCalledExactlyOnceWith("profile", "desk", "here");
+  queue.dispose();
+});
+
+it("continues after synchronous and asynchronous link preview failures without retrying", async () => {
+  describeLink
+    .mockReset()
+    .mockImplementationOnce(() => {
+      throw new Error("IPC unavailable");
+    })
+    .mockRejectedValueOnce(new Error("Preview unavailable"))
+    .mockResolvedValue({ status: "ok", data: false });
+  const snapshot = {
+    id: "desk",
+    elements: ["throws", "rejects", "next"].map((id) => ({
+      id,
+      reference: { kind: "link", url: `https://example.com/${id}`, title: id },
+    })),
+  };
+  const queue = new PictureQueue({
+    session: () => ({ profile: "profile", snapshot }) as never,
+    media: () => new Map(),
+    objectives: () => new Map(),
+  });
+  await queue.run();
+  await queue.run();
+  expect(describeLink.mock.calls).toEqual([
+    ["profile", "desk", "throws"],
+    ["profile", "desk", "rejects"],
+    ["profile", "desk", "next"],
+  ]);
+  queue.dispose();
 });

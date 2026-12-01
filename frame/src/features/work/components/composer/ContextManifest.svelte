@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     WorkContextDisclosureV1,
     WorkContextPurpose,
@@ -15,11 +16,13 @@
     profile,
     selection,
     purpose,
+    opens = "up",
     onreview,
   }: {
     profile: string;
     selection: WorkContextSelectionV1;
     purpose: WorkContextPurpose;
+    opens?: "up" | "down";
     /** Whether the admitted selection needs the reviewed-plan route. */
     onreview?: (required: boolean) => void;
   } = $props();
@@ -29,20 +32,19 @@
     | { kind: "refused"; error: WorkFailureV1 | "transport" }
   >({ kind: "pending" });
   let open = $state(false);
-  let generation = 0;
-  const key = $derived(JSON.stringify([purpose, selection]));
+  const key = $derived(JSON.stringify([profile, purpose, selection]));
   $effect(() => {
     void key;
-    const request = ++generation;
-    const current = selection;
-    const currentPurpose = purpose;
+    const [owner, currentPurpose, current] = untrack(() => [profile, purpose, selection] as const);
+    const lifetime = new AbortController();
     preview = { kind: "pending" };
     void (async () => {
       const result = await observe(
-        Promise.resolve().then(() => commands.workContextPreview(profile, currentPurpose, current)),
+        Promise.resolve().then(() => commands.workContextPreview(owner, currentPurpose, current)),
         6000,
+        lifetime.signal,
       );
-      if (request !== generation) return;
+      if (lifetime.signal.aborted) return;
       if (result.state !== "received") {
         preview = { kind: "refused", error: "transport" };
         onreview?.(false);
@@ -55,6 +57,7 @@
           value.disclosure.items.some((item) => item.visibility === "private"),
       );
     })();
+    return () => lifetime.abort();
   });
   const requiresReview = $derived(
     preview.kind === "admitted" &&
@@ -109,7 +112,7 @@
       >{/if}
   </button>
   {#if open && preview.kind === "admitted"}
-    <div class="details">
+    <div class="details" data-opens={opens}>
       {#if requiresReview}<p class="note">{m.work_context_review_note()}</p>{/if}
       <ContextManifestList disclosure={preview.disclosure} compact />
     </div>
@@ -174,10 +177,8 @@
     font-size: 11.5px;
   }
 
-  /* Opened above the field, over the canvas: the bar never grows for it. */
   .details {
     position: absolute;
-    inset-block-end: calc(100% + 10px);
     inset-inline-start: 0;
     z-index: 10;
     inline-size: 320px;
@@ -187,5 +188,14 @@
     border-radius: var(--radius-row);
     background: var(--color-float);
     box-shadow: var(--shadow-menu);
+  }
+
+  .details[data-opens="up"] {
+    inset-block-end: calc(100% + 10px);
+  }
+
+  .details[data-opens="down"] {
+    inset-block-start: calc(100% + 10px);
+    inset-inline: auto 0;
   }
 </style>

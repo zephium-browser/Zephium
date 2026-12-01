@@ -15,6 +15,24 @@ pub const MAX_COMPOSER_DRAFT_BYTES: usize = 256 * 1024;
 pub const MAX_COMPOSER_DRAFTS_PER_PROFILE: usize = 64;
 pub const MAX_COMPOSER_DRAFT_PROFILE_BYTES: usize = 4 * 1024 * 1024;
 
+pub fn normalize_environment_title(title: &str) -> Result<&str, WorkError> {
+    if title.len() > MAX_ENVIRONMENT_TITLE_BYTES {
+        return Err(WorkError::Capacity);
+    }
+    if title.chars().all(|c| c.is_whitespace() || c.is_control()) {
+        return Ok("");
+    }
+    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+    Ok(title)
+}
+
+pub fn validate_environment_list_limit(limit: u16) -> Result<(), WorkError> {
+    if limit == 0 || usize::from(limit) > MAX_WORK_PAGE_SIZE {
+        return Err(WorkError::Invalid);
+    }
+    Ok(())
+}
+
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +55,15 @@ pub fn validate_composer_draft(text: &str) -> Result<(), WorkError> {
 pub const WORK_PLACEMENT_LEGACY: u8 = 0;
 pub const WORK_PLACEMENT_LANE: u8 = 2;
 pub const WORK_PLACEMENT_PIN: u8 = 3;
+pub const WORK_PLACEMENT_DESK_ABSOLUTE: u8 = 4;
+pub const MAX_WORK_COORDINATE: i32 = 1_000_000;
+pub const MIN_WORK_ELEMENT_WIDTH: u16 = 120;
+pub const MIN_WORK_ELEMENT_HEIGHT: u16 = 80;
+
+pub fn valid_work_coordinates(x: i32, y: i32) -> bool {
+    let range = -MAX_WORK_COORDINATE..=MAX_WORK_COORDINATE;
+    range.contains(&x) && range.contains(&y)
+}
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
@@ -92,6 +119,19 @@ pub enum WorkEnvironmentReference {
     Link {
         url: String,
         title: String,
+    },
+    /// A search asked on this desk, held in its own record.
+    Search {
+        #[serde(with = "super::desk::search_hex")]
+        #[cfg_attr(feature = "ipc-types", specta(type = String))]
+        search: crate::home::SearchId,
+    },
+    DeskPage {
+        page: DeskPageId,
+    },
+    DeskResource {
+        resource: ResourceId,
+        resource_kind: super::desk::DeskThingKind,
     },
 }
 
@@ -149,6 +189,8 @@ pub struct WorkEnvironmentElement {
 pub struct WorkArea {
     pub id: WorkAreaId,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<ResourceId>,
 }
 
 /// Integer canvas coordinates avoid non-finite or precision-dependent values.
@@ -165,6 +207,7 @@ pub struct WorkElementPlacement {
     /// 0: an absolute position from before lanes, which the canvas re-derives;
     /// 2: `x, y` are the card's offset from its lane-derived position.
     /// 3: the person pinned the block relative to its result's corner.
+    /// 4: an absolute position on the desk.
     #[serde(default, skip_serializing_if = "is_legacy_placement")]
     pub revision: u8,
 }
@@ -185,6 +228,14 @@ pub struct WorkAreaPlacement {
 }
 
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkStageFocus {
+    Area { area: WorkAreaId },
+    Element { element: WorkElementId },
+}
+
+#[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkEnvironmentView {
@@ -193,6 +244,8 @@ pub struct WorkEnvironmentView {
     pub y: i32,
     pub zoom_milli: u16,
     pub placements: Vec<WorkElementPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<WorkStageFocus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<WorkAreaPlacement>,
 }
@@ -204,6 +257,7 @@ impl Default for WorkEnvironmentView {
             y: 0,
             zoom_milli: 1000,
             placements: vec![],
+            focus: None,
             areas: vec![],
         }
     }
@@ -244,11 +298,7 @@ impl WorkEnvironmentView {
     }
     pub fn fault(&self) -> Option<WorkViewFault> {
         use WorkViewFault as F;
-        let coordinate = |x: i32, y: i32| {
-            let bound = -1_000_000..=1_000_000;
-            bound.contains(&x) && bound.contains(&y)
-        };
-        if !coordinate(self.x, self.y) {
+        if !valid_work_coordinates(self.x, self.y) {
             return Some(F::Coordinate);
         }
         if !(100..=4000).contains(&self.zoom_milli) {
@@ -264,15 +314,20 @@ impl WorkEnvironmentView {
             if !ids.insert(p.element) {
                 return Some(F::PlacementDuplicate);
             }
-            if !coordinate(p.x, p.y) {
+            if !valid_work_coordinates(p.x, p.y) {
                 return Some(F::Coordinate);
             }
-            if !(120..=4096).contains(&p.width) || !(80..=4096).contains(&p.height) {
+            if !(MIN_WORK_ELEMENT_WIDTH..=4096).contains(&p.width)
+                || !(MIN_WORK_ELEMENT_HEIGHT..=4096).contains(&p.height)
+            {
                 return Some(F::PlacementSize);
             }
             if !matches!(
                 p.revision,
-                WORK_PLACEMENT_LEGACY | WORK_PLACEMENT_LANE | WORK_PLACEMENT_PIN
+                WORK_PLACEMENT_LEGACY
+                    | WORK_PLACEMENT_LANE
+                    | WORK_PLACEMENT_PIN
+                    | WORK_PLACEMENT_DESK_ABSOLUTE
             ) {
                 return Some(F::PlacementRevision);
             }
@@ -282,7 +337,7 @@ impl WorkEnvironmentView {
             if !areas.insert(a.area) {
                 return Some(F::AreaDuplicate);
             }
-            if !coordinate(a.x, a.y) {
+            if !valid_work_coordinates(a.x, a.y) {
                 return Some(F::Coordinate);
             }
             if !(240..=8192).contains(&a.width) || !(160..=8192).contains(&a.height) {
@@ -313,13 +368,24 @@ pub struct WorkEnvironmentSnapshot {
     pub view: WorkEnvironmentView,
 }
 impl WorkEnvironmentSnapshot {
+    pub fn normalize_focus(&mut self) {
+        self.view.focus = self.view.focus.filter(|focus| match focus {
+            WorkStageFocus::Area { area } => self.areas.iter().any(|a| a.id == *area),
+            WorkStageFocus::Element { element } => self.elements.iter().any(|e| e.id == *element),
+        });
+    }
+
     pub fn create(
         id: WorkEnvironmentId,
         profile: ProfileId,
         space: SpaceId,
         title: String,
     ) -> Result<Self, WorkError> {
-        validate_text(&title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+        let title = if normalize_environment_title(&title)?.is_empty() {
+            String::new()
+        } else {
+            title
+        };
         Ok(Self {
             version: 1,
             id,
@@ -336,7 +402,7 @@ impl WorkEnvironmentSnapshot {
         })
     }
     pub fn validate(&self) -> Result<(), WorkError> {
-        validate_text(&self.title, MAX_ENVIRONMENT_TITLE_BYTES)?;
+        normalize_environment_title(&self.title)?;
         if self.version != 1
             || self.elements.len() > MAX_ENVIRONMENT_ELEMENTS
             || self.areas.len() > MAX_ENVIRONMENT_AREAS
@@ -346,9 +412,10 @@ impl WorkEnvironmentSnapshot {
             return Err(WorkError::Invalid);
         }
         let mut areas = BTreeSet::new();
+        let mut linked = BTreeSet::new();
         for area in &self.areas {
             validate_text(&area.title, MAX_ENVIRONMENT_TITLE_BYTES)?;
-            if !areas.insert(area.id) {
+            if !areas.insert(area.id) || area.task.is_some_and(|id| !linked.insert(id)) {
                 return Err(WorkError::Invalid);
             }
         }
@@ -409,7 +476,13 @@ impl WorkEnvironmentSnapshot {
             return Err(WorkError::Conflict);
         }
         match edit {
-            WorkEnvironmentEdit::Rename { title } => next.title = title,
+            WorkEnvironmentEdit::Rename { title } => {
+                next.title = if normalize_environment_title(&title)?.is_empty() {
+                    String::new()
+                } else {
+                    title
+                };
+            }
             WorkEnvironmentEdit::SetLifecycle { lifecycle } => next.lifecycle = lifecycle,
             WorkEnvironmentEdit::Add { reference, area } => {
                 if next.elements.iter().any(|e| e.reference == reference) {
@@ -496,11 +569,18 @@ impl WorkEnvironmentSnapshot {
                     return Err(WorkError::NotFound);
                 }
             }
-            WorkEnvironmentEdit::CreateArea { title } => {
+            WorkEnvironmentEdit::CreateArea { title, task } => {
+                if task.is_some() && next.areas.iter().any(|area| area.task == task) {
+                    return Err(WorkError::Invalid);
+                }
                 if next.areas.len() >= MAX_ENVIRONMENT_AREAS {
                     return Err(WorkError::Capacity);
                 }
-                next.areas.push(WorkArea { id: area_id, title });
+                next.areas.push(WorkArea {
+                    id: area_id,
+                    title,
+                    task,
+                });
             }
             WorkEnvironmentEdit::RenameArea { area, title } => {
                 next.areas
@@ -520,7 +600,9 @@ impl WorkEnvironmentSnapshot {
                         element.area = None;
                     }
                 }
-                if next.view.areas.iter().any(|a| a.area == area) {
+                if next.view.focus == Some(WorkStageFocus::Area { area })
+                    || next.view.areas.iter().any(|a| a.area == area)
+                {
                     next.view.areas.retain(|a| a.area != area);
                     next.view.revision = next.view.revision.next()?;
                 }
@@ -533,6 +615,7 @@ impl WorkEnvironmentSnapshot {
                     .area = area;
             }
         }
+        next.normalize_focus();
         next.revision = self.revision.next()?;
         next.validate()?;
         Ok(next)
@@ -558,6 +641,8 @@ pub enum WorkEnvironmentEdit {
     },
     CreateArea {
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<ResourceId>,
     },
     RenameArea {
         area: WorkAreaId,
@@ -596,9 +681,10 @@ pub enum WorkEnvironmentEdit {
 impl WorkEnvironmentEdit {
     pub fn validate(&self) -> Result<(), WorkError> {
         match self {
-            Self::Rename { title }
-            | Self::CreateArea { title }
-            | Self::RenameArea { title, .. } => validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES),
+            Self::Rename { title } => normalize_environment_title(title).map(|_| ()),
+            Self::CreateArea { title, .. } | Self::RenameArea { title, .. } => {
+                validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
+            }
             Self::Decide { choice, .. } => validate_text(choice, MAX_DECISION_BYTES),
             Self::NameLink { title, .. } => validate_text(title, 512),
             Self::Relate { from, to, .. } if from == to => Err(WorkError::Invalid),
@@ -662,6 +748,13 @@ pub enum WorkEnvironmentCall {
     Read {
         id: WorkEnvironmentId,
     },
+    ReadSelected {
+        id: WorkEnvironmentId,
+    },
+    FindObjective {
+        space: SpaceId,
+        objective: WorkId,
+    },
     List {
         space: SpaceId,
         after: Option<WorkEnvironmentId>,
@@ -683,12 +776,10 @@ impl WorkEnvironmentCall {
                 }
                 Ok(())
             }
-            Self::List { limit, .. } if *limit == 0 || usize::from(*limit) > MAX_WORK_PAGE_SIZE => {
-                Err(WorkError::Invalid)
-            }
+            Self::List { limit, .. } => validate_environment_list_limit(*limit),
             Self::Command { intent, .. } => match intent {
                 WorkEnvironmentIntent::Create { title, .. } => {
-                    validate_text(title, MAX_ENVIRONMENT_TITLE_BYTES)
+                    normalize_environment_title(title).map(|_| ())
                 }
                 WorkEnvironmentIntent::Edit { edit, .. } => edit.validate(),
             },
@@ -699,6 +790,7 @@ impl WorkEnvironmentCall {
         match self {
             Self::ComposerRead { space }
             | Self::ComposerSave { space, .. }
+            | Self::FindObjective { space, .. }
             | Self::List { space, .. }
             | Self::Command {
                 intent: WorkEnvironmentIntent::Create { space, .. },
@@ -724,6 +816,13 @@ pub struct WorkEnvironmentSummary {
     pub requests: Vec<String>,
     /// When the work was last worked in, Unix epoch milliseconds as decimal text.
     pub touched_ms: String,
+    /// When the desk was last opened, Unix epoch milliseconds as decimal text.
+    pub opened_ms: String,
+    pub searches: u16,
+    pub pages: u16,
+    pub pictures: u16,
+    #[serde(default)]
+    pub unreadable: u16,
     /// It holds nothing yet.
     pub empty: bool,
 }
@@ -759,6 +858,8 @@ pub enum WorkEnvironmentReply {
         works: Vec<WorkEnvironmentSummary>,
         next: Option<WorkEnvironmentId>,
         selected: Option<WorkEnvironmentId>,
+        #[serde(default)]
+        held: u16,
     },
 }
 
@@ -768,6 +869,7 @@ macro_rules! redacted_debug {
     })+ };
 }
 redacted_debug!(
+    WorkEnvironmentSummary,
     WorkComposerDraft,
     WorkEnvironmentCall,
     WorkEnvironmentReply,

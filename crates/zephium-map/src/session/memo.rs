@@ -3,7 +3,7 @@ use crate::results::{MAX_SOCIAL, TITLE_BYTES};
 use crate::site::{MAX_CHILDREN, MAX_SECTIONS};
 use serde::{Deserialize, Serialize};
 
-pub const MEMO_VERSION: u16 = 7;
+pub const MEMO_VERSION: u16 = 8;
 pub const MAX_MEMO_BYTES: usize = 256 * 1024;
 pub const MEMO_TTL: u64 = 24 * 60 * 60;
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,6 +81,10 @@ impl SiteMemo {
             || p.sections.iter().any(|e| {
                 e.tier == site::Tier::Primary
                     && e.label.chars().count() > site::MAX_PRIMARY_LABEL_CHARS
+            })
+            || !p.icon.iter().chain(p.picture.iter()).all(|url| {
+                url.scheme() == "https"
+                    && crate::key::check_url(url, crate::key::MAX_URL_BYTES).is_ok()
             })
             || p.sections.len() > MAX_SECTIONS
             || p.social.len() > MAX_SOCIAL

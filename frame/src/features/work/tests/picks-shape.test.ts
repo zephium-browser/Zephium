@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { comparable } from "../components/objects/centre";
+import { comparable, unrepeated } from "$features/objects";
 import { pickCandidates } from "../lib/link-media";
-import { unrepeated } from "../lib/board/text";
 import type { PicksView, PickView } from "../lib/board/types";
 
 const pick = (name: string, extra: Partial<PickView> = {}): PickView => ({

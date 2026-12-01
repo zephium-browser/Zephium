@@ -193,6 +193,14 @@ pub const REGISTRY: &[CommandSpec] = &[
         mac_only("CmdOrCtrl+Alt+N"),
         Group::File,
     ),
+    command("desk.new", "New Task", Keys::NONE, Group::File),
+    command(
+        "desk.agent.start",
+        "New Agent Session…",
+        Keys::same("CmdOrCtrl+Shift+A"),
+        Group::File,
+    ),
+    command("desk.switch", "Today", Keys::NONE, Group::View),
     command("split.choose", "Split View…", Keys::NONE, Group::File),
     command(
         "page.save",
@@ -628,7 +636,7 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("CmdOrCtrl+Shift+Return"),
         Group::Work,
     ),
-    // Starts and stops dictation in the Work bar; elsewhere it does nothing.
+    // Starts and stops dictation in the desk field.
     command(
         "work.dictate",
         "Dictate",
@@ -691,12 +699,11 @@ pub fn runs_as(id: &str) -> &str {
 /// Mirrored by `commandOffered` in the frame's preferences domain.
 pub fn feature_of(id: &str) -> Option<&'static str> {
     match id {
-        "work.dictate" | "tool.ai" | "mode.choose" => Some("ai"),
-        "browser.work" | "mode.work" => Some("work"),
+        "work.dictate" | "tool.ai" => Some("ai"),
         "tool.notes" | "browser.notes" | "note.new" => Some("notes"),
+        "desk.agent.start" => Some("ai"),
         "tool.tasks" | "browser.tasks" => Some("tasks"),
         "tool.time" | "browser.time" | "settings.focus" => Some("time"),
-        id if id.starts_with("work.") => Some("work"),
         id if id.starts_with("focus.") => Some("time"),
         _ => None,
     }
@@ -1062,6 +1069,27 @@ mod tests {
     }
 
     #[test]
+    fn new_agent_session_has_one_shortcut_on_each_supported_platform() {
+        for platform in [Platform::Mac, Platform::Other] {
+            let entries = resolve_on(&HashMap::new(), platform);
+            let start = entries
+                .iter()
+                .find(|entry| entry.id == "desk.agent.start")
+                .unwrap();
+            assert_eq!(start.title, "New Agent Session…");
+            assert!(start.accelerator.is_some());
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.accelerator == start.accelerator)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(feature_of("desk.agent.start"), Some("ai"));
+    }
+
+    #[test]
     fn the_sidebar_toggle_is_a_registered_view_command() {
         // The id predates hiding the sidebar; shortcuts people saved name it.
         let command = get("sidebar.toggleCompact").expect("sidebar toggle command");
@@ -1081,8 +1109,8 @@ mod tests {
     fn every_feature_command_names_its_switch() {
         assert_eq!(feature_of("work.dictate"), Some("ai"));
         assert_eq!(feature_of("tool.ai"), Some("ai"));
-        assert_eq!(feature_of("work.pane.close"), Some("work"));
-        assert_eq!(feature_of("browser.work"), Some("work"));
+        assert_eq!(feature_of("work.pane.close"), None);
+        assert_eq!(feature_of("browser.work"), None);
         for id in ["tool.notes", "browser.notes", "note.new"] {
             assert_eq!(feature_of(id), Some("notes"));
         }

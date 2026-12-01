@@ -1,3 +1,3 @@
 export * as operations from "./operations";
-export { settle } from "./settle";
+export { settle, settleDisposition } from "./settle";
 export type { Settlement } from "./settle";

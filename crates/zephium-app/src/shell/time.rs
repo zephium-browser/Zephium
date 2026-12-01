@@ -117,7 +117,7 @@ fn utc_now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn local_day(utc_ms: i64) -> i64 {
+pub(super) fn local_day(utc_ms: i64) -> i64 {
     local_ms(utc_ms).div_euclid(24 * HOUR_MS)
 }
 
@@ -166,8 +166,8 @@ impl Shell {
             return None;
         }
         let place = match self.active_browser_page() {
-            Some(crate::BrowserPage::Work) => Place::Work,
             Some(_) => return None,
+            None if self.front_desk().is_some() => Place::Work,
             None => {
                 let tab = self.items.tab(window.active?)?;
                 if tab.content != zephium_core::item::TabContent::Web {

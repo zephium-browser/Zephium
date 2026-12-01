@@ -5,7 +5,7 @@
   import type { EvidenceReference } from "$shared/ui/data/Artifact";
   import HostGlyph, { siteMark } from "../cards/HostGlyph.svelte";
   import Chips from "./Chips.svelte";
-  import Popover from "./Popover.svelte";
+  import { Popover } from "$features/objects";
   import { Tick02Icon } from "../../lib/icons";
   import type { BoardActions } from "../../lib/canvas-context";
   import type { Entity } from "../../lib/board/types";

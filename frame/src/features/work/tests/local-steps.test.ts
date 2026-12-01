@@ -66,3 +66,12 @@ describe("command review projection", () => {
     expect(commandSummary(record)).toBe("Signal 15 · 1.2 s");
   });
 });
+
+it("finds the requested approval when more than one command is waiting", () => {
+  const first = step("folder");
+  const second = { ...step("command"), id: "second" };
+  const shown = execution([first, second]);
+  expect(pendingCommand(shown)?.id).toBe(first.id);
+  expect(pendingCommand(shown, second.id)?.id).toBe(second.id);
+  expect(pendingCommand(shown, "other")).toBeUndefined();
+});

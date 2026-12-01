@@ -1,10 +1,14 @@
+import { createRawSnippet } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { preferences } from "$domain/preferences";
+import type { DeskComposer } from "$domain/work-environment";
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import type { SearchResult } from "$shared/ipc/bindings";
+import { IS_MAC } from "$shared/platform";
 import NewTabSearch from "../components/NewTabSearch.svelte";
 
 const native = vi.hoisted(() => ({
@@ -53,14 +57,26 @@ vi.mock("$shared/ipc/bindings", async () => {
     newtabCancel: native.cancel,
   });
 });
-afterEach(() => {
+afterEach(async () => {
   preferences.dispose();
   vi.clearAllMocks();
   delete document.documentElement.dataset.theme;
 });
 
 /** The field hangs in a notch whose height it fills, as on the page. */
-async function mount(props: { tabId: string }) {
+async function mount(props: {
+  tabId: string;
+  opens?: "down" | "up";
+  desk?: {
+    ask: {
+      readonly agent: boolean;
+      readonly offered: boolean;
+      set: (mode: "search" | "agent") => void;
+      open: (on: boolean) => void;
+    };
+    composer: DeskComposer;
+  };
+}) {
   const screen = await render(NewTabSearch, {
     ...props,
     loadMenu: () => import("$shared/ui/Menu"),
@@ -125,9 +141,9 @@ test("the field is set into the notch and its results drop below it, best match 
   await expect.element(input).toHaveFocus();
   // The notch is the field's box, so the field draws none of its own, and it
   // speaks at the launcher's size rather than a form's.
-  const field = screen.container.querySelector<HTMLElement>(".bar .ui-search")!;
+  const field = screen.container.querySelector<HTMLElement>(".bar")!;
   expect(getComputedStyle(field).backgroundColor).toBe("rgba(0, 0, 0, 0)");
-  expect(getComputedStyle(field.querySelector("input")!).fontSize).toBe("15px");
+  expect(getComputedStyle(field.querySelector("textarea")!).fontSize).toBe("15px");
   await userEvent.hover(field);
   expect(getComputedStyle(field).backgroundColor).toBe("rgba(0, 0, 0, 0)");
   expect(screen.container.querySelector(".sheet")).toBeNull();
@@ -162,6 +178,19 @@ test("the field is set into the notch and its results drop below it, best match 
   await page
     .elementLocator(screen.container)
     .screenshot({ path: "../../../../../target/search-newtab-light.png" });
+});
+
+test("a field at the window's foot opens its results upward, in the room above it", async () => {
+  await page.viewport(800, 600);
+  const screen = await mount({ tabId: "tab", opens: "up" });
+  screen.container.style.cssText = "width:620px;block-size:50px;margin-block-start:520px";
+  await screen.getByRole("combobox").fill("rust");
+  await reply("rust", [search("rust"), tab("Rust docs")]);
+  await expect.element(screen.getByRole("option", { name: /Rust docs/u })).toBeInTheDocument();
+  const field = screen.container.querySelector<HTMLElement>(".bar")!.getBoundingClientRect();
+  const sheet = screen.container.querySelector<HTMLElement>(".sheet")!.getBoundingClientRect();
+  expect(sheet.bottom).toBeLessThanOrEqual(field.top);
+  expect(sheet.top).toBeGreaterThanOrEqual(0);
 });
 
 test("the list sizes itself to its content and does not scroll when it fits", async () => {
@@ -474,4 +503,183 @@ test("the engine menu puts a shortcut's keyword in front of the query", async ()
   await expect.element(field).toHaveValue("!yt cats");
   await vi.waitFor(() => expect(document.activeElement).toBe(field.element()));
   expect(screen.container.querySelector("[data-mark]")?.getAttribute("data-mark")).toBe("youtube");
+});
+
+async function agentField(refusal: string | null, start: "search" | "agent" = "agent") {
+  const draft = new SvelteMap([["text", ""]]);
+  const submit = vi.fn(async () => {
+    if (!refusal) draft.set("text", "");
+    return refusal;
+  });
+  const change = vi.fn((value: string) => {
+    draft.set("text", value);
+  });
+  const composer: DeskComposer = {
+    get text() {
+      return draft.get("text")!;
+    },
+    busy: false,
+    disabled: false,
+    placeholder: "Ask in “Research”…",
+    chips: createRawSnippet(() => ({
+      render: () => "<span data-context-chip>Saved report</span>",
+    })),
+    attach: createRawSnippet(() => ({ render: () => '<button type="button">Open tabs</button>' })),
+
+    change,
+    submit,
+    dictate: () => {},
+  };
+  const mode = { agent: start === "agent" };
+  const open = vi.fn();
+  // The desk owns the switch: a new side reaches the field as a new prop.
+  const ask = () => ({ agent: mode.agent, offered: true, set, open });
+  const set = vi.fn((next: "search" | "agent") => {
+    mode.agent = next === "agent";
+    void screen.rerender({ desk: { ask: ask(), composer } });
+  });
+  const screen = await mount({ tabId: "tab-1", desk: { ask: ask(), composer } });
+  return { screen, submit, change, set, open, mode };
+}
+
+const agentInput = () => page.getByRole("combobox", { name: "Ask the agent" });
+const send = IS_MAC ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}";
+
+test("the field submits Agent words to the desk composer and keeps refused text", async () => {
+  const refusal = "Choose a model in Settings to ask the agent.";
+  const { screen, submit, change } = await agentField(refusal);
+  const input = agentInput();
+  await input.fill("Compare these sites");
+  await userEvent.keyboard("{Enter}");
+  expect(change).toHaveBeenLastCalledWith("Compare these sites");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(native.search).not.toHaveBeenCalled();
+  expect(native.run).not.toHaveBeenCalled();
+  await expect.element(screen.getByText(refusal)).toBeVisible();
+  await expect.element(input).toHaveValue("Compare these sites");
+});
+
+test("Shift+Enter breaks the line, and the field grows to six lines before it scrolls", async () => {
+  const { submit } = await agentField(null);
+  const input = agentInput();
+  await input.click();
+  const field = input.element() as HTMLTextAreaElement;
+  const one = field.getBoundingClientRect().height;
+  await userEvent.keyboard("first{Shift>}{Enter}{/Shift}second");
+  expect(field.value).toBe("first\nsecond");
+  expect(submit).not.toHaveBeenCalled();
+  await expect.poll(() => field.getBoundingClientRect().height).toBe(one + 22);
+  await userEvent.keyboard("{Shift>}{Enter}{Enter}{Enter}{Enter}{Enter}{Enter}{/Shift}last");
+  await expect.poll(() => field.getBoundingClientRect().height).toBe(one + 5 * 22);
+  expect(getComputedStyle(field).overflowY).toBe("auto");
+  await userEvent.keyboard("{Enter}");
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("⌘Enter hands a search's words to the agent and sends them", async () => {
+  const { change, submit, set, mode } = await agentField(null, "search");
+  const field = page.getByRole("combobox");
+  await field.fill("plan a weekend in Lisbon");
+  await userEvent.keyboard(send);
+  expect(set).toHaveBeenCalledWith("agent");
+  expect(mode.agent).toBe(true);
+  expect(change).toHaveBeenCalledWith("plan a weekend in Lisbon");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(native.run).not.toHaveBeenCalled();
+});
+
+test("the dock opens into its strip while the field is in use and Escape blurs an empty field", async () => {
+  const { screen, open } = await agentField(null, "search");
+  const field = page.getByRole("combobox");
+  const strip = () => screen.container.querySelector<HTMLElement>(".strip")!;
+  await field.click();
+  await expect.poll(() => strip().dataset.open).toBe("true");
+  expect(open).toHaveBeenLastCalledWith(true);
+  await expect.element(screen.getByRole("button", { name: "Dictate" })).toBeVisible();
+  expect(screen.container.querySelector(".strip .engine-chip")).not.toBeNull();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => strip().dataset.open).toBe("false");
+  expect(open).toHaveBeenLastCalledWith(false);
+  expect(strip().inert).toBe(true);
+  await expect.element(field).not.toHaveFocus();
+
+  await field.click();
+  await expect.poll(() => strip().dataset.open).toBe("true");
+  document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  document.body.focus();
+  await expect.poll(() => strip().dataset.open).toBe("false");
+});
+
+test("Attach keeps the same plus, changes Search to Agent, and restores focus on Escape", async () => {
+  const { screen, set } = await agentField(null, "search");
+  const attach = screen.getByRole("button", { name: "Attach" });
+  const plus = attach.element();
+  await attach.click();
+  expect(set).toHaveBeenLastCalledWith("agent");
+  expect(attach.element()).toBe(plus);
+  await expect.element(screen.getByRole("dialog", { name: "Attach" })).toBeVisible();
+  await expect.element(agentInput()).toHaveAttribute("placeholder", "Ask in “Research”…");
+  const chip = screen.container.querySelector("[data-context-chip]")!;
+  expect(chip.getBoundingClientRect().bottom).toBeLessThan(
+    agentInput().element().getBoundingClientRect().top,
+  );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(attach).toHaveAttribute("aria-expanded", "false");
+  await expect.element(attach).toHaveFocus();
+});
+
+test("without a desk the field keeps one line and its engine at the start", async () => {
+  await preferences.init();
+  const screen = await mount({ tabId: "tab" });
+  const field = page.getByRole("combobox");
+  await field.click();
+  await userEvent.keyboard("cats{Shift>}{Enter}{/Shift}");
+  expect((field.element() as HTMLTextAreaElement).value).toBe("cats");
+  expect(screen.container.querySelector(".strip")).toBeNull();
+  await expect
+    .element(screen.getByRole("button", { name: "Search engine and shortcuts" }))
+    .toBeVisible();
+});
+
+test("a search completion leaves a newly focused message field alone", async () => {
+  const { screen } = await agentField(null, "search");
+  const field = screen.getByRole("combobox");
+  await field.click();
+  const searchEditor = field.element();
+  await userEvent.keyboard("rust");
+  await expect.element(field).toHaveValue("rust");
+  expect(document.activeElement).toBe(searchEditor);
+  await expect.poll(() => native.search.mock.calls.at(-1)?.[0]).toBe("rust");
+  const editor = document.createElement("textarea");
+  screen.container.append(editor);
+  editor.focus();
+  await userEvent.keyboard("Review these");
+  await reply("rust", [tab("Rust")], "rust-lang.org");
+  await userEvent.keyboard(" parser changes");
+  expect(document.activeElement).toBe(editor);
+  expect(editor.value).toBe("Review these parser changes");
+  await expect.element(field).toHaveValue("rust");
+  await field.click();
+  await field.fill("");
+  await userEvent.keyboard("rust documentation and examples");
+  await expect.element(field).toHaveValue("rust documentation and examples");
+  expect(document.activeElement).toBe(searchEditor);
+  await screen.unmount();
+});
+
+test("mounting desk search during a typing burst preserves the active editor", async () => {
+  const editor = document.createElement("textarea");
+  document.body.append(editor);
+  try {
+    editor.focus();
+    await userEvent.keyboard("Start typing");
+    const ui = await mount({ tabId: "tab" });
+    await userEvent.keyboard(" before search loads");
+    expect(editor.value).toBe("Start typing before search loads");
+    expect(document.activeElement).toBe(editor);
+    await ui.unmount();
+  } finally {
+    editor.remove();
+  }
 });

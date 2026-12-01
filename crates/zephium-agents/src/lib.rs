@@ -1,0 +1,144 @@
+pub mod bounds;
+mod locate;
+mod login;
+mod process;
+pub use locate::{installed, AcpProgram, NativeConfig};
+#[cfg(target_os = "macos")]
+pub use process::{
+    groups::{install as install_process_groups, shutdown_helpers},
+    responsibility_disclaimed,
+};
+mod acp;
+mod attachments;
+pub use attachments::{save_image, stage_image, StagedImage, STAGED_IMAGE_BYTES};
+mod claude;
+mod codex;
+mod diagnostics;
+pub use diagnostics::SessionStep;
+mod discovery;
+mod history;
+mod host;
+pub mod model;
+mod protocol;
+#[cfg(all(feature = "record", debug_assertions))]
+mod record;
+mod runtime;
+
+pub use host::{AgentHost, StartReceipt};
+pub use model::*;
+use std::path::PathBuf;
+use zephium_control::grants::ScopedMcpEndpoint;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HostConfig {
+    #[default]
+    Unavailable,
+    Fake,
+    Native(NativeConfig),
+}
+
+pub struct StartSpec {
+    pub id: SessionId,
+    pub provider: ProviderSel,
+    pub folder: PathBuf,
+    pub launch: Launch,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: ModeId,
+    pub mcp: Option<ScopedMcpEndpoint>,
+    pub attachments_dir: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub group_record: Option<PathBuf>,
+    pub env_extra: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SessionDiagnostics {
+    pub program: Option<PathBuf>,
+    pub version: Option<String>,
+    pub permission_fallback: bool,
+    pub malformed_lines: u64,
+    pub unknown_events: u64,
+    pub failed_step: Option<SessionStep>,
+    pub failure_details: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub enum Launch {
+    New { prompt: Option<TurnInput> },
+    Continue(NativeId),
+    Fork(NativeId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRefusal {
+    /// An admitted session will publish its own terminal state.
+    SessionEnded,
+    Unavailable,
+    Full,
+    AlreadyStarted,
+    Invalid,
+    Busy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRefusal {
+    Full,
+    Unavailable,
+    NotFound,
+    Invalid,
+    Busy,
+}
+
+pub enum ConfigChange {
+    Model(String),
+    Effort(String),
+    Mode(ModeId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderStatus {
+    pub provider: ProviderSel,
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
+    pub signed_in: SignedIn,
+    pub below_floor: bool,
+}
+
+pub struct DiscoverQuery {
+    pub provider: ProviderSel,
+    pub folder: Option<PathBuf>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundSession {
+    pub provider: ProviderSel,
+    pub native: NativeId,
+    pub title: String,
+    pub folder: PathBuf,
+    pub branch: Option<String>,
+    pub updated_at: String,
+    pub running_elsewhere: bool,
+    pub folder_exists: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DiscoverPage {
+    pub rows: Vec<FoundSession>,
+    pub truncated: bool,
+    pub cursor: Option<String>,
+}
+
+pub type Preview = Vec<Item>;
+
+pub trait ItemArchive: Send + Sync {
+    fn page(&self, id: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item>;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostEvent {
+    Drained,
+    Session { id: SessionId, event: SessionEvent },
+    Providers(Vec<ProviderStatus>),
+}

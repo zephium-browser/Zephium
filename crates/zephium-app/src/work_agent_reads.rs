@@ -1078,6 +1078,7 @@ impl Driver {
                     .find(|execution| execution.id == self.probe.execution())
                     .and_then(|execution| execution.steps.iter().find(|s| s.id == step))
                     .and_then(|asked| match &asked.kind {
+                        _ if asked.ask_declined() => Some(crate::work_sites::NOT_NOW.to_owned()),
                         WorkStepKindV1::Ask {
                             answer: Some(answer),
                             ..
@@ -1355,7 +1356,7 @@ impl Driver {
             }
         }
         self.probe.record_activity(WorkActivityV1::WaitingForHuman);
-        let step = self.step(
+        let mut step = self.step(
             WorkStepKindV1::Confirm {
                 confirm: Box::new(WorkConfirmV1 {
                     site: site.to_owned(),
@@ -1372,6 +1373,11 @@ impl Driver {
             },
             WorkStepStatus::Running,
         );
+        // The native page preview can fold or omit operand text and facts.
+        step.local = Some(Box::new(WorkLocalStepV1 {
+            preview_incomplete: true,
+            ..Default::default()
+        }));
         self.begin(step, vec![], None).await
     }
 }

@@ -18,6 +18,8 @@ authors = ["crynta"]
 repository = "https://github.com/zephium-browser/Zephium"
 
 [workspace.dependencies]
+zephium-agents = { path = "crates/zephium-agents", version = "=0.1.0" }
+zephium-control = { path = "crates/zephium-control", version = "=0.1.0" }
 zephium-agentic = { path = "crates/zephium-agentic", version = "=0.1.0" }
 zephium-decision = { path = "crates/zephium-decision", version = "=0.1.0" }
 zephium-agent-model-catalog = { path = "crates/zephium-agent-model-catalog", version = "=0.1.0" }

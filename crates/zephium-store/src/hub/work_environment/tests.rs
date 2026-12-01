@@ -48,6 +48,87 @@ fn take_snapshot(reply: WorkEnvironmentReply) -> WorkEnvironmentSnapshot {
         _ => panic!("expected snapshot"),
     }
 }
+
+#[test]
+fn create_and_rename_store_unnamed_titles_and_refuse_oversize_titles() {
+    let mut conn = database();
+    let profile = ProfileId::from(1_u128);
+    let space = 2.into();
+    let limit = "é".repeat(MAX_ENVIRONMENT_TITLE_BYTES / 2);
+    for (index, (title, expected)) in [
+        ("", Ok("")),
+        (" \t\u{2003}\u{0}", Ok("")),
+        (limit.as_str(), Ok(limit.as_str())),
+        (&format!("{limit}x"), Err(WorkError::Capacity)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 100 + 3 * index as u128;
+        let created = call(
+            &mut conn,
+            profile,
+            command(
+                id,
+                WorkEnvironmentIntent::Create {
+                    space,
+                    title: title.into(),
+                },
+            ),
+        );
+        assert_eq!(
+            created.map(|(reply, _)| take_snapshot(reply).title),
+            expected.map(str::to_owned)
+        );
+        let (named, _) = call(
+            &mut conn,
+            profile,
+            command(
+                id + 1,
+                WorkEnvironmentIntent::Create {
+                    space,
+                    title: "Named".into(),
+                },
+            ),
+        )
+        .unwrap();
+        let named = take_snapshot(named);
+        let renamed = call(
+            &mut conn,
+            profile,
+            command(
+                id + 2,
+                WorkEnvironmentIntent::Edit {
+                    id: named.id,
+                    expected: named.revision,
+                    edit: WorkEnvironmentEdit::Rename {
+                        title: title.into(),
+                    },
+                },
+            ),
+        );
+        assert_eq!(
+            renamed.map(|(reply, _)| take_snapshot(reply).title),
+            expected.map(str::to_owned)
+        );
+        assert_eq!(
+            read(&conn, profile, named.id).unwrap().title,
+            expected.unwrap_or("Named")
+        );
+    }
+}
+
+#[test]
+fn request_lines_remove_controls_and_bound_multibyte_text() {
+    assert_eq!(request_line(" \t\u{0}"), None);
+    assert_eq!(
+        request_line("  first\u{0}\t request "),
+        Some("first request".into())
+    );
+    let limit = "é".repeat(MAX_SUMMARY_REQUEST_CHARS);
+    assert_eq!(request_line(&limit), Some(limit.clone()));
+    assert_eq!(request_line(&format!("{limit}x")), Some(limit));
+}
 fn create(
     conn: &mut Connection,
     command_id: u128,
@@ -92,6 +173,27 @@ fn edit(
         .unwrap()
         .0,
     )
+}
+/// A desk as a release before desks wrote it, for upgrade tests.
+fn legacy_desk(conn: &Connection, profile: u128, space: u128) -> WorkEnvironmentSnapshot {
+    let snapshot = WorkEnvironmentSnapshot::create(
+        WorkEnvironmentId::generate(),
+        profile.into(),
+        space.into(),
+        "Manual Work".into(),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO work_environments(id,space_id,revision,view_revision,body,view) VALUES (?1,?2,1,1,?3,?4)",
+        params![
+            snapshot.id.to_string(),
+            snapshot.space.to_string(),
+            serde_json::to_string(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot.view).unwrap()
+        ],
+    )
+    .unwrap();
+    snapshot
 }
 fn selected(conn: &mut Connection, space: u128) -> Option<WorkEnvironmentId> {
     let (WorkEnvironmentReply::Page { selected, .. }, changed) = call(
@@ -190,7 +292,9 @@ fn selection_corruption_cannot_select_an_environment_from_another_space() {
                 limit: 32
             }
         ),
-        Err(WorkError::Unavailable)
+        Ok((WorkEnvironmentReply::Page { works, selected: None, held: 1, .. }, false))
+            if works.iter().any(|desk| desk.id == first.id)
+                && works.iter().all(|desk| desk.id != other.id)
     ));
 }
 
@@ -420,6 +524,9 @@ fn checkpoint_revision_is_separate_and_cannot_resurrect_removed_elements() {
         },
     );
     let mut view = attached.view.clone();
+    view.focus = Some(WorkStageFocus::Element {
+        element: attached.elements[0].id,
+    });
     view.x = 45;
     view.placements.push(WorkElementPlacement {
         element: attached.elements[0].id,
@@ -445,6 +552,13 @@ fn checkpoint_revision_is_separate_and_cannot_resurrect_removed_elements() {
         attached.view.revision.next().unwrap()
     );
     assert_eq!(checkpoint.view.x, 45);
+    assert_eq!(
+        read(&conn, attached.profile, attached.id)
+            .unwrap()
+            .view
+            .focus,
+        view.focus
+    );
     assert_eq!(checkpoint.view.placements[0].revision, 2);
     // An unrelated semantic edit does not make presentation stale.
     let renamed = edit(
@@ -552,6 +666,7 @@ fn invalid_area_and_view_writes_leave_no_receipts_or_partial_changes() {
         2,
         &initial,
         WorkEnvironmentEdit::CreateArea {
+            task: None,
             title: "Sources".into(),
         },
     );
@@ -955,7 +1070,7 @@ fn schema19_upgrade_retains_old_receipts_and_checkpoint_cas_survives_reopen() {
     let mut conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
     crate::migrations::apply(&mut conn, &crate::migrations::PROFILE[..29]).unwrap();
-    let initial = create(&mut conn, 1, 1, 3);
+    let initial = legacy_desk(&conn, 1, 3);
     // A provisional schema19 checkpoint receipt is historical metadata. Upgrade
     // retains its digest verbatim; no old random ID becomes a new checkpoint.
     let old_digest = vec![7_u8; 32];
@@ -1044,4 +1159,68 @@ fn the_list_says_what_each_work_asked_and_whether_it_holds_anything() {
     assert!(!used.empty);
     assert_eq!(used.requests, vec!["Existing objective".to_owned()]);
     assert_ne!(used.touched_ms, "0");
+}
+
+#[test]
+fn finds_the_current_space_desk_for_an_attached_objective_without_selecting_it() {
+    let mut conn = database();
+    let first = create(&mut conn, 70, 1, 3);
+    let objective = WorkId::from(72_u128);
+    insert_objective(&mut conn, first.profile, objective);
+    let first = edit(
+        &mut conn,
+        73,
+        &first,
+        WorkEnvironmentEdit::Add {
+            reference: WorkEnvironmentReference::Objective { objective },
+            area: None,
+        },
+    );
+    let selected = create(&mut conn, 74, 1, 3);
+    let lookup = |space| WorkEnvironmentCall::FindObjective { space, objective };
+    let (reply, changed) = call(&mut conn, first.profile, lookup(first.space)).unwrap();
+    assert!(!changed);
+    assert_eq!(take_snapshot(reply).id, first.id);
+    assert!(matches!(
+        call(&mut conn, first.profile, lookup(99.into())),
+        Err(WorkError::NotFound)
+    ));
+    let (reply, _) = call(
+        &mut conn,
+        first.profile,
+        WorkEnvironmentCall::List {
+            space: first.space,
+            after: None,
+            limit: 16,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(reply, WorkEnvironmentReply::Page { selected: Some(id), .. } if id == selected.id)
+    );
+}
+
+#[test]
+fn read_normalizes_stale_persisted_focus_without_rewriting_the_view() {
+    let mut conn = database();
+    let initial = create(&mut conn, 1, 1, 3);
+    let mut view = initial.view.clone();
+    view.focus = Some(WorkStageFocus::Area { area: 99.into() });
+    let json = serde_json::to_string(&view).unwrap();
+    conn.execute(
+        "UPDATE work_environments SET view=?1 WHERE id=?2",
+        params![json, initial.id.to_string()],
+    )
+    .unwrap();
+    let restored = read(&conn, initial.profile, initial.id).unwrap();
+    assert!(restored.view.focus.is_none());
+    assert_eq!(restored.view.revision, initial.view.revision);
+    let stored: String = conn
+        .query_row(
+            "SELECT view FROM work_environments WHERE id=?1",
+            [initial.id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, json);
 }

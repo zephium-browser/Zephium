@@ -15,6 +15,8 @@ use zephium_core::work::{
 /// an earlier run; past this many they would only creep toward the receipt
 /// cap and lengthen the count every write makes.
 const KEPT_RECEIPTS: i64 = 1000;
+pub(super) const MAX_RESOURCE_RECEIPTS: i64 = 100_000;
+pub(super) const MAX_RESOURCE_BODY_BYTES: usize = 524_288;
 
 fn error(error: ResourceError) -> ResourceResponse {
     ResourceResponse::Error { error }
@@ -22,14 +24,19 @@ fn error(error: ResourceError) -> ResourceResponse {
 
 /// Runs when a profile's database is opened, before any write of this run.
 pub(super) fn prune_receipts(conn: &Connection) -> rusqlite::Result<()> {
-    for table in ["user_resource_receipts", "task_list_receipts"] {
-        conn.execute(
-            &format!(
-                "DELETE FROM {table} WHERE rowid <= (SELECT rowid FROM {table} ORDER BY rowid DESC LIMIT 1 OFFSET ?1)"
-            ),
-            [KEPT_RECEIPTS],
-        )?;
-    }
+    conn.execute(
+        "DELETE FROM user_resource_receipts
+         WHERE rowid <= (SELECT rowid FROM user_resource_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)
+         AND NOT (retained=1 AND EXISTS(
+             SELECT 1 FROM user_resources u WHERE u.id=resource_id AND u.kind='media'
+             AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 1 END))",
+        [KEPT_RECEIPTS],
+    )?;
+    conn.execute(
+        "DELETE FROM task_list_receipts WHERE rowid <= (
+             SELECT rowid FROM task_list_receipts ORDER BY rowid DESC LIMIT 1 OFFSET ?1)",
+        [KEPT_RECEIPTS],
+    )?;
     Ok(())
 }
 fn kind(value: ResourceKind) -> &'static str {
@@ -40,15 +47,16 @@ fn kind(value: ResourceKind) -> &'static str {
         ResourceKind::Media => "media",
     }
 }
-fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> {
+pub(super) fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> {
     conn.query_row(
-        "SELECT id,revision,created_at,updated_at,trashed,body FROM user_resources WHERE id=?1",
-        [id],
+        "SELECT id,revision,created_at,updated_at,trashed,
+                CASE WHEN length(CAST(body AS BLOB))<=?2 THEN body END
+         FROM user_resources WHERE id=?1",
+        params![id, MAX_RESOURCE_BODY_BYTES],
         |row| {
-            let body: String = row.get(5)?;
-            if body.len() > 524288 {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
+            let body = row
+                .get::<_, Option<String>>(5)?
+                .ok_or(rusqlite::Error::InvalidQuery)?;
             let draft: ResourceDraft =
                 serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if !draft.validate() {
@@ -68,16 +76,16 @@ fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<ResourceRecord>> 
 }
 /// A live media resource already holding this fetched asset: the same public
 /// URL, or the same bytes fetched from elsewhere. Imported files never merge.
-pub(super) fn existing_fetched_media(
-    conn: &Connection,
-    asset: &MediaAssetV1,
-) -> Option<ResourceRecord> {
+fn existing_fetched_media(conn: &Connection, asset: &MediaAssetV1) -> Option<ResourceRecord> {
     let MediaOrigin::Fetched { url, .. } = &asset.origin else {
         return None;
     };
     let id: String = conn
         .query_row(
-            "SELECT id FROM user_resources WHERE kind='media' AND trashed=0 AND json_extract(body,'$.content.asset.origin.kind')='fetched' AND (json_extract(body,'$.content.asset.origin.url')=?1 OR json_extract(body,'$.content.asset.digest')=?2) ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM user_resources WHERE kind='media' AND trashed=0
+             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.content.asset.origin.kind')='fetched'
+                 AND (json_extract(body,'$.content.asset.origin.url')=?1 OR json_extract(body,'$.content.asset.digest')=?2) ELSE 0 END
+             ORDER BY id DESC LIMIT 1",
             params![url, asset.digest],
             |row| row.get(0),
         )
@@ -88,8 +96,7 @@ pub(super) fn existing_fetched_media(
 }
 /// The listing projection, in one place so every caller reads the same columns
 /// in the same order as `summary_row`.
-const SUMMARY_COLUMNS: &str =
-    "id,revision,title,pinned,updated_at,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time";
+const SUMMARY_COLUMNS: &str = "id,revision,title,pinned,updated_at,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time";
 fn task_status(value: Option<String>) -> Option<TaskStatus> {
     match value.as_deref() {
         Some("open") => Some(TaskStatus::Open),
@@ -233,6 +240,7 @@ impl Hub {
         if !self.knows(profile) {
             return error(ResourceError::Unavailable);
         }
+        let protected = self.protected_work_media();
         let Ok(conn) = self.profile_conn(profile) else {
             return error(ResourceError::Unavailable);
         };
@@ -268,8 +276,14 @@ impl Hub {
             ResourceCall::List { query } => {
                 list(conn, query).unwrap_or_else(|_| error(ResourceError::Unavailable))
             }
-            ResourceCall::Mutate { command } => mutate(conn, profile, *command)
-                .unwrap_or_else(|_| error(ResourceError::OutcomeUnknown)),
+            ResourceCall::Mutate { command } => {
+                let result = mutate_before_commit(conn, profile, *command, protected, |_| Ok(()))
+                    .unwrap_or_else(|_| error(ResourceError::OutcomeUnknown));
+                if matches!(result, ResourceResponse::Applied { .. }) {
+                    self.resume_desk_works(profile);
+                }
+                result
+            }
         }
     }
 }
@@ -405,12 +419,13 @@ fn preserve_artifact(
     })
 }
 
+#[cfg(test)]
 pub(super) fn mutate(
     conn: &mut Connection,
     profile: ProfileId,
     command: ResourceCommand,
 ) -> rusqlite::Result<ResourceResponse> {
-    mutate_before_commit(conn, profile, command, || Ok(()))
+    mutate_before_commit(conn, profile, command, false, |_| Ok(()))
 }
 
 /// Runs publication only after every admission check and SQL mutation has
@@ -419,7 +434,8 @@ pub(super) fn mutate_before_commit(
     conn: &mut Connection,
     profile: ProfileId,
     command: ResourceCommand,
-    publish: impl FnOnce() -> rusqlite::Result<()>,
+    protected: bool,
+    publish: impl FnOnce(&ResourceContent) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<ResourceResponse> {
     if matches!(
         &command.intent,
@@ -452,23 +468,111 @@ pub(super) fn mutate_before_commit(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
+    let fetched = match &command.intent {
+        ResourceIntent::Create {
+            draft:
+                ResourceDraft {
+                    content: ResourceContent::Media { asset },
+                    ..
+                },
+        } if matches!(asset.origin, MediaOrigin::Fetched { .. }) => Some(asset),
+        _ => None,
+    };
+    let existing = fetched.and_then(|asset| existing_fetched_media(&tx, asset));
+    let unsigned_history_unknown = if let Some(MediaAssetV1 {
+        origin: MediaOrigin::Fetched { url, .. },
+        digest,
+        ..
+    }) = fetched
+    {
+        let id = receipt
+            .as_ref()
+            .map(|(_, id, _)| id)
+            .or_else(|| existing.as_ref().map(|r| &r.id));
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_resources WHERE unsigned_history_unknown=1
+                AND (id=?1 OR CASE WHEN json_valid(body) THEN
+                    json_extract(body,'$.content.asset.origin.url')=?2
+                    OR json_extract(body,'$.content.asset.digest')=?3 ELSE 1 END))",
+            params![id, url, digest],
+            |row| row.get::<_, bool>(0),
+        )?
+    } else {
+        false
+    };
+    use super::work_document::desk_store::{erased_request_for_asset, ErasedRequest};
+    let erased = erased_request_for_asset(&tx, &command.request_id, unsigned_history_unknown);
+    match &erased {
+        Ok(Some(ErasedRequest::UnknownAssetHistory)) => return Ok(error(ResourceError::NotFound)),
+        Err(_) if unsigned_history_unknown => return Ok(error(ResourceError::Unavailable)),
+        _ => {}
+    }
     if let Some((previous, id, applied)) = receipt {
         if previous != digest {
             return Ok(error(ResourceError::Conflict));
         }
         let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        publish(&record.draft.content)?;
         return Ok(ResourceResponse::Applied {
             request_id: command.request_id,
             applied_revision: applied.to_string(),
             record,
         });
     }
+    match erased {
+        Ok(Some(ErasedRequest::Receipt(previous))) => {
+            return Ok(error(if previous == digest {
+                ResourceError::NotFound
+            } else {
+                ResourceError::Conflict
+            }));
+        }
+        Ok(Some(ErasedRequest::Retired)) if fetched.is_some() => {
+            return Ok(error(ResourceError::NotFound));
+        }
+        Err(_) => return Ok(error(ResourceError::Unavailable)),
+        _ => {}
+    }
     let receipt_count: i64 =
         tx.query_row("SELECT count(*) FROM user_resource_receipts", [], |r| {
             r.get(0)
         })?;
-    if receipt_count >= 100_000 {
-        return Ok(error(ResourceError::Capacity));
+    if receipt_count >= MAX_RESOURCE_RECEIPTS {
+        let alias: Option<(String, String)> = if fetched.is_some() {
+            tx.query_row(
+                "SELECT r.request_id,r.resource_id FROM user_resource_receipts r
+                 JOIN user_resources u ON u.id=r.resource_id
+                 WHERE r.retained=1 AND u.kind='media'
+                 AND CASE WHEN json_valid(u.body) THEN json_extract(u.body,'$.content.asset.origin.kind')='fetched' ELSE 1 END
+                 ORDER BY r.rowid LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let Some((alias, resource)) = alias else {
+            return Ok(error(ResourceError::Capacity));
+        };
+        super::work_document::desk_store::retire_media_alias(&tx, &alias, &resource)?;
+    }
+    if let Some(record) = existing {
+        let applied = record
+            .revision
+            .parse::<i64>()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        tx.execute(
+            "INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,1)",
+            params![command.request_id, digest, record.id, applied],
+        )?;
+        publish(&record.draft.content)?;
+        tx.commit()?;
+        return Ok(ResourceResponse::Applied {
+            request_id: command.request_id,
+            applied_revision: record.revision.clone(),
+            record,
+        });
     }
     let now = now_secs();
     let (id, mut draft, revision, created, trashed) = match command.intent {
@@ -623,6 +727,22 @@ pub(super) fn mutate_before_commit(
     if retained + body.len() as i64 > 64 * 1024 * 1024 {
         return Ok(error(ResourceError::Capacity));
     }
+    if revision > 1 {
+        if let ResourceContent::Object { object } = &draft.content {
+            let record = get(&tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            let ResourceContent::Object { object: previous } = record.draft.content else {
+                return Ok(error(ResourceError::Conflict));
+            };
+            let retained = object.data.record_media_references();
+            for media in previous.data.record_media_references() {
+                if media.profile == profile && !retained.contains(&media) {
+                    super::work_document::desk_store::record_media_cleanup(
+                        &tx, media.work, protected,
+                    )?;
+                }
+            }
+        }
+    }
     let task = project(&draft);
     tx.execute("INSERT INTO user_resources(id,kind,revision,title,pinned,trashed,created_at,updated_at,body,search_text,completed,due_date,status,assignee,origin,context_url,context_title,sort_key,work,due_time) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,pinned=excluded.pinned,trashed=excluded.trashed,updated_at=excluded.updated_at,body=excluded.body,search_text=excluded.search_text,completed=excluded.completed,due_date=excluded.due_date,status=excluded.status,assignee=excluded.assignee,origin=excluded.origin,context_url=excluded.context_url,context_title=excluded.context_title,sort_key=excluded.sort_key,work=excluded.work,due_time=excluded.due_time",params![id,kind(draft.kind()),revision,draft.title,draft.pinned,trashed,created,now,body,search_text(&draft),task.completed,task.due_date,task.status,task.assignee,task.origin,task.context_url,task.context_title,task.sort_key,task.work,task.due_time])?;
     if let ResourceContent::Task { details, .. } = &draft.content {
@@ -635,7 +755,7 @@ pub(super) fn mutate_before_commit(
         tx.execute("UPDATE user_resources SET task_list=?2,task_inbox=?3,task_priority=?4,task_steps=?5,task_steps_done=?6,task_completed_at=?7,task_deadline=?8,task_duration=?9 WHERE id=?1", params![id,details.list,details.inbox,priority,details.steps.len(),details.steps.iter().filter(|step| step.completed).count(),details.completed_at,details.deadline,details.duration])?;
     }
     tx.execute("INSERT INTO user_resource_receipts(request_id,digest,resource_id,revision,retained) VALUES(?1,?2,?3,?4,?5)",params![command.request_id,digest,id,revision,retained_receipt])?;
-    publish()?;
+    publish(&draft.content)?;
     tx.commit()?;
     Ok(ResourceResponse::Applied {
         request_id: command.request_id,

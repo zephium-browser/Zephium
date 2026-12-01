@@ -8,21 +8,33 @@
     step,
     session,
     ondecided,
+    executionId,
   }: {
     step: WorkStepFact;
     session: WorkSession;
     ondecided?: () => void;
+    executionId?: string;
   } = $props();
   const execution = $derived(
-    session.projection?.executions.find((entry) =>
-      entry.steps?.some((item) => item.id === step.id),
+    session.projection?.executions.find(
+      (entry) =>
+        (executionId === undefined || entry.id === executionId) &&
+        entry.steps?.some((item) => item.id === step.id),
     ),
   );
-  const waiting = $derived(execution && pendingCommand(execution)?.id === step.id);
+  const waiting = $derived(execution && pendingCommand(execution, step.id) !== undefined);
   const record = $derived(execution?.command_evidence?.find((entry) => entry.id === step.evidence));
   async function decide(approve: boolean) {
     if (!waiting || session.pending) return;
-    if (!(await session.approveStep(step.id, approve))) throw new Error("Decision was not saved");
+    const saved = executionId
+      ? await session.execute({
+          kind: "approve_step",
+          execution: executionId,
+          step: step.id,
+          approve,
+        })
+      : await session.approveStep(step.id, approve);
+    if (!saved) throw new Error("Decision was not saved");
     ondecided?.();
   }
 </script>

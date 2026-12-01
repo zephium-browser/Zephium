@@ -12,6 +12,7 @@
     bounds,
     preferred = { width: 720, height: 520 },
     hug = true,
+    flush = false,
     title,
     onclose,
     children,
@@ -25,6 +26,7 @@
     preferred?: { width: number; height: number };
     /** The lift is only as tall as what it holds; a picture or an editor fills it instead. */
     hug?: boolean;
+    flush?: boolean;
     title: string;
     onclose: () => void;
     children: Snippet;
@@ -138,6 +140,13 @@
     document.documentElement.classList.remove(MORPH, RETURN, OPEN);
   }
 
+  function focusPanel() {
+    const active = document.activeElement;
+    if (!closing && (active === document.body || active === returnTo)) {
+      panel?.focus({ preventScroll: true });
+    }
+  }
+
   /** Grows out of its card; the card hides while the lift stands for it. */
   function arrive() {
     card = findCard();
@@ -145,7 +154,7 @@
       // Reduced motion, or a card no longer drawn: the lift crossfades in place.
       shown = true;
       void tick().then(() => {
-        panel?.focus({ preventScroll: true });
+        focusPanel();
         const fade = {
           duration: duration(reducedMotion() ? "fast" : "base"),
           easing: easing("out"),
@@ -169,7 +178,7 @@
       });
       void transition.finished.finally(() => {
         root.classList.remove(MORPH);
-        panel?.focus({ preventScroll: true });
+        focusPanel();
       });
       return;
     }
@@ -179,7 +188,7 @@
     shown = true;
     void tick().then(() => {
       if (!panel || !face) return;
-      panel.focus({ preventScroll: true });
+      focusPanel();
       const page = duration("page");
       const curve = easing("emphasized");
       panel.animate([{ transform: onto(rect) }, { transform: "none" }], {
@@ -358,6 +367,7 @@
     </button>
     <div
       class="content"
+      class:flush
       data-lift-scrolled={scrolled || undefined}
       onscroll={(event) => (scrolled = event.currentTarget.scrollTop > 0)}
     >
@@ -450,6 +460,14 @@
     padding: var(--lift-pad);
     overflow: auto;
     overscroll-behavior: contain;
+  }
+
+  .content.flush {
+    padding: 0;
+  }
+
+  .flush > .inner {
+    block-size: 100%;
   }
 
   /* A selected card's toolbar floats over the canvas in its own layer; it steps back with it. */

@@ -68,6 +68,10 @@ async function mount() {
     name: null,
     requests: request ? [request as string] : [],
     touched_ms: String(now - (ago as number) * hour),
+    opened_ms: String(now - (ago as number) * hour),
+    searches: 0,
+    pages: 0,
+    pictures: 0,
     empty: !request,
   }));
   const objective = workSession(snapshot.profile)!;
@@ -97,7 +101,7 @@ for (const theme of ["dark", "light"]) {
       document.documentElement.dataset.theme = theme;
       const { screen, objective } = await mount();
       if (state === "hint") {
-        await screen.getByRole("button", { name: "Hand", exact: true }).hover();
+        await screen.getByRole("button", { name: "Select and move", exact: true }).hover();
         await new Promise((done) => setTimeout(done, 900));
       } else if (state === "typing") {
         const field = screen.getByRole("textbox", { name: "What do you want to do?" });

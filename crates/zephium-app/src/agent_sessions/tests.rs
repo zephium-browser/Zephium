@@ -1,0 +1,866 @@
+use super::*;
+use crate::control::AgentActions;
+use tokio::sync::mpsc;
+use zephium_core::{
+    ids::SpaceId,
+    ports::store::Store,
+    profiles::ProfileKind,
+    session::{PersistedProfile, PersistedSpace, SessionState},
+};
+struct Desk(Mutex<Option<Scope>>);
+impl DeskAdmission for Desk {
+    fn active(&self) -> DeskReply<'_, Scope> {
+        Box::pin(std::future::ready(self.0.lock().unwrap().ok_or(R::Private)))
+    }
+    fn existing_task<'a>(
+        &'a self,
+        owner: Scope,
+        wanted: &'a str,
+    ) -> DeskReply<'a, (WorkAreaId, String)> {
+        Box::pin(async move {
+            let area = self.area(owner, Some(wanted), "").await?;
+            Ok((area, "Review: weather".into()))
+        })
+    }
+    fn area<'a>(
+        &'a self,
+        owner: Scope,
+        wanted: Option<&'a str>,
+        _: &'a str,
+    ) -> DeskReply<'a, WorkAreaId> {
+        Box::pin(std::future::ready(
+            if Some(owner) != *self.0.lock().unwrap() {
+                Err(R::NotFound)
+            } else if let Some(wanted) = wanted {
+                WorkAreaId::parse(wanted).ok_or(R::Invalid)
+            } else {
+                Ok(WorkAreaId::generate())
+            },
+        ))
+    }
+}
+struct Fixture {
+    desk: Arc<Desk>,
+    s: Arc<AgentSessions>,
+    owner: Scope,
+    area: WorkAreaId,
+    dir: tempfile::TempDir,
+    rx: mpsc::Receiver<HostEvent>,
+}
+impl Fixture {
+    fn new() -> Self {
+        Self::with_issuer(Arc::new(NoGrants))
+    }
+    fn with_issuer(issuer: Arc<dyn GrantIssuer>) -> Self {
+        let owner = Scope {
+            profile: ProfileId::generate(),
+            space: SpaceId::generate(),
+        };
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        store.save_session(SessionState {
+            profiles: vec![PersistedProfile {
+                id: owner.profile,
+                name: "Regular".into(),
+                kind: ProfileKind::Default,
+            }],
+            spaces: vec![PersistedSpace {
+                id: owner.space,
+                profile: owner.profile,
+                name: "Space".into(),
+                look: Default::default(),
+            }],
+            active_space: Some(owner.space),
+            ..Default::default()
+        });
+        assert!(store.flush());
+        store
+            .agent_sessions(owner.profile, |_| Ok(()))
+            .expect("registered profile database");
+        let (tx, rx) = mpsc::channel(512);
+        let dir = tempfile::tempdir().unwrap();
+        let desk = Arc::new(Desk(Mutex::new(Some(owner))));
+        let s = Arc::new(AgentSessions::new(
+            AgentHost::new(HostConfig::Fake, tx),
+            store,
+            issuer,
+            dir.path().to_owned(),
+            || Ok(None),
+            desk.clone(),
+        ));
+        Self {
+            desk,
+            s,
+            owner,
+            area: WorkAreaId::generate(),
+            dir,
+            rx,
+        }
+    }
+    fn start(&self, prompt: Option<&str>) -> Start {
+        Start {
+            owner: self.owner,
+            area: self.area,
+            folder: self.dir.path().canonicalize().unwrap(),
+            provider: ProviderSel::Codex,
+            launch: Launch::New {
+                prompt: prompt.map(|text| TurnInput {
+                    text: text.into(),
+                    ..Default::default()
+                }),
+            },
+            title: "Build".into(),
+            model: None,
+            effort: None,
+            mode: "ask".into(),
+            confirm_full_access: false,
+        }
+    }
+    fn trust(&self) {
+        let f = self.s.picked(self.owner, self.dir.path()).unwrap();
+        self.s.trust(self.owner, &f.grant).unwrap();
+    }
+    async fn until(&mut self, check: impl Fn(&SessionEvent) -> bool) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(HostEvent::Session { id, event }) = self.rx.recv().await {
+                let done = check(&event);
+                self.s.apply(&id.0.to_string(), event).unwrap();
+                if done {
+                    return;
+                }
+            }
+            panic!("host disconnected")
+        })
+        .await
+        .unwrap();
+    }
+}
+#[tokio::test]
+async fn trust_mode_scope_and_live_cap_gate_every_start() {
+    let f = Fixture::new();
+    let s = &f.s;
+    *f.desk.0.lock().unwrap() = None;
+    assert!(matches!(s.start(f.start(None)).await, Err(R::Private)));
+    *f.desk.0.lock().unwrap() = Some(f.owner);
+    assert!(matches!(s.start(f.start(None)).await, Err(R::NeedsTrust)));
+    f.trust();
+    let mut full = f.start(None);
+    full.mode = "full_access".into();
+    assert!(matches!(
+        s.start(full).await,
+        Err(R::FullAccessConfirmationRequired)
+    ));
+    assert_eq!(
+        admission::space_matches(f.owner, &SpaceId::generate().to_string()),
+        Err(R::NotFound)
+    );
+    assert_eq!(admission::folder(Path::new("/")), Err(R::Folder));
+    assert_eq!(
+        admission::folder(Path::new(r"\\server\share")),
+        Err(R::Folder)
+    );
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(s.start(f.start(None)).await.unwrap())
+    }
+    assert!(matches!(s.start(f.start(None)).await, Err(R::Full)));
+    let other = Scope {
+        profile: f.owner.profile,
+        space: SpaceId::generate(),
+    };
+    assert_eq!(s.interrupt(other, &ids[0]), Err(R::NotFound));
+    let start = std::time::Instant::now();
+    s.shutdown().await;
+    println!(
+        "five fake sessions shutdown_us={}",
+        start.elapsed().as_micros()
+    );
+    assert!(start.elapsed() < Duration::from_secs(7));
+}
+#[tokio::test]
+async fn admitted_start_projects_the_archived_sign_in_recovery() {
+    let f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    f.s.apply(&id, SessionEvent::State(State::Failed(Failure::SignedOut)))
+        .unwrap();
+    assert!(!f.s.book().live.contains_key(&id));
+    let failed =
+        f.s.sessions(f.owner)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .failure
+            .unwrap();
+    assert_eq!(failed.kind, Failure::SignedOut);
+    assert_eq!(failed.action, Some(AgentRecoveryV1::SignIn));
+}
+
+#[tokio::test]
+async fn retry_before_a_native_id_replays_the_full_request_in_the_same_session() {
+    let mut f = Fixture::new();
+    f.trust();
+    let text = "original message ".repeat(154);
+    let id = f.s.start(f.start(Some(&text))).await.unwrap();
+    f.s.host.stop(&session_id(&id).unwrap()).await;
+    while let Some(HostEvent::Session { event, .. }) = f.rx.recv().await {
+        if matches!(event, SessionEvent::State(State::Stopped(_))) {
+            break;
+        }
+    }
+    f.s.apply(
+        &id,
+        SessionEvent::State(State::Failed(Failure::HandshakeTimeout)),
+    )
+    .unwrap();
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..f.owner
+    };
+    assert_eq!(f.s.restart(other, &id, false).await, Err(R::NotFound));
+    f.s.restart(f.owner, &id, false).await.unwrap();
+    f.until(|e| matches!(e, SessionEvent::TurnEnded { .. }))
+        .await;
+    assert!(f
+        .s
+        .items(f.owner, &id, None, 10)
+        .unwrap()
+        .iter()
+        .any(|i| matches!(&i.body, ItemBody::User{text: replay, ..} if replay == &text)));
+    let space = f.owner.space.to_string();
+    let replay =
+        f.s.store
+            .agent_sessions(f.owner.profile, move |db| db.startup_draft(&space, &id));
+    assert!(replay.unwrap().is_none());
+    assert_eq!(f.s.sessions(f.owner).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn normalized_history_and_handoffs_preserve_task_and_provider() {
+    let mut f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(Some("build"))).await.unwrap();
+    f.until(|e| matches!(e, SessionEvent::TurnEnded { .. }))
+        .await;
+    let session = f.s.sessions(f.owner).unwrap().pop().unwrap();
+    assert_eq!(session.tile.request, "build");
+    assert_eq!(
+        session.tile.started_at,
+        f.s.record(f.owner, &id).unwrap().created_at
+    );
+    assert!(session
+        .tile
+        .tail
+        .iter()
+        .any(|entry| entry.text == "Fake reply"));
+    let items = f.s.items(f.owner, &id, None, 10).unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(matches!(items[0].body, ItemBody::Notice { .. }));
+    let source = HandoffRef {
+        session: session_id(&id).unwrap(),
+        source: HandoffSource::Item {
+            item: items[2].id.clone(),
+        },
+    };
+    let chip = f.s.handoff(f.owner, source).unwrap();
+    assert_eq!(chip.excerpt, "Fake reply");
+    assert_eq!(chip.task, f.area.to_string());
+    let c = crate::control::Caller {
+        client: "fixture".into(),
+        kind: zephium_ipc::control::ControlClientKindV1::Session,
+        label: "Codex".into(),
+        profile: f.owner.profile.to_string(),
+        space: Some(f.owner.space.to_string()),
+        task: Some(f.area.to_string()),
+        session: Some(id.clone()),
+        scopes: ScopeSet::agent_session(Some(&f.area.to_string())),
+    };
+    let proposal =
+        f.s.propose_handoff(
+            &c,
+            crate::control::HandoffTarget::Session(id.clone()),
+            "review",
+            false,
+        )
+        .unwrap();
+    assert!(f.s.needs(f.owner).iter().any(|n| n.request == proposal.0));
+    assert_eq!(f.s.items(f.owner, &id, None, 10).unwrap().len(), 3);
+    assert!(matches!(
+        AgentActions::send(&*f.s, &c, &id, "extra"),
+        Err(crate::control::Refusal::Scope)
+    ));
+    f.s.stop(f.owner, &id).await.unwrap();
+    f.until(|e| matches!(e, SessionEvent::State(State::Stopped(_))))
+        .await;
+    assert_eq!(f.s.items(f.owner, &id, None, 10).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn start_intent_provisions_an_area_and_uses_the_bounded_first_line() {
+    let f = Fixture::new();
+    let folder = f.s.picked(f.owner, f.dir.path()).unwrap();
+    f.s.trust(f.owner, &folder.grant).unwrap();
+    let first = "🦀".repeat(94);
+    let intent = AgentStartV1 {
+        space: f.owner.space.to_string(),
+        task: None,
+        folder: AgentStartFolderV1::Grant {
+            grant: folder.grant,
+        },
+        provider: AgentProviderKindV1::Codex,
+        acp_agent: None,
+        model: None,
+        effort: None,
+        mode: "ask".into(),
+        confirm_full_access: false,
+        text: format!("{first}\nLater"),
+        attachments: vec![],
+        handoff: None,
+    };
+    let id =
+        f.s.start_intent(f.owner, intent, || panic!("chosen folder"))
+            .await
+            .unwrap()
+            .session;
+    let row = f.s.record(f.owner, &id).unwrap();
+    assert!(WorkAreaId::parse(&row.task).is_some());
+    assert_eq!(row.title, "🦀".repeat(80));
+}
+
+fn new_folder_intent(f: &Fixture) -> AgentStartV1 {
+    AgentStartV1 {
+        space: f.owner.space.to_string(),
+        task: Some(f.area.to_string()),
+        folder: AgentStartFolderV1::NewFolder,
+        provider: AgentProviderKindV1::Codex,
+        acp_agent: None,
+        model: None,
+        effort: None,
+        mode: "ask".into(),
+        confirm_full_access: false,
+        text: "Check tomorrow".into(),
+        attachments: vec![],
+        handoff: None,
+    }
+}
+
+#[test]
+fn built_in_agents_use_their_display_names() {
+    assert_eq!(label(&ProviderSel::Codex).label, "Codex");
+    assert_eq!(label(&ProviderSel::Claude).label, "Claude Code");
+    assert_eq!(
+        label(&ProviderSel::Acp {
+            preset_or_custom: "gemini".into()
+        })
+        .label,
+        "Gemini"
+    );
+}
+
+#[tokio::test]
+async fn default_folder_uses_the_task_then_the_profile_and_skips_missing_paths() {
+    let f = Fixture::new();
+    let task = f.area.to_string();
+    assert_eq!(
+        f.s.default_folder(f.owner, Some(task.clone())).await,
+        Ok(None)
+    );
+    assert!(!f.dir.path().join("Zephium").exists());
+    assert_eq!(
+        f.s.default_folder(f.owner, Some("../other".into())).await,
+        Err(R::Invalid)
+    );
+    let id =
+        f.s.start_intent(f.owner, new_folder_intent(&f), || {
+            Some(f.dir.path().to_owned())
+        })
+        .await
+        .unwrap()
+        .session;
+    let old = f.s.record(f.owner, &id).unwrap();
+    let path = f
+        .dir
+        .path()
+        .join("Zephium/Tasks/Review_ weather")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(Path::new(&old.folder), path);
+    let other = f.dir.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    let other_path = other.to_str().unwrap().to_owned();
+    let stale = f.dir.path().join("Missing");
+    let mut latest = old.clone();
+    latest.id = new_id();
+    latest.native = None;
+    latest.space = SpaceId::generate().to_string();
+    latest.folder = other_path.clone();
+    latest.last_turn_at = Some("2999-01-01T00:00:00Z".into());
+    let mut missing = old.clone();
+    missing.id = new_id();
+    missing.native = None;
+    missing.folder = stale.to_str().unwrap().into();
+    missing.last_turn_at = Some("2999-01-02T00:00:00Z".into());
+    f.s.store
+        .agent_sessions(f.owner.profile, move |db| {
+            db.insert(&latest)?;
+            db.update(&latest)?;
+            db.insert(&missing)?;
+            db.update(&missing)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let chosen =
+        f.s.default_folder(f.owner, Some(task))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(f.s.folder(f.owner, &chosen.grant).unwrap(), path);
+    assert!(chosen.trusted);
+    let fallback =
+        f.s.default_folder(f.owner, Some(new_id()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(fallback.display, other_path);
+    assert!(!fallback.trusted);
+    let mut input = new_folder_intent(&f);
+    input.folder = AgentStartFolderV1::Grant {
+        grant: fallback.grant,
+    };
+    assert_eq!(
+        f.s.start_intent(f.owner, input, || panic!("chosen folder"))
+            .await,
+        Err(R::NeedsTrust)
+    );
+}
+
+#[tokio::test]
+async fn failed_task_folder_creation_does_not_admit_or_provision_a_session() {
+    let f = Fixture::new();
+    let base = f.dir.path().join("Zephium");
+    std::fs::write(&base, b"occupied").unwrap();
+    let mut input = new_folder_intent(&f);
+    input.task = None;
+    assert_eq!(
+        f.s.start_intent(f.owner, input.clone(), || Some(f.dir.path().to_owned()))
+            .await,
+        Err(R::CreateFolder)
+    );
+    input.task = Some("bad-task".into());
+    assert_eq!(
+        f.s.start_intent(f.owner, input, || panic!("invalid task"))
+            .await,
+        Err(R::Invalid)
+    );
+    assert!(f.s.rows(f.owner).unwrap().is_empty());
+    assert_eq!(std::fs::read(&base).unwrap(), b"occupied");
+}
+#[derive(Default)]
+struct Issuer {
+    grants: Mutex<HashMap<GrantId, ScopeSet>>,
+}
+impl GrantIssuer for Issuer {
+    fn issue(
+        &self,
+        request: SessionGrantRequest,
+    ) -> std::result::Result<ScopedMcpEndpoint, GrantRefusal> {
+        let grant = GrantId(request.session);
+        self.grants
+            .lock()
+            .unwrap()
+            .insert(grant.clone(), request.scopes);
+        Ok(ScopedMcpEndpoint {
+            grant,
+            program: "fixture".into(),
+            args: vec![],
+            env: vec![],
+        })
+    }
+    fn update(&self, id: &GrantId, scopes: ScopeSet) -> std::result::Result<(), GrantRefusal> {
+        *self
+            .grants
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .ok_or(GrantRefusal::Disabled)? = scopes;
+        Ok(())
+    }
+    fn revoke(&self, id: &GrantId) {
+        self.grants.lock().unwrap().remove(id);
+    }
+}
+#[tokio::test]
+async fn browser_scopes_change_live_and_only_the_person_settles_permission() {
+    use zephium_control::Scope as Right;
+    let issuer = Arc::new(Issuer::default());
+    let mut f = Fixture::with_issuer(issuer.clone());
+    f.trust();
+    let mut s = f.start(None);
+    s.provider = ProviderSel::Claude;
+    let id = f.s.start(s).await.unwrap();
+    let grant = GrantId(id.clone());
+    assert!(!issuer.grants.lock().unwrap()[&grant].allows(Right::PagesRead, None));
+    for on in [true, false] {
+        f.s.browser_access(f.owner, &id, on).unwrap();
+        let scopes = issuer.grants.lock().unwrap()[&grant].clone();
+        assert_eq!(scopes.allows(Right::PagesRead, None), on);
+        assert!(!scopes.allows(Right::AgentsWrite, None));
+    }
+    let input = serde_json::json!({"name":"file"});
+    assert!(matches!(
+        f.s.permission_request(&GrantId("unknown".into()), "read", &input)
+            .await,
+        Err(crate::control::Refusal::Unauthorized)
+    ));
+    let wait = f.s.permission_request(&grant, "read", &input);
+    let ask = f.s.needs(f.owner).pop().unwrap();
+    assert!(matches!(
+        f.s.answer(f.owner, &id, &ask.request, Answer::Option("unknown".into()))
+            .await,
+        Err(R::Invalid)
+    ));
+    f.s.answer(f.owner, &id, &ask.request, Answer::Option("allow".into()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(wait.await,Ok(crate::control::PermissionDecision::Allow{updated_input}) if updated_input==input)
+    );
+    let cancelled = f.s.permission_request(&grant, "second", &input);
+    f.s.retire(f.owner.profile).await.unwrap();
+    assert!(issuer.grants.lock().unwrap().is_empty());
+    assert!(cancelled.await.is_err());
+    assert!(f.s.needs(f.owner).is_empty());
+    assert_eq!(
+        f.s.record(f.owner, &id).unwrap().state,
+        State::Stopped(StopReason::ProfileDeleted)
+    );
+    assert!(matches!(f.rx.recv().await, Some(HostEvent::Session { .. })));
+}
+#[tokio::test]
+async fn provider_request_pauses_a_pair_and_keeps_native_option_order() {
+    let mut f = Fixture::new();
+    f.trust();
+    let ids =
+        f.s.start_pair(
+            f.owner,
+            f.area,
+            f.dir.path().canonicalize().unwrap(),
+            "00000000000000000000000001",
+            "build".into(),
+        )
+        .await
+        .unwrap();
+    f.until(|e| matches!(e, SessionEvent::TurnEnded { .. }))
+        .await;
+    let option = |native: &str| RequestOption {
+        native: native.into(),
+        label: native.into(),
+        kind: OptionKind::AllowOnce,
+    };
+    let options = vec![option("acceptWithExecpolicyAmendment"), option("cancel")];
+    f.s.apply(
+        &ids[0],
+        SessionEvent::RequestOpened(Request {
+            id: RequestId("provider-id".into()),
+            item: None,
+            kind: RequestKind::Permission {
+                summary: "Run command".into(),
+            },
+            options: options.clone(),
+        }),
+    )
+    .unwrap();
+    let needs = f.s.needs(f.owner);
+    assert!(needs.iter().any(|n| n.options == options));
+    assert!(needs.iter().any(|n| n.summary == "Pair paused"));
+    let tiles = f.s.sessions(f.owner).unwrap();
+    let builder = &tiles
+        .iter()
+        .find(|session| session.tile.session == ids[0])
+        .unwrap()
+        .tile;
+    assert_eq!(builder.requests, 2);
+    assert_eq!(builder.pair_progress.as_ref().unwrap().limit, 3);
+    assert!(matches!(
+        f.s.pause_pair(f.owner, &ids[0], false),
+        Err(R::Busy)
+    ));
+}
+
+#[tokio::test]
+async fn turn_handoff_bounds_excerpt_diff_and_files_at_utf8_boundaries() {
+    let f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    let turn = TurnId("turn".into());
+    let item = |seq, body| Item {
+        id: ItemId(format!("item-{seq}")),
+        turn: turn.clone(),
+        seq,
+        rev: 1,
+        status: ItemStatus::Done,
+        body,
+    };
+    let files = (0..80)
+        .map(|i| FileDiff {
+            path: format!("file-{i}"),
+            kind: FileChangeKind::Update,
+            diff: String::new(),
+            added: 0,
+            removed: 0,
+        })
+        .collect();
+    let data = vec![
+        item(
+            5,
+            ItemBody::Agent {
+                markdown: "🦀".repeat(5000),
+            },
+        ),
+        item(6, ItemBody::FileChange { files }),
+    ];
+    let key = id.clone();
+    f.s.store
+        .agent_sessions(f.owner.profile, move |db| db.write_items(&key, data))
+        .unwrap();
+    f.s.apply(
+        &id,
+        SessionEvent::TurnDiff {
+            turn: turn.clone(),
+            diff: "🦀".repeat(17000),
+        },
+    )
+    .unwrap();
+    let chip =
+        f.s.handoff(
+            f.owner,
+            HandoffRef {
+                session: session_id(&id).unwrap(),
+                source: HandoffSource::Turn { turn },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            chip.excerpt.len(),
+            chip.diff.unwrap().len(),
+            chip.files.len()
+        ),
+        (16384, 65536, 64)
+    );
+}
+
+#[tokio::test]
+async fn custom_acp_registration_is_visible_without_claiming_a_successful_probe() {
+    let f = Fixture::new();
+    let id = new_id();
+    let program = f.dir.path().join("fixture.exe");
+    std::fs::write(&program, []).unwrap();
+    let mut config = AgentAcpV1 {
+        id: id.clone(),
+        name: "Fixture ACP".into(),
+        program: "relative.exe".into(),
+        args: vec!["--acp".into()],
+    };
+    assert_eq!(f.s.add_acp(f.owner, config.clone()), Err(R::Invalid));
+    config.program = program.to_str().unwrap().into();
+    f.s.add_acp(f.owner, config).unwrap();
+    let registration = f.s.registered_acp(f.owner, &id).unwrap();
+    assert_eq!(registration.program, program);
+    assert_eq!(registration.args, ["--acp"]);
+    let foreign = Scope {
+        profile: ProfileId::generate(),
+        ..f.owner
+    };
+    assert!(f.s.registered_acp(foreign, &id).is_err());
+    let list = f.s.providers(f.owner, false).await.unwrap();
+    let p = list
+        .iter()
+        .find(|p| p.provider.acp_agent.as_ref() == Some(&id))
+        .unwrap();
+    assert_eq!(p.provider.label, "Fixture ACP");
+    assert!(p.path.is_none());
+    f.s.remove_acp(f.owner, id.clone()).unwrap();
+    assert!(f.s.registered_acp(f.owner, &id).is_err());
+    assert_eq!(f.s.remove_acp(f.owner, id), Err(R::NotFound));
+}
+
+#[tokio::test]
+async fn waking_a_full_access_session_requires_fresh_person_confirmation() {
+    let f = Fixture::new();
+    f.trust();
+    let mut start = f.start(None);
+    start.mode = "full_access".into();
+    start.confirm_full_access = true;
+    let id = f.s.start(start).await.unwrap();
+    f.s.apply(&id, SessionEvent::State(State::Ready { awake: false }))
+        .unwrap();
+    let message = || TurnInput {
+        text: "continue".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.s.send(f.owner, &id, message(), false).await,
+        Err(R::FullAccessConfirmationRequired)
+    );
+    assert_eq!(
+        f.s.send(f.owner, &id, message(), true).await.unwrap(),
+        SendDisposition::Started
+    );
+}
+
+#[tokio::test]
+async fn attachment_handles_are_scoped_and_validated_before_start() {
+    let f = Fixture::new();
+    let kind = AttachmentKind::Selection;
+    let picked =
+        f.s.attach(
+            f.owner,
+            kind,
+            "Example".into(),
+            AttachmentSource::Text("Selected text".into()),
+        )
+        .unwrap();
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..f.owner
+    };
+    assert!(matches!(
+        f.s.message(other, String::new(), vec![picked.clone()], None),
+        Err(R::NotFound)
+    ));
+    assert!(matches!(
+        f.s.message(
+            f.owner,
+            String::new(),
+            vec![picked.clone(), picked.clone()],
+            None
+        ),
+        Err(R::Invalid)
+    ));
+    let mut forged = picked.clone();
+    forged.0.label = "Spoof".into();
+    assert!(matches!(
+        f.s.message(f.owner, String::new(), vec![forged], None),
+        Err(R::NotFound)
+    ));
+    let mut input =
+        f.s.message(f.owner, "Read".into(), vec![picked], None)
+            .unwrap();
+    f.s.prepare_attachments(f.owner, &session_id(&new_id()).unwrap(), &mut input)
+        .await
+        .unwrap();
+    assert_eq!(input.text, "Read\nSelected text");
+    assert!(input.attachments.is_empty());
+}
+
+#[tokio::test]
+async fn refused_images_release_files_and_the_full_staging_budget() {
+    let f = Fixture::new();
+    f.trust();
+    let id = f.s.start(f.start(None)).await.unwrap();
+    let sid = session_id(&id).unwrap();
+    let image = f.dir.path().join("source.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    let source = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&image)
+        .unwrap();
+    source
+        .set_len(zephium_agents::bounds::IMAGE as u64)
+        .unwrap();
+    let picked =
+        f.s.attach(
+            f.owner,
+            AttachmentKind::Image,
+            "image".into(),
+            AttachmentSource::Image(Arc::new(Mutex::new(source))),
+        )
+        .unwrap();
+    let input = TurnInput {
+        text: "image".into(),
+        attachments: vec![picked.0],
+        handoff: None,
+    };
+    let dir = f.dir.path().join(f.owner.profile.to_string()).join(&id);
+    for _ in 0..2 {
+        assert!(f.s.send(f.owner, &id, input.clone(), false).await.is_err());
+        assert_eq!(dir.read_dir().unwrap().count(), 0);
+    }
+    let mut full = input.clone();
+    full.attachments = vec![input.attachments[0].clone(); 8];
+    let leases =
+        f.s.prepare_attachments(f.owner, &sid, &mut full)
+            .await
+            .unwrap();
+    let bytes: u64 = dir
+        .read_dir()
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert_eq!(bytes, STAGED_IMAGE_BYTES as u64);
+    assert_eq!(f.s.image_budget.available_permits(), 0);
+    assert!(matches!(
+        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+            .await,
+        Err(R::Full)
+    ));
+    drop(leases);
+    std::fs::write(image, b"malformed").unwrap();
+    assert!(matches!(
+        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+            .await,
+        Err(R::Invalid)
+    ));
+    assert_eq!(f.s.image_budget.available_permits(), STAGED_IMAGE_BYTES);
+    assert_eq!(dir.read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn external_provider_handoff_waits_for_a_person_and_a_trusted_folder() {
+    let f = Fixture::new();
+    let caller = crate::control::Caller {
+        client: new_id(),
+        kind: zephium_ipc::control::ControlClientKindV1::Mcp,
+        label: "Editor".into(),
+        profile: f.owner.profile.to_string(),
+        space: Some(f.owner.space.to_string()),
+        task: None,
+        session: None,
+        scopes: ScopeSet::command_line(true),
+    };
+    let proposal =
+        f.s.propose_handoff(
+            &caller,
+            crate::control::HandoffTarget::Provider(ProviderSel::Codex),
+            "Review this",
+            false,
+        )
+        .unwrap()
+        .0;
+    assert_eq!(f.s.proposal_cards(f.owner.profile).len(), 1);
+    assert!(f.s.sessions(f.owner).unwrap().is_empty());
+    assert!(f.s.proposal_folder(f.owner, &proposal).unwrap());
+    assert!(matches!(
+        f.s.answer(
+            f.owner,
+            &proposal,
+            &proposal,
+            Answer::Option("allow".into())
+        )
+        .await,
+        Err(R::Folder)
+    ));
+    let folder = f.s.picked(f.owner, f.dir.path()).unwrap();
+    assert!(matches!(
+        f.s.choose_proposal_folder(f.owner, &proposal, &folder.grant),
+        Err(R::NeedsTrust)
+    ));
+    f.s.answer(f.owner, &proposal, &proposal, Answer::Cancel)
+        .await
+        .unwrap();
+    assert!(f.s.proposal_cards(f.owner.profile).is_empty());
+    assert!(f.s.sessions(f.owner).unwrap().is_empty());
+}

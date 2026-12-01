@@ -22,7 +22,7 @@ vi.mock("$shared/lib/close", () => ({
     };
   },
 }));
-import { OwnedObjects } from "../owned-objects";
+import { blankObject, emptyObject, OwnedObjects } from "../owned-objects";
 
 const record = (revision = "1", done = false): ResourceRecord => ({
   id: "block",
@@ -51,6 +51,19 @@ beforeEach(() => {
   mocks.listen.mockResolvedValue(mocks.stop);
 });
 afterEach(() => vi.useRealTimers());
+
+test("an unavailable or malformed read settles without a body", async () => {
+  mocks.call.mockRejectedValueOnce(new Error("unavailable"));
+  mocks.call.mockResolvedValueOnce({ kind: "record", record: { ...record(), draft: null } });
+  const owned = new OwnedObjects("profile");
+  await owned.load(["missing", "block"]);
+  await vi.waitFor(() =>
+    expect([owned.read("missing"), owned.read("block")]).toEqual([true, true]),
+  );
+  expect(owned.get("missing")).toBeUndefined();
+  expect(owned.get("block")).toBeUndefined();
+  owned.stop();
+});
 
 test("a conflict preserves the draft and never overwrites a newer record", async () => {
   mocks.call.mockResolvedValueOnce({ kind: "record", record: record() });
@@ -192,4 +205,36 @@ test("authoritative block events refresh the record and stale events cannot regr
   expect(owned.get("block")?.revision).toBe("3");
   owned.stop();
   expect(mocks.stop).toHaveBeenCalledOnce();
+});
+
+test("new owned blocks are empty until they contain checklist text, a cell or a calendar entry", () => {
+  for (const kind of ["checklist", "table", "calendar"] as const)
+    expect(emptyObject(blankObject(kind).data)).toBe(true);
+  const list = { kind: "list", style: "todo" } as const;
+  expect(emptyObject({ ...list, items: [{ title: "  ", done: true }] })).toBe(true);
+  expect(emptyObject({ ...list, items: [{ title: "" }, { title: "Keep" }] })).toBe(false);
+  expect(emptyObject({ ...list, items: [{ title: "", detail: "Keep this note" }] })).toBe(false);
+  const sheet = { kind: "sheet" } as const;
+  expect(emptyObject({ ...sheet, columns: [], rows: [{ cells: [" ", ""] }] })).toBe(true);
+  expect(emptyObject({ ...sheet, columns: [], rows: [{ cells: [] }, { cells: ["", "0"] }] })).toBe(
+    false,
+  );
+  expect(
+    emptyObject({ kind: "plan", calendar: true, steps: [{ title: "Meet", kind: "event" }] }),
+  ).toBe(false);
+});
+
+test("unrelated artifacts and unreadable block contents are kept", () => {
+  expect(emptyObject({ kind: "document", paragraphs: [] })).toBe(false);
+  expect(emptyObject({ kind: "plan", steps: [] })).toBe(false);
+  expect(emptyObject({ kind: "list", style: "reading", items: [] })).toBe(false);
+  for (const malformed of [
+    null,
+    { kind: "list", style: "todo", items: [null] },
+    { kind: "sheet", rows: [] },
+    { kind: "sheet", columns: [], rows: [{}] },
+    { kind: "sheet", columns: [], rows: [{ cells: [0] }] },
+    { kind: "plan", calendar: true },
+  ])
+    expect(emptyObject(malformed as Parameters<typeof emptyObject>[0])).toBe(false);
 });

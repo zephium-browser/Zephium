@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::Value;
 use zephium_core::work::{
     model::*,
-    parts::{WorkInputFactV1, WorkInputKindV1, MAX_WORK_PARTS},
+    parts::{WorkHelperV1, WorkInputFactV1, WorkInputKindV1, MAX_WORK_PARTS},
     runtime::*,
     search::WorkPublicSearchProvider,
     *,
@@ -152,7 +152,10 @@ where
             hands,
             skills,
             extra: super::registry::tool_sets(),
-            helpers: super::registry::helpers(),
+            helpers: super::registry::helpers()
+                .into_iter()
+                .filter(|helper| run.computer || helper.kind() != WorkHelperV1::Computer)
+                .collect(),
             objective,
             context,
             memory,
@@ -238,7 +241,14 @@ where
         }
         vec![
             WorkModelSystemBlock {
-                text: prompt::CORE.to_owned(),
+                text: if self.run.computer {
+                    prompt::CORE.to_owned()
+                } else {
+                    prompt::CORE.replace(
+                        " Start a computer part only to go deeper (run tests, find a bug, change code).",
+                        " Computer parts and local commands are unavailable on this desk.",
+                    )
+                },
                 cache: false,
             },
             WorkModelSystemBlock {
@@ -248,7 +258,7 @@ where
         ]
     }
     fn tools(&self) -> Vec<WorkModelTool> {
-        let mut tools = prompt::lead_tools();
+        let mut tools = prompt::lead_tools(self.run.computer);
         let view = LeadRunView {
             run: self.run,
             service: None,
@@ -1481,7 +1491,11 @@ where
         };
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
-            WorkStepKindV1::Finish { followups, title },
+            WorkStepKindV1::Finish {
+                budget_ended: false,
+                followups,
+                title,
+            },
             WorkStepStatus::Succeeded,
             None,
         );
@@ -1777,6 +1791,7 @@ where
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
+                budget_ended: stall == Stall::Budget,
                 followups: vec![],
                 title: None,
             },
@@ -1784,7 +1799,9 @@ where
             None,
         );
         step.note = Some(
-            if stall == Stall::OutputLimit && reply_stood {
+            if stall == Stall::Budget {
+                "This run reached its budget."
+            } else if stall == Stall::OutputLimit && reply_stood {
                 "The reply is ready; further details could not be completed."
             } else if placed.is_empty() {
                 "I couldn't finish this; the reply says why."

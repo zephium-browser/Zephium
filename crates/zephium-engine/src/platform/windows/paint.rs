@@ -56,12 +56,15 @@ impl PaintCover {
         id: ItemId,
         view: &wry::WebView,
         stages: impl Iterator<Item = Stage>,
+        restore: Option<&zephium_core::ports::engine::TabRestoreCover>,
     ) -> Option<Self> {
         let token = NEXT_TOKEN
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()?;
         let core = view.webview();
-        let stages: Vec<_> = stages.filter(|stage| stage.cover(id, token)).collect();
+        let stages: Vec<_> = stages
+            .filter(|stage| stage.cover(id, token, restore))
+            .collect();
         if stages.is_empty() {
             return None;
         }
@@ -75,17 +78,21 @@ impl PaintCover {
             timeout: RefCell::new(None),
             poll: RefCell::new(None),
         });
-        let expiring = Rc::downgrade(&state);
-        let Some(timeout) = schedule_browser_timeout(MAX_COVER_TIME, move || {
-            if let Some(state) = expiring.upgrade() {
+        if restore.is_some() {
+            wait_for_restored_paint(&state);
+        } else {
+            let expiring = Rc::downgrade(&state);
+            let Some(timeout) = schedule_browser_timeout(MAX_COVER_TIME, move || {
+                if let Some(state) = expiring.upgrade() {
+                    state.finish();
+                }
+            }) else {
                 state.finish();
-            }
-        }) else {
-            state.finish();
-            return None;
-        };
-        *state.timeout.borrow_mut() = Some(timeout);
-        ask(&state);
+                return None;
+            };
+            *state.timeout.borrow_mut() = Some(timeout);
+            ask(&state);
+        }
         Some(Self(state))
     }
 }
@@ -93,6 +100,33 @@ impl PaintCover {
 impl Drop for PaintCover {
     fn drop(&mut self) {
         self.0.finish();
+    }
+}
+
+fn wait_for_restored_paint(state: &Rc<State>) {
+    let finished = Rc::downgrade(state);
+    let callback =
+        webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+            if let Some(state) = finished.upgrade() {
+                state.finish();
+            }
+            Ok(())
+        }));
+    let parameters = serde_json::json!({
+        "expression": include_str!("../restore_paint.js"),
+        "awaitPromise": true,
+        "returnByValue": true,
+    })
+    .to_string();
+    let sent = unsafe {
+        state.core.CallDevToolsProtocolMethod(
+            windows_core::w!("Runtime.evaluate"),
+            &windows_core::HSTRING::from(parameters),
+            &callback,
+        )
+    };
+    if sent.is_err() {
+        state.finish();
     }
 }
 

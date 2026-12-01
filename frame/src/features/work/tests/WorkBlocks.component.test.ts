@@ -3,9 +3,6 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import ObjectsSheet from "./ObjectsSheet.svelte";
-import "../components/objects/List.svelte";
-import "../components/objects/Plan.svelte";
-import "../components/objects/TableBlock.svelte";
 import type { ListView, OwnedData, PlanView, SheetView } from "../lib/board/types";
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -101,7 +98,7 @@ test("a calendar of one's own takes an event on the day it is clicked", async ()
   await screen
     .getByRole("gridcell", { name: label })
     .first()
-    .click({ position: { x: 60, y: 70 } });
+    .click({ position: { x: 40, y: 40 } });
   await userEvent.keyboard("Dentist{Enter}");
   expect(made.data()).toMatchObject({ steps: [{ title: "Dentist", date: iso, kind: "event" }] });
 });

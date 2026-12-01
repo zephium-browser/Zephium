@@ -558,6 +558,7 @@ impl Shell {
         let mut native = NativeWork::default();
         if self.items.tab(mini.page).is_some() {
             self.forget_mini_page(mini.page);
+            self.forget_removed_tab_state(mini.page);
             let effects = self.items.remove(mini.page);
             native = self.commit(effects);
         }
@@ -585,9 +586,6 @@ impl Shell {
             }
         } else {
             self.cancel_discard_probe(id);
-        }
-        if let Some(profile) = self.profile_of_item(id) {
-            self.engine.forget_discarded_state(profile, Some(id));
         }
     }
 

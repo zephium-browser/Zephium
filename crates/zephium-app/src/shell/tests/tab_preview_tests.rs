@@ -1,6 +1,70 @@
 use super::*;
 
 #[test]
+fn a_same_url_reload_replaces_a_fresh_frame_and_refuses_the_previous_document() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let tab = active_id(&screen);
+    let window = shell.windows.focused().unwrap().id;
+    shell.self_queue = Some(crate::actor::CommandQueue::new());
+    let url = "https://preview.example/";
+    shell.handle(Command::Navigate {
+        id: tab,
+        input: url.into(),
+    });
+    let present = |shell: &mut Shell, generation| {
+        if generation > 1 {
+            shell.handle(Command::Reload(tab));
+        }
+        shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+            id: tab,
+            loading: true,
+        }));
+        commit_url(shell, tab, url);
+        shell.handle(Command::Engine(presentation_pending(
+            tab,
+            NavigationPresentationId::from_raw(generation),
+            url,
+        )));
+        shell.handle(Command::Engine(EngineEvent::LoadingChanged {
+            id: tab,
+            loading: false,
+        }));
+        shell.capture_tab_preview();
+    };
+    let finish = |shell: &mut Shell, request, byte| {
+        let done = engine.tab_preview_completions.lock().unwrap().remove(0);
+        done(Some(vec![byte]));
+        shell.handle(Command::TabPreviewReady {
+            request,
+            bytes: Some(vec![byte]),
+        });
+    };
+    present(&mut shell, 1);
+    finish(&mut shell, 1, 1);
+    assert_eq!(shell.read_tab_preview(window, tab, 1), Some(vec![1]));
+
+    assert_eq!(
+        shell.restore_cover(tab, url).unwrap().preview,
+        Some(vec![1])
+    );
+    assert!(shell
+        .restore_cover(tab, "https://elsewhere.example/")
+        .is_none());
+
+    present(&mut shell, 2);
+    assert!(shell.restore_cover(tab, url).unwrap().preview.is_none());
+    assert_eq!(engine.tab_preview_completions.lock().unwrap().len(), 1);
+    assert!(shell.read_tab_preview(window, tab, 1).is_none());
+    present(&mut shell, 3);
+    finish(&mut shell, 2, 2);
+    assert!(shell.read_tab_preview(window, tab, 2).is_none());
+    assert_eq!(engine.tab_preview_completions.lock().unwrap().len(), 1);
+    finish(&mut shell, 3, 3);
+    assert_eq!(shell.read_tab_preview(window, tab, 3), Some(vec![3]));
+}
+
+#[test]
 fn a_hung_capture_allows_healthy_tabs_to_progress_but_keeps_native_work_bounded() {
     let (mut shell, engine, screen) = setup();
     shell.handle(Command::Bootstrap);

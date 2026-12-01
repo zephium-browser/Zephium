@@ -5,8 +5,7 @@ import { isComposing } from "../keyboard";
 const root = new URL("../../../features/", import.meta.url);
 const handlers = [
   ["bookmarks/components/BookmarksPanel.svelte", "event", "onkeydown", "finishRename"],
-  ["work/components/top/WorksMenu.svelte", "function", "renameKey", ""],
-  ["work/components/AreaNode.svelte", "event", "onkeydown", "commit()"],
+  ["work/components/stage/TaskHead.svelte", "event", "onkeydown", 'finish(e.key === "Enter")'],
   ["work/components/compare/Compare.svelte", "event", "onkeydown", "commit(cell)"],
   ["tasks/components/TaskSubtasks.svelte", "event", "onkeydown", "field?.focus"],
 ] as const;
@@ -19,6 +18,7 @@ for (const [file, kind, name, contains] of handlers) {
       isComposing,
       commit,
       commitRename: commit,
+      finish: commit,
       finishRename: commit,
       field: { focus: commit },
       item: {},

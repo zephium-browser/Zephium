@@ -49,8 +49,21 @@ pub(crate) fn parse_content_type(value: Option<&[u8]>) -> Result<Option<Declared
     Ok(Some(Declared { essence, charset }))
 }
 
+/// Declared raster types; `application/octet-stream` is admitted only for a
+/// raster read, and only as an undeclared body whose bytes name it.
+const RASTER_TYPES: [&str; 7] = [
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/gif",
+    "image/webp",
+    "image/x-icon",
+    "image/vnd.microsoft.icon",
+];
+
 fn family(essence: &str) -> Option<(Expect, bool)> {
     match essence {
+        raster if RASTER_TYPES.contains(&raster) => Some((Expect::Raster, false)),
         "text/html" | "application/xhtml+xml" => Some((Expect::Html, false)),
         "application/xml" | "text/xml" => Some((Expect::Xml, false)),
         "application/gzip" | "application/x-gzip" => Some((Expect::Xml, true)),
@@ -68,6 +81,14 @@ pub(crate) fn admit(expect: Expect, declared: Option<&Declared>) -> Result<Admis
             wrapped: false,
             sniffed: true,
         }),
+        Some(declared)
+            if expect == Expect::Raster && declared.essence == "application/octet-stream" =>
+        {
+            Ok(Admission {
+                wrapped: false,
+                sniffed: true,
+            })
+        }
         Some(declared) => match family(&declared.essence) {
             Some((family, wrapped)) if family == expect => Ok(Admission {
                 wrapped,
@@ -125,6 +146,16 @@ pub(crate) fn looks_xml(head: &[u8]) -> bool {
         )
 }
 
+/// PNG, JPEG, GIF, WebP or ICO by its first bytes.
+pub(crate) fn looks_raster(head: &[u8]) -> bool {
+    head.starts_with(b"\x89PNG\r\n\x1a\n")
+        || head.starts_with(b"\xff\xd8\xff")
+        || head.starts_with(b"GIF87a")
+        || head.starts_with(b"GIF89a")
+        || head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP"
+        || head.starts_with(&[0, 0, 1, 0])
+}
+
 pub(crate) fn looks_binary(head: &[u8]) -> bool {
     const MAGIC: [&[u8]; 14] = [
         b"\x89PNG",
@@ -153,6 +184,13 @@ pub(crate) fn check_body(
     decoded: &[u8],
 ) -> Result<(), ReadRefusal> {
     let head = &decoded[..decoded.len().min(SNIFF_BYTES)];
+    if expect == Expect::Raster {
+        return if looks_raster(head) {
+            Ok(())
+        } else {
+            Err(ReadRefusal::WrongContentType)
+        };
+    }
     if head.is_empty() {
         return if admission.sniffed {
             Err(ReadRefusal::WrongContentType)
@@ -165,6 +203,7 @@ pub(crate) fn check_body(
             Expect::Html => admission.sniffed && !looks_html(head),
             Expect::Xml => looks_html(head) || admission.sniffed && !looks_xml(head),
             Expect::Text => looks_html(head) || admission.sniffed && looks_xml(head),
+            Expect::Raster => true,
         };
     if refused {
         Err(ReadRefusal::WrongContentType)
@@ -329,6 +368,81 @@ mod tests {
         assert!(looks_html(b"<html"));
     }
 
+    #[test]
+    fn a_raster_read_admits_raster_types_and_bytes_only() {
+        for value in RASTER_TYPES {
+            assert_eq!(
+                admit(Expect::Raster, declared(value).as_ref()),
+                Ok(Admission {
+                    wrapped: false,
+                    sniffed: false
+                }),
+                "{value}"
+            );
+            for other in [Expect::Html, Expect::Xml, Expect::Text] {
+                assert_eq!(
+                    admit(other, declared(value).as_ref()),
+                    Err(ReadRefusal::WrongContentType)
+                );
+            }
+        }
+        assert_eq!(
+            admit(
+                Expect::Raster,
+                declared("application/octet-stream").as_ref()
+            ),
+            Ok(Admission {
+                wrapped: false,
+                sniffed: true
+            })
+        );
+        assert_eq!(
+            admit(Expect::Html, declared("application/octet-stream").as_ref()),
+            Err(ReadRefusal::WrongContentType)
+        );
+        for refused in [
+            "image/svg+xml",
+            "text/html",
+            "application/gzip",
+            "image/avif",
+            "application/json",
+        ] {
+            assert_eq!(
+                admit(Expect::Raster, declared(refused).as_ref()),
+                Err(ReadRefusal::WrongContentType),
+                "{refused}"
+            );
+        }
+        let declared = Admission {
+            wrapped: false,
+            sniffed: false,
+        };
+        for raster in [
+            &b"\x89PNG\r\n\x1a\n\0\0"[..],
+            b"\xff\xd8\xff\xe0",
+            b"GIF87a",
+            b"GIF89a",
+            b"RIFF\0\0\0\0WEBPVP8 ",
+            b"\0\0\x01\0\x01\0",
+        ] {
+            assert_eq!(check_body(Expect::Raster, declared, raster), Ok(()));
+        }
+        for refused in [
+            &b""[..],
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            b"<?xml version=\"1.0\"?><svg/>",
+            b"<!doctype html><html>",
+            b"RIFF\0\0\0\0WAVEfmt ",
+            b"%PDF-1.7",
+            b"\x89PNX",
+        ] {
+            assert_eq!(
+                check_body(Expect::Raster, declared, refused),
+                Err(ReadRefusal::WrongContentType)
+            );
+        }
+    }
+
     proptest! {
         #[test]
         fn header_and_body_checks_never_panic(value in proptest::collection::vec(any::<u8>(), 0..300), body in proptest::collection::vec(any::<u8>(), 0..700)) {
@@ -336,7 +450,7 @@ mod tests {
                 prop_assert!(declared.essence.len() <= MAX_MEDIA_TYPE_BYTES);
                 prop_assert!(declared.charset.as_ref().is_none_or(|c| c.len() <= MAX_CHARSET_BYTES));
             }
-            for expect in [Expect::Html, Expect::Xml, Expect::Text] {
+            for expect in [Expect::Html, Expect::Xml, Expect::Text, Expect::Raster] {
                 for sniffed in [false, true] {
                     let _ = check_body(expect, Admission { wrapped: false, sniffed }, &body);
                 }

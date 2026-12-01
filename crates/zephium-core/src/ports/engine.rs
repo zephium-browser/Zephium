@@ -201,6 +201,28 @@ impl NavigationPresentationId {
     }
 }
 
+pub struct TabRestoreCover {
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<Vec<u8>>,
+    pub preview: Option<Vec<u8>>,
+}
+
+pub struct TabPreviewTarget {
+    pub window: WindowId,
+    pub id: ItemId,
+    pub url: String,
+    pub navigation: Option<NavigationPresentationId>,
+    pub timing: TabPreviewTiming,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabPreviewTiming {
+    BeforeLayout,
+    AfterLayout,
+    Background,
+}
+
 impl NativeDispatch {
     pub fn from_scheduled(scheduled: bool) -> Self {
         if scheduled {
@@ -895,6 +917,16 @@ pub trait Engine {
     /// Schedules creation on the native UI thread. `false` means the request
     /// was not admitted at all, so the shell must roll back its live-view bit.
     fn create_view(&self, id: ItemId, partition: Partition, url: &str, bounds: Rect) -> bool;
+    fn create_view_with_cover(
+        &self,
+        id: ItemId,
+        partition: Partition,
+        url: &str,
+        bounds: Rect,
+        _cover: Option<TabRestoreCover>,
+    ) -> bool {
+        self.create_view(id, partition, url, bounds)
+    }
     /// Schedules a navigation on the native UI thread. `false` means the
     /// request was not admitted. An admitted request can still fail before
     /// its identity-bearing native commit, synchronously or asynchronously;
@@ -935,8 +967,7 @@ pub trait Engine {
     }
     fn capture_tab_preview(
         &self,
-        _id: ItemId,
-        _url: String,
+        _target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) {
         done(None);
@@ -1025,6 +1056,11 @@ pub trait Engine {
     fn capture(&self, id: ItemId) -> NativeDispatch;
     /// Result arrives as `EngineEvent::HtmlExtracted`.
     fn extract_html(&self, id: ItemId) -> NativeDispatch;
+    /// Reads the committed document of `id` for the shell itself, never for
+    /// display. A scheduled read settles through `EngineEvent::DocumentRead`.
+    fn read_document(&self, _id: ItemId, _read: DocumentReadId) -> NativeDispatch {
+        NativeDispatch::Unsupported
+    }
     /// Saves the page in front through the engine's own Save As: the web
     /// engine's dialog on Windows, a save panel offering a web archive or the
     /// page's source on macOS. Only a page a person reads is ever saved, and
@@ -1368,6 +1404,49 @@ pub trait Engine {
 /// request and all use the same authoritative `UrlChanged` path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NavigationRequestId(pub u64);
+
+/// Process-local correlation identity for one shell read of a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentReadId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentReadRefusal {
+    NoView,
+    NotCommitted,
+    DocumentChanged,
+    Evaluation,
+    Empty,
+    Invalid,
+    Limit,
+    CallbackDropped,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DocumentSnapshot {
+    pub url: String,
+    pub html: PageHtml,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for DocumentSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentSnapshot")
+            .field("html", &self.html)
+            .field("truncated", &self.truncated)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A page's markup. Its `Debug` names only its length, so no page text reaches
+/// a log through an event.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PageHtml(pub String);
+
+impl std::fmt::Debug for PageHtml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PageHtml({} bytes)", self.0.len())
+    }
+}
 
 /// Process-local correlation identity for one native page-zoom request.
 ///
@@ -2033,6 +2112,12 @@ pub enum EngineEvent {
         id: ItemId,
         html: String,
         truncated: bool,
+    },
+    /// The document `read` asked for, with the address it was committed at.
+    DocumentRead {
+        id: ItemId,
+        read: DocumentReadId,
+        result: Result<DocumentSnapshot, DocumentReadRefusal>,
     },
     /// Where a find in `id` landed. `query` names the search it answers, so a
     /// result for text since replaced can be told apart.

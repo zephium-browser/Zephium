@@ -95,6 +95,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstyle"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+
+[[package]]
 name = "anyhow"
 version = "1.0.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -709,6 +715,54 @@ dependencies = [
  "crypto-common 0.2.2",
  "inout 0.2.2",
 ]
+
+[[package]]
+name = "clap"
+version = "4.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd059f9da4f5c36b3787f65d38ccaab1cc315f07b01f89abc8359ee6a8205011"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f09628afdcc538b57f3c6341e9c8e9970f18e4a481690a64974d7023bd33548b"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.5.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "430b4dc2b5e3861848de79627b2bedc9f3342c7da5173a14eaa5d0f8dc18ae5d"
+dependencies = [
+ "clap",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2ce8604710f6733aa641a2b3731eaa1e8b3d9973d5e3565da11800813f997a9"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cmake"
@@ -6350,6 +6404,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "470dbf6591da1b39d43c14523b2b469c86879a53e8b758c8e090a470fe7b1fbe"
 dependencies = [
  "rand 0.9.4",
+ "serde",
  "web-time",
 ]
 
@@ -6444,6 +6499,12 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "untrusted"
@@ -7598,6 +7659,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-agents"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "libc",
+ "semver",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "ulid",
+ "url",
+ "uuid",
+ "windows",
+ "zephium-agentic",
+ "zephium-control",
+]
+
+[[package]]
 name = "zephium-app"
 version = "0.1.0"
 dependencies = [
@@ -7632,7 +7715,10 @@ dependencies = [
  "zephium-agent-provider-transport",
  "zephium-agent-runtime",
  "zephium-agentic",
+ "zephium-agents",
+ "zephium-control",
  "zephium-core",
+ "zephium-credentials",
  "zephium-ipc",
  "zephium-mcp",
  "zephium-private-fs",
@@ -7697,6 +7783,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "zephium-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "jiff",
+ "libc",
+ "plist",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-width",
+ "windows",
+ "zephium-control",
+]
+
+[[package]]
+name = "zephium-control"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "getrandom 0.3.4",
+ "libc",
+ "rmcp",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+ "windows-sys 0.61.2",
+ "zephium-core",
+]
+
+[[package]]
 name = "zephium-core"
 version = "0.1.0"
 dependencies = [
@@ -7741,6 +7868,7 @@ name = "zephium-desktop"
 version = "1.0.5"
 dependencies = [
  "async-io",
+ "async-trait",
  "base64 0.22.1",
  "block2",
  "dispatch2",
@@ -7790,15 +7918,20 @@ dependencies = [
  "zephium-agent-provider-transport",
  "zephium-agent-runtime",
  "zephium-agentic",
+ "zephium-agents",
  "zephium-app",
  "zephium-blocker",
  "zephium-blocker-service",
+ "zephium-control",
  "zephium-core",
  "zephium-credentials",
  "zephium-engine",
  "zephium-import",
  "zephium-ipc",
+ "zephium-map",
+ "zephium-map-driver",
  "zephium-notes",
+ "zephium-public-fetch",
  "zephium-store",
  "zephium-voice",
  "zephium-webext",
@@ -7871,6 +8004,7 @@ dependencies = [
  "specta-serde",
  "specta-typescript",
  "url",
+ "zephium-agents",
  "zephium-core",
 ]
 
@@ -7997,7 +8131,9 @@ dependencies = [
  "url",
  "windows",
  "zephium-agentic",
+ "zephium-agents",
  "zephium-core",
+ "zephium-ipc",
  "zephium-private-fs",
 ]
 

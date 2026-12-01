@@ -1,0 +1,9 @@
+{"read":{"/request/subtype":"initialize"},"emit":{"type":"control_response","response":{"subtype":"success","request_id":"z1","response":{"models":[]}},"session_id":"native"}}
+{"read":{"/type":"user","/message/content/0/text":"fixture prompt"},"without_arg":"fixture prompt","env_check":true}
+{"emit":{"type":"system","subtype":"init","session_id":"native","model":"fixture","mcp_servers":[]}}
+{"emit":{"type":"assistant","message":{"id":"msg","content":[{"type":"tool_use","id":"cmd","name":"Bash","input":{"command":"fixture"}}]}}}
+{"emit":{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"cmd","input":{"command":"fixture"},"permission_suggestions":[{"type":"addRules","destination":"session","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"fixture"}]}]}}}
+{"read":{"/type":"control_response","/response/request_id":"r1","/response/response/updatedInput/command":"fixture","/response/response/updatedPermissions/0/destination":"session"}}
+{"emit":{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"cmd","content":"output"}]}}}
+{"emit":{"type":"assistant","message":{"id":"msg2","content":[{"type":"text","text":"hello"}]}}}
+{"emit":{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":4},"total_cost_usd":0.001}}

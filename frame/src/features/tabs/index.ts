@@ -6,3 +6,7 @@ export const loadNavigationError = () => import("./components/NavigationError.sv
 export { sidebarTree } from "./lib/sidebar-model";
 export * as selectionGlide from "./lib/selection-glide";
 export { applySpaceTheme, spaceThemeValues } from "./lib/space-theme";
+export { default as SpaceChip } from "./components/SpaceChip.svelte";
+export const loadTaskList = () => import("./components/TaskList.svelte");
+
+export const loadWakeCover = () => import("./components/TabWakeCover.svelte");

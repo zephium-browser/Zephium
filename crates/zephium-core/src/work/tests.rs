@@ -902,6 +902,7 @@ fn agent_executions_commit_steps_incrementally_and_finish_explicitly() {
         4,
         2,
         WorkStepKindV1::Finish {
+            budget_ended: false,
             followups: vec![],
             title: None,
         },
@@ -1380,6 +1381,7 @@ fn person_steps_settle_at_once_and_followups_ride_only_on_finish() {
     let finish = |followups: Vec<&str>| {
         step(
             WorkStepKindV1::Finish {
+                budget_ended: false,
                 followups: followups.into_iter().map(String::from).collect(),
                 title: None,
             },

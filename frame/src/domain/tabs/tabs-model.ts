@@ -7,6 +7,18 @@ export type PresentationTab = {
   active: string | null;
 };
 
+export const snapshotSelectedDesk = (snapshot: ItemsState): TabView["desk_id"] =>
+  snapshot.selected_desk_id;
+
+export function isTabListed(desk: TabView["desk_id"], selected: TabView["desk_id"]): boolean {
+  return !desk || !selected || desk === selected;
+}
+
+function withSnapshotMembership(tab: TabView, previous: TabView | undefined): TabView {
+  // A tab-only update can invalidate membership, but cannot pair it with a desk selection.
+  return tab.desk_id === previous?.desk_id ? tab : { ...tab, desk_id: null };
+}
+
 export function initialItemsState(): ItemsState {
   return {
     projection_revision: ZERO_PROJECTION_REVISION,
@@ -60,7 +72,10 @@ export class TabProjectionModel {
     const kept = new Map(this.#state.tabs.map((tab) => [tab.id, tab]));
     const tabs = candidate.tabs.map((tab) => {
       const previous = kept.get(tab.id);
-      return previous?.projection_revision === tab.projection_revision ? previous : tab;
+      return previous?.projection_revision === tab.projection_revision &&
+        previous.desk_id === tab.desk_id
+        ? previous
+        : tab;
     });
     this.#state = { ...candidate, tabs };
     return true;
@@ -72,7 +87,7 @@ export class TabProjectionModel {
     const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
     if (index !== -1) {
       const tabs = this.#state.tabs.slice();
-      tabs[index] = tab;
+      tabs[index] = withSnapshotMembership(tab, tabs[index]);
       this.#state = { ...this.#state, tabs };
     }
     return true;
@@ -88,7 +103,7 @@ export class TabProjectionModel {
 
     const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
     const tabs = this.#state.tabs.slice();
-    if (index !== -1) tabs[index] = tab;
+    if (index !== -1) tabs[index] = withSnapshotMembership(tab, tabs[index]);
     this.#state = { ...this.#state, tabs, active: current ? active : this.#state.active };
     return true;
   }

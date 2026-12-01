@@ -186,13 +186,26 @@ impl TokenStore for OAuthItem {
 mod platform {
     use core_foundation::data::CFData;
     use security_framework::item::{
-        update_item, ItemClass, ItemSearchOptions, ItemUpdateOptions, ItemUpdateValue,
+        update_item, ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions,
+        ItemUpdateValue, Location,
     };
     use security_framework::os::macos::keychain::SecKeychain;
     use security_framework::os::macos::passwords::find_generic_password;
     use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
+    use zephium_credentials::{native_name, running_identity, LogicalName, NativeName};
 
     use super::KeychainError;
+
+    fn name<'a>(
+        service: &'a str,
+        account: Option<&'a str>,
+    ) -> Result<NativeName<'a>, KeychainError> {
+        native_name(
+            running_identity(),
+            LogicalName::Keychain { service, account },
+        )
+        .map_err(|_| KeychainError::Inaccessible)
+    }
 
     fn login() -> Result<SecKeychain, KeychainError> {
         let home = std::env::var_os("HOME").ok_or(KeychainError::Inaccessible)?;
@@ -211,9 +224,11 @@ mod platform {
     }
 
     pub(super) fn read(service: &str, account: &str) -> Result<String, KeychainError> {
+        let name = name(service, Some(account))?;
+        let account = name.account.ok_or(KeychainError::Inaccessible)?;
         let keychain = login()?;
         let (password, _) =
-            find_generic_password(Some(&[keychain]), service, account).map_err(|error| {
+            find_generic_password(Some(&[keychain]), &name.name, account).map_err(|error| {
                 if error.code() == errSecItemNotFound {
                     KeychainError::Missing
                 } else {
@@ -224,6 +239,8 @@ mod platform {
     }
 
     pub(super) fn write(service: &str, account: &str, secret: &str) -> Result<(), KeychainError> {
+        let name = name(service, Some(account))?;
+        let account = name.account.ok_or(KeychainError::Inaccessible)?;
         let keychain = login()?;
         // An attribute-only update preserves the existing item on failure and
         // does not read its secret before writing the replacement.
@@ -233,13 +250,24 @@ mod platform {
         )));
         replace_with(
             || {
-                update_item(&search(service, account, &keychain), &replacement)
+                update_item(&search(&name.name, account, &keychain), &replacement)
                     .map_err(|error| error.code())
             },
             || {
-                keychain
-                    .add_generic_password(service, account, secret.as_bytes())
-                    .map_err(|error| error.code())
+                let result = if let Some(label) = &name.inventory_label {
+                    ItemAddOptions::new(ItemAddValue::Data {
+                        class: ItemClass::generic_password(),
+                        data: CFData::from_buffer(secret.as_bytes()),
+                    })
+                    .set_location(Location::FileKeychain(keychain.clone()))
+                    .set_service(&name.name)
+                    .set_account_name(account)
+                    .set_label(label)
+                    .add()
+                } else {
+                    keychain.add_generic_password(&name.name, account, secret.as_bytes())
+                };
+                result.map_err(|error| error.code())
             },
         )
         .map_err(|_| KeychainError::Inaccessible)
@@ -259,8 +287,10 @@ mod platform {
     }
 
     pub(super) fn delete(service: &str, account: &str) -> Result<(), KeychainError> {
+        let name = name(service, Some(account))?;
+        let account = name.account.ok_or(KeychainError::Inaccessible)?;
         let keychain = login()?;
-        match search(service, account, &keychain).delete() {
+        match search(&name.name, account, &keychain).delete() {
             Ok(()) => Ok(()),
             Err(error) if error.code() == errSecItemNotFound => Ok(()),
             Err(_) => Err(KeychainError::Inaccessible),
@@ -268,11 +298,15 @@ mod platform {
     }
 
     pub(super) fn delete_server(service: &str) -> Result<(), KeychainError> {
-        let keychain = login()?;
+        let name = name(service, None)?;
+        delete_service(&login()?, &name.name)
+    }
+
+    fn delete_service(keychain: &SecKeychain, service: &str) -> Result<(), KeychainError> {
         let mut options = ItemSearchOptions::new();
         options
             .class(ItemClass::generic_password())
-            .keychains(&[keychain])
+            .keychains(std::slice::from_ref(keychain))
             .service(service);
         match options.delete() {
             Ok(()) => Ok(()),
@@ -282,9 +316,10 @@ mod platform {
     }
 
     pub(super) fn delete_profile(prefix: &str) -> Result<(), KeychainError> {
+        let scope = name(prefix, None)?;
         let keychain = login()?;
         super::erase_namespace(
-            prefix,
+            &scope.name,
             || {
                 let mut options = ItemSearchOptions::new();
                 options
@@ -292,9 +327,12 @@ mod platform {
                     .keychains(std::slice::from_ref(&keychain))
                     .load_attributes(true)
                     .limit(super::MAX_VAULT_INVENTORY_ITEMS as i64 + 1);
+                if let Some(label) = &scope.inventory_label {
+                    options.label(label);
+                }
                 match options.search() {
                     Ok(items) => super::bounded_namespace(
-                        prefix,
+                        &scope.name,
                         items.into_iter().map(|item| {
                             item.simplify_dict()
                                 .map(|attributes| {
@@ -308,25 +346,26 @@ mod platform {
                 }
             },
             |service| {
-                let mut options = ItemSearchOptions::new();
-                options
-                    .class(ItemClass::generic_password())
-                    .keychains(std::slice::from_ref(&keychain))
-                    .service(service);
-                match options.delete() {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.code() == errSecItemNotFound => Ok(()),
-                    Err(_) => Err(KeychainError::Inaccessible),
-                }
+                let suffix = service
+                    .strip_prefix(&scope.name)
+                    .ok_or(KeychainError::Inaccessible)?;
+                let logical = format!("{prefix}{suffix}");
+                delete_service(&keychain, &name(&logical, None)?.name)
             },
         )
     }
 
     pub(super) fn present(service: &str, account: &str) -> bool {
+        let Ok(name) = name(service, Some(account)) else {
+            return false;
+        };
+        let Some(account) = name.account else {
+            return false;
+        };
         let Ok(keychain) = login() else {
             return false;
         };
-        let mut options = search(service, account, &keychain);
+        let mut options = search(&name.name, account, &keychain);
         options.load_attributes(true);
         options.search().is_ok_and(|items| !items.is_empty())
     }
@@ -443,6 +482,70 @@ mod platform {
     }
     pub(super) fn present(_: &str, _: &str) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn alternate_profile_cleanup_leaves_release_and_other_identities_alone() {
+    use std::cell::RefCell;
+    use zephium_credentials::{native_name, CredentialIdentity, LogicalName};
+
+    let release = CredentialIdentity::new("app.zephium").unwrap();
+    let qa = CredentialIdentity::new("app.zephium.home-qa").unwrap();
+    let dev = CredentialIdentity::new("app.zephium.dev").unwrap();
+    let keychain = |service, account| LogicalName::Keychain { service, account };
+    let windows = |target, inventory| LogicalName::CredentialManager { target, inventory };
+    for (prefix, item, sibling) in [
+        (
+            keychain("app.zephium.connection.profile.", None),
+            keychain("app.zephium.connection.profile.server", Some("bearer")),
+            keychain("app.zephium.connection.other.server", Some("bearer")),
+        ),
+        (
+            windows("app.zephium.connection.70726f66696c65.", true),
+            windows(
+                "app.zephium.connection.70726f66696c65.736572766572/626561726572/manifest",
+                false,
+            ),
+            windows(
+                "app.zephium.connection.6f74686572.736572766572/626561726572/manifest",
+                false,
+            ),
+        ),
+    ] {
+        let scope = native_name(Some(&qa), prefix).unwrap();
+        let release_item = native_name(Some(&release), item).unwrap();
+        let dev_item = native_name(Some(&dev), item).unwrap();
+        let qa_sibling = native_name(Some(&qa), sibling).unwrap();
+        let entries = RefCell::new(vec![
+            release_item.clone(),
+            dev_item.clone(),
+            qa_sibling.clone(),
+            native_name(Some(&qa), item).unwrap(),
+        ]);
+        erase_namespace(
+            &scope.name,
+            || {
+                Ok(entries
+                    .borrow()
+                    .iter()
+                    .filter(|item| {
+                        if let Some(label) = scope.inventory_label.as_ref() {
+                            return item.inventory_label.as_ref() == Some(label);
+                        }
+                        item.name.starts_with(&scope.name)
+                    })
+                    .map(|item| item.name.clone())
+                    .collect())
+            },
+            |name| {
+                entries.borrow_mut().retain(|item| item.name != name);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(entries.into_inner(), [release_item, dev_item, qa_sibling]);
     }
 }
 
