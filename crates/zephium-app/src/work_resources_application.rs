@@ -285,6 +285,11 @@ impl RetainedWorkGroup {
         }
         self.remember(context, record)
     }
+    fn refuse_admission(&self, context: ContextId, record: AgentWorkRecord) {
+        if let Ok(mut records) = self.records.lock() {
+            records.retain(|entry| *entry != (context, record));
+        }
+    }
     fn owns_running(&self, owner: AgentWorkIncarnation, record: AgentWorkRecord) -> bool {
         !self.failed.load(std::sync::atomic::Ordering::Acquire)
             && record.incarnation() == owner
@@ -613,7 +618,9 @@ impl RetainedWork {
         };
         if let Err(error) = dispatched {
             if let Ok(mut slot) = result.lock() {
-                *slot = Some(Err(error));
+                if error != AgentWorkJournalError::PreAdmissionRefused || slot.is_none() {
+                    *slot = Some(Err(error));
+                }
             }
         }
     }
@@ -985,6 +992,24 @@ impl RetainedWork {
                     // Its failure must not relabel an already committed run.
                     self.artifact_read = Some(Err(error));
                     retain = false;
+                } else if error == AgentWorkJournalError::PreAdmissionRefused
+                    && !flight.uncertain
+                    && flight.reconciliations == 0
+                    && matches!(
+                        flight.phase,
+                        AdmissionPhase::Loading | AdmissionPhase::Admitting
+                    )
+                {
+                    if let (
+                        DurableRequest::Journal(AgentWorkJournalRequest::CompareAndSet(mutation)),
+                        Some(group),
+                    ) = (&flight.request, &self.runtime_group)
+                    {
+                        group.refuse_admission(self.resource.identity().context(), mutation.next());
+                    }
+                    self.fail(crate::contract_failure!());
+                    // This staged controller never obtained durable execution authority.
+                    self.unstarted.take();
                 } else {
                     if flight.phase == AdmissionPhase::Reviewing {
                         self.last_review = Some(Err(error));

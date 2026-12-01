@@ -253,6 +253,7 @@ struct GatedStore {
     resent: Arc<Mutex<Vec<Held>>>,
     // Answers the first CAS to this disposition Uncertain without writing it.
     refuse_once: AtomicU8,
+    prove_admission_refusal: AtomicBool,
     pending_artifact: Arc<Mutex<Option<HeldArtifact>>>,
     refuse_artifact_read: AtomicBool,
     wakes: Arc<AtomicUsize>,
@@ -303,6 +304,22 @@ impl AgentWorkJournalPort for GatedStore {
     ) -> Result<(), AgentWorkJournalError> {
         if let AgentWorkJournalRequest::CompareAndSet(mutation) = &request {
             let disposition = mutation.next().disposition() as u8;
+            if mutation.expected().is_none() && self.prove_admission_refusal.load(Ordering::Acquire)
+            {
+                if self.hold.load(Ordering::Acquire) == disposition {
+                    // Fault injection: a callback arrives despite dispatch refusing it.
+                    assert!(self
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .replace((
+                            Ok(AgentWorkJournalReply::Record(Some(mutation.next()))),
+                            completion,
+                        ))
+                        .is_none());
+                }
+                return Err(AgentWorkJournalError::PreAdmissionRefused);
+            }
             if self
                 .refuse_once
                 .compare_exchange(disposition, 0, Ordering::AcqRel, Ordering::Acquire)
@@ -407,6 +424,7 @@ fn coordinator_with_storage(
         pending: Arc::new(Mutex::new(None)),
         resent: Arc::new(Mutex::new(Vec::new())),
         refuse_once: AtomicU8::new(0),
+        prove_admission_refusal: AtomicBool::new(false),
         pending_artifact: Arc::new(Mutex::new(None)),
         refuse_artifact_read: AtomicBool::new(false),
         wakes: Arc::new(AtomicUsize::new(0)),
@@ -2130,6 +2148,86 @@ fn audit_grouped(work: &mut RetainedWork, clean: bool) {
     });
     assert!(work.native_audit_settled());
     assert_eq!(work.locally_closed(), clean);
+}
+
+#[test]
+fn proven_retry_refusal_does_not_clear_ambiguous_admission() {
+    if child("proven_retry_refusal_does_not_clear_ambiguous_admission") {
+        return;
+    }
+    let _serial = crate::WORK_RUNTIME_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let (mut work, native, store) = coordinator(directory.path());
+    let servers = Servers::default();
+    poll_until(&mut work, RetainedWork::ready);
+    store
+        .refuse_once
+        .store(AgentWorkDisposition::Admitted as u8, Ordering::Release);
+    assert!(work
+        .submit(
+            request(ContextRunId::generate(), vec![], servers.clone()),
+            now()
+        )
+        .is_ok());
+    poll_until(&mut work, |work| {
+        work.failures().1 == Some(AgentWorkJournalError::Uncertain)
+    });
+
+    store.prove_admission_refusal.store(true, Ordering::Release);
+    work.begin_shutdown();
+    wait_until(|| {
+        assert!(!work.poll_shutdown(now()).unwrap());
+        work.reconcile();
+        work.durably_unsettled() && work.resource_destroyed()
+    });
+    assert_eq!(work.failures().1, Some(AgentWorkJournalError::Uncertain));
+    assert_eq!(native.global_audits.load(Ordering::Acquire), 0);
+    assert!(work.record().is_none());
+    for server in servers.lock().unwrap().drain(..) {
+        assert_eq!(server.join().unwrap(), 0);
+    }
+}
+
+#[test]
+fn late_admission_ack_after_proven_refusal_cannot_reopen_the_page() {
+    if child("late_admission_ack_after_proven_refusal_cannot_reopen_the_page") {
+        return;
+    }
+    let _serial = crate::WORK_RUNTIME_TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let directory = tempfile::tempdir().unwrap();
+    let (mut work, native, store) = coordinator(directory.path());
+    let group = RetainedWorkGroup::try_new(WorkId::generate(), 1).unwrap();
+    work.set_runtime_group(group.clone());
+    let servers = Servers::default();
+    poll_until(&mut work, RetainedWork::ready);
+    store.prove_admission_refusal.store(true, Ordering::Release);
+    store
+        .hold
+        .store(AgentWorkDisposition::Admitted as u8, Ordering::Release);
+    assert!(work
+        .submit(
+            request(ContextRunId::generate(), vec![], servers.clone()),
+            now()
+        )
+        .is_ok());
+    poll_until(&mut work, |work| work.failures().0.is_some());
+    assert!(!group.is_failed());
+    audit_grouped(&mut work, true);
+
+    store.release(0);
+    assert!(work.poll_shutdown(now()).unwrap());
+    assert_eq!(work.failures(), (Some(AgentWorkFailure::Contract), None));
+    assert!(work.record().is_none());
+    assert!(!work.reconcile());
+    assert_eq!(native.destructions.load(Ordering::Acquire), 1);
+    assert_eq!(native.reads.load(Ordering::Acquire), 0);
+    for server in servers.lock().unwrap().drain(..) {
+        assert_eq!(server.join().unwrap(), 0);
+    }
 }
 
 #[test]
