@@ -151,6 +151,7 @@ function canvasAnswer(intent: DeskIntentV1_Deserialize): DeskResponseV1_Serializ
       },
     };
   if (intent.expected !== String(agentNative.revision)) return { kind: "error", error: "conflict" };
+  if (intent.kind === "place") agentNative.calls.push(["canvas-place", intent.changes]);
   if (intent.kind === "place")
     for (const { thing, x, y } of intent.changes) {
       if (thing.session !== undefined) agentNative.placed.set(thing.session, { x, y });
@@ -221,6 +222,11 @@ export const agentBindings = {
   },
   agentsStart: async (input: Parameters<typeof commands.agentsStart>[0]) => {
     agentNative.calls.push(["start", input]);
+    // Native homes the card and places it with the start, by the spot the frame gave.
+    if (input.desk === deskId && input.at) {
+      agentNative.placed.set("s-new", input.at);
+      agentNative.revision++;
+    }
     return { status: "ok" as const, data: { session: "s-new" } };
   },
   agentSessionLeaveDesk: async (session: string) => {

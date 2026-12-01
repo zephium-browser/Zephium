@@ -532,3 +532,219 @@ async fn session_lineage_and_links_stay_within_the_owning_profile() {
         Err(R::Invalid)
     );
 }
+async fn desk_now(f: &Fixture, id: WorkEnvironmentId) -> WorkEnvironmentSnapshot {
+    match work(
+        f,
+        WorkRequest::Environment {
+            call: WorkEnvironmentCall::Read { id },
+            space_available: true,
+            browser_available: false,
+            note_available: false,
+        },
+    )
+    .await
+    .unwrap()
+    {
+        WorkReply::Environment(WorkEnvironmentReply::Snapshot { snapshot }) => *snapshot,
+        _ => panic!("desk read"),
+    }
+}
+fn desk_intent(f: &Fixture, desk: WorkEnvironmentId, text: &str) -> AgentStartV1 {
+    let mut intent = new_folder_intent(f);
+    intent.desk = Some(desk.to_string());
+    intent.task = None;
+    intent.text = text.into();
+    intent
+}
+fn areas_made(f: &Fixture) -> usize {
+    f.desk.2.load(std::sync::atomic::Ordering::Relaxed)
+}
+fn overlaps(a: DeskPoint, b: DeskPoint) -> bool {
+    (a.x - b.x).abs() < 296 && (a.y - b.y).abs() < 196
+}
+
+#[tokio::test]
+async fn a_desk_start_is_one_placed_card_with_its_task_and_no_area_or_focus() {
+    let mut f = Fixture::new();
+    f.trust();
+    let desk = new_desk(&f).await;
+    let mut intent = desk_intent(&f, desk.id, "Build the parser");
+    intent.at = Some(DeskPoint { x: 400, y: 120 });
+    let id =
+        f.s.start_intent(f.owner, intent, || Some(f.dir.path().into()))
+            .await
+            .unwrap()
+            .session;
+    let after = desk_now(&f, desk.id).await;
+    assert_eq!(areas_made(&f), 0);
+    assert!(after.areas.is_empty());
+    assert_eq!(after.view.focus, desk.view.focus);
+    assert_eq!(after.view.revision, desk.view.revision.next().unwrap());
+    assert!(after.view.areas == desk.view.areas);
+    let canvas = read(&f, desk.id).await;
+    assert_eq!(canvas.sessions.len(), 1);
+    assert_eq!(canvas.sessions[0].session, id);
+    assert_eq!(
+        canvas.sessions[0].placement,
+        Some(DeskPoint { x: 400, y: 120 })
+    );
+    let row = f.s.record(f.owner, &id).unwrap();
+    assert_eq!(row.desk_area, None);
+    assert_eq!(row.home_desk, Some(desk.id.to_string()));
+    assert_eq!(row.home_task, Some(f.desk.1.to_string()));
+    assert_eq!(row.title, "Build the parser");
+
+    f.s.host.stop(&session_id(&id).unwrap()).await;
+    while let Some(HostEvent::Session { event, .. }) = f.rx.recv().await {
+        if matches!(event, SessionEvent::State(State::Stopped(_))) {
+            break;
+        }
+    }
+    f.s.apply(
+        &id,
+        SessionEvent::State(State::Failed(Failure::HandshakeTimeout)),
+    )
+    .unwrap();
+    let before = desk_now(&f, desk.id).await;
+    f.s.restart(f.owner, &id, false).await.unwrap();
+    let restarted = desk_now(&f, desk.id).await;
+    assert_eq!(restarted.view.revision, before.view.revision);
+    assert!(restarted.areas.is_empty());
+    let canvas = read(&f, desk.id).await;
+    assert_eq!(canvas.sessions.len(), 1);
+    assert_eq!(
+        canvas.sessions[0].placement,
+        Some(DeskPoint { x: 400, y: 120 })
+    );
+    assert_eq!(f.s.record(f.owner, &id).unwrap().desk_area, None);
+}
+
+#[tokio::test]
+async fn desk_starts_land_clear_of_cards_already_drawn() {
+    let f = Fixture::new();
+    f.trust();
+    let desk = new_desk(&f).await;
+    let spot = DeskPoint { x: 0, y: 0 };
+    let mut placed = Vec::new();
+    for _ in 0..3 {
+        let mut intent = desk_intent(&f, desk.id, "Look");
+        intent.at = Some(spot);
+        f.s.start_intent(f.owner, intent, || Some(f.dir.path().into()))
+            .await
+            .unwrap();
+    }
+    // Without the frame's word the card lands by the middle of the saved view.
+    f.s.start_intent(f.owner, desk_intent(&f, desk.id, "Look"), || {
+        Some(f.dir.path().into())
+    })
+    .await
+    .unwrap();
+    for one in read(&f, desk.id).await.sessions {
+        placed.push(one.placement.expect("every start is placed"));
+    }
+    assert_eq!(placed.len(), 4);
+    assert!(placed.contains(&spot));
+    for (i, a) in placed.iter().enumerate() {
+        for b in &placed[i + 1..] {
+            assert!(!overlaps(*a, *b), "{a:?} over {b:?}");
+        }
+    }
+    assert_eq!(areas_made(&f), 0);
+    assert_eq!(
+        desk_now(&f, desk.id).await.view.revision.get(),
+        desk.view.revision.get() + 4
+    );
+}
+
+#[tokio::test]
+async fn a_refused_desk_start_keeps_no_task_or_card() {
+    let f = Fixture::new();
+    f.trust();
+    let desk = new_desk(&f).await;
+    let store: crate::SharedStore = f.s.store.clone();
+    let sys = crate::system::ProfileSystem {
+        store: &store,
+        profile: f.owner.profile,
+    };
+    let record = sys.record(&f.desk.1.to_string()).unwrap();
+    sys.admit(
+        zephium_core::resources::ResourceCommand {
+            version: 1,
+            request_id: new_id(),
+            intent: zephium_core::resources::ResourceIntent::Trash {
+                id: record.id,
+                expected_revision: record.revision,
+            },
+        },
+        crate::system::tasks::Authority::person(),
+        &[],
+    )
+    .unwrap();
+    assert!(f
+        .s
+        .start_intent(f.owner, desk_intent(&f, desk.id, "Look"), || {
+            Some(f.dir.path().into())
+        })
+        .await
+        .is_err());
+    assert_eq!(*f.desk.3.lock().unwrap(), vec![f.desk.1]);
+    assert!(f.s.sessions(f.owner).unwrap().is_empty());
+    assert!(read(&f, desk.id).await.sessions.is_empty());
+    assert_eq!(
+        desk_now(&f, desk.id).await.view.revision,
+        desk.view.revision
+    );
+
+    *f.desk.0.lock().unwrap() = None;
+    assert!(f
+        .s
+        .start_intent(f.owner, desk_intent(&f, desk.id, "Look"), || {
+            Some(f.dir.path().into())
+        })
+        .await
+        .is_err());
+    assert_eq!(f.desk.3.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_empty_start_takes_its_name_from_the_first_message() {
+    let mut f = Fixture::new();
+    f.trust();
+    let desk = new_desk(&f).await;
+    let id =
+        f.s.start_intent(f.owner, desk_intent(&f, desk.id, ""), || {
+            Some(f.dir.path().into())
+        })
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(f.s.record(f.owner, &id).unwrap().title, "Codex");
+    f.until(|e| matches!(e, SessionEvent::State(State::Ready { .. })))
+        .await;
+    f.s.send(
+        f.owner,
+        &id,
+        TurnInput {
+            text: "Create hello.\nThen test it".into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    let row = f.s.record(f.owner, &id).unwrap();
+    assert_eq!(row.title, "Create hello.");
+    assert_eq!(row.request, "Create hello.\nThen test it");
+    f.s.send(
+        f.owner,
+        &id,
+        TurnInput {
+            text: "Something else".into(),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(f.s.record(f.owner, &id).unwrap().title, "Create hello.");
+}

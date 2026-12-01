@@ -77,6 +77,9 @@ pub enum AgentStartFolderV1 {
 pub struct AgentStartV1 {
     #[serde(default)]
     pub desk: Option<String>,
+    /// Where the person's view has free room for the card, as its top-left.
+    #[serde(default)]
+    pub at: Option<zephium_core::work::desk::DeskPoint>,
     pub space: String,
     pub task: Option<String>,
     pub folder: AgentStartFolderV1,

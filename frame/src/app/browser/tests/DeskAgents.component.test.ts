@@ -6,10 +6,12 @@ import {
   agentNative,
   building,
   finished,
+  profile,
   reviewNeed,
   reviewing,
   space,
 } from "./desk-agents-native";
+import { emitNativeEvent } from "$shared/testing/native-events";
 import {
   cardOf,
   cards,
@@ -288,6 +290,58 @@ test("Add starts a coding agent on this desk", async () => {
   ]);
   await expectCards(1);
   await expect.poll(() => agentNative.placed.get("s-new")).toBeTruthy();
+});
+
+test("a start from the desk is one card native placed, opening on a calm wait", async () => {
+  agentNative.sessions = [];
+  open = await openAgentDesk();
+  const native = agentNative.call!;
+  const work: unknown[] = [];
+  agentNative.call = ((...args: never[]) => {
+    work.push(args[1]);
+    return native(...args);
+  }) as never;
+  const gone = "This session is no longer available here.";
+  let sawGone = false;
+  const watch = new MutationObserver(() => {
+    if (document.body.textContent?.includes(gone)) sawGone = true;
+  });
+  watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New agent session" });
+  await expect.element(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Start session" }).click();
+  const view = page.getByRole("dialog", { name: "Agent session" });
+  await expect.element(view).toBeVisible();
+  await expect.element(view.getByRole("status").getByText("Loading…")).toBeVisible();
+  const start = agentNative.calls.find(([kind]) => kind === "start")?.[1] as {
+    at?: { x: number; y: number } | null;
+  };
+  expect(start.at).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  emitNativeEvent("homeChanged", { profile, space });
+  sendSessions([
+    {
+      ...finished,
+      session: "s-new",
+      title: "Codex",
+      request: "",
+      attention: false,
+      state: { kind: "starting", value: "launching" },
+    },
+  ]);
+  await expectCards(1);
+  await expect.element(view.getByRole("heading", { name: "Codex" })).toBeVisible();
+  await settle(1500);
+  watch.disconnect();
+  expect(sawGone).toBe(false);
+  expect(agentNative.placed.get("s-new")).toEqual(start.at);
+  expect(agentNative.calls.filter(([kind]) => kind === "canvas-place")).toEqual([]);
+  expect(work).not.toContainEqual(
+    expect.objectContaining({ request: expect.objectContaining({ kind: "command" }) }),
+  );
+  expect(document.body.textContent).not.toContain("This didn't go through");
+  expect(document.body.textContent).not.toContain("Discard unsaved arrangement");
 });
 
 test("Add lists the installed agents and one to continue", async () => {

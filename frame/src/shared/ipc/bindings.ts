@@ -1458,6 +1458,8 @@ export type AgentStartFolderV1 = { kind: "grant"; grant: string } | { kind: "new
 
 export type AgentStartV1 = {
 	desk?: string | null,
+	/**  Where the person's view has free room for the card, as its top-left. */
+	at?: DeskPoint | null,
 	space: string,
 	task: string | null,
 	folder: AgentStartFolderV1,

@@ -2426,6 +2426,16 @@ pub(in crate::hub) fn remove_session_placement(
     Ok(())
 }
 
+pub(in crate::hub) fn place_new_session(
+    tx: &Transaction<'_>,
+    profile: ProfileId,
+    id: WorkEnvironmentId,
+    session: &str,
+    near: Option<DeskPoint>,
+) -> Result<Option<DeskPoint>, WorkError> {
+    canvas::place_session(tx, profile, id, session, near)
+}
+
 fn require_desk(conn: &Connection, id: WorkEnvironmentId) -> Result<(), WorkError> {
     if desk_exists(conn, id)? {
         Ok(())

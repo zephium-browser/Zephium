@@ -210,6 +210,15 @@ impl Database<'_> {
         self.0.query_row("SELECT EXISTS(SELECT 1 FROM user_resources WHERE id=?1 AND revision=?2 AND status='ready' AND task_owner IN ('agent','both') AND trashed=0 AND task_area=?3 AND stop_request IS NULL AND (?4 IS NULL OR pickup_claim=?4) AND coalesce((SELECT revision FROM areas WHERE space=?3),0)=?5)",params![row.home_task,revision,row.space,claim.map(|c|c.to_string()),rules],|r|r.get(0))
     }
     pub fn insert_start(&mut self, row: &Record, draft: Option<&Launch>) -> Result<bool> {
+        self.insert_placed(row, draft, None)
+    }
+    /// Inserts a start and, with `place`, puts its card on its home desk in the same commit.
+    pub fn insert_placed(
+        &mut self,
+        row: &Record,
+        draft: Option<&Launch>,
+        place: Option<Option<zephium_core::work::desk::DeskPoint>>,
+    ) -> Result<bool> {
         if row
             .desk_area
             .as_deref()
@@ -257,6 +266,16 @@ impl Database<'_> {
                 row.pair_role, row.created_at, row.updated_at, row.request, draft,row.home_task,row.home_desk,
             ],
         )?;
+        if let (Some(near), Some(desk)) = (place, row.home_desk.as_deref()) {
+            let desk = zephium_core::work::WorkEnvironmentId::parse(desk)
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            match super::work_document::desk_store::place_new_session(
+                &tx, self.1, desk, &row.id, near,
+            ) {
+                Ok(_) | Err(zephium_core::work::WorkError::Capacity) => {}
+                Err(_) => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
         tx.commit()?;
         Ok(true)
     }

@@ -73,8 +73,10 @@ export type SessionStartProps = {
   mode: "new" | "continue";
   /** The desk a session started or continued here lives on. */
   desk?: string | null;
+  /** Free room in the person's view for a new card, as its top-left; native keeps it clear. */
+  spot?: () => { x: number; y: number } | null;
   onclose: () => void;
-  onstarted: (session: string) => void;
+  onstarted: (session: string, at: { x: number; y: number } | null) => void;
 };
 export interface SessionSource {
   tiles(profile: string, desk: string): readonly SessionTile[];

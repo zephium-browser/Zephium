@@ -187,6 +187,10 @@ impl Book {
     }
 }
 
+fn unnamed(row: &Record) -> bool {
+    row.origin == "new" && row.request.is_empty() && row.title == label(&from_row(row)).label
+}
+
 pub fn title(text: &str, p: &ProviderSel) -> String {
     text.lines()
         .next()
@@ -200,6 +204,13 @@ use zephium_core::ids::ResourceId;
 
 enum StartSite {
     Desk(WorkAreaId, Option<WorkEnvironmentId>),
+    /// A card on a desk: homed and placed there, its Task kept off the desk.
+    Card {
+        task: ResourceId,
+        area: Option<WorkAreaId>,
+        desk: WorkEnvironmentId,
+        at: Option<zephium_core::work::desk::DeskPoint>,
+    },
     Task(ResourceId),
     Existing {
         area: Option<WorkAreaId>,
@@ -259,6 +270,7 @@ impl LaunchFailure {
 
 struct PreparedStart {
     pickup: Option<(String, u64, Option<ResourceId>)>,
+    place: Option<Option<zephium_core::work::desk::DeskPoint>>,
     owner: Scope,
     row: Record,
     spec: StartSpec,
@@ -290,6 +302,8 @@ pub trait DeskAdmission: Send + Sync {
         wanted: Option<&'a str>,
         title: &'a str,
     ) -> DeskReply<'a, WorkAreaId>;
+    fn new_task<'a>(&'a self, owner: Scope, title: &'a str) -> DeskReply<'a, ResourceId>;
+    fn drop_task(&self, owner: Scope, task: ResourceId) -> DeskReply<'_, ()>;
 }
 impl DeskAdmission for crate::Handle {
     fn home(
@@ -328,6 +342,18 @@ impl DeskAdmission for crate::Handle {
             }
             Ok(area)
         })
+    }
+    fn new_task<'a>(&'a self, owner: Scope, title: &'a str) -> DeskReply<'a, ResourceId> {
+        Box::pin(async move {
+            if self.active().await? != owner {
+                return Err(R::NotFound);
+            }
+            let record = admission::new_task(self, owner, title).await?;
+            ResourceId::parse(&record.id).ok_or(R::Unavailable)
+        })
+    }
+    fn drop_task(&self, owner: Scope, task: ResourceId) -> DeskReply<'_, ()> {
+        Box::pin(async move { admission::trash_task(self, owner, &task.to_string()).await })
     }
 }
 pub struct AgentSessions {
@@ -720,20 +746,45 @@ impl AgentSessions {
                 (created.keep(), existing.map(|(area, _)| area))
             }
         };
-        let area = match existing_area {
-            Some(area) => area,
-            None => {
-                self.desk
-                    .area(owner, desk, input.task.as_deref(), &title)
-                    .await?
+        let mut created = None;
+        let site = match desk {
+            Some(desk) => {
+                let area = match (existing_area, input.task.as_deref()) {
+                    (Some(area), _) => Some(area),
+                    (None, Some(task)) => {
+                        Some(self.desk.existing_task(owner, Some(desk), task).await?.0)
+                    }
+                    (None, None) => None,
+                };
+                let task = match area {
+                    Some(area) => self.desk.home(owner, Some(desk), area).await?,
+                    None => *created.insert(self.desk.new_task(owner, &title).await?),
+                };
+                StartSite::Card {
+                    task,
+                    area,
+                    desk,
+                    at: input.at,
+                }
             }
+            None => StartSite::Desk(
+                match existing_area {
+                    Some(area) => area,
+                    None => {
+                        self.desk
+                            .area(owner, None, input.task.as_deref(), &title)
+                            .await?
+                    }
+                },
+                None,
+            ),
         };
         let prompt = (!msg.text.is_empty() || !msg.attachments.is_empty()).then_some(msg);
-        let session = self
+        let launched = self
             .launch_checked(
                 Start {
                     owner,
-                    area: StartSite::Desk(area, desk),
+                    area: site,
                     folder,
                     provider,
                     launch: Launch::New { prompt },
@@ -749,8 +800,17 @@ impl AgentSessions {
                 Some(original_request),
             )
             .await
-            .map_err(LaunchFailure::agent)?;
-        Ok(AgentSessionIdV1 { session })
+            .map_err(LaunchFailure::agent);
+        if let (Err(_), Some(task)) = (&launched, created) {
+            let key = task.to_string();
+            let kept = self.rows(owner).map_or(true, |rows| {
+                rows.iter().any(|r| r.home_task.as_deref() == Some(&key))
+            });
+            if !kept {
+                let _ = self.desk.drop_task(owner, task).await;
+            }
+        }
+        Ok(AgentSessionIdV1 { session: launched? })
     }
     pub async fn start(&self, s: Start) -> Result<String> {
         let _gate = self.lifecycle.lock().await;
@@ -814,13 +874,20 @@ impl AgentSessions {
             StartSite::Desk(_, desk) | StartSite::Existing { desk, .. } => {
                 desk.map(|id| id.to_string())
             }
+            StartSite::Card { desk, .. } => Some(desk.to_string()),
+            _ => None,
+        };
+        let place = match &site {
+            StartSite::Card { at, .. } if restart.is_none() => Some(*at),
             _ => None,
         };
         let (area, home) = match site {
             StartSite::Desk(area, desk) => {
                 (Some(area), Some(self.desk.home(s.owner, desk, area).await?))
             }
-            StartSite::Existing { area, task, .. } => (area, Some(task)),
+            StartSite::Existing { area, task, .. } | StartSite::Card { area, task, .. } => {
+                (area, Some(task))
+            }
             StartSite::Task(task) => {
                 self.task_record(s.owner, task)?;
                 (None, Some(task))
@@ -938,6 +1005,7 @@ impl AgentSessions {
         };
         let prepared = PreparedStart {
             pickup,
+            place,
             owner: s.owner,
             row,
             draft,
@@ -1022,6 +1090,7 @@ impl AgentSessions {
     fn persist_and_start(&self, ready: PreparedStart) -> Result<StartReceipt> {
         let PreparedStart {
             pickup,
+            place,
             owner,
             mut row,
             draft,
@@ -1056,7 +1125,7 @@ impl AgentSessions {
                 Ok(Ok(()))
             } else {
                 Ok(db
-                    .insert_start(&new, draft.as_ref())?
+                    .insert_placed(&new, draft.as_ref(), place)?
                     .then_some(())
                     .ok_or(R::Full))
             }
@@ -1468,7 +1537,8 @@ impl AgentSessions {
         let row = self.record(owner, id)?;
         let sid = session_id(id)?;
         let images = self.prepare_attachments(owner, &sid, &mut input).await?;
-        if matches!(row.state, State::Ready { awake: false }) {
+        let first = unnamed(&row).then(|| input.text.clone());
+        let sent = if matches!(row.state, State::Ready { awake: false }) {
             let _gate = self.lifecycle.lock().await;
             self.preflight(
                 owner,
@@ -1479,14 +1549,40 @@ impl AgentSessions {
             )
             .await?;
             self.validate_home(owner, &row).await?;
-            return self
-                .host
+            self.host
                 .send_with_images(&sid, input, images)
-                .map_err(refusal);
+                .map_err(refusal)?
+        } else {
+            self.host
+                .send_with_images(&sid, input, images)
+                .map_err(refusal)?
+        };
+        if let Some(text) = first {
+            self.name_from(owner, id, &text);
         }
-        self.host
-            .send_with_images(&sid, input, images)
-            .map_err(refusal)
+        Ok(sent)
+    }
+    /// A session opened without words takes its name and request from the first message sent.
+    fn name_from(&self, owner: Scope, id: &str, text: &str) {
+        let mut b = self.book();
+        let Some(l) = b
+            .live
+            .get_mut(id)
+            .filter(|l| l.owner == owner && unnamed(&l.row))
+        else {
+            return;
+        };
+        let named = title(text, &from_row(&l.row));
+        if named == l.row.title {
+            return;
+        }
+        l.row.title = named;
+        l.row.request = short(text, 2000);
+        l.row.updated_at = now();
+        let row = l.row.clone();
+        if self.save(owner, &row).is_ok() {
+            self.dirty(&mut b, owner, id);
+        }
     }
 
     pub fn interrupt(&self, owner: Scope, id: &str) -> Result<()> {
