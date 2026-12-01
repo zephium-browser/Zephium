@@ -24,6 +24,8 @@ const native = vi.hoisted(() => ({
   searches: [] as Wire[],
   call: null as null | ((...args: never[]) => unknown),
   pane: { show: 0, rects: [] as WorkPaneRect[] },
+  /** While set, native is still laying the page: show settles only once it resolves. */
+  slow: null as Promise<void> | null,
 }));
 
 vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
@@ -41,6 +43,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     workCall: (async (...args: never[]) => native.call!(...args)) as never,
     workPaneShow: async (_desk, target, rect) => {
       native.pane.show++;
+      await native.slow;
       engine.lay(target.kind === "tab" ? target.id : "", rect, 1);
       return { accepted: true, operation_id: null };
     },
@@ -55,6 +58,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 afterEach(() => {
   engine.lift();
   native.pane = { show: 0, rects: [] };
+  native.slow = null;
   disposeDeskShell();
   favicons.dispose();
   native.home = null;
@@ -358,3 +362,45 @@ for (const theme of ["light", "dark"])
       style.remove();
     }, 60_000);
   }
+
+test("a page native is still laying follows the camera that moved meanwhile", async () => {
+  await look("dark", 1280, 803);
+  let release = () => {};
+  native.slow = new Promise((done) => (release = done));
+  const asking = {
+    ...mapSearchWire({ id: "q-consent", text: "tide tables lisbon", list: [], failure: "consent" }),
+    engine: "bing" as const,
+    results_open: true,
+  };
+  const results = tabFixture({
+    id: "results-tab",
+    title: "Bing",
+    url: "https://www.bing.com/search?q=tide+tables+lisbon",
+    search: { id: "q-consent", text: "tide tables lisbon", results: true },
+  } as Partial<TabView>);
+  const screen = await openDesk([asking, ...searches()], [results]);
+  const well = () => document.querySelector<HTMLElement>(".work-canvas .hole");
+  await expect.poll(() => native.pane.show, { timeout: 10_000 }).toBe(1);
+  const out = page.getByRole("button", { name: "Zoom out" }).first();
+  await out.click();
+  await out.click();
+  await settle(800);
+  release();
+  // Laid where the hole stands now, or taken down when the hole no longer has room.
+  await expect
+    .poll(
+      () => {
+        if (!engine.page) return true;
+        const hole = boxOf(well()!);
+        const laid = native.pane.rects.at(-1)!;
+        return (
+          Math.abs(laid.x! - hole.left) <= 1 &&
+          Math.abs(laid.width! - (hole.right - hole.left)) <= 1
+        );
+      },
+      { timeout: 5000 },
+    )
+    .toBe(true);
+  screen.unmount();
+  await expect.poll(() => engine.page).toBeNull();
+}, 60_000);

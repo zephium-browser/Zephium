@@ -36,22 +36,28 @@ export class EngineWell {
     return !!hole?.presented && asked?.search === search && hole.tab === asked.tab;
   }
 
-  /** Lays the search's page over `rect`, in window space; null takes it down. */
-  place(search: string, rect: WorkPaneRect | null) {
+  /**
+   * Lays the search's page over `rect`, in window space; null takes it down.
+   * False while native is still showing it: the caller asks again next frame.
+   */
+  place(search: string, rect: WorkPaneRect | null): boolean {
     const desk = this.desk();
     const tab = rect && desk ? this.tab(search) : null;
     const asked = this.asked;
     if (!rect || !desk || !tab) {
-      if (asked?.search === search) this.hide();
-      return;
+      if (asked?.search !== search) return true;
+      if (this.pending) return false;
+      this.hide();
+      return true;
     }
     const hole = layout.workPane();
     if (asked?.search === search && asked.tab === tab && (this.pending || hole?.tab === tab)) {
-      if (hole?.tab === tab) workPane.setRect(rect, hole.generation);
-      return;
+      if (hole?.tab !== tab) return false;
+      workPane.setRect(rect, hole.generation);
+      return true;
     }
     // Asked for the first time, or native took it down meanwhile: asked again.
-    if (this.refused === search) return;
+    if (this.refused === search) return true;
     this.asked = { search, tab };
     this.pending = true;
     const refuse = () => {
@@ -60,8 +66,12 @@ export class EngineWell {
     };
     void workPane.show(desk, { kind: "tab", id: tab }, rect).then((done) => {
       this.pending = false;
-      if (done.outcome === "rejected" || done.outcome === "failed") refuse();
+      if (done.outcome === "rejected" || done.outcome === "failed") return refuse();
+      // Taken away while native was still laying it.
+      const now = layout.workPane();
+      if (this.asked?.tab !== tab && now?.tab === tab) void workPane.hide(now.generation);
     }, refuse);
+    return true;
   }
 
   /** The person asked for the page again after native refused it. */
@@ -69,10 +79,14 @@ export class EngineWell {
     if (this.refused === search) this.refused = null;
   }
 
+  /** The moment went away: its page goes too, even while native is still laying it. */
+  drop(search: string) {
+    if (this.asked?.search === search) this.hide();
+  }
+
   private hide() {
     const asked = this.asked;
     this.asked = null;
-    this.pending = false;
     const hole = layout.workPane();
     if (asked && hole?.tab === asked.tab) void workPane.hide(hole.generation);
   }

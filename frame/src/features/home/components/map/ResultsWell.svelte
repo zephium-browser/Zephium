@@ -84,13 +84,12 @@
       const key = rect ? `${rect.x},${rect.y},${rect.width},${rect.height}` : "";
       if (key === placed && rect) return;
       if (!rect && !placed) return;
-      placed = key;
-      well.place(id, rect);
+      if (well.place(id, rect)) placed = key;
     };
     frame = requestAnimationFrame(watch);
     return () => {
       cancelAnimationFrame(frame);
-      well?.place(id, null);
+      well?.drop(id);
     };
   });
 </script>
