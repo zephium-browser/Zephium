@@ -500,6 +500,9 @@
   });
   // The desk is in front: no page, so nothing in the column acts on one.
   let deskShown = $derived(homeShown && browserPage.currentPage() === null);
+  // Only a page in front has an address row: the desk, Tasks, Automations and the
+  // other browser pages draw none, so the left side keeps its shape between them.
+  let addressHidden = $derived(deskShown || browserPage.currentPage() !== null);
   let homeSearching = $state(false);
   let homeFresh = $state(false);
   let homeRested = $state(0);
@@ -902,7 +905,7 @@
 <!-- The player of a tab playing behind the page in front; its code loads the
      first time there is one. -->
 <!-- Under the desk's name, the apps a person keeps: every one, in even rows. -->
-{#snippet pageAddress()}<div class="address-slot" hidden={deskShown} inert={deskShown}>
+{#snippet pageAddress()}<div class="address-slot" hidden={addressHidden} inert={addressHidden}>
     <AddressField compact={false}>
       {#snippet trailing(page)}
         <UtilityTray
@@ -1095,12 +1098,16 @@
   <Sidebar area={!incognito && tabs.activeSpace() ? areaSwitch : undefined}
     >{#snippet browserBody(compact, folded)}
       {#if compact && besideRail}
-        {#if !(toolPage && !paneled)}<div class="address-slot" hidden={deskShown} inert={deskShown}>
+        {#if !(toolPage && !paneled)}<div
+            class="address-slot"
+            hidden={addressHidden}
+            inert={addressHidden}
+          >
             <AddressField {compact} /><StoreInstallRail />
           </div>{/if}
         {#if paneled && IS_WINDOWS}<div class="rail-search"><SidebarSearch /></div>{/if}
       {:else if compact}
-        <div class="address-slot" hidden={deskShown} inert={deskShown}>
+        <div class="address-slot" hidden={addressHidden} inert={addressHidden}>
           <AddressField {compact} /><StoreInstallRail />
         </div>
       {:else}

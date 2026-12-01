@@ -190,6 +190,43 @@ test("leaving Settings gives back the column the window had", async () => {
   expect(screen.container.querySelector(".settings-sidebar-navigation")).toBeNull();
 });
 
+test("only a page in front has an address row: Tasks and Automations draw none", async () => {
+  await page.viewport(1200, 800);
+  await surface.init();
+  await tabs.init();
+  const tab = tabFixture();
+  const items = {
+    projection_revision: revision(46),
+    profile: { id: "profile", name: "Personal", kind: "default" as const },
+    spaces: [spaceFixture("space", "Home")],
+    active_space_id: "space",
+    nodes: [
+      { id: tab.id, parent_id: null, section: "today", kind: { type: "tab", tab_id: tab.id } },
+    ],
+    tabs: [tab],
+    active: tab.id,
+    split_group: null,
+  } satisfies ItemsState;
+  emitNativeEvent("itemsChanged", items);
+  const screen = await render(Shell);
+  const address = () =>
+    screen.container.querySelector<HTMLInputElement>("aside [data-zephium-address]");
+  const row = () => address()?.checkVisibility() ?? false;
+  await expect.poll(row).toBe(true);
+
+  let serial = 47;
+  for (const view of ["Tasks", "Automations"]) {
+    await screen.getByRole("button", { name: view, exact: true }).click();
+    await expect.poll(() => surface.currentPage()).toBe("tasks");
+    await expect.poll(row).toBe(false);
+    // Still mounted: native reads the field behind the page.
+    expect(address()).not.toBeNull();
+    emitNativeEvent("browserReturn", { ...items, projection_revision: revision(serial++) });
+    await expect.poll(() => surface.currentPage()).toBeNull();
+    await expect.poll(row).toBe(true);
+  }
+});
+
 async function mountDesk(projection: number) {
   await page.viewport(900, 640);
   await surface.init();
