@@ -157,6 +157,7 @@ jobs:
 
       - name: Windows feature graphs
         if: runner.os == 'Windows'
+        shell: bash
         run: |
           cargo clippy --locked -p zephium-engine --lib --features windows-cdp-spike -- -D warnings
           cargo clippy --locked -p zephium-private-fs --all-targets --features windows-namespace-validation -- -D warnings
