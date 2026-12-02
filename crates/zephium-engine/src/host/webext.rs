@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
-use objc2_app_kit::{NSMenu, NSMenuItem, NSPopoverBehavior, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use objc2_app_kit::{
+    NSMenu, NSMenuItem, NSObjectNSKeyValueBindingCreation, NSPopoverBehavior, NSView,
+};
+use objc2_foundation::{ns_string, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use objc2_web_kit::{WKWebExtensionAction, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
 use zephium_core::extension_data::{
     ExtensionDataCall, ExtensionDataChange, ExtensionDataInterest, ExtensionDataReply,
@@ -2018,7 +2020,22 @@ impl Host for Bridge {
         } else {
             NSRectEdge::MinY
         };
-        popover.setBehavior(NSPopoverBehavior::Transient);
+        // A temporary sheet can dismiss a transient popover and unload its
+        // page. Semitransient keeps dismissal scoped to the anchor window.
+        popover.setBehavior(NSPopoverBehavior::Semitransient);
+        if let Some(view) = unsafe { action.popupWebView() } {
+            // WebKit's popover can give its page Aqua even on a dark window.
+            // Bind the view so it tracks the anchor's appearance like an options tab.
+            // SAFETY: NSView's effectiveAppearance supplies the NSAppearance the binding expects.
+            unsafe {
+                view.bind_toObject_withKeyPath_options(
+                    ns_string!("appearance"),
+                    &parent,
+                    ns_string!("effectiveAppearance"),
+                    None,
+                );
+            }
+        }
         popover.showRelativeToRect_ofView_preferredEdge(rect, &parent, edge);
         popover.isShown()
     }
