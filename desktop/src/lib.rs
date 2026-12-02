@@ -11250,18 +11250,19 @@ mod tests {
             })
         }
 
-        let bundle = plist::Value::from_reader(include_bytes!("../Info.plist").as_slice())
-            .expect("valid bundle Info.plist");
+        let bundle =
+            plist::Value::from_reader(std::io::Cursor::new(include_bytes!("../Info.plist")))
+                .expect("valid bundle Info.plist");
         assert!(owns_web_schemes(&bundle));
 
         let split_schemes = plist::Value::from_reader(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+            std::io::Cursor::new(br#"<?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
                 <plist version="1.0"><dict><key>CFBundleURLTypes</key><array>
                   <dict><key>LSHandlerRank</key><string>Owner</string>
                     <key>CFBundleURLSchemes</key><array><string>http</string></array></dict>
                   <dict><key>CFBundleURLSchemes</key><array><string>https</string></array></dict>
-                </array></dict></plist>"#[..],
+                </array></dict></plist>"#),
         )
         .expect("valid split-scheme fixture");
         assert!(!owns_web_schemes(&split_schemes));
