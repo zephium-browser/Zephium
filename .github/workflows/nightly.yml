@@ -115,6 +115,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # comctl32 exports SetWindowSubclass and GetWindowSubclass by name
+          # only in Common Controls v6. The app embeds that manifest; the
+          # adapters' own test binaries need it too, or they stop at load with
+          # STATUS_ENTRYPOINT_NOT_FOUND. The encoded flags replace the target
+          # rustflags in .cargo/config.toml, so Control Flow Guard is restated.
+          test_env=()
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            sep=$'\x1f'
+            test_env=(env "CARGO_ENCODED_RUSTFLAGS=-Ccontrol-flow-guard=yes${sep}-Clink-arg=/MANIFEST:EMBED${sep}-Clink-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'")
+          fi
           for adapter in \
             "vendor/wry/Cargo.toml:" \
             "vendor/tauri-runtime-wry/Cargo.toml:macos-private-api" \
@@ -125,7 +135,7 @@ jobs:
             cargo fmt --manifest-path "${manifest}" -- --check
             cargo clippy --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"} -- -D warnings
             cargo clippy --manifest-path "${manifest}" --locked --lib ${features:+--features "${features}"} -- -D warnings
-            cargo test --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"}
+            ${test_env[@]+"${test_env[@]}"} cargo test --manifest-path "${manifest}" --locked --all-targets ${features:+--features "${features}"}
           done
 
       - name: Agentic probe harness
