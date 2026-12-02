@@ -11217,6 +11217,19 @@ mod tests {
     }
 
     #[test]
+    fn macos_bundle_declares_http_and_https_as_owned_url_schemes() {
+        let plist = include_str!("../Info.plist");
+        assert!(plist.contains("<key>CFBundleURLTypes</key>"));
+        assert!(plist.contains("<key>LSHandlerRank</key>\n      <string>Owner</string>"));
+        for scheme in ["http", "https"] {
+            assert!(
+                plist.contains(&format!("<string>{scheme}</string>")),
+                "{scheme}"
+            );
+        }
+    }
+
+    #[test]
     fn macos_bundle_declares_page_media_usage_without_enabling_authority() {
         let plist = include_str!("../Info.plist");
         assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
