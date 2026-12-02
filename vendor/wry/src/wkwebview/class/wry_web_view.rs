@@ -8,9 +8,11 @@ use std::{collections::HashMap, sync::Mutex};
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, rc::Retained, runtime::Bool, DeclaredClass, Message};
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{NSDraggingDestination, NSEvent, NSMenu, NSTrackingArea, NSView};
+use objc2_app_kit::{
+  NSDraggingDestination, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSTrackingArea, NSView,
+};
 #[cfg(target_os = "macos")]
-use objc2_foundation::NSPoint;
+use objc2_foundation::{ns_string, NSPoint};
 use objc2_foundation::{NSObjectProtocol, NSUUID};
 
 #[cfg(not(target_os = "macos"))]
@@ -20,7 +22,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use crate::{
   native_admission::InFlightAdmission,
-  wkwebview::{drag_drop, synthetic_mouse_events},
+  wkwebview::{drag_drop, responder_is_owned_by_webview, synthetic_mouse_events},
   DragDropEvent,
 };
 #[cfg(target_os = "ios")]
@@ -85,16 +87,19 @@ define_class!(
 
     #[unsafe(method(performKeyEquivalent:))]
     fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
-      // This is a temporary workaround for https://github.com/tauri-apps/tauri/issues/9426
-      // FIXME: When the webview is a child webview, performKeyEquivalent always return YES
-      // and stop propagating the event to the window, hence the menu shortcut won't be
-      // triggered. However, overriding this method also means the cmd+key event won't be
-      // handled in webview, which means the key cannot be listened by JavaScript.
+      // Preserve the child-view menu workaround for https://github.com/tauri-apps/tauri/issues/9426.
+      // Focused page editors need these Edit shortcuts as keydown events first (#663).
       if self.ivars().is_child {
-        Bool::NO
-      } else {
-        unsafe { objc2::msg_send![super(self), performKeyEquivalent: event] }
+        #[cfg(target_os = "macos")]
+        let forward_to_page = self.should_forward_edit_key_equivalent(event);
+        #[cfg(not(target_os = "macos"))]
+        let forward_to_page = false;
+
+        if !forward_to_page {
+          return Bool::NO;
+        }
       }
+      unsafe { objc2::msg_send![super(self), performKeyEquivalent: event] }
     }
 
     #[cfg(target_os = "macos")]
@@ -226,6 +231,29 @@ define_class!(
 
 #[cfg(target_os = "macos")]
 impl WryWebView {
+  fn should_forward_edit_key_equivalent(&self, event: &NSEvent) -> bool {
+    if event.r#type() != NSEventType::KeyDown {
+      return false;
+    }
+
+    use NSEventModifierFlags as Flags;
+    let modifiers = event.modifierFlags() & (Flags::DeviceIndependentFlagsMask - Flags::CapsLock);
+    if modifiers != Flags::Command && modifiers != (Flags::Command | Flags::Shift) {
+      return false;
+    }
+
+    let is_edit_key = event
+      .charactersByApplyingModifiers(Flags::empty())
+      .is_some_and(|key| {
+        key.isEqualToString(ns_string!("z"))
+          || (modifiers == Flags::Command && key.isEqualToString(ns_string!("a")))
+      });
+    is_edit_key
+      && self
+        .window()
+        .is_some_and(|window| responder_is_owned_by_webview(window.firstResponder().as_ref(), self))
+  }
+
   /// While inert the view takes no mouse input at all: it is skipped by
   /// hit-testing and holds none of WebKit's tracking areas, which AppKit
   /// delivers to even when another view covers this one (they set the cursor
