@@ -94,6 +94,7 @@ export class HistorySession {
   /** Loads the first page, or appends the next one. */
   async reload(more = false) {
     if (more && (this.exhausted || this.capped || this.loading)) return;
+    if (!more) clearTimeout(this.searchTimer);
     const generation = ++this.listing;
     this.loading = true;
     const response = await this.call({
