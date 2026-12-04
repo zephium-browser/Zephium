@@ -3,6 +3,7 @@
   import { deskIsland } from "$session/desk-island.svelte";
   import { voiceIslandShown } from "$session/voice-island.svelte";
   import * as m from "$shared/i18n/messages";
+  import { agentLive } from "../../lib/agent-live.svelte";
 
   let {
     tools,
@@ -13,6 +14,10 @@
     status?: Snippet;
   } = $props();
   const tenant = $derived(deskIsland.tenant);
+  /** Our agent at work or waiting on the person: its line stands alone and the tools step aside. */
+  const working = $derived(
+    !!status && !!(agentLive.current?.working || agentLive.current?.waiting),
+  );
 </script>
 
 <!-- One floating island at the desk's foot. At rest it is the tools; a run widens it to the left
@@ -21,6 +26,7 @@
   class="island"
   data-island
   data-held={tenant?.kind}
+  data-working={working || undefined}
   data-aside={voiceIslandShown() || undefined}
   inert={voiceIslandShown()}
 >
@@ -28,7 +34,8 @@
     <div class="tenant" role="status" aria-label={tenant.label}>{@render tenant.content()}</div>
   {:else}
     {@render status?.()}
-    <div class="tools" role="toolbar" aria-label={m.work_env_toolbar()}>
+    <!-- Kept while the agent works, only out of sight: the zoom level lives in it. -->
+    <div class="tools" role="toolbar" aria-label={m.work_env_toolbar()} hidden={working}>
       {@render tools()}
     </div>
   {/if}
@@ -65,6 +72,19 @@
     transform: scale(0.96);
   }
 
+  .island[data-working] {
+    grid-template-columns: minmax(0, max-content);
+    grid-template-areas:
+      "expand"
+      "ask"
+      "line";
+  }
+
+  /* Alone, the line needs no rule between it and the tools. */
+  .island[data-working] :global(.docked .line::after) {
+    display: none;
+  }
+
   .island[data-held] {
     grid-template-columns: minmax(0, max-content);
     grid-template-areas: "tenant";
@@ -86,6 +106,10 @@
   .island > :global(.load-state[role="alert"]),
   .island > :global(.failure) {
     grid-column: 1 / -1;
+  }
+
+  .tools[hidden] {
+    display: none;
   }
 
   .tools {

@@ -4,11 +4,12 @@
   import { reducedMotion } from "$shared/lib/motion";
   import { isComposing } from "$shared/lib/keyboard";
   import { IS_MAC } from "$shared/platform";
-  import { Cancel01Icon } from "@hugeicons/core-free-icons";
+  import { ArrowUp02Icon, Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import IconButton from "$shared/ui/IconButton";
   import Button from "$shared/ui/Button";
-  import AgentMark from "$shared/ui/AgentMark";
+  import Icon from "$shared/ui/Icon";
+  import KeyHint from "$shared/ui/KeyHint";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
   import AttachMenu from "./AttachMenu.svelte";
@@ -513,23 +514,17 @@
           ? m.search_shortcut_label({ name: surface.activeShortcut.name })
           : m.search_web()}</label
     >
-    <!-- On a desk the + for what goes with a request stands first, Search or Agent: adding
-         something hands the words to the agent. Where no agent can take them, the engine does. -->
-    <span class="lead" data-plus={!!plus || undefined}
-      >{#if attach}<AttachMenu
+    <!-- On a desk Search leads with its glass and Agent with the + for what goes with the
+         request; the engine and the model wait in the dock below. -->
+    <span class="lead" data-plus={(asking && (!!attach || !!plus)) || undefined}
+      >{#if asking && attach}<AttachMenu
           offered={attach.offered}
           {loadMenu}
           onattach={attachKind}
-        />{:else if plus}<span
-          class="plus"
-          role="presentation"
-          onpointerdowncapture={() => {
-            if (!asking) desk?.ask.set("agent");
-          }}
-          onkeydowncapture={(event) => {
-            if (!asking && (event.key === "Enter" || event.key === " ")) desk?.ask.set("agent");
-          }}>{@render plus()}</span
-        >{:else if asking}<AgentMark size={16} quiet />{:else}<EngineMenu
+        />{:else if asking && plus}<span class="plus">{@render plus()}</span
+        >{:else if docked}{#if !asking}<span class="glass" aria-hidden="true"
+            ><Icon icon={Search01Icon} size={17} /></span
+          >{/if}{:else}<EngineMenu
           query={surface.query}
           awake={focused || parked || active}
           {loadMenu}
@@ -586,7 +581,29 @@
         if (asking) changed(text);
         else surface.compositionEnd(text);
       }}></textarea>
-    {#if value}
+    {#if docked}
+      <!-- The end of the field says what Enter would do: switch while empty, send once there
+           are words, and the voice for an empty ask. -->
+      <span class="trail">
+        {#if value.trim()}<IconButton
+            icon={ArrowUp02Icon}
+            label={asking ? m.work_env_send() : m.search_web()}
+            variant="solid"
+            shape="circle"
+            size={15}
+            buttonSize={30}
+            disabled={asking && (!!needs || sending || !!composer?.busy)}
+            onclick={() => {
+              if (asking) void send();
+              else surface.submit(false, false);
+            }}
+          />{:else if asking && composer && !composer.disabled && (composer.voice ?? composer.trail)}{@render (
+            composer.voice ?? composer.trail
+          )?.()}{:else if offered && !chips.length}<span class="switch-hint"
+            ><KeyHint keys={["Tab"]} />{m.desk_field_switch_hint()}</span
+          >{/if}
+      </span>
+    {:else if value}
       <span class="clear">
         <IconButton
           icon={Cancel01Icon}
@@ -608,10 +625,9 @@
       data-open={strip}
       inert={!strip}
     >
-      <!-- The engine or the model at the start, the switch between, the voice
-           at the end. -->
+      <!-- Search's engine or Agent's model. -->
       <div class="side start">
-        {#if asking}{#if composer && !composer.disabled}{@render composer.model?.()}{/if}{:else if plus}<EngineMenu
+        {#if asking}{#if composer && !composer.disabled}{@render composer.model?.()}{/if}{:else}<EngineMenu
             query={surface.query}
             awake
             chip
@@ -619,13 +635,6 @@
             {onsettings}
             onpick={picked}
           />{/if}
-      </div>
-      <div class="side end">
-        {#if asking}{@render desk?.picker?.()}{#if composer && !composer.disabled}{@render (
-              composer.voice ?? composer.trail
-            )?.()}{/if}{:else if offered}<span class="hint"
-            >{m.desk_field_agent_hint({ keys: IS_MAC ? "⌘↩" : "Ctrl+Enter" })}</span
-          >{/if}
       </div>
     </div>
   {/if}
@@ -738,6 +747,42 @@
     min-inline-size: 0;
   }
 
+  .glass {
+    display: grid;
+    place-items: center;
+    color: var(--color-muted);
+  }
+
+  .trail {
+    display: flex;
+    flex: none;
+    align-items: center;
+    block-size: 52px;
+    margin-inline-end: -8px;
+  }
+
+  .trail :global(.icon-button[data-variant="solid"]) {
+    animation: send-in var(--motion-fast) var(--ease-out);
+  }
+
+  .switch-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline-end: 8px;
+    color: var(--color-faint);
+    font-size: var(--text-label);
+    white-space: nowrap;
+    animation: send-in var(--motion-fast) var(--ease-out);
+  }
+
+  @keyframes send-in {
+    from {
+      opacity: 0;
+      transform: scale(0.92);
+    }
+  }
+
   .plus :global(.agent-tools) {
     gap: 4px;
   }
@@ -825,12 +870,6 @@
     padding-inline-start: 6px;
   }
 
-  .end {
-    grid-column: 3;
-    justify-content: flex-end;
-    padding-inline-end: 8px;
-  }
-
   .side :global(.agent-tools) {
     min-inline-size: 0;
   }
@@ -856,19 +895,6 @@
 
   .side > :global(*) {
     min-inline-size: 0;
-  }
-
-  /* Which agent takes the words, by its mark alone; its name is in the menu it opens. */
-  .end :global(.agent-picker .name) {
-    display: none;
-  }
-
-  .hint {
-    overflow: hidden;
-    color: var(--color-faint);
-    font-size: var(--text-label);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* Why the agent did not take the words: one quiet line under the field,
@@ -1048,6 +1074,11 @@
       transition: none;
     }
 
+    .trail :global(.icon-button[data-variant="solid"]),
+    .switch-hint {
+      animation-name: fade-in;
+    }
+
     .sheet,
     .dock[data-opens="up"] .sheet {
       animation: none;
@@ -1060,6 +1091,17 @@
 
   :global(:root[data-reduce-motion="true"]) :is(.sheet, .dock[data-opens="up"] .sheet) {
     animation: none;
+  }
+
+  :global(:root[data-reduce-motion="true"])
+    :is(.trail :global(.icon-button[data-variant="solid"]), .switch-hint) {
+    animation-name: fade-in;
+  }
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
   }
 
   :global(:root[data-reduce-motion="true"]) :is(.strip, .sheet[data-measured="true"]) {

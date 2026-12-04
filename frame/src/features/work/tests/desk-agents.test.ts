@@ -5,7 +5,6 @@ import {
   agentCardId,
   agentOfCard,
   agentRound,
-  arrowAt,
   cableLinks,
   elapsed,
   halfway,
@@ -139,14 +138,12 @@ describe("desk agents", () => {
     ]);
   });
 
-  test("halfway and the arrowhead follow the line", () => {
+  test("halfway follows the line", () => {
     const route = [
       { x: 0, y: 0 },
       { x: 100, y: 0 },
       { x: 100, y: 100 },
     ];
     expect(halfway(route)).toEqual({ x: 100, y: 0 });
-    expect(arrowAt(route)).toMatch(/L 100,100 /u);
-    expect(arrowAt([{ x: 1, y: 1 }])).toBe("");
   });
 });

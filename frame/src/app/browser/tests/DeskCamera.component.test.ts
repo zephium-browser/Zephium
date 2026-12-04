@@ -279,6 +279,36 @@ test("a zoom at the pointer stays where the person left it through everything na
   screen.unmount();
 }, 60_000);
 
+test("after a zoom settles, the next pan keeps the zoom the person chose", async () => {
+  await page.viewport(1280, 803);
+  const screen = await openDesk(searches());
+  const box = canvas().getBoundingClientRect();
+  await pinch({ x: box.left + box.width * 0.4, y: box.top + box.height * 0.5 }, 10, 8);
+  const zoomed = view();
+  await settle(700);
+  expectStill(zoomed);
+  await scroll(-90, 60);
+  await settle(400);
+  const panned = view();
+  expect(Math.abs(panned.zoom - zoomed.zoom)).toBeLessThan(0.001);
+  expect(panned.x - zoomed.x).toBeCloseTo(90, 0);
+  expect(panned.y - zoomed.y).toBeCloseTo(-60, 0);
+  await settle(900);
+  await watch(panned, 600);
+
+  // A key zoom, then a drag: the drag starts from the zoom the keys left.
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "=", metaKey: true, bubbles: true, cancelable: true }),
+  );
+  await settle(700);
+  const stepped = view();
+  expect(stepped.zoom).toBeGreaterThan(panned.zoom);
+  await scroll(40, 40);
+  await settle(400);
+  expect(Math.abs(view().zoom - stepped.zoom)).toBeLessThan(0.001);
+  screen.unmount();
+}, 60_000);
+
 test("an older search's map arriving does not move a camera the person moved", async () => {
   await page.viewport(1280, 803);
   const screen = await openDesk(searches(1));

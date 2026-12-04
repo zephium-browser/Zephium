@@ -1,10 +1,11 @@
 <script lang="ts">
   import { getContext } from "svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import { mediaUrl } from "$domain/resources";
   import CardFrame from "./CardFrame.svelte";
   import { canvasFar } from "../../lib/canvas-context";
   import { File01Icon, Image01Icon, Pdf01Icon } from "../../lib/icons";
   import type { CanvasItem } from "../../lib/canvas-model";
+  import { mediaOrigin } from "../../lib/media-words";
   import * as m from "$shared/i18n/messages";
   let { item, selected }: { item: CanvasItem; selected: boolean } = $props();
   const asset = $derived(item.media?.asset);
@@ -42,13 +43,12 @@
     </div>
   {:else if asset}
     <div class="file">
-      <span class="meta">{asset.mime}</span>
+      <span class="meta">{mediaOrigin(asset.origin)}</span>
       {#if failed}<span class="missing">{m.work_media_missing()}</span>{/if}
     </div>
   {/if}
   {#snippet footer()}
     <span>{item.status}</span>
-    {#if asset}<span>{mediaSize(asset.bytes)}</span>{/if}
   {/snippet}
 </CardFrame>
 

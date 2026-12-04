@@ -119,14 +119,15 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   const open = vi.spyOn(objective, "open").mockResolvedValue(true);
   const screen = await mountDesk(snapshot, [tab]);
   const tools = screen.getByRole("toolbar", { name: "Desk tools" });
-  const pointer = tools.getByRole("radiogroup", { name: "Select and move", exact: true });
-  await expect
-    .element(pointer.getByRole("radio", { name: "Hand", exact: true }))
-    .toHaveAttribute("aria-checked", "true");
-  for (const name of ["Add", "Connect"])
-    await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
-  // At actual size the island says nothing about zoom.
-  expect(tools.getByRole("button", { name: "Zoom out", exact: true }).query()).toBeNull();
+  // One pointer tool names the one in hand; it swaps on a click.
+  await expect.element(tools.getByRole("button", { name: "Hand", exact: true })).toBeVisible();
+  expect(tools.getByRole("button", { name: "Select", exact: true }).query()).toBeNull();
+  await expect.element(tools.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  // Lines are drawn from a card's edge, so no Connect tool.
+  expect(tools.getByRole("button", { name: "Connect", exact: true }).query()).toBeNull();
+  // The zoom steps rise over the level only while the pointer is there.
+  const pad = screen.container.querySelector<HTMLElement>(".zoom-pad")!;
+  expect(getComputedStyle(pad).opacity).toBe("0");
   await expect
     .element(
       screen.getByRole("combobox", { name: "Search the web or enter an address", exact: true }),
@@ -143,11 +144,12 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   expect(island()).toHaveLength(1);
   expect(screen.container.querySelector("[aria-label='Agents']")).toBeNull();
   await shoot("bar-rest");
-  await pointer.getByRole("radio", { name: "Select", exact: true }).click();
-  await expect
-    .element(pointer.getByRole("radio", { name: "Select", exact: true }))
-    .toHaveAttribute("aria-checked", "true");
-  await pointer.getByRole("radio", { name: "Hand", exact: true }).click();
+  await tools.getByRole("button", { name: "Hand", exact: true }).click();
+  await expect.element(tools.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+  await tools.getByRole("button", { name: "Select", exact: true }).click();
+  await expect.element(tools.getByRole("button", { name: "Hand", exact: true })).toBeVisible();
+  await userEvent.hover(screen.container.querySelector<HTMLElement>("[data-work-zoom-slot]")!);
+  await expect.poll(() => getComputedStyle(pad).opacity).toBe("1");
   await tools.getByRole("button", { name: "Add", exact: true }).click();
   const add = page.getByRole("list", { name: "Add", exact: true });
   for (const name of ["Note", "Checklist", "Table", "Link", "Image"])
@@ -173,6 +175,10 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   await expect.element(status.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   expect(status.element().closest(".bar-dock")).not.toBeNull();
   expect(island()).toHaveLength(1);
+  // At work, the agent's line stands alone; the tools step aside.
+  await expect
+    .poll(() => screen.container.querySelector("[data-island] .tools")?.hasAttribute("hidden"))
+    .toBe(true);
   expect(island()[0]!.contains(screen.container.querySelector(".agent-line .line"))).toBe(true);
   await expect.element(field).toHaveAttribute("placeholder", "Ask an agent");
   await screen.getByText("Plan the trip", { exact: true }).click();
@@ -187,6 +193,8 @@ test("the desk field takes requests while one bottom island keeps the canvas too
   expect(island()).toHaveLength(1);
   await expect.element(field).toHaveAttribute("placeholder", "Message the agent…");
   await expect.element(tools).toBeVisible();
+  // The zoom level comes back with the tools.
+  expect(screen.container.querySelector("[data-work-zoom-slot]")?.textContent).toMatch(/%/u);
   await shoot("bar-settled");
   await screen.unmount();
 }, 40_000);

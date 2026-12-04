@@ -1,15 +1,15 @@
 <script lang="ts">
   import { focusStop } from "$shared/canvas";
   import type { SessionAgent, SessionTile } from "$domain/sessions";
-  import { Character } from "$shared/ui/presence";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
   import ProviderMark from "$shared/ui/ProviderMark";
-  import { Shimmer } from "$shared/ui/presence";
+  import { Character, Shimmer } from "$shared/ui/presence";
   import * as m from "$shared/i18n/messages";
   import {
     Alert02Icon,
     ArrowUpRight01Icon,
+    FlowConnectionIcon,
     MinusSignIcon,
     MoreHorizontalIcon,
     Tick02Icon,
@@ -26,6 +26,7 @@
     target = false,
     onopen,
     onconnect,
+    onjoin,
     onleave,
     onreview,
   }: {
@@ -41,6 +42,8 @@
     target?: boolean;
     onopen: () => void;
     onconnect: (event: PointerEvent) => void;
+    /** Starts a line from here with the keyboard: the next agent picked receives its work. */
+    onjoin?: () => void;
     /** Takes it off this desk; the agent keeps working. */
     onleave: () => void;
     /** Starts the other coding agent on a review of this one's work. */
@@ -201,6 +204,16 @@
                 },
               ]
             : []),
+          ...(onjoin
+            ? [
+                {
+                  kind: "item" as const,
+                  id: "join",
+                  label: m.desk_agent_connect(),
+                  icon: FlowConnectionIcon,
+                },
+              ]
+            : []),
           { kind: "separator" },
           { kind: "item", id: "leave", label: m.desk_agent_leave(), icon: MinusSignIcon },
         ]}
@@ -209,7 +222,9 @@
             ? onopen()
             : choice === "review" && reviewer
               ? onreview?.(reviewer.agent)
-              : onleave()}
+              : choice === "join"
+                ? onjoin?.()
+                : onleave()}
       >
         {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
       </Menu>{/await}

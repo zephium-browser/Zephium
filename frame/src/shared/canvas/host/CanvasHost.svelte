@@ -13,7 +13,7 @@
   import { setContext, tick, untrack, type Snippet } from "svelte";
   import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import { bezier, reveal, type Viewport } from "../camera";
-  import { cameNear, seenFar } from "../cull";
+  import { cameNear, seenFar, wentFar } from "../cull";
   import { DIRECTIONS, nextStop } from "../focus";
   import { canvasFar, canvasFocus, canvasSeen, type CanvasFocusState } from "../context";
   import type { CanvasCamera, CanvasCapabilities, CanvasKeyboard } from "./types";
@@ -105,9 +105,10 @@
     untrack(() => layers?.moved());
   });
   /**
-   * The items that have come within a screen of the view. Until one has, a
-   * top may draw it as an empty box of its size; once near it stays drawn
-   * while the flow keeps it. The set only grows.
+   * The items within reach of the view. Until one comes within a screen, a top
+   * draws it as an empty box of its size; past three screens it is let go
+   * again, so a long-used canvas holds only what is around the view. A
+   * selected item stays drawn wherever it is.
    */
   let near = $state.raw<ReadonlySet<string>>(new Set());
   $effect(() => {
@@ -118,25 +119,29 @@
     const list = nodes;
     untrack(() => {
       const byId = new Map(list.map((node) => [node.id, node]));
-      const added = cameNear(
-        list.map((node) => {
-          const parent = node.parentId ? byId.get(node.parentId) : undefined;
-          return {
-            id: node.id,
-            rect: {
-              x: node.position.x + (parent?.position.x ?? 0),
-              y: node.position.y + (parent?.position.y ?? 0),
-              width: node.width ?? node.measured?.width ?? 0,
-              height: node.height ?? node.measured?.height ?? 0,
-            },
-          };
-        }),
+      const items = list.map((node) => {
+        const parent = node.parentId ? byId.get(node.parentId) : undefined;
+        return {
+          id: node.id,
+          rect: {
+            x: node.position.x + (parent?.position.x ?? 0),
+            y: node.position.y + (parent?.position.y ?? 0),
+            width: node.width ?? node.measured?.width ?? 0,
+            height: node.height ?? node.measured?.height ?? 0,
+          },
+        };
+      });
+      const added = cameNear(items, near, view, w, h);
+      const gone = wentFar(
+        items.filter((item) => !byId.get(item.id)?.selected),
         near,
         view,
         w,
         h,
       );
-      if (added.length) near = new Set([...near, ...added]);
+      // What left the canvas leaves the set with it.
+      const kept = [...near].filter((id) => byId.has(id) && !gone.includes(id));
+      if (added.length || kept.length !== near.size) near = new Set([...kept, ...added]);
     });
   });
   setContext(canvasSeen, (id: string) => near.has(id));
@@ -153,6 +158,7 @@
   const camera: CanvasCamera = {
     glide(view, ms) {
       if (!flow) return;
+      gliding = ms > 0 ? performance.now() + ms + 50 : 0;
       void flow.setViewport(view, {
         duration: ms,
         ease: bezier(easing("smooth")),
@@ -230,6 +236,12 @@
     element.addEventListener("keydown", keys);
     return () => element.removeEventListener("keydown", keys);
   });
+  /** The flow is moving the view itself (a glide, a pan): nothing outside it is synced meanwhile. */
+  let moving = false;
+  /** A glide asked for runs until then, from before its first frame. */
+  let gliding = 0;
+  const synced = (event: unknown) =>
+    !!event && typeof event === "object" && (event as { sync?: unknown }).sync === true;
   const drag = $derived(capabilities.drag);
   const marquee = $derived(capabilities.marquee);
   const select = $derived(capabilities.select);
@@ -292,15 +304,25 @@
     {onpaneclick}
     onnodedragstart={drag?.onstart}
     onnodedragstop={drag?.onstop}
-    {onmovestart}
+    onmovestart={(event, view) => {
+      if (synced(event)) return;
+      moving = true;
+      onmovestart?.(event, view);
+    }}
     onmove={(event, view) => {
+      if (synced(event)) return;
       layers?.engage();
       onmove?.(event, view);
     }}
-    {onmoveend}
+    onmoveend={(event, view) => {
+      if (synced(event)) return;
+      moving = false;
+      onmoveend?.(event, view);
+    }}
     {oninit}
   >
     <FlowHandle
+      held={() => moving || performance.now() < gliding}
       onready={(handle) => {
         flow = handle;
         oncamera?.(camera);

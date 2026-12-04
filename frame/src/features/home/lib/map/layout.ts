@@ -1,4 +1,5 @@
 import type { Destination, MapSearch } from "$domain/home";
+import { roundedPath } from "$shared/canvas";
 import { gather, type BranchKind } from "./branches";
 import { LIST_ROWS, MAP, MIN_SHOWN, ONE_ROW, PITCH, READING_BAND, REST, ROWS } from "./size";
 
@@ -115,11 +116,18 @@ function spine(x: number, level: number, centres: readonly number[], to: number)
   return tidy(parts.join(""));
 }
 
-/** A soft cable from the fork at `x` on the trunk to a branch's level, then along it to `end`. */
+/** A cable from the fork at `x` on the trunk, square down to a branch's level, then along it to `end`. */
 function cable(x: number, trunk: number, level: number, end: number): string {
   if (Math.abs(level - trunk) < 1) return tidy(`M${x} ${trunk}H${end}`);
   const bend = x + MAP.arm / 2;
-  return tidy(`M${x} ${trunk}C${bend} ${trunk} ${bend} ${level} ${x + MAP.arm} ${level}H${end}`);
+  return tidy(
+    roundedPath([
+      { x, y: trunk },
+      { x: bend, y: trunk },
+      { x: bend, y: level },
+      { x: end, y: level },
+    ]),
+  );
 }
 
 const stopOf = (search: string, id: string) => `d:${search}/${id}`;

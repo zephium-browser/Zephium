@@ -296,7 +296,7 @@ for (const theme of ["light", "dark"])
       await page.viewport(width, height);
 
       let screen = await open();
-      await expect.poll(() => document.querySelector(".desk .day-words")).not.toBeNull();
+      await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
       const sheet = document.querySelector(".desk > .sheet")!;
       const contour = () => getComputedStyle(sheet).clipPath.match(/"([^"]+)"/u)?.[1];
       await expect.poll(contour).toBeDefined();
@@ -750,18 +750,21 @@ test("the day's line says what waits in the Inbox, and a word of it opens Tasks"
   expect(toolHost.activeTool()).not.toBe("inbox");
 });
 
-test("a quiet Inbox leaves only what can be done here, and a private window says nothing", async () => {
+test("an empty desk is the new tab: the sky, the name and the time, with no greeting or hint", async () => {
   await page.viewport(1440, 900);
   let screen = await open();
-  await expect.poll(() => document.querySelector(".desk .day-words")).not.toBeNull();
-  await expect.poll(() => native.inboxCall.mock.calls.length).toBeGreaterThan(0);
-  await expect.poll(() => document.querySelector(".desk .line")?.textContent).toMatch(/^Search, /u);
-  expect(document.querySelector(".desk .line .fact")).toBeNull();
+  await expect.poll(() => document.querySelector(".desk .rest time")).not.toBeNull();
+  expect(document.querySelector(".desk .rest canvas.sky-print")).not.toBeNull();
+  expect(document.querySelector(".desk .rest svg.mark")?.getAttribute("aria-label")).toBe(
+    "Zephium",
+  );
+  expect(document.querySelector(".desk .day-words")).toBeNull();
+  expect(document.querySelector(".desk .rest")?.textContent).not.toMatch(/Search, |Good /u);
   close(screen);
   native.inboxCall.mockClear().mockResolvedValue(inboxCounts(3, 4));
   screen = await open({ private: true, tabs: [TABS[0]!] });
   await expect.element(searchField()).toBeVisible();
-  expect(document.querySelector(".desk .line")).toBeNull();
+  expect(document.querySelector(".desk .rest .tasks")).toBeNull();
   expect(native.inboxCall).not.toHaveBeenCalled();
   close(screen);
 });
@@ -783,26 +786,28 @@ const agentSide = () => page.getByRole("radio", { name: "Agent", exact: true });
 const flip = "{Meta>}/{/Meta}";
 const markCount = () => document.querySelectorAll(".desk .field svg.agent-mark").length;
 
-test("⌘/ turns the dock's switch; the + stays first and only Agent names whose words they become", async () => {
+test("⌘/ turns the dock's switch; Search leads with its glass and Agent with the +", async () => {
   await openOnDesk();
   const field = searchField();
   await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
   expect(markCount()).toBe(0);
-  await expect.poll(() => document.querySelector(".desk .field .lead[data-plus]")).not.toBeNull();
+  await expect.poll(() => document.querySelector(".desk .field .lead .glass")).not.toBeNull();
+  expect(document.querySelector(".desk .field .lead[data-plus]")).toBeNull();
   await field.click();
   await userEvent.keyboard(flip);
   const ask = page.getByRole("combobox", { name: "Ask the agent" });
   await expect.element(ask).toHaveFocus();
   await expect.element(ask).toHaveAttribute("placeholder", "Ask an agent");
   await expect.element(agentSide()).toHaveAttribute("aria-checked", "true");
-  await expect.poll(markCount).toBe(1);
-  expect(document.querySelector(".desk .field .end svg.agent-mark")).not.toBeNull();
-  expect(document.querySelector(".desk .field .lead[data-plus]")).not.toBeNull();
+  // Agent never leads with Search's glass; its + comes with the desk's composer.
+  await expect.poll(() => document.querySelector(".desk .field .lead .glass")).toBeNull();
+  // Our agent is its character, never the old two-half mark.
+  expect(markCount()).toBe(0);
 
   await userEvent.keyboard(flip);
   await expect.element(field).toHaveFocus();
   await expect.element(agentSide()).toHaveAttribute("aria-checked", "false");
-  await expect.poll(markCount).toBe(0);
+  await expect.poll(() => document.querySelector(".desk .field .lead .glass")).not.toBeNull();
   await userEvent.keyboard("{Escape}");
   await expect.element(field).toHaveFocus();
   await userEvent.keyboard("{Escape}");

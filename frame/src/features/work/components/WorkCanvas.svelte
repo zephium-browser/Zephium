@@ -1,13 +1,14 @@
 <script lang="ts" module>
   /** Where the person left each desk in this run: one they come back to opens there again. */
   const left: string[] = [];
+  /** The zoom the person had picked on each desk they left, by where they left it. */
+  const chosenAt: Record<string, number> = {};
   const leftKey = (view: { x: number; y: number; zoom: number }) =>
     `${Math.round(view.x)},${Math.round(view.y)},${Math.round(view.zoom * 1000)}`;
 </script>
 
 <script lang="ts">
   import { CanvasHost, type CanvasCamera, type CanvasKeyboard } from "$shared/canvas/host";
-  import { cameraAuthority } from "../lib/camera-authority";
   import { pointerTool as currentTool, setPointerTool } from "../lib/pointer-tool.svelte";
   const pointerTool = $derived(currentTool());
   import { type Edge } from "@xyflow/svelte";
@@ -44,6 +45,7 @@
     actualSize,
     arrivals,
     bounds,
+    cameraAuthority,
     centreOn,
     fitContent,
     fitZoom,
@@ -294,6 +296,7 @@
     viewport = centreOn(
       { ...absolutePosition(node, nodes), width: node.width ?? 480, height: node.height ?? 360 },
       { width: canvasWidth, height: canvasHeight, top: fitTopInset, bottom: fitBottomInset },
+      authority.chosen ?? 1,
     );
     publishView();
   }
@@ -351,8 +354,20 @@
   }
   const inMoment = (node: WorkNode) => isItemNode(node) && node.data.search?.focus === "moment";
   function frameMap(node: WorkNode, ms: number) {
-    const view = (inMoment(node) && momentView()) || mapView(node);
-    if (view) glide({ view, ms: reducedMotion() ? 0 : ms });
+    const moment = inMoment(node) ? momentView() : null;
+    const view = moment ?? mapView(node);
+    if (!view) return;
+    glide({ view, ms: reducedMotion() ? 0 : ms }, moment ? undefined : trunkOf(node, view));
+  }
+  /** Where a map's root meets its trunk, on screen, as `view` shows it. */
+  function trunkOf(node: WorkNode, view: CameraView) {
+    if (!isItemNode(node) || !node.data.search) return undefined;
+    const { box, head } = node.data.search;
+    const at = absolutePosition(node, nodes);
+    return {
+      x: (at.x + head.x - box.x) * view.zoom + view.x,
+      y: (at.y + head.y - box.y + head.height / 2) * view.zoom + view.y,
+    };
   }
   /** What is drawn on the canvas, each thing by the room it takes; a map by all it draws. */
   function contentBoxes() {
@@ -451,7 +466,7 @@
     if (view.x === fit.target?.x && view.y === fit.target.y && view.zoom === fit.target.zoom)
       return;
     fit.target = view;
-    untrack(() => glide({ view, ms: reducedMotion() ? 0 : duration("slow") }));
+    untrack(() => steer(view, reducedMotion() ? 0 : duration("slow")));
   });
   /** Fit frames the selection, else the open map, else everything. */
   function frameFit(): true {
@@ -471,7 +486,7 @@
       : open[0]
         ? mapView(open[0])
         : null;
-    if (view) glide({ view, ms: reducedMotion() ? 0 : duration("slow") });
+    if (view) steer(view, reducedMotion() ? 0 : duration("slow"));
     return true;
   }
   setContext(canvasFocusResult, center);
@@ -523,7 +538,11 @@
         zoom < view.zoom || uncentred
           ? centreOn(pair, room, zoom)
           : reveal(pair, view, room, inset);
-      if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+      if (next)
+        glide(
+          { view: next, ms: glideMs(reducedMotion(), duration("page")) },
+          { x: pair.x * next.zoom + next.x, y: pair.y * next.zoom + next.y },
+        );
       return;
     }
     const position = absolutePosition(node, nodes);
@@ -560,7 +579,12 @@
       if (oncamerasettle) oncamerasettle(viewport, true);
       else publishView();
     },
+    zoomRange,
   );
+  if (restoredViewport && !homed) {
+    const zoom = chosenAt[leftKey(restoredViewport)];
+    if (zoom !== undefined) authority.choose(zoom);
+  }
   $effect(() => {
     untrack(() => {
       if (restoredViewport) oncamerasettle?.(restoredViewport, false);
@@ -568,8 +592,10 @@
     return () => {
       authority.destroy();
       if (!deskLayout || homed) return;
-      left.push(leftKey(viewport));
-      if (left.length > 64) left.shift();
+      const key = leftKey(viewport);
+      left.push(key);
+      if (authority.chosen !== null) chosenAt[key] = authority.chosen;
+      if (left.length > 64) delete chosenAt[left.shift()!];
     };
   });
   function reportCamera() {
@@ -907,6 +933,8 @@
     zoom: (direction: -1 | 0 | 1) => void;
     followAgent: () => boolean;
     resumeFollow: () => void;
+    /** Brings a canvas rect into view by the least pan, at the zoom the person reads at; never while they move. */
+    bring: (rect: Rect) => void;
   };
   function selectionBounds(only?: readonly string[]) {
     const ids = (only ?? selection).filter((id) =>
@@ -940,6 +968,11 @@
       ?.querySelector<HTMLElement>(`.svelte-flow__node[data-id="${CSS.escape(id)}"]`)
       ?.focus({ preventScroll: true });
   }
+  function bring(rect: Rect) {
+    if (authority.disposed || authority.local || moving) return;
+    const next = reveal(rect, cameraView(), deskRoom());
+    if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
+  }
   /** Where a client point lands on the canvas, so a drop keeps its place. */
   function flowPosition(clientX: number, clientY: number): CanvasPosition | null {
     const origin = host?.getBoundingClientRect();
@@ -967,6 +1000,7 @@
       zoom: zoomBy,
       followAgent: () => following,
       resumeFollow,
+      bring,
     });
   });
 
@@ -988,11 +1022,30 @@
     top: fitTopInset,
     bottom: canvasHeight - fitBottomInset,
   });
-  /** The only way the follow moves the camera: one eased glide, which replaces any still running. */
-  function glide(move: CameraMove) {
+  /**
+   * The only way the canvas moves the camera by itself: one eased glide, which
+   * replaces any still running, at the zoom the person picked once they have
+   * one. `anchor` is the point of the wanted view that must stay put; the
+   * middle of the room unless the move says otherwise.
+   */
+  function glide(move: CameraMove, anchor?: { x: number; y: number }) {
     if (!camera) return;
-    aim = move.view;
-    camera.glide(move.view, move.ms);
+    const view = authority.keep(
+      move.view,
+      anchor ?? {
+        x: canvasWidth / 2,
+        y: (fitTopInset + canvasHeight - fitBottomInset) / 2,
+      },
+    );
+    aim = view;
+    camera.glide(view, move.ms);
+  }
+  /** The person's own move of the camera: its zoom becomes theirs. */
+  function steer(view: CameraView, ms: number) {
+    if (!camera) return;
+    authority.choose(view.zoom);
+    aim = view;
+    camera.glide(view, ms);
   }
   let fitted = false;
   let requestsSeen = false;
@@ -1201,6 +1254,7 @@
       apply(next) {
         if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
         viewport = next;
+        authority.choose(next.zoom);
         authority.moved();
         onzooming?.(true);
       },
@@ -1274,7 +1328,7 @@
     tookCamera();
     onzooming?.(true);
     if (next === from) return;
-    glide({ view: next, ms: reducedMotion() ? 0 : duration("fast") });
+    steer(next, reducedMotion() ? 0 : duration("fast"));
   }
 
   /** V and H pick the tool, Escape clears the selection, while the canvas holds the keyboard. */

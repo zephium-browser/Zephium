@@ -152,15 +152,3 @@ export function halfway(points: readonly Point[]): Point {
   }
   return points[0] ?? { x: 0, y: 0 };
 }
-
-/** An open arrowhead where a line ends, pointing the way it arrives. */
-export function arrowAt(points: readonly Point[], size = 6): string {
-  const tip = points.at(-1);
-  const from = points.findLast((point) => point.x !== tip?.x || point.y !== tip.y);
-  if (!tip || !from) return "";
-  const length = Math.hypot(tip.x - from.x, tip.y - from.y);
-  const u = { x: (tip.x - from.x) / length, y: (tip.y - from.y) / length };
-  const back = { x: tip.x - u.x * size, y: tip.y - u.y * size };
-  const n = { x: -u.y * size * 0.62, y: u.x * size * 0.62 };
-  return `M ${back.x + n.x},${back.y + n.y} L ${tip.x},${tip.y} L ${back.x - n.x},${back.y - n.y}`;
-}

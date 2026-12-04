@@ -125,10 +125,25 @@ function pointer(target: EventTarget, type: string, point: { x: number; y: numbe
 }
 
 /** Draws a line from one card to another the way a person does, in Connect. */
+/** The island's Agents, then one coding agent's row. */
+async function pickCoder(name: string) {
+  await page
+    .getByRole("toolbar", { name: "Desk tools" })
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  const row = page
+    .getByRole("list", { name: "Agents", exact: true })
+    .getByRole("button", { name: new RegExp(`^${name}`, "u") });
+  await row.click();
+  return row;
+}
+
+/** A line is drawn from a card's edge handle to another card. */
 async function drawLine(from: string, to: string) {
-  const start = centre(face(from));
+  const handle = cardOf(from)!.querySelector<HTMLElement>(".handle")!;
+  const start = centre(handle);
   const end = centre(face(to));
-  pointer(face(from), "pointerdown", start);
+  pointer(handle, "pointerdown", start);
   for (let step = 1; step <= 5; step++)
     pointer(window, "pointermove", {
       x: start.x + ((end.x - start.x) * step) / 5,
@@ -272,10 +287,10 @@ test("the card's options button offers the same, and a refusal says so", async (
   expect(cardOf("s-docs")).not.toBeNull();
 });
 
-test("the island starts a coding agent on this desk by its own mark", async () => {
+test("the island's Agents starts a coding agent on this desk", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
-  await page.getByRole("button", { name: "Start Claude Code", exact: true }).click();
+  await pickCoder("Claude Code");
   const sheet = page.getByRole("dialog", { name: "New coding session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
@@ -304,7 +319,7 @@ test("a start from the desk is one card native placed, opening on a calm wait", 
     if (document.body.textContent?.includes(gone)) sawGone = true;
   });
   watch.observe(document.body, { childList: true, subtree: true, characterData: true });
-  await page.getByRole("button", { name: "Start Codex", exact: true }).click();
+  await pickCoder("Codex");
   const sheet = page.getByRole("dialog", { name: "New coding session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
@@ -340,100 +355,76 @@ test("a start from the desk is one card native placed, opening on a calm wait", 
   expect(document.body.textContent).not.toContain("Discard unsaved arrangement");
 });
 
-test("the island shows the installed agents, and Add offers one to continue", async () => {
+test("the island's Agents names each coding agent, whether it is here, and attaches a running one", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
   const tools = page.getByRole("toolbar", { name: "Desk tools" });
-  for (const name of ["Ask Zephium", "Start Codex", "Start Claude Code"])
-    await expect.element(tools.getByRole("button", { name, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  expect(tools.getByRole("button", { name: "Connect", exact: true }).query()).toBeNull();
+  await tools.getByRole("button", { name: "Agents", exact: true }).click();
+  const list = page.getByRole("list", { name: "Agents", exact: true });
+  for (const name of ["Codex", "Claude Code"])
+    await expect
+      .element(list.getByRole("button", { name: new RegExp(`^${name}`, "u") }))
+      .toHaveTextContent("Start a new session");
   await expect
-    .element(page.getByRole("button", { name: "Continue one already running", exact: true }))
+    .element(list.getByRole("button", { name: "Attach a running session", exact: true }))
     .toBeVisible();
+  await tools.getByRole("button", { name: "Add", exact: true }).click();
+  await expect.element(page.getByRole("list", { name: "Add", exact: true })).toBeVisible();
+  expect(page.getByRole("button", { name: /already running/u }).query()).toBeNull();
 });
 
-test("each coding agent's mark opens its own start sheet, and only Zephium's turns the field to Agent", async () => {
+test("each coding agent opens its own start sheet, and the field stays on Search", async () => {
   agentNative.sessions = [];
   open = await openAgentDesk();
-  const tools = page.getByRole("toolbar", { name: "Desk tools" });
-  const agentMode = open.screen.getByRole("radio", { name: "Agent", exact: true });
   const searchMode = open.screen.getByRole("radio", { name: "Search", exact: true });
   await expect.element(searchMode).toBeChecked();
-  for (const [mark, chosen] of [
-    ["Start Codex", "Codex"],
-    ["Start Claude Code", "Claude Code"],
-  ]) {
-    await tools.getByRole("button", { name: mark, exact: true }).click();
+  for (const name of ["Codex", "Claude Code"]) {
+    await pickCoder(name);
     const sheet = page.getByRole("dialog", { name: "New coding session" });
     await expect.element(sheet).toBeVisible();
     await expect
-      .element(sheet.getByRole("button", { name: new RegExp(`^${chosen}`, "u") }))
+      .element(sheet.getByRole("button", { name: new RegExp(`^${name}`, "u") }))
       .toHaveAttribute("aria-pressed", "true");
     await expect.element(searchMode).toBeChecked();
     await userEvent.keyboard("{Escape}");
     await expect.element(sheet).not.toBeInTheDocument();
   }
-  await tools.getByRole("button", { name: "Ask Zephium", exact: true }).click();
-  await expect.element(agentMode).toBeChecked();
-  expect(document.querySelector("dialog[open]")).toBeNull();
   expect(agentNative.calls.find(([kind]) => kind === "start")).toBeUndefined();
 });
 
-test("an agent not on this computer stands back on the island and says how to add it", async () => {
+test("an agent not on this computer stands back in Agents and says how to add it", async () => {
   agentNative.sessions = [];
   agentNative.codexOnly = true;
   open = await openAgentDesk();
-  const tools = page.getByRole("toolbar", { name: "Desk tools" });
-  await expect
-    .element(tools.getByRole("button", { name: "Start Codex", exact: true }))
-    .toBeVisible();
-  const missing = tools.getByRole("button", {
-    name: "Claude Code isn’t on this computer yet",
-    exact: true,
-  });
-  await missing.click();
+  const row = await pickCoder("Claude Code");
+  await expect.element(row).toHaveTextContent("Not on this computer yet");
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
   await expect.element(page.getByText("npm install -g @anthropic-ai/claude-code")).toBeVisible();
+  expect(page.getByRole("dialog", { name: "New coding session" }).query()).toBeNull();
   expect(agentNative.calls.find(([kind]) => kind === "start")).toBeUndefined();
 });
 
-test("the field's Agent mode starts the chosen coding agent on this desk", async () => {
+test("the field's Agent mode is Zephium's agent, even after a coding agent was picked before", async () => {
   localStorage.setItem("zephium.field.agent", "codex");
   agentNative.sessions = [];
   open = await openAgentDesk();
   const field = await switchToAgent(open.screen);
   await field.fill("Make the parser keep empty lines");
   await userEvent.keyboard("{Enter}");
-  const sheet = page.getByRole("dialog", { name: "New coding session" });
-  await expect.element(sheet).toBeVisible();
-  await sheet.getByRole("button", { name: "Start session" }).click();
-  await expect
-    .poll(() => agentNative.calls.find(([kind]) => kind === "start")?.[1])
-    .toEqual(
-      expect.objectContaining({
-        desk: "desk",
-        provider: "codex",
-        text: "Make the parser keep empty lines",
-      }),
-    );
+  await settle(400);
+  expect(page.getByRole("dialog", { name: "New coding session" }).query()).toBeNull();
+  expect(agentNative.calls.find(([kind]) => kind === "start")).toBeUndefined();
 });
 
-test("Connect draws a line from one agent to another", async () => {
+test("a line drawn from one card's edge to another hands its work on", async () => {
   await three();
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect
-    .element(page.getByRole("button", { name: "Connect", exact: true }))
-    .toHaveAttribute("aria-pressed", "true");
-  await expect.element(page.getByText("Drag from one agent to another")).toBeVisible();
   await drawLine("s-build", "s-review");
   await expect
     .poll(() => agentNative.calls.find(([kind]) => kind === "link"))
     .toEqual(["link", "desk", "s-build", "s-review"]);
   await expect.poll(() => cable()?.dataset.cable).toBe("l-s-build-s-review");
   expect(document.querySelector('[role="dialog"][aria-label="Agent session"]')).toBeNull();
-  await userEvent.keyboard("{Escape}");
-  await expect
-    .element(page.getByRole("button", { name: "Connect", exact: true }))
-    .toHaveAttribute("aria-pressed", "false");
 });
 
 test("a line's menu turns the back loop on and shows the round", async () => {
@@ -493,7 +484,6 @@ test("a refused change to a line says why beside it", async () => {
 test("a refused line says why where it was drawn", async () => {
   await three();
   agentNative.refuse = "full";
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
   await drawLine("s-build", "s-review");
   await expect.element(page.getByText("This desk holds as many lines as it can.")).toBeVisible();
   expect(cable()).toBeNull();
@@ -506,7 +496,7 @@ test("a refused line says why where it was drawn", async () => {
     .toBeVisible();
 });
 
-test("the keyboard walks to an agent, opens it, and joins two in Connect", async () => {
+test("the keyboard walks to an agent, opens it, and joins two from its menu", async () => {
   await three();
   face("s-build").focus();
   await expect.poll(() => document.activeElement).toBe(face("s-build"));
@@ -516,12 +506,8 @@ test("the keyboard walks to an agent, opens it, and joins two in Connect", async
   await sheet.getByRole("button", { name: "Close", exact: true }).click();
   await expect.element(sheet).not.toBeInTheDocument();
   await expect.poll(() => document.activeElement).toBe(face("s-build"));
-  await userEvent.keyboard("c");
-  await expect
-    .element(page.getByRole("button", { name: "Connect", exact: true }))
-    .toHaveAttribute("aria-pressed", "true");
-  face("s-build").focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await page.getByRole("menuitem", { name: "Connect to another agent" }).click();
   await expect.element(page.getByText("Now pick the agent", { exact: false })).toBeVisible();
   face("s-review").focus();
   await userEvent.keyboard("{Enter}");
@@ -542,9 +528,7 @@ for (const theme of ["light", "dark"]) {
     await look(theme);
     agentNative.codexOnly = true;
     await three();
-    await page
-      .getByRole("button", { name: "Claude Code isn’t on this computer yet", exact: true })
-      .click();
+    await pickCoder("Claude Code");
     await settle();
     await page.screenshot({ path: `${shots}/missing-${theme}.png` });
   }, 60_000);
@@ -571,10 +555,10 @@ for (const theme of ["light", "dark"]) {
   test(`look: Connect, ${theme}`, async () => {
     await look(theme);
     await three();
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    const start = centre(face("s-build"));
+    const handle = cardOf("s-build")!.querySelector<HTMLElement>(".handle")!;
+    const start = centre(handle);
     const end = centre(face("s-review"));
-    pointer(face("s-build"), "pointerdown", start);
+    pointer(handle, "pointerdown", start);
     pointer(window, "pointermove", { x: (start.x + end.x) / 2, y: start.y + 30 });
     pointer(window, "pointermove", end);
     await expect.poll(() => cardOf("s-review")?.classList.contains("target")).toBe(true);

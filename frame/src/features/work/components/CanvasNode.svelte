@@ -50,7 +50,7 @@
   const arrival = getContext<((id: string) => Duration | null) | undefined>(canvasArrival);
   let { id, data, selected }: NodeProps<WorkItemNode> = $props();
   const seen = getContext<((id: string) => boolean) | undefined>(canvasSeen);
-  /** Far from the view it is an empty box of its size; its content draws once it comes near. */
+  /** Far from the view it is an empty box of its size; its content draws while it is near. */
   const near = $derived(!seen || seen(id));
   let root = $state<HTMLDivElement>();
   // A card the run just placed rises into its group; one that was there already does not.
@@ -95,7 +95,8 @@
       tabindex={-1}
       aria-hidden="true"
     />{/if}
-  {@render data.search.draw(id)}
+  {#if near}{@render data.search.draw(id)}{:else}<span class="unseen" aria-hidden="true"
+    ></span>{/if}
   {#if data.search.ends}<Handle
       type="source"
       position={Position.Right}

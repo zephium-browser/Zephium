@@ -378,6 +378,49 @@ test("five searches and two agent runs in, every map and run stands clear, each 
   screen.unmount();
 }, 90_000);
 
+test("a search arriving after the person picked a zoom is panned to at that zoom, never re-zoomed", async () => {
+  await page.viewport(1280, 803);
+  const start = Date.now() - 40 * minute;
+  asked.length = 0;
+  asked.push(search(0, start), search(1, start + 10 * minute));
+  const screen = await openDesk();
+  await expect.poll(() => mapPieces(), { timeout: 10_000 }).toBeGreaterThan(4);
+  await settle(1500);
+  const canvas = document.querySelector<HTMLElement>(".work-canvas")!;
+  const box = rect(canvas);
+  const zoomOf = () =>
+    Number(
+      /scale\(([\d.]+)\)/u.exec(
+        canvas.querySelector<HTMLElement>(".svelte-flow__viewport")!.style.transform,
+      )?.[1],
+    );
+  for (let step = 0; step < 8; step++) {
+    canvas.dispatchEvent(
+      new WheelEvent("wheel", {
+        clientX: box.left + box.width / 2,
+        clientY: box.top + box.height / 2,
+        deltaY: 6,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await new Promise((done) => requestAnimationFrame(done));
+  }
+  await settle(600);
+  const chosen = zoomOf();
+  await searchArrives(2);
+  await expect
+    .poll(() => document.querySelector('[data-canvas-stop="s:q-2"]'), { timeout: 10_000 })
+    .not.toBeNull();
+  await settle(2400);
+  expect(Math.abs(zoomOf() - chosen)).toBeLessThan(0.001);
+  const root = rect(document.querySelector('[data-canvas-stop="s:q-2"]')!);
+  expect(root.left).toBeGreaterThanOrEqual(box.left);
+  expect(root.right).toBeLessThanOrEqual(box.right);
+  screen.unmount();
+}, 60_000);
+
 test("with no model, Agent and Enter start nothing: the field says so in place and Set up opens Settings", async () => {
   await page.viewport(1280, 803);
   native.lead = null;

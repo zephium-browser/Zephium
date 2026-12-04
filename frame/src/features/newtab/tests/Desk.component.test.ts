@@ -162,10 +162,12 @@ test("the day's line fades as the fresh desk leaves rest", async () => {
 
   await screen.rerender({ fresh: false });
   expect(desk.querySelector(".day-words")).toBeNull();
+  // An empty desk is the new tab, not the day's words; it recedes once work stands on it.
   await screen.rerender({ docked: false });
-  const empty = desk.querySelector<HTMLElement>(".day-words")!;
-  expect(empty.style.opacity).toBe("1");
-  expect(empty.inert).toBe(false);
+  expect(desk.querySelector(".day-words")).toBeNull();
+  await expect.poll(() => desk.querySelector(".rest time")).not.toBeNull();
+  await screen.rerender({ docked: true });
+  await expect.poll(() => desk.querySelector(".rest")).toBeNull();
 });
 
 test("the notch is 560 wide, and narrower by 160 on a narrow desk", async () => {

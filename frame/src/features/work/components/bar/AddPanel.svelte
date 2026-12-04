@@ -5,7 +5,6 @@
   import ListRow from "$shared/ui/ListRow";
   import * as m from "$shared/i18n/messages";
   import {
-    ArrowReloadHorizontalIcon,
     CheckListIcon,
     File01Icon,
     Image01Icon,
@@ -20,12 +19,9 @@
   let {
     busy = false,
     onpick,
-    onresume,
   }: {
     busy?: boolean;
     onpick: (kind: AddKind) => void;
-    /** Brings a coding session already running on this computer onto the desk. */
-    onresume?: () => void;
   } = $props();
   const KINDS: { kind: AddKind; icon: IconSvgElement; name: () => string }[] = [
     { kind: "note", icon: StickyNote03Icon, name: m.work_block_note },
@@ -54,18 +50,6 @@
         {#snippet leading()}<Icon icon={one.icon} size={16} strokeWidth={1.6} />{/snippet}
       </ListRow>
     </li>{/each}
-  {#if onresume}
-    <li class="rule" role="separator"></li>
-    <li>
-      <ListRow label={m.desk_agent_continue()} onclick={onresume}>
-        {#snippet leading()}<Icon
-            icon={ArrowReloadHorizontalIcon}
-            size={16}
-            strokeWidth={1.6}
-          />{/snippet}
-      </ListRow>
-    </li>
-  {/if}
 </ul>
 
 <style>
@@ -76,11 +60,5 @@
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-
-  .rule {
-    block-size: 1px;
-    margin: 4px 8px;
-    background: var(--color-border);
   }
 </style>

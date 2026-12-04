@@ -7,6 +7,11 @@ const SOURCES: Record<Scene, string> = { day, night };
 
 let kept: { scene: Scene; picture: Promise<Picture> } | null = null;
 
+/** Lets the decoded picture go; the next sky decodes it again. */
+export function releasePicture() {
+  kept = null;
+}
+
 /** A sky's picture, decoded and kept as three bytes a pixel for the scene on
  *  screen alone; the decoded image itself is let go as soon as it is read. */
 export function loadPicture(scene: Scene): Promise<Picture> {
