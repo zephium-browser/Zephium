@@ -359,4 +359,7 @@ must be reviewed during upstream rebases.
   child-frame refusals separately; these never manufacture a whole-tab
   navigation failure or a partial URL/native identity.
 
-- Focused macOS child views forward Cmd+Z, Shift+Cmd+Z, and Cmd+A to WebKit before the Edit menu (#663).
+- Focused macOS child views forward Cmd+Z, Shift+Cmd+Z, and Cmd+A to WebKit
+  before the Edit menu (#663). Key translation uses the Command layout with
+  Shift and Caps Lock removed. The event's Shift flag still distinguishes
+  redo from undo and excludes Shift+Cmd+A.
