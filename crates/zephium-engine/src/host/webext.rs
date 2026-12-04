@@ -95,6 +95,18 @@ thread_local! {
     };
 }
 
+fn should_present_popup(parent_visible: bool) -> bool {
+    parent_visible
+}
+
+fn should_dismiss_popup(
+    focused_is_key: bool,
+    focused_has_sheet_parent: bool,
+    focused_is_anchor: bool,
+) -> bool {
+    focused_is_key && !focused_has_sheet_parent && !focused_is_anchor
+}
+
 fn close_shown_popup(matches: impl FnOnce(&NSWindow) -> bool) {
     let popover = SHOWN_POPUP.with_borrow_mut(|shown| {
         let anchor = shown.as_ref()?.anchor.load()?;
@@ -115,10 +127,19 @@ pub fn dismiss_extension_popup(focused: Option<&NSWindow>) {
     if MainThreadMarker::new().is_none() {
         return;
     }
-    if focused.is_some_and(|window| !window.isKeyWindow() || window.sheetParent().is_some()) {
+    let Some(window) = focused else {
+        close_shown_popup(|_| true);
         return;
-    }
-    close_shown_popup(|anchor| focused.is_none_or(|window| !std::ptr::eq(anchor, window)));
+    };
+    let focused_is_key = window.isKeyWindow();
+    let focused_has_sheet_parent = focused_is_key && window.sheetParent().is_some();
+    close_shown_popup(|anchor| {
+        should_dismiss_popup(
+            focused_is_key,
+            focused_has_sheet_parent,
+            std::ptr::eq(anchor, window),
+        )
+    });
 }
 
 /// An extension page shown in an extension-owned tab.
@@ -2068,7 +2089,10 @@ impl Host for Bridge {
         let Some((parent, anchor)) = self.popup.borrow_mut().take() else {
             return false;
         };
-        let Some(window) = parent.window().filter(|window| window.isVisible()) else {
+        let Some(window) = parent
+            .window()
+            .filter(|window| should_present_popup(window.isVisible()))
+        else {
             return false;
         };
         let Some(popover) = (unsafe { action.popupPopover() }) else {
@@ -2369,6 +2393,32 @@ impl PageDelegate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn popup_presentation_requires_a_visible_parent() {
+        assert!(!should_present_popup(false));
+        assert!(should_present_popup(true));
+    }
+
+    #[test]
+    fn popup_stays_open_on_non_key_window_focus() {
+        assert!(!should_dismiss_popup(false, false, false));
+    }
+
+    #[test]
+    fn popup_stays_open_on_sheet_focus() {
+        assert!(!should_dismiss_popup(true, true, false));
+    }
+
+    #[test]
+    fn popup_closes_on_different_eligible_window_focus() {
+        assert!(should_dismiss_popup(true, false, false));
+    }
+
+    #[test]
+    fn popup_stays_open_when_focus_returns_to_anchor() {
+        assert!(!should_dismiss_popup(true, false, true));
+    }
+
     #[test]
     fn unsupported_load_and_action_settle_without_a_runtime() {
         use zephium_core::extensions::{ExtensionActionRequestId, ExtensionPopupAnchor};
