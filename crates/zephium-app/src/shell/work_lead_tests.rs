@@ -1783,6 +1783,48 @@ async fn an_object_stands_on_its_first_try_with_long_text_clipped_and_strays_lef
 }
 
 #[tokio::test]
+async fn a_finish_held_for_uncited_reads_is_held_once() {
+    fn turns(turn: usize, seen: &str) -> Vec<WorkModelPart> {
+        let finish = || {
+            call(
+                "f",
+                "finish",
+                json!({"say": "Done.", "title": "Rust async runtimes"}),
+            )
+        };
+        match turn {
+            0 => vec![
+                call("a", "web_fetch", json!({"url": "https://tokio.rs/"})),
+                call("b", "web_fetch", json!({"url": "https://async.rs/"})),
+            ],
+            1 => vec![
+                call(
+                    "r",
+                    "create",
+                    json!({"kind": "reply", "title": "Runtimes", "data": {
+                    "headline": "Use Tokio", "text": "It is the common async runtime."}}),
+                ),
+                finish(),
+            ],
+            2 => {
+                assert!(seen.contains("Two or more sources"), "{seen}");
+                vec![finish()]
+            }
+            _ => panic!("the run finished at turn 2: {seen}"),
+        }
+    }
+    let run = scripted_search("Compare Rust async runtimes", turns, &Search, |request| {
+        notes(request, "Tokio schedules tasks on a work-stealing pool.")
+    })
+    .await;
+    assert_eq!(run.status, WorkExecutionStatus::NeedsReview);
+    assert!(matches!(
+        run.steps.last().unwrap().kind,
+        WorkStepKindV1::Finish { .. }
+    ));
+}
+
+#[tokio::test]
 async fn a_run_that_stops_moving_closes_with_what_it_has() {
     fn turns(_: usize, _: &str) -> Vec<WorkModelPart> {
         vec![WorkModelPart::Text("Thinking about it.".into())]

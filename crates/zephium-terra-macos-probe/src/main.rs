@@ -61,6 +61,8 @@ fn main() {
     #[cfg(feature = "durable-runtime")]
     zephium_app::work_commands::private_guard_main();
     use std::io::Write as _;
+    // The lead resolves its models by the running identity, as the app does.
+    let _ = zephium_credentials::set_identity(PROBE_CREDENTIAL_IDENTITY);
 
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let result = match arguments.as_slice() {

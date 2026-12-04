@@ -8187,6 +8187,7 @@ dependencies = [
  "zephium-blocker",
  "zephium-blocker-service",
  "zephium-core",
+ "zephium-credentials",
  "zephium-decision",
  "zephium-engine",
  "zephium-ipc",

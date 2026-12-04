@@ -39,6 +39,8 @@ const FLOOR_TOKENS: u32 = 24_000;
 const MAX_IDLE: u8 = 4;
 /// Consecutive turns whose calls were all refused with feedback, or only
 /// read the canvas or a skill, before the run closes with what it has.
+/// Revisions of one object within one request; past them it stands as it is.
+const MAX_REVISIONS: u8 = 3;
 const MAX_STUCK: u8 = 8;
 const MAX_FAILED_CALLS: u8 = 3;
 /// Conversation text past which older tool results are shortened.
@@ -60,6 +62,14 @@ struct LeadState {
     reply_input: Option<Value>,
     reply_sources: Vec<String>,
     finish_refusals: u8,
+    /// Finishes refused for citing too few of the pages read: said once, then the run may end.
+    depth_refusals: u8,
+    /// A citation was refused once: later objects drop an unsupported one instead.
+    sources_taught: bool,
+    /// A finish carried a reply other than the published one: said once, then the published one stands.
+    reply_conflict_told: bool,
+    /// How many times this request revised each object, by its newest version.
+    revisions: std::collections::HashMap<WorkArtifactId, u8>,
     final_records: Option<Value>,
     extended: bool,
     title_refused: bool,
@@ -665,15 +675,20 @@ where
             if let Err((message, reason)) = self.check_finish_records(&tool.arguments) {
                 return self.refuse("finish records", reason, message);
             }
-            let state = self.state();
+            let mut state = self.state();
             if state.reply.is_some() {
-                return if state.reply_input.as_ref() == tool.arguments.get("reply")
-                    && state.reply_sources == strings(tool.arguments.get("reply_sources"))
-                {
-                    ("Reply already published".into(), false)
-                } else {
-                    ("A different reply is already published; revise it explicitly, then finish without reply.".into(), true)
-                };
+                let same = state.reply_input.as_ref() == tool.arguments.get("reply")
+                    && state.reply_sources == strings(tool.arguments.get("reply_sources"));
+                // Said once; after that the published reply stands and the finish goes on.
+                if same || state.reply_conflict_told {
+                    return ("Reply already published".into(), false);
+                }
+                state.reply_conflict_told = true;
+                drop(state);
+                self.run.report(super::WorkLeadDiagnostic::FinishHeld {
+                    hold: FinishHold::DifferentReply,
+                });
+                return ("A different reply is already published; revise it explicitly, then finish without reply.".into(), true);
             }
         }
         let Some(args) = early_reply_args(tool) else {
@@ -1219,6 +1234,18 @@ where
             );
         }
         let key = format!("revise {}", target.artifact.id);
+        let revised = self
+            .state()
+            .revisions
+            .get(&target.artifact.id)
+            .copied()
+            .unwrap_or(0);
+        if revised >= MAX_REVISIONS {
+            self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                hold: ReviseHold::Repeated,
+            });
+            return ("This object was already revised three times for this request: let it stand, and say in the reply what is still open.".into(), true);
+        }
         let lenient = self.tried(&key);
         // A revised object keeps its name unless its subject changed; what
         // changed shows as its update, never as a longer title.
@@ -1236,7 +1263,8 @@ where
             .to_owned();
         let mut data = args.get("data").cloned().unwrap_or(Value::Null);
         let mut sources = strings(args.get("sources"));
-        if data.get("append").is_some() {
+        let appending = data.get("append").is_some();
+        if appending {
             let Some(field) = super::continuation::members(&target.artifact.data) else {
                 return ("This kind cannot append members.".into(), true);
             };
@@ -1282,7 +1310,11 @@ where
             .and_then(|id| objects::newest(&canvas, id))
             .is_some_and(|object| object.artifact.id == target.artifact.id);
         if extending {
-            if id != target.artifact.id {
+            // An append adds to what stands now, so it may name an older version; full data may not.
+            if id != target.artifact.id && !appending {
+                self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                    hold: ReviseHold::Stale,
+                });
                 return (
                     "This result was revised. Read its current version before adding to it.".into(),
                     true,
@@ -1291,13 +1323,19 @@ where
             if target.artifact.data == proposed.data
                 && target.artifact.evidence == proposed.evidence
             {
+                self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                    hold: ReviseHold::NoChange,
+                });
                 return ("This revision has no changes. Update the result with what the follow-up established.".into(), true);
             }
             if super::continuation::additive(&self.objective)
                 && (!super::continuation::extends(&target.artifact.data, &proposed.data)
-                    || !super::continuation::keeps_sources(&target.artifact, &proposed))
+                    || !super::continuation::keeps_sources(&target.artifact, &proposed, lenient))
             {
-                return ("Keep the existing fields, values and their source keys. Add a distinct sourced row, column or section to the same result.".into(), true);
+                self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                    hold: ReviseHold::NotAdditive,
+                });
+                return ("Keep the existing fields, values and their source keys. Revise with data.append holding only the new sourced rows or items; what stands is kept for you.".into(), true);
             }
         }
         if let Err(fault) = objects::honest(
@@ -1315,6 +1353,7 @@ where
         let part = target.in_this_run.then_some(target.artifact.part).flatten();
         match objects::publish(self.run, proposed, part, Some(target.artifact.id)).await {
             Ok(new) => {
+                self.state().revisions.insert(new, revised + 1);
                 if extending {
                     self.state().extended = true;
                 }
@@ -1344,14 +1383,19 @@ where
     /// Whether this object was refused before in this run: its next try is
     /// lenient.
     fn tried(&self, key: &str) -> bool {
-        self.state().refused.contains_key(key)
+        let state = self.state();
+        state.sources_taught || state.refused.contains_key(key)
     }
     fn placed(&self, key: &str) {
         self.state().refused.remove(key);
     }
     /// A refusal with its feedback for the model, logged by its closed reason.
     fn refuse(&self, key: &str, reason: ObjectRefusal, words: String) -> (String, bool) {
-        *self.state().refused.entry(key.to_owned()).or_default() += 1;
+        {
+            let mut state = self.state();
+            *state.refused.entry(key.to_owned()).or_default() += 1;
+            state.sources_taught |= matches!(reason, ObjectRefusal::Source);
+        }
         self.run.report(super::WorkLeadDiagnostic::ObjectRefused {
             reason: Some(reason),
             at: schema_path(&words),
@@ -1467,22 +1511,40 @@ where
         let Ok(run) = self.run.execution().await else {
             return Some("The published result could not be checked.");
         };
+        if self.state().depth_refusals >= 1 {
+            return None;
+        }
         super::continuation::depth_fault(&run)
     }
 
     async fn finish(&self, args: &Value) -> (String, bool) {
+        let mut hold = None;
+        let result = self.finish_held(args, &mut hold).await;
+        if let Some(hold) = hold.filter(|_| result.1) {
+            self.run
+                .report(super::WorkLeadDiagnostic::FinishHeld { hold });
+        }
+        result
+    }
+
+    async fn finish_held(&self, args: &Value, hold: &mut Option<FinishHold>) -> (String, bool) {
+        *hold = Some(FinishHold::Records);
         if let Err((message, reason)) = self.check_finish_records(args) {
             return self.refuse("finish records", reason, message);
         }
+        *hold = Some(FinishHold::DifferentReply);
         if let Some(reply) = args.get("reply") {
-            let state = self.state();
+            let mut state = self.state();
             if state.reply.is_some()
+                && !state.reply_conflict_told
                 && (state.reply_input.as_ref() != Some(reply)
                     || state.reply_sources != strings(args.get("reply_sources")))
             {
+                state.reply_conflict_told = true;
                 return ("A different reply is already published; revise it explicitly, then finish without reply.".into(), true);
             }
         }
+        *hold = Some(FinishHold::Title);
         let checked_title = if args.get("reply").is_some() || args.get("records").is_some() {
             match self.title(args.get("title")) {
                 Ok(title) => Some(title),
@@ -1491,6 +1553,7 @@ where
         } else {
             None
         };
+        *hold = Some(FinishHold::Records);
         if let Some(records) = args.get("records") {
             let layout = args
                 .get("layout")
@@ -1512,8 +1575,16 @@ where
             }
         }
         if let Some(reason) = self.missing_result().await {
+            let extension = self.result_id.is_some() && !self.state().extended;
+            *hold = Some(if extension {
+                FinishHold::Extension
+            } else {
+                self.state().depth_refusals += 1;
+                FinishHold::Depth
+            });
             return (reason.into(), true);
         }
+        *hold = Some(FinishHold::NoReply);
         if self.state().reply.is_none() {
             if let Some(request) = finish_reply_args(args) {
                 let result = self.create(&request, None, false).await;
@@ -1558,6 +1629,7 @@ where
                 followups.push(followup);
             }
         }
+        *hold = Some(FinishHold::Title);
         let title = match checked_title {
             Some(title) => title,
             None => match self.title(args.get("title")) {
@@ -1565,6 +1637,7 @@ where
                 Err(fault) => return (fault, true),
             },
         };
+        *hold = None;
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
@@ -1938,6 +2011,26 @@ fn schema_path(words: &str) -> Option<super::SchemaPath> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.[]".contains(c)))
     .then(|| super::SchemaPath::new(path))
     .flatten()
+}
+
+/// Why a finish was sent back, as a closed fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FinishHold {
+    Records,
+    DifferentReply,
+    Title,
+    Extension,
+    Depth,
+    NoReply,
+}
+
+/// Why a follow-up's revision of its result was sent back, as a closed fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviseHold {
+    Repeated,
+    Stale,
+    NoChange,
+    NotAdditive,
 }
 
 /// Why a run closed without its own finish, as a closed fact.

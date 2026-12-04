@@ -2188,6 +2188,11 @@ fn admit_kind(
                 .or_else(|| records.collection_for_site(url));
         }
     }
+    if let WorkStepKindV1::Read { url, .. } = &kind {
+        if consent_wall(url) {
+            return Err("That address is a cookie consent wall, and pages are read without cookies: read another source for it.".into());
+        }
+    }
     if let WorkStepKindV1::Search { query } = &kind {
         zephium_core::work::search::validate_public_search_query(query)
             .map_err(|_| "query is one line of at most 512 characters".to_owned())?;
@@ -2219,6 +2224,15 @@ fn admit_kind(
         .validate()
         .map_err(|_| format!("{name}: the arguments are outside their limits"))?;
     Ok(kind)
+}
+
+/// A consent page a site sends cookieless readers to (consent.google.com,
+/// consent.youtube.com): what it shows is the wall, not the page.
+fn consent_wall(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host.starts_with("consent."))
 }
 
 /// A site's own page by its plain address: https, a public host, no query,
@@ -2616,6 +2630,19 @@ fn results_pages(pages: &[(&str, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consent_wall_is_not_a_page_to_read() {
+        assert!(consent_wall(
+            "https://consent.google.com/m?continue=https://store.google.com/product/pixel"
+        ));
+        assert!(consent_wall("https://CONSENT.youtube.com/ml"));
+        assert!(!consent_wall(
+            "https://store.google.com/product/pixel_10_pro"
+        ));
+        assert!(!consent_wall("https://www.consentmanager.net/"));
+        assert!(!consent_wall("not a url"));
+    }
 
     #[test]
     fn a_digest_states_every_commit_the_helper_left_out() {

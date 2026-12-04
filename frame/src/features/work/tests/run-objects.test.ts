@@ -325,7 +325,7 @@ test("a table drops the columns no row fills, and one column left reads as a lis
   expect(own?.kind === "sheet" && own.columns.length).toBe(2);
 });
 
-test("the latest comparison revision marks additions on the displayed axes", () => {
+test("a follow-up's revision marks what it added since the earlier request, not the agent's own drafts", () => {
   const { scene, objectives } = leadRun();
   const state = objectives.get("objective")!;
   const run = state.executions[0]!;
@@ -341,39 +341,32 @@ test("the latest comparison revision marks additions on the displayed axes", () 
       { cells: ["Comet", "Research", "Windows"] },
     ],
   };
-  run.artifacts = [
-    object("homes", sheet),
-    object(
-      "second",
-      { ...sheet, rows: [...sheet.rows, { cells: ["Aside", "Tab research", "macOS"] }] },
-      { revises: "homes" },
-    ),
-  ];
+  const draft = { ...sheet, rows: sheet.rows.slice(0, 1) };
+  run.artifacts = [object("homes", draft), object("drafted", sheet, { revises: "homes" })];
   const entry = () =>
     environmentStages(scene, objectives)[0]!.objects.find((o) => o.id === "homes-card")!.view;
-  expect(entry()).toMatchObject({
-    updated: "Updated · +1 column (Aside)",
-    addedRows: ["Aside"],
-    addedColumns: [],
-  });
-  const current = run.artifacts[1]!.data;
-  if (current.kind !== "sheet") throw new Error("expected sheet");
-  run.artifacts.push(
+  expect(entry()).not.toHaveProperty("updated");
+  expect(entry()).not.toHaveProperty("addedRows");
+  const later: WorkExecutionFact = { ...structuredClone(run), id: "01M9ZZZZZZZZZZZZZZZZZZZZZZ" };
+  const added = { ...sheet, rows: [...sheet.rows, { cells: ["Aside", "Tab research", "macOS"] }] };
+  later.artifacts = [
+    object("second", added, { revises: "drafted", execution: later.id }),
     object(
       "third",
       {
-        ...current,
-        columns: [...current.columns, { label: "License", kind: "text" }],
-        rows: current.rows.map((row) => ({ cells: [...row.cells, "Commercial"] })),
+        ...added,
+        columns: [...added.columns, { label: "License", kind: "text" }],
+        rows: added.rows.map((row) => ({ cells: [...row.cells, "Commercial"] })),
       },
-      { revises: "second" },
+      { revises: "second", execution: later.id },
     ),
-  );
+  ];
+  state.executions = [run, later];
   expect(entry()).toMatchObject({
-    updated: "Updated · +1 row (License)",
-    addedRows: [],
+    addedRows: ["Aside"],
     addedColumns: ["License"],
   });
+  expect(entry().updated).toMatch(/Aside.*License|License.*Aside/u);
 });
 
 test("citations on a revised result keep the page each run actually read", () => {

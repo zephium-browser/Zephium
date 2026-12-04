@@ -114,6 +114,14 @@ pub enum WorkLeadDiagnostic {
         /// words name one; only path characters, never a value.
         at: Option<SchemaPath>,
     },
+    /// A finish was sent back, by its closed reason.
+    FinishHeld {
+        hold: lead::FinishHold,
+    },
+    /// A follow-up's revision of its result was sent back, by its closed reason.
+    ReviseHeld {
+        hold: lead::ReviseHold,
+    },
     /// A batch of searches, page reads or file steps settled.
     Fetched {
         part: bool,

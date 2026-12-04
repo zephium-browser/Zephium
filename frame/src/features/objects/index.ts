@@ -17,6 +17,7 @@ export { hostOf, registrableSite, siteKey, siteName } from "./lib/site";
 export { youtubeId, youtubeThumbnail } from "./lib/media";
 export { vendorHost } from "./lib/vendors";
 export { versus } from "./lib/versus";
+export { sheetWidth } from "./lib/sheet-fit";
 export { calendarHeight, calendarRowsFor, calendarWidth } from "./lib/plan-calendar";
 export { unrepeated } from "./lib/text";
 export { measure } from "./lib/diagram-text";

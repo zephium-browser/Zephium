@@ -4,31 +4,23 @@ import {
   calendarWidth,
   diagramLayout,
   diagramWidth,
+  sheetWidth,
   versus,
 } from "$features/objects";
 import { BOARD } from "./layout";
-import type { ObjectView, SheetColumn } from "./types";
+import type { ObjectView } from "./types";
 
 type Range = { min: number; ideal: number; max: number };
 
 /** The card a plated object stands on: its padding across and down, as `ObjectHost` draws it. */
 export const PLATE = { across: 40, down: 36 } as const;
 
-/** A pick's card at its natural width; a set shows up to four across. */
-const CARD = { pictured: 232, plain: 272, row: 208, gap: 16, across: 4 } as const;
-const COLUMN: Record<SheetColumn["kind"], number> = {
-  entity: 208,
-  text: 168,
-  number: 104,
-  money: 112,
-  percent: 96,
-  date: 120,
-  duration: 104,
-  yes_no: 88,
-  rating: 104,
-  link: 152,
-  tag: 112,
-};
+/**
+ * A pick's card at its natural width; a set shows up to four across. A row of
+ * up to five stands at the card's widest, and holds while each has its least
+ * (as `Picks` counts them).
+ */
+const CARD = { pictured: 232, plain: 272, row: 220, widest: 248, gap: 16, across: 4 } as const;
 
 const lines = (text: string, width: number, advance: number) =>
   Math.max(1, Math.ceil((text.length * advance) / Math.max(120, width)));
@@ -54,8 +46,9 @@ export function objectWidth(view: ObjectView): Range {
       const count = Math.max(1, view.items.length);
       // Up to five stand in one row at the card's own width: never 4 + 1.
       if (count <= 5) {
-        const row = count * CARD.row + (count - 1) * CARD.gap;
-        return { min: Math.min(row, 2 * CARD.row + CARD.gap), ideal: row, max: row };
+        const row = count * CARD.widest + (count - 1) * CARD.gap;
+        const least = count * CARD.row + (count - 1) * CARD.gap;
+        return { min: Math.min(least, 2 * CARD.row + CARD.gap), ideal: row, max: row };
       }
       const card = view.items.some((item) => item.picture) ? CARD.pictured : CARD.plain;
       const across = Math.min(CARD.across, count);
@@ -81,10 +74,7 @@ export function objectWidth(view: ObjectView): Range {
         return { min: Math.min(facing, 640), ideal: facing, max: facing };
       }
       // A table stands at its content's width, never stretched to what stands near it.
-      const ideal = Math.min(
-        view.columns.reduce((sum, column) => sum + COLUMN[column.kind], 40),
-        1120,
-      );
+      const ideal = Math.min(Math.max(sheetWidth(view), 320), 1120);
       return { min: Math.min(ideal, 480), ideal, max: ideal };
     }
     case "plot":
@@ -128,7 +118,9 @@ export function objectWidth(view: ObjectView): Range {
 export function objectHeight(view: ObjectView, width: number): number {
   switch (view.kind) {
     case "reply":
+      // The answer's card pads its words 22 above and 20 below.
       return (
+        42 +
         lines(view.headline, width, 14) * 31 +
         (view.text ? 14 + lines(view.text, width, 8) * 23 : 0) +
         (view.figures.length ? 14 + 56 : 0) +

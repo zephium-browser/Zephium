@@ -44,6 +44,7 @@ zephium-engine.workspace = true
 zephium-agent-runtime.workspace = true
 zephium-store.workspace = true
 zephium-core.workspace = true
+zephium-credentials.workspace = true
 zephium-app = { workspace = true, optional = true }
 zephium-work-composition.workspace = true
 zephium-blocker.workspace = true
