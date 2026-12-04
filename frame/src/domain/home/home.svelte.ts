@@ -151,6 +151,12 @@ export const ready = () => feed.scope !== null && (mapsAdmitted || !wantsMaps())
 export const mapFor = (search: string) =>
   feed.searches.find((entry) => entry.id === search)?.map?.id;
 export const deskId = () => feed.desk?.id ?? null;
+/** What the path the person took is read from: the desk's pages, its searches and the tabs. */
+export const pathSource = () => ({
+  desk: feed.desk ?? null,
+  searches: feed.searches,
+  tabs: tabMap,
+});
 /** Whether Home still shows the scope and desk it showed when asked. */
 export function watchScope(): () => boolean {
   const scope = feed.scope;

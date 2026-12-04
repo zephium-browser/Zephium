@@ -5,7 +5,9 @@ import * as m from "$shared/i18n/messages";
 import type { HomeIntent } from "../intent";
 import { due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
 import { folds, touch, touchedAt } from "./fold";
-import { mapLayout, type SubItem } from "./layout";
+import { mapLayout } from "./layout";
+import type { SubItem } from "./subs";
+import { pathOf } from "./path";
 import { EXTENDS_TO, WIDE } from "./size";
 import { Births } from "./branches";
 import { mapKeys } from "./keys";
@@ -34,6 +36,8 @@ export class MapHost {
   readonly folded = new SvelteSet<string>();
   readonly folding = new SvelteSet<string>();
   readonly unfolding = new SvelteSet<string>();
+  /** Searches whose results the person brought back in front of the path they took. */
+  readonly showing = new SvelteSet<string>();
   /** The map the pointer is on. */
   pointer = $state<string | null>(null);
   /** The destination a page came back from, to mark as it is shown. */
@@ -60,7 +64,8 @@ export class MapHost {
 
   /** A map laid out from where its trunk was born, with its keyboard moves. */
   lay = (search: MapSearch) => {
-    const laid = mapLayout(search, this.births.of(search), this.expanded, this.room);
+    const path = pathOf(search).length && !this.showing.has(search.id) ? "path" : "results";
+    const laid = mapLayout(search, this.births.of(search), this.expanded, this.room, path);
     return { laid, keys: mapKeys(laid) };
   };
 
@@ -151,6 +156,20 @@ export class MapHost {
     if (!open) return;
     this.look = null;
     this.domain.letGoReading(open.search, open.id);
+  }
+
+  /** Brings a search's results back in front of its path, or folds them away again. */
+  showResults(search: string, shown = !this.showing.has(search)) {
+    this.touch(search);
+    if (shown) this.showing.add(search);
+    else this.showing.delete(search);
+  }
+
+  /** A page opened in front folds the results behind the path; one opened behind leaves them. */
+  opening(search: string, background = false) {
+    this.touch(search);
+    if (background) this.showing.add(search);
+    else this.showing.delete(search);
   }
 
   open(search: string, id: string, background = false) {
@@ -338,6 +357,7 @@ export class MapHost {
     this.folding.delete(search);
     this.folded.delete(search);
     this.unfolding.delete(search);
+    this.showing.delete(search);
     this.births.forget(search);
     for (const id of this.expanded) if (id.startsWith(`${search}/`)) this.expanded.delete(id);
     for (const id of this.selected) if (id.startsWith(`d:${search}/`)) this.selected.delete(id);

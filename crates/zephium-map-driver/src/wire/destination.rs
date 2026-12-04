@@ -60,6 +60,9 @@ pub struct MapGlance {
     pub facts: Vec<MapFact>,
     pub picture: bool,
     pub readable: bool,
+    /// The networks the page names its own profiles on; opened by the map, never addressed here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub social: Vec<MapNetwork>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
@@ -180,6 +183,12 @@ impl From<&Glance> for MapGlance {
                 .collect(),
             picture: g.picture.as_ref().is_some_and(crate::media::admitted),
             readable: g.readable,
+            social: g
+                .social
+                .iter()
+                .map(|profile| MapNetwork::from(profile.network))
+                .take(MAX_SOCIAL)
+                .collect(),
         }
     }
 }
@@ -246,6 +255,7 @@ impl MapGlance {
             icon: None,
             picture: None,
             readable: self.readable,
+            social: Vec::new(),
         })
     }
 }

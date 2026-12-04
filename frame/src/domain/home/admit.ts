@@ -7,7 +7,6 @@ import type {
   IconRef,
   MapEntry_Serialize,
   MapFailure,
-  MapNetwork,
   MapPlace_Serialize,
   TabView,
 } from "$shared/ipc/bindings";
@@ -28,6 +27,7 @@ import {
   MAX_ROWS,
   MAX_SEARCHES,
   MAX_SOCIAL,
+  network,
   type Address,
   type MapSearch,
   type Day,
@@ -191,7 +191,7 @@ function place(
     rows,
     more: sections(of("secondary"), MAX_MORE),
     actions: sections(of("action"), MAX_ACTIONS),
-    social: [...new Set(source.social)].slice(0, MAX_SOCIAL),
+    social: [...new Set(source.social)].filter(network).slice(0, MAX_SOCIAL),
     asked: rows.some((one) => one.id === asked) ? asked : null,
   };
 }
@@ -204,20 +204,6 @@ function hostOf(site: string): string {
     return "";
   }
 }
-
-const NETWORKS: Readonly<Record<MapNetwork, true>> = {
-  twitter: true,
-  git_hub: true,
-  you_tube: true,
-  linked_in: true,
-  discord: true,
-  reddit: true,
-  mastodon: true,
-  bluesky: true,
-  instagram: true,
-  facebook: true,
-};
-const network = (name: string): name is MapNetwork => Object.hasOwn(NETWORKS, name);
 
 /** The ids of a map's destinations, which name the rows of pages opened from them. */
 const namedOf = (map: MapState | null): ReadonlySet<string> =>
@@ -260,6 +246,7 @@ function page(
   tabs: ReadonlyMap<string, TabView>,
   marks: ReadonlyMap<string, IconRef>,
   named: ReadonlySet<string>,
+  parent: string | null = null,
 ): Opened {
   const tab = entry.tab ? tabs.get(entry.tab) : undefined;
   const host = label(entry.host);
@@ -269,6 +256,7 @@ function page(
     host,
     tab: entry.open && tab ? tab.id : null,
     from: origin(entry, named),
+    parent,
     icon: (entry.open ? tab?.icon : null) ?? marks.get(host) ?? null,
     picture: fitPicture(entry.picture),
     preview: fitPreview(entry.preview),
@@ -340,7 +328,7 @@ function drawsMap(search: HomeSearchV1_Serialize, map: MapState) {
 export type MapAdmission = (
   asked: Omit<
     MapSearch,
-    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread"
+    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread" | "social"
   >,
   search: HomeSearchV1_Serialize,
   map: MapState,
@@ -388,7 +376,14 @@ function entry(
   const marks = marksOf(search, map);
   const named = namedOf(map);
   const shown = pages.map((one, index) =>
-    page(one, saved[index]?.id ?? String(index), local.tabs, marks, named),
+    page(
+      one,
+      saved[index]?.id ?? String(index),
+      local.tabs,
+      marks,
+      named,
+      fitId(saved[index]?.parent) ?? null,
+    ),
   );
   if (search.kind === "address") {
     const first = pages[0];

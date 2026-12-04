@@ -8,7 +8,9 @@ import {
   MAX_FACTS,
   MAX_LABEL,
   MAX_SUBPAGES,
+  MAX_SOCIAL,
   MAX_TEXT,
+  network,
   type Destination,
   type Fact,
   type Glance,
@@ -22,6 +24,7 @@ import type {
   MapFact,
   MapGlance,
   MapKind,
+  MapNetwork,
 } from "$shared/ipc/bindings";
 
 const label = (text: string) => clean(text, MAX_LABEL);
@@ -204,10 +207,20 @@ function destination(
   };
 }
 
+/** The named site's profiles: from its read place, the results page, then its own page; once each. */
+function socialOf(map: MapState, place: Place | null, own: MapGlance | undefined): MapNetwork[] {
+  const all = [
+    ...(place?.state === "failed" ? [] : (place?.social ?? [])),
+    ...(map.first?.social ?? []),
+    ...(Array.isArray(own?.social) ? own.social : []),
+  ];
+  return [...new Set(all.filter(network))].slice(0, MAX_SOCIAL);
+}
+
 export function mapSearch(
   asked: Omit<
     MapSearch,
-    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread"
+    "kind" | "destinations" | "lead" | "place" | "state" | "failure" | "more" | "spread" | "social"
   >,
   search: HomeSearchV1_Serialize,
   map: MapState,
@@ -250,5 +263,12 @@ export function mapSearch(
         : (failure ?? (map.first && map.first.organic > 0 ? "missing" : "no_results")),
     more: !ended && map.more,
     spread: search.kind === "spread",
+    social: lead
+      ? socialOf(
+          map,
+          place,
+          requested?.get(`${search.map?.id}/${lead.id}`) ?? map.glances.get(lead.id),
+        )
+      : [],
   };
 }

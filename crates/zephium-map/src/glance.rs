@@ -1,8 +1,10 @@
 use crate::{
     destinations::{target_key, Kind},
     doc::{Marks, Role},
+    key::PageKey,
     linked::{objects, typed},
     reading::Content,
+    results::{site_profile, Profile, ProfileBasis, MAX_SOCIAL},
     Doc,
 };
 use serde_json::Value;
@@ -90,6 +92,8 @@ pub struct Glance {
     pub picture: Option<Url>,
     pub icon: Option<Box<Url>>,
     pub readable: bool,
+    /// The page's own profiles elsewhere, one per network.
+    pub social: Vec<Profile>,
 }
 
 /// What a video page shows without being read: its still, from the video's
@@ -131,6 +135,7 @@ pub fn video_still(url: &Url) -> Option<Glance> {
         picture: Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")).ok(),
         icon: None,
         readable: false,
+        social: Vec::new(),
     })
 }
 
@@ -554,11 +559,97 @@ fn unspoken(text: &str) -> String {
     spoken.replace(" ,", ",").replace(" .", ".")
 }
 
+/// Titles a bot check or wall puts in front of the page it guards.
+const CHECK_TITLES: &[&str] = &[
+    "just a moment",
+    "attention required",
+    "access denied",
+    "security check",
+    "one moment, please",
+    "please wait",
+    "verifying you are human",
+    "are you a robot",
+];
+
+fn checked(title: &str) -> bool {
+    let title = title
+        .trim()
+        .trim_end_matches(['.', '…', '!'])
+        .to_lowercase();
+    let title = title
+        .split([' ', '|', '-', '–'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    CHECK_TITLES.iter().any(|check| {
+        title == *check
+            || title
+                .strip_prefix(check)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// The profiles a page names as its own: its organisation's `sameAs`, then
+/// links to a known network's profile in its header and footer, then in its
+/// body; one per network, at most `MAX_SOCIAL`.
+fn profiles(doc: &Doc, content: &Content) -> Vec<Profile> {
+    let mut out: Vec<Profile> = Vec::new();
+    let mut add = |url: &Url, basis: ProfileBasis| {
+        if out.len() >= MAX_SOCIAL || url.scheme() != "https" {
+            return;
+        }
+        let Some(network) = site_profile(url) else {
+            return;
+        };
+        if out.iter().any(|held| held.network == network) || PageKey::from_url(url).is_err() {
+            return;
+        }
+        out.push(Profile {
+            basis,
+            network,
+            url: url.clone(),
+        });
+    };
+    objects(doc.head(), |object| {
+        if !typed(object, "Organization") {
+            return;
+        }
+        let links = &object["sameAs"];
+        for link in links
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(links))
+            .iter()
+            .filter_map(Value::as_str)
+        {
+            if let Ok(url) = Url::parse(link) {
+                add(&url, ProfileBasis::SameAs);
+            }
+        }
+    });
+    let body: std::collections::BTreeSet<usize> = content.iter(doc).map(|(at, _)| at).collect();
+    let links = || {
+        doc.nodes()
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.role == Role::Link && !node.hidden)
+            .filter_map(|(at, node)| Some((at, node.destination.as_ref()?)))
+    };
+    for (_, url) in links().filter(|(at, _)| !body.contains(at)) {
+        add(url, ProfileBasis::Navigation);
+    }
+    for (_, url) in links().filter(|(at, _)| body.contains(at)) {
+        add(url, ProfileBasis::Navigation);
+    }
+    out
+}
+
 pub fn glance_at(doc: &Doc, now: u64) -> Glance {
     from_content(doc, now, &Content::new(doc))
 }
 pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
     let head = doc.head();
+    let walled = crate::site::challenge(doc) || checked(&head.title);
     let mut short_lead = None;
     let lead = content.iter(doc).find_map(|(_, n)| {
         if n.role != Role::Paragraph || n.marks.has(Marks::BYLINE) || boilerplate(&n.text) {
@@ -614,8 +705,17 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
             .as_ref()
             .filter(|u| head.social_image && target_key(u).is_some())
             .cloned(),
-        readable: content.chars >= 600 && !crate::site::challenge(doc),
+        readable: content.chars >= 600 && !walled,
+        social: profiles(doc, content),
     };
+    // A check or a wall speaks for the page in front of it: none of its words or pictures are the page's.
+    if walled {
+        glance.title = None;
+        glance.text = None;
+        glance.picture = None;
+        glance.social.clear();
+        return glance;
+    }
     objects(head, |obj| glance.object(obj, doc.page(), now));
     if glance.picture.is_none() {
         glance.picture = content

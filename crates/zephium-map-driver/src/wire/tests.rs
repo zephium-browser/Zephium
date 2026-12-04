@@ -550,7 +550,16 @@ fn cached_glance_fields_and_facts_are_checked_at_projection() {
         icon: None,
         picture: Some(Url::parse("https://user:secret@example.com/photo").unwrap()),
         readable: true,
+        social: vec![zephium_map::results::Profile {
+            basis: zephium_map::results::ProfileBasis::Navigation,
+            network: zephium_map::results::Network::GitHub,
+            url: Url::parse("https://github.com/nvidia").unwrap(),
+        }],
     });
+    assert_eq!(projected.social, [MapNetwork::GitHub]);
+    assert!(!serde_json::to_string(&projected)
+        .unwrap()
+        .contains("github.com"));
     assert_eq!(projected.title, None);
     assert!(!projected.picture);
     assert_eq!(projected.author.unwrap().len(), 80);

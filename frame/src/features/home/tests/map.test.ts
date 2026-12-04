@@ -8,8 +8,9 @@ import { FOLD_AFTER_MS, folds, touch, touchedAt } from "../lib/map/fold";
 import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
 import { mapKey } from "../lib/map/keyboard";
-import { mapLayout, restKey, type MapLaid } from "../lib/map/layout";
-import { EXTENDS_TO, MAP, PITCH, READING_BAND, WIDE } from "../lib/map/size";
+import { mapLayout, type MapLaid } from "../lib/map/layout";
+import { restKey } from "../lib/map/root";
+import { EXTENDS_TO, LEAD_SUBS, MAP, PITCH, WIDE } from "../lib/map/size";
 import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
 
@@ -126,11 +127,15 @@ describe("map layout", () => {
       expect(branch.label.x).toBe(first.box.x);
     }
     expect(laid.rest?.count).toBe(SHOPPING.length - destinationsOf(laid).length);
+    // One fork off the root feeds every branch and the rest: no separate trunk to overdraw.
     expect(laid.paths.map((one) => one.id)).toEqual([
-      "trunk",
       ...laid.branches.map((_, n) => `branch-${n}`),
       "rest",
     ]);
+    expect(laid.paths.some((one) => one.d.startsWith(`M ${MAP.root.width},${laid.trunk}`))).toBe(
+      true,
+    );
+    expect(laid.paths.map((one) => one.d).join(" ")).not.toContain("C");
   });
 
   it("stands a branch's lead as a tile only where it has a real picture", () => {
@@ -195,8 +200,13 @@ describe("map layout", () => {
     expect(laptop.rest?.count).toBe(list.length - destinationsOf(laptop).length);
     const wide = at(1728, 1117);
     expect(destinationsOf(wide).length).toBeGreaterThan(destinationsOf(laptop).length);
-    // Taller than its reading room, the map hangs from its root, which stays where reading put it.
-    expect(laptop.trunk).toBe(READING_BAND / 2);
+    // The site the query named stands in the middle, straight across from the search.
+    const lead = laptop.pieces.find((piece) => piece.stop.endsWith("/nvidia"))!;
+    const middle = laptop.branches.findIndex((one) => one.stops.includes(lead.stop));
+    expect(middle).toBe(Math.floor((laptop.branches.length - 1) / 2));
+    expect(laptop.trunk).toBeGreaterThan(lead.box.y);
+    expect(laptop.trunk).toBeLessThan(lead.box.y + lead.box.height);
+    expect(laptop.root.y + laptop.root.height / 2).toBe(laptop.trunk);
     expect(Math.min(...laptop.branches.map((one) => one.label.y))).toBe(0);
   });
 
@@ -206,8 +216,10 @@ describe("map layout", () => {
     expect(laid.rest).toBeNull();
     expect(laid.branches[0]!.level).toBe(laid.trunk);
     // The trunk runs on along the list's one row: no fork, no curve.
-    expect(laid.paths[0]!.d).toMatch(new RegExp(`^M${MAP.root.width} ${laid.trunk}H\\d+$`, "u"));
-    expect(laid.paths.map((one) => one.d).join(" ")).not.toContain("C");
+    expect(laid.paths[0]!.d).toMatch(
+      new RegExp(`^M ${MAP.root.width},${laid.trunk} L \\d+,${laid.trunk}$`, "u"),
+    );
+    expect(laid.paths.map((one) => one.d).join(" ")).not.toMatch(/[CSQT]/u);
   });
 
   it("keeps every slot when more destinations join the end", () => {
@@ -293,26 +305,29 @@ describe("map keys", () => {
   const keys = mapKeys(laid);
   const d = (id: string) => `d:${search.id}/${id}`;
 
-  it("goes from the root into the lead and back", () => {
+  it("goes from the root straight across into the lead and back", () => {
     expect(keys.get(`s:${search.id}`)).toEqual({ right: d("noaa") });
     expect(keys.get(d("noaa"))?.left).toBe(`s:${search.id}`);
   });
 
-  it("keeps the lead's sections inside its card, never a column of their own", () => {
-    expect(laid.pieces.some((piece) => piece.kind === "sub")).toBe(false);
-    expect(keys.get(d("noaa"))!.right ?? "").not.toMatch(/^u:/u);
+  it("hangs the lead's sections beside it as small nodes, never chips", () => {
+    const subs = laid.pieces.filter((piece) => piece.kind === "sub");
+    expect(subs.length).toBeGreaterThan(0);
+    expect(subs.length).toBeLessThanOrEqual(LEAD_SUBS);
+    expect(subs.every((piece) => piece.kind === "sub" && piece.parent === d("noaa"))).toBe(true);
+    expect(keys.get(d("noaa"))!.right).toBe(subs[0]!.stop);
+    expect(keys.get(subs[0]!.stop)!.left).toBe(d("noaa"));
   });
 
   it("moves down a column, then on into the branch below", () => {
     expect(keys.get(d("britannica"))).toMatchObject({ down: d("khan") });
     expect(keys.get(d("khan"))).toMatchObject({ up: d("britannica") });
-    expect(keys.get(d("noaa"))!.down).toBe(d("britannica"));
-    const pages = laid.branches[1]!;
-    const lastOfColumn = laid.columns
-      .find((one) => one.kind === "items" && one.branch === 1)!
-      .stops.at(-1)!;
-    expect(keys.get(lastOfColumn)!.down).toBe(laid.branches[2]!.stops[0]);
-    expect(pages.stops[0]).toBe(d("britannica"));
+    const lead = laid.branches.findIndex((one) => one.stops.includes(d("noaa")));
+    expect(lead).toBe(Math.floor((laid.branches.length - 1) / 2));
+    const firstColumn = (branch: number) =>
+      laid.columns.find((one) => one.kind === "items" && one.branch === branch)!;
+    expect(keys.get(d("noaa"))!.down).toBe(firstColumn(lead + 1).stops[0]);
+    expect(keys.get(firstColumn(0).stops.at(-1)!)!.down).toBe(laid.branches[1]!.stops[0]);
   });
 
   it("crosses a branch's columns by the nearest row", () => {
@@ -324,8 +339,7 @@ describe("map keys", () => {
 
   it("goes home to the first destination and end to the last, in branch order", () => {
     const order = laid.branches.flatMap((one) => one.stops);
-    expect(keys.get(d("reddit"))).toMatchObject({ home: d("noaa"), end: order.at(-1) });
-    expect(order.at(-1)).toBe(d("yt2"));
+    expect(keys.get(d("reddit"))).toMatchObject({ home: order[0], end: order.at(-1) });
   });
 
   it("names every stop it moves to", () => {

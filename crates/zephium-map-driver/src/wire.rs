@@ -591,6 +591,7 @@ pub struct ResultDelivery {
 pub(crate) struct Layer {
     pub official: Option<Official>,
     pub social: Vec<Network>,
+    pub social_targets: BTreeMap<Network, Url>,
     pub organic: u8,
     pub also: Vec<Also>,
     pub targets: Vec<Url>,
@@ -680,6 +681,7 @@ pub(crate) fn first_layer(layer: &FirstLayer, places: &[(&PlaceKey, SiteKey)]) -
     Layer {
         official,
         social,
+        social_targets,
         organic,
         also,
         targets,

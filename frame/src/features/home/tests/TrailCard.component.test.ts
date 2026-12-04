@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import { threads, type HomeModel, type LedgerEntry, type ThreadView } from "$domain/home";
@@ -182,32 +182,51 @@ function grid(list: ThreadView[], current = "one"): readonly HomeNode[] {
 
 const settle = () => new Promise((done) => setTimeout(done, 600));
 
-test("a folded thread is one line: its sites' own marks, its question, what it found, and a click reopens it", async () => {
+test("a stack shows where the work ended, its question and page count, and a click reopens it", async () => {
   await page.viewport(1200, 640);
   const activate = vi.fn();
   const screen = await render(SpineStage, { nodes: grid(states()), top: top(activate) });
   const opens = [...screen.container.querySelectorAll<HTMLElement>(".open")];
-  const picks = (index: number) => opens[index]!.querySelectorAll(".marks .pick");
+  const foot = (index: number) => opens[index]!.querySelector(".foot")!.textContent ?? "";
   expect(opens).toHaveLength(7);
   expect(opens[0]!.getAttribute("aria-busy")).toBe("true");
-  expect(opens[0]!.querySelector(".foot")!.textContent).toContain("Reading");
-  expect(opens[1]!.querySelector(".foot")!.textContent).toContain("NOAA · Tides and water levels");
+  expect(foot(0)).toContain("Reading");
+  expect(foot(1)).toContain("NOAA · Tides and water levels");
   expect(opens[2]!.getAttribute("aria-current")).toBe("true");
-  expect(picks(2)).toHaveLength(1);
-  expect(picks(3)).toHaveLength(2);
-  expect(picks(4)).toHaveLength(3);
-  // One mark a site: three Vercel pages and a GitHub issue are two marks.
-  expect(picks(5)).toHaveLength(2);
-  // A site's mark is its own picture or a quiet globe, never a letter.
-  for (const open of opens) expect(open.querySelector(".marks")!.textContent?.trim()).toBe("");
+  expect(foot(2)).toMatch(/stripe\.com\s*· 1 page$/u);
+  expect(foot(3)).toMatch(/github\.com\s*· 2 pages$/u);
+  expect(foot(4)).toMatch(/reddit\.com\s*· 3 pages$/u);
+  expect(foot(5)).toMatch(/github\.com\s*· 4 pages$/u);
+  // Every stack has its picture or a quiet face, and the edges of the pages under it.
+  for (const open of opens) expect(open.querySelector(".sheet")).not.toBeNull();
+  for (const open of opens) expect(open.querySelector(".face")?.textContent?.trim() ?? "").toBe("");
+  for (const trail of screen.container.querySelectorAll(".trail"))
+    expect(trail.querySelectorAll(".edge")).toHaveLength(2);
   const question = opens[5]!.querySelector<HTMLElement>(".question")!;
-  expect(question.scrollHeight).toBeLessThanOrEqual(Math.ceil(question.clientHeight) + 1);
-  expect(question.scrollWidth).toBeGreaterThan(question.clientWidth);
+  expect(question.clientHeight).toBeLessThanOrEqual(2 * 18 + 1);
+  expect(question.scrollHeight).toBeGreaterThan(question.clientHeight);
   expect(opens[6]!.querySelector(".question")!.getAttribute("dir")).toBe("auto");
   for (const open of opens) expect(open.scrollWidth).toBeLessThanOrEqual(TRAIL.width);
-  for (const open of opens) expect(open.querySelector(".well, .frame, .results")).toBeNull();
   opens[1]!.click();
   expect(activate).toHaveBeenCalledWith("tr:bare");
+});
+
+test("resting on a stack spreads its pages beside it, and leaving folds them away", async () => {
+  await page.viewport(1200, 640);
+  const screen = await render(SpineStage, { nodes: grid(states()), top: top() });
+  const trails = [...screen.container.querySelectorAll<HTMLElement>(".trail")];
+  expect(screen.container.querySelector(".peek")).toBeNull();
+  await userEvent.hover(trails[4]!);
+  await expect.poll(() => screen.container.querySelectorAll(".peek .peeked").length).toBe(3);
+  expect(screen.container.querySelector(".peek")!.getAttribute("aria-label")).toBe(
+    "Pages in notion vs obsidian for research notes",
+  );
+  await userEvent.hover(document.body, { position: { x: 4, y: 620 } });
+  await expect.poll(() => screen.container.querySelector(".peek")).toBeNull();
+  // A stack with no pages has nothing to spread.
+  await userEvent.hover(trails[1]!);
+  await new Promise((done) => setTimeout(done, 500));
+  expect(screen.container.querySelector(".peek")).toBeNull();
 });
 
 test("a fold with no pages yet stands by its newest search's engine, never an earlier one's", async () => {

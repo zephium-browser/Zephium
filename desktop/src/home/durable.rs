@@ -828,6 +828,7 @@ mod tests {
                     facts: vec![],
                     picture: false,
                     readable: true,
+                    social: Vec::new(),
                 },
             });
         }

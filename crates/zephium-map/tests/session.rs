@@ -2866,9 +2866,25 @@ const SPREAD_PAGE: &str = "<html><head><title>Garden journal</title></head><body
     <footer><a href='/privacy'>Privacy</a></footer>\
     </body></html>";
 
-#[test]
-fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
-    let page = Url::parse("https://garden.example.com/journal").unwrap();
+/// A spread run to its end: the person's page from their screen, `stranger`
+/// as the cookieless reader gets that page (landing at `lands`), every other read missing.
+fn spread_run(page: &Url, stranger: Option<(&Url, &'static str)>) -> (Vec<String>, Vec<Url>, bool) {
+    let (titles, fetched, ended, _) = spread_run_reading(page, stranger, &|_| None);
+    (titles, fetched, ended)
+}
+
+/// As [`spread_run`], with `link` answering a link read as `(landed at, body)`;
+/// also returns the ids of destinations that gained a glance.
+fn spread_run_reading(
+    page: &Url,
+    stranger: Option<(&Url, &'static str)>,
+    link: &dyn Fn(&Url) -> Option<(Url, &'static str)>,
+) -> (
+    Vec<String>,
+    Vec<Url>,
+    bool,
+    Vec<destinations::DestinationId>,
+) {
     let (mut session, effects) = Session::spread(
         Config {
             session_id: 7,
@@ -2879,15 +2895,15 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
     .unwrap();
     let mut queue: VecDeque<_> = effects.into();
     let mut titles = Vec::new();
-    let mut snippets = Vec::new();
     let mut fetched = Vec::new();
+    let mut glanced = Vec::new();
     let mut ended = false;
     while let Some(effect) = queue.pop_front() {
         let id = effect.id();
         let input = match &effect {
             Effect::LoadResults { url, .. } => {
                 assert_eq!(
-                    url, &page,
+                    url, page,
                     "the spread reads the person's page, never an engine"
                 );
                 Some(Input::Results {
@@ -2897,9 +2913,16 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
             }
             Effect::Fetch { url, .. } => {
                 fetched.push(url.clone());
-                Some(Input::Fetch {
-                    id,
-                    result: Err(Failure::Missing),
+                let answer = match stranger {
+                    Some((lands, body)) if url == page => Some((lands.clone(), body)),
+                    _ => link(url),
+                };
+                Some(match answer {
+                    Some((lands, body)) => response(id, &lands, "text/html", body),
+                    None => Input::Fetch {
+                        id,
+                        result: Err(Failure::Missing),
+                    },
                 })
             }
             Effect::Emit {
@@ -2907,7 +2930,13 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
                 ..
             } => {
                 titles = list.iter().map(|d| d.title.clone()).collect();
-                snippets = list.iter().map(|d| d.snippet.clone()).collect();
+                None
+            }
+            Effect::Emit {
+                event: MapEvent::Glance { id, .. },
+                ..
+            } => {
+                glanced.push(id.clone());
                 None
             }
             Effect::Emit {
@@ -2923,6 +2952,20 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
             queue.extend(session.handle(input));
         }
     }
+    (titles, fetched, ended, glanced)
+}
+
+/// The journal as a stranger gets it: no saved replies, no compost post.
+const STRANGER_PAGE: &str = "<html><head><title>Garden journal</title></head><body><main>\
+      <article><h2><a href='/2026/roses'>Pruning old roses in winter</a></h2></article>\
+      <article><h2><a href='https://shop.example.net/seeds'>Heirloom tomato seeds</a></h2></article>\
+      <article><h2><a href='https://example.org/reset?token=abc'>A link with a key in it</a></h2></article>\
+    </main></body></html>";
+
+#[test]
+fn a_spread_page_maps_its_own_links_and_reads_only_public_ones_a_stranger_sees() {
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    let (titles, fetched, ended) = spread_run(&page, Some((&page, STRANGER_PAGE)));
     assert!(ended);
     assert_eq!(
         titles,
@@ -2935,10 +2978,13 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
             "Composting in a small yard",
         ]
     );
-    assert!(snippets[0]
-        .as_deref()
-        .is_some_and(|s| s.starts_with("Cut back to an outward bud")));
-    assert!(fetched.iter().all(|url| url != &page));
+    // The page itself is read once more, cookieless, as a stranger would get it.
+    assert_eq!(fetched.iter().filter(|url| *url == &page).count(), 1);
+    let read = |path: &str| fetched.iter().any(|url| url.as_str() == path);
+    assert!(read("https://garden.example.com/2026/roses"));
+    assert!(read("https://shop.example.net/seeds"));
+    // Shown only to the person, or carrying a key: never read.
+    assert!(!read("https://garden.example.com/2026/compost"));
     assert!(fetched
         .iter()
         .all(|url| url.host_str() != Some("mail.example.com")));
@@ -2946,9 +2992,70 @@ fn a_spread_page_maps_its_own_links_and_reads_only_public_ones() {
         .iter()
         .all(|url| url.query().is_none_or(|q| !q.contains("token"))));
     assert!(fetched.iter().all(|url| !url.as_str().contains("youtube")));
+}
+
+#[test]
+fn a_spread_reads_no_link_when_a_stranger_cannot_get_the_page() {
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    // Missing for a stranger: only the page and its robots are asked for.
+    let (titles, fetched, ended) = spread_run(&page, None);
+    assert!(ended);
+    assert_eq!(titles.len(), 6);
     assert!(fetched
         .iter()
-        .any(|url| url.as_str() == "https://garden.example.com/2026/roses"));
+        .all(|url| url.host_str() == page.host_str()
+            && (url == &page || url.path() == "/robots.txt")));
+    // Sent to a sign-in page instead: still nothing of the person's links is read.
+    let login = Url::parse("https://garden.example.com/signin?next=journal").unwrap();
+    let (_, fetched, ended) = spread_run(&page, Some((&login, STRANGER_PAGE)));
+    assert!(ended);
+    assert!(fetched
+        .iter()
+        .all(|url| url == &page || url.path() == "/robots.txt"));
+}
+
+#[test]
+fn a_spread_link_that_lands_somewhere_private_gains_nothing() {
+    const ROSES: &str = "<html><head><title>Pruning old roses</title>\
+        <meta name='description' content='Cut back to an outward bud in late winter.'></head>\
+        <body><main><p>Cut back to an outward bud in late winter.</p></main></body></html>";
+    let page = Url::parse("https://garden.example.com/journal").unwrap();
+    let roses = |landed: &'static str| {
+        move |url: &Url| (url.path() == "/2026/roses").then(|| (Url::parse(landed).unwrap(), ROSES))
+    };
+    let (_, _, _, screen) = spread_run_reading(&page, Some((&page, STRANGER_PAGE)), &|_| None);
+    let (_, _, ended, glanced) = spread_run_reading(
+        &page,
+        Some((&page, STRANGER_PAGE)),
+        &roses("https://garden.example.com/2026/roses"),
+    );
+    assert!(ended);
+    assert_eq!(glanced.len(), screen.len() + 1, "a public landing is read");
+    for landed in [
+        "https://garden.example.com/account/roses",
+        "https://garden.example.com/2026/roses?token=abc",
+        "http://garden.example.com/2026/roses",
+    ] {
+        let (_, _, ended, glanced) =
+            spread_run_reading(&page, Some((&page, STRANGER_PAGE)), &roses(landed));
+        assert!(ended, "{landed}");
+        assert_eq!(glanced, screen, "{landed}");
+    }
+}
+
+#[test]
+fn a_spread_of_a_private_looking_page_stays_local_cards_and_fetches_nothing() {
+    for address in [
+        "https://garden.example.com/account/journal",
+        "https://garden.example.com/journal?session=abc",
+        "https://accounts.example.com/journal",
+    ] {
+        let page = Url::parse(address).unwrap();
+        let (titles, fetched, ended) = spread_run(&page, Some((&page, STRANGER_PAGE)));
+        assert!(ended, "{address}");
+        assert!(!titles.is_empty(), "{address}");
+        assert!(fetched.is_empty(), "{address}: {fetched:?}");
+    }
 }
 
 #[test]

@@ -32,6 +32,8 @@ enum Work {
     Glance(usize),
     Passage(usize),
     Render(usize),
+    /// A spread page as a stranger sees it: read cookieless, its links are the only ones read.
+    Stranger,
 }
 impl Work {
     fn phase(&self) -> Phase {
@@ -45,6 +47,7 @@ impl Work {
             Self::Glance(_) => Phase::Glance,
             Self::Passage(_) => Phase::Passage,
             Self::Render(_) => Phase::Render,
+            Self::Stranger => Phase::Entry,
         }
     }
     fn expect(&self) -> Expect {
@@ -220,6 +223,8 @@ pub struct Session {
     results_url: Option<Url>,
     /// The page the person spread: its links are the map, read once from their screen.
     spread: Option<Url>,
+    /// The links a stranger sees on the spread page, read cookieless; until then none is read.
+    stranger: Option<BTreeSet<PageMatch>>,
     destinations: Vec<destinations::Destination>,
     stopped_hosts: BTreeSet<String>,
     reserved: BTreeMap<Id, u32>,
@@ -493,6 +498,7 @@ impl Session {
             declared_pictures: 0,
             results_url: None,
             spread: None,
+            stranger: None,
             destinations: Vec::new(),
             stopped_hosts: BTreeSet::new(),
             reserved: BTreeMap::new(),
@@ -628,11 +634,20 @@ impl Session {
         Seed::official(&self.read(doc, &read).ok()?)
     }
     fn results(&mut self, doc: Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
-        if let Some(page) = &self.spread {
+        if let Some(page) = self.spread.clone() {
+            let page = &page;
             let layer = crate::spread::links(&doc, page);
             self.destinations = destinations::spread(&layer);
             self.emit(MapEvent::FirstLayer { layer }, out);
             self.publish_destinations(0, false, out);
+            // Its links are read only once a stranger is seen to get the same page.
+            if crate::spread::public(page) {
+                let page = page.clone();
+                if let Ok(rules) = page.join("/robots.txt") {
+                    self.enqueue(Work::Robots, rules);
+                }
+                self.enqueue(Work::Stranger, page);
+            }
             return Ok(());
         }
         let query = self.query.as_ref().ok_or(Failure::Unreadable)?;
@@ -789,6 +804,10 @@ impl Session {
                 .first_destination
                 .get_or_insert(self.elapsed);
         }
+        self.plan_glances(start, out);
+    }
+
+    fn plan_glances(&mut self, start: usize, out: &mut Vec<Effect>) {
         for index in start..self.destinations.len() {
             let url = self.destinations[index].url.clone();
             let host = origin(&url);
@@ -796,8 +815,9 @@ impl Session {
                 self.glanced(index, still, out);
                 continue;
             }
-            // A spread page's links may carry the person's session: only public ones are read.
-            if self.spread.is_some() && !crate::spread::public(&url) {
+            // A spread page's links may carry the person's session: only a public link a
+            // stranger also sees on the page is read.
+            if self.spread.is_some() && !self.stranger_sees(&url) {
                 continue;
             }
             let id = &self.destinations[index].id;
@@ -844,6 +864,29 @@ impl Session {
             }
             self.enqueue(Work::Glance(index), url);
         }
+    }
+
+    fn stranger_sees(&self, url: &Url) -> bool {
+        crate::spread::public(url)
+            && self.stranger.as_ref().is_some_and(|seen| {
+                PageKey::from_url(url).is_ok_and(|key| seen.contains(&key.page_match()))
+            })
+    }
+
+    /// The spread page as a stranger got it: its links, and only those, are read now.
+    fn strangers_page(&mut self, doc: &Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
+        let page = self.spread.clone().ok_or(Failure::Unreadable)?;
+        if !key::same_page(doc.page(), &page) {
+            return Err(Failure::External);
+        }
+        let seen = crate::spread::links(doc, &page)
+            .organic
+            .into_iter()
+            .map(|hit| hit.key.page_match().clone())
+            .collect();
+        self.stranger = Some(seen);
+        self.plan_glances(0, out);
+        Ok(())
     }
 
     fn glanced(&mut self, index: usize, glance: glance::Glance, out: &mut Vec<Effect>) {

@@ -101,6 +101,8 @@ export type Opened = {
   tab: string | null;
   /** Null when it was opened from the results page itself, or nothing says where. */
   from: Origin | null;
+  /** The kept page it was opened from, by link or into a new tab; null for one opened from the map. */
+  parent: string | null;
   icon: IconRef | null;
   picture: Picture | null;
   preview?: Picture | null;
@@ -192,6 +194,8 @@ export type MapSearch = Asked & {
   more: boolean;
   /** A page the person spread: its links, not an engine's results. */
   spread: boolean;
+  /** The named site's own profiles elsewhere, as the results and its pages name them. */
+  social: readonly MapNetwork[];
 };
 
 export type Search =
@@ -228,6 +232,21 @@ export const MAX_CHILDREN = 12;
 export const MAX_ACTIONS = 4;
 export const MAX_ALSO = 8;
 export const MAX_SOCIAL = 10;
+
+const NETWORKS: Readonly<Record<MapNetwork, true>> = {
+  twitter: true,
+  git_hub: true,
+  you_tube: true,
+  linked_in: true,
+  discord: true,
+  reddit: true,
+  mastodon: true,
+  bluesky: true,
+  instagram: true,
+  facebook: true,
+};
+export const network = (name: unknown): name is MapNetwork =>
+  typeof name === "string" && Object.hasOwn(NETWORKS, name);
 export const MAX_PAGES = 24;
 export const MAX_KNOWN = 8;
 export const MAX_DESTINATIONS = 20;

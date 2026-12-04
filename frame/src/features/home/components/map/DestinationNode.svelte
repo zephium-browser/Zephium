@@ -3,15 +3,16 @@
   import { ArrowRight01Icon, PlayIcon } from "@hugeicons/core-free-icons";
   import { focusStop } from "$shared/canvas";
   import Icon from "$shared/ui/Icon";
-  import Chip from "$shared/ui/Chip";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import type { MapSearch } from "$domain/home";
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { MapHost } from "../../lib/map/host.svelte";
   import type { MapMoves } from "../../lib/map/keys";
-  import { cardId, subsOf, type MapPiece } from "../../lib/map/layout";
-  import { LEAD_SUBS } from "../../lib/map/size";
+  import type { MapPiece, Social } from "../../lib/map/layout";
+  import { cardId, subsOf } from "../../lib/map/subs";
+  import { NETWORK_MARK, NETWORK_NAME } from "../../lib/marks";
+  import { MAP } from "../../lib/map/size";
   import { cardText, duration, glanceOf, kindOf, nodeFact, nodeName } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
   import { mapKey } from "../../lib/map/keyboard";
@@ -22,10 +23,15 @@
     moves,
     near,
     host,
+    social = [],
+    movesOf,
   }: {
     search: MapSearch;
     piece: Extract<MapPiece, { kind: "destination" }>;
     moves: MapMoves;
+    /** The named site's profiles, along the foot of its card. */
+    social?: readonly Social[];
+    movesOf?: (stop: string) => MapMoves;
     /** Near the view: its picture is drawn; far, it is let go. */
     near: boolean;
     host: MapHost;
@@ -62,8 +68,7 @@
   let opened = $derived(!!destination.opened);
   let open = $derived(!!destination.opened?.tab);
   let selected = $derived(host.selected.has(piece.stop));
-  let chips = $derived(piece.lead ? subsOf(search, destination).slice(0, LEAD_SUBS) : []);
-  let lines = $derived(form === "lead" ? (chips.length ? 3 : 5) : 4);
+  let lines = $derived(form === "lead" ? (social.length ? 4 : 5) : 4);
 
   function click(event: MouseEvent) {
     if (event.shiftKey) {
@@ -166,15 +171,29 @@
         </span>
       {/if}
     </span>
-    {#if chips.length}
-      <span class="chips" role="group" aria-label={m.map_sections({ site: destination.site })}>
-        {#each chips as chip (chip.id)}
-          <Chip
-            label={chip.label}
-            size="compact"
+    {#if social.length}
+      <span class="social" role="group" aria-label={m.map_profiles({ site: destination.site })}>
+        {#each social as one (one.stop)}
+          <IconButton
+            icon={NETWORK_MARK[one.network]}
+            size={16}
+            buttonSize={MAP.social.size}
+            tabindex={-1}
+            label={NETWORK_NAME[one.network]}
+            {@attach at(one.stop)}
             onclick={(event) => {
               event.stopPropagation();
-              host.openSub(search.id, chip, event.metaKey || event.ctrlKey);
+              top.intent({ kind: "social", search: search.id, place: "0", network: one.network });
+            }}
+            onkeydown={(event) => {
+              event.stopPropagation();
+              mapKey(event, {
+                host,
+                search: search.id,
+                stop: one.stop,
+                moves: movesOf?.(one.stop) ?? {},
+                destination: null,
+              });
             }}
           />
         {/each}
@@ -413,14 +432,17 @@
     font-weight: 500;
   }
 
-  .chips {
+  .social {
     display: flex;
     flex: none;
-    flex-wrap: wrap;
-    gap: 6px;
-    block-size: 26px;
+    gap: 2px;
     margin-block-start: auto;
-    overflow: hidden;
+    margin-inline-start: -6px;
+  }
+
+  /* The profiles' marks stay a step quieter than the site until one is pointed at. */
+  .social :global(.icon-button:not(:hover)) {
+    color: var(--color-label-secondary);
   }
 
   .chevron {

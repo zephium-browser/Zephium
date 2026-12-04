@@ -1,6 +1,7 @@
 export * as home from "./home.svelte";
 export type { Refused } from "./home.svelte";
-export { fromSnapshot } from "./admit";
+export { fromSnapshot, rootPage } from "./admit";
+export { clean, fitId, fitPicture, fitPreview, MAX_LABEL } from "./model";
 export type {
   Also,
   Day,

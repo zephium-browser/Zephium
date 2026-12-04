@@ -1139,3 +1139,31 @@ async fn destinations_publish_safe_ids_settle_in_order_and_keep_targets_native()
         assert!(!diagnostic.contains(private));
     }
 }
+
+#[test]
+fn a_profile_without_a_read_place_comes_from_the_results_page_and_only_over_https() {
+    let mut published = Published::default();
+    assert_eq!(social_target(&published, Network::GitHub), None);
+    published.first_social.insert(
+        Network::GitHub,
+        Url::parse("https://github.com/acme").unwrap(),
+    );
+    published.first_social.insert(
+        Network::YouTube,
+        Url::parse("http://youtube.com/@acme").unwrap(),
+    );
+    assert_eq!(
+        social_target(&published, Network::GitHub).map(String::from),
+        Some("https://github.com/acme".to_owned())
+    );
+    assert_eq!(social_target(&published, Network::YouTube), None);
+    // A page's profiles count only for a destination the map still lists.
+    published.destination_social.insert(
+        "gone".to_owned(),
+        vec![(
+            Network::Reddit,
+            Url::parse("https://reddit.com/r/acme").unwrap(),
+        )],
+    );
+    assert_eq!(social_target(&published, Network::Reddit), None);
+}
