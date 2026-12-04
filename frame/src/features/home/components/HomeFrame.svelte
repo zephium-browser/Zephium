@@ -375,6 +375,10 @@
     pageRefusal = null;
     if (intent.kind === "destination" || intent.kind === "sub" || intent.kind === "keep")
       hold(intent.search, `d:${intent.search}/${intent.id}`);
+    if (intent.kind === "destination" || intent.kind === "sub")
+      maps?.opening(intent.search, intent.background);
+    else if (intent.kind === "row" || intent.kind === "site" || intent.kind === "social")
+      maps?.opening(intent.search);
     else if (intent.kind === "ask" && intent.ids[0])
       hold(intent.search, `d:${intent.search}/${intent.ids[0]}`);
     switch (intent.kind) {
@@ -452,6 +456,8 @@
         return front.show(intent.search);
       case "mapCard":
         return maps?.show(intent.search, intent.id);
+      case "pathResults":
+        return maps?.showResults(intent.search);
       case "thread":
         return openThread(intent.thread);
     }

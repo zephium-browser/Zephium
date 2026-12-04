@@ -87,8 +87,31 @@ struct Published {
     result_icons: BTreeMap<String, zephium_map::results::ResultIcon>,
     destinations: Vec<zephium_map::destinations::Destination>,
     destination_media: BTreeMap<String, (Option<Url>, Option<Url>)>,
+    /// The profiles each destination's own page named, by destination id.
+    destination_social: BTreeMap<String, Vec<(wire::Network, Url)>>,
+    /// The profiles the results page named beside the official site.
+    first_social: BTreeMap<wire::Network, Url>,
     result_delivery: wire::ResultDelivery,
     quality: Option<zephium_map::session::DestinationStats>,
+}
+
+/// A profile the map named without a place read: the results page's, else
+/// the one the official site's own page named, else any destination's, best first.
+fn social_target(published: &Published, network: wire::Network) -> Option<Url> {
+    let named = |id: &str| {
+        published
+            .destination_social
+            .get(id)?
+            .iter()
+            .find(|(held, _)| *held == network)
+            .map(|(_, url)| url.clone())
+    };
+    let url = published.first_social.get(&network).cloned().or_else(|| {
+        let mut order: Vec<_> = published.destinations.iter().collect();
+        order.sort_by_key(|d| !d.official);
+        order.into_iter().find_map(|d| named(d.id.as_str()))
+    })?;
+    (url.scheme() == "https").then_some(url)
 }
 
 struct PublishedPlace {
@@ -111,9 +134,10 @@ enum Publication {
         Vec<Url>,
         wire::ResultDelivery,
         BTreeMap<String, zephium_map::results::ResultIcon>,
+        BTreeMap<wire::Network, Url>,
     ),
     Destinations(Vec<zephium_map::destinations::Destination>),
-    DestinationMedia(String, Option<Url>, Option<Url>),
+    DestinationMedia(String, Option<Url>, Option<Url>, Vec<(wire::Network, Url)>),
     Quality(zephium_map::session::DestinationStats),
 }
 
@@ -283,12 +307,15 @@ impl Driver {
         if let Target::Also { index } = target {
             return wire::also_target(&published.also, *index);
         }
-        published
+        let held = published
             .slots
-            .get(usize::from(slot))?
-            .as_ref()?
-            .targets
-            .resolve(target)
+            .get(usize::from(slot))
+            .and_then(Option::as_ref)
+            .and_then(|place| place.targets.resolve(target));
+        match target {
+            Target::Social { network } if held.is_none() => social_target(&published, *network),
+            _ => held,
+        }
     }
 
     pub fn result_icon(&self, origin: &str) -> zephium_map::results::ResultIcon {
@@ -690,12 +717,18 @@ impl Run {
                         }
                         published.destinations = list;
                     },
-                    Some(Publication::DestinationMedia(id, icon, picture)) => {
+                    Some(Publication::DestinationMedia(id, icon, picture, social)) => {
+                        if social.is_empty() {
+                            published.destination_social.remove(&id);
+                        } else {
+                            published.destination_social.insert(id.clone(), social);
+                        }
                         published.destination_media.insert(id, (icon, picture));
                     }
                     Some(Publication::Quality(stats)) => published.quality = Some(stats),
-                    Some(Publication::Also(targets, delivery, icons)) => {
+                    Some(Publication::Also(targets, delivery, icons, social)) => {
                         published.also = targets;
+                        published.first_social = social;
                         published.result_icons = icons;
                         published.result_delivery = delivery;
                     }
@@ -909,11 +942,19 @@ impl Run {
                 let mut projected = wire::MapGlance::from(&glance);
                 if self.private {
                     projected.picture = false;
+                    projected.social.clear();
                 } else {
+                    let social = glance
+                        .social
+                        .iter()
+                        .map(|profile| (wire::Network::from(profile.network), profile.url.clone()))
+                        .filter(|(network, _)| projected.social.contains(network))
+                        .collect();
                     self.unsent = Some(Publication::DestinationMedia(
                         id.clone(),
                         glance.icon.map(|icon| *icon),
                         glance.picture,
+                        social,
                     ));
                 }
                 Change::Glance {
@@ -936,6 +977,7 @@ impl Run {
                 let wire::Layer {
                     official,
                     social,
+                    social_targets,
                     organic,
                     also,
                     targets,
@@ -959,7 +1001,7 @@ impl Run {
                         )
                     })
                     .collect();
-                self.unsent = Some(Publication::Also(targets, delivery, icons));
+                self.unsent = Some(Publication::Also(targets, delivery, icons, social_targets));
                 Change::FirstLayer {
                     seq: self.next_seq(),
                     official,

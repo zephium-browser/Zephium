@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext, onMount, untrack } from "svelte";
-  import { Link04Icon } from "@hugeicons/core-free-icons";
+  import { ArrowDown01Icon, Link04Icon } from "@hugeicons/core-free-icons";
   import { SvelteSet } from "svelte/reactivity";
   import { focusStop } from "$shared/canvas";
   import Button from "$shared/ui/Button";
@@ -12,8 +12,11 @@
   import type { HomeNode } from "../../lib/layout";
   import { mapKey } from "../../lib/map/keyboard";
   import { mapKeys } from "../../lib/map/keys";
-  import { needsPerson, restKey, type MapPiece } from "../../lib/map/layout";
+  import type { MapPiece } from "../../lib/map/layout";
+  import { needsPerson, pictured, restKey } from "../../lib/map/root";
+  import type { PathPiece } from "../../lib/map/path";
   import { MAP } from "../../lib/map/size";
+  import { clockOf } from "../../lib/time";
   import {
     branchLabel,
     branchName,
@@ -21,7 +24,9 @@
     failureAction,
     failureText,
   } from "../../lib/map/words";
+  import Sheet from "../nodes/Sheet.svelte";
   import DestinationNode from "./DestinationNode.svelte";
+  import PathPage from "./PathPage.svelte";
   import ResultsWell from "./ResultsWell.svelte";
   import StationLines from "./StationLines.svelte";
   import SubNode from "./SubNode.svelte";
@@ -274,9 +279,17 @@
     host.expand(search.id, restKey(search.id).slice(search.id.length + 1), true);
     if (first) requestAnimationFrame(() => host.go(`d:${search.id}/${first.id}`));
   }
-  const piecesOf = $derived(
-    laid.branches.map((_, branch) => laid.pieces.filter((piece) => piece.branch === branch)),
+  type Branched = Exclude<MapPiece, PathPiece>;
+  const branched = $derived(
+    laid.pieces.filter((piece): piece is Branched => piece.kind !== "page"),
   );
+  const piecesOf = $derived(
+    laid.branches.map((_, branch) => branched.filter((piece) => piece.branch === branch)),
+  );
+  const path = $derived(laid.pieces.filter((piece): piece is PathPiece => piece.kind === "page"));
+  const asPicture = $derived(pictured(search));
+  const handleName = (count: number) =>
+    count === 1 ? m.map_results_handle_one() : m.map_results_handle({ count });
 </script>
 
 <div
@@ -307,7 +320,8 @@
         ? m.map_spread_name({ title: search.text })
         : m.home_request({ text: search.text })}
       aria-busy={search.state === "reading" || undefined}
-      style:min-block-size={`${MAP.root.minHeight}px`}
+      class:pictured={asPicture}
+      style:min-block-size={asPicture ? undefined : `${MAP.root.minHeight}px`}
       {@attach at(head)}
       onclick={() => {
         if (!search.spread) top.intent({ kind: "results", search: search.id });
@@ -321,15 +335,35 @@
           destination: null,
         })}
     >
-      <span class="query">
-        {#if search.spread}<span class="engine spread"><Icon icon={Link04Icon} size={14} /></span>
-        {:else if search.engine}<span class="engine"
-            ><EngineMark engine={search.engine} size={14} /></span
-          >{/if}
-        <span class="text" dir="auto">{search.text}</span>
-      </span>
-      {#if failure}<span class="state failure">{failure}</span>
-      {:else if status}<span class="state">{status}</span>{/if}
+      {#if asPicture}
+        <Sheet picture={search.results.picture} width={MAP.root.width} height={MAP.root.picture}>
+          <span class="face"
+            >{#if search.engine}<EngineMark engine={search.engine} size={28} />{/if}</span
+          >
+        </Sheet>
+        <span class="caption">
+          <span class="text" dir="auto">{search.text}</span>
+          <span class="meta">
+            {#if status}<span class="state">{status}</span>
+            {:else}
+              {#if search.engine}<EngineMark engine={search.engine} size={12} />{/if}
+              <span>{engineName(search.engine)}</span>
+              <span aria-hidden="true">·</span>
+              <time>{clockOf(search.at)}</time>
+            {/if}
+          </span>
+        </span>
+      {:else}
+        <span class="query">
+          {#if search.spread}<span class="engine spread"><Icon icon={Link04Icon} size={14} /></span>
+          {:else if search.engine}<span class="engine"
+              ><EngineMark engine={search.engine} size={14} /></span
+            >{/if}
+          <span class="text" dir="auto">{search.text}</span>
+        </span>
+        {#if failure}<span class="state failure">{failure}</span>
+        {:else if status}<span class="state">{status}</span>{/if}
+      {/if}
     </div>
     {#if action}
       <Button variant="quiet" class="action" onclick={() => act(action)}
@@ -393,12 +427,68 @@
               moves={moves.get(piece.stop) ?? {}}
               near={isNear(piece.stop)}
               {host}
+              social={piece.lead ? laid.social : []}
+              movesOf={(stop) => moves.get(stop) ?? {}}
             />
           {:else}<SubNode {search} {piece} moves={moves.get(piece.stop) ?? {}} {host} />{/if}
         </div>
       {/each}
     </div>
   {/each}
+  {#if laid.handle}
+    {@const handle = laid.handle}
+    <div
+      class="map-piece handle"
+      style:translate={`${handle.box.x}px ${handle.box.y}px`}
+      style:inline-size={`${handle.box.width}px`}
+      style:block-size={`${handle.box.height}px`}
+    >
+      <div
+        class="more"
+        role="button"
+        tabindex="-1"
+        aria-expanded={handle.shown}
+        {@attach at(handle.stop)}
+        onclick={() => top.intent({ kind: "pathResults", search: search.id })}
+        onkeydown={(event) =>
+          mapKey(event, {
+            host,
+            search: search.id,
+            stop: handle.stop,
+            moves: moves.get(handle.stop) ?? {},
+            destination: null,
+          })}
+      >
+        <span>{handleName(handle.count)}</span>
+        <span class="chevron" class:shown={handle.shown} aria-hidden="true"
+          ><Icon icon={ArrowDown01Icon} size={12} /></span
+        >
+      </div>
+    </div>
+  {/if}
+  {#if path.length}
+    <div class="branch" role="group" aria-label={m.map_path_name({ text: search.text })}>
+      {#each path as piece (piece.stop)}
+        <div
+          class="map-piece"
+          data-piece={piece.stop}
+          data-rank={piece.depth}
+          style:translate={`${piece.box.x}px ${piece.box.y}px`}
+          style:inline-size={`${piece.box.width}px`}
+          style:block-size={`${piece.box.height}px`}
+          {@attach observed}
+        >
+          <PathPage
+            {search}
+            {piece}
+            moves={moves.get(piece.stop) ?? {}}
+            near={isNear(piece.stop)}
+            {host}
+          />
+        </div>
+      {/each}
+    </div>
+  {/if}
   {#if laid.rest}
     {@const rest = laid.rest}
     <div
@@ -496,6 +586,51 @@
     outline-offset: 2px;
   }
 
+  .plate.pictured {
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0;
+    border-radius: var(--home-sheet-radius);
+    background: none;
+    box-shadow: none;
+  }
+
+  .face {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .caption {
+    display: grid;
+    gap: 3px;
+    min-inline-size: 0;
+    padding-inline: 2px;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chevron {
+    display: flex;
+    margin-inline-start: 6px;
+    color: var(--color-faint);
+    transition: rotate var(--motion-fast) var(--ease-out);
+  }
+
+  .chevron.shown {
+    rotate: 180deg;
+  }
+
   .query {
     display: flex;
     align-items: flex-start;
@@ -528,6 +663,10 @@
     color: var(--color-faint);
     font-size: var(--text-caption);
     line-height: 15px;
+  }
+
+  .meta .state {
+    padding-inline-start: 0;
   }
 
   .failure {

@@ -1,6 +1,8 @@
 //! A page the person has open, spread out: the links it shows them, read from
-//! what is on their screen, laid out as a map. The page itself is never
-//! fetched again; only links anyone could open are read, cookieless.
+//! what is on their screen, laid out as a map. Cards come only from the
+//! screen. A link is read only when the page passes [`public`] and a
+//! cookieless stranger fetching it is shown that same link; every request
+//! and redirect hop is held to [`public`] again.
 
 use crate::{
     destinations::target_key,

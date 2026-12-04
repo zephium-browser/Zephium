@@ -13,6 +13,8 @@ pub struct PublicIo {
     session: Arc<ReadSession>,
     origin: Option<url::Origin>,
     robots: Option<Arc<crate::media::RobotsBook>>,
+    /// What every request, and every hop a redirect takes, must also pass.
+    only: Option<fn(&url::Url) -> bool>,
 }
 
 impl PublicIo {
@@ -25,6 +27,15 @@ impl PublicIo {
             origin: None,
             robots: Some(Arc::default()),
             session: Arc::new(session.with_map_budget(zephium_map::session::MAX_TOTAL_BYTES)),
+            only: None,
+        }
+    }
+
+    /// Reads only addresses `admits` passes: the first request and each redirect hop.
+    pub fn only(self, admits: fn(&url::Url) -> bool) -> Self {
+        Self {
+            only: Some(admits),
+            ..self
         }
     }
 
@@ -40,12 +51,21 @@ impl PublicIo {
             origin: None,
             robots: None,
             session: Arc::new(reader.direct_session(admits)),
+            only: None,
         }
     }
 }
 
 fn admits_origin(origin: Option<&url::Origin>, destination: &url::Url) -> bool {
     origin.is_none_or(|approved| approved == &destination.origin())
+}
+
+fn admits(
+    origin: Option<&url::Origin>,
+    only: Option<fn(&url::Url) -> bool>,
+    url: &url::Url,
+) -> bool {
+    admits_origin(origin, url) && only.is_none_or(|admits| admits(url))
 }
 
 fn engine_icon_host(url: &url::Url) -> Option<&'static str> {
@@ -64,8 +84,9 @@ impl Fetcher for PublicIo {
         let session = Arc::clone(&self.session);
         let robots = self.robots.clone();
         let origin = self.origin.clone();
+        let only = self.only;
         Box::pin(async move {
-            if !admits_origin(origin.as_ref(), &request.url) {
+            if !admits(origin.as_ref(), only, &request.url) {
                 return Err(Failure::External);
             }
             let now = Instant::now();
@@ -85,7 +106,7 @@ impl Fetcher for PublicIo {
                 && read.url.query().is_none();
             session
                 .read_with_redirect_policy(read, &|url| {
-                    admits_origin(origin.as_ref(), url)
+                    admits(origin.as_ref(), only, url)
                         && icon_host.is_none_or(|host| url.host_str() == Some(host))
                         && robots.as_ref().is_none_or(|book| {
                             if policy_file {
@@ -107,8 +128,9 @@ impl RasterFetcher for PublicIo {
         let session = Arc::clone(&self.session);
         let robots = self.robots.clone();
         let origin = self.origin.clone();
+        let only = self.only;
         Box::pin(async move {
-            if !admits_origin(origin.as_ref(), &request.url) {
+            if !admits(origin.as_ref(), only, &request.url) {
                 return Err(Failure::External);
             }
             let now = Instant::now();
@@ -121,7 +143,7 @@ impl RasterFetcher for PublicIo {
             let icon_host = engine_icon_host(&read.url);
             let body = session
                 .read_with_redirect_policy(read, &|url| {
-                    admits_origin(origin.as_ref(), url)
+                    admits(origin.as_ref(), only, url)
                         && icon_host.is_none_or(|host| url.host_str() == Some(host))
                         && robots
                             .as_ref()
@@ -199,6 +221,23 @@ mod tests {
             let url = url::Url::parse(destination).unwrap();
             assert_eq!(admits_origin(Some(&origin), &url), allowed);
             assert!(admits_origin(None, &url));
+        }
+    }
+
+    #[test]
+    fn a_spread_reader_refuses_private_addresses_on_the_request_and_on_every_hop() {
+        let only = Some(zephium_map::spread::public as fn(&url::Url) -> bool);
+        for (destination, allowed) in [
+            ("https://example.com/guide", true),
+            ("https://example.com/account", false),
+            ("https://example.com/doc?token=abc", false),
+            ("https://accounts.example.com/", false),
+            ("https://user:pass@example.com/", false),
+            ("http://example.com/guide", false),
+        ] {
+            let url = url::Url::parse(destination).unwrap();
+            assert_eq!(admits(None, only, &url), allowed, "{destination}");
+            assert!(admits(None, None, &url) || url.scheme() != "https");
         }
     }
 

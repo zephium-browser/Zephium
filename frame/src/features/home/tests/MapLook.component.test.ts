@@ -1,9 +1,14 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { commands, page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import "$styles/global.css";
-import { fromSnapshot, loadMaps, type MapSearch } from "$domain/home";
-import type { HomeSearchV1_Serialize, IconRef, MapChange_Serialize } from "$shared/ipc/bindings";
+import { fromSnapshot, loadMaps, type MapSearch, type Opened } from "$domain/home";
+import type {
+  HomeSearchV1_Serialize,
+  IconRef,
+  MapChange_Serialize,
+  MapNetwork,
+} from "$shared/ipc/bindings";
 import { snapshot } from "$shared/testing/home-wire";
 import { MapHost } from "../lib/map/host.svelte";
 import MapLookStage from "./MapLookStage.svelte";
@@ -14,6 +19,12 @@ import MapLookStage from "./MapLookStage.svelte";
  * and icon. The recording and its shots sit beside the dependencies, outside
  * the tree; with none there, these looks have nothing to draw and pass.
  */
+
+declare module "vitest/browser" {
+  interface BrowserCommands {
+    webkitFootprint: () => Promise<import("$shared/testing/webkit-footprint").WebKitFootprint>;
+  }
+}
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -64,6 +75,11 @@ const KINDS: Record<string, HomeSearchV1_Serialize["kind"]> = {
   "4090-vs-5090": "compare",
 };
 
+/** The profiles DuckDuckGo's own results page listed beside the site, as captured. */
+const SOCIAL: Record<string, MapNetwork[]> = {
+  nvidia: ["twitter", "instagram", "facebook", "you_tube"],
+};
+
 async function scene(
   name: string,
   text: string,
@@ -80,7 +96,7 @@ async function scene(
     text,
     at_ms: Date.now() - 120_000,
     kind,
-    engine: "google",
+    engine: "duckduckgo",
     results_open: false,
     map: { id: `map-${name}`, seq: changes.at(-1)?.seq ?? null, live: false, changes },
     pages: [],
@@ -100,7 +116,14 @@ async function scene(
       };
     }),
   );
-  return { ...search, destinations };
+  const results = `${ROOT}/${name}/results.jpg`;
+  return {
+    ...search,
+    engine: "duckduckgo",
+    destinations,
+    results: { ...search.results, picture: (await exists(results)) ? results : null },
+    social: search.lead ? (SOCIAL[name] ?? search.social) : [],
+  };
 }
 
 const icon = (ref: IconRef | null) => (ref ? (icons.get(ref.origin) ?? null) : null);
@@ -167,3 +190,117 @@ test("A spread page at rest, light, 1200", async () => {
   await stage(search, "light", 1200, 800);
   await page.screenshot({ path: `${shots}/spread-light-1200.png` });
 });
+
+/** The path someone took from "svelte 5 runes": the docs and the repository from the official page, a video from a guide. */
+async function walked(): Promise<MapSearch | null> {
+  const search = await scene("svelte-5-runes", "svelte 5 runes");
+  if (!search) return null;
+  const by = (host: string) => search.destinations.find((one) => one.host === host)!;
+  const page = (
+    id: string,
+    title: string,
+    host: string,
+    picture: string | null,
+    from: string | null,
+    parent: string | null,
+    tab: string | null = null,
+  ): Opened => ({
+    id,
+    title,
+    host,
+    tab,
+    from: from ? { kind: "destination", id: from, sub: null } : null,
+    parent,
+    icon: { origin: host, revision: "1" },
+    picture,
+  });
+  const svelte = by("svelte.dev");
+  const guide = by("fullstacksveltekit.com");
+  const video = by("www.youtube.com");
+  await Promise.all(["svelte.dev", "github.com"].map(loadIcon));
+  return {
+    ...search,
+    pages: [
+      page("a", svelte.title, svelte.host, svelte.picture, svelte.id, null, "t1"),
+      page("b", "$state • Svelte Docs", "svelte.dev", `${ROOT}/path/state.jpg`, null, "a", "t2"),
+      page(
+        "c",
+        "sveltejs/svelte: web development for the rest of us",
+        "github.com",
+        `${ROOT}/path/github.jpg`,
+        null,
+        "a",
+      ),
+      page("d", guide.title, guide.host, guide.picture, guide.id, null),
+      page("e", video.title, video.host, video.picture, null, "d"),
+    ],
+  };
+}
+
+for (const [theme, width, height] of SIZES)
+  test(`The path from a search, ${theme}, ${width}`, async () => {
+    const search = await walked();
+    if (!search) return;
+    await stage(search, theme, width, height);
+    expect(document.querySelectorAll('[data-piece^="p:"]')).toHaveLength(5);
+    await page.screenshot({ path: `${shots}/path-${theme}-${width}.png` });
+  });
+
+test("The path with its results brought back, light, 1200", async () => {
+  const search = await walked();
+  if (!search) return;
+  const host = await stage(search, "light", 1200, 800);
+  host.showResults(search.id, true);
+  await new Promise((done) => setTimeout(done, 900));
+  await page.screenshot({ path: `${shots}/path-results-light-1200.png` });
+});
+
+/**
+ * What a session of ten searches costs WebKit: the footprint at rest before
+ * any map, with one map drawn, after ten drawn one after another (each let go
+ * as the next arrives, as a folded map is), and with the last one's path.
+ * Run alone in a fresh browser and read node_modules/.cache/map-cost.json:
+ *
+ *   VITE_MAP_COST=1 pnpm vitest run --project component MapLook -t "maps cost"
+ */
+test.skipIf(!import.meta.env.VITE_MAP_COST)(
+  "Ten searches: what the maps cost at rest",
+  async () => {
+    const rest = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const footprint = async () => {
+      await rest(2500);
+      const { processes } = await commands.webkitFootprint();
+      return processes.map(({ name, mb }) => ({ name, mb }));
+    };
+    await page.viewport(1440, 900);
+    const before = await footprint();
+    const searches = (
+      await Promise.all([
+        ...SCENES.map(([name, text]) => scene(name, text)),
+        ...SCENES.slice(0, 4).map(([name, text]) =>
+          scene(name, text).then((one) => (one ? { ...one, id: `${one.id}-again` } : one)),
+        ),
+      ])
+    ).filter((one): one is MapSearch => !!one);
+    let one: MapSearch | null = null;
+    for (const search of searches) {
+      await stage(search, "light", 1440, 900);
+      if (!one) one = search;
+      cleanup();
+    }
+    if (!one) return;
+    await stage(one, "light", 1440, 900);
+    const single = await footprint();
+    cleanup();
+    const path = await walked();
+    if (path) await stage(path, "light", 1440, 900);
+    const after = await footprint();
+    cleanup();
+    const released = await footprint();
+    await commands.writeFile(
+      "./node_modules/.cache/map-cost.json",
+      JSON.stringify({ searches: searches.length, before, single, after, released }, null, 1),
+    );
+  },
+  180_000,
+);

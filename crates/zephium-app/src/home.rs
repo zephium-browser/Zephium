@@ -53,6 +53,8 @@ pub struct MapRestore<'a> {
     pub window: WindowId,
     pub profile: ProfileId,
     pub body: &'a zephium_core::work::desk::DeskSearchBody,
+    /// A spread page's map: its later reads keep to links a stranger may open.
+    pub spread: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

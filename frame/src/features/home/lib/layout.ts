@@ -648,6 +648,7 @@ function mapActivate(search: string, piece: MapPiece): Activate {
     return { kind: "destination", search, id: piece.destination.id };
   if (piece.kind === "more")
     return { kind: "mapCard", search, id: piece.parent.slice(piece.parent.indexOf("/") + 1) };
+  if (piece.kind === "page") return { kind: "page", search, page: piece.page.id };
   const target = piece.sub.target;
   return target.kind === "row"
     ? { kind: "row", search, row: target.row }
@@ -695,6 +696,24 @@ function mapLane(search: MapSearch, top: number, day: string, view: View): Lane 
       activate: mapActivate(search.id, piece),
       moves: moves(piece.stop),
     })),
+    ...laid.social.map((one) => ({
+      id: one.stop,
+      rect: at(one.box),
+      node: id,
+      activate: { kind: "social", search: search.id, place: "0", network: one.network } as const,
+      moves: moves(one.stop),
+    })),
+    ...(laid.handle
+      ? [
+          {
+            id: laid.handle.stop,
+            rect: at(laid.handle.box),
+            node: id,
+            activate: { kind: "pathResults", search: search.id } as const,
+            moves: moves(laid.handle.stop),
+          },
+        ]
+      : []),
   ];
   const marked =
     view.marked?.search === search.id

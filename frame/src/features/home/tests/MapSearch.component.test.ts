@@ -112,8 +112,18 @@ const settled = (shape: Parameters<typeof mapSearchWire>[0] = {}) =>
     ...shape,
   });
 
+/** A page opened from the map folds its results behind one handle; this brings them back. */
+async function showResults(search = "q-tides") {
+  await expect.poll(() => stop(`h:${search}`)).toBeTruthy();
+  stop(`h:${search}`)!.click();
+  await expect.poll(() => stop(d("noaa", search))).toBeTruthy();
+}
+const pathPage = (search = "q-tides") =>
+  document.querySelector<HTMLElement>(`[data-canvas-stop^="p:${search}/"]`);
+
 test("destinations draw their states and screen reader names", async () => {
   await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
+  await showResults();
   const lead = stop(d("noaa"))!;
   expect(lead.closest('[role="group"]')!.getAttribute("aria-label")).toBe("Official site, 1 page");
   expect(lead.getAttribute("aria-label")).toMatch(/open now$/u);
@@ -129,7 +139,9 @@ test("destinations draw their states and screen reader names", async () => {
     one.getAttribute("aria-label"),
   );
   expect(branches).toContain("Videos, 2 pages");
-  const waiting = Number(document.querySelector(".more")?.textContent?.match(/\d+/u)?.[0] ?? 0);
+  const waiting = Number(
+    document.querySelector(".rest .more")?.textContent?.match(/\d+/u)?.[0] ?? 0,
+  );
   expect(document.querySelectorAll(".destination").length + waiting).toBe(TIDES.length);
 });
 
@@ -251,9 +263,28 @@ test("a quick look that cannot be read says so and still opens the page", async 
 
 test("an open destination comes to the front instead of opening twice", async () => {
   await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
+  await showResults();
   stop(d("noaa"))!.click();
   await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
   expect(named("open")).toHaveLength(0);
+});
+
+test("a page opened from the map stands on the path, its results folded into one handle", async () => {
+  await mount([settled({ pages: [opened("noaa", "NOAA", "noaa.gov", "t1")] })]);
+  await expect.poll(() => pathPage()).toBeTruthy();
+  const handle = stop("h:q-tides")!;
+  expect(handle.textContent).toContain(`${TIDES.length} results`);
+  expect(handle.getAttribute("aria-expanded")).toBe("false");
+  expect(stop(d("noaa"))).toBeNull();
+  expect(pathPage()!.getAttribute("aria-label")).toMatch(/^NOAA, noaa\.gov\. /u);
+  pathPage()!.click();
+  await expect.poll(() => harness.calls).toContainEqual(["activate", "t1"]);
+  handle.click();
+  await expect.poll(() => stop(d("noaa"))).toBeTruthy();
+  expect(pathPage()).toBeNull();
+  expect(stop("h:q-tides")!.getAttribute("aria-expanded")).toBe("true");
+  stop("h:q-tides")!.click();
+  await expect.poll(() => pathPage()).toBeTruthy();
 });
 
 test("a map left for the field folds when the search asked there arrives the same minute", async () => {

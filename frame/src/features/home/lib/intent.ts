@@ -11,6 +11,7 @@ export type HomeIntent =
   | { kind: "page"; search: string; page: string }
   | { kind: "retryResults"; search: string }
   | { kind: "results"; search: string }
+  | { kind: "pathResults"; search: string }
   | { kind: "address"; entry: string }
   | { kind: "forget"; search: string }
   | { kind: "again"; search: string }

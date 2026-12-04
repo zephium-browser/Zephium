@@ -87,8 +87,7 @@ export function cardText(destination: Destination): { text: string | null; quiet
   const text = own ?? snippet;
   if (text && !same(text, destination.title)) return { text, quiet: false };
   if (destination.glance === "reading") return { text: m.map_reading_page(), quiet: true };
-  if (typeof destination.glance === "object" && "failed" in destination.glance)
-    return { text: m.map_unread(), quiet: true };
+  // A page that could not be read here still opens as usual: its title says enough.
   return { text: null, quiet: false };
 }
 

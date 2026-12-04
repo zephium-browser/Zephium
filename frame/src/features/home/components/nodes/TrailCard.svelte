@@ -11,6 +11,7 @@
   import { homeTop, type HomeTop } from "../../lib/context";
   import type { HomeNode } from "../../lib/layout";
   import Mark from "./Mark.svelte";
+  import Sheet from "./Sheet.svelte";
 
   let { id, data }: { id: string; data: { item: Extract<HomeNode, { kind: "trail" }> } } = $props();
   const top = getContext<HomeTop>(homeTop);
@@ -18,14 +19,21 @@
   const far = getContext<{ far: boolean } | undefined>(canvasFar);
   let thread = $derived(data.item.thread);
   let newest = $derived(thread.moments.at(-1)!);
-  /** The thread's best picks, one per site, drawn by their own marks. */
-  let picks = $derived(
-    thread.moments
-      .flatMap((moment) => moment.pages)
-      .filter((page, index, all) => all.findIndex((other) => other.host === page.host) === index)
-      .slice(0, 3),
-  );
-  let reading = $derived(newest.state === "reading" && picks.length === 0);
+  let pages = $derived(thread.moments.flatMap((moment) => moment.pages));
+  /** Where the work ended: the last page it opened, else the results it stopped at. */
+  let ended = $derived(pages.findLast((page) => page.frame) ?? pages.at(-1) ?? null);
+  let picture = $derived(ended?.frame ?? newest.results);
+  let reading = $derived(newest.state === "reading" && pages.length === 0);
+  /** Pointed at for a moment, the stack spreads its pages beside it. */
+  let peek = $state(false);
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  const PEEK_AFTER = 320;
+  function rest(on: boolean) {
+    clearTimeout(peekTimer);
+    if (!on) peek = false;
+    else if (pages.length && !far?.far) peekTimer = setTimeout(() => (peek = true), PEEK_AFTER);
+  }
+  $effect(() => () => clearTimeout(peekTimer));
   let finding = $derived(thread.moments.findLast((moment) => moment.finding)?.finding ?? null);
   let contacted = $derived(thread.moments.reduce((sum, moment) => sum + moment.contacted, 0));
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -35,6 +43,10 @@
     const same = asked.toDateString() === new Date().toDateString();
     return same ? clock.format(asked) : `${day.format(asked)}, ${clock.format(asked)}`;
   });
+
+  const STACK_PICTURE = { width: 84, height: 64 } as const;
+  const PEEK = { width: 136, height: 86 } as const;
+  const PEEK_PAGES = 4;
 
   let ledger = $state<readonly LedgerEntry[] | "reading" | "unavailable" | null>(null);
   const KIND: Record<LedgerEntry["kind"], () => string> = {
@@ -97,9 +109,14 @@
 <div
   class="trail"
   class:current={data.item.current}
+  role="presentation"
   style:inline-size={`${data.item.box.width}px`}
   style:block-size={`${data.item.box.height}px`}
+  onpointerenter={() => rest(true)}
+  onpointerleave={() => rest(false)}
 >
+  <span class="edge far" aria-hidden="true"></span>
+  <span class="edge near" aria-hidden="true"></span>
   <div
     class="open"
     role="button"
@@ -119,27 +136,53 @@
     onkeyup={(event) => {
       if (event.key === " ") top.activate(id);
     }}
+    onfocus={(event) => rest((event.currentTarget as HTMLElement).matches(":focus-visible"))}
+    onblur={() => rest(false)}
   >
-    <span class="marks" aria-hidden="true">
-      {#if picks.length && !far?.far}
-        {#each picks as page (`${page.moment}/${page.id}`)}<span class="pick"
-            ><Mark image={top.icon(page.icon)} size={16} /></span
-          >{/each}
-      {:else if newest.engine}<span class="pick"
-          ><EngineMark engine={newest.engine} size={16} /></span
-        >{/if}
-    </span>
     <span class="words">
       <span class="question" dir="auto">{thread.title}</span>
       <span class="foot">
         {#if reading}<span>{m.spine_reading()}</span>
-        {:else if finding}<span class="finding" dir="auto">{finding}</span>
-        {:else}<span class="time">{when}</span>{#if thread.moments.length > 1}<span class="count"
+        {:else if ended}
+          <Mark image={top.icon(ended.icon)} size={12} />
+          <span class="site" dir="auto">{ended.host}</span>
+          <span class="count"
+            >· {pages.length === 1
+              ? m.spine_stack_pages_one()
+              : m.spine_stack_pages({ count: pages.length })}</span
+          >
+        {:else if finding}<span class="site" dir="auto">{finding}</span>
+        {:else}
+          <span class="time">{when}</span>
+          {#if thread.moments.length > 1}<span class="count"
               >· {m.spine_moments({ count: thread.moments.length })}</span
-            >{/if}{/if}
+            >{/if}
+        {/if}
       </span>
     </span>
+    {#if !far?.far}
+      <Sheet {picture} width={STACK_PICTURE.width} height={STACK_PICTURE.height}>
+        <span class="face"
+          >{#if ended}<Mark
+              image={top.icon(ended.icon)}
+              size={20}
+            />{:else if newest.engine}<EngineMark engine={newest.engine} size={20} />{/if}</span
+        >
+      </Sheet>
+    {/if}
   </div>
+  {#if peek && !ledger}
+    <div class="peek" role="group" aria-label={m.spine_stack_preview({ text: thread.title })}>
+      {#each pages.slice(-PEEK_PAGES) as page (`${page.moment}/${page.id}`)}
+        <span class="peeked">
+          <Sheet picture={page.frame} width={PEEK.width} height={PEEK.height}>
+            <span class="face"><Mark image={top.icon(page.icon)} size={18} /></span>
+          </Sheet>
+          <span class="peek-title" dir="auto">{page.title || page.host}</span>
+        </span>
+      {/each}
+    </div>
+  {/if}
   {#if contacted > 0 && data.item.current && !far?.far}
     <span class="contacted">
       <Button variant="link" tabindex={-1} aria-expanded={!!ledger} onclick={showLedger}
@@ -181,20 +224,37 @@
 </div>
 
 <style>
-  /* An earlier thread folded to one line: its sites' own marks, its question, when. The
-     open thread's line stands a step forward, right above the thread drawn open under it. */
+  /* Finished work folded into a stack: its question and where it ended, a
+     picture of that page, and the edges of the pages under it. */
   .trail {
     position: relative;
-    border-radius: var(--radius-row);
-    background: var(--home-object-soft);
-    box-shadow: var(--shadow-raised);
+    border-radius: var(--radius-card);
     color: var(--color-text);
     cursor: default;
     transition:
-      scale var(--motion-instant) var(--ease-press),
-      background var(--motion-fast) var(--ease-out),
-      box-shadow var(--motion-fast) var(--ease-out);
+      translate var(--motion-fast) var(--ease-out),
+      scale var(--motion-instant) var(--ease-press);
     animation: settle var(--motion-slow) var(--ease-emphasized) both;
+  }
+
+  .trail:hover {
+    translate: 0 -2px;
+  }
+
+  .edge {
+    position: absolute;
+    inset-inline: 8px;
+    inset-block-end: -4px;
+    block-size: 24px;
+    border-radius: var(--radius-card);
+    background: var(--home-object-soft);
+    box-shadow: var(--shadow-raised);
+  }
+
+  .edge.far {
+    inset-inline: 16px;
+    inset-block-end: -8px;
+    opacity: 0.7;
   }
 
   .open {
@@ -203,9 +263,11 @@
     box-sizing: border-box;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding-inline: 12px 14px;
+    gap: 12px;
+    padding: 12px;
     border-radius: inherit;
+    background: var(--home-object);
+    box-shadow: var(--shadow-home-object);
   }
 
   .open:focus-visible {
@@ -213,49 +275,37 @@
     outline-offset: 3px;
   }
 
-  .marks {
+  .face {
+    position: absolute;
+    inset: 0;
     display: flex;
-    flex: none;
     align-items: center;
-  }
-
-  /* Each mark on its own small plate, overlapping the one before like cards in a hand. */
-  .pick {
-    display: grid;
-    place-items: center;
-    inline-size: 24px;
-    block-size: 24px;
-    border-radius: var(--radius-inset);
-    background: var(--home-object);
-    box-shadow:
-      0 0 0 1.5px var(--home-object-soft),
-      var(--shadow-raised);
-  }
-
-  .pick + .pick {
-    margin-inline-start: -8px;
+    justify-content: center;
   }
 
   .words {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    gap: 1px;
+    gap: 4px;
     min-inline-size: 0;
   }
 
   .question {
+    display: -webkit-box;
     overflow: hidden;
     font-size: var(--text-body);
     font-weight: 600;
     line-height: 18px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .foot {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     min-inline-size: 0;
     overflow: hidden;
     color: var(--color-faint);
@@ -264,14 +314,48 @@
     white-space: nowrap;
   }
 
-  .finding {
+  .site {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  .count {
+    flex: none;
+  }
+
+  .peek {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: calc(100% + 12px);
+    z-index: 2;
+    display: flex;
+    gap: 10px;
+    padding: 10px;
+    border-radius: var(--radius-card);
+    background: var(--home-object);
+    box-shadow: var(--shadow-menu);
+    pointer-events: none;
+    animation: peek var(--motion-base) var(--ease-out) both;
+  }
+
+  .peeked {
+    display: grid;
+    gap: 6px;
+    inline-size: 136px;
+  }
+
+  .peek-title {
+    overflow: hidden;
+    color: var(--color-label-secondary);
+    font-size: var(--text-caption);
+    line-height: 15px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .contacted {
     position: absolute;
-    inset-block-start: calc(100% + 6px);
+    inset-block-start: calc(100% + 10px);
     inset-inline-start: 12px;
     max-inline-size: calc(100% - 24px);
     overflow: hidden;
@@ -283,7 +367,7 @@
 
   .ledger {
     position: absolute;
-    inset-block-start: calc(100% + 8px);
+    inset-block-start: calc(100% + 12px);
     inset-inline-start: 0;
     z-index: 2;
     display: flex;
@@ -339,29 +423,9 @@
     color: var(--color-faint);
   }
 
-  .trail:not(.current) .open {
-    opacity: 0.78;
-    transition: opacity var(--motion-fast) var(--ease-out);
-  }
-
-  .trail:not(.current):hover .open,
-  .trail:not(.current):focus-within .open {
-    opacity: 1;
-  }
-
-  .trail:not(.current):hover {
-    background: var(--home-object);
-  }
-
-  .trail.current {
-    background: var(--home-object);
-    box-shadow: var(--shadow-home-object);
-  }
-
-  .trail.current .pick {
-    box-shadow:
-      0 0 0 1.5px var(--home-object),
-      var(--shadow-raised);
+  .trail.current .open {
+    outline: 1.5px solid var(--color-muted);
+    outline-offset: 2px;
   }
 
   .trail:has(.open:active) {
@@ -375,14 +439,35 @@
     }
   }
 
+  @keyframes peek {
+    from {
+      opacity: 0;
+      transform: translateX(-4px);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .trail {
       transition: none;
       animation: none;
     }
 
+    .peek {
+      animation-name: fade;
+    }
+
     .trail:has(.open:active) {
       scale: none;
+    }
+  }
+
+  :global(:root[data-reduce-motion="true"]) .peek {
+    animation-name: fade;
+  }
+
+  @keyframes fade {
+    from {
+      opacity: 0;
     }
   }
 </style>

@@ -380,7 +380,10 @@ impl Session {
         }
         let result = result.and_then(|mut r| {
             let cap = job.work.byte_cap(&self.cfg) as usize;
-            if matches!(job.work, Work::Robots | Work::Sitemap(_) | Work::Glance(_)) {
+            if matches!(
+                job.work,
+                Work::Robots | Work::Sitemap(_) | Work::Glance(_) | Work::Stranger
+            ) {
                 if r.bytes.len() > cap {
                     r.bytes.truncate(cap);
                     r.truncated = true;
@@ -632,6 +635,9 @@ impl Session {
                 self.plan_sections(i);
             }
             Work::Glance(i) => {
+                if self.spread.is_some() && !crate::spread::public(&r.final_url) {
+                    return Err(Failure::External);
+                }
                 let doc = html(&r, DocLimits::GLANCE)?;
                 if site::challenge(&doc) {
                     return Err(Failure::Challenge);
@@ -681,6 +687,13 @@ impl Session {
                 }
                 self.rebuild(i, out);
                 self.plan_sections(i);
+            }
+            Work::Stranger => {
+                let doc = html(&r, DocLimits::ARTICLE)?;
+                if crate::site::challenge(&doc) {
+                    return Err(Failure::Challenge);
+                }
+                self.strangers_page(&doc, out)?;
             }
             Work::Render(_) | Work::Robots | Work::Anonymous(..) => {}
         }

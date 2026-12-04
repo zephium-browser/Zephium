@@ -342,6 +342,7 @@ fn a_full_window_refuses_a_map_until_one_has_finished() {
             MapId(id),
             LiveMap {
                 private: false,
+                spread: false,
                 search: SearchId(id),
                 window: 1,
                 profile: ProfileId::generate(),
@@ -792,6 +793,7 @@ fn live_runtime() -> tokio::runtime::Runtime {
 fn live(search: u64, driver: Option<Driver>) -> LiveMap {
     LiveMap {
         private: false,
+        spread: false,
         search: SearchId(search),
         window: 1,
         profile: ProfileId::generate(),
@@ -853,6 +855,7 @@ fn a_map_cut_off_by_a_quit_restores_ended_unanswered_and_claims_nothing_unread()
             window: 1,
             profile: ProfileId::generate(),
             body: &DeskSearchBody::new(body.into()).unwrap(),
+            spread: false,
         })
     };
     // Asked, then quit before anything was read; and read in part, then quit before it ended.

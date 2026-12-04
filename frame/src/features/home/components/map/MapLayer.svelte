@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import type { IconRef } from "$shared/ipc/bindings";
   import type { MapHost } from "../../lib/map/host.svelte";
-  import { cardId } from "../../lib/map/layout";
+  import { cardId } from "../../lib/map/subs";
   import { clearRoom, placeCard } from "../../lib/map/place";
   import { MAP } from "../../lib/map/size";
   import DestinationCard from "./DestinationCard.svelte";

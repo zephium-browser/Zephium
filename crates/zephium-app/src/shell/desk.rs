@@ -469,6 +469,7 @@ impl Shell {
                         window,
                         profile,
                         body: &stored.body,
+                        spread: stored.kind == SearchKind::Spread,
                     })
                 }) {
                     search.map = Some(map);

@@ -1,13 +1,22 @@
 /** Every size a map is drawn at: the layout is the drawing. */
 export const MAP = {
-  root: { width: 208, minHeight: 60, failed: 104 },
+  /** The search: the engine's results page as it was read, the query, the engine and the time. */
+  root: { width: 232, picture: 136, words: 64, minHeight: 64, failed: 108 },
   /** A page: its site, its title and the first thing it says. */
   row: { width: 288, height: 128 },
   /** A branch's lead with a real picture, as tall as two pages. */
   tile: { width: 288, height: 266, picture: { width: 288, height: 128 } },
-  /** The site the query named: its picture, what it says and its main sections. */
-  lead: { width: 352, height: 266, picture: { width: 352, height: 120 } },
-  sub: { width: 160, height: 28 },
+  /** The site the query named: its picture, what it says and its profiles; its sections branch off it. */
+  lead: { width: 360, height: 318, picture: { width: 360, height: 180 } },
+  sub: { width: 168, height: 30 },
+  /** A profile's mark along the foot of the lead's card. */
+  social: { size: 28, gap: 2, inset: 8 },
+  /** A page the person opened, on the path they took. */
+  page: { width: 248, height: 222, picture: 152 },
+  /** Across from a page to the pages opened from it, and down between branches. */
+  pathGap: { x: 64, y: 20 },
+  /** The results, folded into one handle under the search once a page was opened. */
+  handle: { height: 30, gap: 10 },
   /** The rest of the results, waiting to be shown. */
   rest: { width: 200, height: 40 },
   chip: { height: 40, maxWidth: 448 },
@@ -57,8 +66,10 @@ export const MIN_SHOWN = 3;
 export const EXTENDS_TO = 0.55;
 /** A window this wide or wider shows more of each map. */
 export const WIDE = 1480;
-/** Sections the lead's card names as chips; the rest wait in its card. */
+/** Sections branching off the site the query named; the rest wait in its card. */
 export const LEAD_SUBS = 6;
+/** Pages a path draws at most, the first opened first. */
+export const PATH_PAGES = 24;
 /** Fewer destinations than this are one branch: a short list, not a sparse tree. */
 export const SMALL = 5;
 /** The height a map still reading keeps for its branches, so its root stays put as they arrive. */

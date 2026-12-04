@@ -9,7 +9,7 @@
   import type { IconRef } from "$shared/ipc/bindings";
   import type { Destination, MapSearch } from "$domain/home";
   import type { MapHost } from "../../lib/map/host.svelte";
-  import { subsOf } from "../../lib/map/layout";
+  import { subsOf } from "../../lib/map/subs";
   import { pictureFit, type PictureFit } from "../../lib/map/picture";
   import { LEAD_SUBS, MAP } from "../../lib/map/size";
   import { day, factRow, glanceOf, glanceText, newestDate } from "../../lib/map/words";

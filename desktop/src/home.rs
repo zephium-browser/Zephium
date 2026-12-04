@@ -375,6 +375,8 @@ struct LiveMap {
     profile: ProfileId,
     driver: Option<Driver>,
     private: bool,
+    /// A page the person spread: every read of it passes the public test, every hop too.
+    spread: bool,
     folded: Folded,
     targets: Targets,
     ledger: Arc<Ledger>,
@@ -686,7 +688,12 @@ impl Host {
         let reader = self.reader.as_ref()?;
         let maps = self.maps();
         let live = maps.get(&map)?;
-        Some(self.moment_reader(reader, live.profile, live.search, live.private))
+        let io = self.moment_reader(reader, live.profile, live.search, live.private);
+        Some(if live.spread {
+            io.only(zephium_map::spread::public)
+        } else {
+            io
+        })
     }
 }
 
@@ -704,11 +711,15 @@ impl HomeMaps for HostPort {
             return Err(MapRefusal::Busy);
         }
         let ledger = Arc::new(Ledger::default());
-        let public =
-            Arc::new(
-                self.0
-                    .moment_reader(reader, start.profile, start.search, start.private),
-            );
+        let spread = start.page.is_some();
+        let public = self
+            .0
+            .moment_reader(reader, start.profile, start.search, start.private);
+        let public = Arc::new(if spread {
+            public.only(zephium_map::spread::public)
+        } else {
+            public
+        });
         let memory = self.0.memo(start.profile);
         let memo: Arc<dyn zephium_map_driver::Memo> =
             match self.0.store.get().filter(|_| !start.private) {
@@ -761,6 +772,7 @@ impl HomeMaps for HostPort {
                 profile: start.profile,
                 driver: Some(driver),
                 private: start.private,
+                spread,
                 folded: Folded::default(),
                 targets: Targets::default(),
                 ledger,
@@ -805,6 +817,7 @@ impl HomeMaps for HostPort {
                 profile: start.profile,
                 driver: None,
                 private: false,
+                spread: start.spread,
                 folded,
                 targets,
                 ledger: ledger.clone(),

@@ -797,6 +797,8 @@ export const commands = {
 	facts: MapFact[],
 	picture: boolean,
 	readable: boolean,
+	/**  The networks the page names its own profiles on; opened by the map, never addressed here. */
+	social?: MapNetwork[],
 } | null>("home_map_glance", { search, id }),
 	homeMapRead: (search: string, id: string) => __TAURI_INVOKE<HomeReadAdmissionV1>("home_map_read", { search, id }),
 	homeMapReadingImage: (search: string, id: string, index: number) => __TAURI_INVOKE<string | null>("home_map_reading_image", { search, id, index }),
@@ -872,7 +874,7 @@ export const events = {
 	zephiumAgentSessionsChanged: makeEvent<SessionListChanged_Deserialize>("zephium:agent-sessions-changed"),
 	zephiumAgentTilesChanged: makeEvent<SessionTilesChanged_Deserialize>("zephium:agent-tiles-changed"),
 	zephiumDeskAgentsChanged: makeEvent<DeskAgentsChanged>("zephium:desk-agents-changed"),
-	zephiumHomeMapReading: makeEvent<HomeReadingV1>("zephium:home-map-reading"),
+	zephiumHomeMapReading: makeEvent<HomeReadingV1_Deserialize>("zephium:home-map-reading"),
 	zephiumImportProgress: makeEvent<ImportJobView>("zephium:import-progress"),
 	zephiumKeymapChanged: makeEvent<KeymapChanged>("zephium:keymap-changed"),
 	zephiumPageAssistChanged: makeEvent<PageAssistChanged>("zephium:page-assist-changed"),
@@ -3248,12 +3250,23 @@ export type HomeReadAdmissionV1 = {
 	refusal: MapFailure | null,
 };
 
-export type HomeReadingV1 = {
+export type HomeReadingV1 = HomeReadingV1_Serialize | HomeReadingV1_Deserialize;
+
+export type HomeReadingV1_Deserialize = {
 	map: string,
 	search: string,
 	id: string,
 	reading: MapReading | null,
-	glance: MapGlance | null,
+	glance: MapGlance_Deserialize | null,
+	failure: MapFailure | null,
+};
+
+export type HomeReadingV1_Serialize = {
+	map: string,
+	search: string,
+	id: string,
+	reading: MapReading | null,
+	glance: MapGlance_Serialize | null,
 	failure: MapFailure | null,
 };
 
@@ -3674,9 +3687,9 @@ export type MapBlock = { kind: "heading"; level: number; text: string } | { kind
 
 export type MapChange = MapChange_Serialize | MapChange_Deserialize;
 
-export type MapChange_Deserialize = ({ type: "destinations"; seq: number; destinations: MapDestination[]; more: boolean }) & { also?: never; complete?: never; confidence?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance"; seq: number; id: string; glance: MapGlance }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance_failed"; seq: number; id: string; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "first_layer"; seq: number; official: MapOfficial | null; social: MapNetwork[]; organic: number; also: MapAlso[] }) & { complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; stale?: never } | ({ type: "place"; seq: number; slot: number; place: MapPlace_Deserialize; stale: boolean; confidence: MapConfidence; complete: boolean }) & { also?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; result?: never; rows?: never; social?: never } | ({ type: "place_failed"; seq: number; slot: number; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; social?: never; stale?: never } | ({ type: "compare"; seq: number; rows: MapRow_Deserialize[] }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; slot?: never; social?: never; stale?: never } | ({ type: "end"; seq: number; outcome: MapOutcome; elapsed_ms: number }) & { also?: never; complete?: never; confidence?: never; destinations?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "opened"; seq: number; slot: number; id: string; result: MapOpenResult }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; rows?: never; social?: never; stale?: never };
+export type MapChange_Deserialize = ({ type: "destinations"; seq: number; destinations: MapDestination[]; more: boolean }) & { also?: never; complete?: never; confidence?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance"; seq: number; id: string; glance: MapGlance_Deserialize }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance_failed"; seq: number; id: string; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "first_layer"; seq: number; official: MapOfficial | null; social: MapNetwork[]; organic: number; also: MapAlso[] }) & { complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; stale?: never } | ({ type: "place"; seq: number; slot: number; place: MapPlace_Deserialize; stale: boolean; confidence: MapConfidence; complete: boolean }) & { also?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; result?: never; rows?: never; social?: never } | ({ type: "place_failed"; seq: number; slot: number; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; social?: never; stale?: never } | ({ type: "compare"; seq: number; rows: MapRow_Deserialize[] }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; slot?: never; social?: never; stale?: never } | ({ type: "end"; seq: number; outcome: MapOutcome; elapsed_ms: number }) & { also?: never; complete?: never; confidence?: never; destinations?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "opened"; seq: number; slot: number; id: string; result: MapOpenResult }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; rows?: never; social?: never; stale?: never };
 
-export type MapChange_Serialize = ({ type: "destinations"; seq: number; destinations: MapDestination[]; more: boolean }) & { also?: never; complete?: never; confidence?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance"; seq: number; id: string; glance: MapGlance }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance_failed"; seq: number; id: string; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "first_layer"; seq: number; official: MapOfficial | null; social: MapNetwork[]; organic: number; also: MapAlso[] }) & { complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; stale?: never } | ({ type: "place"; seq: number; slot: number; place: MapPlace_Serialize; stale: boolean; confidence: MapConfidence; complete: boolean }) & { also?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; result?: never; rows?: never; social?: never } | ({ type: "place_failed"; seq: number; slot: number; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; social?: never; stale?: never } | ({ type: "compare"; seq: number; rows: MapRow_Serialize[] }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; slot?: never; social?: never; stale?: never } | ({ type: "end"; seq: number; outcome: MapOutcome; elapsed_ms: number }) & { also?: never; complete?: never; confidence?: never; destinations?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "opened"; seq: number; slot: number; id: string; result: MapOpenResult }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; rows?: never; social?: never; stale?: never };
+export type MapChange_Serialize = ({ type: "destinations"; seq: number; destinations: MapDestination[]; more: boolean }) & { also?: never; complete?: never; confidence?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance"; seq: number; id: string; glance: MapGlance_Serialize }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "glance_failed"; seq: number; id: string; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "first_layer"; seq: number; official: MapOfficial | null; social: MapNetwork[]; organic: number; also: MapAlso[] }) & { complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; outcome?: never; place?: never; result?: never; rows?: never; slot?: never; stale?: never } | ({ type: "place"; seq: number; slot: number; place: MapPlace_Serialize; stale: boolean; confidence: MapConfidence; complete: boolean }) & { also?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; result?: never; rows?: never; social?: never } | ({ type: "place_failed"; seq: number; slot: number; failure: MapFailure }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; rows?: never; social?: never; stale?: never } | ({ type: "compare"; seq: number; rows: MapRow_Serialize[] }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; result?: never; slot?: never; social?: never; stale?: never } | ({ type: "end"; seq: number; outcome: MapOutcome; elapsed_ms: number }) & { also?: never; complete?: never; confidence?: never; destinations?: never; failure?: never; glance?: never; id?: never; more?: never; official?: never; organic?: never; place?: never; result?: never; rows?: never; slot?: never; social?: never; stale?: never } | ({ type: "opened"; seq: number; slot: number; id: string; result: MapOpenResult }) & { also?: never; complete?: never; confidence?: never; destinations?: never; elapsed_ms?: never; failure?: never; glance?: never; more?: never; official?: never; organic?: never; outcome?: never; place?: never; rows?: never; social?: never; stale?: never };
 
 export type MapConfidence = "low" | "high";
 
@@ -3732,7 +3745,9 @@ export type MapFact = { kind: "price"; amount: string; currency: string } | { ki
 
 export type MapFailure = "offline" | "cancelled" | "blocked" | "challenge" | "consent" | "no_results" | "unreadable" | "unavailable" | "timeout" | "limit" | "missing";
 
-export type MapGlance = {
+export type MapGlance = MapGlance_Serialize | MapGlance_Deserialize;
+
+export type MapGlance_Deserialize = {
 	title: string | null,
 	site: string | null,
 	text: string | null,
@@ -3743,6 +3758,23 @@ export type MapGlance = {
 	facts: MapFact[],
 	picture: boolean,
 	readable: boolean,
+	/**  The networks the page names its own profiles on; opened by the map, never addressed here. */
+	social?: MapNetwork[],
+};
+
+export type MapGlance_Serialize = {
+	title: string | null,
+	site: string | null,
+	text: string | null,
+	text_source: MapTextSource,
+	published: string | null,
+	author: string | null,
+	kind: MapKind | null,
+	facts: MapFact[],
+	picture: boolean,
+	readable: boolean,
+	/**  The networks the page names its own profiles on; opened by the map, never addressed here. */
+	social?: MapNetwork[],
 };
 
 export type MapKind = "page" | "article" | "video" | "discussion" | "product" | "recipe" | "event" | "place" | "software" | "official";

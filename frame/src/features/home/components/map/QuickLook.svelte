@@ -7,7 +7,7 @@
   import type { IconRef } from "$shared/ipc/bindings";
   import { type Destination, type MapSearch, type ReadingState, type Run } from "$domain/home";
   import type { MapHost } from "../../lib/map/host.svelte";
-  import { cardId } from "../../lib/map/layout";
+  import { cardId } from "../../lib/map/subs";
   import { day, glanceOf } from "../../lib/map/words";
   import Mark from "../nodes/Mark.svelte";
   import Wash from "./Wash.svelte";

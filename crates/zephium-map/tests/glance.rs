@@ -294,3 +294,41 @@ fn a_lead_drops_a_pronunciation_but_keeps_other_asides() {
         Some("Nvidia Corporation is an American multinational technology company (founded in 1993) headquartered in Santa Clara, California.")
     );
 }
+
+#[test]
+fn a_page_names_its_own_profiles_once_each_and_never_a_share_link() {
+    let body = "Graphics cards for gaming and creators. ".repeat(20);
+    let html = format!(
+        "<html><head><script type='application/ld+json'>{{\"@type\":\"Organization\",\"sameAs\":[\"https://www.linkedin.com/company/nvidia\",\"http://www.instagram.com/nvidia\"]}}</script></head>\
+         <header><a href='https://twitter.com/intent/tweet?text=hi'>Share</a><a href='https://x.com/nvidia'>X</a></header>\
+         <main><p>{body}</p><a href='https://www.youtube.com/watch?v=abcdefghijk'>Watch</a><a href='https://twitter.com/someoneelse'>Quote</a></main>\
+         <footer><a href='https://www.youtube.com/@NVIDIA'>YouTube</a><a href='https://github.com/NVIDIA'>GitHub</a><a href='https://github.com/NVIDIA/cuda-samples'>Samples</a><a href='https://discord.gg/nvidia'>Discord</a></footer></html>"
+    );
+    let social = glance_at(&doc(&html), NOW).social;
+    let named: Vec<_> = social
+        .iter()
+        .map(|profile| (profile.network, profile.url.as_str().to_owned()))
+        .collect();
+    use zephium_map::results::Network::*;
+    assert_eq!(
+        named,
+        [
+            (
+                LinkedIn,
+                "https://www.linkedin.com/company/nvidia".to_owned()
+            ),
+            (Twitter, "https://x.com/nvidia".to_owned()),
+            (YouTube, "https://www.youtube.com/@NVIDIA".to_owned()),
+            (GitHub, "https://github.com/NVIDIA".to_owned()),
+            (Discord, "https://discord.gg/nvidia".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_check_in_front_of_a_page_lends_it_no_words() {
+    let html = "<html><head><title>Just a moment...</title><meta name='description' content='Checking your browser before accessing the site.'></head><main><p>This should only take a few seconds. If you have issues, please do contact us, we want to help. Verify you are human by completing the action below.</p><img src='https://example.com/check.png' width='800' height='600'></main></html>";
+    let g = glance_at(&doc(html), NOW);
+    assert_eq!((g.title, g.text, g.picture), (None, None, None));
+    assert!(!g.readable);
+}

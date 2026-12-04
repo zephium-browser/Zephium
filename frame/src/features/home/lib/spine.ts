@@ -18,16 +18,15 @@ import {
   type View,
 } from "./layout";
 
-/** A settled thread on the spine, folded to one line. */
-export const TRAIL = { width: 264, narrowest: 204, height: 52, gap: 12 } as const;
-/** From the spine's line down to the thread drawn open. */
-const DROP = 44;
+/** Finished work folded into a stack: where it ended, its question, how many pages. */
+export const TRAIL = { width: 248, height: 88, gap: 20 } as const;
+/** From the column of stacks across to the work open beside it. */
+const STACKED = 56;
 /** From a moment's right edge to the follow-up that grew from it. */
 export const FOLLOW = 96;
 const ROOM = 48;
 /** An overview longer than a row reads as a page of cards, at most this wide. */
 const SHEET = { row: 6, columns: 8, aspect: 2.2 } as const;
-const SPINE_Y = -(TRAIL.height + DROP);
 
 export type SpineView = View & {
   /** The desk's threads, oldest first. */
@@ -58,10 +57,9 @@ type Item =
   | { at: number; address: Entry & { kind: "address" }; day: string };
 
 /**
- * The desk on its time spine: every thread a card along one row, oldest at
- * the left, and the current thread open under its own card, each follow-up
- * growing right from the node it was asked from. A card keeps its place
- * whichever thread is open, so opening one moves nothing else.
+ * The desk: the current thread open and read left to right, each follow-up
+ * growing right from the node it was asked from, and every finished thread
+ * folded into a stack in one column at its left, the newest at the top.
  */
 export function spine(days: readonly DeskDay[], view: SpineView): Laid {
   const nodes: HomeNode[] = [];
@@ -176,7 +174,7 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
         delta = { x: pinned.x - lane.nodes[0]!.box.x, y: pinned.y - lane.nodes[0]!.box.y };
       else if (index === 0 || right === -Infinity) {
         delta = { x: -box.x, y: -box.y };
-        delta.y = clear({ ...box, x: 0, y: 0 }, drawn ? DROP + TRAIL.height : 0) - box.y;
+        delta.y = clear({ ...box, x: 0, y: 0 }) - box.y;
       } else {
         const from = moment.from;
         source =
@@ -240,64 +238,53 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     }
   }
 
-  // The spine: one line per earlier thread and each kept page, in the order they were asked,
-  // from the open thread's left edge along over it. The open thread is drawn, so it has no line.
-  const row: { item: Item; x: number; width: number }[] = [];
+  // Finished work folds into stacks, one column left of the open thread, the newest at the top.
+  // The open thread is drawn, so it has no stack. The overview lays every stack out as a sheet.
   const lined = items.filter((item) => !(anchor && "thread" in item && item.thread === open));
-  // The line keeps within the open thread's breadth where it can, each fold a little narrower.
-  const folds = lined.filter((item) => "thread" in item).length;
-  const reach = anchor
-    ? Math.max(anchor.x + anchor.width, ...drawnBoxes.map((box) => box.x + box.width)) - anchor.x
-    : 0;
-  const pages = (lined.length - folds) * (SIZE.address.width + TRAIL.gap);
-  const fold =
-    anchor && folds && !view.overview
-      ? Math.max(
-          TRAIL.narrowest,
-          Math.min(TRAIL.width, Math.floor((reach - pages + TRAIL.gap) / folds - TRAIL.gap)),
-        )
-      : TRAIL.width;
-  let x = 0;
-  for (const item of lined) {
-    const width = "thread" in item ? fold : SIZE.address.width;
-    row.push({ item, x, width });
-    x += width + TRAIL.gap;
-  }
-  const dx = anchor && open ? anchor.x : 0;
-  let rowY = anchor ? snap(anchor.y - DROP - TRAIL.height) : SPINE_Y;
-  if (anchor && drawn) {
-    const span = { x: (row[0]?.x ?? 0) + dx, width: x - TRAIL.gap, height: TRAIL.height };
-    for (let blocked = true; blocked;) {
-      const hit = drawnBoxes.filter((box) => overlaps({ ...span, y: rowY }, box));
-      blocked = hit.length > 0;
-      if (blocked) rowY = snap(Math.min(...hit.map((box) => box.y)) - ROOM - TRAIL.height);
+  const sizeOf = (item: Item) =>
+    "thread" in item ? { width: TRAIL.width, height: TRAIL.height } : SIZE.address;
+  const placed: { item: Item; box: Box }[] = [];
+  let columns = lined.length;
+  if (view.overview) {
+    columns =
+      lined.length > SHEET.row
+        ? Math.min(
+            SHEET.columns,
+            Math.ceil(
+              Math.sqrt(
+                (lined.length * SHEET.aspect * (TRAIL.height + TRAIL.gap)) /
+                  (TRAIL.width + TRAIL.gap),
+              ),
+            ),
+          )
+        : lined.length;
+    lined.forEach((item, index) => {
+      const size = sizeOf(item);
+      const cell = {
+        x: (index % columns) * (TRAIL.width + TRAIL.gap),
+        y: Math.floor(index / columns) * (TRAIL.height + TRAIL.gap),
+      };
+      placed.push({
+        item,
+        box: { ...cell, y: cell.y + (TRAIL.height - size.height) / 2, ...size },
+      });
+    });
+  } else if (drawn) {
+    const left = (anchor?.x ?? 0) - STACKED - TRAIL.width;
+    let y = anchor ? anchor.y : 0;
+    for (const item of [...lined].reverse()) {
+      const size = sizeOf(item);
+      const box = { x: left, y, ...size };
+      box.y = clear(box);
+      placed.push({ item, box });
+      y = box.y + size.height + TRAIL.gap;
     }
   }
-  // The overview of a long spine wraps into rows, oldest at the top left, so all of it fits.
-  const columns =
-    view.overview && row.length > SHEET.row
-      ? Math.min(
-          SHEET.columns,
-          Math.ceil(
-            Math.sqrt(
-              (row.length * SHEET.aspect * (TRAIL.height + TRAIL.gap * 2)) /
-                (TRAIL.width + TRAIL.gap),
-            ),
-          ),
-        )
-      : row.length;
   const cards: string[] = [];
-  for (const [index, { item, x: at, width }] of row.entries()) {
-    const sheet = columns < row.length;
-    const left = sheet ? (index % columns) * (TRAIL.width + TRAIL.gap) : at + dx;
-    const top = rowY + (sheet ? Math.floor(index / columns) * (TRAIL.height + TRAIL.gap * 2) : 0);
+  for (const { item, box } of placed) {
     if ("thread" in item) {
-      if (!drawn) continue;
       const { thread } = item;
       const id = trailStop(thread.id);
-      let box = { x: left, y: top, width, height: TRAIL.height };
-      for (const other of taken)
-        if (overlaps(box, other)) box = { ...box, y: other.y - TRAIL.height - ROOM };
       put(
         id,
         {
@@ -330,11 +317,6 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     }
     const { address } = item;
     const id = `t:${address.id}`;
-    const box = {
-      x: left,
-      y: drawn ? top + (TRAIL.height - SIZE.address.height) / 2 : 0,
-      ...SIZE.address,
-    };
     put(
       address.id,
       {
@@ -351,37 +333,35 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     );
     cards.push(id);
   }
+  // A sheet reads along its rows and down; the column reads down.
   cards.forEach((id, index) => {
     const stop = stops.find((one) => one.id === id)!;
-    if (index > 0) stop.moves.left = cards[index - 1]!;
-    if (index < cards.length - 1) stop.moves.right = cards[index + 1]!;
-    if (columns < cards.length) {
-      if (index >= columns) stop.moves.up = cards[index - columns]!;
-      if (index + columns < cards.length) stop.moves.down = cards[index + columns]!;
-    }
+    const step = view.overview ? columns : 1;
+    if (index >= step) stop.moves.up = cards[index - step]!;
+    if (index + step < cards.length) stop.moves.down = cards[index + step]!;
+    if (!view.overview) return;
+    if (index % columns > 0) stop.moves.left = cards[index - 1]!;
+    if (index % columns < columns - 1 && index + 1 < cards.length)
+      stop.moves.right = cards[index + 1]!;
   });
-  let looseY = drawn ? rowY : 0;
-  const start = (row[0]?.x ?? 0) + dx;
+  const columnLeft = placed[0]?.box.x ?? anchor?.x ?? 0;
+  let looseY = placed[0]?.box.y ?? anchor?.y ?? 0;
   for (const { element, lane } of loose) {
     const size = lane.nodes[0]!.box;
     put(
       `e:${element}`,
       lane,
-      { x: start - size.width - TRAIL.gap * 2 - size.x, y: looseY - size.y },
+      { x: columnLeft - size.width - STACKED - size.x, y: looseY - size.y },
       { thing: { element }, root: lane.nodes[0]!.id },
     );
     looseY += size.height + TRAIL.gap;
   }
 
-  const card =
-    open && drawn
-      ? (stops.find((stop) => stop.id === trailStop(open.id)) ??
-        stops.find((stop) => stop.id === cards.at(-1)))
-      : undefined;
+  // Right from any stack into the thread open beside them; left from it back to the newest.
   const root = roots[0] && stops.find((stop) => stop.id === roots[0]);
-  if (card && root) {
-    card.moves.down = root.id;
-    root.moves.up ??= card.id;
+  if (root && !view.overview) {
+    for (const id of cards) stops.find((stop) => stop.id === id)!.moves.right = root.id;
+    if (cards[0]) root.moves.left ??= cards[0];
   }
   roots.forEach((id, index) => {
     const stop = stops.find((one) => one.id === id)!;
@@ -395,7 +375,7 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     lead?.first ??
     (opening ? lanes[opening.id]!.first : null) ??
     (open && drawn ? trailStop(open.id) : null) ??
-    cards.at(-1) ??
+    (view.overview ? cards.at(-1) : cards[0]) ??
     null;
   return {
     nodes,

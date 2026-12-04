@@ -303,6 +303,7 @@ fn start_search(
         MapId(11),
         LiveMap {
             private,
+            spread: false,
             search: SearchId(11),
             window: 1,
             profile: ProfileId::generate(),
@@ -525,6 +526,7 @@ fn a_restored_destination_replays_its_profile_raster_without_a_network_reader() 
         window: 1,
         search: SearchId(12),
         body: &body,
+        spread: false,
     }));
     assert_eq!(
         receive.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -551,7 +553,8 @@ fn a_restored_destination_replays_its_profile_raster_without_a_network_reader() 
         map: MapId(13),
         window: 1,
         search: SearchId(13),
-        body: &old
+        body: &old,
+        spread: false,
     }));
     assert!(host.maps()[&MapId(13)].media.is_none());
 }
@@ -600,6 +603,7 @@ fn live_search_checks_disk_before_fetching_an_uncached_declared_icon() {
         MapId(1),
         LiveMap {
             private: false,
+            spread: false,
             search: SearchId(1),
             window: 1,
             profile,
@@ -693,6 +697,7 @@ fn no_more_than_the_hosts_read_bound_of_marks_is_read_at_once() {
             MapId(map),
             LiveMap {
                 private: false,
+                spread: false,
                 search: SearchId(map),
                 window: 1,
                 profile: ProfileId::generate(),
