@@ -28,6 +28,8 @@ mod haptics;
 #[cfg(any(target_os = "windows", test))]
 mod history_list;
 mod host;
+#[cfg(target_os = "macos")]
+pub use host::dismiss_extension_popup;
 mod layout_queue;
 #[cfg(any(target_os = "windows", test))]
 mod motion_curve;

@@ -1358,6 +1358,8 @@ impl ShutdownCoordinator {
 /// A closed browser leaves the screen at once; the windows themselves stay
 /// alive until native teardown destroys them in order.
 fn hide_windows_for_shutdown(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    zephium_engine::dismiss_extension_popup(None);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     window_frame::closing(app);
     for window in app.webview_windows().into_values() {
@@ -7111,6 +7113,23 @@ fn build_profile_menu(
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::WindowEvent {
+        label,
+        event: tauri::WindowEvent::Focused(true),
+        ..
+    } = &event
+    {
+        if let Some(window) = app.get_webview_window(label) {
+            if let Ok(pointer) = window.ns_window() {
+                // SAFETY: Tauri lends this window's NSWindow on the main event thread.
+                if let Some(window) = unsafe { pointer.cast::<objc2_app_kit::NSWindow>().as_ref() }
+                {
+                    zephium_engine::dismiss_extension_popup(Some(window));
+                }
+            }
+        }
+    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     if matches!(event, tauri::RunEvent::Exit)
         && tao::event_loop::system_termination_deadline()
