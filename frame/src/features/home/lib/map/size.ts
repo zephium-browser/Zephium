@@ -40,15 +40,21 @@ export const PITCH = {
 export const ROWS = 2;
 /** A branch this short or shorter stands in one row. */
 export const ONE_ROW = 2;
+/** Rows a column holds in a map of one kind, which has no other branches below it. */
+export const LIST_ROWS = 3;
 /**
  * Pages a map shows at rest beside the site it names, of each kind and in
  * all; the rest wait behind More. A wide window takes in more.
  */
-export const REST = { narrow: { each: 3, most: 6 }, wide: { each: 5, most: 10 } } as const;
+export const REST = { narrow: { each: 6, most: 12 }, wide: { each: 8, most: 18 } } as const;
 /** Pages a map keeps at rest however little room it has. */
 export const MIN_SHOWN = 3;
-/** The smallest a map is drawn at rest and still read with ease. */
-export const READABLE = 0.85;
+/**
+ * How tall a map may stand at rest, as the height its room shows at this
+ * zoom: taller than the window takes in at a reading zoom, so a dozen pages
+ * show and the rest of the map is a pan away.
+ */
+export const EXTENDS_TO = 0.55;
 /** A window this wide or wider shows more of each map. */
 export const WIDE = 1480;
 /** Sections the lead's card names as chips; the rest wait in its card. */

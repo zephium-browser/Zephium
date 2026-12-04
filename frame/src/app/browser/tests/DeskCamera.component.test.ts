@@ -602,13 +602,15 @@ test("a desk reopened hours later opens on its map and the follow-up beside it, 
     bottom: Math.max(root.bottom, ...pieces().map((piece) => rect(piece).bottom), follow.bottom),
   };
   const box = canvas().getBoundingClientRect();
-  for (const seen of [moment]) {
-    expect(seen.left).toBeGreaterThanOrEqual(box.left);
-    expect(seen.right).toBeLessThanOrEqual(box.right);
-    expect(seen.top).toBeGreaterThanOrEqual(box.top);
-    expect(seen.bottom).toBeLessThanOrEqual(box.bottom);
-  }
-  expect(Math.abs(moment.left - box.left - (box.right - moment.right))).toBeLessThan(2);
+  // A map showing its dozen pages may reach past the window with its follow-up:
+  // the map stands whole and the follow-up starts in view, the rest a pan away.
+  expect(moment.left).toBeGreaterThanOrEqual(box.left);
+  expect(moment.top).toBeGreaterThanOrEqual(box.top);
+  expect(moment.bottom).toBeLessThanOrEqual(box.bottom);
+  expect(drawn).toBeLessThanOrEqual(box.right);
+  expect(follow.left).toBeLessThan(box.right - 48);
+  if (moment.right <= box.right)
+    expect(Math.abs(moment.left - box.left - (box.right - moment.right))).toBeLessThan(2);
   screen.unmount();
 }, 60_000);
 

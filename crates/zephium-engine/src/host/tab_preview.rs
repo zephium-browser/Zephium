@@ -1,47 +1,65 @@
 use super::*;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::TabPreviewTiming;
-use zephium_core::ports::engine::{NavigationPresentationId, TabPreviewTarget};
+use zephium_core::ports::engine::{NavigationPresentationId, PageFrameRead, TabPreviewTarget};
+
+/// Where the page is scrolled, or -1 when a consent banner, a modal dialog or
+/// a human check covers it: a frame taken then would picture the overlay.
+const PAGE_FRAME_SCRIPT: &str = include_str!("page_frame.js");
+
+/// The page script's answer: a scroll, or the overlay's -1.
+pub(crate) fn page_frame_read(value: Option<i32>) -> PageFrameRead {
+    match value {
+        Some(-1) => PageFrameRead {
+            scroll: None,
+            veiled: true,
+        },
+        Some(scroll) if scroll >= 0 => PageFrameRead {
+            scroll: Some(scroll),
+            veiled: false,
+        },
+        _ => PageFrameRead::default(),
+    }
+}
 
 impl EngineHost {
-    pub(crate) fn read_map_scroll(
+    pub(crate) fn read_page_frame(
         &self,
         target: TabPreviewTarget,
-        done: Box<dyn FnOnce(Option<i32>) + Send>,
+        done: Box<dyn FnOnce(PageFrameRead) + Send>,
     ) {
         let Some(view) = self.views.get(&target.id) else {
-            return done(None);
+            return done(PageFrameRead::default());
         };
         let nav = view.navigation.clone();
         let Some((epoch, url)) = nav.committed_snapshot().filter(|(epoch, url)| {
             *url == target.url && Some(epoch.presentation_id()) == target.navigation
         }) else {
-            return done(None);
+            return done(PageFrameRead::default());
         };
         let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
         let reply = done.clone();
-        let result =
-            view.evaluate_script_with_callback("Math.round(window.scrollY)", move |value| {
-                if let Some(done) = reply
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-                {
-                    done(
-                        value
-                            .parse::<i32>()
-                            .ok()
-                            .filter(|_| nav.matches_committed_snapshot(epoch, &url)),
-                    );
-                }
-            });
+        let result = view.evaluate_script_with_callback(PAGE_FRAME_SCRIPT, move |value| {
+            if let Some(done) = reply
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let read = value
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|_| nav.matches_committed_snapshot(epoch, &url));
+                done(page_frame_read(read));
+            }
+        });
         if result.is_err() {
             if let Some(done) = done
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
             {
-                done(None);
+                done(PageFrameRead::default());
             }
         }
     }
@@ -148,5 +166,38 @@ impl EngineHost {
             background,
             done,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_covered_page_reads_as_veiled_and_a_scroll_as_its_place() {
+        assert_eq!(
+            page_frame_read(Some(-1)),
+            PageFrameRead {
+                scroll: None,
+                veiled: true
+            }
+        );
+        assert_eq!(
+            page_frame_read(Some(320)),
+            PageFrameRead {
+                scroll: Some(320),
+                veiled: false
+            }
+        );
+        for unknown in [None, Some(-7)] {
+            assert_eq!(page_frame_read(unknown), PageFrameRead::default());
+        }
+    }
+
+    #[test]
+    fn the_page_script_answers_with_a_number_only() {
+        assert!(PAGE_FRAME_SCRIPT.contains("return -1"));
+        assert!(PAGE_FRAME_SCRIPT.contains("onetrust"));
+        assert!(!PAGE_FRAME_SCRIPT.contains("return \""));
     }
 }

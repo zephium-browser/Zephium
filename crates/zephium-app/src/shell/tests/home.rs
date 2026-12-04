@@ -1951,6 +1951,59 @@ fn the_results_page_read_for_a_map_is_kept_as_its_picture() {
 }
 
 #[test]
+fn a_frame_taken_under_a_consent_banner_never_becomes_the_picture() {
+    let (mut shell, engine, maps, _seen) = private_home_shell();
+    let queue = CommandQueue::new();
+    shell.self_queue = Some(queue.clone());
+    engine
+        .veiled_pages
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    run_from_home(&mut shell, "coffee near shibuya", "search", false);
+    let search = only_search(&shell);
+    let map = search.map.unwrap();
+    let url = engine_url("coffee near shibuya");
+    let _answer = read(&mut shell, |done| HomeCommand::ReadResults {
+        map,
+        ready: Reply::new(|_| {}),
+        url: url.clone(),
+        done,
+    });
+    let tab = only_search(&shell).results.unwrap();
+    loaded(&mut shell, tab, url.as_str());
+    answered(
+        &mut shell,
+        tab,
+        read_id(&engine, 0),
+        url.as_str(),
+        "<main>r</main>",
+    );
+    *maps.results.lock().unwrap() = Some(ResultsState::Finished);
+    shell.handle(Command::Home(Box::new(HomeCommand::ResultsFinished {
+        map,
+    })));
+    let calls = engine.calls();
+    let read = calls
+        .iter()
+        .position(|call| *call == format!("read-frame {tab}"))
+        .expect("the page is read before its frame is taken");
+    let capture = calls
+        .iter()
+        .position(|call| *call == format!("capture-preview {tab}"))
+        .expect("the frame is still taken for the tab switcher");
+    assert!(read < capture);
+    let done = engine.tab_preview_completions.lock().unwrap().remove(0);
+    done(Some(vec![4, 2]));
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    let records = shell.home_records().unwrap();
+    assert_eq!(
+        records.marks[0].results, None,
+        "a banner's frame is never kept as the page's picture"
+    );
+}
+
+#[test]
 fn a_page_keeps_its_last_picture_after_it_closes_until_its_search_goes() {
     let (mut shell, _engine, _maps, _seen) = private_home_shell();
     let home = front(&shell);

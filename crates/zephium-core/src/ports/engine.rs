@@ -227,6 +227,15 @@ pub struct TabPreviewTarget {
     pub timing: TabPreviewTiming,
 }
 
+/// What a page shows just before its frame is taken for the desk: where it
+/// is scrolled, and whether a consent banner, a dialog or a check covers it,
+/// so its picture would show that instead of the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageFrameRead {
+    pub scroll: Option<i32>,
+    pub veiled: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TabPreviewTiming {
     BeforeLayout,
@@ -976,12 +985,12 @@ pub trait Engine {
     fn go_to_history_entry(&self, _id: ItemId, _offset: i32, _url: &str) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    fn read_map_scroll(
+    fn read_page_frame(
         &self,
         _target: TabPreviewTarget,
-        done: Box<dyn FnOnce(Option<i32>) + Send>,
+        done: Box<dyn FnOnce(PageFrameRead) + Send>,
     ) {
-        done(None);
+        done(PageFrameRead::default());
     }
     fn restore_map_scroll(
         &self,

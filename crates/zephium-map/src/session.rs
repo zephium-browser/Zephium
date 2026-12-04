@@ -717,11 +717,12 @@ impl Session {
         if mapped {
             self.destinations = destinations::destinations(&layer, None);
         }
+        let shown = layer.organic.len();
         self.emit(MapEvent::FirstLayer { layer }, out);
         if mapped {
             let next = (self.destinations.len() < destinations::TOP_UP_BELOW
                 && self.elapsed < self.cfg.last_start)
-                .then(|| self.next_results(&doc))
+                .then(|| self.next_results(&doc, shown))
                 .flatten();
             self.publish_destinations(0, next.is_some(), out);
             if let Some(url) = next {
@@ -753,16 +754,24 @@ impl Session {
         }
         Ok(())
     }
-    fn next_results(&self, doc: &Doc) -> Option<Url> {
+    /// The engine's next page of results. DuckDuckGo's own page names where it
+    /// goes on; one read without that form goes on after the results it showed.
+    fn next_results(&self, doc: &Doc, shown: usize) -> Option<Url> {
         let query = self
             .results_url
             .as_ref()?
             .query_pairs()
             .find(|(key, _)| key == "q")?
             .1;
+        let offset = doc.next_offset.or_else(|| {
+            (self.cfg.engine == SearchEngine::DuckDuckGo)
+                .then(|| u32::try_from(shown).ok())
+                .flatten()
+                .filter(|&n| n > 0)
+        });
         self.cfg
             .engine
-            .next_results(&query, doc.next_offset.and_then(|n| n.try_into().ok()))
+            .next_results(&query, offset.and_then(|n| n.try_into().ok()))
     }
 
     fn publish_destinations(&mut self, start: usize, more: bool, out: &mut Vec<Effect>) {

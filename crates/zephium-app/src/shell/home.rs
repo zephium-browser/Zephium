@@ -267,7 +267,8 @@ impl Shell {
                 request,
                 bytes,
                 scroll,
-            } => self.tab_preview_with_scroll(request, bytes, scroll),
+                veiled,
+            } => self.tab_preview_with_scroll(request, bytes, scroll, veiled),
             HomeCommand::MomentContact {
                 profile,
                 moment,

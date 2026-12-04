@@ -25,12 +25,16 @@ export function mockDeskBindings(overrides: Partial<typeof commands> = {}) {
       fault: null,
       retry_after: null,
     }),
-    workModels: async (profile) => ({ ...models({}), profile }),
+    // A person with a model set up: the agent asks for one before it starts.
+    workModels: async (profile) => ({
+      ...models({ lead: "anthropic/claude-opus-5-5", keys: { anthropic: "valid" } }),
+      profile,
+    }),
     workModelsReady: async (profile) => ({
       version: 1,
       profile,
-      ready: false,
-      missing_roles: ["lead"],
+      ready: true,
+      missing_roles: [],
       fault: null,
     }),
     ...overrides,

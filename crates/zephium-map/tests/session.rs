@@ -2502,6 +2502,42 @@ fn top_up_uses_only_the_configured_engine_and_settles_even_on_failure() {
 }
 
 #[test]
+fn a_duckduckgo_page_without_its_next_form_still_reads_on_past_the_results_it_showed() {
+    let cfg = Config {
+        engine: zephium_core::search::SearchEngine::DuckDuckGo,
+        ..Config::default()
+    };
+    let (mut s, start) = Session::start(cfg, "nvidia").unwrap();
+    let Effect::LoadResults { id, url } = &start[1] else {
+        panic!()
+    };
+    let results = (0..6)
+        .map(|n| format!("<article><h2><a href='https://site{n}.org/'>Site {n}</a></h2></article>"))
+        .collect::<String>();
+    let effects = s.handle(Input::Results {
+        id: *id,
+        result: Ok(doc(url.as_str(), &format!("<main>{results}</main>"))),
+    });
+    let next = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::LoadResults { url, .. } => Some(url),
+            _ => None,
+        })
+        .expect("a second page");
+    assert_eq!(next.host_str(), Some("html.duckduckgo.com"));
+    assert!(next.query_pairs().any(|(k, v)| k == "s" && v == "6"));
+    assert!(next.query_pairs().any(|(k, v)| k == "q" && v == "nvidia"));
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::Emit {
+            event: MapEvent::Destinations { more: true, .. },
+            ..
+        }
+    )));
+}
+
+#[test]
 fn top_up_appends_new_ids_without_restarting_glances() {
     let cfg = Config {
         engine: zephium_core::search::SearchEngine::Google,
@@ -2710,6 +2746,18 @@ fn cached_glances_are_fresh_for_a_day_and_refreshed_for_a_week() {
             }
         }
         if !disclosure && age < MEMO_TTL {
+            // The engine's next page is read for more destinations; the map ends once it settles.
+            let top_up = effects.iter().find_map(|e| match e {
+                Effect::LoadResults { id, .. } => Some(*id),
+                _ => None,
+            });
+            let effects = match top_up {
+                Some(id) => session.handle(Input::Results {
+                    id,
+                    result: Err(Failure::Timeout),
+                }),
+                None => effects,
+            };
             assert!(
                 matches!(effects.last(),Some(Effect::Emit{event:MapEvent::End{stats,..},..}) if stats.destination.glance_success==1)
             );

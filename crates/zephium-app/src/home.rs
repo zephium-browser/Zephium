@@ -349,6 +349,8 @@ pub enum HomeCommand {
         request: u64,
         bytes: Option<Vec<u8>>,
         scroll: Option<i32>,
+        /// A consent banner, dialog or check covered the page as it was taken.
+        veiled: bool,
     },
     MomentContact {
         profile: ProfileId,

@@ -370,6 +370,8 @@ pub(crate) struct FakeEngine {
     fullscreen_exits: Mutex<Vec<ItemId>>,
     layout_regions: Mutex<Vec<Option<Rect>>>,
     tab_preview_completions: Mutex<Vec<HeldTabPreview>>,
+    /// Pages read as covered by a consent banner or dialog when a frame is taken.
+    pub(crate) veiled_pages: std::sync::atomic::AtomicBool,
     site_permission_reply: Mutex<Option<Option<Vec<zephium_core::permissions::SitePermission>>>>,
     data_calls: Mutex<Vec<(Partition, zephium_core::browsing_data::EngineDataCall)>>,
     data_reply: Mutex<Option<zephium_core::browsing_data::EngineDataReply>>,
@@ -550,6 +552,17 @@ impl Engine for FakeEngine {
             "restore-scroll {id} {} {scroll}",
             navigation.into_raw()
         ));
+    }
+    fn read_page_frame(
+        &self,
+        target: zephium_core::ports::engine::TabPreviewTarget,
+        done: Box<dyn FnOnce(zephium_core::ports::engine::PageFrameRead) + Send>,
+    ) {
+        self.log(format!("read-frame {}", target.id));
+        done(zephium_core::ports::engine::PageFrameRead {
+            scroll: None,
+            veiled: self.veiled_pages.load(std::sync::atomic::Ordering::Relaxed),
+        });
     }
     fn capture_tab_preview(
         &self,

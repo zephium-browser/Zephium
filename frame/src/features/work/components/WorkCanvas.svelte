@@ -497,6 +497,10 @@
     }
     if (!node || !camera) return;
     homed = false;
+    // A run that answered before its request was centred is centred with its answer instead.
+    const uncentred = centring > 0;
+    centring = 0;
+    settled++;
     const pair = request && nodesBounds([request, id], nodes, 0);
     if (pair && canvasWidth && canvasHeight) {
       const room = {
@@ -515,7 +519,10 @@
           (room.height - room.top - room.bottom - inset * 2) / pair.height,
         ),
       );
-      const next = zoom < view.zoom ? centreOn(pair, room, zoom) : reveal(pair, view, room, inset);
+      const next =
+        zoom < view.zoom || uncentred
+          ? centreOn(pair, room, zoom)
+          : reveal(pair, view, room, inset);
       if (next) glide({ view: next, ms: glideMs(reducedMotion(), duration("page")) });
       return;
     }
@@ -890,6 +897,8 @@
     placeArea: (area: string, rect: CanvasPosition & CanvasSize) => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
+    /** A request just sent, centred as one the canvas saw arrive would be. */
+    centreRequest: (id: string) => void;
     settle: (id: string, span?: number) => void;
     focusStop: (id: string) => void;
     revealSearch: (id: string) => boolean;
@@ -945,6 +954,12 @@
       placeArea,
       center,
       focusCard: (id: string) => void focusCard(id),
+      centreRequest: (id: string) => {
+        following = true;
+        centring++;
+        const since = settled;
+        requestAnimationFrame(() => centreRequest(id, since));
+      },
       settle,
       focusStop: (id: string) => camera?.focus(id),
       revealSearch,
@@ -992,15 +1007,19 @@
    * A request just sent stands in the middle of what can be seen: between
    * the island and the composer, at the zoom the person reads at.
    */
-  function centreRequest(id: string, tries = 12) {
+  let centring = 0;
+  let settled = 0;
+  function centreRequest(id: string, since: number, tries = 12) {
+    if (settled !== since) return;
     if (authority.disposed || !following || still || moving || authority.local) return;
     const node = nodeFor(id);
     if (!node || !camera || !canvasWidth || !(node.width ?? node.measured?.width)) {
       // A just-sent card is placed and measured a few frames after it exists.
-      if (tries > 0) requestAnimationFrame(() => centreRequest(id, tries - 1));
+      if (tries > 0) requestAnimationFrame(() => centreRequest(id, since, tries - 1));
       return;
     }
     homed = false;
+    centring = 0;
     const zoom = cameraView().zoom;
     const position = absolutePosition(node, nodes);
     const width = (node.width ?? node.measured?.width ?? 320) * zoom;
@@ -1053,7 +1072,9 @@
       requestsSeen = true;
       if (sent && !authority.local && !moving && !paused) {
         following = true;
-        requestAnimationFrame(() => centreRequest(sent));
+        centring++;
+        const since = settled;
+        requestAnimationFrame(() => centreRequest(sent, since));
       }
       // A run's end keeps whether the person was following: its result is
       // handed to them only then, and a new request resumes it anyway.

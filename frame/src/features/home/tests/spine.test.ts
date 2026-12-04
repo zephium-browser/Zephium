@@ -205,6 +205,33 @@ describe("the desk's time spine", () => {
     expect(stop(trailStop(all[0]!.id)).moves.right).toBeDefined();
   });
 
+  it("folds every thread to its card when an agent request is the newest work, even a lone search", () => {
+    const { threads: all, laid } = desk(fixture.today(), { settled: true });
+    expect(trails(laid.nodes).map((card) => card.thread.id)).toEqual(all.map((one) => one.id));
+    expect(trails(laid.nodes).some((card) => card.current)).toBe(false);
+    expect(laid.nodes.some((node) => node.kind === "map" || node.kind === "request")).toBe(false);
+    const bottom = Math.max(...laid.nodes.map((node) => node.box.y + node.box.height));
+    expect(bottom).toBeLessThanOrEqual(0);
+    const lone = desk(fixture.home([fixture.raycast()]), { settled: true }).laid;
+    expect(trails(lone.nodes)).toHaveLength(1);
+  });
+
+  it("lays the thread open below the agents' work, its row of cards between them", () => {
+    const work = [
+      { x: 0, y: 0, width: 1400, height: 620 },
+      { x: 0, y: 700, width: 1100, height: 480 },
+    ];
+    const { threads: all, laid } = desk(fixture.today(), { around: work });
+    const open = laid.lanes[all.at(-1)!.moments[0]!.id]!;
+    const cards = trails(laid.nodes);
+    for (const box of work) {
+      expect(overlaps(open.box, box)).toBe(false);
+      for (const card of cards) expect(overlaps(card.box, box)).toBe(false);
+    }
+    expect(cards[0]!.box.y).toBeGreaterThanOrEqual(1180);
+    expect(open.box.y).toBeGreaterThan(cards[0]!.box.y);
+  });
+
   it("starts its own thread for a search native has not threaded yet", () => {
     const model = fixture.home([fixture.raycast(), fixture.stripe()]);
     const held = joined(["q-gone", "q-payments"]);

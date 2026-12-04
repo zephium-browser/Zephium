@@ -352,6 +352,33 @@ test("the island shows the installed agents, and Add offers one to continue", as
     .toBeVisible();
 });
 
+test("each coding agent's mark opens its own start sheet, and only Zephium's turns the field to Agent", async () => {
+  agentNative.sessions = [];
+  open = await openAgentDesk();
+  const tools = page.getByRole("toolbar", { name: "Desk tools" });
+  const agentMode = open.screen.getByRole("radio", { name: "Agent", exact: true });
+  const searchMode = open.screen.getByRole("radio", { name: "Search", exact: true });
+  await expect.element(searchMode).toBeChecked();
+  for (const [mark, chosen] of [
+    ["Start Codex", "Codex"],
+    ["Start Claude Code", "Claude Code"],
+  ]) {
+    await tools.getByRole("button", { name: mark, exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "New coding session" });
+    await expect.element(sheet).toBeVisible();
+    await expect
+      .element(sheet.getByRole("button", { name: new RegExp(`^${chosen}`, "u") }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(searchMode).toBeChecked();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(sheet).not.toBeInTheDocument();
+  }
+  await tools.getByRole("button", { name: "Ask Zephium", exact: true }).click();
+  await expect.element(agentMode).toBeChecked();
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(agentNative.calls.find(([kind]) => kind === "start")).toBeUndefined();
+});
+
 test("an agent not on this computer stands back on the island and says how to add it", async () => {
   agentNative.sessions = [];
   agentNative.codexOnly = true;

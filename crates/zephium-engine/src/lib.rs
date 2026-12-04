@@ -2503,11 +2503,15 @@ pub fn page_mute_supported() -> bool {
 }
 
 impl Engine for WebviewEngine {
-    fn read_map_scroll(&self, target: TabPreviewTarget, done: Box<dyn FnOnce(Option<i32>) + Send>) {
+    fn read_page_frame(
+        &self,
+        target: TabPreviewTarget,
+        done: Box<dyn FnOnce(zephium_core::ports::engine::PageFrameRead) + Send>,
+    ) {
         self.answer_on_host(
             done,
-            |done| done(None),
-            move |host, done| host.read_map_scroll(target, done),
+            |done| done(Default::default()),
+            move |host, done| host.read_page_frame(target, done),
         );
     }
 

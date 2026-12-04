@@ -2,7 +2,7 @@
   import { untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { CanvasKeyboard } from "$shared/canvas/host";
-  import { type CanvasSearchGroup, type Viewport } from "$shared/canvas";
+  import { type CanvasSearchGroup, type DeskWork, type Viewport } from "$shared/canvas";
   import { deskThingKey } from "$domain/desks";
   import { favicons } from "$domain/favicons";
   import { uiCommands } from "$domain/ui-commands";
@@ -16,6 +16,7 @@
   import EdgePills from "./EdgePills.svelte";
   const loadGroup = () => import("./HomeSearchGroup.svelte");
   const DESK_COMMANDS = new Set(["desk.previousMoment", "desk.nextMoment", "desk.overview"]);
+  const MINUTE = 60_000;
 
   let {
     stage,
@@ -26,9 +27,10 @@
     bottom,
     camera = null,
     extra = [],
+    work = null,
   }: {
     stage: HomeSearchStage;
-    children: Snippet<[readonly CanvasSearchGroup[], CanvasKeyboard, string | null]>;
+    children: Snippet<[readonly CanvasSearchGroup[], CanvasKeyboard, string | null, boolean]>;
     onfield: () => void;
     focus: (id: string) => void;
     top: number;
@@ -37,7 +39,36 @@
     camera?: Viewport | null;
     /** What else stands on the desk beside its moments, counted at its edges too. */
     extra?: readonly CanvasSearchGroup[];
+    /** The desk's agent work: where it stands, how many requests it has, when the newest was asked. */
+    work?: DeskWork | null;
   } = $props();
+  /**
+   * Whichever was asked last, a search or an agent, is the work in front:
+   * after an agent request every map folds to its card, and a search drawn
+   * open stands clear below the agents' work. Seen happening, the order is
+   * exact; on opening it is read from the times, a search winning a tie.
+   */
+  let latest = $state<"search" | "agent" | null>(null);
+  let centred = untrack(() => stage.centre?.serial ?? null);
+  $effect.pre(() => {
+    const serial = stage.centre?.serial ?? null;
+    if (serial !== null && serial !== centred) latest = "search";
+    centred = serial;
+  });
+  let requests = untrack(() => work?.requests ?? null);
+  $effect.pre(() => {
+    const count = work?.requests ?? null;
+    if (count === null) return;
+    if (requests !== null && count > requests) latest = "agent";
+    requests = count;
+  });
+  const searchedAt = $derived(
+    Math.max(-Infinity, ...stage.threads.map((thread) => thread.updated)),
+  );
+  const agentInFront = $derived(
+    !stage.overview &&
+      (latest ? latest === "agent" : work?.at != null && work.at >= searchedAt + MINUTE),
+  );
   const expanded = new SvelteSet<string>();
   const shown = new SvelteSet<string>();
   /** Moments the person moved by hand while the desk is open: only these leave their place. */
@@ -58,6 +89,8 @@
       pinned: (thing) =>
         moved.has(deskThingKey(thing)) ? stage.placements?.position(thing) : undefined,
       folded: (search) => !(stage.map?.isOpen(search) ?? true),
+      settled: agentInFront,
+      ...(work?.boxes.length ? { around: work.boxes } : {}),
     }),
   );
   const nodes = $derived(new Map(laid.nodes.map((node) => [node.id, node])));
@@ -165,7 +198,7 @@
   );
   // The thread drawn open and its card: the overview marks the card alone.
   const open = $derived(
-    stage.overview
+    stage.overview || agentInFront
       ? null
       : (stage.threads.find((thread) => thread.id === stage.current) ?? stage.threads.at(-1)),
   );
@@ -256,7 +289,7 @@
   {/if}
 {/snippet}
 
-{@render children(groups, keyboard, laid.first)}
+{@render children(groups, keyboard, laid.first, !!open)}
 <div class="edges" bind:this={host}>
   <EdgePills
     groups={extra.length ? [...groups, ...extra] : groups}

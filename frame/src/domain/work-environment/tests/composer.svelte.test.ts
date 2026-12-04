@@ -254,6 +254,7 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
           },
           aiEnabled: true,
           agentEnabled: true,
+          modelMissing: false,
           snapshot: {},
           inScope: () => true,
           sending: false,

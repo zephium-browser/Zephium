@@ -21,3 +21,13 @@ export type CanvasSearchGroup = {
   place: (x: number, y: number) => Promise<boolean>;
   tidy: () => Promise<boolean>;
 };
+
+/** A desk's agent work, as its searches must stand clear of it. */
+export type DeskWork = {
+  /** What the agents' runs and the person's own things take on the canvas. */
+  boxes: readonly Rect[];
+  /** How many requests stand on the desk. */
+  requests: number;
+  /** When the newest was asked, in ms since the epoch. */
+  at: number | null;
+};

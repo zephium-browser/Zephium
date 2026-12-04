@@ -6,7 +6,7 @@ import type { HomeIntent } from "../intent";
 import { due, IDLE, shownNode, step, type CardEvent, type CardState } from "./card";
 import { folds, touch, touchedAt } from "./fold";
 import { mapLayout, type SubItem } from "./layout";
-import { READABLE, WIDE } from "./size";
+import { EXTENDS_TO, WIDE } from "./size";
 import { Births } from "./branches";
 import { mapKeys } from "./keys";
 
@@ -365,6 +365,6 @@ function roomOf() {
   if (typeof window === "undefined") return { wide: false };
   return {
     wide: window.innerWidth >= WIDE,
-    tall: Math.round(Math.max(0, window.innerHeight - FRAMED) / READABLE / 40) * 40,
+    tall: Math.round(Math.max(0, window.innerHeight - FRAMED) / EXTENDS_TO / 40) * 40,
   };
 }

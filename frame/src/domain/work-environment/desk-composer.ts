@@ -15,6 +15,8 @@ export type DeskComposer = {
   readonly model?: Snippet;
   /** The voice alone. */
   readonly voice?: Snippet;
+  /** What the agent needs before it can take words, said in place with the one step that gives it. */
+  readonly needs?: { readonly text: string; readonly action: string; act: () => void } | null;
   change: (text: string) => void;
   submit: () => Promise<string | null>;
   dictate: () => void;

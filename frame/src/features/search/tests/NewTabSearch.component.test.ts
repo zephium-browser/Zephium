@@ -512,7 +512,7 @@ const plusTool = createRawSnippet(() => ({
 async function agentField(
   refusal: string | null,
   start: "search" | "agent" = "agent",
-  { plus = false } = {},
+  { plus = false, needs = null as DeskComposer["needs"] } = {},
 ) {
   const draft = new SvelteMap([["text", ""]]);
   const submit = vi.fn(async () => {
@@ -533,6 +533,7 @@ async function agentField(
     change,
     submit,
     dictate: () => {},
+    needs,
     ...(plus ? { lead: plusTool } : {}),
   };
   const mode = { agent: start === "agent" };
@@ -562,6 +563,21 @@ test("the field submits Agent words to the desk composer and keeps refused text"
   expect(native.run).not.toHaveBeenCalled();
   await expect.element(screen.getByText(refusal)).toBeVisible();
   await expect.element(input).toHaveValue("Compare these sites");
+});
+
+test("with no model, Agent says so in place with Set up, and Enter starts nothing", async () => {
+  const act = vi.fn();
+  const needs = { text: "The agent needs a model before it can start.", action: "Set up", act };
+  const { screen, submit, set } = await agentField(null, "search", { needs });
+  await expect.element(screen.getByText(needs.text)).not.toBeInTheDocument();
+  set("agent");
+  await expect.element(screen.getByText(needs.text)).toBeVisible();
+  await agentInput().fill("Compare the rtx 4090 and 5090");
+  await userEvent.keyboard("{Enter}");
+  expect(submit).not.toHaveBeenCalled();
+  await expect.element(agentInput()).toHaveValue("Compare the rtx 4090 and 5090");
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  expect(act).toHaveBeenCalledTimes(1);
 });
 
 test("words that wrap onto a second line grow the field, though no line was broken", async () => {

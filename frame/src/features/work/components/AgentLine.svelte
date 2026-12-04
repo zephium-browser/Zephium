@@ -47,7 +47,10 @@
     docked = false,
     resting = $bindable(false),
     onshowanswer,
+    modelMissing = false,
   }: {
+    /** Native said no model can lead a run: a refusal says so, with Set up. */
+    modelMissing?: boolean;
     /** Part of the desk's island: the line is one of its cells and folds away once read. */
     docked?: boolean;
     /** Docked, a finished run's line has been seen and the island is back to its tools. */
@@ -256,9 +259,9 @@
   const refusals: Record<string, () => string> = {
     capacity: m.work_line_full,
     conflict: m.work_line_busy,
-    unavailable: m.work_line_unavailable,
-    shutdown: m.work_line_unavailable,
-    profile_unavailable: m.work_line_unavailable,
+    unavailable: () => (modelMissing ? m.work_fault_missing_key() : m.work_line_unavailable()),
+    shutdown: m.work_line_shutdown,
+    profile_unavailable: m.work_line_profile_unavailable,
     outcome_unknown: m.work_line_unknown,
   };
   /**
@@ -355,8 +358,20 @@
   });
   /** Why the run ended early, in Rust's closed words: the note its last unfinished step left. */
   const ending = $derived(
-    (fault && faultLines[fault]?.()) ?? (execution ? endingNote(execution) : null),
+    (fault && faultLines[fault]?.()) ?? (execution ? spoken(endingNote(execution)) : null),
   );
+  /** This computer's own state, never a site's, said as what happened and what helps. */
+  function spoken(note: string | null) {
+    switch (note) {
+      case "The browser was not available":
+      case "The browser was not ready for this page":
+        return m.work_line_browser_unavailable();
+      case "The browsing profile was not available":
+        return m.work_line_profile_unavailable();
+      default:
+        return note;
+    }
+  }
   /**
    * A part's need speaks for the run only when the run gave no answer: an
    * answered run says what it found and still offers the part's one remedy.
@@ -374,6 +389,11 @@
   const settled = $derived(!live && !question && !proposal);
   /** A short run's one remedy, or Try again for one that simply stopped. */
   const remedy = $derived.by(() => {
+    if (refused && modelMissing)
+      return {
+        label: m.work_fault_fix_set_up(),
+        run: () => void commands.runCommand("settings.ai"),
+      };
     if (live || !newest || !execution || question) return null;
     if (faultFix)
       return {

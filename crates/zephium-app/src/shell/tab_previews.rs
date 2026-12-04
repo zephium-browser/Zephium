@@ -507,11 +507,18 @@ impl Shell {
                 navigation,
                 timing,
             };
-            if self.map_page_pin(tab).is_some() {
+            let pinned = self.map_page_pin(tab).is_some();
+            // A frame the desk keeps as a page's picture is taken only when no
+            // consent banner, dialog or check covers the page.
+            let pictured = pinned
+                || self.home.origins.contains_key(&tab)
+                || self.items.tab(tab).is_some_and(|t| t.desk.is_some());
+            if pictured {
                 let engine = self.engine.clone();
-                engine.clone().read_map_scroll(
+                engine.clone().read_page_frame(
                     target.clone(),
-                    Box::new(move |scroll| {
+                    Box::new(move |read| {
+                        let scroll = read.scroll.filter(|_| pinned);
                         engine.capture_tab_preview(
                             TabPreviewTarget {
                                 scroll_y: scroll.unwrap_or(0),
@@ -523,6 +530,7 @@ impl Shell {
                                         request,
                                         bytes,
                                         scroll,
+                                        veiled: read.veiled,
                                     },
                                 )));
                                 completed.store(true, std::sync::atomic::Ordering::Release);
@@ -544,13 +552,16 @@ impl Shell {
     }
 
     pub(super) fn tab_preview_ready(&mut self, request: u64, bytes: Option<Vec<u8>>) {
-        self.tab_preview_with_scroll(request, bytes, None);
+        self.tab_preview_with_scroll(request, bytes, None, false);
     }
+    /// A frame taken while an overlay covered the page (`veiled`) still
+    /// serves the tab switcher, but the desk keeps the picture it had.
     pub(super) fn tab_preview_with_scroll(
         &mut self,
         request: u64,
         bytes: Option<Vec<u8>>,
         scroll: Option<i32>,
+        veiled: bool,
     ) {
         self.expire_capture(Instant::now());
         let Some(PendingPreview {
@@ -584,7 +595,9 @@ impl Shell {
                         store.queue_tab_preview(profile, tab, &url, &bytes);
                     }
                 }
-                self.home_frame_taken(tab, &bytes, scroll);
+                if !veiled {
+                    self.home_frame_taken(tab, &bytes, scroll);
+                }
                 self.tab_previews
                     .windows
                     .entry(window)

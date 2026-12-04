@@ -53,10 +53,8 @@
     box-shadow: var(--shadow-float);
     color: var(--color-text);
     pointer-events: auto;
-  }
 
-  /* The voice island stands in the same place while you speak. */
-  .island {
+    /* The voice island stands in the same place while you speak. */
     transition:
       opacity var(--motion-base) var(--ease-out),
       transform var(--motion-base) var(--ease-out);

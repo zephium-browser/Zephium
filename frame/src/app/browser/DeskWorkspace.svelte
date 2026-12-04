@@ -8,7 +8,7 @@
   import { loadWorkEnvironmentWorkspace } from "$features/work";
   import { loadHomeSearchGroups, type HomeSearchStage } from "$features/home";
   import type { DeskStage } from "$features/newtab";
-  import type { CanvasSearchGroup, Viewport } from "$shared/canvas";
+  import type { CanvasSearchGroup, DeskWork, Viewport } from "$shared/canvas";
   import LazyView from "$shared/ui/LazyView";
   import * as m from "$shared/i18n/messages";
 
@@ -64,6 +64,7 @@
   let focus = $state<(id: string) => void>();
   let camera = $state.raw<Viewport | null>(null);
   let agents = $state.raw<readonly CanvasSearchGroup[]>([]);
+  let work = $state.raw<DeskWork | null>(null);
   let leaving: Viewport | null = null;
   function rested(view: Viewport) {
     if (camera?.x !== view.x || camera.y !== view.y || camera.zoom !== view.zoom) camera = view;
@@ -84,8 +85,9 @@
       bottom={stage.foot}
       {camera}
       extra={agents}
+      {work}
     >
-      {#snippet children(groups, keyboard, firstSearch)}
+      {#snippet children(groups, keyboard, firstSearch, searchOpen)}
         {#if session}
           <LazyView
             loader={loadWorkEnvironmentWorkspace}
@@ -105,6 +107,7 @@
                 aiEnabled={preferences.value("ai.enabled") !== "false"}
                 agentEnabled={preferences.enabled("work")}
                 {groups}
+                {searchOpen}
                 {keyboard}
                 {firstSearch}
                 revealSearch={search.centre}
@@ -123,6 +126,7 @@
                 {oncanvasready}
                 onfocusstop={(next) => (focus = next)}
                 onagents={(next) => (agents = next)}
+                ondeskwork={(next) => (work = next)}
                 onnewtab={tabs.open}
               />{/snippet}
           </LazyView>

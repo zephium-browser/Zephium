@@ -762,14 +762,58 @@ test("a refused request says so for a moment, then the finished run's own senten
     } as ReturnType<typeof session.operations.latest>);
     const screen = await render(AgentLine, { session });
     await Promise.resolve();
-    expect(screen.container.textContent).toContain("not available right now");
+    expect(screen.container.textContent).toContain("The agent couldn’t start just now.");
     vi.advanceTimersByTime(6000);
     await Promise.resolve();
     expect(screen.container.textContent).toContain("Planned the trip around the window.");
-    expect(screen.container.textContent).not.toContain("not available right now");
+    expect(screen.container.textContent).not.toContain("couldn’t start just now");
     await screen.unmount();
     session.dispose();
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a request refused for want of a model says so in words, with Set up", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [] };
+  vi.spyOn(session.operations, "latest").mockReturnValue({
+    id: "first",
+    state: { kind: "refused", error: "unavailable" },
+  } as ReturnType<typeof session.operations.latest>);
+  native.command.mockClear();
+  const screen = await render(AgentLine, { session, modelMissing: true });
+  await expect.element(screen.getByText("No model is set up for the agent yet.")).toBeVisible();
+  expect(screen.container.textContent).not.toMatch(/not available|model or the browser/iu);
+  await screen.getByRole("button", { name: "Set up", exact: true }).click();
+  expect(native.command).toHaveBeenCalledWith("settings.ai");
+  await screen.unmount();
+  session.dispose();
+});
+
+test("a run that stopped because this computer's browser was not ready says what helps", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  const failed = agentRun("failed");
+  failed.steps = [
+    ...failed.steps!,
+    {
+      id: "page",
+      turn: 2,
+      kind: { kind: "finish", followups: [] },
+      status: "failed",
+      note: "The browser was not available",
+    },
+  ];
+  session.projection = { ...structuredClone(projection), executions: [failed] };
+  const screen = await render(AgentLine, { session });
+  await expect
+    .element(
+      screen.getByText("The agent’s browser wasn’t ready, so this stopped. Ask again in a moment."),
+    )
+    .toBeVisible();
+  expect(screen.container.textContent).not.toContain("The browser was not available");
+  await screen.unmount();
+  session.dispose();
 });

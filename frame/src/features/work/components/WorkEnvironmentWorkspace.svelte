@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, onMount, setContext, tick } from "svelte";
   import type { CanvasKeyboard } from "$shared/canvas/host";
-  import type { CanvasSearchGroup, Rect, Viewport } from "$shared/canvas";
+  import type { CanvasSearchGroup, DeskWork, Rect, Viewport } from "$shared/canvas";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import {
@@ -31,6 +31,7 @@
     WorkRuntimeProjection,
   } from "$shared/ipc/bindings";
   import { commands } from "$shared/ipc/bindings";
+  import { ModelsSession } from "$domain/ai";
   import { layout } from "$domain/layout";
   import { workPane, type WorkPaneRect, type WorkPaneTarget } from "$domain/work-pane";
   import { WorkHumanSession, type WorkHumanFailure } from "$domain/work-human";
@@ -168,6 +169,7 @@
     aiEnabled = true,
     agentEnabled = true,
     groups = [],
+    searchOpen = false,
     keyboard,
     firstSearch = null,
     revealSearch = null,
@@ -177,6 +179,7 @@
     oncomposer,
     onfocusstop,
     onagents,
+    ondeskwork,
     oncanvasready,
     onviewport,
     onviewrest,
@@ -199,6 +202,8 @@
     aiEnabled?: boolean;
     agentEnabled?: boolean;
     groups?: readonly CanvasSearchGroup[];
+    /** A search is drawn open: the desk lays it clear of the runs, so the runs leave it out. */
+    searchOpen?: boolean;
     keyboard?: CanvasKeyboard;
     firstSearch?: string | null;
     revealSearch?: { search: string; serial: number } | null;
@@ -210,6 +215,8 @@
     onfocusstop?: (focus: (id: string) => void) => void;
     /** The agents standing on this desk, as the desk around it counts them. */
     onagents?: (groups: readonly CanvasSearchGroup[]) => void;
+    /** Where this desk's agent work stands, so its searches stand clear of it. */
+    ondeskwork?: (work: DeskWork | null) => void;
     oncanvasready?: (enter: () => void) => void;
     onviewport?: (view: Viewport, local: boolean) => void;
     onviewrest?: (view: Viewport) => void;
@@ -279,6 +286,7 @@
     ) => void;
     center: (id: string) => void;
     focusCard: (id: string) => void;
+    centreRequest: (id: string) => void;
     settle: (id: string, span?: number, request?: string) => void;
     followAgent: () => boolean;
   }>();
@@ -872,6 +880,25 @@
   const loadVoice = () => import("./bar/VoiceView.svelte");
   const focusAgent = () => onenteragent?.();
   const inScope = () => !session.desk || session.observing;
+  /** The person's models, read while the agent may take a request here. */
+  let leadModels = $state.raw<ModelsSession | null>(null);
+  $effect(() => {
+    if (!aiEnabled || !agentEnabled) return;
+    const owner = new ModelsSession(session.profile);
+    leadModels = owner;
+    void owner.start();
+    return () => {
+      owner.dispose();
+      leadModels = null;
+    };
+  });
+  /** Native said no model can lead a run: the agent takes nothing until one is set up. */
+  const modelMissing = $derived(!!leadModels?.models && !leadModels.models.effective.lead);
+  const modelNeed = {
+    text: m.desk_agent_needs_model(),
+    action: m.work_fault_fix_set_up(),
+    act: () => void commands.runCommand("settings.ai"),
+  };
   const composer: DeskComposer = {
     get text() {
       return session.composer;
@@ -905,6 +932,9 @@
     },
     get voice() {
       return agentVoice;
+    },
+    get needs() {
+      return modelMissing ? modelNeed : null;
     },
     change: (text) => {
       if (inScope()) session.composer = text;
@@ -1422,6 +1452,22 @@
       ]),
     ),
   );
+  /**
+   * What of the desk's searches the runs keep clear of. A search drawn open
+   * is laid clear of the runs by the desk, so the runs leave it and its spine
+   * out; the two never chase each other down the canvas.
+   */
+  const OWN_SEARCH = "desk-search:e:";
+  /** How wide a run's column is counted when a new request looks for room, and the room it keeps. */
+  const RUN_COLUMN = 1600;
+  const RUN_ROOM = 64;
+  const runsAvoid = $derived.by(() => {
+    if (!searchOpen) return searchRects;
+    const laid = new Set(
+      groups.flatMap((group) => (group.id.startsWith(OWN_SEARCH) ? [] : [group.id])),
+    );
+    return Object.fromEntries(Object.entries(searchRects).filter(([id]) => !laid.has(id)));
+  });
   /** What the person placed and the canvas draws, as the runs must leave it: their cards and areas. */
   let ownRectsKey = "";
   let ownRectsLast: Record<string, CanvasPosition & { width: number; height: number }> = {};
@@ -1453,7 +1499,7 @@
   const stages = $derived(
     snapshot
       ? environmentStages(snapshot, projections, {
-          around: { ...ownRects, ...searchRects },
+          around: { ...ownRects, ...runsAvoid },
           ...(session.desk && ownView ? { deskPositions: ownView.positions } : {}),
           recorded: recordedPages,
           pictures: elementPictures(snapshot, context.media),
@@ -1472,6 +1518,33 @@
         })
       : [],
   );
+  /** The desk's agent work as its searches must stand clear of it. */
+  const deskWork = $derived.by((): DeskWork | null => {
+    if (!session.desk || !snapshot) return null;
+    const boxes = [
+      ...stages.map((stage) => stage.lane.box),
+      ...Object.values(ownRects),
+      ...agentGroups.map((group) => group.box),
+    ];
+    let at: number | null = null;
+    for (const stage of stages) {
+      const time = ulidTime(stage.executions[0] ?? stage.objective)?.getTime() ?? null;
+      if (time !== null && (at === null || time > at)) at = time;
+    }
+    const requests = snapshot.elements.filter(
+      (element) => element.reference.kind === "objective",
+    ).length;
+    return { boxes, requests, at };
+  });
+  let deskWorkKey = "";
+  $effect(() => {
+    const work = deskWork;
+    const key = JSON.stringify(work);
+    if (key === deskWorkKey) return;
+    deskWorkKey = key;
+    ondeskwork?.(work);
+  });
+  $effect(() => () => ondeskwork?.(null));
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   /** When each band's request was asked: its first run carries the time in its id. */
   const askedAt = $derived(
@@ -1538,6 +1611,21 @@
   // A run that ends while the person follows it shows them its result's top if it is out of view.
   let wasLive = new Set<string>();
   let sentFromDesk = $state<string | null>(null);
+  // A desk's first request can arrive with its canvas: it is centred all the same.
+  let broughtTo: { objective: string; canvas: object } | null = null;
+  $effect(() => {
+    const objective = sentFromDesk;
+    const canvas = canvasRef;
+    if (!session.desk || !objective || !canvas) return;
+    if (broughtTo?.objective === objective && broughtTo.canvas === canvas) return;
+    const card = snapshot?.elements.find(
+      (element) =>
+        element.reference.kind === "objective" && element.reference.objective === objective,
+    );
+    if (!card || !items.some((item) => item.id === card.id)) return;
+    broughtTo = { objective, canvas };
+    untrack(() => canvas.centreRequest(card.id));
+  });
   let liveDeskRun: string | undefined;
   $effect(() => {
     if (session.desk) {
@@ -2728,6 +2816,7 @@
   let blockSaveFailed = $state(false);
   async function send() {
     if (!aiEnabled || !agentEnabled) return m.desk_agent_refused_ai_off();
+    if (modelMissing) return null;
     const text = session.composer.trim();
     if (!text || busy || sending || !inScope()) return null;
     if (!snapshot) return m.desk_agent_refused_busy();
@@ -2760,6 +2849,24 @@
     } finally {
       sending = false;
     }
+  }
+  /**
+   * Where a new request stands on a desk: at the head of the desk's column,
+   * under everything already there. The maps fold to their cards as it lands,
+   * so it reads from the top, nothing under it.
+   */
+  function deskRequestSpot(size: { width: number; height: number }) {
+    const column = { x: 0, width: RUN_COLUMN };
+    const standing = [
+      ...stages.map((stage) => stage.lane.box),
+      ...Object.values(ownRects),
+      ...agentGroups.map((group) => group.box),
+      ...Object.entries(searchRects).flatMap(([id, rect]) =>
+        id.startsWith(OWN_SEARCH) ? [rect] : [],
+      ),
+    ].filter((rect) => rect.x < column.x + column.width && rect.x + rect.width > column.x);
+    const top = Math.max(0, ...standing.map((rect) => rect.y + rect.height + RUN_ROOM));
+    return { x: column.x + size.width / 2, y: Math.ceil(top / 8) * 8 + size.height / 2 };
   }
   async function createObjective(near: CanvasPosition | null): Promise<boolean> {
     if (!session.composer.trim() || objectivePending || busy || !inScope()) return false;
@@ -2804,7 +2911,9 @@
         );
         if (!attached && near && requestPlacement?.objective !== objectiveId) {
           const size = requestTextSize(submission.objective, false);
-          const spot = freeSpot(near, size, taken(null, false));
+          const spot = session.desk
+            ? deskRequestSpot(size)
+            : freeSpot(near, size, taken(null, false));
           requestPlacement = {
             objective: objectiveId,
             at: { ...size, x: spot.x - size.width / 2, y: spot.y - size.height / 2 },
@@ -3260,6 +3369,7 @@
           workNotes.dismiss();
         }}
         {writeup}
+        {modelMissing}
         docked
         bind:resting={lineResting}
         onshowanswer={showAnswer}

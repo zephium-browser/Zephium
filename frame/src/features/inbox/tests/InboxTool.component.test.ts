@@ -323,3 +323,44 @@ test("at the head of Tasks only what waits on you shows, and nothing while none 
   expect(document.querySelector(".inbox")?.textContent?.trim()).toBe("");
   expect(document.querySelector('[role="status"], [role="alert"]')).toBeNull();
 });
+
+test("a coding agent's question opens its session from Needs you", async () => {
+  const { agentSessions } = await import("$domain/agent-sessions");
+  const { agentScope, agentSession } = await import("$shared/testing/agent-sessions");
+  const uninstall = agentSessions.install(
+    {
+      subscribe: (_scope: unknown, receive: { sessions: (event: unknown) => void }) => {
+        receive.sessions({ space: agentScope.space, sessions: [agentSession] });
+        return () => {};
+      },
+    } as never,
+    () => agentScope,
+  );
+  const revealed: unknown[] = [];
+  const listen = (event: Event) => revealed.push((event as CustomEvent).detail);
+  window.addEventListener("zephium:control-reveal", listen);
+  try {
+    const source = {
+      kind: "agent" as const,
+      session: agentSession.session,
+      provider: { kind: "codex" as const, label: "Codex", acp_agent: null },
+    };
+    await mount([
+      item({ live: `agent:${agentSession.session}:r` }, { source, detail: "pnpm test" }),
+    ]);
+    await expect.element(page.getByRole("heading", { name: "Run the tests?" })).toBeVisible();
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    expect(revealed).toEqual([
+      { profile: agentScope.profile, space: agentScope.space, session: agentSession.session },
+    ]);
+  } finally {
+    window.removeEventListener("zephium:control-reveal", listen);
+    uninstall();
+  }
+});
+
+test("a question from a session that is not here offers no Open", async () => {
+  await mount([item({ live: "agent:gone:r" })]);
+  await expect.element(page.getByRole("heading", { name: "Run the tests?" })).toBeVisible();
+  expect(page.getByRole("button", { name: "Open", exact: true }).query()).toBeNull();
+});

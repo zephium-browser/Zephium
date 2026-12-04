@@ -9,7 +9,7 @@ import { MapHost } from "../lib/map/host.svelte";
 import { mapKeys } from "../lib/map/keys";
 import { mapKey } from "../lib/map/keyboard";
 import { mapLayout, restKey, type MapLaid } from "../lib/map/layout";
-import { MAP, PITCH } from "../lib/map/size";
+import { EXTENDS_TO, MAP, PITCH, READING_BAND, WIDE } from "../lib/map/size";
 import { layout } from "../lib/layout";
 import { Births, branchOf, gather } from "../lib/map/branches";
 
@@ -112,7 +112,7 @@ describe("map branches", () => {
 
 describe("map layout", () => {
   it("centres the branches on the trunk, each under its label", () => {
-    const laid = mapLayout(map(SHOPPING), BORN, NONE);
+    const laid = mapLayout(map(SHOPPING), BORN, NONE, { wide: false, tall: 600 });
     const top = Math.min(...laid.branches.map((one) => one.label.y));
     const bottom = Math.max(
       ...laid.pieces.map((piece) => piece.box.y + piece.box.height),
@@ -155,11 +155,49 @@ describe("map layout", () => {
   });
 
   it("fills a branch's columns two rows deep, the next column to the right", () => {
-    const search = map(many(7));
+    const search = map(SHOPPING);
     const laid = mapLayout(search, BORN, ALL(search));
-    const columns = laid.columns.filter((one) => one.kind === "items");
-    expect(columns.map((one) => one.stops.length)).toEqual([2, 2, 2, 1]);
-    expect(columns[1]!.box.x).toBe(columns[0]!.box.x + PITCH.row);
+    const reviews = laid.columns.filter((one) => one.kind === "items" && one.branch === 0);
+    expect(reviews.map((one) => one.stops.length)).toEqual([2, 1]);
+    expect(reviews[1]!.box.x).toBe(reviews[0]!.box.x + PITCH.row);
+    // A list of one kind has nothing below it, so it stands three deep.
+    const list = map(many(7));
+    const columns = mapLayout(list, BORN, ALL(list)).columns.filter((one) => one.kind === "items");
+    expect(columns.map((one) => one.stops.length)).toEqual([3, 3, 1]);
+  });
+
+  it("shows a dozen pages at 1280 by 803 and more on a wide window, the rest behind More", () => {
+    const kinds = [
+      { host: "www.nvidia.co.uk", title: "Drivers - Download NVIDIA Drivers" },
+      { host: "en.wikipedia.org", title: "Nvidia - Wikipedia" },
+      { host: "www.theverge.com", title: "Nvidia's new chips, tested", kind: "article" as const },
+      { host: "www.youtube.com", title: "Nvidia keynote in 12 minutes" },
+      { host: "www.reddit.com", title: "r/nvidia" },
+      { host: "finance.yahoo.com", title: "NVIDIA Corporation (NVDA)" },
+    ];
+    const list = [
+      dest("nvidia", 0, { title: "NVIDIA", host: "www.nvidia.com", official: true }),
+      ...Array.from({ length: 19 }, (_, n) =>
+        dest(`r${n}`, n + 1, {
+          ...kinds[n % kinds.length]!,
+          host: `${n}.${kinds[n % kinds.length]!.host}`,
+        }),
+      ),
+    ];
+    const search = { ...map(list), lead: "nvidia" };
+    const at = (width: number, height: number) =>
+      mapLayout(search, BORN, NONE, {
+        wide: width >= WIDE,
+        tall: Math.round((height - 144) / EXTENDS_TO / 40) * 40,
+      });
+    const laptop = at(1280, 803);
+    expect(destinationsOf(laptop).length).toBeGreaterThanOrEqual(12);
+    expect(laptop.rest?.count).toBe(list.length - destinationsOf(laptop).length);
+    const wide = at(1728, 1117);
+    expect(destinationsOf(wide).length).toBeGreaterThan(destinationsOf(laptop).length);
+    // Taller than its reading room, the map hangs from its root, which stays where reading put it.
+    expect(laptop.trunk).toBe(READING_BAND / 2);
+    expect(Math.min(...laptop.branches.map((one) => one.label.y))).toBe(0);
   });
 
   it("draws a small search as one short list on the trunk, without a fork", () => {

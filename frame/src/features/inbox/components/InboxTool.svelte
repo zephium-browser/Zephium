@@ -45,6 +45,9 @@
     }) => void;
   } = $props();
 
+  let coding = $state<typeof import("$domain/agent-sessions") | null>(null);
+  void import("$domain/agent-sessions").then((module) => (coding = module));
+
   const triage = untrack(
     () =>
       new InboxTriage(session, new LazyTaskWrites(profile), {
@@ -58,6 +61,12 @@
         },
         openSettings() {
           void surface.open("settings");
+        },
+        session: {
+          can: (id) => !!coding?.agentSessions.session(id),
+          open(id) {
+            if (coding?.openCodingSession(id) && !embedded) tools.close();
+          },
         },
         ...(onmaketasks
           ? {

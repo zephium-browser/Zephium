@@ -389,6 +389,7 @@
     return Object.create(base, {
       model: { value: undefined },
       lead: { value: undefined },
+      needs: { value: null },
       attach: { value: undefined },
       submit: {
         value: async () => {

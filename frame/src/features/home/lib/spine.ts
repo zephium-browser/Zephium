@@ -40,6 +40,10 @@ export type SpineView = View & {
   pinned?: (thing: DeskThing) => DeskPlacement | undefined;
   /** Maps their host stands folded: each draws as its chip, even in the open thread. */
   folded?: (search: string) => boolean;
+  /** Newer work stands elsewhere on the desk: no thread is drawn open, each folds to its card. */
+  settled?: boolean;
+  /** What else stands on the desk: the thread drawn open keeps below it, its spine with it. */
+  around?: readonly Box[];
 };
 
 export const trailStop = (thread: string) => `tr:${thread}`;
@@ -68,16 +72,17 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
   for (const day of days)
     for (const entry of day.entries) held.set(entry.id, { entry, day: day.key });
   const threads = view.threads.filter((thread) => thread.moments.some((one) => held.has(one.id)));
-  const open = view.overview
-    ? null
-    : (threads.find((thread) => thread.id === view.current) ?? threads.at(-1) ?? null);
+  const open =
+    view.overview || view.settled
+      ? null
+      : (threads.find((thread) => thread.id === view.current) ?? threads.at(-1) ?? null);
   const items: Item[] = [
     ...threads.map((thread) => ({ at: thread.created, thread })),
     ...[...held.values()].flatMap(({ entry, day }) =>
       entry.kind === "address" ? [{ at: startOf(day, entry.at), address: entry, day }] : [],
     ),
   ].sort((a, b) => a.at - b.at);
-  const drawn = view.overview || items.length > 1;
+  const drawn = view.overview || !!view.settled || items.length > 1;
   const taken: Box[] = [];
 
   function put(key: string, lane: Lane, delta: Point, extra: Partial<LaidLane> = {}) {
@@ -110,11 +115,21 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
     };
     return lanes[key];
   }
-  /** Down past anything placed by hand that the box would cover. */
-  const clear = (box: Box) => {
+  /** Down past anything placed by hand that the box would cover, and past other work with `above` to spare. */
+  const clear = (box: Box, above = 0) => {
+    const blocks = [
+      ...taken.map((other) => ({ other, room: 0 })),
+      ...(view.around ?? []).map((other) => ({ other, room: above })),
+    ].sort((a, b) => a.other.y - b.other.y);
     let y = box.y;
-    for (const other of [...taken].sort((a, b) => a.y - b.y))
-      if (overlaps({ ...box, y }, other)) y = snap(other.y + other.height + ROOM);
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const { other, room } of blocks)
+        if (overlaps({ ...box, y: y - room, height: box.height + room }, other)) {
+          y = snap(other.y + other.height + ROOM + room);
+          moved = true;
+        }
+    }
     return y;
   };
 
@@ -161,7 +176,7 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
         delta = { x: pinned.x - lane.nodes[0]!.box.x, y: pinned.y - lane.nodes[0]!.box.y };
       else if (index === 0 || right === -Infinity) {
         delta = { x: -box.x, y: -box.y };
-        delta.y = clear({ ...box, x: 0, y: 0 }) - box.y;
+        delta.y = clear({ ...box, x: 0, y: 0 }, drawn ? DROP + TRAIL.height : 0) - box.y;
       } else {
         const from = moment.from;
         source =
@@ -214,8 +229,13 @@ export function spine(days: readonly DeskDay[], view: SpineView): Laid {
       if (!pinned) right = Math.max(right, ...ends);
       // What the spine must stand clear of: every place drawn, not the lane's whole extent.
       for (const stop of lane.stops) drawnBoxes.push(moved(stop.rect, delta));
-      for (const node of lane.nodes)
-        if (node.kind !== "map" && node.kind !== "lines") drawnBoxes.push(moved(node.box, delta));
+      for (const node of lane.nodes) {
+        const at = moved(node.box, delta);
+        if (node.kind === "map") {
+          const { content } = node.laid;
+          drawnBoxes.push({ ...content, x: at.x + content.x, y: at.y + content.y });
+        } else if (node.kind !== "lines") drawnBoxes.push(at);
+      }
       if (lane.stops[0]) roots.push(lane.stops[0].id);
     }
   }

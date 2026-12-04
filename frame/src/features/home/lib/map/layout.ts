@@ -1,6 +1,6 @@
 import type { Destination, MapSearch } from "$domain/home";
 import { gather, type BranchKind } from "./branches";
-import { MAP, MIN_SHOWN, ONE_ROW, PITCH, REST, ROWS } from "./size";
+import { LIST_ROWS, MAP, MIN_SHOWN, ONE_ROW, PITCH, READING_BAND, REST, ROWS } from "./size";
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -173,7 +173,7 @@ export const restKey = (search: string) => `${search}/*rest`;
  */
 export type MapRoom = { wide: boolean; tall?: number };
 /** How a map is fitted to its room: how many pages, and which branches stand as tiles. */
-type Fit = { most: number; tiles: boolean };
+type Fit = { most: number; tiles: boolean; branches?: number };
 
 /**
  * What a map shows: the site it names, then its pages in rank order, a few
@@ -185,12 +185,18 @@ function shownOf(
   all: boolean,
   room: MapRoom = { wide: false },
   most: number = room.wide ? REST.wide.most : REST.narrow.most,
-) {
-  const gathered = gather(search.destinations, search.lead);
+  branches = Infinity,
+): { gathered: Shown[]; hidden: number } {
+  const gathered = joined(gather(search.destinations, search.lead), branches);
   if (all) return { gathered, hidden: 0 };
-  const each = room.wide ? REST.wide.each : REST.narrow.each;
   const kinds = new Map<string, BranchKind>();
   for (const { kind, members } of gathered) for (const one of members) kinds.set(one.id, kind);
+  const deep = gathered.some((one) => one.deep);
+  // A few of each kind keep a mixed map varied; a map of one kind, or the pages
+  // later branches joined, show as many as fit.
+  const mixed = room.wide ? REST.wide.each : REST.narrow.each;
+  const eachOf = (kind: BranchKind) =>
+    gathered.length > 1 && !(deep && kind === "pages") ? mixed : most;
   const count = new Map<BranchKind, number>();
   const kept = new Set<string>(search.lead ? [search.lead] : []);
   let hidden = 0;
@@ -198,7 +204,7 @@ function shownOf(
     if (one.id === search.lead) continue;
     const kind = kinds.get(one.id) ?? "pages";
     const held = count.get(kind) ?? 0;
-    if (kept.size - (search.lead ? 1 : 0) >= most || held >= each) {
+    if (kept.size - (search.lead ? 1 : 0) >= most || held >= eachOf(kind)) {
       hidden += 1;
       continue;
     }
@@ -207,10 +213,25 @@ function shownOf(
   }
   return {
     gathered: gathered
-      .map(({ kind, members }) => ({ kind, members: members.filter((one) => kept.has(one.id)) }))
+      .map((one) => ({ ...one, members: one.members.filter((member) => kept.has(member.id)) }))
       .filter(({ members }) => members.length),
     hidden,
   };
+}
+
+/** A branch as the map shows it; `deep` when later branches joined it as More pages. */
+type Shown = { kind: BranchKind; members: Destination[]; deep?: boolean };
+
+/**
+ * Past `limit` branches, the later ones join one More pages branch at the
+ * foot, in rank order and three deep, so the map grows across, not down.
+ */
+function joined(gathered: readonly Shown[], limit: number): Shown[] {
+  if (gathered.length <= limit) return [...gathered];
+  const kept = gathered.filter((one) => one.kind !== "pages").slice(0, Math.max(1, limit - 1));
+  const rest = gathered.filter((one) => !kept.includes(one));
+  const members = rest.flatMap((one) => one.members).sort((a, b) => a.rank - b.rank);
+  return [...kept, { kind: "pages", members, deep: true }];
 }
 
 /**
@@ -233,18 +254,30 @@ export function mapLayout(
   const most: number = room.wide ? REST.wide.most : REST.narrow.most;
   let laid = layOnce(search, birth, expanded, room, { most, tiles: true });
   if (all || !room.tall) return laid;
-  // Too tall to read at rest: later branches lose their tiles, then the last pages wait behind More.
-  for (const fit of [{ most, tiles: false }, ...fits(most)]) {
+  // Too tall to read at rest: later branches lose their tiles, then join More
+  // pages, then the last pages wait behind More.
+  const branches = gather(search.destinations, search.lead).length;
+  const joins = Array.from({ length: Math.max(0, branches - JOINED) }, (_, n) => ({
+    most,
+    tiles: false,
+    branches: branches - n - 1,
+  }));
+  const least = Math.min(branches, JOINED);
+  for (const fit of [{ most, tiles: false }, ...joins, ...fits(most, least)]) {
     if (laid.content.height <= room.tall) break;
     laid = layOnce(search, birth, expanded, room, fit);
   }
   return laid;
 }
 
-const fits = (most: number): Fit[] =>
+/** The fewest branches a map keeps before its pages wait behind More. */
+const JOINED = 3;
+
+const fits = (most: number, branches: number): Fit[] =>
   Array.from({ length: Math.max(0, most - MIN_SHOWN) }, (_, n) => ({
     most: most - n - 1,
     tiles: false,
+    branches,
   }));
 
 function layOnce(
@@ -257,7 +290,13 @@ function layOnce(
   const id = search.id;
   const head = `s:${id}`;
   const rootHeight = search.state === "failed" ? MAP.root.failed : MAP.root.minHeight;
-  const { gathered, hidden } = shownOf(search, expanded.has(restKey(id)), room, fit.most);
+  const { gathered, hidden } = shownOf(
+    search,
+    expanded.has(restKey(id)),
+    room,
+    fit.most,
+    fit.branches,
+  );
   if (!gathered.length && needsPerson(search)) {
     const trunk = Math.max(birth.trunk, MAP.well.height / 2);
     const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
@@ -303,7 +342,7 @@ function layOnce(
   const start = MAP.root.width + MAP.trunk + (only ? 0 : MAP.arm);
 
   // Each branch is laid out around its own cable first, then the branches are stacked.
-  const drawn = gathered.map(({ kind, members }, branch) => {
+  const drawn = gathered.map(({ kind, members, deep }, branch) => {
     const lead = members.find((one) => one.id === search.lead);
     // The branch's lead is its best destination with a real picture, among its first few.
     const pictured = lead
@@ -319,7 +358,8 @@ function layOnce(
       ? [{ members: [first], form: lead ? "lead" : "tile" }]
       : [];
     const tall = !!first || others.length > ONE_ROW;
-    const per = tall ? ROWS : 1;
+    // A list of one kind stands deeper, a block rather than a strip off the window's edge.
+    const per = !tall ? 1 : gathered.length === 1 || deep ? LIST_ROWS : ROWS;
     for (let n = 0; n < others.length; n += per)
       columns.push({ members: others.slice(n, n + per), form: "row" });
     for (const column of columns) {
@@ -448,10 +488,11 @@ function layOnce(
     drawn.reduce((sum, one) => sum + MAP.label + one.above + one.below, 0) +
     (drawn.length - 1) * MAP.branchGap +
     restBand;
-  // One branch runs on the trunk itself; several are centred round it.
+  // One branch runs on the trunk itself; several are centred round it, and a
+  // map taller than its reading room hangs from a root that stays where it was.
   const trunk = only
     ? Math.max(birth.trunk, MAP.label + drawn[0]!.above, rootHeight / 2)
-    : Math.max(birth.trunk, stack / 2, rootHeight / 2);
+    : Math.max(birth.trunk, Math.min(stack / 2, READING_BAND / 2), rootHeight / 2);
   const root = { x: 0, y: trunk - rootHeight / 2, width: MAP.root.width, height: rootHeight };
   const fork = MAP.root.width + MAP.trunk;
   const pieces: MapPiece[] = [];
@@ -460,7 +501,7 @@ function layOnce(
   const paths: { id: string; d: string }[] = [
     { id: "trunk", d: `M${MAP.root.width} ${trunk}H${only ? drawn[0]!.spineEnd : fork}` },
   ];
-  let top = only ? trunk - drawn[0]!.above - MAP.label : trunk - stack / 2;
+  let top = only ? trunk - drawn[0]!.above - MAP.label : Math.max(0, trunk - stack / 2);
   drawn.forEach((one, n) => {
     const level = top + MAP.label + one.above;
     const shift = (box: Box): Box => ({ ...box, y: box.y + level });

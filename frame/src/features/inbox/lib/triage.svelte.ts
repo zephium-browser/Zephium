@@ -51,6 +51,8 @@ export type InboxPlaces = {
   openSettings: () => void;
   /** "Make these tasks" from a result; without it the result's task opens. */
   makeTasks?: (item: InboxItem) => void;
+  /** A coding agent's session, opened full size where it works, while it stands here. */
+  session?: { can: (session: string) => boolean; open: (session: string) => void };
 };
 
 /** What the Inbox says about one item, in place, until the item changes or leaves. */
@@ -86,7 +88,7 @@ type Held = {
 };
 
 /** GitHub's own page for an item, built only from validated parts of a fixed origin. */
-export function githubPage(item: InboxItem): string | null {
+function githubPage(item: InboxItem): string | null {
   const reason = item.reason;
   if (reason?.kind !== "github_state") return null;
   const { owner, repo, kind, number } = reason.item;
@@ -286,11 +288,22 @@ export class InboxTriage {
     this.open(item);
   }
 
-  /** Open: the item's GitHub page, else its task. */
+  /** Whether Open has somewhere to go: a GitHub page, a task, or a coding agent's session. */
+  openable(item: InboxItem) {
+    return (
+      !!item.task ||
+      (item.source.kind === "github" && !!githubPage(item)) ||
+      (item.source.kind === "agent" && !!this.places.session?.can(item.source.session))
+    );
+  }
+
+  /** Open: the item's GitHub page, else its task, else the coding session that asks. */
   open(item: InboxItem) {
     const page = item.source.kind === "github" ? githubPage(item) : null;
     if (page) this.places.openPage(page);
     else if (item.task) this.places.openTask(item.task);
+    else if (item.source.kind === "agent" && this.places.session?.can(item.source.session))
+      this.places.session.open(item.source.session);
   }
 
   // Holding for Undo

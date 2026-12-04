@@ -7,6 +7,7 @@
   import { Cancel01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import IconButton from "$shared/ui/IconButton";
+  import Button from "$shared/ui/Button";
   import AgentMark from "$shared/ui/AgentMark";
   import ResultList from "./ResultList.svelte";
   import EngineMenu from "./EngineMenu.svelte";
@@ -128,9 +129,11 @@
       owner.dictate();
     }
   });
+  /** What the agent needs first: said in place, and Enter starts nothing until it is there. */
+  let needs = $derived(asking ? (composer?.needs ?? null) : null);
   async function send() {
     const to = composer;
-    if (!to || sending || to.busy || !to.text.trim()) return;
+    if (!to || sending || to.busy || !to.text.trim() || to.needs) return;
     sending = true;
     refusal = null;
     try {
@@ -621,7 +624,13 @@
       </div>
     </div>
   {/if}
-  {#if note || (asking && refusal)}
+  {#if needs && !note}
+    <p class="refusal needs" role="status">
+      <span>{needs.text}</span><Button size="compact" variant="secondary" onclick={needs.act}
+        >{needs.action}</Button
+      >
+    </p>
+  {:else if note || (asking && refusal)}
     <p class="refusal" role="status">{note ?? refusal}</p>
   {:else if below && !visible && !active && !asking}
     <div class="below">{@render below()}</div>
@@ -881,6 +890,15 @@
     color: var(--color-label-secondary);
     font-size: var(--text-label);
     line-height: 17px;
+  }
+
+  .refusal.needs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-block: 5px;
+    padding-inline-end: 6px;
   }
 
   .clear {

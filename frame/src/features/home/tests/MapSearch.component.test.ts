@@ -171,7 +171,16 @@ test("the card waits for the pointer to rest, then follows it across", async () 
 });
 
 test("More shows every result and goes to the first it showed", async () => {
-  await mount([settled()]);
+  // Past the dozen a map shows at rest, the rest wait behind More.
+  const extra = Array.from({ length: 10 }, (_, n) =>
+    dest(`tide${n}`, TIDES.length + n, {
+      title: `Tide tables for harbour ${n + 1}`,
+      site: `Harbour ${n + 1}`,
+      host: `harbour${n + 1}.org`,
+    }),
+  );
+  const list = [...TIDES, ...extra];
+  await mount([settled({ list })]);
   const more = document.querySelector<HTMLElement>(".more")!;
   expect(more.textContent).toMatch(/^\d+ more results?$/u);
   const shown = (stop: string | null) => !!stop && stop.startsWith("d:");
@@ -181,7 +190,7 @@ test("More shows every result and goes to the first it showed", async () => {
       .filter(shown),
   );
   more.click();
-  await expect.poll(() => document.querySelectorAll(".destination").length).toBe(TIDES.length);
+  await expect.poll(() => document.querySelectorAll(".destination").length).toBe(list.length);
   expect(document.querySelector(".more")).toBeNull();
   const focused = () =>
     document.activeElement?.closest("[data-canvas-stop]")?.getAttribute("data-canvas-stop") ?? null;

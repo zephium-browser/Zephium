@@ -32,7 +32,7 @@
     type InboxOption,
     type Row,
   } from "../lib/model";
-  import { githubPage, type CaptureMenu, type InboxTriage } from "../lib/triage.svelte";
+  import type { CaptureMenu, InboxTriage } from "../lib/triage.svelte";
   import {
     ago,
     answerLabel,
@@ -73,7 +73,7 @@
   let selected = $derived(triage.selected.has(key));
   let rec = $derived(recommended(item));
   let lead = $derived(leadOption(item));
-  let openable = $derived(!!item.task || (item.source.kind === "github" && !!githubPage(item)));
+  let openable = $derived(triage.openable(item));
   let at = $derived(Number(item.created_at));
   let when = $derived(Number.isFinite(at) && at > 0 ? ago(at, now) : "");
   let ask = $derived(controlAsk(item));
