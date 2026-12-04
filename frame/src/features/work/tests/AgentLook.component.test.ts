@@ -29,7 +29,7 @@ async function projection(name: string): Promise<WorkRuntimeProjection | null> {
   return response.ok ? ((await response.json()) as WorkRuntimeProjection) : null;
 }
 
-const NAMES = ["trip", "s1", "s2", "s3", "s4", "s5", "s6"];
+const NAMES = ["rtx", "ideal", "trip", "s1", "s2", "s3", "s4", "s5", "s6"];
 const STAGES = ["done", "live", "thinking"] as const;
 
 test.each(

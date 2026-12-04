@@ -7,6 +7,7 @@ import type {
 } from "$shared/ipc/bindings";
 import { filledSheet, onCanvas, pickName, ownedView } from "../lib/board/objects";
 import { resultChanges } from "../lib/board/result-changes";
+import { revisedCell } from "$features/objects";
 import type { SheetView } from "../lib/board/types";
 import { artifactEvidence } from "../lib/project-work";
 import { environmentStages } from "../lib/project-environment-board";
@@ -422,4 +423,104 @@ test("a new pricing category is marked when the existing series is extended", ()
     addedSections: ["YouTrack"],
     updated: "Updated · +1 section (YouTrack)",
   });
+});
+
+test("a research part that read pages past a bot check stands done and never asks the person", () => {
+  const { scene, objectives } = leadRun();
+  const run = objectives.get("objective")!.executions[0]!;
+  run.parts = [
+    {
+      id: "specs",
+      title: "Specs",
+      helper: "research",
+      goal: "",
+      state: "failed",
+      need: { kind: "check", host: "techpowerup.com" },
+    },
+  ];
+  run.steps = [
+    {
+      id: "r1",
+      turn: 1,
+      part: "specs",
+      kind: { kind: "read", url: "https://www.nvidia.com/rtx-5090/" },
+      status: "succeeded",
+    },
+  ] as WorkExecutionFact["steps"];
+  const [part] = environmentStages(scene, objectives)[0]!.parts;
+  expect(part).toMatchObject({ state: "done" });
+  expect(part).not.toHaveProperty("need");
+});
+
+test("a sheet that only repeats another sheet's rows is folded into it", () => {
+  const { scene, objectives } = leadRun();
+  const run = objectives.get("objective")!.executions[0]!;
+  const columns = [
+    { label: "Card", kind: "entity" as const },
+    { label: "Memory", kind: "text" as const },
+    { label: "Price", kind: "text" as const },
+  ];
+  run.artifacts = [
+    object(
+      "fit",
+      {
+        kind: "sheet",
+        columns,
+        rows: [
+          { cells: ["RTX 5090", "32 GB", "$1,999"] },
+          { cells: ["RTX 4090", "24 GB", "$1,599"] },
+        ],
+      },
+      { title: "GPU fit" },
+    ),
+    object(
+      "verified",
+      {
+        kind: "sheet",
+        columns: columns.slice(0, 2),
+        rows: [{ cells: ["RTX 5090", "32 GB"] }, { cells: ["RTX 4090", "24 GB"] }],
+      },
+      { title: "GPU comparison: verified specs" },
+    ),
+  ];
+  const ids = ["fit", "verified"].map((id) => ({
+    id: `${id}-card`,
+    area: null,
+    reference: {
+      kind: "artifact" as const,
+      objective: "objective",
+      execution: "execution",
+      artifact: id,
+    },
+  }));
+  const stage = environmentStages(
+    { ...scene, elements: [snapshot.elements[0]!, ...ids] },
+    objectives,
+  )[0]!;
+  const sheets = stage.objects.filter((entry) => entry.view.kind === "sheet");
+  expect(sheets.map((entry) => entry.view.title)).toEqual(["GPU fit"]);
+});
+
+test("a revision inside a running request marks the values it filled, never silently", () => {
+  const { scene, objectives } = leadRun();
+  const run = objectives.get("objective")!.executions[0]!;
+  run.status = "running";
+  const sheet = (price: string): Data => ({
+    kind: "sheet",
+    columns: [
+      { label: "Card", kind: "entity" },
+      { label: "Memory", kind: "text" },
+      { label: "Price", kind: "text" },
+    ],
+    rows: [{ cells: ["RTX 5090", "32 GB", price] }, { cells: ["RTX 4090", "24 GB", "$1,599"] }],
+  });
+  run.artifacts = [
+    object("homes", sheet("")),
+    object("filled", sheet("$1,999"), { revises: "homes" }),
+  ];
+  const view = environmentStages(scene, objectives)[0]!.objects.find(
+    (o) => o.id === "homes-card",
+  )!.view;
+  expect(view).toMatchObject({ revisedCells: [revisedCell("RTX 5090", "Price")] });
+  expect(view.updated).toContain("1 value revised");
 });

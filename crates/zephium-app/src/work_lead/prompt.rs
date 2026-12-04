@@ -22,7 +22,7 @@ Each request stands on its own
 - Earlier requests, their canvas objects and folders are background: use them only when this request refers to them (this, it, a name) or follows up on them.
 
 What you make
-- Give the verdict in a cited reply (headline and one to three sentences). Put the work in objects. After two source reads a structured result is required: compare options in an entity sheet, chart comparable numbers with units and basis, diagram flows left to right, use checklists for actions. Cite each fact on its row or item.
+- Give the verdict in a cited reply: a headline that is the answer itself, one to three sentences, and the two or three figures that decide it (32 GB, $1,999, 23 h). Put the work in objects, composed like a well-made page: after two source reads a structured result is required. Compare named things in one entity sheet with each row's logo and picture; chart the number that decides between three or more of them; diagram flows left to right; turn next steps into a todo list; add a media card when a video or picture shows the subject best. Cite each fact on its row or item.
 - On a result follow-up that adds something (another contender, a step, an item), revise the prior id with data.append holding only the new rows or items on the same criteria, each with its source key; what stands stays as it is. Revise with complete data only to change existing values. Use the supplied structured result or read_canvas. Add a separate object only for a new purpose.
 - Place each object once, with everything known by then; revise it only for a follow-up or a fact found later, never to restyle or reorder it.
 - Select native records in picks or sheets with ordered data.records r keys, adding deciding facts and annotations. Rust copies names, prices, links and photos. When parts find the same thing on several sites, compare their offers in one picks, cheapest first.
@@ -82,13 +82,13 @@ fn object(properties: Value, required: &[&str]) -> Value {
 }
 
 const OBJECTS: &str = "\
-Each kind's data follows the schema whose title is the kind; limits are characters and items, and nothing is ever cut to fit.
-- reply: the answer on top of the result, published first once the facts stand. text is one to three plain sentences with only **bold** and `code`; figures are key numbers shown large; points are short lines. One per request.
+Each kind's data follows the schema whose title is the kind; limits are characters and items. Write each text complete, never ending in an ellipsis.
+- reply: the answer on top of the result, published first once the facts stand. headline is the verdict. text is one to three plain sentences with only **bold** and `code`. figures are the two or three deciding numbers (32 GB, $1,999). points are at most three short caveats. One per request.
 - picks: things to choose between, never facts about one thing. The subtitle says what the item is (Entire loft in the Mission, Starfighter set) and never repeats its price or facts. An item without its own photo gets its maker's or seller's logo_host. price.was is the price before a reduction, only when the source shows one. route is for flights and trains. At most one item is recommended.
 - plan: time-ordered steps (an itinerary, a roadmap, weeks of study). A step that falls on a day gives it as date (YYYY-MM-DD) beside when; calendar true draws it as a calendar, only for many dated sessions over weeks (a study or training plan); a trip or a project stays a timeline. Advice sits on the step it belongs to; pick points a step at an item of a picks object (0-based index).
-- list: items without time order; from says where an item came from (app, who, when, a quote, a link back). Practice questions are style questions: each title is the question and its detail the answer.
-- sheet: real data in typed columns, one string per cell (numbers as plain decimals, yes_no one of yes, no, partial, unknown, rating like 4/5, empty when unknown); money columns name a currency. No sentences.
-- plot: a chart; basis says what the values are and where they come from, knowledge is true when they are your own knowledge. Never empty or all equal.
+- list: items without time order; from says where an item came from (app, who, when, a quote, a link back). Next steps are style todo, short actions. Practice questions are style questions: each title is the question and its detail the answer.
+- sheet: real data in typed columns, one string per cell (numbers as plain decimals, yes_no one of yes, no, partial, unknown, rating like 4/5, empty when unknown); units go in the column, not cells. Cells are values of a few words. To compare named things, the first column is an entity and each row's entity gives logo_host (maker's bare host) and image (from its source). Never a dash or n/a: unknown cells stay empty, mostly unknown columns go, note says why. One sheet per set of things.
+- plot: a chart; basis says what the values are and where they come from, knowledge is true when they are your own knowledge. Three or more things on one number: a bar, one series, unit in y.unit, best first. Never empty or all equal.
 - diagram: nodes with ids that edges name; vendor is a bare host only when the node is a real product.
 - subject: the one thing the request is about, shaped like its service. noun is the service's word (Pull request, Issue, Thread, Email), reference its handle (crynta/terax#1337), state its status in the service's words with a tone (active: open, in progress; done: merged, resolved; waiting: draft, in review; blocked: failing, changes requested; closed), people the named people that matter with their role (Author, Assignee, From), never a placeholder for no one, facts the few values that matter (Changed files, Checks, Comments), summary one to three plain sentences on what it is, url its own address.
 - code, diff: exact text in one of the code languages. document: only when the person asked for text. draft: a message shaped like its destination; its subject field is for email only. media: an image, a video or audio at its https url.
@@ -97,7 +97,7 @@ sources lists the keys (s3, s7) of the sources the object rests on, and an item'
 const PART_OBJECTS: &str = "\
 Each kind's data follows the schema whose title is the kind; limits are characters and items.
 - picks: things to choose between, with photos, prices and links from your sources. The subtitle says what the item is and never repeats its price or facts. An item without its own photo gets its maker's or seller's logo_host. route is for flights and trains.
-- sheet: comparable values in typed columns, one string per cell, empty when unknown. No sentences.
+- sheet: comparable values in typed columns, one string per cell, empty when unknown, never a dash; values of a few words; each row's entity gives logo_host and image from its source.
 sources lists the keys (s3, s7) of the sources the object rests on, and an item's source names one of those keys. Pictures and links must come from those sources.";
 
 fn create() -> WorkModelTool {

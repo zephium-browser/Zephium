@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { WorkExecutionFact } from "$shared/ipc/bindings";
 import { runSources } from "../lib/run/sources";
+import { runLight } from "../lib/run/light";
 import { RUN, placeRun } from "../lib/run/layout";
 import { PART, partSize, stackSize } from "../lib/run/part-size";
 import { projection } from "./environment-fixtures";
@@ -90,4 +91,47 @@ test("a run's Sources stand under its result, and the result waits past a gutter
   expect(sources.x).toBe(place.corner.x);
   expect(sources.y).toBeGreaterThanOrEqual(place.rects["head"]!.y + 120 + RUN.sources);
   expect(place.extent).toBe(sources.y + sources.height);
+});
+
+test("a folded run keeps its request, its newest headline, one picture and its source count", () => {
+  const base = structuredClone(projection.executions[0]!.artifacts[0]!);
+  const reply = (id: string, headline: string) => ({
+    ...base,
+    id,
+    data: { kind: "reply" as const, headline, text: "Text.", figures: [], points: [] },
+  });
+  const execution = run({
+    status: "completed",
+    spec: { ...projection.executions[0]!.spec, request: "Compare the RTX 5090 for local AI" },
+    steps: [
+      {
+        id: "r1",
+        turn: 1,
+        kind: { kind: "read", url: "https://www.nvidia.com/rtx-5090/" },
+        status: "succeeded",
+        local: { page_title: "RTX 5090" },
+      },
+    ] as WorkExecutionFact["steps"],
+    artifacts: [reply("a1", "The 4090 fits"), reply("a2", "The 5090 fits 32B models")],
+  });
+  const pages = [
+    {
+      execution: execution.id,
+      attempt: "at1",
+      step: "r1",
+      url: "https://www.nvidia.com/rtx-5090/",
+      live: false,
+      frame: { generation: 2, width: 1280, height: 800 },
+    },
+  ];
+  const light = runLight(execution, pages);
+  expect(light).toMatchObject({
+    request: "Compare the RTX 5090 for local AI",
+    headline: "The 5090 fits 32B models",
+    sources: 1,
+    settled: true,
+  });
+  expect(light.picture).toContain("frame/at1/r1/2");
+  // While nothing is answered, the fold says only what was asked.
+  expect(runLight(run({ status: "running" })).headline).toBeNull();
 });

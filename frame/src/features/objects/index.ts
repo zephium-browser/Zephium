@@ -18,6 +18,7 @@ export { youtubeId, youtubeThumbnail } from "./lib/media";
 export { vendorHost } from "./lib/vendors";
 export { versus } from "./lib/versus";
 export { sheetWidth } from "./lib/sheet-fit";
+export { revisedCell } from "./lib/sheet";
 export { calendarHeight, calendarRowsFor, calendarWidth } from "./lib/plan-calendar";
 export { unrepeated } from "./lib/text";
 export { measure } from "./lib/diagram-text";

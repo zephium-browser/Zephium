@@ -202,6 +202,9 @@ const callRow = (step: Step) =>
   step.kind.kind === "confirm" ||
   ((step.kind.kind === "call" || step.kind.kind === "read") && !!step.note);
 
+const checkWall = (need: WorkPartNeedV1) =>
+  need.kind === "check" || (need.kind === "retry" && need.reason === "blocked_by_check");
+
 /**
  * A lead run's parts as its facts name them: each with the pages, sources
  * or files and commands of the steps that carry its id.
@@ -223,10 +226,24 @@ function factParts(
         group.steps.some((step) => ids.has(step.id)),
       );
       const unread = unreadPages(run).filter((page) => ids.has(page.key.split(":").at(-1)!));
-      const state =
-        !going && ["planned", "running", "waiting"].includes(fact.state) ? "stopped" : fact.state;
       const host = fact.service?.host ? registrableSite(fact.service.host) : undefined;
       const committed = steps.some(effected);
+      const sources =
+        fact.helper === "research"
+          ? runSources([{ ...run, steps, artifacts: [] }]).rows.flatMap((row) =>
+              row.url ? [{ key: row.key, url: row.url, where: row.host, title: row.title }] : [],
+            )
+          : [];
+      // A bot check on a page nobody asked for is skipped, never handed to the person:
+      // a part that still read something stands done.
+      const walled = !fact.service && !!fact.need && checkWall(fact.need);
+      const found = pages.length > 0 || sources.length > 0;
+      const state =
+        !going && ["planned", "running", "waiting"].includes(fact.state)
+          ? "stopped"
+          : walled && found && fact.state === "failed"
+            ? "done"
+            : fact.state;
       const part: RunPart = {
         id: `part:${card}:${fact.id}`,
         key: fact.id,
@@ -236,12 +253,7 @@ function factParts(
         state,
         pages,
         unread,
-        sources:
-          fact.helper === "research"
-            ? runSources([{ ...run, steps, artifacts: [] }]).rows.flatMap((row) =>
-                row.url ? [{ key: row.key, url: row.url, where: row.host, title: row.title }] : [],
-              )
-            : [],
+        sources,
         order: parts.length,
         ...firstTurn(steps),
         ...times(fact),
@@ -251,6 +263,7 @@ function factParts(
         // A part that ended short offers its remedy at once, even while the run goes on;
         // never a retry once an approved send or purchase may have happened.
         ...(fact.need &&
+        !walled &&
         (!going || ENDED.includes(state)) &&
         !(committed && fact.need.kind === "retry")
           ? { need: fact.need }

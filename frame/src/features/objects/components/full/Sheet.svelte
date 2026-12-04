@@ -17,6 +17,7 @@
     numeric,
     pickOf,
     rating,
+    revisedCell,
     yesNo,
   } from "../../lib/sheet";
   import { versus } from "../../lib/versus";
@@ -110,7 +111,22 @@
     ].filter((entry): entry is string => !!entry);
     return candidates.find((entry) => hasMark(entry)) ?? candidates[0] ?? null;
   }
+  const revised = (index: number, at: number) =>
+    !!object.revisedCells?.includes(
+      revisedCell(object.rows[index]?.cells[0] ?? "", object.columns[at]?.label ?? ""),
+    );
   const limit = $derived(centre ? object.rows.length : shown);
+  /** A dash stands in some shown cell: the sheet says once what it means, unless its note does. */
+  const gaps = $derived(
+    !object.note &&
+      object.rows
+        .slice(0, facing ? undefined : limit)
+        .some((row) =>
+          (facing ? said : kept).some(
+            (at) => object.columns[at]?.kind !== "yes_no" && !(row.cells[at] ?? "").trim(),
+          ),
+        ),
+  );
   /** Where the columns run on past the sheet's edge, each side. */
   let more = $state({ before: false, after: false });
   let table = $state<HTMLElement>();
@@ -224,14 +240,17 @@
           {#each object.rows as _, index (index)}<span
               class="value"
               class:added={object.addedRows?.includes(object.rows[index]?.cells[0] ?? "") ||
-                object.addedColumns?.includes(column.label)}
+                object.addedColumns?.includes(column.label) ||
+                revised(index, at)}
               class:pick={pick === index}
               class:centred={column.kind === "yes_no" || column.kind === "rating"}
               role="cell">{@render value(index, at)}</span
             >{/each}
         </div>{/each}
     </div>
-    {#if object.note}<footer><p class="note">{object.note}</p></footer>{/if}
+    {#if object.note || gaps}<footer>
+        <p class="note">{object.note || m.work_sheet_unknown_note()}</p>
+      </footer>{/if}
   </section>
 {:else}
   <section class="sheet" class:centre aria-label={object.title} bind:clientWidth={width}>
@@ -262,15 +281,17 @@
           {@render citation(Number(row.key))}
         {/snippet}
         {#snippet cell(row, column)}
-          {#if object.addedRows?.includes(row.label) || object.addedColumns?.includes(object.columns[Number(column.key)]!.label)}
+          {#if object.addedRows?.includes(row.label) || object.addedColumns?.includes(object.columns[Number(column.key)]!.label) || revised(Number(row.key), Number(column.key))}
             <span class="added">{@render value(Number(row.key), Number(column.key))}</span>
           {:else}{@render value(Number(row.key), Number(column.key))}{/if}
         {/snippet}
       </DataTable>
     </div>
-    {#if object.rows.length > limit || object.note || (hidden > 0 && !centre)}
+    {#if object.rows.length > limit || object.note || gaps || (hidden > 0 && !centre)}
       <footer>
-        {#if object.note}<p class="note">{object.note}</p>{/if}
+        {#if object.note || gaps}<p class="note">
+            {object.note || m.work_sheet_unknown_note()}
+          </p>{/if}
         <span class="more">
           {#if hidden > 0 && !centre}<button
               type="button"

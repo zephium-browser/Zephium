@@ -88,3 +88,6 @@ export function pickOf(sheet: Pick<SheetView, "columns" | "rows">): number | nul
   if (!top || counts.filter((count) => count === top).length > 1) return null;
   return counts.indexOf(top);
 }
+
+/** The key a revised cell is known by: its row's name and its column's label. */
+export const revisedCell = (row: string, column: string) => `${row}\u0000${column}`;

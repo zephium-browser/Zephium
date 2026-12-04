@@ -247,19 +247,34 @@ function leadEntries(
     while (parent?.execution.id === newest.execution.id && parent.artifact.revises)
       parent = all.get(parent.artifact.revises);
     if (parent?.execution.id === newest.execution.id) parent = undefined;
+    // While the run is still at work, a revision of what the person already
+    // sees is marked against the version they saw, so nothing changes unseen.
+    const draft =
+      !parent && newest.artifact.revises && !SETTLED.has(newest.execution.status)
+        ? all.get(newest.artifact.revises)
+        : undefined;
     const at = parent ? ulidTime(newest.execution.id) : null;
+    const before = parent ?? draft;
     entries.push({
       element: element.id,
       artifact: newest.artifact,
       execution: newest.execution,
       previous:
-        parent?.execution.user_artifacts?.find((edit) => edit.artifact === parent.artifact.id)
-          ?.edited_data ?? parent?.artifact.data,
+        before?.execution.user_artifacts?.find((edit) => edit.artifact === before.artifact.id)
+          ?.edited_data ?? before?.artifact.data,
       ...(at ? { updated: m.work_object_updated({ time: clock.format(at) }) } : {}),
     });
   }
   return { entries, revised };
 }
+
+const SETTLED = new Set<WorkExecutionFact["status"]>([
+  "completed",
+  "needs_review",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
 
 type InputFact = NonNullable<WorkExecutionFact["inputs"]>[number];
 const baseName = (path: string) => path.replace(/\/+$/u, "").split("/").at(-1) || path;

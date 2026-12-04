@@ -14,6 +14,7 @@
   import { askPart, asksOf, openAsks } from "./asks/asks";
   import { fileName } from "../lib/work-files";
   import { effected } from "../lib/run/parts";
+  import { runSources } from "../lib/run/sources";
   import { setAgentLive } from "../lib/agent-live.svelte";
   import type { CanvasItem } from "../lib/canvas-model";
   import { Character, Orb, Shimmer, type Mood } from "$shared/ui/presence";
@@ -304,6 +305,10 @@
     switch (execution?.status) {
       case "completed":
       case "needs_review":
+        if (answered && sources > 0)
+          return sources === 1
+            ? m.work_line_done_source()
+            : m.work_line_done_sources({ count: sources });
         return closing ?? m.work_env_status_done();
       case "cancelled":
         return ending ?? m.work_line_stopped();
@@ -372,20 +377,18 @@
         return note;
     }
   }
-  /**
-   * A part's need speaks for the run only when the run gave no answer: an
-   * answered run says what it found and still offers the part's one remedy.
-   */
-  const shortOf = $derived(
-    ended &&
-      !(
-        closing &&
-        !!execution?.artifacts.length &&
-        (execution.status === "completed" || execution.status === "needs_review")
-      )
-      ? ended
-      : null,
+  /** The run finished with an answer on the canvas: its line says so, never a remedy or a retry. */
+  const answered = $derived(
+    !!closing &&
+      !!execution?.artifacts.length &&
+      (execution.status === "completed" || execution.status === "needs_review"),
   );
+  /** The pages and files the answer drew on, as its Sources list counts them. */
+  const sources = $derived(
+    answered && execution ? runSources([execution]).rows.filter((row) => row.used).length : 0,
+  );
+  /** A part's need speaks for the run only when the run gave no answer. */
+  const shortOf = $derived(ended && !answered ? ended : null);
   const settled = $derived(!live && !question && !proposal);
   /** A short run's one remedy, or Try again for one that simply stopped. */
   const remedy = $derived.by(() => {
@@ -400,7 +403,7 @@
         label: faultFix.label,
         run: () => void commands.runCommand(faultFix.command),
       };
-    if (ended) return { label: ended.action, run: ended.onact };
+    if (shortOf) return { label: shortOf.action, run: shortOf.onact };
     // Never a whole new try once an approved send or purchase may have happened.
     if (["failed", "interrupted"].includes(execution.status) && !execution.steps?.some(effected))
       return {
@@ -574,7 +577,7 @@
     if (docked) return () => setAgentLive(null);
   });
 
-  const answered = $derived(mark === "done" && !!onshowanswer);
+  const showable = $derived(mark === "done" && !!onshowanswer);
   /** Nothing waits on the person: the island may fold the line away once it has been read. */
   const calm = $derived(
     docked && settled && mark !== "waiting" && !remedy && !problem && !refused && !intervention,
@@ -840,7 +843,7 @@
                 >{remedy.label}</button
               >
             {:else}
-              {#if answered}<button
+              {#if showable}<button
                   type="button"
                   class="action"
                   title={m.work_line_show_answer()}

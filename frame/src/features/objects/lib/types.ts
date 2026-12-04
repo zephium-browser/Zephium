@@ -186,6 +186,8 @@ export type SheetRow = {
 export type SheetView = ObjectBase & {
   addedRows?: readonly string[];
   addedColumns?: readonly string[];
+  /** Cells a revision filled or changed, as `revisedCell` keys. */
+  revisedCells?: readonly string[];
   kind: "sheet";
   columns: readonly SheetColumn[];
   rows: readonly SheetRow[];

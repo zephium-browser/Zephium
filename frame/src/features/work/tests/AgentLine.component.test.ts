@@ -607,7 +607,7 @@ test("a sign-in wall is only pointed at: the island shows, the card signs in", a
   session.dispose();
 });
 
-test("an answered run says what it found and still offers a part's one remedy", async () => {
+test("an answered run never offers a retry for a part it answered without", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
   session.projection = { ...structuredClone(projection), executions: [agentRun("needs_review")] };
@@ -616,9 +616,8 @@ test("an answered run says what it found and still offers a part's one remedy", 
     session,
     ended: { text: "Notion couldn’t be read", action: "Try again", onact },
   });
-  await expect
-    .element(screen.getByRole("button", { name: "Try again", exact: true }))
-    .toBeVisible();
+  await expect.poll(() => screen.container.querySelector(".character.lead")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Try again", exact: true }).elements()).toHaveLength(0);
   expect(screen.container.textContent).not.toContain("Notion couldn’t be read");
   expect(screen.container.querySelector(".character.lead.stopped")).toBeNull();
   await screen.unmount();
@@ -814,6 +813,38 @@ test("a run that stopped because this computer's browser was not ready says what
     )
     .toBeVisible();
   expect(screen.container.textContent).not.toContain("The browser was not available");
+  await screen.unmount();
+  session.dispose();
+});
+
+test("an answered run that read pages closes on Done and how many it drew on, whole", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  const done = agentRun("completed");
+  done.steps = [
+    ...done.steps!,
+    ...["https://www.nvidia.com/rtx-5090/", "https://www.amd.com/rx-9070/"].map((url, index) => ({
+      id: `read-${index}`,
+      turn: 2,
+      kind: { kind: "read" as const, url },
+      status: "succeeded" as const,
+    })),
+    {
+      id: "finish",
+      turn: 3,
+      kind: { kind: "finish", followups: ["Which one is quietest?"] },
+      status: "succeeded",
+      note: "Compared four cards for local AI on memory, bandwidth and price, and picked one.",
+    },
+  ];
+  session.projection = { ...structuredClone(projection), executions: [done] };
+  const screen = await render(AgentLine, { session });
+  await expect.element(screen.getByText("Done · 2 sources", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Follow up", exact: true }))
+    .toBeVisible();
+  expect(screen.container.querySelector(".words svg")).toBeNull();
+  expect(screen.getByRole("button", { name: "Try again", exact: true }).elements()).toHaveLength(0);
   await screen.unmount();
   session.dispose();
 });

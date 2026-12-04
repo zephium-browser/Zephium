@@ -1,4 +1,4 @@
-import { versus } from "$features/objects";
+import { revisedCell, versus } from "$features/objects";
 import type { ObjectView } from "./types";
 import * as m from "$shared/i18n/messages";
 import type { WorkArtifactV1 } from "$shared/ipc/bindings";
@@ -29,16 +29,48 @@ export function resultChanges(view: ObjectView, previous: WorkArtifactV1["data"]
       previous.columns.map((c) => c.label),
     );
     const facing = versus(view);
+    // A value that stood is never taken back silently: what a revision filled or changed is marked.
+    const before = new Map(
+      previous.rows.map((row) => [
+        row.cells[0] ?? "",
+        new Map(previous.columns.map((column, at) => [column.label, row.cells[at] ?? ""])),
+      ]),
+    );
+    const revised = view.rows.flatMap((row) => {
+      const old = before.get(row.cells[0] ?? "");
+      if (!old) return [];
+      return view.columns.flatMap((column, at) => {
+        const was = old.get(column.label);
+        const now = (row.cells[at] ?? "").trim();
+        return at > 0 && was !== undefined && now && now !== was.trim()
+          ? [revisedCell(row.cells[0] ?? "", column.label)]
+          : [];
+      });
+    });
     const change = [
       summary(rows, facing ? "column" : "row"),
       summary(columns, facing ? "row" : "column"),
+      revised.length === 1
+        ? m.work_revised_value()
+        : revised.length
+          ? m.work_revised_values({ count: revised.length })
+          : "",
     ]
       .filter(Boolean)
       .join(" · ");
     return change
-      ? { updated: m.work_result_updated({ change }), addedRows: rows, addedColumns: columns }
+      ? {
+          updated: m.work_result_updated({ change }),
+          addedRows: rows,
+          addedColumns: columns,
+          ...(revised.length ? { revisedCells: revised } : {}),
+        }
       : {};
   }
+  if (view.kind === "reply" && previous.kind === "reply")
+    return view.headline !== previous.headline || view.text !== previous.text
+      ? { updated: m.work_reply_revised() }
+      : {};
   if (view.kind === "picks" && previous.kind === "picks")
     sections = additions(
       view.items.map((p) => p.name),

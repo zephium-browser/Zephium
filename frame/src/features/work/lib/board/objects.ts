@@ -975,6 +975,40 @@ export function ownedView(
   return leadView(id, { title, data }, null);
 }
 
+const said = (cell: string | undefined) => (blank(cell) ? "" : cell!.trim().toLowerCase());
+
+/**
+ * Whether every value a table holds stands in another table about the same
+ * things: the smaller one is an echo, never a second table on the canvas.
+ */
+function echoes(small: SheetView, large: SheetView): boolean {
+  if (small === large || small.columns[0]?.kind !== "entity") return false;
+  const rows = new Map(large.rows.map((row) => [said(row.cells[0]), row]));
+  return small.rows.every((row) => {
+    const match = rows.get(said(row.cells[0]));
+    if (!match) return false;
+    const held = new Set(match.cells.slice(1).map(said));
+    return row.cells.slice(1).every((cell) => !said(cell) || held.has(said(cell)));
+  });
+}
+
+/** A run's objects without the tables another of its tables already holds whole. */
+function withoutEchoes(objects: RunObject[]): RunObject[] {
+  const sheets = objects.flatMap((object) => (object.view.kind === "sheet" ? [object.view] : []));
+  if (sheets.length < 2) return objects;
+  return objects.filter(
+    (object) =>
+      object.view.kind !== "sheet" ||
+      !sheets.some(
+        (other) =>
+          other !== object.view &&
+          echoes(object.view as SheetView, other) &&
+          (!echoes(other, object.view as SheetView) ||
+            sheets.indexOf(other) < sheets.indexOf(object.view as SheetView)),
+      ),
+  );
+}
+
 export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: RunObject[] } {
   const objects: RunObject[] = [];
   let reply: RunObject | undefined;
@@ -1018,7 +1052,7 @@ export function runObjects(input: ObjectsInput): { reply?: RunObject; objects: R
   }
   // The reply says the title once: an object named the same goes without its name.
   const headline = reply?.view.kind === "reply" ? reply.view.headline : "";
-  const named = objects.map((object) => {
+  const named = withoutEchoes(objects).map((object) => {
     if (!object.view.title || !same(object.view.title, headline)) return object;
     const { title, ...view } = object.view;
     return { ...object, view: view as ObjectView, name: title };

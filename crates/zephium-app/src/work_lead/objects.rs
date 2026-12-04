@@ -323,7 +323,10 @@ fn shape_reply(data: &mut Value) {
     use zephium_core::work::objects::limit::REPLY_HEADLINE;
     use zephium_core::work::objects::limit::{REPLY_POINT, REPLY_POINTS, REPLY_TEXT};
     if let Some(Value::String(headline)) = data.get_mut("headline") {
-        *headline = words_within(headline, REPLY_HEADLINE);
+        let fitted = complete_within(headline, REPLY_HEADLINE);
+        if !fitted.is_empty() {
+            *headline = fitted;
+        }
     }
     let Some(text) = data.get("text").and_then(Value::as_str).map(str::to_owned) else {
         return;
@@ -391,7 +394,10 @@ fn shape_reply(data: &mut Value) {
         .into_iter()
         .filter(|point| !point.trim().is_empty())
         .take(REPLY_POINTS)
-        .map(|point| Value::String(words_within(&point, REPLY_POINT)))
+        .map(|point| {
+            let fitted = complete_within(&point, REPLY_POINT);
+            Value::String(if fitted.is_empty() { point } else { fitted })
+        })
         .collect();
     data["text"] = Value::String(text);
     if !points.is_empty() || data.get("points").is_some() {
@@ -421,8 +427,27 @@ fn inline_words(line: &str) -> String {
     out.trim().to_owned()
 }
 
-/// The whole sentences that fit in `max` characters, and the sentences after.
+/// The whole sentences that fit in `max` characters, and the sentences after;
+/// a first sentence too long for the room is set as `complete_within` sets it.
 fn sentences_within(text: &str, max: usize) -> (String, Vec<String>) {
+    let (kept, rest) = whole_sentences(text, max);
+    if kept.is_empty() {
+        let fitted = complete_within(text, max);
+        return (
+            if fitted.is_empty() {
+                text.trim().to_owned()
+            } else {
+                fitted
+            },
+            vec![],
+        );
+    }
+    (kept, rest)
+}
+
+/// The whole sentences that fit in `max` characters, and the sentences after;
+/// empty when the first sentence alone is longer.
+fn whole_sentences(text: &str, max: usize) -> (String, Vec<String>) {
     let mut sentences = Vec::new();
     let mut start = 0;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
@@ -453,9 +478,54 @@ fn sentences_within(text: &str, max: usize) -> (String, Vec<String>) {
         taken += 1;
     }
     if kept.is_empty() {
-        return (words_within(text, max), vec![]);
+        return (String::new(), sentences);
     }
     (kept, sentences.split_off(taken))
+}
+
+/// At most `max` characters as complete words a person can read: whole
+/// sentences, else the text up to a clause that keeps at least half of the
+/// room. Empty when neither fits; the text is then refused, never cut with an
+/// ellipsis.
+pub(crate) fn complete_within(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let (kept, _) = whole_sentences(text, max);
+    if !kept.is_empty() {
+        return kept;
+    }
+    let room: String = text.chars().take(max).collect();
+    const CLAUSES: [&str; 10] = [
+        "; ", ": ", " — ", " – ", ", ", " (", " and ", " with ", " but ", " while ",
+    ];
+    let Some(end) = CLAUSES
+        .iter()
+        .filter_map(|mark| room.rfind(mark))
+        .filter(|end| room[..*end].chars().count() * 2 >= max)
+        .max()
+    else {
+        return String::new();
+    };
+    let head = room[..end].trim_end_matches([',', ';', ':', ' ', '—', '–']);
+    let sentence = text.ends_with(['.', '!', '?']) || text.contains(". ");
+    if sentence && !head.ends_with(['.', '!', '?']) && head.chars().count() < max {
+        format!("{head}.")
+    } else {
+        head.to_owned()
+    }
+}
+
+/// Complete within `max` when the text has a sentence or clause end to stop
+/// at; a run-on with none is cut between words rather than refused.
+fn fitted(text: &str, max: usize) -> String {
+    let complete = complete_within(text, max);
+    if complete.is_empty() {
+        words_within(text, max)
+    } else {
+        complete
+    }
 }
 
 /// At most `max` characters, cut between words with an ellipsis.
@@ -522,11 +592,19 @@ fn normalize(kind: &str, data: &mut Value) {
                 }
             }
         }),
-        "sheet" => items_mut(data, |row| {
-            if let Some(Value::Array(cells)) = row.get_mut("cells") {
-                cells.iter_mut().for_each(stringify);
-            }
-        }),
+        "sheet" => {
+            items_mut(data, |row| {
+                if let Some(Value::Array(cells)) = row.get_mut("cells") {
+                    cells.iter_mut().for_each(stringify);
+                    for cell in cells.iter_mut() {
+                        if cell.as_str().is_some_and(unknown_cell) {
+                            *cell = Value::String(String::new());
+                        }
+                    }
+                }
+            });
+            drop_empty_columns(data);
+        }
         "plot" => {
             if let Some(Value::Array(series)) = data.get_mut("series") {
                 for series in series {
@@ -550,6 +628,60 @@ fn normalize(kind: &str, data: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+/// A cell that only says nothing is known: an empty cell says that already.
+fn unknown_cell(text: &str) -> bool {
+    matches!(
+        text.trim().to_lowercase().as_str(),
+        "-" | "–" | "—" | "?" | "n/a" | "na" | "unknown" | "not listed" | "not found" | "tbd"
+    )
+}
+
+/// A column no row fills is left out: a table never shows a column of dashes.
+/// The first column names the rows and always stays.
+fn drop_empty_columns(data: &mut Value) {
+    let Some(width) = data.get("columns").and_then(Value::as_array).map(Vec::len) else {
+        return;
+    };
+    let Some(rows) = data.get("rows").and_then(Value::as_array) else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    let filled = |index: usize| {
+        rows.iter().any(|row| {
+            row.get("cells")
+                .and_then(Value::as_array)
+                .and_then(|cells| cells.get(index))
+                .is_some_and(|cell| cell.as_str().is_none_or(|text| !text.trim().is_empty()))
+        })
+    };
+    let keep: Vec<bool> = (0..width)
+        .map(|index| index == 0 || filled(index))
+        .collect();
+    if keep.iter().all(|kept| *kept) {
+        return;
+    }
+    let retain = |items: &mut Vec<Value>| {
+        let mut index = 0;
+        items.retain(|_| {
+            let kept = keep.get(index).copied().unwrap_or(true);
+            index += 1;
+            kept
+        });
+    };
+    if let Some(Value::Array(columns)) = data.get_mut("columns") {
+        retain(columns);
+    }
+    if let Some(Value::Array(rows)) = data.get_mut("rows") {
+        for row in rows {
+            if let Some(Value::Array(cells)) = row.get_mut("cells") {
+                retain(cells);
+            }
+        }
     }
 }
 
@@ -803,7 +935,7 @@ pub(crate) fn propose(
         let Some(fault) = parsed.lead_fault(evidence.len()) else {
             break parsed;
         };
-        if clipped < MAX_CLIPS && super::schema::clip_within(&mut data, &fault, words_within) {
+        if clipped < MAX_CLIPS && super::schema::clip_within(&mut data, &fault, fitted) {
             clipped += 1;
             continue;
         }
@@ -813,8 +945,16 @@ pub(crate) fn propose(
             left_out.push(left_words(&fault));
             continue;
         }
+        let rewrite = if matches!(
+            fault.found,
+            Some(zephium_core::work::objects::WorkTextFound::Characters(_))
+        ) {
+            " Write it complete within the limit; never cut it with an ellipsis."
+        } else {
+            ""
+        };
         return Err((
-            format!("{kind}: {}", fault.describe()),
+            format!("{kind}: {}{rewrite}", fault.describe()),
             ObjectRefusal::Field(fault.field),
         ));
     };
@@ -1618,6 +1758,68 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn text_past_its_limit_ends_complete_or_not_at_all() {
+        let point = "No matched independent gaming benchmark set or live prices were verified; NVIDIA's own comparison uses different DLSS frame-generation settings.";
+        let fitted = complete_within(point, 110);
+        assert_eq!(
+            fitted,
+            "No matched independent gaming benchmark set or live prices were verified."
+        );
+        assert!(
+            !complete_within("Supercalifragilisticexpialidocious-everywhere", 20).contains('…')
+        );
+        assert_eq!(
+            complete_within("Supercalifragilisticexpialidocious-everywhere", 20),
+            ""
+        );
+        assert_eq!(complete_within("Short enough.", 80), "Short enough.");
+        let two = "The 5090 has 32 GB. The 4090 and 3090 have 24 GB each, the RX 7900 XTX too.";
+        assert_eq!(complete_within(two, 40), "The 5090 has 32 GB.");
+    }
+
+    #[test]
+    fn a_long_reply_point_is_never_cut_with_an_ellipsis() {
+        let mut data = json!({
+            "headline": "RTX 5090 wins on AI headroom",
+            "text": "NVIDIA lists the 5090 at 32 GB.",
+            "points": ["No matched independent gaming benchmark set or live prices were verified; NVIDIA's own comparison uses different DLSS frame-generation settings for each card."]
+        });
+        normalize("reply", &mut data);
+        let point = data["points"][0].as_str().unwrap();
+        assert!(!point.contains('…') && point.ends_with('.'), "{point}");
+    }
+
+    #[test]
+    fn a_sheet_leaves_out_columns_nobody_filled_and_dashes_read_as_unknown() {
+        let mut data = json!({
+            "columns": [
+                {"label": "GPU", "kind": "entity"},
+                {"label": "VRAM", "kind": "text"},
+                {"label": "Street price", "kind": "money", "currency": "USD"},
+                {"label": "Bandwidth", "kind": "text"}
+            ],
+            "rows": [
+                {"cells": ["RTX 5090", "32 GB", "–", "1792 GB/s"]},
+                {"cells": ["RTX 4090", "24 GB", "N/A", "-"]},
+                {"cells": ["RX 7900 XTX", "24 GB", null, "960 GB/s"]}
+            ]
+        });
+        normalize("sheet", &mut data);
+        let labels: Vec<_> = data["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["GPU", "VRAM", "Bandwidth"]);
+        assert_eq!(data["rows"][1]["cells"], json!(["RTX 4090", "24 GB", ""]));
+        assert_eq!(
+            data["rows"][2]["cells"],
+            json!(["RX 7900 XTX", "24 GB", "960 GB/s"])
+        );
+    }
+
+    #[test]
     fn a_reply_written_as_markdown_is_set_not_refused() {
         let mut data = json!({
             "headline": "Svelte 5.40 adds attachments, async components and a new way to read state across files",
@@ -1625,7 +1827,7 @@ mod tests {
         });
         normalize("reply", &mut data);
         let headline = data["headline"].as_str().unwrap();
-        assert!(headline.chars().count() <= 80 && headline.ends_with('…'));
+        assert_eq!(headline, "Svelte 5.40 adds attachments, async components");
         assert_eq!(
             data["text"],
             "What changed\nSvelte 5.40 is out. See the release notes."
