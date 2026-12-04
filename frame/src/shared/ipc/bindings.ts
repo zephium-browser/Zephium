@@ -1454,7 +1454,9 @@ export type AgentSessionsChanged_Serialize = {
 	sessions: AgentSessionV1_Serialize[],
 };
 
-export type AgentStartFolderV1 = { kind: "grant"; grant: string } | { kind: "new_folder" };
+export type AgentStartFolderV1 = { kind: "grant"; grant: string } | { kind: "new_folder" } |
+/**  The folder another session of this space works in, as it stands trusted. */
+{ kind: "session"; session: string };
 
 export type AgentStartV1 = {
 	desk?: string | null,

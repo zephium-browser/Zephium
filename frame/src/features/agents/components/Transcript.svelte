@@ -4,23 +4,28 @@
   import type { openAgentTranscript } from "$domain/agent-sessions";
   import * as m from "$shared/i18n/messages";
   import Button from "$shared/ui/Button";
+  import { Shimmer } from "$shared/ui/presence";
   import { offsetsOf, rowAt, totalHeight } from "$shared/lib/virtual-window.svelte";
   import { transcriptWindow } from "../lib/content";
-  import { writeResult } from "../lib/handoff";
-  import Diff from "./Diff.svelte";
+  import { transcriptRows, turnFiles } from "../lib/turns";
   import TranscriptItem from "./TranscriptItem.svelte";
+  import TurnChanges from "./TurnChanges.svelte";
+  import WorkRun from "./WorkRun.svelte";
 
   let {
     focus,
     session,
     provider,
+    working = false,
   }: {
     focus: ReturnType<typeof openAgentTranscript>;
     session: string;
     provider: string;
+    /** The agent is on a turn now; its newest work stays open and moving. */
+    working?: boolean;
   } = $props();
 
-  const ESTIMATE = 56;
+  const ESTIMATE = 44;
   const transcript = $derived(focus.transcript);
   let scroller: HTMLDivElement;
   let measurements = $state.raw<ReadonlyMap<string, number>>(new Map());
@@ -31,10 +36,24 @@
   let pinned = $state(true);
   let refreshing = $state(false);
   const ids = $derived(transcript.ids);
-  const offsets = $derived(offsetsOf(ids.map((id) => measurements.get(id) ?? ESTIMATE)));
+  const item = (id: string) => transcript.items.get(id);
+  const openTurn = $derived(
+    working && ids.length ? (item(ids[ids.length - 1]!)?.turn ?? null) : null,
+  );
+  const rows = $derived(transcriptRows(ids, item, transcript.diffs, openTurn));
+  const keys = $derived(rows.map((row) => row.key));
+  const offsets = $derived(offsetsOf(keys.map((key) => measurements.get(key) ?? ESTIMATE)));
   const total = $derived(totalHeight(offsets));
   const slice = $derived(transcriptWindow(offsets, scrollTop, viewport, pinned));
-  const visible = $derived(ids.slice(slice.first, slice.last));
+  const visible = $derived(rows.slice(slice.first, slice.last));
+  const lastRow = $derived(rows.at(-1));
+  const lastItem = $derived(ids.length ? item(ids[ids.length - 1]!) : undefined);
+  const thinking = $derived(
+    working &&
+      !transcript.loading &&
+      (lastRow?.kind !== "work" || lastItem?.status !== "running") &&
+      !(lastItem?.body.kind === "agent" && lastItem.status === "running"),
+  );
 
   function trackScroll() {
     scrollTop = scroller.scrollTop;
@@ -62,19 +81,19 @@
         }
         continue;
       }
-      const id = targets.get(entry.target);
-      if (!id) continue;
+      const key = targets.get(entry.target);
+      if (!key) continue;
       const height = Math.max(1, entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height);
-      const previous = (next ?? measurements).get(id) ?? ESTIMATE;
+      const previous = (next ?? measurements).get(key) ?? ESTIMATE;
       if (Math.abs(previous - height) < 0.5) continue;
       next ??= new SvelteMap(measurements);
-      next.set(id, height);
-      const index = ids.indexOf(id);
+      next.set(key, height);
+      const index = keys.indexOf(key);
       if (index >= 0 && index < first) adjustment += height - previous;
     }
     if (next?.size && next.size > 2500) {
-      const current = new Set(ids);
-      for (const id of next.keys()) if (!current.has(id)) next.delete(id);
+      const current = new Set(keys);
+      for (const key of next.keys()) if (!current.has(key)) next.delete(key);
     }
     if (!next && !resized) return;
     if (next) measurements = next;
@@ -103,8 +122,8 @@
     };
   }
 
-  function observe(element: HTMLElement, id: string) {
-    targets.set(element, id);
+  function observe(element: HTMLElement, key: string) {
+    targets.set(element, key);
     observer?.observe(element);
     return {
       destroy() {
@@ -116,13 +135,13 @@
 
   async function older() {
     const first = rowAt(offsets, scrollTop);
-    const anchor = ids[first];
+    const anchor = keys[first];
     const inset = scrollTop - (offsets[first] ?? 0);
     refreshing = true;
     pinned = false;
     await focus.older();
     if (!scroller?.isConnected) return;
-    const index = anchor === undefined ? -1 : ids.indexOf(anchor);
+    const index = anchor === undefined ? -1 : keys.indexOf(anchor);
     if (index >= 0) {
       scrollTop = (offsets[index] ?? 0) + inset;
       await tick();
@@ -150,13 +169,18 @@
   <div class="thread">
     {#if transcript.loading}
       <p class="empty" role="status">{m.agent_loading()}</p>
-    {:else if !ids.length && !transcript.error}
+    {:else if !ids.length && !transcript.error && !working}
       <p class="empty">{m.agent_no_messages()}</p>
     {/if}
     {#if ids.length && (transcript.cursor || transcript.hasEarlierHistory)}
       <div class="history">
         {#if transcript.cursor}
-          <Button variant="ghost" disabled={transcript.paging} onclick={() => void older()}>
+          <Button
+            variant="ghost"
+            size="compact"
+            disabled={transcript.paging}
+            onclick={() => void older()}
+          >
             {transcript.paging ? m.agent_loading() : m.agent_earlier()}
           </Button>
         {:else}
@@ -164,45 +188,33 @@
         {/if}
       </div>
     {/if}
-    {#if ids.length}
+    {#if rows.length}
       <div class="rows">
         <div style:block-size={`${slice.before}px`} aria-hidden="true"></div>
-        {#each visible as id, index (id)}
-          {@const item = transcript.items.get(id)}
-          {#if item}
-            {@const nextId = ids[slice.first + index + 1]}
-            {@const diff =
-              nextId && transcript.items.get(nextId)?.turn === item.turn
-                ? null
-                : transcript.diffs.get(item.turn)}
-            <div class="row" use:observe={id}>
-              <TranscriptItem {item} {session} />
-              {#if diff}
-                <div class="turn-diff">
-                  <Diff {diff}>
-                    {#snippet summary()}
-                      {m.agent_turn_diff()}
-                      <span
-                        class="drag-turn"
-                        draggable="true"
-                        aria-hidden="true"
-                        title={m.agent_drag_turn()}
-                        ondragstart={(event) =>
-                          writeResult(event.dataTransfer, {
-                            session,
-                            source: { kind: "turn", turn: item.turn },
-                          })}>⠿</span
-                      >
-                    {/snippet}
-                  </Diff>
-                </div>
-              {/if}
-            </div>
-          {/if}
+        {#each visible as row (row.key)}
+          <div class="row" data-row={row.kind} use:observe={row.key}>
+            {#if row.kind === "item"}
+              {@const current = item(row.id)}
+              {#if current}<TranscriptItem item={current} {session} />{/if}
+            {:else if row.kind === "work"}
+              <WorkRun
+                items={row.ids.flatMap((id) => item(id) ?? [])}
+                live={working && row === lastRow}
+              />
+            {:else}
+              <TurnChanges
+                files={turnFiles(ids, item, row.turn)}
+                diff={transcript.diffs.get(row.turn) ?? null}
+                {session}
+                turn={row.turn}
+              />
+            {/if}
+          </div>
         {/each}
         <div style:block-size={`${slice.after}px`} aria-hidden="true"></div>
       </div>
     {/if}
+    {#if thinking}<p class="thinking" role="status"><Shimmer text={m.agent_thinking()} /></p>{/if}
   </div>
 </div>
 
@@ -213,13 +225,13 @@
     overflow: auto;
     overflow-anchor: none;
     overscroll-behavior: contain;
-    scrollbar-gutter: stable;
+    scrollbar-gutter: stable both-edges;
   }
 
   .thread {
     max-inline-size: 760px;
     margin-inline: auto;
-    padding: 0 16px 12px;
+    padding: 24px 24px 16px;
   }
 
   .history,
@@ -233,18 +245,21 @@
 
   .row {
     display: flow-root;
+    padding-block-end: 12px;
+  }
+
+  .row[data-row="work"] {
     padding-block-end: 8px;
   }
 
-  .turn-diff {
-    margin: 4px 20px;
-    padding: 8px 12px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-inset);
+  .row[data-row="work"] + .row[data-row="item"] {
+    padding-block-start: 4px;
   }
 
-  .drag-turn {
-    margin-inline-start: 8px;
-    cursor: grab;
+  .thinking {
+    margin: 0;
+    padding: 4px 8px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
   }
 </style>

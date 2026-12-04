@@ -60,9 +60,16 @@ export type SessionViewProps = {
   taskTitle?: string;
   insetTop: number;
   onclose: () => void;
+  /** Starts the other coding agent on a review of this session's work. */
+  onreview?: (agent: SessionAgent) => void;
 };
 /** A start asked from outside the desk: the agent chosen and the words already written. */
-export type SessionStartAsk = { agent?: SessionAgent; text?: string };
+export type SessionStartAsk = {
+  agent?: SessionAgent;
+  text?: string;
+  /** The session whose work the new one reviews, in that session's folder. */
+  review?: string;
+};
 export type SessionStartProps = {
   profile: string;
   space: string;
@@ -71,6 +78,8 @@ export type SessionStartProps = {
   /** Words the person already wrote for the agent, set in its composer. */
   text?: string;
   mode: "new" | "continue";
+  /** The session whose work this one reviews; it starts in that folder, joined by a line. */
+  review?: string;
   /** The desk a session started or continued here lives on. */
   desk?: string | null;
   /** Free room in the person's view for a new card, as its top-left; native keeps it clear. */

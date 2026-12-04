@@ -721,6 +721,18 @@ impl AgentSessions {
                 .await?;
                 (folder, None)
             }
+            AgentStartFolderV1::Session { session } => {
+                let folder = admission::folder(Path::new(&self.record(owner, &session)?.folder))?;
+                self.preflight(
+                    owner,
+                    &folder,
+                    &provider,
+                    &input.mode,
+                    input.confirm_full_access,
+                )
+                .await?;
+                (folder, None)
+            }
             AgentStartFolderV1::NewFolder => {
                 if self.desk.active().await? != owner {
                     return Err(R::NotFound);

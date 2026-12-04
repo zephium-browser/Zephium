@@ -68,8 +68,14 @@ pub struct AgentFolderV1 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentStartFolderV1 {
-    Grant { grant: String },
+    Grant {
+        grant: String,
+    },
     NewFolder,
+    /// The folder another session of this space works in, as it stands trusted.
+    Session {
+        session: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

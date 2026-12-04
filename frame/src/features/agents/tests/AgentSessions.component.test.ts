@@ -120,10 +120,14 @@ test("the working header shows session details and keeps a refused rename open",
   await expect.element(ui.getByRole("heading", { name: agentSession.title })).toBeVisible();
   await expect.element(ui.getByText("Parser task", { exact: true })).toBeVisible();
   await expect.element(ui.getByText("Ready", { exact: true })).toBeVisible();
-  await expect.element(ui.getByRole("combobox", { name: "Model" })).toHaveValue("Test model");
-  await expect.element(ui.getByRole("switch", { name: "Browser access" })).not.toBeChecked();
+  await expect
+    .element(ui.getByRole("button", { name: "Model", exact: true }))
+    .toHaveTextContent("Test model");
   await ui.getByRole("button", { name: "Session actions" }).click();
-  await ui.getByRole("button", { name: "Rename" }).click();
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "Browser access" }))
+    .toHaveAttribute("aria-checked", "false");
+  await page.getByRole("menuitem", { name: "Rename" }).click();
   const title = ui.getByRole("textbox", { name: "Session title" });
   await expect.element(title).toHaveFocus();
   await title.fill("   ");
@@ -151,15 +155,23 @@ test("renders each transcript item and keeps native approval order through refus
     onclose,
   });
   await expect.element(ui.getByText("Verified.")).toBeVisible();
-  const kinds = [...ui.container.querySelectorAll("[data-agent-item]")].map((item) =>
-    item.getAttribute("data-kind"),
+  const kinds = (selector: string) =>
+    [...ui.container.querySelectorAll(selector)].map((item) => item.getAttribute("data-kind"));
+  expect(kinds("[data-agent-item]")).toEqual(["user", "plan", "agent"]);
+  await ui
+    .getByRole("button", { name: "Ran a command, read a file, edited a file, searched the web" })
+    .click();
+  await ui.getByRole("button", { name: "Thought it through" }).click();
+  expect(kinds("[data-agent-item], .step[data-kind]")).toEqual(
+    agentItems.map((item) => item.body.kind),
   );
-  expect(kinds).toEqual(agentItems.map((item) => item.body.kind));
   expect(ui.container.querySelector("img, a[href^=javascript]")).toBeNull();
-  await ui.getByText("Diff", { exact: true }).click();
-  await expect.element(ui.getByText("+return value;", { exact: true })).toBeVisible();
+  const changes = ui.getByRole("region", { name: "Changes" });
+  await expect.element(changes).toHaveTextContent("1 file changed");
+  await changes.getByRole("button", { name: /parser\.ts/u }).click();
+  await expect.element(changes.getByText("return value;", { exact: true })).toBeVisible();
 
-  const card = ui.getByRole("region", { name: "Run a command" });
+  const card = ui.getByRole("region", { name: "Codex wants to run a command" });
   await expect.element(card).toBeVisible();
   expect(
     [...card.element().querySelectorAll("button")].map((button) => button.textContent?.trim()),
@@ -242,7 +254,7 @@ test("keeps at most sixty transcript rows mounted for a long session", async () 
     focus: async (id) => ({
       items: id
         ? Array.from({ length: 2000 }, (_, seq) =>
-            agentItem(seq, { kind: "notice", level: "info", text: `Row ${seq}` }),
+            agentItem(seq, { kind: "agent", markdown: `Row ${seq}` }),
           )
         : [],
       cursor: null,
@@ -357,7 +369,7 @@ test("shows Queue and limits attachment grants to eight", async () => {
   emit({ kind: "state", value: { kind: "working", value: { turn: "turn-one" } } });
   for (let index = 0; index < 8; index += 1) {
     await ui.getByRole("button", { name: "Add attachment" }).click();
-    await ui.getByRole("button", { name: "File path" }).click();
+    await page.getByRole("menuitem", { name: "File path" }).click();
     await expect.element(ui.getByText(`file-${index}`, { exact: true })).toBeVisible();
   }
   await expect.element(ui.getByRole("button", { name: "Add attachment" })).toBeDisabled();
@@ -381,7 +393,8 @@ test("requires folder trust and an explicit red Full access confirmation before 
   await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
   await ui.getByRole("button", { name: "Trust folder" }).click();
   expect(trustFolder).toHaveBeenCalledExactlyOnceWith(agentFolder.grant);
-  await ui.getByRole("combobox", { name: "Mode", exact: true }).selectOptions("danger-full-access");
+  await ui.getByRole("button", { name: "Mode", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Full access" }).click();
   await expect.element(ui.getByRole("button", { name: "Start session" })).toBeDisabled();
   expect(start).not.toHaveBeenCalled();
   await ui.getByRole("button", { name: "Enable Full access" }).click();
@@ -526,7 +539,7 @@ test("a long task folder keeps the start sheet controls inside the sheet", async
     onclose: vi.fn(),
     onstarted: vi.fn(),
   });
-  const sheet = ui.getByRole("dialog", { name: "New agent session" });
+  const sheet = ui.getByRole("dialog", { name: "New coding session" });
   const controls = ["Refresh", "Choose folder…", "Start session"].map((name) =>
     ui.getByRole("button", { name, exact: true }),
   );

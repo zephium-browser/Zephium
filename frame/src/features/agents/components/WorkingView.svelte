@@ -2,7 +2,15 @@
   import { untrack } from "svelte";
   import { on } from "svelte/events";
   import { SvelteMap } from "svelte/reactivity";
-  import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+  import {
+    ArrowTurnBackwardIcon,
+    Copy01Icon,
+    Edit02Icon,
+    GlobeIcon,
+    MoreHorizontalIcon,
+    StopIcon,
+    UserSharingIcon,
+  } from "@hugeicons/core-free-icons";
   import {
     agentIntent,
     agentSessions,
@@ -21,16 +29,25 @@
   } from "$shared/ipc/bindings";
   import { isComposing } from "$shared/lib/keyboard";
   import Button from "$shared/ui/Button";
-  import IconButton from "$shared/ui/IconButton";
+  import Icon from "$shared/ui/Icon";
   import LazyView from "$shared/ui/LazyView";
+  import Menu, { type MenuEntry } from "$shared/ui/Menu";
   import ProviderMark from "$shared/ui/ProviderMark";
+  import { Shimmer } from "$shared/ui/presence";
   import { acceptsResult, resultDrop } from "../lib/handoff";
   import { fromNeed } from "../lib/request";
-  import { failureLabel, fullAccess, providerMark, refusalLabel, stateLabel } from "../lib/words";
+  import {
+    agentKind,
+    failureLabel,
+    fullAccess,
+    providerMark,
+    refusalLabel,
+    reviewerFor,
+    stateLabel,
+  } from "../lib/words";
   import { handResult } from "../lib/source";
   import Composer from "./Composer.svelte";
   import FullAccess from "./FullAccess.svelte";
-
   import SessionOptions from "./SessionOptions.svelte";
   import FolderTrust from "./FolderTrust.svelte";
   const loadTranscript = () => import("./Transcript.svelte");
@@ -39,7 +56,7 @@
   let props: SessionViewProps = $props();
   let replacement = $state<string | null>(null);
   const session = $derived(replacement ?? props.session);
-  const { profile, taskTitle, insetTop, onclose } = $derived(props);
+  const { profile, taskTitle, insetTop, onclose, onreview } = $derived(props);
   const row = $derived(agentSessions.matches(profile) ? agentSessions.session(session) : undefined);
   const present = $derived(!!row);
   let focus = $state.raw<ReturnType<typeof openAgentTranscript> | null>(null);
@@ -58,6 +75,7 @@
     return [...current.values()];
   });
   const handoff = $derived(agentSessions.handoff(session));
+  const reviewer = $derived(row ? reviewerFor(row.provider) : null);
   let editor = $state<HTMLTextAreaElement>();
   let pending = $state(false);
   let error = $state<AgentRefusalV1 | null>(null);
@@ -81,8 +99,6 @@
   let title = $state("");
   let editTitle = $state(false);
   let titleEditor = $state<HTMLInputElement>();
-  let menu = $state(false);
-  let handing = $state(false);
   let confirmMode = $state<string | null>(null);
   let chosenEffort = $state<string | null>(null);
   let repick = $state.raw<AgentFolderV1 | null>(null);
@@ -92,6 +108,64 @@
       .bySpace(tabs.activeSpaceId() ?? "")
       .filter((target) => target.session !== session),
   );
+  const ended = $derived(sessionState?.kind === "stopped" || sessionState?.kind === "failed");
+  const menu = $derived.by((): MenuEntry[] => {
+    if (!row) return [];
+    const entries: MenuEntry[] = [
+      { kind: "item", id: "rename", label: m.agent_rename(), icon: Edit02Icon },
+      ended
+        ? {
+            kind: "item",
+            id: "restart",
+            label: m.agent_restart(),
+            icon: ArrowTurnBackwardIcon,
+            disabled: pending || !row.capabilities.resume_after_restart,
+          }
+        : {
+            kind: "item",
+            id: "stop",
+            label: m.agent_stop_session(),
+            icon: StopIcon,
+            disabled: pending || sessionState?.kind === "stopping",
+          },
+    ];
+    if (row.capabilities.fork)
+      entries.push({
+        kind: "item",
+        id: "copy",
+        label: m.agent_copy_session(),
+        icon: Copy01Icon,
+        disabled: pending,
+      });
+    if (targets.length)
+      entries.push({
+        kind: "submenu",
+        label: m.agent_hand_to(),
+        icon: UserSharingIcon,
+        entries: targets.map((target) => ({
+          kind: "item",
+          id: `hand:${target.session}`,
+          label: target.title,
+        })),
+      });
+    entries.push(
+      { kind: "separator" },
+      {
+        kind: "item",
+        id: "browser",
+        label: m.agent_browser_access(),
+        icon: GlobeIcon,
+        checked: row.browser_access,
+        disabled: pending,
+      },
+    );
+    if (row.program_version)
+      entries.push(
+        { kind: "separator" },
+        { kind: "heading", label: `${row.provider.label} ${row.program_version}` },
+      );
+    return entries;
+  });
 
   $effect(() => {
     const id = session;
@@ -190,7 +264,6 @@
 
   function edit() {
     title = row?.title ?? "";
-    menu = false;
     editTitle = true;
   }
 
@@ -218,7 +291,16 @@
 
   async function hand(target: string, from: Parameters<typeof handResult>[1]) {
     handoffError = !(await handResult(target, from));
-    handing = false;
+  }
+
+  function choose(id: string) {
+    if (id === "rename") edit();
+    else if (id === "stop" || id === "restart") void action(id);
+    else if (id === "copy") void copySession();
+    else if (id === "browser") {
+      const on = !row?.browser_access;
+      void act(() => agentIntent((client) => client.browserAccess(session, on), session));
+    } else if (id.startsWith("hand:")) void hand(id.slice(5), { session });
   }
 
   function keydown(event: KeyboardEvent) {
@@ -228,16 +310,15 @@
       if (repick) repick = null;
       else if (confirmMode) confirmMode = null;
       else if (editTitle) editTitle = false;
-      else if (menu || handing) {
-        menu = false;
-        handing = false;
-      } else onclose();
+      else onclose();
     } else if ((event.metaKey || event.ctrlKey) && event.key === "." && working) {
       event.preventDefault();
       void action("interrupt");
     }
   }
 </script>
+
+{#snippet moreTrigger()}<Icon icon={MoreHorizontalIcon} size={16} />{/snippet}
 
 <div
   class="working"
@@ -270,107 +351,60 @@
 >
   <header>
     <div class="identity">
-      {#if row}<ProviderMark provider={providerMark(row.provider)} size={20} />{/if}
-      {#if editTitle}
-        <form class="rename" onsubmit={(event) => void rename(event)}>
-          <input
-            aria-label={m.agent_title()}
-            bind:this={titleEditor}
-            bind:value={title}
-            maxlength="160"
-          />
-          <Button type="submit" disabled={!title.trim() || pending}>{m.agent_save()}</Button>
-        </form>
-      {:else}
-        <h1>{row?.title || m.agent_working_title()}</h1>
-      {/if}
-      {#if sessionState}<span class="state" data-state={sessionState.kind}
-          >{stateLabel(sessionState)}</span
+      {#if row}<span class="mark"
+          ><ProviderMark provider={providerMark(row.provider)} size={20} /></span
         >{/if}
+      <div class="titles">
+        {#if editTitle}
+          <form class="rename" onsubmit={(event) => void rename(event)}>
+            <input
+              aria-label={m.agent_title()}
+              bind:this={titleEditor}
+              bind:value={title}
+              maxlength="160"
+            />
+            <Button type="submit" size="compact" disabled={!title.trim() || pending}
+              >{m.agent_save()}</Button
+            >
+          </form>
+        {:else}
+          <h1 ondblclick={edit}>{row?.title || m.agent_working_title()}</h1>
+        {/if}
+        {#if row}
+          <p class="meta">
+            <span>{row.provider.label}</span>
+            {#if taskTitle && taskTitle !== row.folder_name}<span>{taskTitle}</span>{/if}
+            <span title={row.folder_display}>{row.folder_name || row.folder_display}</span>
+            {#if sessionState}<span class="state" data-state={sessionState.kind}
+                >{#if working}<Shimmer text={stateLabel(sessionState)} />{:else}{stateLabel(
+                    sessionState,
+                  )}{/if}</span
+              >{/if}
+          </p>
+        {/if}
+      </div>
     </div>
     {#if row}
-      <div class="metadata">
-        {#if taskTitle}
-          <span class="chip" title={taskTitle === row.folder_name ? row.folder_display : taskTitle}
-            >{taskTitle}</span
+      <div class="tools">
+        {#if onreview && reviewer && agentKind(row.provider) !== reviewer.agent}
+          <Button
+            variant="secondary"
+            size="compact"
+            disabled={working || pending}
+            onclick={() => onreview(reviewer.agent)}
+            ><ProviderMark provider={reviewer.mark} size={14} />{m.agent_review_with({
+              agent: reviewer.label,
+            })}</Button
           >
         {/if}
-        {#if !taskTitle || taskTitle !== row.folder_name}
-          <span class="chip" title={row.folder_display}
-            >{row.folder_name || row.folder_display}</span
-          >
-        {/if}
-        {#if row.model_label && !row.capabilities.models.length}
-          <span class="chip" title={row.model_label}>{row.model_label}</span>
-        {/if}
-        <SessionOptions
-          capabilities={row.capabilities}
-          model={row.model_label || null}
-          mode={row.mode}
-          effort={chosenEffort}
-          disabled={pending}
-          onchange={(key, value) => void configure(key, value)}
+        <Menu
+          label={m.agent_more()}
+          trigger={moreTrigger}
+          triggerClass="session-more"
+          align="end"
+          entries={menu}
+          onselect={choose}
         />
-        <label class="access" title={m.agent_browser_access_detail()}>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={row.browser_access}
-            disabled={pending}
-            onchange={(event) => {
-              const on = event.currentTarget.checked;
-              event.currentTarget.checked = row?.browser_access ?? false;
-              void act(() => agentIntent((client) => client.browserAccess(session, on), session));
-            }}
-          />{m.agent_browser_access()}
-        </label>
-        <div class="more">
-          <IconButton
-            icon={MoreHorizontalIcon}
-            expanded={menu}
-            label={m.agent_more()}
-            onclick={() => {
-              menu = !menu;
-              handing = false;
-            }}
-          />
-          {#if menu}
-            <div class="menu">
-              <Button variant="ghost" onclick={edit}>{m.agent_rename()}</Button>
-              {#if sessionState?.kind === "stopped" || sessionState?.kind === "failed"}
-                <Button
-                  variant="ghost"
-                  disabled={pending || !row.capabilities.resume_after_restart}
-                  onclick={() => void action("restart")}>{m.agent_restart()}</Button
-                >
-              {:else}
-                <Button
-                  variant="ghost"
-                  disabled={pending || sessionState?.kind === "stopping"}
-                  onclick={() => void action("stop")}>{m.agent_stop_session()}</Button
-                >
-              {/if}
-              {#if row.capabilities.fork}
-                <Button variant="ghost" disabled={pending} onclick={() => void copySession()}
-                  >{m.agent_copy_session()}</Button
-                >
-              {/if}
-              {#if targets.length}
-                <Button variant="ghost" onclick={() => (handing = !handing)} aria-expanded={handing}
-                  >{m.agent_hand_to()}</Button
-                >
-              {/if}
-              {#if handing}{#each targets as target (target.session)}
-                  <Button variant="ghost" onclick={() => void hand(target.session, { session })}
-                    >{target.title}</Button
-                  >
-                {/each}{/if}
-              {#if row.program_version}<span class="version"
-                  >{m.agent_version()} · {row.program_version}</span
-                >{/if}
-            </div>
-          {/if}
-        </div>
       </div>
     {/if}
   </header>
@@ -385,7 +419,7 @@
         retryLabel={m.surface_retry()}
       >
         {#snippet children(Transcript)}
-          <Transcript focus={connection} {session} provider={row.provider.label} />
+          <Transcript focus={connection} {session} provider={row.provider.label} {working} />
         {/snippet}
       </LazyView>
     {/key}
@@ -393,16 +427,11 @@
       {#if sessionState?.kind === "failed"}
         {@const recovery = row.failure?.action}
         <div class="failure" role="status">
-          <strong>{failureLabel(sessionState.value)}</strong>
-          {#if row.failure?.message}
-            <details>
-              <summary>{m.agent_details()}</summary>
-              <p>{row.failure.message}</p>
-            </details>
-          {/if}
+          <p>{failureLabel(sessionState.value)}</p>
           {#if recovery === "sign_in" || recovery === "update"}
             <Button
               variant="secondary"
+              size="compact"
               disabled={pending}
               onclick={() =>
                 void act(() => agentIntent((client) => client.recover(session, recovery), session))}
@@ -410,12 +439,15 @@
               {recovery === "sign_in" ? m.agent_sign_in() : m.agent_update()}
             </Button>
           {:else if recovery === "pick_folder"}
-            <Button variant="secondary" onclick={() => void chooseFolder()}
+            <Button variant="secondary" size="compact" onclick={() => void chooseFolder()}
               >{m.agent_pick_folder()}</Button
             >
           {:else if recovery === "restart" || row.capabilities.resume_after_restart}
-            <Button variant="secondary" disabled={pending} onclick={() => void action("restart")}
-              >{m.agent_restart()}</Button
+            <Button
+              variant="secondary"
+              size="compact"
+              disabled={pending}
+              onclick={() => void action("restart")}>{m.agent_restart()}</Button
             >
           {/if}
         </div>
@@ -454,7 +486,9 @@
           {:else if focus.transcript.error}
             {refusalLabel(focus.transcript.error)}
             {#if !focus.transcript.ids.length}
-              <Button variant="ghost" onclick={() => (retry += 1)}>{m.agent_load_again()}</Button>
+              <Button variant="ghost" size="compact" onclick={() => (retry += 1)}
+                >{m.agent_load_again()}</Button
+              >
             {/if}
           {/if}
         </div>
@@ -467,6 +501,14 @@
           }[sent]()}
         </p>
       {/if}
+      {#snippet options()}<SessionOptions
+          capabilities={row.capabilities}
+          model={row.model_label || null}
+          mode={row.mode}
+          effort={chosenEffort}
+          disabled={pending}
+          onchange={(key, value) => void configure(key, value)}
+        />{/snippet}
       <Composer
         provider={row.provider.label}
         folder={row.folder_display}
@@ -477,6 +519,7 @@
         canSend={sendable && !pending}
         images={row.capabilities.images}
         bind:focusEditor={editor}
+        settings={options}
         sendLabel={working
           ? row.capabilities.steer
             ? m.agent_steer()
@@ -506,37 +549,36 @@
   }
 
   header {
+    display: flex;
     flex: none;
-    display: grid;
-    gap: 4px;
-    padding: 24px 24px 12px;
+    align-items: center;
+    gap: 16px;
+    min-block-size: 76px;
+    padding: 19px 100px 19px 24px;
     border-block-end: 1px solid var(--color-border);
   }
 
-  .identity,
-  .metadata,
-  .rename,
-  .access,
-  .failure,
-  .feedback {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-
-  .metadata,
-  .failure,
-  .feedback {
-    flex-wrap: wrap;
-  }
-
   .identity {
-    min-block-size: 28px;
-    padding-inline-end: 40px;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 12px;
+    min-inline-size: 0;
   }
 
-  .rename {
-    flex: 1;
+  .mark {
+    display: grid;
+    flex: none;
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: var(--radius-control-compact);
+    background: var(--color-fill);
+    place-items: center;
+  }
+
+  .titles {
+    display: grid;
+    gap: 2px;
     min-inline-size: 0;
   }
 
@@ -544,104 +586,145 @@
     min-inline-size: 0;
     margin: 0;
     overflow: hidden;
+    font-size: var(--text-reading);
+    font-weight: 650;
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--text-card-title);
-    font-weight: 650;
   }
 
-  .chip,
-  .state {
-    max-inline-size: 200px;
+  .meta {
+    display: flex;
+    min-inline-size: 0;
+    margin: 0;
     overflow: hidden;
-    padding: 4px 8px;
-    border-radius: var(--radius-capsule);
-    background: var(--color-fill);
     color: var(--color-muted);
     font-size: var(--text-label);
-    text-overflow: ellipsis;
+    line-height: 16px;
     white-space: nowrap;
+  }
+
+  .meta > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .meta > span + span::before {
+    content: "·";
+    padding-inline: 6px;
+    color: var(--color-faint);
   }
 
   .state[data-state="needs_you"] {
     color: var(--color-accent);
-    background: var(--color-accent-soft);
+    font-weight: 600;
   }
 
-  .state[data-state="failed"],
-  .failure,
-  .feedback {
+  .state[data-state="failed"] {
     color: var(--color-danger);
   }
 
-  .more {
-    position: relative;
-    margin-inline-start: auto;
-  }
-
-  .access,
-  .notice,
-  .version {
-    font-size: var(--text-label);
-  }
-
-  .menu {
-    position: absolute;
-    z-index: 2;
-    inset-block-start: calc(100% + 4px);
-    inset-inline-end: 0;
-    display: grid;
-    min-inline-size: max-content;
-    padding: 4px;
-    border: 1px solid var(--color-border-strong);
-    border-radius: var(--radius-control);
-    background: var(--color-surface);
-  }
-
-  .version {
-    padding: 4px 8px;
-    color: var(--color-muted);
-  }
-
-  .base {
-    display: grid;
+  .tools {
+    display: flex;
     flex: none;
-    gap: 8px;
-    inline-size: min(100%, 760px);
-    margin-inline: auto;
-    padding: 4px 16px 16px;
+    align-items: center;
+    gap: 6px;
   }
 
-  .requests {
+  .tools :global(.session-more) {
     display: grid;
-    gap: 8px;
-    max-block-size: min(32vh, 300px);
-    overflow: auto;
-  }
-
-  .notice {
-    margin: 0;
+    inline-size: 30px;
+    block-size: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control-compact);
+    background: transparent;
     color: var(--color-muted);
+    place-items: center;
   }
 
-  .missing {
-    padding: 16px 24px;
+  .tools :global(.session-more:hover),
+  .tools :global(.session-more[data-state="open"]) {
+    background: var(--color-fill-hover);
+    color: var(--color-text);
   }
 
-  .failure {
-    overflow-wrap: anywhere;
+  .tools :global(.session-more:focus-visible) {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 0;
   }
 
-  .failure p {
-    margin: 0;
+  .rename {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-inline-size: 0;
   }
 
   .rename input {
     flex: 1;
     min-inline-size: 0;
-    padding: 4px 8px;
-    border: 1px solid var(--color-border-strong);
+    padding: 3px 8px;
+    border: 0;
     border-radius: var(--radius-inset);
     background: var(--color-fill);
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--text-reading);
+    font-weight: 650;
+    outline: 2px solid var(--color-ring);
+  }
+
+  .base {
+    display: grid;
+    flex: none;
+    gap: 10px;
+    inline-size: min(100%, 760px);
+    margin-inline: auto;
+    padding: 4px 24px 20px;
+    box-sizing: border-box;
+  }
+
+  .requests {
+    display: grid;
+    gap: 8px;
+    max-block-size: min(40vh, 360px);
+    overflow: auto;
+  }
+
+  .failure,
+  .feedback {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--text-label);
+  }
+
+  .failure {
+    padding: 10px 12px;
+    border-radius: var(--radius-card);
+    background: var(--color-fill);
+    color: var(--color-label-secondary);
+  }
+
+  .failure p {
+    flex: 1;
+    margin: 0;
+  }
+
+  .feedback {
+    color: var(--color-danger);
+  }
+
+  .notice {
+    margin: 0;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+  }
+
+  .missing {
+    padding: 16px 24px;
   }
 </style>

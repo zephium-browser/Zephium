@@ -67,20 +67,20 @@
       "css": 0
     },
     "lazy:features/agents/components/StartSheet.svelte": {
-      "js": 48182,
-      "css": 7496
+      "js": 173358,
+      "css": 18352
     },
     "lazy:features/agents/components/Transcript.svelte": {
-      "js": 18055,
-      "css": 4665
+      "js": 35720,
+      "css": 10783
     },
     "lazy:features/agents/components/TranscriptItem.svelte": {
-      "js": 12846,
-      "css": 3937
+      "js": 33396,
+      "css": 15383
     },
     "lazy:features/agents/components/WorkingView.svelte": {
-      "js": 43090,
-      "css": 6857
+      "js": 179633,
+      "css": 25341
     },
     "lazy:features/areas/components/AreaCreate.svelte": {
       "js": 12066,
@@ -615,8 +615,8 @@
       "css": 106118
     },
     "lazy:features/work/components/WorkEnvironmentWorkspace.svelte": {
-      "js": 644145,
-      "css": 61173
+      "js": 662174,
+      "css": 66225
     },
     "lazy:features/work/components/WorkFileInspector.svelte": {
       "js": 7269,

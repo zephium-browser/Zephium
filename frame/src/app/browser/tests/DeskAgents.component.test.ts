@@ -160,7 +160,7 @@ test("cards read each agent's state from native's tiles", async () => {
   expect(working.textContent).toContain("12 min");
   expect(working.textContent).toContain("3 files changed · Plan 2 of 5");
   expect(working.querySelector(".face")!.getAttribute("aria-busy")).toBe("true");
-  expect(working.querySelectorAll(".line")).toHaveLength(3);
+  expect(working.querySelectorAll(".step")).toHaveLength(1);
   expect(cardOf("s-review")!.querySelector(".ask")!.textContent).toBe(reviewNeed.summary);
   expect(cardOf("s-docs")!.textContent).toContain("Finished");
   expect(cardOf("s-docs")!.querySelector(".face")!.getAttribute("aria-label")).toBe(
@@ -276,7 +276,7 @@ test("the island starts a coding agent on this desk by its own mark", async () =
   agentNative.sessions = [];
   open = await openAgentDesk();
   await page.getByRole("button", { name: "Start Claude Code", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New agent session" });
+  const sheet = page.getByRole("dialog", { name: "New coding session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
   await expect
@@ -305,7 +305,7 @@ test("a start from the desk is one card native placed, opening on a calm wait", 
   });
   watch.observe(document.body, { childList: true, subtree: true, characterData: true });
   await page.getByRole("button", { name: "Start Codex", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "New agent session" });
+  const sheet = page.getByRole("dialog", { name: "New coding session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
   const view = page.getByRole("dialog", { name: "Agent session" });
@@ -376,7 +376,7 @@ test("the field's Agent mode starts the chosen coding agent on this desk", async
   const field = await switchToAgent(open.screen);
   await field.fill("Make the parser keep empty lines");
   await userEvent.keyboard("{Enter}");
-  const sheet = page.getByRole("dialog", { name: "New agent session" });
+  const sheet = page.getByRole("dialog", { name: "New coding session" });
   await expect.element(sheet).toBeVisible();
   await sheet.getByRole("button", { name: "Start session" }).click();
   await expect

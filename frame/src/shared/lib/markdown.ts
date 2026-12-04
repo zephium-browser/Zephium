@@ -15,7 +15,7 @@ export type Block =
   | { kind: "paragraph"; children: Inline[] }
   | { kind: "heading"; children: Inline[] }
   | { kind: "list"; ordered: boolean; start: number; items: Block[][] }
-  | { kind: "code"; text: string }
+  | { kind: "code"; text: string; lang?: string }
   | { kind: "quote"; children: Block[] }
   | { kind: "rule" };
 
@@ -125,9 +125,12 @@ function blocks(tokens: readonly Token[]): Block[] {
         });
         break;
       }
-      case "code":
-        out.push({ kind: "code", text: (token as Tokens.Code).text });
+      case "code": {
+        const code = token as Tokens.Code;
+        const lang = code.lang?.trim().split(/\s/u, 1)[0];
+        out.push({ kind: "code", text: code.text, ...(lang ? { lang } : {}) });
         break;
+      }
       case "blockquote":
         out.push({ kind: "quote", children: blocks((token as Tokens.Blockquote).tokens) });
         break;
