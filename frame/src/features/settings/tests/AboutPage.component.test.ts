@@ -72,7 +72,7 @@ test("updates are checked, downloaded and relaunched from About", async () => {
   await expect.element(screen.getByText("Version 1.0.2 is ready")).toBeVisible();
 
   native.status = { state: "installing" };
-  await screen.getByRole("button", { name: "Relaunch to update" }).click();
+  await screen.getByRole("button", { name: "Restart to update" }).click();
   expect(native.relaunch).toHaveBeenCalledOnce();
   await expect.element(screen.getByText("Updating…")).toBeVisible();
 
@@ -140,7 +140,7 @@ test("manual installation opens the exact release instead of retrying an impossi
   const screen = await render(AboutPage);
   await screen.getByRole("button", { name: "Download and install manually" }).click();
   expect(native.openUrl).toHaveBeenCalledWith("https://zephium.app/changelog#v1-0-2", true);
-  expect(screen.getByRole("button", { name: "Relaunch to update" }).query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Restart to update" }).query()).toBeNull();
 });
 
 test.each([
@@ -161,7 +161,7 @@ test.each([
   };
   const screen = await render(AboutPage);
   await expect.element(screen.getByText(message)).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Relaunch to update" })).toBeEnabled();
+  await expect.element(screen.getByRole("button", { name: "Restart to update" })).toBeEnabled();
 });
 
 test.each(["macOS 26.1.0", "Windows 11", null])(

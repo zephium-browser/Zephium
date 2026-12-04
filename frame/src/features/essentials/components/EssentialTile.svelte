@@ -169,24 +169,10 @@
     box-shadow: inset 0 0 0 1px var(--color-accent);
   }
 
-  /* A dot under the mark says a page is open behind the tile, and the plate
-     lit as it is for the current tab says which one is in front. A closed
-     Essential has neither: it is only the site. */
-  .essential[data-open="true"]::after {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block-end: 4px;
-    width: 4px;
-    height: 4px;
-    margin-inline: auto;
-    border-radius: var(--radius-capsule);
-    background: var(--color-faint);
-    pointer-events: none;
-  }
-
-  .essential[data-active="true"]::after {
-    background: var(--color-label-secondary);
+  /* The plate lit as it is for the current tab says which one is in front. A
+     kept app with no page behind it rests a little quieter: only the site. */
+  .essential[data-open="false"] > button[data-plate] :global(:is(canvas, svg)) {
+    opacity: 0.78;
   }
 
   /* Ends the page, never the Essential. It hangs in the corner rather than
@@ -224,10 +210,6 @@
   }
 
   @media (forced-colors: active) {
-    .essential[data-open="true"]::after {
-      background: CanvasText;
-    }
-
     .essential-close {
       border: 1px solid ButtonText;
       background: ButtonFace;

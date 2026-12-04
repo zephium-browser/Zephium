@@ -1,18 +1,10 @@
-export type Step = "welcome" | "import" | "essentials" | "launcher" | "work" | "ai" | "ready";
+export type Step = "welcome" | "import" | "use" | "agents" | "ready";
 
-export const STEPS: readonly Step[] = [
-  "welcome",
-  "import",
-  "essentials",
-  "launcher",
-  "work",
-  "ai",
-  "ready",
-];
+export const STEPS: readonly Step[] = ["welcome", "import", "use", "agents", "ready"];
 
-/** The steps a run walks: Work and its models only while Work and AI are on. */
+/** The steps a run walks: your agents only for the browser with agents. */
 export const stepsFor = (ai: boolean): readonly Step[] =>
-  ai ? STEPS : STEPS.filter((step) => step !== "work" && step !== "ai");
+  ai ? STEPS : STEPS.filter((step) => step !== "agents");
 
 /** Where a step stands among the ones that count, welcome being the door
  *  rather than a step: 1-based, with the total. */

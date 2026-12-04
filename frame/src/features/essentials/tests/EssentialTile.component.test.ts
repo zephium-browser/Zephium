@@ -77,15 +77,17 @@ test("the close is reachable and shown from the keyboard", async () => {
   expect(native.close).toHaveBeenCalledExactlyOnceWith("mail");
 });
 
-test("a tile reads closed, open or in front, and the dot is only for a page", async () => {
+test("a tile reads closed, open or in front, with no dot: a closed one only rests quieter", async () => {
   const state = async (tab: TabView, active: boolean) => {
     const view = await tile(tab, active).screen;
     const host = view.container.querySelector<HTMLElement>(".essential")!;
     const dot = getComputedStyle(host, "::after");
+    const mark = host.querySelector<Element>("[data-plate] :is(canvas, svg)")!;
     const result = {
       open: host.dataset.open,
       active: host.dataset.active,
       dot: dot.content !== "none" && dot.content !== "normal",
+      quiet: Number(getComputedStyle(mark).opacity) < 1,
     };
     view.unmount();
     return result;
@@ -94,9 +96,20 @@ test("a tile reads closed, open or in front, and the dot is only for a page", as
     open: "false",
     active: "false",
     dot: false,
+    quiet: true,
   });
-  expect(await state(tabFixture(), false)).toEqual({ open: "true", active: "false", dot: true });
-  expect(await state(tabFixture(), true)).toEqual({ open: "true", active: "true", dot: true });
+  expect(await state(tabFixture(), false)).toEqual({
+    open: "true",
+    active: "false",
+    dot: false,
+    quiet: false,
+  });
+  expect(await state(tabFixture(), true)).toEqual({
+    open: "true",
+    active: "true",
+    dot: false,
+    quiet: false,
+  });
 });
 
 test("the close adds nothing to what native reads from the row", async () => {

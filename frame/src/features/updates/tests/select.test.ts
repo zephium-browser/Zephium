@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectNotices, type NoticeFacts } from "../lib/select";
+import { selectNotices, WELCOME_RELEASE, type NoticeFacts } from "../lib/select";
 
 const facts = (overrides: Partial<NoticeFacts> = {}): NoticeFacts => ({
   status: { state: "upToDate" },
@@ -68,6 +68,24 @@ describe("update notices", () => {
     expect(selectNotices(facts({ seen: "" })).card).toBeNull();
     expect(selectNotices(facts({ seen: null })).card).toBeNull();
     expect(selectNotices(facts({ seen: "1.0.0", version: null })).card).toBeNull();
+  });
+
+  it("welcomes a 1.0 browser into the whole Zephium once, and only across that release", () => {
+    expect(selectNotices(facts({ seen: "1.0.5", version: WELCOME_RELEASE })).card).toEqual({
+      kind: "welcome",
+      version: WELCOME_RELEASE,
+    });
+    expect(selectNotices(facts({ seen: "1.0.5", version: "1.2.0" })).card?.kind).toBe("welcome");
+    expect(selectNotices(facts({ seen: WELCOME_RELEASE, version: "1.2.0" })).card?.kind).toBe(
+      "updated",
+    );
+    expect(selectNotices(facts({ seen: "", version: WELCOME_RELEASE })).card).toBeNull();
+    expect(
+      selectNotices(facts({ seen: WELCOME_RELEASE, version: WELCOME_RELEASE })).card,
+    ).toBeNull();
+    expect(selectNotices(facts({ seen: "dev", version: WELCOME_RELEASE })).card?.kind).toBe(
+      "updated",
+    );
   });
 
   it("puts a platform security update ahead of the version notice", () => {

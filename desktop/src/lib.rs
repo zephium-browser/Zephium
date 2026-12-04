@@ -4429,6 +4429,8 @@ fn execute_command_or(
             | "settings.focus"
             | "settings.shortcuts"
             | "settings.sites"
+            | "settings.cloud"
+            | "settings.voice"
     ) {
         let section = id.replacen("settings.", "settings.section.", 1);
         let _ = try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &section);

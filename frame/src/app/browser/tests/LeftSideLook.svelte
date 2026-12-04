@@ -1,13 +1,12 @@
 <script lang="ts">
   import { SidebarBody, SpaceBar, sidebarTree } from "$features/tabs";
-  import { SystemRows } from "$features/sidebar";
+  import { NeedsYouRow } from "$features/sidebar";
   import { tabs } from "$domain/tabs";
 
   const tree = $derived(sidebarTree(tabs.sidebarNodes(), tabs.tabs()));
 </script>
 
-<!-- The left side as Shell composes it: the area in the head's row, Tasks and
-     Automations over the desks, each desk with its pages, loose pages last. -->
+<!-- The left side as Shell composes it: the area in the head's row, each desk with its pages, loose pages last. -->
 <aside
   class="browser-sidebar"
   style="display: flex; flex-direction: column; box-sizing: border-box; inline-size: 260px; block-size: 100%; padding: 10px 8px; background: var(--color-chrome)"
@@ -22,11 +21,6 @@
     onSelect={() => {}}
     system
     areaInHead
-  >
-    {#snippet lead()}<SystemRows
-        ontasks={() => {}}
-        onautomations={() => {}}
-        current={null}
-      />{/snippet}
-  </SidebarBody>
+  />
+  <NeedsYouRow />
 </aside>

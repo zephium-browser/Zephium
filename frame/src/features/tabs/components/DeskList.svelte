@@ -7,12 +7,12 @@
     Add01Icon,
     ArrowDown01Icon,
     ArrowRight01Icon,
+    LayoutDashboardIcon,
     MoreHorizontalIcon,
   } from "@hugeicons/core-free-icons";
   import Icon from "$shared/ui/Icon";
   import type { MenuEntry } from "$shared/ui/Menu";
-  import AreaGlyph, { tileLetter } from "$shared/ui/AreaGlyph";
-  import GlyphPicker from "$shared/ui/GlyphPicker";
+  import { AREA_SYMBOLS } from "$shared/ui/AreaGlyph";
   import { ListMotion } from "$shared/lib/list-motion";
   import { tabs } from "$domain/tabs";
   import { deskAgents } from "$domain/desk-agents";
@@ -21,7 +21,7 @@
   import { archiveDesk } from "$session/desk-toast.svelte";
   import { Shelf } from "../lib/desk-shelf.svelte";
   import { deskFolds } from "../lib/desk-folds.svelte";
-  import { chooseDeskLook, deskLook } from "../lib/desk-look.svelte";
+  import { deskLook } from "../lib/desk-look.svelte";
   import TabRow from "./TabRow.svelte";
 
   let {
@@ -74,7 +74,6 @@
   const peeked = new SvelteSet<string>();
   let sorting = $state(false);
   let menuFor = $state<string | null>(null);
-  let lookFor = $state<string | null>(null);
   const scope = $derived(JSON.stringify([profile, tabs.activeSpaceId()]));
   $effect(() => {
     void scope;
@@ -82,7 +81,6 @@
       expanded = false;
       sorting = false;
       menuFor = null;
-      lookFor = null;
       peeked.clear();
       shelf.renaming = null;
       shelf.asking = null;
@@ -208,7 +206,6 @@
   function chose(id: string, action: string) {
     menuFor = null;
     if (action === "rename") shelf.rename(id);
-    else if (action === "look") lookFor = id;
     else if (action === "archive") {
       const desk = desks.listed.find((one) => one.id === id);
       if (desk) void archiveDesk(desk);
@@ -216,7 +213,6 @@
   }
   const menuEntries = (desk: DeskCard): MenuEntry[] => [
     { kind: "item", id: "rename", label: m.left_desk_rename(), hint: "F2" },
-    { kind: "item", id: "look", label: m.left_desk_look() },
     { kind: "separator" },
     { kind: "item", id: "archive", label: m.left_desk_archive() },
     {
@@ -227,22 +223,6 @@
       disabled: desk.id === shelf.working,
     },
   ];
-
-  function lookKeys(event: KeyboardEvent, id: string) {
-    if (event.key !== "Escape" && event.key !== "Enter") return;
-    event.preventDefault();
-    event.stopPropagation();
-    lookFor = null;
-    focusRow(id);
-  }
-  function lookLeft(event: FocusEvent) {
-    const next = event.relatedTarget;
-    if (next instanceof Node && (event.currentTarget as HTMLElement).contains(next)) return;
-    lookFor = null;
-  }
-  function look(id: string, change: Partial<ReturnType<typeof deskLook>>) {
-    chooseDeskLook(profile, id, { ...deskLook(profile, id), ...change });
-  }
 
   const wording: Record<DeskNotice, () => string> = {
     capacity: m.desk_not_kept,
@@ -278,15 +258,17 @@
   });
 </script>
 
-{#snippet glyph(id: string | undefined, name: string)}{@const look = id
+<!-- A desk is marked by what it is, in the column's own ink: the glyph a
+     person chose for it, else the desk's own mark. Never a coloured letter. -->
+{#snippet glyph(id: string | undefined)}{@const look = id
     ? deskLook(profile, id)
-    : null}<AreaGlyph
-    icon={look?.icon ?? null}
-    color={look?.color ?? 0}
-    tile={tileLetter(name)}
-  />{/snippet}
+    : null}{@const symbol =
+    look?.icon?.kind === "symbol" ? AREA_SYMBOLS[look.icon.index] : undefined}<span
+    class="desk-mark"
+    aria-hidden="true"><Icon icon={symbol ?? LayoutDashboardIcon} size={16} /></span
+  >{/snippet}
 
-{#snippet currentMark()}{@render glyph(current?.id, currentName)}{/snippet}
+{#snippet currentMark()}{@render glyph(current?.id)}{/snippet}
 
 {#snippet end(desk: DeskCard, label: string)}
   {@const state = stateOf(desk.id)}
@@ -306,17 +288,11 @@
       onblur={(event) => void shelf.commit(desk.id, event.currentTarget.value)}
     />{/if}
   <span class="end desk-end" data-menu-open={menuFor === desk.id || undefined}>
-    {#if state === "working"}<span
-        class="busy"
-        role="img"
-        aria-label={m.left_desk_working()}
-        title={m.left_desk_working()}
-      ></span>{:else if state === "waiting"}<span
-        class="waiting"
-        role="img"
-        aria-label={m.left_desk_waiting()}
-        title={m.left_desk_waiting()}
-      ></span>{/if}
+    {#if state === "working"}<span class="state" title={m.left_desk_working()}
+        >{m.shell_desk_working()}</span
+      >{:else if state === "waiting"}<span class="state waiting" title={m.left_desk_waiting()}
+        >{m.shell_desk_needs_you()}</span
+      >{/if}
     {#if pageCount > 0}<button
         type="button"
         class="fold"
@@ -338,16 +314,9 @@
         onopenchange={(next) => {
           if (next) menuFor = desk.id;
           else if (menuFor === desk.id) menuFor = null;
-          // The picker takes the keyboard once the menu has let it go.
-          if (!next && lookFor === desk.id)
-            requestAnimationFrame(() =>
-              root
-                ?.querySelector<HTMLElement>('.look [role="radiogroup"] [aria-checked="true"]')
-                ?.focus(),
-            );
         }}
         entries={menuEntries(desk)}
-        returnFocus={() => lookFor === null && shelf.renaming === null && shelf.asking === null}
+        returnFocus={() => shelf.renaming === null && shelf.asking === null}
         onselect={(action) => chose(desk.id, action)}
       >
         {#snippet trigger()}<Icon icon={MoreHorizontalIcon} size={14} />{/snippet}
@@ -356,17 +325,6 @@
 {/snippet}
 
 {#snippet below(desk: DeskCard, label: string)}
-  {#if lookFor === desk.id}<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <li class="look" onfocusout={lookLeft} onkeydown={(event) => lookKeys(event, desk.id)}>
-      <GlyphPicker
-        label={m.left_desk_look_of({ name: label })}
-        letter={tileLetter(label)}
-        icon={deskLook(profile, desk.id).icon}
-        color={deskLook(profile, desk.id).color}
-        onicon={(icon) => look(desk.id, { icon: icon?.kind === "symbol" ? icon : null })}
-        oncolor={(color) => look(desk.id, { color })}
-      />
-    </li>{/if}
   {#if shelf.trouble?.at === desk.id || (shelf.asking?.kind === "desk" && shelf.asking.id === desk.id)}<li
       class="under"
     >
@@ -472,7 +430,7 @@
               menuFor = desk.id;
             }}
             onclick={() => void shelf.open(desk.id)}
-            >{@render glyph(desk.id, label)}<span class="name" dir="auto">{label}</span></button
+            >{@render glyph(desk.id)}<span class="name" dir="auto">{label}</span></button
           >
           {@render end(desk, label)}
         </li>
@@ -703,36 +661,30 @@
     padding-inline-end: 72px;
   }
 
-  .busy,
-  .waiting {
+  /* What an agent is doing on the desk, in a word. */
+  .state {
+    padding-inline: 4px;
+    color: var(--color-faint);
+    font-size: var(--text-caption);
+    white-space: nowrap;
+  }
+
+  .state.waiting {
+    color: var(--color-label-secondary);
+    font-weight: 600;
+  }
+
+  .desk-mark {
     display: grid;
-    inline-size: 20px;
-    block-size: 20px;
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    color: var(--color-muted);
     place-items: center;
   }
 
-  .busy::before {
-    content: "";
-    inline-size: 9px;
-    block-size: 9px;
-    border: 1.5px solid color-mix(in oklab, var(--color-muted) 28%, transparent);
-    border-block-start-color: var(--color-muted);
-    border-radius: 50%;
-    animation: turn 900ms linear infinite;
-  }
-
-  .waiting::before {
-    content: "";
-    inline-size: 6px;
-    block-size: 6px;
-    border-radius: 50%;
-    background: var(--color-accent);
-  }
-
-  @keyframes turn {
-    to {
-      rotate: 360deg;
-    }
+  :global(.tab-open[aria-current="page"] .desk-mark) {
+    color: var(--color-text);
   }
 
   .fold {
@@ -835,13 +787,6 @@
     color: var(--color-faint);
   }
 
-  .look {
-    margin-block: 2px 4px;
-    padding: 10px 8px;
-    border-radius: var(--radius-row);
-    background: var(--row-hover);
-  }
-
   .under {
     display: flex;
     flex-direction: column;
@@ -904,21 +849,11 @@
     .end :global(.desk-more) {
       transition: none;
     }
-
-    .busy::before {
-      animation: none;
-      border-color: var(--color-muted);
-      border-inline-end-color: transparent;
-    }
   }
 
   @media (forced-colors: active) {
     .name {
       mask-image: none;
-    }
-
-    .waiting::before {
-      background: Highlight;
     }
   }
 </style>

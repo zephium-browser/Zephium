@@ -109,16 +109,12 @@
     onfocus={load}
     onclick={() => (flow.open ? flow.dismiss() : flow.show())}
   >
-    <!-- An area without a mark still shows its colour, as a point of it. -->
+    <!-- An area is its name; a mark only when the person gave it one. -->
     {#if flow.active?.icon}<AreaGlyph
         icon={flow.active.icon}
         color={flow.active.color}
         size={18}
-      />{:else if flow.active}<span
-        class="space-point"
-        data-space-hue={flow.active.color}
-        aria-hidden="true"
-      ></span>{/if}
+      />{/if}
     <span class="space-name">{flow.active?.name ?? ""}</span>
     <span class="space-chevron"><Icon icon={ArrowDown01Icon} size={12} strokeWidth={2} /></span>
   </button>
@@ -197,28 +193,6 @@
 
   .space-chip:focus-visible {
     outline-offset: -2px;
-  }
-
-  .space-point {
-    display: grid;
-    flex: none;
-    inline-size: 18px;
-    block-size: 18px;
-    place-items: center;
-  }
-
-  .space-point::before {
-    content: "";
-    inline-size: 8px;
-    block-size: 8px;
-    border-radius: 50%;
-    background: var(--space-hue);
-  }
-
-  @media (forced-colors: active) {
-    .space-point::before {
-      background: CanvasText;
-    }
   }
 
   .space-name {

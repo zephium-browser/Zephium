@@ -1,13 +1,11 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from "svelte";
-  import { CheckListIcon, Note01Icon, PuzzleIcon, Shield01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { browserImport } from "$domain/browser-import";
   import { tabs } from "$domain/tabs";
   import { preferences } from "$domain/preferences";
   import { commands, type WorkLocalServerV1 } from "$shared/ipc/bindings";
   import Button from "$shared/ui/Button";
-  import Icon from "$shared/ui/Icon";
   import KeyHint from "$shared/ui/KeyHint";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { reducedMotion } from "$shared/lib/motion";
@@ -22,9 +20,10 @@
   import type { Mind } from "../lib/minds";
   import Window from "./Window.svelte";
   import Import from "./steps/Import.svelte";
-  import Essentials from "./steps/Essentials.svelte";
-  import Launcher from "./steps/Launcher.svelte";
-  import Models from "./steps/Models.svelte";
+  import Use from "./steps/Use.svelte";
+  import Agents from "./steps/Agents.svelte";
+
+  const ONBOARDED = "zephium.onboarded";
 
   let {
     onfinish,
@@ -59,12 +58,11 @@
 
   let air = $state<HTMLCanvasElement>();
   let windowElement = $state<HTMLElement>();
-  let flights = $state<HTMLElement>();
 
   let mind = $state<Mind | null>(null);
   let server = $state.raw<WorkLocalServerV1 | null>(null);
   let discovering = $state(true);
-  let waitingForLocal = $derived(step === "ai" && mind === "local" && discovering);
+  let waitingForLocal = $derived(step === "agents" && mind === "local" && discovering);
 
   let kept = $derived(keptSites(tabs.sidebarNodes(), tabs.tabs(), SITE_URLS));
   let sites = $derived([...kept.keys()].flatMap((id) => SITES.filter((site) => site.id === id)));
@@ -87,10 +85,8 @@
   });
   // The fade is masked one scene past the last shot that fades, by then fully
   // open, so taking the mask away never shows as a jump.
-  let masked = $derived(
-    step === "welcome" || step === "import" || step === "ai" || step === "ready",
-  );
-  // Work and its models are offered only while Work and AI are on.
+  let masked = true;
+  // Your agents are asked about only for the browser with agents.
   let ai = $derived(preferences.aiEnabled());
   let place = $derived(position(step, ai));
 
@@ -143,7 +139,7 @@
     leaving = true;
     const profile = tabs.profile()?.id;
     // A server already running here is connected now, so Work opens ready.
-    if (mind === "local") {
+    if (ai && mind === "local") {
       if (!server || !profile) {
         leaving = false;
         say(m.onb_local_model_failed());
@@ -159,6 +155,12 @@
     // The scene ends on the new tab, so the browser opens on one: a tab left
     // on a page from before is set aside for a new one.
     if (tabs.activeTab()?.url) tabs.open();
+    // The browser arrives on that desk with its field ready to type in.
+    try {
+      sessionStorage.setItem(ONBOARDED, "1");
+    } catch {
+      // Without storage the desk simply opens unfocused.
+    }
     // The words go, and the camera goes back into the new tab until its sky
     // is all there is; the browser then arrives on that sky, with its own
     // launch.
@@ -170,7 +172,7 @@
 
   const primary = $derived.by((): string => {
     if (step === "import") return imported ? m.onb_continue() : m.onb_skip_step();
-    if (step === "ai") return mind ? m.onb_continue() : m.onb_not_now();
+    if (step === "agents") return mind ? m.onb_continue() : m.onb_not_now();
     if (step === "ready") return m.onb_start();
     return m.onb_continue();
   });
@@ -190,27 +192,10 @@
 
   const headings: Partial<Record<Step, { title: () => string; body?: () => string }>> = {
     import: { title: m.onb_import_title, body: m.onb_import_body },
-    essentials: { title: m.onb_essentials_title, body: m.onb_essentials_body },
-    launcher: { title: m.onb_launcher_title, body: m.onb_launcher_body },
-    work: { title: m.onb_work_title, body: m.onb_work_body },
-    ai: { title: m.onb_ai_title, body: m.onb_ai_body },
-    ready: { title: m.onb_ready_title },
+    use: { title: m.onb_use_title, body: m.onb_use_body },
+    agents: { title: m.onb_agents_title, body: m.onb_agents_body },
   };
-
-  // What is already on before anything is set: the reasons to stay.
-  const features = [
-    { icon: Shield01Icon, label: m.onb_ready_blocking },
-    { icon: PuzzleIcon, label: m.onb_ready_extensions },
-    { icon: CheckListIcon, label: m.onb_ready_tasks },
-    { icon: Note01Icon, label: m.onb_ready_notes },
-  ];
-
-  function landing(site: string) {
-    const target =
-      windowElement?.querySelector(`[data-kept="${CSS.escape(site)}"]`) ??
-      windowElement?.querySelector("[data-kept-more]");
-    return target?.getBoundingClientRect() ?? null;
-  }
+  const readyLine = $derived(ai ? m.onb_ready_body() : m.onb_ready_body_browser());
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function say(text: string) {
@@ -218,7 +203,6 @@
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = null), 3200);
   }
-  const failed = (site: string) => say(m.onb_essentials_failed({ site }));
 
   onMount(() => {
     void browserImport.detect();
@@ -251,11 +235,11 @@
       data-placed={placed}
     >
       <Window
-        mode={step === "work" || step === "ai" ? "work" : "browse"}
+        mode="browse"
         {sites}
         {imported}
-        playing={step === "work"}
-        modes={ai}
+        playing={false}
+        modes={false}
         scene={sky}
         skyZoom={fit * close.scale}
         space={tabs.activeSpace()?.name ?? ""}
@@ -280,24 +264,20 @@
         <header class="head" data-glass-text>
           <h1>{heading.title()}</h1>
           {#if heading.body}<p>{heading.body()}</p>{/if}
-          {#if step === "ready"}
-            <ul class="features">
-              {#each features as feature, index (index)}
-                <li style:--i={index}><Icon icon={feature.icon} size={16} />{feature.label()}</li>
-              {/each}
-            </ul>
-          {/if}
+        </header>
+      {:else if step === "ready"}
+        <header class="head" data-glass-text>
+          <h1>{m.onb_ready_title()}</h1>
+          <p>{readyLine}</p>
         </header>
       {/if}
       <div class="scene" data-scene={step}>
         {#if step === "import"}
           <Import />
-        {:else if step === "essentials"}
-          <Essentials {kept} {landing} flights={() => flights} onfailed={failed} />
-        {:else if step === "launcher"}
-          <Launcher />
-        {:else if step === "ai"}
-          <Models bind:mind bind:server bind:discovering onsubmit={advance} />
+        {:else if step === "use"}
+          <Use onsubmit={advance} />
+        {:else if step === "agents"}
+          <Agents bind:mind bind:server bind:discovering onsubmit={advance} />
           {#if discovering}
             <p id="local-discovery-status" class="discovery" role="status">
               {m.onb_ai_discovering()}
@@ -353,9 +333,6 @@
     {/if}
     {#if !IS_MAC && windowControls}{@render windowControls()}{/if}
   </div>
-
-  <!-- Marks thrown into the window's dock fly above the stage. -->
-  <div class="flights" bind:this={flights} aria-hidden="true"></div>
 </div>
 
 <style>
@@ -523,41 +500,12 @@
     animation-delay: 360ms;
   }
 
-  .features {
-    display: flex;
-    gap: 30px;
-    margin: 8px 0 0;
-    padding: 0;
-    list-style: none;
-    animation: none;
-  }
-
-  .features li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--color-muted);
-    font-size: 14px;
-    font-weight: 500;
-    white-space: nowrap;
-    animation: rise 800ms var(--ease-emphasized) backwards;
-    animation-delay: calc(380ms + var(--i) * 70ms);
-  }
-
-  .features li :global(svg) {
-    color: var(--color-text);
-  }
-
   .scene {
     position: absolute;
     inset-inline: 0;
     display: grid;
     justify-items: center;
     animation: rise 900ms var(--ease-emphasized) 420ms backwards;
-  }
-
-  .scene[data-scene="you"] {
-    inset-block-start: 236px;
   }
 
   /* Beside the window, centred on it however many browsers were found. */
@@ -568,17 +516,12 @@
     align-content: center;
   }
 
-  .scene[data-scene="essentials"] {
+  .scene[data-scene="use"] {
     inset-block-start: 236px;
-    inset-inline: 142px auto;
   }
 
-  .scene[data-scene="launcher"] {
-    inset-block-start: 226px;
-  }
-
-  .scene[data-scene="ai"] {
-    inset-block-start: 236px;
+  .scene[data-scene="agents"] {
+    inset-block-start: 222px;
   }
 
   .discovery {
@@ -705,18 +648,6 @@
     transition: opacity 360ms var(--ease-exit);
   }
 
-  .flights {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-  }
-
-  .flights :global(.flight) {
-    position: fixed;
-    object-fit: contain;
-    will-change: transform, opacity;
-  }
-
   @keyframes rise {
     from {
       opacity: 0;
@@ -732,7 +663,6 @@
     }
 
     .head > *,
-    .features li,
     .scene {
       animation: none;
     }

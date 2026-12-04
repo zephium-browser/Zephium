@@ -17,17 +17,18 @@ describe("camera", () => {
 
   it("keeps the window of every scene clear of the controls below it", () => {
     const controls = STAGE.height - 34 - 44;
-    for (const step of ["import", "essentials", "work", "ai", "ready"] as const) {
+    for (const step of ["import", "use", "agents", "ready"] as const) {
       const shot: Shot = SHOTS[step];
       const drawn = shot.fade ?? WINDOW.height;
       expect(shot.at[1] + shot.scale * (drawn - shot.focus[1]), step).toBeLessThanOrEqual(controls);
     }
   });
 
-  it("moves the window between importing and keeping", () => {
-    expect(frame(SHOTS.import)).not.toBe(frame(SHOTS.essentials));
+  it("moves the window at every step", () => {
+    const order = [SHOTS.import, SHOTS.use, SHOTS.agents, SHOTS.ready];
+    for (let at = 1; at < order.length; at++)
+      expect(frame(order[at]!)).not.toBe(frame(order[at - 1]!));
     expect(SHOTS.import.at[0]).toBeLessThan(STAGE.width / 2);
-    expect(SHOTS.essentials.at[0]).toBeGreaterThan(STAGE.width / 2);
   });
 
   it("covers any view with the page's sky, corners and all", () => {

@@ -100,7 +100,7 @@ test("past seven desks the rest wait behind Show all", async () => {
   expect(rows()).toHaveLength(10);
 });
 
-test("a desk's options rename it and give it a look", async () => {
+test("a desk's options rename it; a desk wears no colour of its own", async () => {
   await mount();
   const kitchen = page.getByRole("button", { name: "Kitchen", exact: true });
   await kitchen.hover();
@@ -108,20 +108,9 @@ test("a desk's options rename it and give it a look", async () => {
   await expect
     .element(page.getByRole("menuitem", { name: /Archive/ }))
     .toHaveAttribute("aria-disabled", "false");
-  await page.getByRole("menuitem", { name: /Glyph and color/ }).click();
-  const picker = page.getByRole("group", { name: "Glyph and color of Kitchen" });
-  await expect.element(picker).toBeVisible();
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-  await expect.poll(() => picker.element().contains(document.activeElement)).toBe(true);
-  const glyph = () =>
-    kitchen.element().querySelector<HTMLElement>(".space-glyph")?.dataset.spaceHue ?? "";
-  const before = glyph();
-  const next = before === "3" ? "Color 5" : "Color 4";
-  await page.getByRole("radio", { name: next }).click();
-  await expect.poll(glyph).toBe(next === "Color 5" ? "4" : "3");
+  expect(page.getByRole("menuitem", { name: /Glyph and color/ }).query()).toBeNull();
+  expect(kitchen.element().querySelector(".space-glyph")).toBeNull();
   await userEvent.keyboard("{Escape}");
-  await expect.element(picker).not.toBeInTheDocument();
-  await expect.element(kitchen).toHaveFocus();
 
   await kitchen.dblClick();
   await expect.element(page.getByRole("textbox", { name: "Name of this desk" })).toHaveFocus();

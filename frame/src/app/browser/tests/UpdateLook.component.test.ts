@@ -84,7 +84,7 @@ async function shoot(target: HTMLElement, name: string) {
 
 // Rendered references for the foot of the column, in both themes, beside a
 // download in progress and at rail width.
-test("the card and the pill sit between a download and the dock", async () => {
+test("the card and the restart line sit between a download and the dock", async () => {
   await start(false);
   await page.viewport(420, 520);
   const screen = await render(UpdateLook, { props: { download: true } });
@@ -96,10 +96,10 @@ test("the card and the pill sit between a download and the dock", async () => {
   await expect.element(screen.getByText("Zephium-1.0.2.dmg")).toBeVisible();
   const stack = screen.container.querySelector<HTMLElement>(".update-stack")!;
   const card = stack.querySelector("[data-variant='card']")!;
-  const pill = stack.querySelector("[data-variant='pill']")!;
+  const pill = stack.querySelector(".update-line")!;
   const dock = screen.container.querySelector(".dock")!;
   const download = screen.container.querySelector(".download-card")!;
-  // Download, then card, then pill, then dock, none overlapping.
+  // Download, then card, then the restart line, then dock, none overlapping.
   const bottom = (element: Element) => element.getBoundingClientRect().bottom;
   const top = (element: Element) => element.getBoundingClientRect().top;
   expect(bottom(download)).toBeLessThanOrEqual(top(card));
@@ -124,7 +124,7 @@ test("one glyph at rail width", async () => {
   await start(false);
   await page.viewport(420, 520);
   const screen = await render(UpdateLook, { props: { compact: true } });
-  const plate = screen.getByRole("button", { name: "Relaunch to update" });
+  const plate = screen.getByRole("button", { name: "Restart to update" });
   await expect.element(plate).toBeVisible();
   expect(plate.element().getBoundingClientRect().width).toBe(40);
   await new Promise((done) => setTimeout(done, 400));
