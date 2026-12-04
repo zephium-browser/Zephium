@@ -2,10 +2,10 @@ import * as m from "$shared/i18n/messages";
 import { preferences } from "$domain/preferences";
 import { fields } from "./catalog";
 import { IS_WINDOWS } from "$shared/platform";
+import { DESK_MARK } from "$shared/ui/AreaGlyph";
 import {
   Settings01Icon,
   PaintBoardIcon,
-  Add01Icon,
   Layers01Icon,
   UserCircleIcon,
   Search01Icon,
@@ -54,7 +54,7 @@ const allSections = [
     group: "browser",
     title: m.section_newtab,
     description: m.section_newtab_description,
-    icon: Add01Icon,
+    icon: DESK_MARK,
   },
   {
     id: "search",
@@ -207,7 +207,7 @@ export const shownSections = () =>
   sections.filter((section) => featureSections[section.id]?.() ?? true);
 export const groups = [
   { id: "browser", label: m.settings_browser },
-  { id: "work", label: m.section_work },
+  { id: "work", label: m.settings_ai_group },
   { id: "app", label: m.settings_application },
 ] as const;
 export function searchSettings(query: string) {

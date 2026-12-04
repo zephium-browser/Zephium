@@ -176,7 +176,7 @@ test("the switcher walks with the arrows, finds by letter and says what waits", 
   await userEvent.keyboard("l");
   await expect.element(screen.getByRole("menuitemradio", { name: /Lab/u })).toHaveFocus();
   await userEvent.keyboard("{End}");
-  await expect.element(screen.getByRole("menuitem", { name: "Edit areas…" })).toHaveFocus();
+  await expect.element(screen.getByRole("menuitem", { name: "Edit spaces…" })).toHaveFocus();
   await userEvent.keyboard("{Home}{ArrowDown}{Enter}");
   expect(onchoose).toHaveBeenCalledExactlyOnceWith("studio");
 });
@@ -323,7 +323,7 @@ test("when the second write fails the area stays made and the step says why", as
   await screen.getByRole("button", { name: "Continue" }).click();
   await screen.getByRole("textbox", { name: "Rules" }).fill("Ask before posting");
   await screen.getByRole("button", { name: "Done" }).click();
-  await expect.element(screen.getByText(/The area is made, but this wasn’t saved/u)).toBeVisible();
+  await expect.element(screen.getByText(/The space is made, but this wasn’t saved/u)).toBeVisible();
   expect(onclose).not.toHaveBeenCalled();
   await expect
     .element(screen.getByRole("textbox", { name: "Rules" }))
@@ -358,7 +358,7 @@ test("the last area cannot be deleted and says why", async () => {
   const { screen } = await editor(HOME, { deletable: false });
   const remove = screen.getByRole("button", { name: "Delete…" });
   await expect.element(remove).toHaveAttribute("aria-disabled", "true");
-  await expect.element(remove).toHaveAccessibleDescription(/An area is always there/u);
+  await expect.element(remove).toHaveAccessibleDescription(/A space is always there/u);
   (remove.element() as HTMLButtonElement).click();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(screen.container.querySelector(".choices")).toBeNull();

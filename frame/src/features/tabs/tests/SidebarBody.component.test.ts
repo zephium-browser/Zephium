@@ -109,7 +109,7 @@ test("with the system on: the area, Desks, each desk with its pages, then loose 
       : (node.getAttribute("aria-label") ?? node.textContent?.trim()),
   );
   expect(order).toEqual([
-    "Areas: Personal",
+    "Spaces: Personal",
     "Desks",
     "tab:home",
     LISBON_FOLD,
@@ -183,7 +183,7 @@ test("Tab walks the area row, the desks heading, the desk in front and its optio
   await expect
     .element(page.getByRole("button", { name: "Show the pages of Kitchen" }))
     .toBeVisible();
-  page.getByRole("button", { name: "Areas: Personal" }).element().focus();
+  page.getByRole("button", { name: "Spaces: Personal" }).element().focus();
   const reached: string[] = [];
   for (let step = 0; step < 7; step++) {
     await userEvent.keyboard(IS_MAC ? "{Alt>}{Tab}{/Alt}" : "{Tab}");

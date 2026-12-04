@@ -107,21 +107,6 @@ pub(crate) fn label(english: &str) -> String {
 }
 
 pub(crate) fn key(english: &str) -> String {
-    match english {
-        "Areas" => return "native_spaces".into(),
-        "New Area…" => return "native_new_space_more".into(),
-        "Edit Area…" => return "native_edit_space_more".into(),
-        "Move Tab to Area" => return "native_move_tab_to_space".into(),
-        "Move to Area" => return "native_move_to_space".into(),
-        "Next Area" => return "native_next_space".into(),
-        "Previous Area" => return "native_previous_space".into(),
-        _ => (),
-    }
-    if let Some(number @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")) =
-        english.strip_prefix("Switch to Area ")
-    {
-        return format!("native_switch_to_space_{number}");
-    }
     let mut key = String::from("native");
     for word in english
         .replace('…', " more")
@@ -151,8 +136,8 @@ mod tests {
         assert_eq!(translated("nl"), None);
         assert_eq!(key("Split View…"), "native_split_view_more");
         assert_eq!(key("Appearance: System"), "native_appearance_system");
-        assert_eq!(key("Areas"), "native_spaces");
-        assert_eq!(key("Switch to Area 9"), "native_switch_to_space_9");
+        assert_eq!(key("Spaces"), "native_spaces");
+        assert_eq!(key("Switch to Space 9"), "native_switch_to_space_9");
     }
 
     #[test]

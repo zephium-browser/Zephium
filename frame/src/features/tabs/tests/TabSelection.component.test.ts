@@ -234,7 +234,7 @@ test("Shift ranges span pinned and ordinary rows in both directions", async () =
 test("Escape dismisses the open space panel before clearing the tab selection", async () => {
   const { click, selected, screen } = await list();
   click("b", { ctrlKey: true });
-  const chip = screen.getByRole("button", { name: "Areas: Home" });
+  const chip = screen.getByRole("button", { name: "Spaces: Home" });
   await chip.click();
   await expect.element(chip).toHaveAttribute("aria-expanded", "true");
   window.dispatchEvent(
@@ -315,7 +315,7 @@ test("Move to space sends every selected ID to the chosen space", async () => {
   const { click, screen } = await list();
   click("b", { ctrlKey: true });
   const picker = screen
-    .getByRole("combobox", { name: "Move to Area" })
+    .getByRole("combobox", { name: "Move to Space" })
     .element() as HTMLSelectElement;
   expect([...picker.options].map((option) => option.value)).toEqual(["", "work"]);
   picker.value = "work";

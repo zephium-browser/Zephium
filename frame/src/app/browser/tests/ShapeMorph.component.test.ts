@@ -10,6 +10,7 @@ import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
 import * as launch from "$session/motion.svelte";
 import * as sidebar from "$session/sidebar-mode.svelte";
+import * as tools from "$session/tools.svelte";
 import Shell from "../Shell.svelte";
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -27,6 +28,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 afterEach(() => {
+  tools.close();
   sidebar.setMode("default");
   surface.dispose();
   tabs.dispose();
@@ -131,9 +133,12 @@ test("nothing in the new shape moves again when the change of shape ends", async
     [...rail.querySelectorAll<HTMLElement>("[data-motion-key], footer.dock")].map(top);
   const during = resting();
   const dock = rail.querySelector<HTMLElement>("footer.dock")!.getBoundingClientRect();
-  const column = rail.getBoundingClientRect();
-  // The dock keeps to the foot of the column throughout.
-  expect(Math.abs(dock.bottom - column.bottom)).toBeLessThan(2);
+  const profile = rail
+    .querySelector<HTMLElement>(".toolbar > :last-child")!
+    .getBoundingClientRect();
+  // The dock keeps to the foot of the column throughout, just above the profile.
+  expect(dock.bottom).toBeLessThanOrEqual(profile.top);
+  expect(profile.top - dock.bottom).toBeLessThan(12);
 
   await expect
     .poll(() => document.querySelector(".browser-sidebar")!.getAttribute("data-reshaping"), {
@@ -141,4 +146,55 @@ test("nothing in the new shape moves again when the change of shape ends", async
     })
     .toBe("false");
   expect(resting()).toEqual(during);
+});
+
+const ghosts = () =>
+  document.querySelectorAll(".sidebar-columns > .sidebar-browser-column[aria-hidden='true']");
+const moving = (root: Element) =>
+  [...root.querySelectorAll<HTMLElement>("[data-motion-key]")].filter((mark) =>
+    mark
+      .getAnimations()
+      .some(
+        (animation) =>
+          !(animation instanceof CSSAnimation) && !(animation instanceof CSSTransition),
+      ),
+  );
+
+test("a tool takes the sidebar's place in one move: no ghost, no row in flight", async () => {
+  await shell();
+  tools.open("notes");
+  flushSync();
+
+  expect(ghosts()).toHaveLength(0);
+  const column = document.querySelector(".sidebar-browser-column[data-folded]")!;
+  expect(moving(column)).toHaveLength(0);
+  const rail = column.querySelector<HTMLElement>(".toolbar-rail")!;
+  const fades = rail.getAnimations();
+  expect(fades).toHaveLength(1);
+  const frames = (fades[0]!.effect as KeyframeEffect).getKeyframes();
+  expect(
+    frames.every((frame) => frame.transform === undefined && frame.translate === undefined),
+  ).toBe(true);
+
+  tools.close();
+  flushSync();
+  expect(ghosts()).toHaveLength(0);
+  const list = document.querySelector(".sidebar-browser-column:not([data-folded])")!;
+  expect(moving(list)).toHaveLength(0);
+  expect(list.querySelector<HTMLElement>(":scope > .side")!.getAnimations()).toHaveLength(1);
+});
+
+test("under reduced motion a tool's coming and going is a short fade", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    await shell();
+    tools.open("notes");
+    flushSync();
+    expect(ghosts()).toHaveLength(0);
+    const rail = document.querySelector<HTMLElement>(".toolbar-rail")!;
+    const [fade] = rail.getAnimations();
+    expect((fade!.effect as KeyframeEffect).getTiming().duration).toBeLessThan(200);
+  } finally {
+    delete document.documentElement.dataset.reduceMotion;
+  }
 });

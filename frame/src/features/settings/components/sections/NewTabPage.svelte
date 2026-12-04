@@ -24,6 +24,8 @@
     live = false;
   });
   let busy = $derived(importing || resetting || preferences.saving());
+  // The background, greeting and figures belong to the plain page; the desk has its sky.
+  let plain = $derived(preferences.value("home.mode") === "classic");
   let ownImage = $derived(newTabBackground() === "image");
 
   function confirmWallpaperPreference(key: preferences.PreferenceKey, expected: string) {
@@ -112,42 +114,42 @@
   {#key destinationReset}<NewTabPageRow {resetting} />{/key}
 </SettingsGroup>
 
-<SettingsGroup title={m.ntp_background()}>
-  <SettingsRow
-    settingId="ntp.background"
-    title={m.ntp_background()}
-    description={m.ntp_background_help()}
-  >
-    <Select
-      label={m.ntp_background()}
-      labelHidden
-      bind:value={newTabBackground, chooseBackground}
-      disabled={busy}
-      options={[
-        { value: "plain", label: m.ntp_plain() },
-        { value: "image", label: m.newtab_picture() },
-      ]}
-    />
-  </SettingsRow>
-  {#if ownImage}
-    <SettingsRow title={m.newtab_picture()}>
-      <Button size="compact" disabled={busy} onclick={() => void importImage()}
-        >{m.ntp_choose_image()}</Button
-      >
-    </SettingsRow>
-    <SettingsRow settingId="ntp.dim" title={m.ntp_dim()} description={m.ntp_dim_help()}>
-      <Switch
-        label={m.ntp_dim()}
+{#if plain}<SettingsGroup title={m.ntp_background()}>
+    <SettingsRow
+      settingId="ntp.background"
+      title={m.ntp_background()}
+      description={m.ntp_background_help()}
+    >
+      <Select
+        label={m.ntp_background()}
         labelHidden
-        checked={preferences.value("ui.newtab-dim") === "true"}
+        bind:value={newTabBackground, chooseBackground}
         disabled={busy}
-        onchange={(v) => set("ui.newtab-dim", String(v))}
+        options={[
+          { value: "plain", label: m.ntp_plain() },
+          { value: "image", label: m.newtab_picture() },
+        ]}
       />
     </SettingsRow>
-  {/if}
-</SettingsGroup>
+    {#if ownImage}
+      <SettingsRow title={m.newtab_picture()}>
+        <Button size="compact" disabled={busy} onclick={() => void importImage()}
+          >{m.ntp_choose_image()}</Button
+        >
+      </SettingsRow>
+      <SettingsRow settingId="ntp.dim" title={m.ntp_dim()} description={m.ntp_dim_help()}>
+        <Switch
+          label={m.ntp_dim()}
+          labelHidden
+          checked={preferences.value("ui.newtab-dim") === "true"}
+          disabled={busy}
+          onchange={(v) => set("ui.newtab-dim", String(v))}
+        />
+      </SettingsRow>
+    {/if}
+  </SettingsGroup>{/if}
 
-<SettingsGroup title={m.settings_newtab_content()}>
+<SettingsGroup title={plain ? m.settings_newtab_plain() : m.settings_newtab_content()}>
   <SettingsRow
     settingId="ntp.wordmark"
     title={m.ntp_wordmark()}
@@ -161,18 +163,18 @@
       onchange={(v) => set("ui.newtab-wordmark", String(v))}
     />
   </SettingsRow>
-  <SettingsRow
-    settingId="ntp.greeting"
-    title={m.pref_ntp_greeting()}
-    description={m.newtab_greeting_help()}
-    ><Switch
-      label={m.pref_ntp_greeting()}
-      labelHidden
-      checked={greeting}
-      disabled={busy}
-      onchange={(v) => set("ui.newtab-greeting", String(v))}
-    /></SettingsRow
-  >
+  {#if plain}<SettingsRow
+      settingId="ntp.greeting"
+      title={m.pref_ntp_greeting()}
+      description={m.newtab_greeting_help()}
+      ><Switch
+        label={m.pref_ntp_greeting()}
+        labelHidden
+        checked={greeting}
+        disabled={busy}
+        onchange={(v) => set("ui.newtab-greeting", String(v))}
+      /></SettingsRow
+    >{/if}
   <SettingsRow settingId="ntp.clock" title={m.pref_ntp_clock()} description={m.newtab_clock_help()}
     ><Switch
       label={m.pref_ntp_clock()}
@@ -201,40 +203,40 @@
   >
 </SettingsGroup>
 
-<SettingsGroup title={m.ntp_figures()}>
-  <SettingsRow settingId="ntp.trackers" title={m.ntp_trackers_blocked()}>
-    <Switch
-      label={m.ntp_trackers_blocked()}
-      labelHidden
-      checked={preferences.value("ui.newtab-trackers") !== "false"}
-      disabled={busy}
-      onchange={(v) => set("ui.newtab-trackers", String(v))}
-    />
-  </SettingsRow>
-  {#if preferences.enabled("time")}
-    <SettingsRow settingId="ntp.focus" title={m.ntp_focused()}>
+{#if plain}<SettingsGroup title={m.ntp_figures()}>
+    <SettingsRow settingId="ntp.trackers" title={m.ntp_trackers_blocked()}>
       <Switch
-        label={m.ntp_focused()}
+        label={m.ntp_trackers_blocked()}
         labelHidden
-        checked={preferences.value("ui.newtab-focus") !== "false"}
+        checked={preferences.value("ui.newtab-trackers") !== "false"}
         disabled={busy}
-        onchange={(v) => set("ui.newtab-focus", String(v))}
+        onchange={(v) => set("ui.newtab-trackers", String(v))}
       />
     </SettingsRow>
-  {/if}
-  {#if preferences.enabled("tasks")}<SettingsRow
-      settingId="ntp.tasks"
-      title={m.pref_ntp_tasks()}
-      description={m.pref_ntp_tasks_help()}
-      ><Switch
-        label={m.pref_ntp_tasks()}
-        labelHidden
-        checked={preferences.value("ui.newtab-tasks") === "true"}
-        disabled={busy}
-        onchange={(v) => set("ui.newtab-tasks", String(v))}
-      /></SettingsRow
-    >{/if}
-</SettingsGroup>
+    {#if preferences.enabled("time")}
+      <SettingsRow settingId="ntp.focus" title={m.ntp_focused()}>
+        <Switch
+          label={m.ntp_focused()}
+          labelHidden
+          checked={preferences.value("ui.newtab-focus") !== "false"}
+          disabled={busy}
+          onchange={(v) => set("ui.newtab-focus", String(v))}
+        />
+      </SettingsRow>
+    {/if}
+    {#if preferences.enabled("tasks")}<SettingsRow
+        settingId="ntp.tasks"
+        title={m.pref_ntp_tasks()}
+        description={m.pref_ntp_tasks_help()}
+        ><Switch
+          label={m.pref_ntp_tasks()}
+          labelHidden
+          checked={preferences.value("ui.newtab-tasks") === "true"}
+          disabled={busy}
+          onchange={(v) => set("ui.newtab-tasks", String(v))}
+        /></SettingsRow
+      >{/if}
+  </SettingsGroup>{/if}
 
 <SettingsGroup title={m.ntp_reset()}>
   <SettingsRow title={m.ntp_reset()} description={m.newtab_reset_help()}>

@@ -91,7 +91,7 @@ test("middle-click opens a tab below the compact rail without activating its con
 test("the spaces button opens a stack beside the rail and switching happens there", async () => {
   const screen = await rail();
   expect(screen.container.querySelector(".rail-spaces .space-glyph")).toBeNull();
-  await screen.getByRole("button", { name: "Areas: Home" }).click();
+  await screen.getByRole("button", { name: "Spaces: Home" }).click();
   expect(sidebar.isCompact()).toBe(true);
   expect(requests.pending()).toBeNull();
   await screen.getByRole("menuitem", { name: "Studio" }).click();
@@ -101,9 +101,9 @@ test("the spaces button opens a stack beside the rail and switching happens ther
 
 test("the stack offers Edit areas and New area opens the column in place", async () => {
   const screen = await rail();
-  await screen.getByRole("button", { name: "Areas: Home" }).click();
-  await expect.element(screen.getByRole("menuitem", { name: "Edit areas…" })).toBeVisible();
-  await screen.getByRole("menuitem", { name: "New area…" }).click();
+  await screen.getByRole("button", { name: "Spaces: Home" }).click();
+  await expect.element(screen.getByRole("menuitem", { name: "Edit spaces…" })).toBeVisible();
+  await screen.getByRole("menuitem", { name: "New space…" }).click();
   expect(requests.pending()?.kind).toBe("new");
   expect(sidebar.isCompact()).toBe(false);
 });

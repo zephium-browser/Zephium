@@ -16,7 +16,7 @@ describe("keymap model", () => {
   it("titles commands in the interface language, numbering tab and area selection", () => {
     expect(commandTitle(entry("tab.new", "file"))).toBe("New tab");
     expect(commandTitle(entry("tab.select.3", "keys"))).toBe("Select tab 3");
-    expect(commandTitle(entry("space.select.3", "keys"))).toBe("Switch to area 3");
+    expect(commandTitle(entry("space.select.3", "keys"))).toBe("Switch to space 3");
     expect(commandTitle(entry("future.command", "file"))).toBe("native future.command");
   });
 
@@ -53,7 +53,7 @@ describe("keymap model", () => {
       "tab.below",
     ]);
     expect(sections[2]!.entries.map((e) => e.id)).toEqual(["space.next"]);
-    expect(commandTitle(sections[2]!.entries[0]!)).toBe("Next area");
+    expect(commandTitle(sections[2]!.entries[0]!)).toBe("Next space");
     expect(sections[3]!.entries.map((e) => e.id)).toEqual(["profile.next", "profile.previous"]);
     expect(commandTitle(sections[3]!.entries[0]!)).toBe("Next profile");
     expect(commandTitle(sections[3]!.entries[1]!)).toBe("Previous profile");

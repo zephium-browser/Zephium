@@ -46,7 +46,7 @@ test("the identity card opens Account and holds the plate while it is current", 
   const groups = [...screen.container.querySelectorAll(".settings-nav-group h2")].map(
     (heading) => heading.textContent,
   );
-  expect(groups).toEqual(["Browser", "Work", "App"]);
+  expect(groups).toEqual(["Browser", "AI", "App"]);
   expect(screen.container.textContent).not.toContain("Plugins");
 
   await card.click();
