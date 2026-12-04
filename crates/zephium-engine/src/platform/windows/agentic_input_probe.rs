@@ -357,13 +357,16 @@ impl NavigationTracker {
             {
                 attempt.finished = true;
             }
-            NavigationEventPhase::Failed if attempt.id == Some(event.id) => {
+            NavigationEventPhase::Failed | NavigationEventPhase::Cancelled
+                if attempt.id == Some(event.id) =>
+            {
                 attempt.failed = true;
             }
             NavigationEventPhase::Started
             | NavigationEventPhase::Committed
             | NavigationEventPhase::Finished
-            | NavigationEventPhase::Failed => return Err(AdapterError::Navigation),
+            | NavigationEventPhase::Failed
+            | NavigationEventPhase::Cancelled => return Err(AdapterError::Navigation),
         }
         Ok(())
     }
@@ -2266,6 +2269,27 @@ mod tests {
             phase: NavigationEventPhase::Redirected,
             url,
         });
+        assert_eq!(tracker.take_finished(), Err(AdapterError::Navigation));
+    }
+
+    #[test]
+    fn navigation_tracker_refuses_a_cancelled_attempt() {
+        let tracker = NavigationTracker::default();
+        let url = "http://127.0.0.1:1010/native-input-v1.html".to_owned();
+        tracker.arm(url.clone()).expect("arm");
+        let id = NavigationId::from_raw(17);
+        tracker.receive(NavigationEvent {
+            id,
+            phase: NavigationEventPhase::Started,
+            url: url.clone(),
+        });
+        tracker
+            .receive_checked(NavigationEvent {
+                id,
+                phase: NavigationEventPhase::Cancelled,
+                url,
+            })
+            .expect("accept matching terminal event");
         assert_eq!(tracker.take_finished(), Err(AdapterError::Navigation));
     }
 
