@@ -365,6 +365,57 @@ impl Hub {
             {
                 return Err(WorkError::NotFound);
             }
+            for (run, step) in state
+                .executions
+                .iter()
+                .flat_map(|run| run.steps.iter().map(move |step| (run, step)))
+            {
+                let Some(local) = &step.local else { continue };
+                if local.public_source != Some(link.extraction_id) {
+                    continue;
+                }
+                let runtime::WorkStepKindV1::Read {
+                    url, goal: None, ..
+                } = &step.kind
+                else {
+                    return Err(WorkError::Invalid);
+                };
+                if step.status != runtime::WorkStepStatus::Succeeded || step.account.is_some() {
+                    return Err(WorkError::NotFound);
+                }
+                let index = usize::from(link.source_id.checked_sub(1).ok_or(WorkError::Invalid)?);
+                let text = run
+                    .artifacts
+                    .iter()
+                    .filter(|a| step.artifacts.contains(&a.id))
+                    .find_map(|a| {
+                        let artifact::WorkArtifactDataV1::Findings { items, .. } = &a.data else {
+                            return None;
+                        };
+                        let item = items.get(index)?;
+                        (a.evidence.get(index) == Some(link)
+                            && item.evidence.as_slice() == [index as u16])
+                        .then_some(&item.claim)
+                    })
+                    .ok_or(WorkError::NotFound)?;
+                return Ok(WorkReply::Evidence(artifact::WorkEvidencePreviewV1 {
+                    version: 1,
+                    link: link.clone(),
+                    link_destination: None,
+                    origin: url::Url::parse(url)
+                        .map_err(|_| WorkError::Invalid)?
+                        .origin()
+                        .ascii_serialization(),
+                    role: "paragraph".into(),
+                    truncated: false,
+                    text: text.clone(),
+                    source_bytes: text.len().to_string(),
+                    source: artifact::WorkEvidenceSourceV1::PublicPage {
+                        url: url.clone(),
+                        title: local.page_title.clone().unwrap_or_default(),
+                    },
+                }));
+            }
             // Provider attribution is stored in this same Work execution,
             // never reconstructed as a native archive or browser reference.
             if let Some(source) = state.executions.iter().find_map(|execution| {

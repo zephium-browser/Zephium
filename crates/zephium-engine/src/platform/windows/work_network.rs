@@ -2,7 +2,8 @@
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 use crate::platform::work_document_navigation::WorkDocumentNavigation;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
 };
 use windows_core::{Interface as _, PWSTR};
@@ -13,9 +14,14 @@ pub(crate) struct WorkNetworkPolicy {
     core22: ICoreWebView2_22,
     token: Option<i64>,
     filter: bool,
+    context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
 }
 impl WorkNetworkPolicy {
-    pub(crate) fn install(view: &wry::WebView, gate: WorkDocumentNavigation) -> Result<Self, ()> {
+    pub(crate) fn install(
+        view: &wry::WebView,
+        gate: WorkDocumentNavigation,
+        no_referrer: bool,
+    ) -> Result<Self, ()> {
         let core = view.webview();
         let core22 = core.cast::<ICoreWebView2_22>().map_err(|_| ())?;
         // SAFETY: live STA-owned environment; the immutable response has no stream or caller-owned body.
@@ -33,6 +39,26 @@ impl WorkNetworkPolicy {
                 let Some(args) = args else {
                     return Ok(());
                 };
+                if no_referrer {
+                    // SAFETY: synchronous STA callback. Removing this header applies to the
+                    // outgoing request, including scripts, media, frames and worker requests.
+                    if unsafe {
+                        args.Request().and_then(|r| r.Headers()).and_then(|h| {
+                            let mut present = Default::default();
+                            h.Contains(windows_core::w!("Referer"), &mut present)?;
+                            if present.as_bool() {
+                                h.RemoveHeader(windows_core::w!("Referer"))?;
+                            }
+                            Ok(())
+                        })
+                    }
+                    .is_err()
+                    {
+                        // SAFETY: refusal uses this environment's immutable local response.
+                        unsafe { args.SetResponse(&blocked)? };
+                        return Ok(());
+                    }
+                }
                 // Filters are a controller-wide union: another owner may have
                 // admitted fetch/XHR, scripts or images to this same event.
                 // This fence owns document methods only; leave every other
@@ -128,6 +154,11 @@ impl WorkNetworkPolicy {
             core22,
             token: None,
             filter: false,
+            context: if no_referrer {
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
+            } else {
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            },
         };
         // SAFETY: fixed wildcard/context/source kind; this registration belongs to this controller only.
         unsafe {
@@ -135,7 +166,7 @@ impl WorkNetworkPolicy {
                 .core22
                 .AddWebResourceRequestedFilterWithRequestSourceKinds(
                     windows_core::w!("*://*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                    owner.context,
                     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                 )
         }
@@ -161,7 +192,7 @@ impl WorkNetworkPolicy {
                 self.core22
                     .RemoveWebResourceRequestedFilterWithRequestSourceKinds(
                         windows_core::w!("*://*"),
-                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                        self.context,
                         COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
                     )
             }

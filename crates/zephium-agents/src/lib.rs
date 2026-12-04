@@ -10,7 +10,9 @@ pub use process::{
 };
 mod acp;
 mod attachments;
-pub use attachments::{save_image, stage_image, StagedImage, STAGED_IMAGE_BYTES};
+pub use attachments::{
+    save_image, stage_image, stage_page, StagedAttachment, STAGED_ATTACHMENT_BYTES,
+};
 mod claude;
 mod codex;
 mod diagnostics;
@@ -49,7 +51,6 @@ pub struct StartSpec {
     pub attachments_dir: PathBuf,
     #[cfg(target_os = "macos")]
     pub group_record: Option<PathBuf>,
-    pub env_extra: Vec<(String, String)>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]

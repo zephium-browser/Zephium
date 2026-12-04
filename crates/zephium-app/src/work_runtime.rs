@@ -368,6 +368,7 @@ impl WorkNodeAttempt {
     /// restart the attempt.
     pub fn probe(&self) -> WorkAttemptProbe {
         WorkAttemptProbe {
+            page_budget: None,
             public_page: None,
             no_usage_charge: matches!(&self.spec.capability, WorkCapability::Agent { grant } if grant.no_usage_charge),
             screenshots: self.screenshots.clone(),
@@ -1167,6 +1168,7 @@ impl Drop for WorkPersonHold {
 }
 #[derive(Clone)]
 pub struct WorkAttemptProbe {
+    pub(crate) page_budget: Option<crate::work_agent::PageBudget>,
     public_page: Option<(crate::work_agent::walls::PublicPageDeadline, bool)>,
     no_usage_charge: bool,
     screenshots: Arc<crate::work_screenshots::consent::RunScreenshots>,
@@ -1219,6 +1221,7 @@ impl WorkAttemptProbe {
     pub async fn admit_read_page(
         &self,
         step: WorkStepId,
+        kind: &WorkStepKindV1,
     ) -> Result<crate::RetainedPageAdmission, WorkError> {
         if self.cancellation_requested().await? || Instant::now() >= self.deadline() {
             return Err(WorkError::Invalid);
@@ -1232,6 +1235,7 @@ impl WorkAttemptProbe {
         if execution.authorization != WorkExecutionAuthorization::UserDirectedAgent
             || !execution.steps.iter().any(|fact| {
                 fact.id == step
+                    && &fact.kind == kind
                     && fact.status == WorkStepStatus::Running
                     && matches!(
                         fact.kind,
@@ -1364,6 +1368,33 @@ impl WorkAttemptProbe {
             return Err(WorkError::Conflict);
         }
         Ok(())
+    }
+    /// A second load of this page through the native engine spends the same run allowance.
+    pub fn reserve_render_fallback(&self) -> Result<(), WorkError> {
+        self.page_budget
+            .as_ref()
+            .filter(|budget| budget.take())
+            .map(|_| ())
+            .ok_or(WorkError::Capacity)
+    }
+
+    pub async fn record_public_page(
+        &self,
+        step: WorkStepId,
+        url: String,
+        title: String,
+        source: zephium_core::work::WorkArtifactId,
+    ) -> Result<(), WorkError> {
+        self.commit_step(WorkRuntimeUpdate::RecordPublicPage {
+            execution: self.execution,
+            attempt: self.attempt,
+            step,
+            url,
+            title,
+            source,
+        })
+        .await
+        .map(|_| ())
     }
     /// Persists the observed public title of a running page-read step.
     pub async fn record_page_title(&self, step: WorkStepId, title: &str) -> Result<(), WorkError> {

@@ -24,7 +24,6 @@ fn spec(n: u128) -> StartSpec {
         #[cfg(target_os = "macos")]
         group_record: None,
         attachments_dir: PathBuf::new(),
-        env_extra: Vec::new(),
     }
 }
 

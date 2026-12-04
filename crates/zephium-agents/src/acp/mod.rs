@@ -36,6 +36,7 @@ pub(crate) async fn start(
     let load = caps["loadSession"] == true;
     d.caps.resume_after_restart = resume || load;
     d.caps.fork = session["fork"].is_object();
+    d.embedded_context = caps["promptCapabilities"]["embeddedContext"] == true;
     d.caps.images = caps["promptCapabilities"]["image"] == true;
     let servers=spec.mcp.iter().map(|m|json!({"name":"zephium","command":m.program,"args":m.args,"env":m.env.iter().map(|(k,v)|json!({"name":k,"value":v})).collect::<Vec<_>>()})).collect::<Vec<_>>();
     let mut params = json!({"cwd":spec.folder,"mcpServers":servers});

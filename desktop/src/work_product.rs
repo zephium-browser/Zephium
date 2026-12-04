@@ -83,7 +83,13 @@ pub(crate) fn install(
     let work_enabled = store.app_setting("work.enabled").as_deref() != Some("false");
     let providers = std::sync::Arc::new(super::work_provider::WorkProviders::new(engine, store));
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    providers.browser.set_public_routes(public_routes);
+    {
+        providers.browser.set_public_routes(public_routes);
+        let Some(reader) = app.try_state::<zephium_public_fetch::PublicReader>() else {
+            return false;
+        };
+        providers.browser.set_public_reader(reader.inner().clone());
+    }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     drop(public_routes);
     {

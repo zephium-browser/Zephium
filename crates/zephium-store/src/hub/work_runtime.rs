@@ -1204,6 +1204,7 @@ pub(super) fn update(
         | WorkRuntimeUpdate::BeginStep { execution, .. }
         | WorkRuntimeUpdate::SettleStep { execution, .. }
         | WorkRuntimeUpdate::CommandProgress { execution, .. }
+        | WorkRuntimeUpdate::RecordPublicPage { execution, .. }
         | WorkRuntimeUpdate::PageTitle { execution, .. }
         | WorkRuntimeUpdate::MarkImageDisclosure { execution, .. }
         | WorkRuntimeUpdate::ExtendLimits { execution, .. }
@@ -1285,6 +1286,41 @@ pub(super) fn update(
                     .map_or(disclosure, |prior| prior.merge(disclosure)),
             );
         }
+        WorkRuntimeUpdate::RecordPublicPage {
+            attempt,
+            step,
+            url,
+            title,
+            source,
+            ..
+        } => {
+            if row.fact.status != WorkExecutionStatus::Running
+                || !row
+                    .fact
+                    .attempts
+                    .iter()
+                    .any(|a| a.id == attempt && a.status == WorkAttemptStatus::Running)
+            {
+                return Err(WorkError::Conflict);
+            }
+            let step = row
+                .fact
+                .steps
+                .iter_mut()
+                .find(|s| s.id == step && s.status == WorkStepStatus::Running)
+                .ok_or(WorkError::Conflict)?;
+            if step.account.is_some()
+                || !matches!(&step.kind, WorkStepKindV1::Read { url: admitted, goal: None, collection: None, .. } if admitted == &url)
+            {
+                return Err(WorkError::Invalid);
+            }
+            let local = step.local.get_or_insert_with(Default::default);
+            if local.public_source.is_some() {
+                return Err(WorkError::Conflict);
+            }
+            local.page_title = Some(title);
+            local.public_source = Some(source);
+        }
         WorkRuntimeUpdate::PageTitle {
             attempt,
             step,
@@ -1309,7 +1345,11 @@ pub(super) fn update(
                 return Err(WorkError::Invalid);
             }
             validate_page_title(&title)?;
-            step.local.get_or_insert_with(Default::default).page_title = Some(title);
+            let local = step.local.get_or_insert_with(Default::default);
+            if local.public_source.is_some() {
+                return Err(WorkError::Conflict);
+            }
+            local.page_title = Some(title);
         }
         WorkRuntimeUpdate::Begin { attempt, node, .. }
         | WorkRuntimeUpdate::BeginChild { attempt, node, .. } => {
@@ -1586,6 +1626,13 @@ pub(super) fn update(
                         .map_or(MAX_WORK_STEPS, WorkAgentGrantV1::step_limit)
             {
                 return Err(WorkError::Conflict);
+            }
+            if step
+                .local
+                .as_ref()
+                .is_some_and(|local| local.public_source.is_some())
+            {
+                return Err(WorkError::Invalid);
             }
             // Only Store settlement may author an ordering receipt.
             if step

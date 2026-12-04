@@ -275,7 +275,7 @@ struct PreparedStart {
     row: Record,
     spec: StartSpec,
     draft: Option<Launch>,
-    images: Vec<StagedImage>,
+    leases: Vec<StagedAttachment>,
     host: AgentHost,
     restarting: bool,
 }
@@ -359,9 +359,9 @@ impl DeskAdmission for crate::Handle {
 pub struct AgentSessions {
     #[cfg(target_os = "macos")]
     group_root: Option<PathBuf>,
-    image_budget: Arc<tokio::sync::Semaphore>,
+    attachment_budget: Arc<tokio::sync::Semaphore>,
     pub host: AgentHost,
-    claude_key: fn() -> Result<Option<String>>,
+
     store: Arc<SqliteStore>,
     issuer: Arc<dyn GrantIssuer>,
     root: PathBuf,
@@ -404,15 +404,15 @@ impl AgentSessions {
         store: Arc<SqliteStore>,
         issuer: Arc<dyn GrantIssuer>,
         root: PathBuf,
-        claude_key: fn() -> Result<Option<String>>,
+
         desk: Arc<dyn DeskAdmission>,
     ) -> Self {
         Self {
             host,
             #[cfg(target_os = "macos")]
             group_root: None,
-            image_budget: Arc::new(tokio::sync::Semaphore::new(STAGED_IMAGE_BYTES)),
-            claude_key,
+            attachment_budget: Arc::new(tokio::sync::Semaphore::new(STAGED_ATTACHMENT_BYTES)),
+
             desk,
             runtime: tokio::runtime::Handle::current(),
             store,
@@ -860,19 +860,6 @@ impl AgentSessions {
                 s.confirm_full_access,
             )
             .await?;
-        let mut env_extra = Vec::new();
-        if s.provider == ProviderSel::Claude {
-            let key = tokio::time::timeout(
-                Duration::from_secs(15),
-                tokio::task::spawn_blocking(self.claude_key),
-            )
-            .await
-            .map_err(|_| R::Busy)?
-            .map_err(|_| R::Unavailable)??;
-            if let Some(key) = key {
-                env_extra.push(("ANTHROPIC_API_KEY".into(), key));
-            }
-        }
         let pickup = match &site {
             StartSite::Pickup {
                 revision,
@@ -1007,11 +994,12 @@ impl AgentSessions {
         let id = row.id.clone();
         let sid = session_id(&id)?;
         let draft = (row.native.is_none() && !restarting).then(|| s.launch.clone());
-        let images = if let Launch::New {
+        let leases = if let Launch::New {
             prompt: Some(input),
         } = &mut s.launch
         {
-            self.prepare_attachments(s.owner, &sid, input).await?
+            self.prepare_attachments(s.owner, &s.provider, &sid, input)
+                .await?
         } else {
             Vec::new()
         };
@@ -1021,7 +1009,7 @@ impl AgentSessions {
             owner: s.owner,
             row,
             draft,
-            images,
+            leases,
             host,
             restarting,
             spec: StartSpec {
@@ -1039,7 +1027,6 @@ impl AgentSessions {
                 mode: ModeId(s.mode),
                 mcp: None,
                 attachments_dir: self.root.join(s.owner.profile.to_string()),
-                env_extra,
             },
         };
         match gate {
@@ -1107,7 +1094,7 @@ impl AgentSessions {
             mut row,
             draft,
             spec,
-            images,
+            leases,
             host,
             restarting,
         } = ready;
@@ -1187,7 +1174,7 @@ impl AgentSessions {
         }
         admission::still_admitting()?;
         let _runtime = self.runtime.enter();
-        host.admit_start_after(spec, images, base, admission::deadline())
+        host.admit_start_after(spec, leases, base, admission::deadline())
             .map_err(start_refusal)
     }
     fn task_record(
@@ -1548,7 +1535,9 @@ impl AgentSessions {
     ) -> Result<SendDisposition> {
         let row = self.record(owner, id)?;
         let sid = session_id(id)?;
-        let images = self.prepare_attachments(owner, &sid, &mut input).await?;
+        let leases = self
+            .prepare_attachments(owner, &from_row(&row), &sid, &mut input)
+            .await?;
         let first = unnamed(&row).then(|| input.text.clone());
         let sent = if matches!(row.state, State::Ready { awake: false }) {
             let _gate = self.lifecycle.lock().await;
@@ -1562,11 +1551,11 @@ impl AgentSessions {
             .await?;
             self.validate_home(owner, &row).await?;
             self.host
-                .send_with_images(&sid, input, images)
+                .send_with_attachments(&sid, input, leases)
                 .map_err(refusal)?
         } else {
             self.host
-                .send_with_images(&sid, input, images)
+                .send_with_attachments(&sid, input, leases)
                 .map_err(refusal)?
         };
         if let Some(text) = first {

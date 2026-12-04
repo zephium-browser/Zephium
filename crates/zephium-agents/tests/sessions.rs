@@ -80,7 +80,6 @@ impl Fixture {
             #[cfg(target_os = "macos")]
             group_record: None,
             attachments_dir: self.dir.path().into(),
-            env_extra: vec![],
         }
     }
     async fn start(&self) {
@@ -398,7 +397,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
     let root = f.dir.path().to_owned();
     let source = root.join("picked.png");
     fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
-    let budget = Arc::new(tokio::sync::Semaphore::new(STAGED_IMAGE_BYTES));
+    let budget = Arc::new(tokio::sync::Semaphore::new(STAGED_ATTACHMENT_BYTES));
     f.start().await;
     for stop in [false, true] {
         let (attachment, lease) = stage_image(
@@ -411,7 +410,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
         .unwrap();
         let path = root.join(f.id.0.to_string()).join(&attachment.id);
         f.host
-            .send_with_images(
+            .send_with_attachments(
                 &f.id,
                 TurnInput {
                     text: "read".into(),
@@ -430,7 +429,7 @@ async fn staged_image_lives_until_its_own_turn_settles_or_stops() {
             while !matches!(f.next().await, SessionEvent::TurnEnded { .. }) {}
         }
         assert!(!path.exists());
-        assert_eq!(budget.available_permits(), STAGED_IMAGE_BYTES);
+        assert_eq!(budget.available_permits(), STAGED_ATTACHMENT_BYTES);
     }
 }
 

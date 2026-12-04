@@ -66,6 +66,26 @@ fn invoke_owned_unit_callback(callback: &dyn Fn(), callback_panicked: &dyn Fn())
     }
 }
 
+fn suppress_referrer(
+    prefs: &objc2_web_kit::WKWebpagePreferences,
+) -> Result<(), AgentOwnedViewConstructionError> {
+    use objc2::{msg_send, sel};
+    use objc2_foundation::{NSObjectProtocol, NSString};
+    let empty = NSString::from_str("");
+    // SAFETY: both checked selectors are WKWebpagePreferences setters taking NSString *.
+    // The older SPI implements the same all-requests override on pre-27 WebKit.
+    unsafe {
+        if prefs.respondsToSelector(sel!(setOverrideReferrer:)) {
+            let _: () = msg_send![prefs, setOverrideReferrer: &*empty];
+        } else if prefs.respondsToSelector(sel!(_setOverrideReferrerForAllRequests:)) {
+            let _: () = msg_send![prefs, _setOverrideReferrerForAllRequests: &*empty];
+        } else {
+            return Err(AgentOwnedViewConstructionError::Native);
+        }
+    }
+    Ok(())
+}
+
 fn new_owned_agent_configuration(
     profile: ProfileId,
     storage_class: ContextProfileStorageClass,
@@ -619,6 +639,7 @@ const fn map_semantic_runtime_failure(
 pub(crate) struct AgentOwnedViewCallbacks<Navigation, Location, RendererLost, Invariant, Panic> {
     #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
     failure_diagnostic: Option<Rc<dyn Fn(crate::WorkResourceFailureCause)>>,
+    no_referrer: bool,
     redirect: Option<Rc<dyn Fn(zephium_agentic::ContextNavigationTarget)>>,
     unreachable: Option<Rc<dyn Fn()>>,
     credential_denied: Option<Rc<dyn Fn()>>,
@@ -642,6 +663,7 @@ impl<Navigation, Location, RendererLost, Invariant, Panic>
         Self {
             #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
             failure_diagnostic: None,
+            no_referrer: false,
             redirect: None,
             unreachable: None,
             credential_denied: None,
@@ -651,6 +673,10 @@ impl<Navigation, Location, RendererLost, Invariant, Panic>
             invariant,
             panic,
         }
+    }
+    pub(crate) fn with_no_referrer(mut self, enabled: bool) -> Self {
+        self.no_referrer = enabled;
+        self
     }
     /// Removal-only native signal, bound to this exact owned view cohort.
     pub(crate) fn with_credential_denied(mut self, callback: impl Fn() + 'static) -> Self {
@@ -760,6 +786,7 @@ where
     let AgentOwnedViewCallbacks {
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         failure_diagnostic,
+        no_referrer,
         redirect: on_redirect,
         unreachable: on_unreachable,
         credential_denied: on_credential_denied,
@@ -813,6 +840,10 @@ where
     let credential_callback_panicked = on_callback_panic.clone();
     let unreachable_callback_panicked = on_callback_panic.clone();
     let configuration = new_owned_agent_configuration(profile, storage_class, ephemeral_store)?;
+    if no_referrer {
+        // SAFETY: this new configuration belongs only to the owned view on the main thread.
+        suppress_referrer(unsafe { &configuration.defaultWebpagePreferences() })?;
+    }
     let semantic = AgentSemanticRuntimeRegistration::install(
         &configuration,
         invariant_failure_callback.clone(),
@@ -1590,5 +1621,22 @@ mod tests {
         assert!(gate.settle_recovery(operation, false));
         assert!(gate.matches_for_audit(None, true));
         assert!(!gate.allows("https://example.test/recover"));
+    }
+}
+
+#[cfg(test)]
+mod public_request_preferences_tests {
+    #[test]
+    fn installed_webkit_supports_the_anonymous_referrer_override() {
+        use objc2::{sel, ClassType};
+        let preferences = objc2_web_kit::WKWebpagePreferences::class();
+        assert!(
+            preferences
+                .instance_method(sel!(setOverrideReferrer:))
+                .is_some()
+                || preferences
+                    .instance_method(sel!(_setOverrideReferrerForAllRequests:))
+                    .is_some()
+        );
     }
 }

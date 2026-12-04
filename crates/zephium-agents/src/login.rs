@@ -21,7 +21,6 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
         #[cfg(target_os = "macos")]
         group_record: None,
         attachments_dir: PathBuf::new(),
-        env_extra: vec![],
     };
     match loc.provider {
         Provider::Codex => {

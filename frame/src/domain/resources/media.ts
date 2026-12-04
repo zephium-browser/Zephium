@@ -2,6 +2,7 @@ import type {
   WorkRecordMediaRefV1,
   MediaAssetV1_Deserialize as MediaAssetV1,
 } from "$shared/ipc/bindings";
+import { MEDIA_CARD_PATH } from "$shared/ipc/work-constants";
 import { IS_MAC } from "$shared/platform";
 
 export type { MediaAssetV1 };
@@ -17,16 +18,10 @@ export function pageFrameUrl(attempt: string, step: string, generation: number):
   return `${base}frame/${attempt}/${step}/${generation}`;
 }
 
-/**
- * The privileged media route for one admitted blob. Rust serves only images
- * from the profile's own store to main chrome; anything else is a 404. It
- * sends the picture scaled down to `width` pixels when it is wider, so a card
- * decodes what it shows and not the 1600 px the store keeps; a large view asks
- * for more.
- */
+/** A static picture from the profile, fitted to the requested longest edge. */
 export function mediaUrl(profile: string, digest: string, width = 720): string | null {
   if (!DIGEST.test(digest) || !PROFILE.test(profile)) return null;
-  return `${base}${profile}/${digest}?w=${width}`;
+  return `${base}${MEDIA_CARD_PATH}${profile}/${digest}?w=${width}`;
 }
 
 export function mediaSize(bytes: number): string {

@@ -473,9 +473,12 @@ impl WorkAgentService {
         drop(starting);
         observe(attempt.observer());
         let original = attempt.attempt();
+        let page_budget = PageBudget::new(usize::from(grant.max_steps));
+        let mut probe = attempt.probe();
+        probe.page_budget = Some(page_budget.clone());
         let mut driver = Driver {
-            page_budget: PageBudget::new(usize::from(grant.max_steps)),
-            probe: attempt.probe(),
+            page_budget,
+            probe,
             grant,
             limits: attempt.specification().limits,
             output: attempt.node().outputs[0].name.clone(),
@@ -562,12 +565,13 @@ impl WorkAgentService {
 #[derive(Clone)]
 pub(crate) struct PageBudget(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 impl PageBudget {
+    pub(crate) const MAX_PAGES: usize = 12;
     pub(crate) fn new(pages: usize) -> Self {
         Self(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
-            pages,
+            pages.min(Self::MAX_PAGES),
         )))
     }
-    fn take(&self) -> bool {
+    pub(crate) fn take(&self) -> bool {
         use std::sync::atomic::Ordering;
         self.0
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
@@ -1555,40 +1559,69 @@ impl Driver {
                 opened[index] = Some((None, WorkUsage::default()));
                 continue;
             }
-            at.push(index);
-            reads.push(Box::pin(browser(
-                self.probe.clone(),
-                WorkAgentBrowseRequest {
-                    image_entry_blocked: false,
-                    construction_attempt: Default::default(),
-                    id: *id,
-                    step: WorkStepKindV1::Search {
-                        query: scope.query.clone(),
-                    },
-                    hops: 1,
-                    objective: self.objective.clone(),
-                    output: self.output.clone(),
-                    limits: *limits,
-                    session: crate::work_sites::SiteSession::Private,
-                    confirm: None,
-                    allow_edits: false,
-                    hold_typing: false,
-                    entry: false,
-                    view: false,
-                    results: Some(page),
-                    redirected_from: None,
-                    private_run: self.grant.private || self.lead,
+            let request = WorkAgentBrowseRequest {
+                image_entry_blocked: false,
+                construction_attempt: Default::default(),
+                id: *id,
+                step: WorkStepKindV1::Search {
+                    query: scope.query.clone(),
                 },
-            )));
+                hops: 1,
+                objective: self.objective.clone(),
+                output: self.output.clone(),
+                limits: *limits,
+                session: crate::work_sites::SiteSession::Private,
+                confirm: None,
+                allow_edits: false,
+                hold_typing: false,
+                entry: false,
+                view: false,
+                results: Some(page),
+                redirected_from: None,
+                private_run: self.grant.private || self.lead,
+            };
+            reads.push(Box::pin(browser(self.probe.clone(), request.clone())));
+            at.push((index, request));
         }
         if reads.is_empty() {
             return opened;
         }
         self.probe.record_activity(WorkActivityV1::Searching);
-        for (index, outcome) in at.into_iter().zip(join_all(reads).await) {
+        for ((index, mut request), mut outcome) in at.into_iter().zip(join_all(reads).await) {
+            let Some(original) = request.results.as_ref().map(|page| page.url.clone()) else {
+                continue;
+            };
+            let mut visited = vec![original.clone()];
+            let mut prior = None;
+            while let Ok(ref result) = outcome {
+                let Some(next) = result
+                    .redirect
+                    .as_deref()
+                    .and_then(|next| results_redirect(&original, &visited, next))
+                else {
+                    break;
+                };
+                let used = result.usage.unwrap_or_default();
+                let Some(limits) = reads::retry_limits(request.limits, used) else {
+                    break;
+                };
+                if self.cancelled().await || !self.page_budget.take() {
+                    break;
+                }
+                prior = reads::combined_usage(prior, Some(used));
+                visited.push(next.clone());
+                request.limits = limits;
+                if let Some(page) = request.results.as_mut() {
+                    page.url = next;
+                }
+                outcome = browser(self.probe.clone(), request.clone()).await;
+            }
             let (page, usage) = match outcome {
-                Ok(outcome) => (outcome.search, outcome.usage.unwrap_or_default()),
-                Err(_) => (None, WorkUsage::default()),
+                Ok(outcome) => (
+                    outcome.search,
+                    reads::combined_usage(prior, outcome.usage).unwrap_or_default(),
+                ),
+                Err(_) => (None, prior.unwrap_or_default()),
             };
             crate::work_trace::record(format_args!(
                 "work: phase=search page={}",
@@ -2507,6 +2540,8 @@ impl WorkPartDriver {
             .unwrap_or_default();
         let sites = crate::work_sites::RunSites::new(grant.private, standing);
         let (files, _) = crate::work_files::WorkFileGrant::admit(&grant.folders);
+        let mut probe = probe;
+        probe.page_budget = Some(page_budget.clone());
         Self(Driver {
             page_budget,
             probe,
@@ -3062,6 +3097,22 @@ pub(crate) fn split_ledger(note: &str) -> (&str, Vec<&str>) {
     lines.reverse();
     (head, lines)
 }
+fn results_redirect(original: &url::Url, visited: &[url::Url], next: &str) -> Option<url::Url> {
+    use zephium_agentic::{
+        AgentNavigationDiscovery, ContextNavigationTarget, WorkBrowserDocumentPolicy,
+    };
+    let from = ContextNavigationTarget::parse(original.as_str()).ok()?;
+    let next = ContextNavigationTarget::parse(next).ok()?;
+    if visited.len() > reads::MAX_REDIRECT_HOPS
+        || visited.contains(next.as_url())
+        || !WorkBrowserDocumentPolicy::PublicResultsPage.admits_final_document(&from, &next)
+    {
+        return None;
+    }
+    AgentNavigationDiscovery::try_new_public_page(next.clone()).ok()?;
+    Some(next.as_url().clone())
+}
+
 fn read_note(artifacts: &[WorkArtifactV1]) -> String {
     if let [artifact] = artifacts {
         match &artifact.data {
@@ -3375,6 +3426,41 @@ fn execution_summary(execution: &WorkExecutionFact) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallback_and_redirect_share_the_run_page_limit() {
+        let pages = PageBudget::new(100);
+        let fallback = pages.clone();
+        let redirect = pages.clone();
+        for _ in 0..4 {
+            assert!(pages.take());
+            assert!(fallback.take());
+            assert!(redirect.take());
+        }
+        assert!(!fallback.take());
+        assert!(!redirect.take());
+    }
+
+    #[test]
+    fn search_redirect_requires_public_same_site_and_fresh_hop() {
+        let original = url::Url::parse("https://duckduckgo.com/search?q=birds").unwrap();
+        let next = "https://duckduckgo.com/results?q=birds";
+        let visited = std::slice::from_ref(&original);
+        assert!(results_redirect(&original, visited, next).is_some());
+        for refused in [
+            original.as_str(),
+            "https://example.com/results",
+            "http://127.0.0.1/",
+        ] {
+            assert!(results_redirect(&original, visited, refused).is_none());
+        }
+        assert!(results_redirect(
+            &original,
+            &vec![original.clone(); reads::MAX_REDIRECT_HOPS + 1],
+            next
+        )
+        .is_none());
+    }
+
     #[test]
     fn the_ledger_rides_a_page_note_and_comes_back_out() {
         let note = "Read the page\nSaved on the page: Add task\nSent on the page: Send";

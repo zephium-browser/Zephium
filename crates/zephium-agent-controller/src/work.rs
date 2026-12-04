@@ -615,7 +615,6 @@ pub struct AgentWorkRunInput {
     durable_result: bool,
     original_anonymous_read: Option<zephium_agentic::WorkBrowserAnonymousReadAuthority>,
     isolated_store: bool,
-    work_store: bool,
 }
 
 impl AgentWorkRunInput {
@@ -653,16 +652,13 @@ impl AgentWorkRunInput {
         self.isolated_store = true;
         self
     }
-    /// Opens the page in Work's own persistent website data, never the
-    /// profile's. A private profile has none: its pages keep isolated storage.
-    pub fn with_work_website_data(mut self) -> Self {
-        self.isolated_store = true;
-        self.work_store = self.context.storage == ContextProfileStorageClass::Durable;
+    /// Native Work requests without a single authorized account use temporary website data.
+    pub fn with_account_storage(mut self) -> Self {
+        self.isolated_store |= !matches!(
+            self.manifest.scope().accounts(),
+            [AgentAccountScope::Authenticated(_)]
+        );
         self
-    }
-    /// Whether the page opens in Work's own persistent website data.
-    pub const fn uses_work_website_data(&self) -> bool {
-        self.work_store
     }
     /// Marks trusted original read-only intent before resource construction.
     /// Exact anonymous manifest/node/profile/run scope is independently checked;
@@ -697,7 +693,7 @@ impl AgentWorkRunInput {
                         node.navigation_discovery()
                             .is_some_and(|scope| scope.is_public_web())
                     }),
-            work_website_data: self.work_store,
+            work_website_data: false,
             anonymous_read_authority: self.original_anonymous_read.clone(),
             target: self.context.target.clone(),
             document_policy: self.context.document_policy,
@@ -788,6 +784,7 @@ impl AgentWorkRunInput {
             model_image_host: None,
             decision_provider: None,
             decision_model: None,
+            isolated_store: false,
             manifest,
             lease,
             context,
@@ -795,8 +792,6 @@ impl AgentWorkRunInput {
             settings,
             durable_result: false,
             original_anonymous_read: None,
-            isolated_store: false,
-            work_store: false,
         })
     }
     /// Explicitly opts a trusted extraction task into profile-owned result
@@ -2718,10 +2713,11 @@ impl AgentWorkController {
         let Some(browser) = state.native.retained.as_ref() else {
             return;
         };
-        let page = browser.binding().document().as_url();
-        if let Some(app) = page.host_str().and_then(zephium_agentic::DailyApp::of) {
-            zephium_agentic::captured_app_view(app, page, look);
+        if !browser.binding().isolated_public() || !browser.binding().is_admission_document() {
+            return;
         }
+        let page = browser.binding().document().as_url();
+        zephium_agentic::captured_app_view(page, look);
     }
 
     async fn observe_page(

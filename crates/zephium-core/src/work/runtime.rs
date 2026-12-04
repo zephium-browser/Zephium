@@ -2945,6 +2945,14 @@ impl WorkExecutionFact {
             }
         }
         let mut sources = BTreeSet::new();
+        for step in &self.steps {
+            if let Some(source) = step.local.as_ref().and_then(|local| local.public_source) {
+                if step.account.is_some() || !sources.insert(source) || artifacts.contains(&source)
+                {
+                    return Err(WorkError::Invalid);
+                }
+            }
+        }
         for source in &self.provider_evidence {
             source.evidence.validate()?;
             let fact = attempt.ok_or(WorkError::Invalid)?;
@@ -3081,6 +3089,14 @@ pub enum WorkRuntimeUpdate {
         attempt: WorkAttemptId,
         step: WorkStepId,
         disclosure: WorkPageImageDisclosureV1,
+    },
+    RecordPublicPage {
+        execution: WorkExecutionId,
+        attempt: WorkAttemptId,
+        step: WorkStepId,
+        url: String,
+        title: String,
+        source: WorkArtifactId,
     },
     PageTitle {
         execution: WorkExecutionId,

@@ -7,6 +7,7 @@ mod memo;
 mod page;
 mod public;
 pub mod wire;
+pub mod work_page;
 
 pub use driver::{Counts, Driver, MapRequest, CHANGE_BUFFER, MAX_WAITING_OPENS, TICK};
 pub use io::{

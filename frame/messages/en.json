@@ -4838,6 +4838,7 @@
   "agent_needs_trust": "Trust this folder before continuing.",
   "agent_full": "Five agents are running. Stop one or let one finish.",
   "agent_provider_refused": "The agent is unavailable. Check its installation and sign-in.",
+  "agent_page_attachment_unsupported": "This agent cannot receive page text as a separate document. Remove the page or selection to continue.",
   "agent_full_access_warning": "Full access lets this agent run without asking for approval.",
   "agent_invalid": "The agent could not use this input.",
   "agent_busy": "The agent is busy. Try again when the current action finishes.",

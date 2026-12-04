@@ -460,12 +460,21 @@ pub fn reading(doc: &Doc) -> Option<Reading> {
 }
 
 pub fn reading_with_glance(doc: &Doc) -> Option<(Option<Reading>, glance::Glance)> {
+    reading_at_least(doc, 600)
+}
+
+/// Work can cite short static documents that do not need a full reading view.
+pub fn work_reading(doc: &Doc) -> Option<Reading> {
+    reading_at_least(doc, 1).and_then(|(reading, _)| reading)
+}
+
+fn reading_at_least(doc: &Doc, minimum: usize) -> Option<(Option<Reading>, glance::Glance)> {
     if crate::site::challenge(doc) {
         return None;
     }
     let content = Content::new(doc);
     let meta = glance::from_content(doc, glance::unix_now(), &content);
-    let article = if content.chars >= 600 {
+    let article = if content.chars >= minimum {
         article(doc, content, &meta)
     } else {
         None

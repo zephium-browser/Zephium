@@ -515,10 +515,7 @@ fn media_response(
         .unwrap_or_else(|_| tauri::http::Response::new(Cow::Borrowed(b"" as &[u8])))
 }
 
-/// `zephium-media://localhost/<profile>/<digest>[?w=<px>]` from privileged main
-/// chrome only. Serves admitted image blobs, scaled down to `w` when the
-/// picture is wider and one is asked for; every other request is 404. Work
-/// happens off the main thread.
+/// Privileged media scheme. Card URLs select a still image by longest edge.
 pub(crate) fn serve(
     ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
     request: tauri::http::Request<Vec<u8>>,
@@ -585,7 +582,9 @@ fn resolve(
     if let Some(rest) = path.strip_prefix("account-avatar/") {
         return super::account::avatar::serve(rest);
     }
-    let width = thumb::width(query);
+    let Some((path, width)) = thumb::rendition(path, query) else {
+        return respond(404, Vec::new(), "text/plain");
+    };
     let Some((profile_text, digest)) = path.split_once('/') else {
         return respond(404, Vec::new(), "text/plain");
     };
@@ -600,6 +599,8 @@ fn resolve(
             return respond(200, hit.0, hit.1);
         }
     }
+    static CARD_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _card_build = width.map(|_| CARD_BUILD.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(bytes) = blobs
         .0
         .read(profile, digest, MAX_MEDIA_IMAGE_BYTES as usize)
@@ -614,6 +615,7 @@ fn resolve(
             thumb::keep(app, profile_text, digest, width, &small, small_mime);
             return respond(200, small, small_mime);
         }
+        return respond(404, Vec::new(), "text/plain");
     }
     respond(200, bytes, mime)
 }
@@ -812,6 +814,8 @@ mod thumb {
                     }
                     for extension in ["jpg", "png"] {
                         let _ = std::fs::remove_file(base.with_extension(extension));
+                        let legacy = base.with_file_name(format!("{digest}-{width}"));
+                        let _ = std::fs::remove_file(legacy.with_extension(extension));
                     }
                 }
             }
@@ -819,24 +823,48 @@ mod thumb {
     }
 
     /// The widths a copy is made at, so a few variants exist per picture.
-    const WIDTHS: [u32; 8] = [160, 240, 360, 540, 800, 1200, 1600, 2560];
+    const WIDTHS: [u32; 9] = [160, 240, 360, 540, 720, 800, 1200, 1600, 2560];
     /// What the copies may hold on disk before the oldest go.
     const CACHE_BYTES: u64 = 96 * 1024 * 1024;
 
+    pub(super) fn rendition<'a>(
+        path: &'a str,
+        query: Option<&str>,
+    ) -> Option<(&'a str, Option<u32>)> {
+        if let Some(card) = path.strip_prefix(zephium_core::resources::MEDIA_CARD_PATH) {
+            return Some((card, Some(width(query)?)));
+        }
+        match query {
+            Some("full=1") => Some((path, None)),
+            _ => Some((path, Some(width(query)?))),
+        }
+    }
+
     pub(super) fn width(query: Option<&str>) -> Option<u32> {
-        let asked: u32 = query?
-            .split('&')
-            .find_map(|pair| pair.strip_prefix("w=")?.parse().ok())?;
-        WIDTHS.iter().copied().find(|step| *step >= asked)
+        let asked = query
+            .unwrap_or("w=720")
+            .strip_prefix("w=")?
+            .parse::<u32>()
+            .ok()?;
+        if !(1..=2560).contains(&asked) {
+            return None;
+        }
+        Some(
+            WIDTHS
+                .into_iter()
+                .rev()
+                .find(|step| *step <= asked)
+                .unwrap_or(asked),
+        )
     }
 
     fn path(app: &AppHandle, profile: &str, digest: &str, width: u32) -> Option<PathBuf> {
         let plain = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
-        if !plain {
+        if !plain || !WIDTHS.contains(&width) {
             return None;
         }
         let dir = app.path().app_cache_dir().ok()?.join("media-thumbs");
-        Some(dir.join(profile).join(format!("{digest}-{width}")))
+        Some(dir.join(profile).join(format!("{digest}-still-{width}")))
     }
 
     pub(super) fn cached(
@@ -851,11 +879,48 @@ mod thumb {
         }
         let base = path(app, profile, digest, width)?;
         for (extension, mime) in [("jpg", "image/jpeg"), ("png", "image/png")] {
-            if let Ok(bytes) = std::fs::read(base.with_extension(extension)) {
-                return Some((bytes, mime));
+            let Ok(file) = std::fs::File::open(base.with_extension(extension)) else {
+                continue;
+            };
+            let limit = u64::from(width) * u64::from(width) * 5 + 4096;
+            if let Ok(bytes) = super::read_import_bytes(file, limit) {
+                if valid_still(&bytes, mime, width) {
+                    return Some((bytes, mime));
+                }
             }
         }
         None
+    }
+
+    fn valid_still(bytes: &[u8], mime: &str, width: u32) -> bool {
+        use image::{ImageDecoder, ImageFormat, ImageReader};
+        use std::io::Cursor;
+        let dimensions = match (mime, image::guess_format(bytes)) {
+            ("image/png", Ok(ImageFormat::Png)) => {
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(width);
+                limits.max_image_height = Some(width);
+                limits.max_alloc = Some(8 << 20);
+                let Ok(png) =
+                    image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits)
+                else {
+                    return false;
+                };
+                if png.is_apng().ok() != Some(false) {
+                    return false;
+                }
+                Some(png.dimensions())
+            }
+            ("image/jpeg", Ok(ImageFormat::Jpeg)) => {
+                ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg)
+                    .into_dimensions()
+                    .ok()
+            }
+            _ => None,
+        };
+        dimensions.is_some_and(|(w, h)| {
+            zephium_core::resources::media_card_size(w, h, width) == Some((w, h))
+        })
     }
 
     pub(super) fn keep(
@@ -922,15 +987,15 @@ mod thumb {
         }
     }
 
-    /// The picture at `width`, or None where it is already that narrow (or cannot be
-    /// scaled: an animation keeps its frames): JPEG, PNG where it has transparency.
-    #[cfg(feature = "work-product")]
+    /// Card responses are always a single frame, bounded along both axes.
     pub(super) fn scaled(bytes: &[u8], width: u32) -> Option<(Vec<u8>, &'static str)> {
         use image::{GenericImageView, ImageFormat, ImageReader};
         use std::io::Cursor;
-        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let format = image::guess_format(bytes).ok()?;
-        if format == ImageFormat::Gif {
+        if !matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Jpeg
+        ) {
             return None;
         }
         let mut limits = image::Limits::default();
@@ -940,21 +1005,18 @@ mod thumb {
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(limits.clone());
         let (natural, height) = reader.into_dimensions().ok()?;
-        if natural <= width {
-            return None;
-        }
-        let _turn = ONE_AT_A_TIME
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (w, h) = zephium_core::resources::media_card_size(natural, height, width)?;
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(limits);
         let decoded = reader.decode().ok()?;
-        let target = (u64::from(height) * u64::from(width)).div_ceil(u64::from(natural));
-        let small = decoded.resize_exact(
-            width,
-            u32::try_from(target).ok()?.max(1),
-            image::imageops::FilterType::Triangle,
-        );
+        if decoded.dimensions() != (natural, height) {
+            return None;
+        }
+        let small = if (natural, height) == (w, h) {
+            decoded
+        } else {
+            decoded.resize_exact(w, h, image::imageops::FilterType::Triangle)
+        };
         let alpha =
             small.color().has_alpha() && small.pixels().any(|(_, _, pixel)| pixel.0[3] < 255);
         let mut out = Vec::new();
@@ -972,25 +1034,34 @@ mod thumb {
         }
     }
 
-    #[cfg(not(feature = "work-product"))]
-    pub(super) fn scaled(_bytes: &[u8], _width: u32) -> Option<(Vec<u8>, &'static str)> {
-        None
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
 
         #[test]
+        fn the_card_namespace_never_admits_an_original() {
+            assert_eq!(rendition("card-v2/id/blob", Some("full=1")), None);
+            assert_eq!(
+                rendition("card-v2/id/blob", Some("w=160")),
+                Some(("id/blob", Some(160)))
+            );
+            assert_eq!(rendition("id/blob", None), Some(("id/blob", Some(720))));
+            assert_eq!(
+                rendition("id/blob", Some("full=1")),
+                Some(("id/blob", None))
+            );
+        }
+
+        #[test]
         fn a_width_is_asked_in_steps() {
-            assert_eq!(width(Some("w=100")), Some(160));
-            assert_eq!(width(Some("x=1&w=300")), Some(360));
+            assert_eq!(width(Some("w=100")), Some(100));
+            assert_eq!(width(Some("x=1&w=300")), None);
             assert_eq!(width(Some("w=1600")), Some(1600));
-            assert_eq!(width(Some("w=2000")), Some(2560));
+            assert_eq!(width(Some("w=2000")), Some(1600));
             assert_eq!(width(Some("w=2560")), Some(2560));
             assert_eq!(width(Some("w=2561")), None);
             assert_eq!(width(Some("w=abc")), None);
-            assert_eq!(width(None), None);
+            assert_eq!(width(None), Some(720));
         }
 
         #[cfg(feature = "work-product")]
@@ -1010,8 +1081,34 @@ mod thumb {
             let (clear, mime) = scaled(&png(1600, 900, 128), 360).unwrap();
             assert_eq!(image::load_from_memory(&clear).unwrap().width(), 360);
             assert_eq!(mime, "image/png");
-            assert!(scaled(&png(300, 200, 255), 360).is_none());
+            assert!(scaled(&png(300, 200, 255), 360).is_some());
+            let tall = scaled(&png(10, 8000, 255), 160).unwrap().0;
+            assert_eq!(image::load_from_memory(&tall).unwrap().height(), 160);
             assert!(scaled(b"not a picture", 360).is_none());
+        }
+
+        #[test]
+        fn animation_becomes_one_bounded_still() {
+            let mut gif = Vec::new();
+            {
+                let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+                for color in [0, 255] {
+                    encoder
+                        .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                            20,
+                            40,
+                            image::Rgba([color, 0, 0, 255]),
+                        )))
+                        .unwrap();
+                }
+            }
+            let (still, mime) = scaled(&gif, 10).unwrap();
+            assert_eq!(mime, "image/jpeg");
+            assert!(valid_still(&still, mime, 10));
+            assert!(!valid_still(&still, mime, 9));
+            assert!(!valid_still(&gif, "image/png", 40));
+            let decoded = image::load_from_memory(&still).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (5, 10));
         }
 
         #[cfg(feature = "work-product")]

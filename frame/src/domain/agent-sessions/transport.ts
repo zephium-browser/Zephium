@@ -90,6 +90,7 @@ const refusals: readonly AgentRefusalV1[] = [
   "full",
   "provider",
   "full_access_confirmation_required",
+  "page_attachment_unsupported",
   "invalid",
   "busy",
   "unavailable",

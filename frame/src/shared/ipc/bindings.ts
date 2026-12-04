@@ -1402,7 +1402,7 @@ export type AgentProviderV1 = {
 
 export type AgentRecoveryV1 = "sign_in" | "update" | "pick_folder" | "restart";
 
-export type AgentRefusalV1 = "private" | "not_found" | "folder" | "create_folder" | "folder_timeout" | "admission_timeout" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "invalid" | "busy" | "unavailable";
+export type AgentRefusalV1 = "private" | "not_found" | "folder" | "create_folder" | "folder_timeout" | "admission_timeout" | "needs_trust" | "full" | "provider" | "full_access_confirmation_required" | "page_attachment_unsupported" | "invalid" | "busy" | "unavailable";
 
 export type AgentRequestV1 = Request;
 
@@ -8138,7 +8138,7 @@ export type WorkEvidencePreviewV1_Serialize = {
 	source: WorkEvidenceSourceV1,
 };
 
-export type WorkEvidenceSourceV1 = { kind: "native_extraction" } |
+export type WorkEvidenceSourceV1 = { kind: "native_extraction" } | { kind: "public_page"; url: string; title: string } |
 /**  A file step inside a granted folder. */
 { kind: "file"; path: string; name: string; file_kind: WorkFileKindV1 } | { kind: "command"; cwd: string; command: string; outcome: WorkCommandOutcomeV1 } | { kind: "provider_search"; provider: WorkSearchProvider; model: string; url: string; title: string; response_id: string; search_call_id: string };
 
@@ -8603,6 +8603,8 @@ export type WorkLocalServerV1 = {
 export type WorkLocalStepV1 = WorkLocalStepV1_Serialize | WorkLocalStepV1_Deserialize;
 
 export type WorkLocalStepV1_Deserialize = {
+	/**  Identifies the verbatim findings captured by the public reader for this step. */
+	public_source?: WorkArtifactId | null,
 	/**  Observed public title for a read step's URL, retained after settlement. */
 	page_title?: string | null,
 	policy?: WorkCommandPolicyV1 | null,
@@ -8616,6 +8618,8 @@ export type WorkLocalStepV1_Deserialize = {
 };
 
 export type WorkLocalStepV1_Serialize = {
+	/**  Identifies the verbatim findings captured by the public reader for this step. */
+	public_source?: WorkArtifactId | null,
 	/**  Observed public title for a read step's URL, retained after settlement. */
 	page_title?: string | null,
 	policy?: WorkCommandPolicyV1 | null,

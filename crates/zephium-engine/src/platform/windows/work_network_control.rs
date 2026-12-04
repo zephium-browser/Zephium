@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
 };
 use windows_core::Interface as _;
 use wry::{WebContext, WebViewBuilder, WebViewExtWindows as _};
@@ -58,7 +58,7 @@ struct Server {
 }
 
 impl Server {
-    fn start() -> Result<Self, &'static str> {
+    fn start(no_referrer: bool) -> Result<Self, &'static str> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "bind")?;
         let port = listener.local_addr().map_err(|_| "address")?.port();
         listener.set_nonblocking(true).map_err(|_| "listener")?;
@@ -118,6 +118,15 @@ impl Server {
                 if !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
                     continue;
                 }
+                if no_referrer
+                    && bytes.split(|byte| *byte == b'\n').any(|line| {
+                        line.get(..8)
+                            .is_some_and(|name| name.eq_ignore_ascii_case(b"referer:"))
+                            && !line[8..].iter().all(u8::is_ascii_whitespace)
+                    })
+                {
+                    return Err("referrer");
+                }
                 let first = bytes.split(|byte| *byte == b'\n').next().ok_or("request")?;
                 let body = if first.starts_with(b"GET / HTTP/") {
                     PAGE
@@ -163,11 +172,21 @@ impl Drop for Server {
 
 #[test]
 fn native_filter_union_preserves_fetch_post_and_refuses_unapproved_document_post() {
-    assert_eq!(run(), Ok(()));
+    assert_eq!(run(false), Ok(()));
 }
 
-fn run() -> Result<(), &'static str> {
-    let mut server = Server::start()?;
+#[test]
+fn anonymous_requests_omit_referrer_while_script_fetch_still_works() {
+    assert_eq!(run(true), Ok(()));
+}
+
+fn run(no_referrer: bool) -> Result<(), &'static str> {
+    let mut server = Server::start(no_referrer)?;
+    let other_context = if no_referrer {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+    } else {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
+    };
     let directory = tempfile::Builder::new()
         .prefix("zephium-native-network-")
         .tempdir()
@@ -213,7 +232,7 @@ fn run() -> Result<(), &'static str> {
         unsafe {
             core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
                 windows_core::w!("*://*"),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                other_context,
                 COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             )
         }
@@ -222,6 +241,7 @@ fn run() -> Result<(), &'static str> {
             super::super::work_network::WorkNetworkPolicy::install(
                 &view,
                 crate::platform::work_document_navigation::WorkDocumentNavigation::default(),
+                no_referrer,
             )
             .map_err(|_| "policy")?,
         );
@@ -247,7 +267,7 @@ fn run() -> Result<(), &'static str> {
     let filter_retired = unsafe {
         core22.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
             windows_core::w!("*://*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            other_context,
             COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
         )
     }

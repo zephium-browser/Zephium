@@ -589,6 +589,7 @@ impl EngineHost {
                     super::notify_work_resource(panic.clone());
                 },
             )
+            .with_no_referrer(guard.isolated_public() && !guard.work_website_data())
             .with_credential_denied(move || credential_denied.revoke_public_visual_lineage())
             .with_redirect(move |destination| {
                 #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]

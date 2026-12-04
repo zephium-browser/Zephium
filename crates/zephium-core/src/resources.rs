@@ -342,7 +342,36 @@ pub const MAX_MEDIA_IMAGE_BYTES: u32 = 8 * 1024 * 1024;
 pub const MAX_MEDIA_FETCHED_IMAGE_BYTES: u32 = 2 * 1024 * 1024;
 pub const MAX_MEDIA_FILE_BYTES: u32 = 32 * 1024 * 1024;
 pub const MAX_MEDIA_DIMENSION: u32 = 8192;
+/// A distinct URL namespace keeps earlier immutable originals out of card caches.
+pub const MEDIA_CARD_PATH: &str = "card-v2/";
 pub const MAX_MEDIA_NAME_BYTES: usize = 255;
+
+/// Decoder admission for a card. Full-size assets retain their existing contract.
+pub fn media_card_size(w: u32, h: u32, edge: u32) -> Option<(u32, u32)> {
+    if !(1..=MAX_MEDIA_DIMENSION).contains(&w)
+        || !(1..=MAX_MEDIA_DIMENSION).contains(&h)
+        || !(1..=2560).contains(&edge)
+        || u64::from(w) * u64::from(h) > 16 * 1024 * 1024
+    {
+        return None;
+    }
+    let longest = w.max(h);
+    let scale = |dim: u32| (dim * longest.min(edge)).div_ceil(longest);
+    Some((scale(w), scale(h)))
+}
+
+#[cfg(test)]
+mod card_sizes {
+    use super::*;
+    #[test]
+    fn refuses_excessive_area_and_bounds_each_axis_without_upscaling() {
+        assert_eq!(media_card_size(8192, 8192, 360), None);
+        assert_eq!(media_card_size(1, 8193, 360), None);
+        assert_eq!(media_card_size(0, 200, 360), None);
+        assert_eq!(media_card_size(10, 8000, 160), Some((1, 160)));
+        assert_eq!(media_card_size(300, 200, 360), Some((300, 200)));
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]

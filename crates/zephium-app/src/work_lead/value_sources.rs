@@ -30,11 +30,12 @@ pub(super) fn ground_sheet(
         let Some(anchor) = key.and_then(|key| sources.iter().find(|s| s.key == key.trim())) else {
             continue;
         };
-        if !anchor
-            .preview
-            .as_ref()
-            .is_some_and(|p| matches!(p.source, WorkEvidenceSourceV1::NativeExtraction))
-        {
+        if !anchor.preview.as_ref().is_some_and(|p| {
+            matches!(
+                p.source,
+                WorkEvidenceSourceV1::NativeExtraction | WorkEvidenceSourceV1::PublicPage { .. }
+            )
+        }) {
             continue;
         }
         let Some(cells) = row.get("cells").and_then(Value::as_array) else {
@@ -53,7 +54,11 @@ pub(super) fn ground_sheet(
                 source.link.extraction_id == anchor.link.extraction_id
                     && source.preview.as_ref().is_some_and(|p| {
                         !p.truncated
-                            && matches!(p.source, WorkEvidenceSourceV1::NativeExtraction)
+                            && matches!(
+                                p.source,
+                                WorkEvidenceSourceV1::NativeExtraction
+                                    | WorkEvidenceSourceV1::PublicPage { .. }
+                            )
                             && contains_value(&p.text, value)
                     })
             };

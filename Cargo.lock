@@ -8285,7 +8285,9 @@ dependencies = [
  "zephium-core",
  "zephium-engine",
  "zephium-ipc",
+ "zephium-map-driver",
  "zephium-page-assist",
+ "zephium-public-fetch",
  "zephium-store",
 ]
 

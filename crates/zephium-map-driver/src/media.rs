@@ -239,7 +239,9 @@ impl RobotsBook {
                 {
                     return false;
                 }
-                let rules = read_robots(fetch, url).await;
+                let rules = read_robots(fetch, url)
+                    .await
+                    .unwrap_or_else(|_| Robots::unavailable(false));
                 let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
                 if known.len() >= MAX_ROBOTS_ORIGINS {
                     return false;
@@ -252,9 +254,9 @@ impl RobotsBook {
     }
 }
 
-async fn read_robots(fetch: &dyn Fetcher, url: &Url) -> Robots {
+pub(crate) async fn read_robots(fetch: &dyn Fetcher, url: &Url) -> Result<Robots, Failure> {
     let Ok(address) = url.join("/robots.txt") else {
-        return Robots::unavailable(false);
+        return Err(Failure::External);
     };
     let read = fetch
         .fetch(FetchRequest {
@@ -265,8 +267,9 @@ async fn read_robots(fetch: &dyn Fetcher, url: &Url) -> Robots {
         })
         .await;
     match read {
-        Ok(read) => Robots::from_sample(&read.bytes, read.truncated),
-        Err(failure) => Robots::unavailable(matches!(failure, Failure::Missing | Failure::Client)),
+        Ok(read) => Ok(Robots::from_sample(&read.bytes, read.truncated)),
+        Err(Failure::Missing | Failure::Client) => Ok(Robots::unavailable(true)),
+        Err(failure) => Err(failure),
     }
 }
 

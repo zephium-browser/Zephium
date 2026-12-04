@@ -153,7 +153,6 @@ impl Fixture {
             store,
             issuer,
             dir.path().to_owned(),
-            || Ok(None),
             desk.clone(),
         ));
         Self {
@@ -935,11 +934,18 @@ async fn attachment_handles_are_scoped_and_validated_before_start() {
     let mut input =
         f.s.message(f.owner, "Read".into(), vec![picked], None)
             .unwrap();
-    f.s.prepare_attachments(f.owner, &session_id(&new_id()).unwrap(), &mut input)
-        .await
-        .unwrap();
-    assert_eq!(input.text, "Read\nSelected text");
-    assert!(input.attachments.is_empty());
+    let session = session_id(&new_id()).unwrap();
+    assert!(matches!(
+        f.s.prepare_attachments(f.owner, &ProviderSel::Codex, &session, &mut input)
+            .await,
+        Err(R::PageAttachmentUnsupported)
+    ));
+    let _lease =
+        f.s.prepare_attachments(f.owner, &ProviderSel::Claude, &session, &mut input)
+            .await
+            .unwrap();
+    assert_eq!(input.text, "Read");
+    assert_eq!(input.attachments[0].kind, AttachmentKind::Selection);
 }
 
 #[tokio::test]
@@ -979,7 +985,7 @@ async fn refused_images_release_files_and_the_full_staging_budget() {
     let mut full = input.clone();
     full.attachments = vec![input.attachments[0].clone(); 8];
     let leases =
-        f.s.prepare_attachments(f.owner, &sid, &mut full)
+        f.s.prepare_attachments(f.owner, &ProviderSel::Claude, &sid, &mut full)
             .await
             .unwrap();
     let bytes: u64 = dir
@@ -987,21 +993,24 @@ async fn refused_images_release_files_and_the_full_staging_budget() {
         .unwrap()
         .map(|e| e.unwrap().metadata().unwrap().len())
         .sum();
-    assert_eq!(bytes, STAGED_IMAGE_BYTES as u64);
-    assert_eq!(f.s.image_budget.available_permits(), 0);
+    assert_eq!(bytes, STAGED_ATTACHMENT_BYTES as u64);
+    assert_eq!(f.s.attachment_budget.available_permits(), 0);
     assert!(matches!(
-        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+        f.s.prepare_attachments(f.owner, &ProviderSel::Claude, &sid, &mut input.clone())
             .await,
         Err(R::Full)
     ));
     drop(leases);
     std::fs::write(image, b"malformed").unwrap();
     assert!(matches!(
-        f.s.prepare_attachments(f.owner, &sid, &mut input.clone())
+        f.s.prepare_attachments(f.owner, &ProviderSel::Claude, &sid, &mut input.clone())
             .await,
         Err(R::Invalid)
     ));
-    assert_eq!(f.s.image_budget.available_permits(), STAGED_IMAGE_BYTES);
+    assert_eq!(
+        f.s.attachment_budget.available_permits(),
+        STAGED_ATTACHMENT_BYTES
+    );
     assert_eq!(dir.read_dir().unwrap().count(), 0);
 }
 

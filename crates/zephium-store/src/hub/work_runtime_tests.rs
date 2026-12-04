@@ -2501,6 +2501,88 @@ fn image_disclosure_read(f: &mut AgentSettlementFixture) {
     )
     .unwrap();
 }
+#[test]
+fn public_page_evidence_requires_its_exact_settled_read() {
+    let mut f = AgentSettlementFixture::new();
+    image_disclosure_read(&mut f);
+    let url = "https://example.test/view";
+    let quote = "Doors open at nine on Thursday.";
+    let link = artifact::WorkEvidenceLink {
+        extraction_id: 501.into(),
+        source_id: 1,
+    };
+    let record = WorkRuntimeUpdate::RecordPublicPage {
+        execution: f.execution,
+        attempt: f.attempt,
+        step: 1.into(),
+        url: url.into(),
+        title: "Opening hours".into(),
+        source: link.extraction_id,
+    };
+    let mut wrong = record.clone();
+    if let WorkRuntimeUpdate::RecordPublicPage { url, .. } = &mut wrong {
+        *url = "https://example.test/other".into();
+    }
+    assert!(matches!(f.update(wrong), Err(WorkError::Invalid)));
+    f.update(record.clone()).unwrap();
+    assert!(matches!(f.update(record.clone()), Err(WorkError::Conflict)));
+    let request = WorkRequest::ReadEvidence {
+        id: f.work.id,
+        link: link.clone(),
+    };
+    assert!(matches!(
+        f.hub.work_document(f.work.profile, request.clone()),
+        Err(WorkError::NotFound)
+    ));
+    let findings = artifact::WorkArtifactV1 {
+        version: 1,
+        id: 502.into(),
+        execution: f.execution,
+        node: f.node,
+        attempt: f.attempt,
+        output: "Result".into(),
+        title: "Opening hours".into(),
+        data: artifact::WorkArtifactDataV1::Findings {
+            subjects: vec![],
+            items: vec![artifact::WorkFinding {
+                claim: quote.into(),
+                evidence: vec![0],
+                subject: None,
+                confidence: artifact::WorkConfidence::Supported,
+                detail: None,
+                general_knowledge: false,
+            }],
+        },
+        review: WorkOutputReview::SourceMappedNeedsReview,
+        presentation: artifact::WorkArtifactPresentationV1::Automatic,
+        evidence: vec![link],
+        general_knowledge: false,
+        part: None,
+        revises: None,
+    };
+    f.update(WorkRuntimeUpdate::SettleStep {
+        execution: f.execution,
+        attempt: f.attempt,
+        step: 1.into(),
+        status: WorkStepStatus::Succeeded,
+        usage: Some(WorkUsage::default()),
+        artifacts: vec![findings],
+        evidence: None,
+        file: None,
+        note: None,
+        measurements: None,
+    })
+    .unwrap();
+    assert!(matches!(f.update(record), Err(WorkError::Conflict)));
+    let WorkReply::Evidence(preview) = f.hub.work_document(f.work.profile, request).unwrap() else {
+        panic!("expected article passage")
+    };
+    assert_eq!(preview.text, quote);
+    assert!(
+        matches!(preview.source, artifact::WorkEvidenceSourceV1::PublicPage { url: ref stored, ref title } if stored == url && title == "Opening hours")
+    );
+}
+
 fn stop_image_fixture(f: &mut AgentSettlementFixture) {
     let current = read_runtime(&mut f.hub, &f.work);
     f.hub

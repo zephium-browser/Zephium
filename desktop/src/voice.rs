@@ -357,6 +357,17 @@ mod product {
     }
 
     pub(super) async fn resolve() -> Resolved {
+        if !voice::RECORDING_ENABLED {
+            return Resolved {
+                status: VoiceStatusV1 {
+                    chosen: voice::chosen().map(engine_v1),
+                    language: voice::language(),
+                    ..unavailable_status()
+                },
+                locale: None,
+                engine: None,
+            };
+        }
         tauri::async_runtime::spawn(zephium_app::work_models::refresh_cloud_catalog());
         let chosen = voice::chosen();
         let language = voice::language();
@@ -410,6 +421,9 @@ mod product {
                 fault: Some(fault),
             }
         };
+        if !voice::RECORDING_ENABLED {
+            return refused(VoiceFaultV1::Unavailable);
+        }
         let take = {
             let mut current = live();
             if current.is_some() {
@@ -437,7 +451,17 @@ mod product {
         let resolved = resolve().await;
         let Some(engine) = resolved.engine else {
             discard_reservation();
-            return refused(VoiceFaultV1::NoEngine);
+            return refused(
+                if resolved
+                    .status
+                    .chosen
+                    .is_none_or(|choice| choice == VoiceEngineV1::OnDevice)
+                {
+                    VoiceFaultV1::LanguageUnavailable
+                } else {
+                    VoiceFaultV1::NoEngine
+                },
+            );
         };
         let recognition = match (engine, resolved.locale) {
             (VoiceEngine::OnDevice, Some(locale)) => Recognition::OnDevice { locale },

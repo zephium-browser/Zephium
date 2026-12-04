@@ -599,12 +599,13 @@ impl RunSites {
     }
     /// A plain page read uses the person's session only on a site this run
     /// already works on as them.
-    pub fn read_session(&mut self, site: &str) -> SiteSession {
+    pub fn read_session(&mut self, site: &str, named: bool) -> SiteSession {
         if !self.private
             && !self.public_only(site)
             && !is_sensitive(site)
             && (matches!(self.decided.get(site), Some(Some(_)))
-                || (!self.decided.contains_key(site)
+                || (named
+                    && !self.decided.contains_key(site)
                     && self.standing(site) == Some(WorkSiteAccessV1::Always)))
         {
             self.yours(site)
@@ -689,6 +690,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_reads_need_current_site_intent_to_use_standing_access() {
+        let mut sites = RunSites::new(
+            false,
+            vec![WorkSiteEntryV1 {
+                site: "slack.com".into(),
+                access: WorkSiteAccessV1::Always,
+            }],
+        );
+        assert_eq!(sites.read_session("slack.com", false), SiteSession::Private);
+        assert!(matches!(
+            sites.read_session("slack.com", true),
+            SiteSession::Yours { .. }
+        ));
+    }
+
+    #[test]
     fn screenshot_entry_constraint_only_removes_authority() {
         let mut sites = RunSites::new(
             false,
@@ -744,7 +761,7 @@ mod tests {
                 sites.entry(site, true),
                 Entry::Private(PrivateBecause::Public)
             );
-            assert_eq!(sites.read_session(site), SiteSession::Private);
+            assert_eq!(sites.read_session(site, true), SiteSession::Private);
             assert!(!sites.works_as_person(site));
         }
     }
@@ -793,14 +810,14 @@ mod tests {
             panic!()
         };
         assert_eq!(run.entry("slack.com", true), Entry::Session(first.clone()));
-        assert_eq!(run.read_session("slack.com"), first);
-        assert_eq!(run.read_session("example.com"), SiteSession::Private);
+        assert_eq!(run.read_session("slack.com", true), first);
+        assert_eq!(run.read_session("example.com", true), SiteSession::Private);
         run.answer("figma.com", EntryAnswer::NotNow);
         assert_eq!(
             run.entry("figma.com", true),
             Entry::Private(PrivateBecause::Declined)
         );
-        assert_eq!(run.read_session("figma.com"), SiteSession::Private);
+        assert_eq!(run.read_session("figma.com", true), SiteSession::Private);
         run.public("lego.com");
         assert_eq!(
             run.entry("lego.com", true),
@@ -833,7 +850,10 @@ mod tests {
             private.entry("slack.com", true),
             Entry::Private(PrivateBecause::PrivateRun)
         );
-        assert_eq!(private.read_session("slack.com"), SiteSession::Private);
+        assert_eq!(
+            private.read_session("slack.com", true),
+            SiteSession::Private
+        );
         assert_eq!(
             run.view(),
             [

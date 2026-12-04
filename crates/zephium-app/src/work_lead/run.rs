@@ -14,7 +14,7 @@ use crate::work_runtime::{WorkAttemptProbe, WorkCancelCause};
 pub(crate) const WAIT_PATIENCE: Duration = zephium_core::work::runtime::WORK_HUMAN_WAIT;
 const MAX_UNREADABLE_POLLS: u8 = 12;
 pub(super) const MAX_TURNS: u8 = 16;
-pub(super) const MAX_PAGES: usize = 12;
+use crate::work_agent::PageBudget;
 pub(crate) const MAX_SOURCES: usize = 160;
 /// The address question's option words; the frame sends them back as given.
 const ADDRESS_OPEN: &str = "Open";
@@ -158,7 +158,7 @@ impl LeadRun {
         diagnostic: Option<fn(super::WorkLeadDiagnostic)>,
     ) -> Self {
         Self {
-            page_budget: crate::work_agent::PageBudget::new(MAX_PAGES),
+            page_budget: PageBudget::new(PageBudget::MAX_PAGES),
             computer: true,
             records: Mutex::new(super::records::Records::default()),
             blocks: super::blocks::BlockScope::default(),
@@ -320,7 +320,9 @@ impl LeadRun {
 
     pub(super) fn skip_page(&self, url: &str) {
         let mut state = self.state();
-        if state.skipped_pages.len() < MAX_PAGES && !state.skipped_pages.iter().any(|p| p == url) {
+        if state.skipped_pages.len() < PageBudget::MAX_PAGES
+            && !state.skipped_pages.iter().any(|p| p == url)
+        {
             state.skipped_pages.push(url.to_owned());
         }
     }

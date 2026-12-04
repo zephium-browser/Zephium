@@ -57,9 +57,10 @@ impl AgentSessions {
     pub(super) async fn prepare_attachments(
         &self,
         owner: Scope,
+        provider: &ProviderSel,
         id: &SessionId,
         input: &mut TurnInput,
-    ) -> Result<Vec<StagedImage>> {
+    ) -> Result<Vec<StagedAttachment>> {
         if input.attachments.is_empty() {
             return Ok(Vec::new());
         }
@@ -82,7 +83,7 @@ impl AgentSessions {
         };
         let root = self.root.join(owner.profile.to_string());
         let mut refs = vec![];
-        let mut images = vec![];
+        let mut leases = vec![];
         for (ticket, source) in input.attachments.iter().zip(staged) {
             match source {
                 AttachmentSource::File(path) => refs.push(AttachmentRef {
@@ -90,15 +91,33 @@ impl AgentSessions {
                     ..ticket.clone()
                 }),
                 AttachmentSource::Text(block) => {
-                    if input.text.len() + block.len() + 1 > 256 * 1024 {
-                        return Err(R::Invalid);
+                    if *provider == ProviderSel::Codex {
+                        return Err(R::PageAttachmentUnsupported);
                     }
-                    input.text.push('\n');
-                    input.text.push_str(&block);
+                    let (root, id, ticket, budget) = (
+                        root.clone(),
+                        id.clone(),
+                        ticket.clone(),
+                        self.attachment_budget.clone(),
+                    );
+                    let (attachment, lease) = tokio::task::spawn_blocking(move || {
+                        zephium_agents::stage_page(&root, &id, &ticket, &block, budget)
+                    })
+                    .await
+                    .map_err(|_| R::Unavailable)?
+                    .map_err(|error| {
+                        if error == Failure::Overloaded {
+                            R::Full
+                        } else {
+                            R::Invalid
+                        }
+                    })?;
+                    refs.push(attachment);
+                    leases.push(lease);
                 }
                 AttachmentSource::Image(file) => {
                     let (root, id, label) = (root.clone(), id.clone(), ticket.label.clone());
-                    let budget = self.image_budget.clone();
+                    let budget = self.attachment_budget.clone();
                     let (attachment, lease) = tokio::task::spawn_blocking(move || {
                         let mut file = file.lock().map_err(|_| R::Unavailable)?;
                         stage_image(&root, &id, &label, &mut file, budget).map_err(|e| {
@@ -112,11 +131,11 @@ impl AgentSessions {
                     .await
                     .map_err(|_| R::Unavailable)??;
                     refs.push(attachment);
-                    images.push(lease);
+                    leases.push(lease);
                 }
             }
         }
         input.attachments = refs;
-        Ok(images)
+        Ok(leases)
     }
 }

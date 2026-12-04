@@ -187,26 +187,6 @@ struct Desktop {
     stream: Arc<Mutex<Stream>>,
     drained: tokio::sync::watch::Receiver<bool>,
 }
-fn claude_key() -> Reply<Option<String>> {
-    use zephium_credentials as vault;
-    const SERVICE: &str = "app.zephium.agent-provider.anthropic";
-    const ACCOUNT: &str = "development";
-    let _turn = vault::turn().map_err(|_| R::Busy)?;
-    let identity = vault::running_identity();
-    if !vault::password_present(identity, SERVICE, ACCOUNT).map_err(|_| R::Unavailable)? {
-        return Ok(None);
-    }
-    let bytes = vault::read_password(identity, SERVICE, ACCOUNT).map_err(|_| R::Unavailable)?;
-    if bytes.is_empty() || bytes.len() > 8192 || !bytes.iter().all(|b| matches!(b, 0x21..=0x7e)) {
-        return Err(R::Invalid);
-    }
-    Ok(Some(
-        std::str::from_utf8(&bytes)
-            .map_err(|_| R::Invalid)?
-            .to_owned(),
-    ))
-}
-
 mod termination;
 
 pub(super) fn install(
@@ -229,7 +209,6 @@ pub(super) fn install(
         store,
         issuer,
         attachments.path().to_owned(),
-        claude_key,
         Arc::new(shell.clone()),
     )
     .with_durable_archive();

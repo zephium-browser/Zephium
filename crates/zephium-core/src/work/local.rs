@@ -82,6 +82,9 @@ pub struct WorkCommandOutputV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct WorkLocalStepV1 {
+    /// Identifies the verbatim findings captured by the public reader for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_source: Option<WorkArtifactId>,
     /// Observed public title for a read step's URL, retained after settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_title: Option<String>,
@@ -103,6 +106,19 @@ pub struct WorkLocalStepV1 {
 }
 impl WorkLocalStepV1 {
     pub fn validate(&self, kind: &WorkStepKindV1) -> Result<(), WorkError> {
+        if self.public_source.is_some()
+            && (self.page_title.is_none()
+                || !matches!(
+                    kind,
+                    WorkStepKindV1::Read {
+                        goal: None,
+                        collection: None,
+                        ..
+                    }
+                ))
+        {
+            return Err(WorkError::Invalid);
+        }
         if let Some(title) = &self.page_title {
             if !matches!(kind, WorkStepKindV1::Read { .. }) {
                 return Err(WorkError::Invalid);
