@@ -4,10 +4,11 @@ use ::windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
         Foundation::{
-            SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
-            WAIT_TIMEOUT,
+            SetHandleInformation, ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT,
+            WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES},
+        Storage::FileSystem::ReadFile,
         System::{
             JobObjects::{
                 CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -24,8 +25,6 @@ use ::windows::{
 use base64::Engine;
 use std::{
     ffi::OsStr,
-    fs::File,
-    io::Read,
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::OsStrExt,
@@ -372,16 +371,23 @@ pub(super) fn spawn_program(
     std::thread::Builder::new()
         .name("work-command-output".into())
         .spawn(move || {
-            let mut pipe = File::from(read);
             let mut bytes = [0u8; 8192];
             loop {
-                match pipe.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if sender.blocking_send(Ok(bytes[..count].to_vec())).is_err() {
+                let mut count = 0;
+                // SAFETY: the owned pipe is synchronous and both buffers live through the call.
+                match unsafe { ReadFile(handle(&read), Some(&mut bytes), Some(&mut count), None) } {
+                    // A zero-byte write (such as a .NET console handle probe) can wake
+                    // the reader with no data. Only a broken pipe means the writers closed.
+                    Ok(()) if count == 0 => continue,
+                    Ok(()) => {
+                        if sender
+                            .blocking_send(Ok(bytes[..count as usize].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }
+                    Err(error) if error.code() == ERROR_BROKEN_PIPE.to_hresult() => break,
                     Err(_) => {
                         let _ = sender.blocking_send(Err(()));
                         break;
@@ -636,15 +642,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let result = run_unconfined(
             dir.path(),
-            "Write-Output started; Start-Sleep -Seconds 30",
-            1,
+            "[Console]::WriteLine('started'); Start-Sleep -Seconds 30",
+            5,
             || async { false },
             |_| async {},
         )
         .await
         .unwrap();
-        assert_eq!(result.note, "Stopped after 1 s");
-        assert!(result.evidence.elapsed_ms < 5000);
+        assert_eq!(result.note, "Stopped after 5 s");
+        assert!(result.evidence.elapsed_ms < 10_000);
+        assert_eq!(result.evidence.text.trim(), "started");
         let grandchild = OnceLock::new();
         let result = run_unconfined(
             dir.path(),
