@@ -60,3 +60,4 @@ export { default as Settings02Icon } from "@hugeicons/core-free-icons/Settings02
 export { default as FlowConnectionIcon } from "@hugeicons/core-free-icons/FlowConnectionIcon";
 export { default as HandGrabIcon } from "@hugeicons/core-free-icons/HandGrabIcon";
 export { default as Link01Icon } from "@hugeicons/core-free-icons/Link01Icon";
+export { default as AudioWave01Icon } from "@hugeicons/core-free-icons/AudioWave01Icon";

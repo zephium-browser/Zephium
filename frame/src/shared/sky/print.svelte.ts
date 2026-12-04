@@ -22,6 +22,11 @@ const keyOf = (scene: Scene, frame: SkyFrame) =>
     frame.quiet ? `${frame.quiet.x},${frame.quiet.y},${frame.quiet.rx},${frame.quiet.ry}` : "",
   ].join(" ");
 
+/** Lets the last print go, for a page that will not show the sky again soon. */
+export function releasePrint() {
+  last = null;
+}
+
 /** The printed sky for a frame. The last one is kept, so the next new tab of
  *  the same size shows it without printing again. */
 export function printed(scene: Scene, picture: Picture, frame: SkyFrame): ImageData {

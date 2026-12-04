@@ -43,7 +43,8 @@ test("an image card previews through the media route and a file card shows its s
   expect(img.getAttribute("src")).toMatch(/zephium-media(:\/\/localhost|\.localhost)\//);
   expect(img.getAttribute("src")).toContain(`${profile}/${digest}`);
   expect(img.getAttribute("alt")).toBe("keyboard.png");
-  await expect.element(screen.getByText("2 KB")).toBeVisible();
+  // A card says what it is and where it came from, never its size or format.
+  expect(screen.container.textContent).not.toContain("KB");
   await screen.unmount();
   const file = await render(MediaCard, {
     item: {
@@ -52,13 +53,20 @@ test("an image card previews through the media route and a file card shows its s
       kind: "PDF",
       media: {
         profile,
-        asset: { ...image, kind: "pdf", mime: "application/pdf", name: "spec.pdf" },
+        asset: {
+          ...image,
+          kind: "pdf",
+          mime: "application/pdf",
+          name: "spec.pdf",
+          origin: { kind: "fetched", url: "https://www.example.com/spec.pdf", observed_at: "" },
+        },
       },
     },
     selected: false,
   });
   expect(file.container.querySelector("img")).toBeNull();
-  await expect.element(file.getByText("application/pdf")).toBeVisible();
+  await expect.element(file.getByText("From example.com")).toBeVisible();
+  expect(file.container.textContent).not.toContain("application/pdf");
   await file.unmount();
 });
 

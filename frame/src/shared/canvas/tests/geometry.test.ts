@@ -3,15 +3,20 @@ import {
   absolutePosition,
   bezier,
   bounds,
+  branch,
   cameNear,
+  wentFar,
   centreOn,
-  curvePath,
+  arrowPath,
+  connect,
+  labelSpot,
   digest,
   elbow,
   frameSpan,
   nextStop,
   overlaps,
   reveal,
+  roundedPath,
   routedPoints,
   seenFar,
   snap,
@@ -83,6 +88,23 @@ describe("culling", () => {
     ];
     expect(cameNear(items, new Set(), view, 1000, 800)).toEqual(["in", "beside"]);
     expect(cameNear(items, new Set(["in"]), view, 1000, 800)).toEqual(["beside"]);
+  });
+
+  test("near content lets go past three screens and not before", () => {
+    const items = [
+      { id: "in", rect: { x: 100, y: 100, width: 10, height: 10 } },
+      { id: "two", rect: { x: 2900, y: 100, width: 10, height: 10 } },
+      { id: "gone", rect: { x: 4100, y: 100, width: 10, height: 10 } },
+    ];
+    const near = new Set(["in", "two", "gone"]);
+    expect(wentFar(items, near, view, 1000, 800)).toEqual(["gone"]);
+    expect(wentFar(items, new Set(["in"]), view, 1000, 800)).toEqual([]);
+    // Panned away, what was in front goes too.
+    expect(wentFar(items, near, { x: -8000, y: 0, zoom: 1 }, 1000, 800)).toEqual([
+      "in",
+      "two",
+      "gone",
+    ]);
   });
 
   test("seen from far below half size, and near again only past 60%", () => {
@@ -164,10 +186,40 @@ describe("lines", () => {
     expect(down[2]).toEqual({ x: 0, y: 200 });
   });
 
-  test("a branch curve leaves and arrives level, and is straight when both ends are", () => {
-    expect(curvePath({ x: 0, y: 0 }, { x: 56, y: 40 })).toBe("M 0,0 C 28,0 28,40 56,40");
-    expect(curvePath({ x: 0, y: 0 }, { x: 20, y: 40 })).toBe("M 0,0 C 16,0 4,40 20,40");
-    expect(curvePath({ x: 0, y: 10 }, { x: 56, y: 10.2 })).toBe("M 0,10 L 56,10.2");
+  test("every line is straight segments with square turns: no curve anywhere", () => {
+    const routes = [
+      connect({ x: 0, y: 0 }, { x: 56, y: 40 }),
+      connect({ x: 0, y: 0 }, { x: 10, y: 80 }),
+      connect({ x: 0, y: 0 }, { x: 200, y: 120 }, { from: "right", to: "left" }),
+      ...branch({ x: 0, y: 50 }, 40, [
+        { x: 80, y: 0 },
+        { x: 80, y: 50 },
+        { x: 80, y: 120 },
+      ]),
+    ];
+    for (const route of routes) {
+      for (let index = 1; index < route.length; index++) {
+        const [a, b] = [route[index - 1]!, route[index]!];
+        expect(a.x === b.x || a.y === b.y).toBe(true);
+      }
+      expect(roundedPath(route)).not.toMatch(/[CSA]/u);
+    }
+    expect(connect({ x: 0, y: 10 }, { x: 56, y: 10.2 })).toEqual([
+      { x: 0, y: 10 },
+      { x: 56, y: 10.2 },
+    ]);
+  });
+
+  test("an arrow points along the line's last stretch, and a label sits by its longest", () => {
+    const route = [
+      { x: 0, y: 0 },
+      { x: 40, y: 0 },
+      { x: 40, y: 100 },
+    ];
+    expect(arrowPath(route, 4)).toBe("M 36,96 L 40,100 L 44,96");
+    expect(labelSpot(route)).toEqual({ x: 40, y: 50, along: "y" });
+    expect(arrowPath([{ x: 0, y: 0 }])).toBe("");
+    expect(labelSpot([{ x: 0, y: 0 }])).toBeNull();
   });
 });
 

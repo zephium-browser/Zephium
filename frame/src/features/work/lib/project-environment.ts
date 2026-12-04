@@ -24,6 +24,7 @@ import { pageName } from "./run/sources";
 import { PART } from "./run/part-size";
 import { settleNeeds } from "./run/needs";
 import { fileName } from "./work-files";
+import { mediaOrigin } from "./media-words";
 import { isBareTitle, linkVideo, splitLinkTitle } from "./link-media";
 import { ownedView } from "./board/objects";
 import { DESK_ABSOLUTE, searchGroupId, searchHeadOffset } from "./project-desk-view";
@@ -215,7 +216,7 @@ function elementItems(
                 ? m.work_media_kind_pdf()
                 : m.work_media_kind_file(),
           title: asset.name,
-          detail: asset.mime,
+          detail: mediaOrigin(asset.origin),
           status: area,
           media: { profile: snapshot.profile, asset },
         };

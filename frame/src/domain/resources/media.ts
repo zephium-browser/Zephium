@@ -29,12 +29,6 @@ export function mediaUrl(profile: string, digest: string, width = 720): string |
   return `${base}${profile}/${digest}?w=${width}`;
 }
 
-export function mediaSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 /** The host serves this exact immutable profile and record; it never fetches a URL. */
 export function recordMediaUrl(media: WorkRecordMediaRefV1): string | null {
   if (

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { cameraAuthority } from "../lib/camera-authority";
+import { cameraAuthority } from "../camera-authority";
 
 afterEach(() => vi.useRealTimers());
 
@@ -64,4 +64,18 @@ test("an older save receipt and a pinch ending during a drag cannot release the 
   expect(camera.admit("5")).toBe(false);
   expect(camera.admit("4")).toBe(false);
   expect(camera.admit("6")).toBe(true);
+});
+
+test("once the person picks a zoom, the canvas's own moves pan to what they meant at that zoom", () => {
+  const camera = cameraAuthority("1", vi.fn());
+  const wanted = { x: 48 - 400 * 0.6, y: 300 - 200 * 0.6, zoom: 0.6 };
+  expect(camera.keep(wanted, { x: 48, y: 300 })).toBe(wanted);
+  camera.choose(1.5);
+  const kept = camera.keep(wanted, { x: 48, y: 300 });
+  expect(kept.zoom).toBe(1.5);
+  // The canvas point the move put at the anchor is still there.
+  expect((48 - kept.x) / kept.zoom).toBeCloseTo(400, 6);
+  expect((300 - kept.y) / kept.zoom).toBeCloseTo(200, 6);
+  camera.choose(Number.NaN);
+  expect(camera.chosen).toBe(1.5);
 });

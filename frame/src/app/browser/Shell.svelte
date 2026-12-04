@@ -360,21 +360,8 @@
   const currentComposer = $derived(
     deskPreview ? previewComposer : composer?.scope === deskIdentity ? composer.value : null,
   );
-  // The field's Agent mode asks the agent last chosen; a coding agent takes the
-  // words to its start sheet instead of the desk's own agent.
+  // The field's Agent mode is our agent; Codex and Claude Code start from the island's Agents.
   let fieldAgent = $state<SessionAgent>("zephium");
-  onMount(() => {
-    let live = true;
-    void loadAgents().then(
-      (agents) => {
-        if (live) fieldAgent = agents.rememberedAgent();
-      },
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  });
   function chooseAgent(agent: SessionAgent) {
     fieldAgent = agent;
     void loadAgents().then(

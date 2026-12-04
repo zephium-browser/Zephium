@@ -453,6 +453,11 @@
   --home-object-soft: color-mix(in oklab, var(--color-surface) 70%, transparent);
   --home-line-strength: 0.2;
   --home-line-lit: color-mix(in oklab, var(--color-text) 60%, transparent);
+
+  /* The one line of every canvas: thin, quiet, a step stronger when lit or at work. */
+  --canvas-line: color-mix(in oklab, var(--color-text) 22%, transparent);
+  --canvas-line-strong: color-mix(in oklab, var(--color-text) 52%, transparent);
+  --canvas-line-width: 1.25px;
   --home-node-radius: var(--radius-control);
   --home-row-radius: var(--radius-row);
   --home-child-radius: var(--radius-inset);
@@ -841,6 +846,8 @@
   --home-object-soft: color-mix(in oklab, var(--color-surface) 78%, transparent);
   --home-line-strength: 0.2;
   --home-line-lit: color-mix(in oklab, var(--color-text) 55%, transparent);
+  --canvas-line: color-mix(in oklab, var(--color-text) 24%, transparent);
+  --canvas-line-strong: color-mix(in oklab, var(--color-text) 50%, transparent);
   --shadow-home-object:
     0 0.5px 1px var(--ink-a9), 0 1px 3px var(--ink-a7), 0 4px 3px -2px var(--ink-a5);
   --shadow-badge: 0 0 0 0.5px var(--color-border-strong), 0 1px 3px rgb(24 24 27 / 0.14);

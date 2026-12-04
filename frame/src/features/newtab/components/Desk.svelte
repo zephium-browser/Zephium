@@ -5,9 +5,11 @@
   import type { Rect, Viewport } from "$shared/canvas";
   import * as m from "$shared/i18n/messages";
   import { IS_MAC } from "$shared/platform";
-  import { reducedMotion } from "$shared/lib/motion";
+  import { fade } from "svelte/transition";
+  import { duration, reducedMotion } from "$shared/lib/motion";
   import SegmentedControl from "$shared/ui/SegmentedControl";
   const loadDay = () => import("./DeskDay.svelte");
+  const loadRest = () => import("./DeskRest.svelte");
   import DeskGround from "./DeskGround.svelte";
   import { fieldWidth as fieldWidthFor, type FieldAsk, type FieldMode } from "../lib/field";
   import type { DeskStage } from "../lib/desk";
@@ -146,9 +148,9 @@
     },
   };
   let camera = $derived(canvas ? view : null);
-  // The day's words stand on an empty desk, and over the trail of earlier
-  // days until the person travels into it.
-  let worded = $derived(!incognito && (!docked || fresh));
+  // A new desk is the new tab; the day's words stand over the trail of
+  // earlier days until the person travels into it.
+  let worded = $derived(!incognito && docked && fresh);
   const afar = (at: Viewport, of: Rect, start: number) =>
     Math.abs(of.y * at.zoom + at.y - start) + Math.abs(at.zoom - 1) * 1400;
   // Where the view stood sideways when it was last seen at rest.
@@ -230,6 +232,18 @@
 >
   <div class="sheet" style:clip-path={sheet ? `path(evenodd, "${sheet}")` : undefined}>
     <DeskGround {clear} {camera} />
+    {#if !docked && width > 0}<div
+        class="rest"
+        out:fade={{ duration: reducedMotion() ? 0 : duration("slow") }}
+      >
+        {#await loadRest() then { default: DeskRest }}<DeskRest
+            {width}
+            {height}
+            field={fieldWidth}
+            notch={NOTCH}
+            {incognito}
+          />{/await}
+      </div>{/if}
     {#if canvas}<div class="canvas">
         {@render canvas(stage)}
       </div>{/if}
@@ -332,6 +346,17 @@
     position: absolute;
     inset: 0;
     mask-image: linear-gradient(to bottom, transparent 40px, black 88px);
+  }
+
+  /* The time and today's line stand over the empty canvas; the sky lies under it. */
+  .rest {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .rest :global(:is(.day, .mark)) {
+    z-index: 1;
   }
 
   .day-words {

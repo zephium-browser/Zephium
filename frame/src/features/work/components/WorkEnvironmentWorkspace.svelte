@@ -14,8 +14,6 @@
   import { noteSession } from "$domain/notes";
   import * as toolHost from "$session/tools.svelte";
   import { pointerTool, setPointerTool } from "../lib/pointer-tool.svelte";
-  import SegmentedControl from "$shared/ui/SegmentedControl";
-  import KeyHint from "$shared/ui/KeyHint";
   import { IS_MAC } from "$shared/platform";
   import { ulidTime } from "../lib/ulid-time";
   import { defaultTitle, firstRunName } from "../lib/work-name";
@@ -47,13 +45,16 @@
     Pdf01Icon,
     PlusSignIcon,
     Cursor01Icon,
-    FlowConnectionIcon,
     HandGrabIcon,
     Mic01Icon,
+    MinusSignIcon,
+    AudioWave01Icon,
   } from "../lib/icons";
-  import AgentMark from "$shared/ui/AgentMark";
   import ProviderMark from "$shared/ui/ProviderMark";
+  import IconButton from "$shared/ui/IconButton";
   import Island from "./bar/Island.svelte";
+  import AgentsPanel from "./bar/AgentsPanel.svelte";
+  import VoicePanel from "./bar/VoicePanel.svelte";
   import AddPanel, { type AddKind, type BlockKind } from "./bar/AddPanel.svelte";
   import { centreSize, picksSheet } from "./objects/centre";
   import { partAsks } from "./asks/actions";
@@ -72,7 +73,8 @@
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
-  import { mediaSize, mediaUrl } from "$domain/resources";
+  import { mediaUrl } from "$domain/resources";
+  import { mediaOrigin } from "../lib/media-words";
   import BrowserPane from "./pane/BrowserPane.svelte";
   import { FocusHeader, FocusView, type FocusAction } from "$shared/ui/Focus";
   import { provideSiteMarks } from "$shared/ui/data/Artifact/site-marks";
@@ -144,16 +146,15 @@
     type SessionStartAsk,
   } from "$domain/sessions";
   import { desks } from "$domain/desks";
-  import { elbow, roundedPath, type Point } from "$shared/canvas";
+  import { connect, type Point } from "$shared/canvas";
+  import { Lines } from "$shared/canvas/line";
   import AgentCard from "./agents/AgentCard.svelte";
   import {
     AGENT_CARD,
     agentCardId,
     agentName,
     agentOfCard,
-    agentProvider,
     agentRound,
-    arrowAt,
     cableLinks,
     landing,
   } from "../lib/desk-agents";
@@ -868,7 +869,7 @@
     }
   }
   /** The bar's one open panel: a tool's, or the field's own attach. */
-  let panel = $state<"tabs" | "media" | "attach" | "add" | null>(null);
+  let panel = $state<"tabs" | "media" | "attach" | "add" | "agents" | "voice" | null>(null);
   /** What the Add tool shows: the kinds to add, or the attach panel at a link or an image. */
   let addView = $state<"kinds" | "attach">("kinds");
   setContext(canvasOpenTasks, () => toolHost.open("tasks"));
@@ -1128,9 +1129,6 @@
       install: "npm install -g @anthropic-ai/claude-code",
     },
   ] as const;
-  let howTo = $state<SessionAgent | null>(null);
-  /** The view is off actual size: the island says by how much, and a press puts it back. */
-  let zoomed = $state(false);
 
   /** Connect: a line drawn from one agent to another hands the first one's work to the second. */
   let connecting = $state(false);
@@ -2372,11 +2370,8 @@
       .filter(Boolean)
       .join(" · ");
   }
-  /** The one meta line of a media lift: what it is, how large, where it came from. */
-  function mediaMeta(asset: NonNullable<CanvasItem["media"]>["asset"]) {
-    const origin = asset.origin.kind === "fetched" ? host(asset.origin.url) : "";
-    return [asset.mime, mediaSize(asset.bytes), origin].filter(Boolean).join(" · ");
-  }
+  /** The one meta line of a media lift: where it came from. */
+  const mediaMeta = (asset: NonNullable<CanvasItem["media"]>["asset"]) => mediaOrigin(asset.origin);
   const authoritative = $derived(new Set(snapshot?.elements.map((element) => element.id) ?? []));
   let liftSource = $state.raw<EvidenceReference | null>(null);
   const loadResult = () => import("./WorkResultInspector.svelte");
@@ -2763,7 +2758,7 @@
     const target = event.target instanceof Element ? event.target : null;
     keysOwned = !!target && !!environment?.contains(target) && !target.closest(TYPED);
   }
-  /** The island's keys: V and H pick the pointer, A opens Add, C Connect, / the ask. Nothing is made by a single key. */
+  /** The island's keys: V and H pick the pointer, A opens Add, / the ask. Nothing is made by a single key. */
   function toolKeys(event: KeyboardEvent) {
     if (!keysOwned) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -2773,7 +2768,6 @@
     const key = event.key.toLowerCase();
     if (key === "v" || key === "h") setPointerTool(key === "v" ? "select" : "hand");
     else if (key === "a") openPanel("add", true);
-    else if (key === "c") toggleConnect();
     else if (key === "/" && aiEnabled && agentEnabled) focusAgent();
     else return;
     event.preventDefault();
@@ -3226,17 +3220,15 @@
       />{/snippet}</AttachPanel
   >{/snippet}
 {#snippet barTools()}
-  <SegmentedControl
-    label={m.work_tool_pointer()}
-    iconOnly
-    value={pointerTool()}
-    options={[
-      { value: "select", label: m.work_tool_select(), icon: Cursor01Icon, keys: ["V"] },
-      { value: "hand", label: m.work_tool_hand(), icon: HandGrabIcon, keys: ["H"] },
-    ]}
-    onchange={(next) => {
+  {@const hand = pointerTool() === "hand"}
+  <BarTool
+    icon={hand ? HandGrabIcon : Cursor01Icon}
+    label={hand ? m.work_tool_hand() : m.work_tool_select()}
+    keys={[hand ? "H" : "V"]}
+    also={{ label: hand ? m.work_tool_select() : m.work_tool_hand(), keys: [hand ? "V" : "H"] }}
+    onclick={() => {
       panel = null;
-      setPointerTool(next === "select" ? "select" : "hand");
+      setPointerTool(hand ? "select" : "hand");
     }}
   />
   {#if searchSelection.length}<Button size="compact" onclick={() => void tidySearch()}
@@ -3255,60 +3247,63 @@
     >{#snippet content()}{#if addView === "attach"}{@render attachPanel()}{:else}<AddPanel
           {busy}
           onpick={add}
-          onresume={session.desk && aiEnabled && sessions.source && installed?.length
-            ? () => spawn(null, "continue")
-            : undefined}
         />{/if}{/snippet}</BarTool
   >
-  <BarTool
-    icon={FlowConnectionIcon}
-    label={m.work_tool_connect()}
-    keys={["C"]}
-    disabled={!snapshot || !session.desk || !aiEnabled}
-    pressed={connecting}
-    onclick={() => toggleConnect()}
-  />
-  {#if aiEnabled}
-    <span class="tool-rule" aria-hidden="true"></span>
-    <BarTool
-      label={agentEnabled ? m.desk_island_zephium() : m.desk_island_zephium_off()}
-      keys={agentEnabled ? ["/"] : []}
-      disabled={!snapshot || !agentEnabled}
-      onclick={focusAgent}
-      >{#snippet glyph()}<span class="agent-face"><AgentMark size={18} quiet /></span
-        >{/snippet}</BarTool
-    >
-    {#if session.desk && sessions.source}{#each CODERS as coder (coder.agent)}
-        {@const ready = !!installed?.some((one) => one.agent === coder.agent)}
-        {@const provider = agentProvider(coder.agent)}
-        {#if ready}<BarTool
-            label={m.desk_island_start({ name: coder.name })}
-            onclick={() => spawn(coder.agent, "new")}
-            >{#snippet glyph()}<span class="agent-face"
-                >{#if provider}<ProviderMark {provider} size={17} />{/if}</span
-              >{/snippet}</BarTool
-          >{:else}<BarTool
-            label={m.desk_island_missing({ name: coder.name })}
-            open={howTo === coder.agent}
-            onopenchange={(open) => {
-              if (open) panel = null;
-              howTo = open ? coder.agent : howTo === coder.agent ? null : howTo;
-            }}
-            >{#snippet glyph()}<span class="agent-face" data-absent
-                >{#if provider}<ProviderMark {provider} size={17} />{/if}</span
-              >{/snippet}{#snippet content()}<div class="how-to">
-                <p class="how-to-title">{m.desk_island_missing({ name: coder.name })}</p>
-                <p class="how-to-line">{m.desk_island_install()}</p>
-                <code class="how-to-command">{coder.install}</code>
-              </div>{/snippet}</BarTool
-          >{/if}
-      {/each}{/if}
-  {/if}
-  <span class="zoom-hold" data-zoomed={zoomed}>
+  {#if aiEnabled && session.desk && sessions.source}<BarTool
+      label={m.desk_island_agents()}
+      menu
+      disabled={!snapshot}
+      open={panel === "agents"}
+      onopenchange={(open) => openPanel("agents", open)}
+      >{#snippet glyph()}<span class="coder-marks" aria-hidden="true"
+          ><span class="coder-mark"><ProviderMark provider="open_ai" size={13} /></span><span
+            class="coder-mark"><ProviderMark provider="anthropic" size={13} /></span
+          ></span
+        >{/snippet}{#snippet content()}<AgentsPanel
+          coders={CODERS}
+          installed={installed ? new Set(installed.map((one) => one.agent)) : null}
+          onstart={(agent) => spawn(agent, "new")}
+          onattach={installed?.length ? () => spawn(null, "continue") : undefined}
+        />{/snippet}</BarTool
+    >{/if}
+  {#if aiEnabled}<BarTool
+      icon={AudioWave01Icon}
+      label={m.desk_island_voice()}
+      menu
+      open={panel === "voice"}
+      onopenchange={(open) => openPanel("voice", open)}
+      >{#snippet content()}<VoicePanel
+          onlearn={() => {
+            panel = null;
+            void commands.runCommand("settings.cloud");
+          }}
+        />{/snippet}</BarTool
+    >{/if}
+  <span class="tool-rule" aria-hidden="true"></span>
+  <!-- The level, always; its steps and Fit rise over it while the pointer or the keyboard is there. -->
+  <span class="zoom-hold" role="group" aria-label={m.work_canvas_controls()}>
     <span class="zoom-slot" data-work-zoom-slot></span>
-    <span class="zoom-hint" aria-hidden="true"
-      >{m.work_zoom_reset()}<KeyHint keys={[MOD, "0"]} /></span
-    >
+    <span class="zoom-pad">
+      <IconButton
+        icon={MinusSignIcon}
+        label={m.work_zoom_out()}
+        shortcut={`${MOD}−`}
+        size={14}
+        buttonSize={26}
+        onclick={() => canvasRef?.zoom(-1)}
+      />
+      <IconButton
+        icon={PlusSignIcon}
+        label={m.work_zoom_in()}
+        shortcut={`${MOD}+`}
+        size={14}
+        buttonSize={26}
+        onclick={() => canvasRef?.zoom(1)}
+      />
+      <Button size="compact" variant="ghost" onclick={() => canvasRef?.fit()}
+        >{m.work_fit_short()}</Button
+      >
+    </span>
   </span>
 {/snippet}
 {#snippet agentCard(id: string)}
@@ -3324,6 +3319,12 @@
       target={drawing?.over === tile.id}
       onopen={() => activateAgent(tile.id)}
       onconnect={(event) => beginConnect(tile.id, event)}
+      onjoin={sessions.source?.link
+        ? () => {
+            toggleConnect(true);
+            picked = tile.id;
+          }
+        : undefined}
       onleave={() => void leaveDesk(tile.id)}
       onreview={(agent) => startReview(tile.id, agent)}
     />{/if}
@@ -3474,7 +3475,6 @@
               {remoteView}
               viewRevision={snapshot.view.revision}
               onviewport={(view: Viewport, local: boolean) => {
-                zoomed = Math.abs(view.zoom - 1) > 0.005;
                 onviewport?.(view, local);
               }}
               oncamerasettle={session.desk ? cameraRest : undefined}
@@ -3586,11 +3586,18 @@
         <p>{session.loading ? m.surface_loading() : m.work_env_preparing()}</p>
       </div>{/if}
     {#if drawing}
-      <svg class="drawing" aria-hidden="true"
-        ><path d={roundedPath(elbow(drawing.start, drawing.end))} /><path
-          d={arrowAt(elbow(drawing.start, drawing.end))}
-        /></svg
-      >
+      <div class="drawing">
+        <Lines
+          lines={[
+            {
+              id: "drawing",
+              points: connect(drawing.start, drawing.end),
+              tone: "live",
+              arrow: true,
+            },
+          ]}
+        />
+      </div>
     {/if}
     {#if linkNote}<p
         class="link-note"
@@ -4130,118 +4137,84 @@
     gap: 2px;
   }
 
-  /* The level sits in the island between its steps; its hint names what a click does. */
+  /* Two coding agents' marks, overlapping like a stack of cards: one tool for both. */
+  .coder-marks {
+    display: flex;
+    align-items: center;
+  }
+
+  .coder-mark {
+    display: grid;
+    place-items: center;
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-float);
+    box-shadow: 0 0 0 1.5px var(--color-float);
+    color: var(--color-text);
+  }
+
+  .coder-mark + .coder-mark {
+    margin-inline-start: -5px;
+  }
+
+  /* The level stays in the island; its steps rise over it on hover, never widening it. */
   .zoom-hold {
     position: relative;
     display: flex;
-  }
-
-  /* At actual size the island has nothing to say about zoom. */
-  .zoom-hold[data-zoomed="false"] {
-    display: none;
-  }
-
-  /* A coding agent's own mark, at the island's size; one not on this computer stands back. */
-  .agent-face {
-    display: grid;
-    place-items: center;
-    inline-size: 20px;
-    block-size: 20px;
-  }
-
-  .agent-face[data-absent] {
-    opacity: 0.38;
-    filter: grayscale(1);
-  }
-
-  .how-to {
-    display: grid;
-    gap: 6px;
-    padding: 6px 8px 8px;
-  }
-
-  .how-to p {
-    margin: 0;
-  }
-
-  .how-to-title {
-    color: var(--color-text);
-    font-size: var(--text-body);
-    font-weight: 600;
-  }
-
-  .how-to-line {
-    color: var(--color-muted);
-    font-size: var(--text-label);
-    line-height: 1.45;
-  }
-
-  .how-to-command {
-    margin-block-start: 4px;
-    padding: 6px 8px;
-    border-radius: var(--radius-inset);
-    background: var(--color-fill);
-    color: var(--color-label-secondary);
-    font-family: var(--font-mono);
-    font-size: var(--text-caption);
-    white-space: nowrap;
-    overflow-x: auto;
-    user-select: all;
   }
 
   .zoom-slot {
     display: flex;
   }
 
-  .zoom-hint {
+  .zoom-pad {
     position: absolute;
-    inset-block-end: calc(100% + 14px);
-    inset-inline-start: 50%;
+    inset-block-end: calc(100% + 12px);
+    inset-inline-end: -4px;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 6px 5px 10px;
-    border-radius: var(--radius-control-compact);
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius-capsule);
     background: var(--color-float);
     box-shadow: var(--shadow-menu);
-    color: var(--color-text);
-    font-size: var(--text-label);
-    font-weight: 500;
-    white-space: nowrap;
     opacity: 0;
     pointer-events: none;
-    translate: -50% 3px;
+    translate: 0 4px;
     transition:
       opacity var(--motion-fast) var(--ease-exit),
       translate var(--motion-fast) var(--ease-exit);
   }
 
-  .zoom-hold:hover .zoom-hint,
-  .zoom-hold:focus-within .zoom-hint {
+  .zoom-hold:hover .zoom-pad,
+  .zoom-hold:focus-within .zoom-pad {
     opacity: 1;
-    translate: -50% 0;
+    pointer-events: auto;
+    translate: 0 0;
     transition:
-      opacity var(--motion-base) var(--ease-out) 450ms,
-      translate var(--motion-base) var(--ease-out) 450ms;
+      opacity var(--motion-base) var(--ease-out),
+      translate var(--motion-base) var(--ease-out);
+  }
+
+  /* The pad's bridge: the pointer crosses the gap to it without it closing. */
+  .zoom-pad::after {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 100%;
+    block-size: 14px;
+    content: "";
+  }
+
+  .zoom-pad :global(.ui-button) {
+    border-radius: var(--radius-capsule);
   }
 
   .drawing {
     position: absolute;
     inset: 0;
     z-index: 4;
-    inline-size: 100%;
-    block-size: 100%;
-    overflow: visible;
     pointer-events: none;
-  }
-
-  .drawing path {
-    fill: none;
-    stroke: var(--color-text);
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    opacity: 0.55;
   }
 
   .link-note {
@@ -4287,13 +4260,13 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .zoom-hint {
-      transition: none;
+    .zoom-pad {
+      translate: none;
     }
   }
 
-  :global(:root[data-reduce-motion="true"]) .zoom-hint {
-    transition: none;
+  :global(:root[data-reduce-motion="true"]) .zoom-pad {
+    translate: none;
   }
 
   .bar-dock {

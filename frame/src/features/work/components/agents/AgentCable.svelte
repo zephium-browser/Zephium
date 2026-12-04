@@ -1,12 +1,13 @@
 <script lang="ts">
   import { EdgeLabel, type EdgeProps } from "@xyflow/svelte";
   import { elbow, roundedPath } from "$shared/canvas";
+  import { Line } from "$shared/canvas/line";
   import { tick } from "svelte";
   import IconButton from "$shared/ui/IconButton";
   import * as m from "$shared/i18n/messages";
   import type { SessionLinkState } from "$domain/sessions";
   import type { CanvasLink } from "../../lib/canvas-model";
-  import { arrowAt, halfway, sideOf } from "../../lib/desk-agents";
+  import { halfway, sideOf } from "../../lib/desk-agents";
   import { Cancel01Icon, RepeatIcon } from "../../lib/icons";
 
   let { sourceX, sourceY, targetX, targetY, data }: EdgeProps = $props();
@@ -47,12 +48,8 @@
   data-cable={link.id}
   data-back={link.back ? "" : undefined}
 >
-  <path class="line" d={roundedPath(there)} />
-  <path class="head" d={arrowAt(there)} />
-  {#if back}
-    <path class="line" d={roundedPath(back)} />
-    <path class="head" d={arrowAt(back)} />
-  {/if}
+  <Line points={there} arrow tone={cable.selected ? "strong" : "quiet"} />
+  {#if back}<Line points={back} arrow tone={cable.selected ? "strong" : "quiet"} />{/if}
   {#if moving}
     <path
       class="band"
@@ -116,28 +113,7 @@
 </EdgeLabel>
 
 <style>
-  .cable {
-    color: var(--color-text);
-  }
-
-  .line,
-  .head {
-    fill: none;
-    stroke: currentcolor;
-    stroke-width: 1.25;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    opacity: calc(var(--home-line-strength) * 2);
-    transition: opacity var(--motion-fast) var(--ease-out);
-  }
-
-  .lit .line,
-  .lit .head {
-    stroke-width: 1.5;
-    opacity: 0.6;
-  }
-
-  [data-state="stopped"] .line {
+  [data-state="stopped"] :global(.canvas-line path:not(.head)) {
     stroke-dasharray: 2 5;
   }
 

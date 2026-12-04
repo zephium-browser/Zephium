@@ -112,7 +112,7 @@ let releasedAt = 0;
 let waking: AbortController | undefined;
 /** How long after the last canvas that drew a picture is gone, and after pictures were last decoded with some still on show, the copies go. */
 const LEFT_MS = 4000;
-const STILL_MS = 60_000;
+const STILL_MS = 20_000;
 
 async function releaseNativeMemory() {
   waking?.abort();

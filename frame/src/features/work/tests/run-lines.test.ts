@@ -38,14 +38,14 @@ test("lines into one end run level to the collector and join a trunk into it", (
   expect(routes[1]!.at(1)).toEqual({ x: 960, y: 200 });
 });
 
-test("elbows turn on a 12 px radius", () => {
+test("elbows turn on the one line's 8 px radius", () => {
   expect(
     roundedPath([
       { x: 0, y: 0 },
       { x: 100, y: 0 },
       { x: 100, y: 100 },
     ]),
-  ).toBe("M 0,0 L 88,0 Q 100,0 100,12 L 100,100");
+  ).toBe("M 0,0 L 92,0 Q 100,0 100,8 L 100,100");
 });
 
 test("a site's parts across its countries are one, named as people call it", () => {

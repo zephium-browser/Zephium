@@ -1,6 +1,11 @@
 export type Point = { x: number; y: number };
 
-/** Elbows turn on a 12 px radius. */
+/**
+ * The one line style of every canvas: straight segments that turn only at
+ * right angles, on a small radius, thin and quiet.
+ */
+const LINE = { radius: 8, arrow: 4.5 } as const;
+/** Lines sharing a trunk leave it this far apart, so no two draw the same pixels. */
 const ELBOW = 12;
 
 /**
@@ -8,7 +13,7 @@ const ELBOW = 12;
  * the whole of a segment that ends the line and half of one it shares with
  * another corner, so a short stub still turns on its full radius.
  */
-export function roundedPath(points: readonly Point[], radius = ELBOW): string {
+export function roundedPath(points: readonly Point[], radius: number = LINE.radius): string {
   const list = points.filter(
     (point, index) =>
       index === 0 || point.x !== points[index - 1]!.x || point.y !== points[index - 1]!.y,
@@ -175,11 +180,39 @@ export function routedPoints(route: Route, source?: Point, target?: Point): read
 }
 
 /**
- * A soft curve from a parent's right side to a child's left: level as it
- * leaves and as it arrives, so a fan of them reads as one branch.
+ * A line between two points, square to their sides when they are given and
+ * else across, down and across: the route to draw with `roundedPath`.
  */
-export function curvePath(from: Point, to: Point): string {
-  const pull = Math.max(16, (to.x - from.x) * 0.5);
-  if (Math.abs(to.y - from.y) < 0.5) return `M ${from.x},${from.y} L ${to.x},${to.y}`;
-  return `M ${from.x},${from.y} C ${from.x + pull},${from.y} ${to.x - pull},${to.y} ${to.x},${to.y}`;
+export function connect(from: Point, to: Point, sides?: { from: Side; to: Side }): Point[] {
+  return sides ? tieRoute(from, sides.from, to, sides.to) : elbow(from, to);
+}
+
+/** An open arrowhead on a route's last segment, pointing where it ends. */
+export function arrowPath(points: readonly Point[], size: number = LINE.arrow): string {
+  const end = points.at(-1);
+  const before = [...points]
+    .reverse()
+    .find((point) => end && (point.x !== end.x || point.y !== end.y));
+  if (!end || !before) return "";
+  const length = Math.hypot(end.x - before.x, end.y - before.y);
+  const ux = (end.x - before.x) / length;
+  const uy = (end.y - before.y) / length;
+  const back = { x: end.x - ux * size, y: end.y - uy * size };
+  const wing = (sign: number) => ({ x: back.x - uy * size * sign, y: back.y + ux * size * sign });
+  const [a, b] = [wing(1), wing(-1)];
+  return `M ${a.x},${a.y} L ${end.x},${end.y} L ${b.x},${b.y}`;
+}
+
+/** Where a line's label sits: on its longest straight stretch, beside the middle of it. */
+export function labelSpot(points: readonly Point[]): (Point & { along: "x" | "y" }) | null {
+  let best: { a: Point; b: Point; length: number } | null = null;
+  for (let index = 1; index < points.length; index++) {
+    const a = points[index - 1]!;
+    const b = points[index]!;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!best || length > best.length) best = { a, b, length };
+  }
+  if (!best || best.length < 1) return null;
+  const along = Math.abs(best.b.x - best.a.x) >= Math.abs(best.b.y - best.a.y) ? "x" : "y";
+  return { x: (best.a.x + best.b.x) / 2, y: (best.a.y + best.b.y) / 2, along };
 }

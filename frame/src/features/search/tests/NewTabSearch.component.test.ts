@@ -622,15 +622,35 @@ test("⌘Enter hands a search's words to the agent and sends them", async () => 
   expect(native.run).not.toHaveBeenCalled();
 });
 
+test("the field's end says what Enter would do: switch while empty, send once there are words", async () => {
+  const { screen } = await agentField(null, "search");
+  const trail = () => screen.container.querySelector<HTMLElement>(".trail")!;
+  expect(trail().textContent).toContain("to switch");
+  await page.getByRole("combobox").fill("tide tables");
+  await expect
+    .element(
+      screen.getByRole("button", { name: "Search the web or enter an address", exact: true }),
+    )
+    .toBeVisible();
+  expect(trail().querySelector(".switch-hint")).toBeNull();
+  screen.unmount();
+
+  const agent = await agentField(null, "agent");
+  expect(agent.screen.container.querySelector(".trail .switch-hint")).not.toBeNull();
+  await agentInput().fill("Compare the tide tables");
+  await agent.screen.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => agent.submit.mock.calls.length).toBe(1);
+});
+
 test("the dock opens into its strip while the field is in use; Escape folds it, then lets go", async () => {
   const { screen, open } = await agentField(null, "search", { plus: true });
   const field = page.getByRole("combobox");
   const strip = () => screen.container.querySelector<HTMLElement>(".strip")!;
-  expect(screen.container.querySelector(".lead .plus-tool")).not.toBeNull();
+  expect(screen.container.querySelector(".lead .glass")).not.toBeNull();
   await field.click();
   await expect.poll(() => strip().dataset.open).toBe("true");
   expect(open).toHaveBeenLastCalledWith(true);
-  expect(strip().textContent).toContain("ask an agent");
+  expect(screen.container.querySelector(".trail .switch-hint")?.textContent).toContain("to switch");
   expect(screen.container.querySelector(".strip .engine-chip")).not.toBeNull();
 
   await userEvent.keyboard("{Escape}");
@@ -648,17 +668,21 @@ test("the dock opens into its strip while the field is in use; Escape folds it, 
   await expect.poll(() => strip().dataset.open).toBe("false");
 });
 
-test("the desk's + stands first and hands what it adds to the agent; without one the engine does", async () => {
-  const { screen, set } = await agentField(null, "search", { plus: true });
-  const plus = screen.container.querySelector<HTMLElement>(".lead .plus-tool")!;
-  plus.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-  expect(set).toHaveBeenCalledWith("agent");
-  screen.unmount();
+test("on a desk Search leads with its glass and Agent with the desk's +; without a desk the engine does", async () => {
+  const search = await agentField(null, "search", { plus: true });
+  expect(search.screen.container.querySelector(".lead .glass")).not.toBeNull();
+  expect(search.screen.container.querySelector(".lead .plus-tool")).toBeNull();
+  search.screen.unmount();
 
-  const bare = await agentField(null, "search");
-  expect(bare.screen.container.querySelector(".lead .plus-tool")).toBeNull();
-  expect(bare.screen.container.querySelector(".lead .engine")).not.toBeNull();
-  expect(bare.screen.container.querySelector(".strip .engine-chip")).toBeNull();
+  const agent = await agentField(null, "agent", { plus: true });
+  expect(agent.screen.container.querySelector(".lead .plus-tool")).not.toBeNull();
+  expect(agent.screen.container.querySelector(".lead .glass")).toBeNull();
+  agent.screen.unmount();
+
+  const bare = await mount({ tabId: "tab-1" });
+  expect(bare.container.querySelector(".lead .glass")).toBeNull();
+  expect(bare.container.querySelector(".lead .engine")).not.toBeNull();
+  expect(bare.container.querySelector(".strip")).toBeNull();
 });
 
 test("without a desk the field keeps one line and its engine at the start", async () => {
@@ -769,7 +793,7 @@ test("ArrowDown with no list goes first to what the desk offers", async () => {
   expect(leave).toHaveBeenCalledTimes(1);
 });
 
-test("attaching from Search turns the switch to Agent, and Backspace at the start takes the last chip", async () => {
+test("Agent's + attaches what goes with the request, and Backspace at the start takes the last chip", async () => {
   const chips = new SvelteMap<string, { id: string; kind: "page"; label: string }>();
   const attach = {
     offered: ["page"] as const,
@@ -792,7 +816,7 @@ test("attaching from Search turns the switch to Agent, and Backspace at the star
     dictate: () => {},
     attach,
   };
-  const mode = { agent: false };
+  const mode = { agent: true };
   const ask = () => ({ agent: mode.agent, offered: true, set, open: vi.fn() });
   const set = vi.fn((next: "search" | "agent") => {
     mode.agent = next === "agent";
@@ -801,7 +825,6 @@ test("attaching from Search turns the switch to Agent, and Backspace at the star
   const screen = await mount({ tabId: "tab-1", desk: { ask: ask(), composer } });
   await screen.getByRole("button", { name: "Attach" }).click();
   await page.getByRole("menuitem", { name: "This page" }).click();
-  expect(set).toHaveBeenCalledWith("agent");
   expect(attach.attach).toHaveBeenCalledWith("page");
   await expect.element(screen.getByRole("listitem")).toHaveTextContent("Lisbon flats");
   // The Task row is named but not offered yet.
