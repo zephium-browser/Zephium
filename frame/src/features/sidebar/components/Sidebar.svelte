@@ -26,7 +26,7 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import SidebarHeader from "./SidebarHeader.svelte";
   import * as shapeMorph from "../lib/shape-morph";
-  import { duration, reducedMotion } from "$shared/lib/motion";
+  import { duration, easing, reducedMotion } from "$shared/lib/motion";
   import SidebarResizeHandle from "./SidebarResizeHandle.svelte";
   import ToolPanel from "./ToolPanel.svelte";
 
@@ -371,6 +371,7 @@
   let columns = $state<HTMLElement>();
   let shown: boolean | null = null;
   let morph: ReturnType<typeof shapeMorph.capture> = null;
+  let toolMoved = false;
   // While the shape changes, the column's width travels with the page
   // instead of jumping, and its contents hold their final width so only the
   // space beside them moves. A resize guide commits its width immediately on release.
@@ -424,7 +425,11 @@
       const toolChanged = shownTool !== null && shownTool !== widened;
       shownTool = widened;
       if (shown === null || (shown === next && !toolChanged)) return;
-      if (shown !== next) morph = shapeMorph.capture(columns);
+      // A tool taking the sidebar's place, or giving it back, is one move:
+      // what arrives fades in whole. Only the sidebar's own change between
+      // the list and icons carries its marks across.
+      toolMoved = toolChanged;
+      if (shown !== next && !toolChanged) morph = shapeMorph.capture(columns);
       if (reducedMotion()) return;
       reshaping = true;
       headerFresh = headChanged;
@@ -440,12 +445,28 @@
   });
   $effect(() => {
     const next = compact;
+    const widened = toolOpen;
     untrack(() => {
-      if (shown !== null && shown !== next) shapeMorph.play(morph);
+      if (toolMoved && shown !== next) arrive(widened);
+      else if (shown !== null && shown !== next) shapeMorph.play(morph);
+      toolMoved = false;
       morph = null;
       shown = next;
     });
   });
+  /** The part of the left side that a tool's coming or going brought in. The
+   *  tool's own view fades in with its panel. */
+  function arrive(opening: boolean) {
+    const parts = columns?.querySelectorAll<HTMLElement>(
+      opening ? ".toolbar-rule, .toolbar-rail" : ".sidebar-browser-column > .side",
+    );
+    for (const part of parts ?? [])
+      part.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: duration(reducedMotion() ? "fast" : "base"),
+        easing: easing("out"),
+        fill: "backwards",
+      });
+  }
   let width = $derived(railed ? COMPACT_WIDTH : effectiveWidth());
   // With the desk in front there is no page for back, forward or reload to act on.
   let deskInFront = $derived(

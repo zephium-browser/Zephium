@@ -97,6 +97,13 @@
     state.highlighted();
     void focusTarget();
   });
+  // Settings arrives drawn at full contrast; only a change of section rises in.
+  let arrived = false;
+  function arrival() {
+    const first = !arrived;
+    arrived = true;
+    return first;
+  }
   onMount(() => {
     const observer = new MutationObserver(() => {
       if (state.highlighted()) void focusTarget();
@@ -109,7 +116,10 @@
 <section class="settings-shell" aria-label={m.settings_title()}>
   <div class="settings-content scrolls" bind:this={content}>
     <div class="settings-page">
-      {#key state.query() ? "search" : current.id}<div class="settings-view">
+      {#key state.query() ? "search" : current.id}<div
+          class="settings-view"
+          data-arrived={arrival() || undefined}
+        >
           <header class="settings-page-heading">
             <h1 tabindex="-1">
               {state.query() ? m.settings_search_results() : current.title()}

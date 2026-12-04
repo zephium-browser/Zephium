@@ -15,7 +15,7 @@ test("unmounting an open space stack removes its modifier listeners", async () =
   const removed = vi.spyOn(window, "removeEventListener");
   const screen = await render(RailSpaces, { active });
   const before = added.mock.calls.length;
-  await screen.getByRole("button", { name: "Areas: Main" }).click();
+  await screen.getByRole("button", { name: "Spaces: Main" }).click();
   const subscriptions = added.mock.calls
     .slice(before)
     .filter(([type]) => type === "keydown" || type === "keyup" || type === "blur");

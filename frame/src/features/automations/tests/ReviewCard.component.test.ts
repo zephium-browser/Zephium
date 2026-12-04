@@ -76,7 +76,7 @@ test("a page that is not https, a blank name or no desk keeps it off", async () 
   const card = page.getByRole("region", { name: "New automation" });
   await expect.element(card.getByText("When stripe.com changes")).toBeVisible();
   await expect.element(card.getByText("Reads stripe.com without your sign-in.")).toBeVisible();
-  await expect.element(card.getByText(/This area has no desk yet/)).toBeVisible();
+  await expect.element(card.getByText(/This space has no desk yet/)).toBeVisible();
   await expect.element(card.getByRole("button", { name: /Turn on/ })).toBeDisabled();
 
   await card.getByRole("button", { name: "Change" }).click();

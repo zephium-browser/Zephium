@@ -29,6 +29,10 @@
      and lifts, placed in window coordinates, would land offset by the column. */
   animation: stage-in var(--motion-page) var(--ease-emphasized) backwards;
 }
+/* Settings stands drawn at once: a fade there reads as a dim, unfinished page. */
+.stage-page[data-page="settings"] {
+  animation: none;
+}
 @keyframes stage-in {
   from {
     opacity: 0;
@@ -113,6 +117,9 @@
    into place while it fades in, on the same curve as the menus. */
 .settings-view {
   animation: settings-view-in var(--motion-page) var(--ease-emphasized) both;
+}
+.settings-view[data-arrived] {
+  animation: none;
 }
 @keyframes settings-view-in {
   from {

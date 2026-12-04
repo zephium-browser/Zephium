@@ -157,7 +157,7 @@ afterEach(() => {
 
 let projection = 900;
 
-async function paint(options: { active: string; kept?: boolean; deskInFront?: boolean }) {
+async function paint(options: { active: string; kept?: boolean | "one"; deskInFront?: boolean }) {
   launch.dispose();
   const scene = deskScene(
     [
@@ -175,14 +175,16 @@ async function paint(options: { active: string; kept?: boolean; deskInFront?: bo
   const kept =
     options.kept === false
       ? []
-      : [
-          site("k-gmail", "Inbox (3) - Gmail", "https://mail.google.com/mail/u/0/"),
-          site("k-cal", "Google Calendar", "https://calendar.google.com/"),
-          site("k-github", "GitHub", "https://github.com/"),
-          site("k-linear", "Linear", "https://linear.app/"),
-          site("k-slack", "Slack", "https://app.slack.com/"),
-          site("k-youtube", "YouTube", "https://www.youtube.com/"),
-        ];
+      : options.kept === "one"
+        ? [site("k-github", "GitHub", "https://github.com/")]
+        : [
+            site("k-gmail", "Inbox (3) - Gmail", "https://mail.google.com/mail/u/0/"),
+            site("k-cal", "Google Calendar", "https://calendar.google.com/"),
+            site("k-github", "GitHub", "https://github.com/"),
+            site("k-linear", "Linear", "https://linear.app/"),
+            site("k-slack", "Slack", "https://app.slack.com/"),
+            site("k-youtube", "YouTube", "https://www.youtube.com/"),
+          ];
   const all: TabView[] = [
     ...kept,
     tabFixture({ id: "home", title: "New Tab", url: null, home: true, desk_id: lisbon }),
@@ -263,6 +265,20 @@ for (const theme of ["light", "dark"] as const)
     });
 
 for (const theme of ["light", "dark"] as const)
+  test(`one kept app is a tile of the grid, never a bar across it, ${theme}`, async () => {
+    document.documentElement.dataset.theme = theme;
+    await page.viewport(1200, 800);
+    await paint({ active: "a1", kept: "one" });
+    await expect.poll(() => document.querySelector(".dock-sites li")).not.toBeNull();
+    await settle();
+    const grid = document.querySelector<HTMLElement>(".dock-sites")!.getBoundingClientRect();
+    const tile = document.querySelector<HTMLElement>(".dock-sites li")!.getBoundingClientRect();
+    expect(tile.width).toBeLessThan(grid.width / 2);
+    expect(tile.left - grid.left).toBeLessThan(1);
+    await page.screenshot({ path: `${shots}/kept-one-${theme}.png` });
+  });
+
+for (const theme of ["light", "dark"] as const)
   test(`the window with the desk in front, ${theme}`, async () => {
     document.documentElement.dataset.theme = theme;
     await page.viewport(1200, 800);
@@ -286,6 +302,25 @@ for (const theme of ["light", "dark"] as const)
         path: `${shots}/tool-${active === "home" ? "desk" : "page"}-${theme}.png`,
       });
     });
+
+for (const theme of ["light", "dark"] as const)
+  test(`a tool's coming and going, caught mid-move, ${theme}`, async () => {
+    document.documentElement.dataset.theme = theme;
+    await page.viewport(1200, 800);
+    const screen = await paint({ active: "home" });
+    await settle();
+    const tasks = screen.getByRole("button", { name: /^Tasks(,|$)/ });
+    const between = () => new Promise((resolve) => setTimeout(resolve, 80));
+    await tasks.click();
+    await between();
+    await page.screenshot({ path: `${shots}/tool-opening-${theme}.png` });
+    await settle();
+    await tasks.click();
+    await between();
+    await page.screenshot({ path: `${shots}/tool-closing-${theme}.png` });
+    await settle();
+    expect(document.querySelector(".tool-panel")).toBeNull();
+  });
 
 for (const theme of ["light", "dark"] as const)
   test(`icons only, ${theme}`, async () => {
