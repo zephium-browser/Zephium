@@ -48,7 +48,11 @@ impl Driver {
             let Some(site) = crate::work_sites::site_of(url) else {
                 continue;
             };
-            if let Some(blocked) = blockers.iter().find(|blocked| blocked.site == site) {
+            let anonymous = self.lead && (goal.is_none() || self.sites.public_only(&site));
+            if let Some(blocked) = blockers
+                .iter()
+                .find(|blocked| !anonymous && blocked.site == site)
+            {
                 if !retrying.insert(site.clone()) {
                     self.notice(&blocked.notice());
                     continue;
@@ -120,6 +124,7 @@ impl Driver {
                         Err(status) => return Ok(Some(status)),
                     }
                 }
+                None if self.lead => SiteSession::Private,
                 None => self.sites.read_session(&site),
             };
             reads.push((kind, session));
@@ -192,15 +197,22 @@ impl Driver {
                     step.account = crate::work_sites::host_of(url)
                         .map(|host| Box::new(WorkPageAccountV1 { host, badge: true }));
                 }
+                if !self.page_budget.take() {
+                    self.notice(PAGE_LIMIT);
+                    consumed += 1;
+                    continue;
+                }
                 let id = match self.begin(step, vec![], None).await {
                     Ok(id) => id,
                     Err(WorkError::Capacity) => {
+                        self.page_budget.refund();
                         at_capacity = true;
                         break;
                     }
                     // One page the Store will not record is that page's
                     // problem, not the run's: the others still read.
                     Err(WorkError::Invalid) => {
+                        self.page_budget.refund();
                         crate::work_trace::record(format_args!(
                             "work: phase=page event=begin_refused error=Invalid"
                         ));
@@ -266,7 +278,8 @@ impl Driver {
                             .is_some_and(|site| self.typing_held.contains(&site)),
                     results: None,
                     redirected_from: None,
-                    private_run: self.grant.private,
+                    private_run: self.grant.private
+                        || (self.lead && *session == SiteSession::Private),
                 };
                 chains.push((id, vec![url.clone()]));
                 let future = Box::pin(browser(self.probe.clone(), request.clone()));
@@ -285,7 +298,9 @@ impl Driver {
                             .ok()
                             .and_then(|outcome: &WorkBrowserOutcome| outcome.usage)
                             .unwrap_or_default();
-                        if let Some(limits) = retry_limits(request.limits, first) {
+                        if let Some(limits) =
+                            retry_limits(request.limits, first).filter(|_| self.page_budget.take())
+                        {
                             self.report(WorkAgentDiagnostic::ReadRetried);
                             let request = retry_request(request, &outcome, limits);
                             let future = Box::pin(browser(self.probe.clone(), request.clone()));
@@ -301,7 +316,10 @@ impl Driver {
                 } else {
                     self.next_read_confirming(&mut pending).await?
                 };
-                let outcome = checked_outcome(outcome, request.limits);
+                let mut outcome = checked_outcome(outcome, request.limits);
+                if let Ok(result) = &mut outcome {
+                    walls::screen(&request, result);
+                }
                 // A page task may have drafted something: it is never run
                 // twice, unless it ended to start over (the person signed in
                 // or passed a check on it, or a saved cookie refusal replaced
@@ -321,7 +339,9 @@ impl Driver {
                         .ok()
                         .and_then(|outcome| outcome.usage)
                         .unwrap_or_default();
-                    if let Some(limits) = retry_limits(request.limits, first) {
+                    if let Some(limits) =
+                        retry_limits(request.limits, first).filter(|_| self.page_budget.take())
+                    {
                         self.report(WorkAgentDiagnostic::ReadRetried);
                         if signed_in {
                             if let WorkStepKindV1::Read { url, .. } = &request.step {
@@ -452,6 +472,10 @@ impl Driver {
         let Some(kind) = kind else {
             return Ok(None);
         };
+        if !self.page_budget.take() {
+            self.notice(PAGE_LIMIT);
+            return Ok(None);
+        }
         let id = self
             .begin(
                 self.step(kind.clone(), WorkStepStatus::Running),
@@ -550,16 +574,30 @@ impl Drop for SiteRetryClaim {
 
 /// Whether the person's words name a site: its address, a known service's
 /// name, or the site's own name (nvidia for nvidia.com).
-fn names_site(text: &str, site: &str) -> bool {
-    let lower = text.to_lowercase();
+pub(crate) fn names_site(text: &str, site: &str) -> bool {
     let name = site.split('.').next().unwrap_or(site);
-    lower.contains(site)
-        || crate::work_sites::named_services(text)
-            .iter()
-            .any(|named| named == site)
-        || lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == name)
+    text.split_whitespace().any(|word| {
+        let word = word
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | '!' | '?' | '\'' | '"' | '`'
+                )
+            })
+            .to_lowercase();
+        if word.contains(['/', '@', '.', '=', '?']) {
+            let address = if word.contains("://") {
+                word
+            } else {
+                format!("https://{word}")
+            };
+            return crate::work_sites::site_of(&address).as_deref() == Some(site);
+        }
+        word == name
+            || crate::work_sites::named_services(&word)
+                .iter()
+                .any(|s| s == site)
+    })
 }
 
 const OPEN_BLOCKED_SITE: &str = "Open the page";
@@ -700,6 +738,9 @@ fn fold_site_blockers<'a>(
                     && (prior.account.is_none() || goal.is_some());
                 !(receipt || read_target)
             });
+            if step.note.as_deref() == Some(walls::SKIPPED) {
+                continue;
+            }
             let kind = match (step.status, measurements.and_then(|m| m.outcome)) {
                 (
                     WorkStepStatus::Failed
@@ -937,11 +978,12 @@ impl Driver {
                 Some((
                     request.confirm.clone()?,
                     request.id,
+                    !self.lead || request.session != crate::work_sites::SiteSession::Private,
                     crate::work_sites::site_of(url)?,
                     crate::work_sites::host_of(url).unwrap_or_default(),
                 ))
             };
-            let ports: Vec<(WorkConfirmPort, WorkStepId, String, String)> = pending
+            let ports: Vec<_> = pending
                 .iter()
                 .filter_map(|read| port_of(&read.request))
                 .chain(
@@ -950,8 +992,8 @@ impl Driver {
                         .and_then(|(request, _, _)| port_of(request)),
                 )
                 .collect();
-            for (port, page, site, host) in ports {
-                if port.take_entry_ask() && entry.is_none() {
+            for (port, page, account_handoff, site, host) in ports {
+                if port.take_entry_ask() && account_handoff && entry.is_none() {
                     let (prompt, options) =
                         crate::work_sites::entry_question_for(&[crate::work_sites::service_name(
                             &host,
@@ -969,7 +1011,7 @@ impl Driver {
                     let step = self.begin(step, vec![], None).await?;
                     entry = Some((port.clone(), step, site.clone(), options));
                 }
-                if let Some(wait) = port.take_needs_you() {
+                if let Some(wait) = port.take_needs_you().filter(|_| account_handoff) {
                     self.part_needs_you(wait.map(|wait| (site.as_str(), wait)))
                         .await;
                 }
@@ -1679,6 +1721,22 @@ pub(super) fn combined_usage(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_named_service_or_its_actual_host_can_scope_an_account() {
+        assert!(names_site("Read my GitHub issues", "github.com"));
+        assert!(names_site(
+            "Read https://www.github.com/org/repo",
+            "github.com"
+        ));
+        assert!(!names_site(
+            "Read https://github.com.evil.example/github",
+            "github.com"
+        ));
+        assert!(!names_site(
+            "Read https://example.com/?account=github.com",
+            "github.com"
+        ));
+    }
     #[test]
     fn typed_turn_limit_can_retry_only_a_failed_read_with_known_usage() {
         for goal in [None, Some("Send the message".into())] {

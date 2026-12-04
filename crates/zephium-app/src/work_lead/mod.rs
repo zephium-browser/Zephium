@@ -225,7 +225,7 @@ impl WorkLeadService {
             grant.model = model;
             grant.search_fallback = search_fallback;
         }
-        grant.max_turns = u8::MAX;
+        grant.max_turns = run::MAX_TURNS;
         grant.max_steps = u8::MAX;
         grant.validate()?;
         let no_usage_charge = models.all_free() && free_search;

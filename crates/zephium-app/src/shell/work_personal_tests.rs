@@ -512,7 +512,7 @@ impl WorkModelClient for Day {
                     vec![call(
                         "f",
                         "finish",
-                        json!({"say": "Your day is on the canvas.", "title": "Tuesday plan"}),
+                        json!({"title":"Tuesday plan", "reply":{"headline":"Today’s tasks", "text":"No open task is due today."}}),
                     )]
                 }
                 _ => vec![],

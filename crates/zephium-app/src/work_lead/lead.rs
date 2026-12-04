@@ -1,6 +1,6 @@
 //! The lead's conversation: call the model, run the tool calls of a turn
 //! together, return compact results, and stop on finish, a stop, the
-//! budget or a turn that makes no progress. There is no fixed turn cap.
+//! budget or a turn that makes no progress. Lead and helper calls share a fixed run allowance.
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::Value;
 use zephium_core::work::{
     model::*,
-    parts::{WorkHelperV1, WorkInputFactV1, WorkInputKindV1, MAX_WORK_PARTS},
+    parts::{WorkHelperV1, WorkInputFactV1, WorkInputKindV1, WorkPartStateV1, MAX_WORK_PARTS},
     runtime::*,
     search::WorkPublicSearchProvider,
     *,
@@ -61,7 +61,6 @@ struct LeadState {
     reply: Option<WorkArtifactId>,
     reply_input: Option<Value>,
     reply_sources: Vec<String>,
-    finish_refusals: u8,
     /// Finishes refused for citing too few of the pages read: said once, then the run may end.
     depth_refusals: u8,
     /// A citation was refused once: later objects drop an unsupported one instead.
@@ -71,6 +70,7 @@ struct LeadState {
     /// How many times this request revised each object, by its newest version.
     revisions: std::collections::HashMap<WorkArtifactId, u8>,
     final_records: Option<Value>,
+    failed_finish: bool,
     extended: bool,
     title_refused: bool,
     /// Objects refused in this run, by what they are, and how often.
@@ -102,6 +102,7 @@ pub(crate) struct Lead<'a, B> {
     pub name_work: bool,
     pub result_id: Option<WorkArtifactId>,
     pub slots: tokio::sync::Semaphore,
+    publication: tokio::sync::Mutex<()>,
     state: Mutex<LeadState>,
 }
 
@@ -175,6 +176,7 @@ where
             name_work: false,
             result_id: None,
             slots: tokio::sync::Semaphore::new(parts::PARALLEL_PARTS),
+            publication: tokio::sync::Mutex::new(()),
             state: Mutex::new(LeadState::default()),
         }
     }
@@ -317,11 +319,17 @@ where
             if self.run.cancelled().await {
                 return Ok(WorkAttemptStatus::Cancelled);
             }
+            if self.run.turn() >= super::run::MAX_TURNS || self.run.calls_exhausted() {
+                return self.close(Stall::Turns).await;
+            }
             if let Some(status) = self.budget().await? {
                 return Ok(status);
             }
-            if self.run.next_turn() == u8::MAX {
-                return self.close(Stall::Turns).await;
+            self.run.next_turn();
+            if self.run.final_turns() {
+                messages.push(WorkModelMessage::User(vec![WorkModelPart::Text(
+                    "Finish from the evidence you have now. Give the supported result and name any missing fact.".into(),
+                )]));
             }
             self.run.activity(WorkActivityV1::Planning);
             self.steers(&mut messages).await;
@@ -360,6 +368,7 @@ where
             let (called, early_reply) = self.call_with_early_reply(model, request).await;
             let (outcome, usage) = match called {
                 Ok(done) => done,
+                Err(CallFailure::TurnLimit) => return self.close(Stall::Turns).await,
                 Err(CallFailure::Stopped) => return Ok(WorkAttemptStatus::Cancelled),
                 Err(CallFailure::Lost) => {
                     let mut step =
@@ -421,7 +430,20 @@ where
             }
             let text = call::text(&outcome.assistant);
             let calls = call::tool_calls(&outcome.assistant);
-            self.turn_step(None, usage, call::say_line(&text)).await;
+            let plan = call::say_line(&text).or_else(|| {
+                let research = calls.iter().any(|call| match call.name.as_str() {
+                    "web_search" | "web_fetch" => true,
+                    "start_part" => matches!(
+                        call.arguments["helper"].as_str(),
+                        Some("research" | "browser")
+                    ),
+                    _ => false,
+                });
+                (self.run.turn() == 1 && research).then(|| {
+                    "Check primary sources, compare the findings, then give the answer.".to_owned()
+                })
+            });
+            self.turn_step(None, usage, plan).await;
             self.run.report(super::WorkLeadDiagnostic::Turn {
                 turn: self.run.turn(),
                 calls: calls.len(),
@@ -433,7 +455,6 @@ where
                         "create" => "create",
                         "revise" => "revise",
                         "read_canvas" => "read_canvas",
-                        "ask" => "ask",
                         "ask_folder" => "ask_folder",
                         "load_skill" => "load_skill",
                         "finish" => "finish",
@@ -478,7 +499,11 @@ where
                 };
             messages.push(WorkModelMessage::ToolResults(results));
             if finished {
-                return Ok(WorkAttemptStatus::Succeeded);
+                return Ok(if self.state().failed_finish {
+                    WorkAttemptStatus::Failed
+                } else {
+                    WorkAttemptStatus::Succeeded
+                });
             }
             if ran_long
                 && calls.iter().all(|call| {
@@ -819,13 +844,6 @@ where
                     }))
                 }
                 "read_canvas" => answers[index] = Some(self.read_canvas(args).await),
-                "ask" => {
-                    let args = args.clone();
-                    pending.push(Box::pin(async move {
-                        let (content, error) = self.ask(&args).await;
-                        vec![(index, content, error)]
-                    }))
-                }
                 // Answered before the turn's other calls run, so a part
                 // started beside it already has the folder.
                 "ask_folder" => {
@@ -956,15 +974,14 @@ where
     }
 
     /// Places an object; a helper may place only its part's found things.
-    /// A second try of an object that was refused stands without its
-    /// offending optional parts; a second try of a copy or a second reply
-    /// updates the object that is already there.
+    /// Retries can repair refused objects. Only revise changes a published object.
     pub(crate) async fn create(
         &self,
         args: &Value,
         part: Option<WorkPartId>,
         helper: bool,
     ) -> (String, bool) {
+        let _publication = self.publication.lock().await;
         let Some(kind) = args.get("kind").and_then(Value::as_str) else {
             return ("kind is required".into(), true);
         };
@@ -991,9 +1008,8 @@ where
         let lenient = self.tried(&key);
         if kind == "reply" {
             let reply = self.state().reply;
-            // A second reply is the model updating its answer: revise it.
             if let Some(reply) = reply {
-                return self.revise(&with_id(args, reply)).await;
+                return already_published(reply);
             }
         }
         let projection = match self.run.probe.runtime_projection().await {
@@ -1017,7 +1033,7 @@ where
             if let Some(id) = self.result_id {
                 if objects::newest(&canvas, id).is_some_and(|o| o.artifact.data.kind_name() == kind)
                 {
-                    return self.revise(&with_id(args, id)).await;
+                    return already_published(id);
                 }
             }
         }
@@ -1027,7 +1043,7 @@ where
                 .find(|o| o.in_this_run && o.artifact.part.is_some() && o.artifact.part == part)
             {
                 if placed.artifact.data.kind_name() == kind {
-                    return self.revise(&with_id(args, placed.artifact.id)).await;
+                    return already_published(placed.artifact.id);
                 }
                 return self.refuse(
                     &key,
@@ -1045,9 +1061,7 @@ where
                     && o.artifact.data.kind_name() == kind
             })
         }) {
-            // The part's row holds one object of a kind: the lead's version
-            // of it replaces the part's.
-            return self.revise(&with_id(args, placed.artifact.id)).await;
+            return already_published(placed.artifact.id);
         } else if let Some(held) = (kind == "picks")
             .then(|| {
                 let names = self.pick_names(args);
@@ -1056,10 +1070,9 @@ where
             })
             .flatten()
         {
-            // The same things again are an update of the part's picks.
-            return self.revise(&with_id(args, held.artifact.id)).await;
+            return already_published(held.artifact.id);
         } else if let Some(existing) = objects::duplicate(&canvas, kind, title, part) {
-            return self.revise(&with_id(args, existing.artifact.id)).await;
+            return already_published(existing.artifact.id);
         }
         let mut data = args.get("data").cloned().unwrap_or(Value::Null);
         let sources = strings(args.get("sources"));
@@ -1099,6 +1112,16 @@ where
                         format!("A part's sheet is small: it has {} rows and {} columns; the limit is {PART_SHEET_ROWS} rows and {PART_SHEET_COLUMNS} columns, and the rest goes to the lead in finish's digest", rows.len(), columns.len()),
                     );
                 }
+            }
+        }
+        let subjects = super::continuation::comparison_subjects(&proposed.data);
+        if subjects.len() > 1 {
+            if let Some(prior) = canvas.iter().find(|o| {
+                o.current
+                    && o.in_this_run
+                    && super::continuation::comparison_subjects(&o.artifact.data) == subjects
+            }) {
+                return already_published(prior.artifact.id);
             }
         }
         let run_honesty = honesty(&projection, execution, &proposed, self.run.no_page_read());
@@ -1198,6 +1221,7 @@ where
     }
 
     async fn revise(&self, args: &Value) -> (String, bool) {
+        let _publication = self.publication.lock().await;
         let Some(id) = args
             .get("id")
             .and_then(Value::as_str)
@@ -1254,7 +1278,8 @@ where
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|t| {
-                !t.is_empty()
+                !target.in_this_run
+                    && !t.is_empty()
                     && !t
                         .to_lowercase()
                         .starts_with(&target.artifact.title.to_lowercase())
@@ -1289,6 +1314,15 @@ where
             original_sources.append(&mut sources);
             sources = original_sources;
             data = original;
+        } else if target.in_this_run {
+            let mut original: Vec<_> = target
+                .artifact
+                .evidence
+                .iter()
+                .map(|link| self.run.cite(link.clone(), "", None))
+                .collect();
+            original.append(&mut sources);
+            sources = original;
         }
         let inherited = objects::revised_evidence(&canvas, &target);
         let mut proposed = match objects::propose(
@@ -1305,21 +1339,28 @@ where
                 self.run.probe.work(),
             );
         }
+        if target.in_this_run && !super::continuation::keeps_published(&target.artifact, &proposed)
+        {
+            self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                hold: ReviseHold::NotAdditive,
+            });
+            return ("Keep what is already shown. Append rows or missing facts; a corrected sheet value needs its new source. Append a correction to the reply text.".into(), true);
+        }
         let extending = self
             .result_id
             .and_then(|id| objects::newest(&canvas, id))
             .is_some_and(|object| object.artifact.id == target.artifact.id);
+        // An append adds to what stands now, so it may name an older version; full data may not.
+        if id != target.artifact.id && !appending {
+            self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
+                hold: ReviseHold::Stale,
+            });
+            return (
+                "This object was revised. Read its current version before changing it.".into(),
+                true,
+            );
+        }
         if extending {
-            // An append adds to what stands now, so it may name an older version; full data may not.
-            if id != target.artifact.id && !appending {
-                self.run.report(super::WorkLeadDiagnostic::ReviseHeld {
-                    hold: ReviseHold::Stale,
-                });
-                return (
-                    "This result was revised. Read its current version before adding to it.".into(),
-                    true,
-                );
-            }
             if target.artifact.data == proposed.data
                 && target.artifact.evidence == proposed.evidence
             {
@@ -1429,41 +1470,6 @@ where
             )
         } else {
             (objects::read(self.run, &canvas, &ids), false)
-        }
-    }
-
-    async fn ask(&self, args: &Value) -> (String, bool) {
-        let Some(question) = args
-            .get("question")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-        else {
-            return ("question is required".into(), true);
-        };
-        if question.chars().count() > 240 {
-            return ("question is at most 240 characters".into(), true);
-        }
-        let mut options: Vec<String> = Vec::new();
-        for option in strings(args.get("options")) {
-            let option = clip(option.trim(), 80);
-            if !option.is_empty() && !options.contains(&option) && options.len() < 4 {
-                options.push(option);
-            }
-        }
-        match self
-            .run
-            .ask(
-                WorkAskPurposeV1::Question,
-                question.to_owned(),
-                options,
-                None,
-            )
-            .await
-        {
-            Ok(Some(answer)) => (format!("The person answered: {answer}"), false),
-            Ok(None) => ("No answer: the run stopped while waiting".into(), true),
-            Err(_) => ("The question could not be recorded".into(), true),
         }
     }
 
@@ -1594,28 +1600,8 @@ where
             }
         }
         if self.state().reply.is_none() {
-            let refusals = {
-                let mut state = self.state();
-                state.finish_refusals += 1;
-                state.finish_refusals
-            };
-            if refusals <= 2 {
-                return (
-                    "Not finished: make the reply first (kind reply: a headline and one to three sentences that answer the request), then finish.".into(),
-                    true,
-                );
-            }
+            return ("Publish the reply before finishing.".into(), true);
         }
-        let say = args
-            .get("say")
-            .and_then(Value::as_str)
-            .map(|s| {
-                clip(
-                    &super::call::plain(s.trim().lines().next().unwrap_or("")),
-                    300,
-                )
-            })
-            .filter(|s| !s.is_empty());
         let mut followups: Vec<String> = Vec::new();
         for followup in strings(args.get("followups")) {
             let followup = clip(
@@ -1648,9 +1634,49 @@ where
             WorkStepStatus::Succeeded,
             None,
         );
-        step.note = say;
+        let projection = match self.run.probe.runtime_projection().await {
+            Ok(p) => p,
+            Err(_) => return ("Could not check the published answer.".into(), true),
+        };
+        let canvas = objects::canvas(&projection, self.run.probe.execution());
+        let published: Vec<_> = canvas
+            .iter()
+            .filter(|o| o.in_this_run && o.current)
+            .collect();
+        let links = published.iter().flat_map(|o| &o.artifact.evidence);
+        let cited = self.run.cited_source_count(links);
+        let source_missing = self.run.no_page_read() && cited == 0;
+        let parts = projection
+            .executions
+            .iter()
+            .find(|e| e.id == self.run.probe.execution())
+            .into_iter()
+            .flat_map(|e| &e.parts);
+        let missing_part = parts
+            .clone()
+            .any(|p| matches!(p.state, WorkPartStateV1::Failed | WorkPartStateV1::Waiting));
+        let useful = cited > 0
+            || parts.clone().any(|p| p.state == WorkPartStateV1::Done)
+            || published
+                .iter()
+                .any(|o| o.artifact.data.kind_name() != "reply");
+        let failure = (source_missing || missing_part) && !useful;
+        step.note = Some(if failure {
+            "The requested information was unavailable.".into()
+        } else if source_missing || missing_part {
+            "Partial result · Some details are still open.".into()
+        } else {
+            match cited {
+                0 => "Done".into(),
+                1 => "Done · 1 source".into(),
+                count => format!("Done · {count} sources"),
+            }
+        });
         match self.run.begin(step, vec![]).await {
-            Ok(_) => ("Finished".into(), false),
+            Ok(_) => {
+                self.state().failed_finish = failure;
+                ("Finished".into(), false)
+            }
             Err(_) => ("The finish could not be recorded".into(), true),
         }
     }
@@ -1910,27 +1936,59 @@ where
             .filter(|o| o.in_this_run && o.current && o.artifact.data.kind_name() != "reply")
             .map(|o| o.artifact.title)
             .collect();
-        let parts = projection
-            .iter()
-            .flat_map(|p| p.executions.iter())
-            .find(|e| e.id == execution)
-            .map(|e| e.parts.clone())
-            .unwrap_or_default();
+        let current = projection
+            .as_ref()
+            .and_then(|p| p.executions.iter().find(|e| e.id == execution));
+        let parts = current.map_or(&[][..], |e| e.parts.as_slice());
+        let mut sources = Vec::new();
+        if placed.is_empty() && self.state().reply.is_none() {
+            if let Some(run) = current {
+                for step in &run.steps {
+                    if !matches!(step.kind, WorkStepKindV1::Read { .. })
+                        || step.status != WorkStepStatus::Succeeded
+                    {
+                        continue;
+                    }
+                    for artifact in run
+                        .artifacts
+                        .iter()
+                        .filter(|a| step.artifacts.contains(&a.id))
+                    {
+                        for link in &artifact.evidence {
+                            if sources.len() < zephium_core::work::artifact::MAX_ARTIFACT_EVIDENCE
+                                && !sources.contains(link)
+                            {
+                                sources.push(link.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let found_sources = !sources.is_empty();
         let missing = self.missing_result().await;
         let reply_stood = self.state().reply.is_some();
         if !reply_stood {
-            let (headline, text) = closing(&placed, &parts, stall);
+            let (headline, text) = if found_sources {
+                (
+                    "Partial findings".into(),
+                    "The sources hold findings from this run. The final answer is incomplete."
+                        .into(),
+                )
+            } else {
+                closing(&placed, parts, stall)
+            };
             let data = zephium_core::work::artifact::WorkArtifactDataV1::Reply {
                 headline,
                 text,
                 figures: vec![],
                 points: vec![],
             };
-            if data.lead_fault(0).is_none() {
+            if data.lead_fault(sources.len()).is_none() {
                 let proposed = objects::Proposed {
                     title: "Where this stands".into(),
                     data,
-                    evidence: vec![],
+                    evidence: sources,
                     left_out: vec![],
                 };
                 if let Ok(id) = objects::publish(self.run, proposed, None, None).await {
@@ -1941,32 +1999,31 @@ where
         self.run.activity(WorkActivityV1::Finishing);
         let mut step = self.run.step(
             WorkStepKindV1::Finish {
-                budget_ended: stall == Stall::Budget,
+                budget_ended: matches!(stall, Stall::Budget | Stall::Turns),
                 followups: vec![],
                 title: None,
             },
             WorkStepStatus::Succeeded,
             None,
         );
+        let useful =
+            !placed.is_empty() || reply_stood || (found_sources && self.state().reply.is_some());
+        let partial = useful && (self.result_id.is_none() || self.state().extended);
         step.note = Some(
-            if missing.is_some() {
+            if partial {
+                "Partial result · Some details are still open."
+            } else if missing.is_some() {
                 "The requested result could not be completed."
-            } else if stall == Stall::Budget {
-                "This run reached its budget."
-            } else if stall == Stall::OutputLimit && reply_stood {
-                "The reply is ready; further details could not be completed."
-            } else if placed.is_empty() {
-                "I couldn't finish this; the reply says why."
             } else {
-                "I stopped here; what I found is on the canvas."
+                "No answer was ready. Try a narrower request."
             }
             .into(),
         );
         self.run.begin(step, vec![]).await?;
-        Ok(if missing.is_some() {
-            WorkAttemptStatus::Failed
-        } else {
+        Ok(if partial {
             WorkAttemptStatus::Succeeded
+        } else {
+            WorkAttemptStatus::Failed
         })
     }
 }
@@ -2201,15 +2258,10 @@ fn honesty(
 }
 
 /// The same call's arguments aimed at an object already on the canvas.
-fn with_id(args: &Value, id: WorkArtifactId) -> Value {
-    let mut args = args.clone();
-    if let Value::Object(map) = &mut args {
-        map.insert("id".into(), Value::String(id.to_string()));
-    }
-    args
+fn already_published(id: WorkArtifactId) -> (String, bool) {
+    (format!("Object {id} is already published. Keep it, or use revise with its id for a correction."), true)
 }
 
-/// A placed object's answer, with what a second try left out.
 fn placed_words(head: &str, left_out: &[String]) -> String {
     if left_out.is_empty() {
         head.to_owned()

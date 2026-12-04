@@ -368,6 +368,7 @@ impl WorkNodeAttempt {
     /// restart the attempt.
     pub fn probe(&self) -> WorkAttemptProbe {
         WorkAttemptProbe {
+            public_page: None,
             no_usage_charge: matches!(&self.spec.capability, WorkCapability::Agent { grant } if grant.no_usage_charge),
             screenshots: self.screenshots.clone(),
             lifetime: self.lifetime.clone(),
@@ -1166,6 +1167,7 @@ impl Drop for WorkPersonHold {
 }
 #[derive(Clone)]
 pub struct WorkAttemptProbe {
+    public_page: Option<(crate::work_agent::walls::PublicPageDeadline, bool)>,
     no_usage_charge: bool,
     screenshots: Arc<crate::work_screenshots::consent::RunScreenshots>,
     lifetime: Lifetime,
@@ -1182,6 +1184,14 @@ pub struct WorkAttemptProbe {
     node: WorkPlanNodeId,
 }
 impl WorkAttemptProbe {
+    pub(crate) fn limit_public_page(
+        &mut self,
+        page: crate::work_agent::walls::PublicPageDeadline,
+        read_only: bool,
+    ) {
+        self.public_page = Some((page, read_only));
+    }
+
     /// Original admitted pricing fact; it grants no page or provider authority.
     pub fn no_usage_charge(&self) -> bool {
         self.no_usage_charge
@@ -1260,7 +1270,11 @@ impl WorkAttemptProbe {
         self.node
     }
     pub fn deadline(&self) -> Instant {
-        self.lifetime.deadline()
+        let attempt = self.lifetime.deadline();
+        self.public_page
+            .as_ref()
+            .and_then(|(page, _)| page.reached())
+            .map_or(attempt, |at| at.min(attempt))
     }
     /// Time spent waiting for the person does not count against the attempt.
     pub(crate) fn resume_after_wait(&self, waited: Duration) {
@@ -1353,6 +1367,11 @@ impl WorkAttemptProbe {
     }
     /// Persists the observed public title of a running page-read step.
     pub async fn record_page_title(&self, step: WorkStepId, title: &str) -> Result<(), WorkError> {
+        if let Some((page, _)) = &self.public_page {
+            if crate::work_agent::walls::heading(title) {
+                page.close();
+            }
+        }
         self.commit_step(WorkRuntimeUpdate::PageTitle {
             execution: self.execution,
             attempt: self.attempt,
@@ -1386,6 +1405,14 @@ impl WorkAttemptProbe {
     }
 
     pub fn record_activity(&self, activity: zephium_ipc::work::WorkActivityV1) {
+        if activity == zephium_ipc::work::WorkActivityV1::WaitingForHuman {
+            if let Some((page, read_only)) = &self.public_page {
+                if *read_only {
+                    page.close();
+                }
+                return;
+            }
+        }
         if let Ok(mut signal) = self.progress.lock() {
             *signal = Some(zephium_ipc::work::WorkSignalV1 {
                 version: 1,

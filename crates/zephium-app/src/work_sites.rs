@@ -146,10 +146,32 @@ const VENDORS: &[(&str, &str, Option<&str>)] = &[
 /// Todoist"), as if they had named the sites themselves.
 pub fn named_services(text: &str) -> Vec<String> {
     const ALSO: &[(&str, &str)] = &[("gmail", "google.com"), ("allegro", "allegro.pl")];
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '.')
-        .map(|word| word.trim_matches('.').to_lowercase())
-        .collect();
+    let mut words = Vec::new();
+    let mut hosts = Vec::new();
+    for token in text.split_whitespace() {
+        let token = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | ',' | '\'' | '"' | '`'
+            )
+        });
+        if token.contains(['/', '@', '?', '=']) {
+            let url = if token.contains("://") {
+                token.to_owned()
+            } else {
+                format!("https://{token}")
+            };
+            if let Some(host) = site_of(&url) {
+                hosts.push(host);
+            }
+            continue;
+        }
+        words.extend(
+            token
+                .split(|c: char| !c.is_alphanumeric() && c != '.')
+                .map(|word| word.trim_matches('.').to_lowercase()),
+        );
+    }
     let named = |name: &str| {
         let name = name.to_lowercase();
         words
@@ -158,12 +180,16 @@ pub fn named_services(text: &str) -> Vec<String> {
     };
     let mut sites: Vec<String> = Vec::new();
     for (site, name, _) in VENDORS {
-        if named(name) && !sites.iter().any(|known| known == site) {
+        if (named(name) || hosts.iter().any(|host| host == site))
+            && !sites.iter().any(|known| known == site)
+        {
             sites.push((*site).to_owned());
         }
     }
     for (name, site) in ALSO {
-        if named(name) && !sites.iter().any(|known| known == site) {
+        if (named(name) || hosts.iter().any(|host| host == site))
+            && !sites.iter().any(|known| known == site)
+        {
             sites.push((*site).to_owned());
         }
     }
@@ -461,9 +487,12 @@ impl RunSites {
     /// and where the person is signed in it opens without their session.
     /// Undone by `personal`.
     pub fn public(&mut self, site: &str) {
-        if !self.public.iter().any(|known| known == site) {
+        if !self.public_only(site) {
             self.public.push(site.to_owned());
         }
+    }
+    pub(crate) fn public_only(&self, site: &str) -> bool {
+        self.public.iter().any(|known| known == site)
     }
     pub fn personal(&mut self, site: &str) {
         self.public.retain(|known| known != site);
@@ -519,6 +548,9 @@ impl RunSites {
         if self.private {
             return Entry::Private(PrivateBecause::PrivateRun);
         }
+        if self.public_only(site) {
+            return Entry::Private(PrivateBecause::Public);
+        }
         match self.decided.get(site) {
             Some(Some(_)) => return Entry::Session(self.yours(site)),
             Some(None) => return Entry::Private(PrivateBecause::Declined),
@@ -532,21 +564,18 @@ impl RunSites {
             None if is_sensitive(site) => return Entry::Private(PrivateBecause::Sensitive),
             _ => {}
         }
-        match (present, self.public.iter().any(|known| known == site)) {
-            // A public read where the person is signed in stays out of their
-            // session rather than asking to use it.
-            (true, true) => Entry::Private(PrivateBecause::Public),
-            (true, false) => Entry::Ask,
+        match present {
+            true => Entry::Ask,
             // Signed out of an account the run works on as the person: there
             // is nothing of theirs to ask about, so it opens in their profile
             // without a question; signing in there is their own act, and the
             // sign-in is theirs in normal browsing too.
-            (false, _) if self.account.iter().any(|known| known == site) => {
+            false if self.account.iter().any(|known| known == site) => {
                 Entry::Session(self.yours(site))
             }
             // Nothing of the person's to use: the page opens in Work's own
             // website data, which keeps what the site remembers for Work.
-            (false, _) => Entry::Private(PrivateBecause::Public),
+            false => Entry::Private(PrivateBecause::Public),
         }
     }
     /// Records the person's answer; Always also needs the standing write.
@@ -572,6 +601,7 @@ impl RunSites {
     /// already works on as them.
     pub fn read_session(&mut self, site: &str) -> SiteSession {
         if !self.private
+            && !self.public_only(site)
             && !is_sensitive(site)
             && (matches!(self.decided.get(site), Some(Some(_)))
                 || (!self.decided.contains_key(site)
@@ -584,6 +614,9 @@ impl RunSites {
     }
     /// Whether the person let this run work on the site as them.
     pub fn works_as_person(&self, site: &str) -> bool {
+        if self.public_only(site) {
+            return false;
+        }
         match self.decided.get(site) {
             Some(decided) => decided.is_some(),
             None => {
@@ -688,6 +721,32 @@ mod tests {
             named_services("a slack rope and linear algebra").contains(&"linear.app".to_owned())
         );
         assert!(named_services("Find a flat").is_empty());
+        assert!(named_services("Read https://example.com/slack?next=gmail").is_empty());
+        assert_eq!(
+            named_services("Read https://slack.com/messages"),
+            ["slack.com"]
+        );
+    }
+
+    #[test]
+    fn public_reads_ignore_both_standing_and_current_account_grants() {
+        let mut sites = RunSites::new(
+            false,
+            vec![WorkSiteEntryV1 {
+                site: "notion.so".into(),
+                access: WorkSiteAccessV1::Always,
+            }],
+        );
+        sites.answer("slack.com", EntryAnswer::Allow);
+        for site in ["notion.so", "slack.com"] {
+            sites.public(site);
+            assert_eq!(
+                sites.entry(site, true),
+                Entry::Private(PrivateBecause::Public)
+            );
+            assert_eq!(sites.read_session(site), SiteSession::Private);
+            assert!(!sites.works_as_person(site));
+        }
     }
 
     #[test]

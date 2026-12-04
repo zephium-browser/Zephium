@@ -13,6 +13,8 @@ use crate::work_runtime::{WorkAttemptProbe, WorkCancelCause};
 /// run stops on it; the next request answers it.
 pub(crate) const WAIT_PATIENCE: Duration = zephium_core::work::runtime::WORK_HUMAN_WAIT;
 const MAX_UNREADABLE_POLLS: u8 = 12;
+pub(super) const MAX_TURNS: u8 = 16;
+pub(super) const MAX_PAGES: usize = 12;
 pub(crate) const MAX_SOURCES: usize = 160;
 /// The address question's option words; the frame sends them back as given.
 const ADDRESS_OPEN: &str = "Open";
@@ -77,6 +79,8 @@ struct State {
     stopped: Option<WorkCancelCause>,
     unreadable: u8,
     /// Page reads this run asked for, and those that read their page.
+    skipped_pages: Vec<String>,
+    model_calls: u8,
     pages_tried: u16,
     pages_read: u16,
     /// Read batches in flight, by the order they began.
@@ -85,6 +89,7 @@ struct State {
 }
 
 pub(crate) struct LeadRun {
+    pub page_budget: crate::work_agent::PageBudget,
     pub computer: bool,
     pub records: Mutex<super::records::Records>,
     pub blocks: super::blocks::BlockScope,
@@ -153,6 +158,7 @@ impl LeadRun {
         diagnostic: Option<fn(super::WorkLeadDiagnostic)>,
     ) -> Self {
         Self {
+            page_budget: crate::work_agent::PageBudget::new(MAX_PAGES),
             computer: true,
             records: Mutex::new(super::records::Records::default()),
             blocks: super::blocks::BlockScope::default(),
@@ -187,6 +193,8 @@ impl LeadRun {
                 waiting_since: None,
                 stopped: None,
                 unreadable: 0,
+                skipped_pages: Vec::new(),
+                model_calls: 0,
                 pages_tried: 0,
                 pages_read: 0,
                 reads_next: 0,
@@ -290,6 +298,35 @@ impl LeadRun {
         if let Some(diagnostic) = self.diagnostic {
             diagnostic(event);
         }
+    }
+
+    pub(super) fn take_model_call(&self, lead: bool) -> bool {
+        let mut state = self.state();
+        let limit = if lead { MAX_TURNS } else { MAX_TURNS - 2 };
+        if state.model_calls >= limit {
+            return false;
+        }
+        state.model_calls += 1;
+        true
+    }
+
+    pub(super) fn calls_exhausted(&self) -> bool {
+        self.state().model_calls >= MAX_TURNS
+    }
+
+    pub(super) fn final_turns(&self) -> bool {
+        self.state().model_calls >= MAX_TURNS - 2
+    }
+
+    pub(super) fn skip_page(&self, url: &str) {
+        let mut state = self.state();
+        if state.skipped_pages.len() < MAX_PAGES && !state.skipped_pages.iter().any(|p| p == url) {
+            state.skipped_pages.push(url.to_owned());
+        }
+    }
+    pub(super) fn skipped(&self, url: &str) -> bool {
+        crate::work_agent::walls::address(url)
+            || self.state().skipped_pages.iter().any(|p| p == url)
     }
 
     pub(crate) fn next_turn(&self) -> u8 {
@@ -723,11 +760,41 @@ impl LeadRun {
             .collect()
     }
 
+    pub(super) fn cited_source_count<'a>(
+        &self,
+        links: impl Iterator<Item = &'a WorkEvidenceLink>,
+    ) -> usize {
+        let state = self.state();
+        let mut pages = std::collections::BTreeSet::new();
+        let mut other = std::collections::BTreeSet::new();
+        for link in links {
+            match state
+                .sources
+                .iter()
+                .find(|s| s.link == *link)
+                .and_then(|s| s.url.as_deref())
+            {
+                Some(url) => {
+                    pages.insert(url);
+                }
+                None => {
+                    other.insert((link.extraction_id, link.source_id));
+                }
+            }
+        }
+        pages.len() + other.len()
+    }
     pub(crate) fn source(&self, key: &str) -> Option<LeadSource> {
-        self.state()
+        let state = self.state();
+        state
             .sources
             .iter()
-            .find(|s| s.key == key.trim())
+            .find(|source| {
+                source.key == key.trim()
+                    && !source.url.as_ref().is_some_and(|url| {
+                        state.skipped_pages.contains(url) || crate::work_agent::walls::address(url)
+                    })
+            })
             .cloned()
     }
     /// A registered source whose page has this URL, for `web_fetch`.

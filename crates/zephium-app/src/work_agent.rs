@@ -17,6 +17,9 @@ use zephium_ipc::work::WorkActivityV1;
 
 #[path = "work_agent_reads.rs"]
 mod reads;
+pub(crate) use reads::names_site;
+#[path = "work_agent_walls.rs"]
+pub(crate) mod walls;
 
 /// A page read or page task the loop admitted for one step. The host opens
 /// it in the session the run decided for its site.
@@ -50,8 +53,8 @@ pub struct WorkAgentBrowseRequest {
     /// A new read of where an earlier public read's first load was redirected:
     /// the address that redirected here. Cross-site successors use empty storage.
     pub redirected_from: Option<String>,
-    /// A private run: pages without the person's session keep the run's own
-    /// empty storage instead of Work's memory.
+    /// This page requires the run's temporary store. Private runs and anonymous
+    /// research use it even when Work has a persistent site session.
     pub private_run: bool,
 }
 
@@ -95,6 +98,7 @@ pub enum WorkSiteEntry {
 
 #[derive(Default)]
 struct ConfirmMailbox {
+    public_page: Option<walls::PublicPageDeadline>,
     /// The page task's entry: asked, then answered or found signed out.
     entry_asked: bool,
     entry: Option<WorkSiteEntry>,
@@ -168,10 +172,19 @@ impl WorkConfirmPort {
     /// The page waits on the person, or stopped waiting.
     pub fn needs_you(&self, wait: Option<WorkPageWait>) {
         let mut mailbox = self.mailbox();
+        if let Some(page) = &mailbox.public_page {
+            if wait.is_some() {
+                page.close();
+            }
+            return;
+        }
         if mailbox.waiting_on_you != wait {
             mailbox.waiting_on_you = wait;
             mailbox.needs_you = Some(wait);
         }
+    }
+    pub(crate) fn limit_public_page(&self, page: walls::PublicPageDeadline) {
+        self.mailbox().public_page = Some(page);
     }
     pub(crate) fn take_needs_you(&self) -> Option<Option<WorkPageWait>> {
         self.mailbox().needs_you.take()
@@ -461,6 +474,7 @@ impl WorkAgentService {
         observe(attempt.observer());
         let original = attempt.attempt();
         let mut driver = Driver {
+            page_budget: PageBudget::new(usize::from(grant.max_steps)),
             probe: attempt.probe(),
             grant,
             limits: attempt.specification().limits,
@@ -543,7 +557,31 @@ impl WorkAgentService {
     }
 }
 
+/// One allowance shared by the lead and every concurrent part. Retried pages,
+/// redirects and native search results pages each need a fresh reservation.
+#[derive(Clone)]
+pub(crate) struct PageBudget(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl PageBudget {
+    pub(crate) fn new(pages: usize) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
+            pages,
+        )))
+    }
+    fn take(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    }
+    fn refund(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+const PAGE_LIMIT: &str =
+    "This run reached its page limit. Finish with the evidence already collected.";
+
 struct Driver {
+    page_budget: PageBudget,
     probe: WorkAttemptProbe,
     grant: WorkAgentGrantV1,
     limits: WorkExecutionLimits,
@@ -1495,7 +1533,7 @@ impl Driver {
     /// storage, before its search reads it; what Rust read there and what
     /// the page cost. Searches a provider runs itself get `None`.
     async fn open_results_pages<B, Fut>(
-        &self,
+        &mut self,
         search: &dyn WorkPublicSearchProvider,
         browser: &mut B,
         running: &[(WorkStepId, WorkPublicSearchScope, WorkExecutionLimits)],
@@ -1512,6 +1550,11 @@ impl Driver {
             let Some(page) = search.results_page(scope) else {
                 continue;
             };
+            if !self.page_budget.take() {
+                self.notice(PAGE_LIMIT);
+                opened[index] = Some((None, WorkUsage::default()));
+                continue;
+            }
             at.push(index);
             reads.push(Box::pin(browser(
                 self.probe.clone(),
@@ -1534,7 +1577,7 @@ impl Driver {
                     view: false,
                     results: Some(page),
                     redirected_from: None,
-                    private_run: self.grant.private,
+                    private_run: self.grant.private || self.lead,
                 },
             )));
         }
@@ -2453,6 +2496,7 @@ impl WorkPartDriver {
         profile: ProfileId,
         probe: WorkAttemptProbe,
         grant: WorkAgentGrantV1,
+        page_budget: PageBudget,
         limits: WorkExecutionLimits,
         output: String,
         objective: String,
@@ -2464,6 +2508,7 @@ impl WorkPartDriver {
         let sites = crate::work_sites::RunSites::new(grant.private, standing);
         let (files, _) = crate::work_files::WorkFileGrant::admit(&grant.folders);
         Self(Driver {
+            page_budget,
             probe,
             files: (!files.is_empty()).then_some(files),
             grant,

@@ -717,7 +717,10 @@ where
             &site,
             report.objects.is_empty(),
             report.state == WorkPartStateV1::Failed,
-            public_retry && public_source_retry(&spec) && !self.run.browser_down(),
+            public_retry
+                && report.digest != crate::work_agent::walls::SKIPPED
+                && public_source_retry(&spec)
+                && !self.run.browser_down(),
         ) {
             out.push_str(&format!(
                 "Before you settle for nothing from {site}: search the web once for what the part looked for there, and read the one to three best {site} pages the search lists; a product or listing page often reads where the site's search did not.\n"
@@ -1142,6 +1145,7 @@ where
             };
             let (outcome, usage) = match call::call(self.run, model, request, role, None).await {
                 Ok(done) => done,
+                Err(CallFailure::TurnLimit) => break,
                 Err(CallFailure::Stopped) => {
                     return PartReport::ended(
                         WorkPartStateV1::Stopped,
@@ -1648,6 +1652,9 @@ where
             .flat_map(|e| e.steps.iter())
             .filter(|s| s.part == Some(part))
             .collect();
+        if settled_public_wall(&steps, report) {
+            return;
+        }
         let persistent = projection.as_ref().and_then(|projection| {
             let blocked = crate::work_agent::WorkAgentService::site_blockers(projection);
             let sites = part_site(spec)
@@ -1656,9 +1663,15 @@ where
                     WorkStepKindV1::Read { url, .. } => crate::work_sites::site_of(url),
                     _ => None,
                 }));
-            sites
-                .into_iter()
-                .find_map(|site| blocked.iter().find(|blocked| blocked.site == site).cloned())
+            sites.into_iter().find_map(|site| {
+                blocked
+                    .iter()
+                    .find(|blocked| {
+                        blocked.site == site
+                            && crate::work_agent::names_site(&self.objective, &site)
+                    })
+                    .cloned()
+            })
         });
         if let Some(blocked) = persistent {
             // A help page or optimistic helper report does not resolve an
@@ -2189,8 +2202,10 @@ fn admit_kind(
         }
     }
     if let WorkStepKindV1::Read { url, .. } = &kind {
-        if consent_wall(url) {
-            return Err("That address is a cookie consent wall, and pages are read without cookies: read another source for it.".into());
+        if run.skipped(url) {
+            return Err(
+                "This page is an access or consent wall. Read another source for it.".into(),
+            );
         }
     }
     if let WorkStepKindV1::Search { query } = &kind {
@@ -2224,15 +2239,6 @@ fn admit_kind(
         .validate()
         .map_err(|_| format!("{name}: the arguments are outside their limits"))?;
     Ok(kind)
-}
-
-/// A consent page a site sends cookieless readers to (consent.google.com,
-/// consent.youtube.com): what it shows is the wall, not the page.
-fn consent_wall(url: &str) -> bool {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| host.starts_with("consent."))
 }
 
 /// A site's own page by its plain address: https, a public host, no query,
@@ -2461,6 +2467,50 @@ fn page_handoff(step: &WorkStepFact) -> Option<WorkPageHandoffKindV1> {
     }
 }
 
+fn settled_public_wall(steps: &[&WorkStepFact], report: &mut PartReport) -> bool {
+    if steps
+        .iter()
+        .any(|step| step.note.as_deref() == Some(crate::work_agent::walls::SKIPPED))
+        && !steps
+            .iter()
+            .any(|step| step.account.is_some() && step.status != WorkStepStatus::Succeeded)
+    {
+        report.need = None;
+        let useful = steps
+            .iter()
+            .filter(|s| {
+                matches!(s.kind, WorkStepKindV1::Read { .. })
+                    && s.status == WorkStepStatus::Succeeded
+                    && !s.artifacts.is_empty()
+            })
+            .count();
+        if useful > 0 && report.state != WorkPartStateV1::Stopped {
+            report.state = WorkPartStateV1::Done;
+            report.judged_empty = false;
+            report.summary = Some(if useful == 1 {
+                "1 source read".into()
+            } else {
+                format!("{useful} sources read")
+            });
+            report
+                .digest
+                .push_str("\nA blocked source was skipped. Use the other findings.");
+        } else if report.state != WorkPartStateV1::Stopped
+            && report.objects.is_empty()
+            && !steps
+                .iter()
+                .any(|s| s.status == WorkStepStatus::Succeeded && s.evidence.is_some())
+        {
+            report.state = WorkPartStateV1::Failed;
+            report.judged_empty = true;
+            report.summary = Some("Source unavailable".into());
+            report.digest = crate::work_agent::walls::SKIPPED.into();
+        }
+        return true;
+    }
+    false
+}
+
 fn ground_handoff_report(report: &mut PartReport, steps: &[&WorkStepFact]) {
     let (host, kind) = match &report.need {
         Some(WorkPartNeedV1::SignIn { host }) => (host, WorkPageHandoffKindV1::SignIn),
@@ -2633,15 +2683,19 @@ mod tests {
 
     #[test]
     fn a_consent_wall_is_not_a_page_to_read() {
-        assert!(consent_wall(
+        assert!(crate::work_agent::walls::address(
             "https://consent.google.com/m?continue=https://store.google.com/product/pixel"
         ));
-        assert!(consent_wall("https://CONSENT.youtube.com/ml"));
-        assert!(!consent_wall(
+        assert!(crate::work_agent::walls::address(
+            "https://CONSENT.youtube.com/ml"
+        ));
+        assert!(!crate::work_agent::walls::address(
             "https://store.google.com/product/pixel_10_pro"
         ));
-        assert!(!consent_wall("https://www.consentmanager.net/"));
-        assert!(!consent_wall("not a url"));
+        assert!(!crate::work_agent::walls::address(
+            "https://www.consentmanager.net/"
+        ));
+        assert!(!crate::work_agent::walls::address("not a url"));
     }
 
     #[test]
@@ -3195,6 +3249,22 @@ mod tests {
             ground_handoff_report(&mut valid, &[&read("https://example.com/", native)]);
             assert!(valid.need.is_some());
             assert_eq!(valid.digest, "A helper claimed a wall");
+            let mut skipped = read("https://example.com/", native);
+            skipped.note = Some(crate::work_agent::walls::SKIPPED.into());
+            let mut good = skipped.clone();
+            good.id = WorkStepId::generate();
+            good.note = None;
+            good.status = WorkStepStatus::Succeeded;
+            good.artifacts.push(WorkArtifactId::generate());
+            let mut mixed = report();
+            assert!(settled_public_wall(&[&skipped, &good], &mut mixed));
+            assert_eq!(mixed.state, WorkPartStateV1::Done);
+            assert!(mixed.need.is_none());
+            assert_eq!(mixed.summary.as_deref(), Some("1 source read"));
+            let mut empty = report();
+            assert!(settled_public_wall(&[&skipped], &mut empty));
+            assert_eq!(empty.state, WorkPartStateV1::Failed);
+            assert!(empty.need.is_none());
             let mut unrelated = report();
             ground_handoff_report(&mut unrelated, &[&read("https://other.test/", native)]);
             assert!(unrelated.need.is_none());

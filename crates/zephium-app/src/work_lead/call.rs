@@ -42,6 +42,7 @@ impl WorkLeadModels {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CallFailure {
+    TurnLimit,
     /// Nothing was sent or nothing was charged; the note says why.
     Refused(WorkModelError),
     /// The call may have been charged, with no usable answer.
@@ -134,6 +135,9 @@ pub(crate) async fn call(
     loop {
         if run.cancelled().await {
             return Err(CallFailure::Stopped);
+        }
+        if !run.take_model_call(completed_tool.is_some()) {
+            return Err(CallFailure::TurnLimit);
         }
         let deadline = run
             .probe
