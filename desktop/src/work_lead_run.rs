@@ -1,8 +1,5 @@
-//! The lead's run: its models per role, its search backend and the page
-//! machinery, all on the models the person chose. Searches open the
-//! person's own search engine's results page in the agent browser and read
-//! it with no model; the chosen models' own search, or the OpenAI public
-//! search, answers only when that page cannot be used, a few times a run.
+//! Work uses the person's chosen models. Engine searches read the results
+//! with the public reader first, then in a temporary native view when rendering is needed.
 use super::*;
 use zephium_app::work_lead::{LeadModel, WorkLeadModels, WorkLeadService};
 use zephium_core::work::model::WorkModelRole;
@@ -38,12 +35,7 @@ pub(crate) async fn models(
     Some(WorkLeadModels { lead, page, light })
 }
 
-/// Search opens the person's own search engine's results page in the agent
-/// browser, as if they typed the query in the address bar, and Rust reads
-/// the results off it: no model call. A page that cannot be used falls back
-/// to a provider's search a few times per run. A lead run always has the
-/// agent browser, so a browser search leads unless the person's custom
-/// engine has no usable address; then the provider search stands alone.
+/// Prefer the person's configured engine when it has a usable results URL.
 async fn search_backend(
     profile: ProfileId,
     models: &WorkLeadModels,
@@ -308,6 +300,10 @@ impl WorkProviders {
                         settings.decisions = decisions_for_models(local_models, super::super::work_decision::composition_preference(
                             super::super::work_decision::selected_choice(profile).await,
                         ));
+                        #[cfg(feature = "work-integration-qa")]
+                        if let zephium_core::work::runtime::WorkStepKindV1::Read { url, goal: None, .. } = &request.step {
+                            settings.loopback_anonymous = tauri::Url::parse(url).is_ok_and(|url| crate::work_captures::admits_fixture(&url));
+                        }
                         settings.decision_model = light;
                         settings.refusal_diagnostic = Some(|stage| {
                             record_diagnostic(format_args!("work: phase=agent_browser refused={stage}"));

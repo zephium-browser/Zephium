@@ -290,25 +290,25 @@ impl AgentHost {
     pub fn admit_start(
         &self,
         spec: StartSpec,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
     ) -> Result<StartReceipt, StartRefusal> {
         let last = self
             .archive
             .as_ref()
             .and_then(|a| a.page(&spec.id, None, 1).pop())
             .map_or(0, |i| i.seq);
-        self.admit_start_after(spec, images, last, None)
+        self.admit_start_after(spec, leases, last, None)
     }
 
     pub fn admit_start_after(
         &self,
         spec: StartSpec,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
         last: u64,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<StartReceipt, StartRefusal> {
         if let Some(rt) = &self.native {
-            return rt.start(spec, last, self.custom.clone(), images, deadline);
+            return rt.start(spec, last, self.custom.clone(), leases, deadline);
         }
         let output = self.output.as_ref().ok_or(StartRefusal::Unavailable)?;
         Self::validate_fake_start(&spec)?;
@@ -373,15 +373,15 @@ impl AgentHost {
         id: &SessionId,
         input: TurnInput,
     ) -> Result<SendDisposition, SessionRefusal> {
-        self.send_with_images(id, input, Vec::new())
+        self.send_with_attachments(id, input, Vec::new())
     }
-    pub fn send_with_images(
+    pub fn send_with_attachments(
         &self,
         id: &SessionId,
         input: TurnInput,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
     ) -> Result<SendDisposition, SessionRefusal> {
-        self.submit_input(id, input, images, None)
+        self.submit_input(id, input, leases, None)
     }
 
     pub fn send_linked(
@@ -407,11 +407,11 @@ impl AgentHost {
         &self,
         id: &SessionId,
         input: TurnInput,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
         linked: Option<(&SessionId, &str, bool)>,
     ) -> Result<SendDisposition, SessionRefusal> {
         if let Some(rt) = &self.native {
-            return rt.send(id, input, images, linked);
+            return rt.send(id, input, leases, linked);
         }
         let mut state = self.sessions.lock().expect("session lock");
         let focused = state.focus.as_ref() == Some(id);

@@ -125,7 +125,11 @@ impl Driver {
                     }
                 }
                 None if self.lead => SiteSession::Private,
-                None => self.sites.read_session(&site),
+                None => self.sites.read_session(
+                    &site,
+                    state.work.objective_author == zephium_core::work::WorkAuthor::User
+                        && names_site(&state.work.objective, &site),
+                ),
             };
             reads.push((kind, session));
         }
@@ -1656,7 +1660,10 @@ pub(super) fn budget_shares(
     )
 }
 
-fn retry_limits(limits: WorkExecutionLimits, used: WorkUsage) -> Option<WorkExecutionLimits> {
+pub(super) fn retry_limits(
+    limits: WorkExecutionLimits,
+    used: WorkUsage,
+) -> Option<WorkExecutionLimits> {
     remaining_limits(
         limits,
         WorkUsage {

@@ -269,11 +269,6 @@ impl Link {
         {
             cmd.env.push(("ZEPHIUM_GRANT".into(), v.into()));
         }
-        if let Some((_, v)) = spec.env_extra.first() {
-            cmd.env
-                .retain(|(k, _)| !k.eq_ignore_ascii_case("ANTHROPIC_API_KEY"));
-            cmd.env.push(("ANTHROPIC_API_KEY".into(), v.into()));
-        }
         let (process, input, output, error) = cmd.spawn_bounded().await?;
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR)));
         let (finished, drained) = tokio::sync::watch::channel(false);
@@ -390,6 +385,7 @@ impl From<&str> for Outstanding {
     }
 }
 pub(crate) struct Driver {
+    pub(crate) embedded_context: bool,
     pub provider: Provider,
     pub native: NativeId,
     pub parent: Option<NativeId>,
@@ -415,6 +411,7 @@ pub(crate) struct Driver {
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
         Self {
+            embedded_context: false,
             provider: spec.provider.clone(),
             native: NativeId(String::new()),
             parent: None,
@@ -626,7 +623,9 @@ impl Driver {
                 return Ok(vec![SessionEvent::Item(item)]);
             }
         }
-        let content = crate::attachments::content(spec, input, self.caps.images).await?;
+        let content =
+            crate::attachments::content(spec, input, self.caps.images, self.embedded_context)
+                .await?;
         let (method, mut params) = match self.provider {
             Provider::Codex => {
                 if let Some(turn) = &steer {

@@ -702,8 +702,6 @@ pub use sign_in_handoff::{
 pub use provider_transport::agent::agent_turn_wire_faults;
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::agent::{OpenAiWorkAgent, WorkAgentWireFault};
-#[cfg(all(feature = "probe-harness", feature = "provider-transport"))]
-pub use provider_transport::decision::capture_app_views;
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::decision::{
     app_view_control, app_view_wire, app_views, captured_app_view, native_listing_census,
@@ -716,6 +714,8 @@ pub use provider_transport::decision::{
     DecisionRowDiscovery, JevDecisionClient, ModelDecisionCall, NativeListingCensus,
     NativeListingContinuation, OpenAiDecisionCall, OpenAiDecisionClient, SearchQueryTerms,
 };
+#[cfg(all(feature = "probe-harness", feature = "provider-transport"))]
+pub use provider_transport::decision::{capture_app_views, fixture_document};
 #[cfg(feature = "provider-transport")]
 pub use provider_transport::decision::{read_search_page, SearchPageRead, SEARCH_PAGE_RESULTS};
 #[cfg(feature = "provider-transport")]

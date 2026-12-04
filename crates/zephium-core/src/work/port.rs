@@ -139,6 +139,13 @@ impl WorkRequest {
             evidence.evidence.validate()?;
         }
         match self {
+            Self::RuntimeUpdate {
+                update: runtime::WorkRuntimeUpdate::RecordPublicPage { url, title, .. },
+                ..
+            } => {
+                runtime::validate_public_url(url)?;
+                runtime::validate_page_title(title)
+            }
             Self::PutRecordMedia { media, png } => {
                 media.validate()?;
                 if png.is_empty() || png.len() > media::MAX_RECORD_MEDIA_BYTES {

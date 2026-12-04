@@ -43,7 +43,7 @@ impl TrustedWorkRequest {
             anonymous_session: None,
             redirect: None,
             work: None,
-            input,
+            input: input.with_account_storage(),
             config,
             access: access.into(),
             task,
@@ -137,6 +137,8 @@ pub struct NativeWorkComposition {
     /// Public record pictures are refused until the composition root sets it.
     #[cfg(feature = "durable-runtime")]
     pub(crate) public_routes: std::sync::OnceLock<zephium_agentic::public_asset::RouteSource>,
+    #[cfg(feature = "durable-runtime")]
+    pub(crate) public_reader: std::sync::OnceLock<zephium_public_fetch::PublicReader>,
     engine: Arc<WebviewEngine>,
     store: Arc<SqliteStore>,
     native: Arc<Mutex<NativeLifetimeOwner>>,
@@ -217,7 +219,15 @@ impl NativeWorkComposition {
             human_pages: crate::human::HumanPages::default(),
             #[cfg(feature = "durable-runtime")]
             public_routes: std::sync::OnceLock::new(),
+            #[cfg(feature = "durable-runtime")]
+            public_reader: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The same bounded reader the desktop uses for the map.
+    #[cfg(feature = "durable-runtime")]
+    pub fn set_public_reader(&self, reader: zephium_public_fetch::PublicReader) {
+        let _ = self.public_reader.set(reader);
     }
 
     /// The route anonymous public fetches take; the first one set is kept.

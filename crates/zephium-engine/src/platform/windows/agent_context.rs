@@ -127,6 +127,7 @@ pub(crate) struct AgentOwnedViewCallbacks<
     browser_lost: BrowserLost,
     invariant: Invariant,
     panic: Panic,
+    no_referrer: bool,
     redirect: Option<Rc<dyn Fn(zephium_agentic::ContextNavigationTarget)>>,
     unreachable: Option<Rc<dyn Fn()>>,
     credential_denied: Option<Rc<dyn Fn()>>,
@@ -150,10 +151,15 @@ impl<Navigation, Location, RendererLost, BrowserLost, Invariant, Panic>
             browser_lost,
             invariant,
             panic,
+            no_referrer: false,
             redirect: None,
             unreachable: None,
             credential_denied: None,
         }
+    }
+    pub(crate) fn with_no_referrer(mut self, enabled: bool) -> Self {
+        self.no_referrer = enabled;
+        self
     }
     /// Removal-only native signal, bound to this exact owned view cohort.
     pub(crate) fn with_credential_denied(mut self, callback: impl Fn() + 'static) -> Self {
@@ -1715,6 +1721,7 @@ where
         browser_lost: on_browser_lost,
         invariant: on_invariant_failure,
         panic: on_callback_panic,
+        no_referrer,
         redirect: on_redirect,
         unreachable: on_unreachable,
         credential_denied: on_credential_denied,
@@ -1992,7 +1999,9 @@ where
     .map_err(|_| AgentOwnedViewConstructionError::Native)?;
     let work_network = work_navigation
         .as_ref()
-        .map(|gate| super::work_network::WorkNetworkPolicy::install(&view, gate.clone()))
+        .map(|gate| {
+            super::work_network::WorkNetworkPolicy::install(&view, gate.clone(), no_referrer)
+        })
         .transpose()
         .map_err(|_| AgentOwnedViewConstructionError::Native)?;
     let location_events = navigation.clone();

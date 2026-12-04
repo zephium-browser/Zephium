@@ -77,7 +77,6 @@ async fn isolated_handshake() {
         effort: None,
         mcp: None,
         attachments_dir: root.join("attachments"),
-        env_extra: vec![],
         #[cfg(target_os = "macos")]
         group_record: Some(root.join("groups").join(id.0.to_string())),
     };

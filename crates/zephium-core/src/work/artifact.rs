@@ -82,6 +82,10 @@ pub struct WorkEvidencePreviewV1 {
 pub enum WorkEvidenceSourceV1 {
     #[default]
     NativeExtraction,
+    PublicPage {
+        url: String,
+        title: String,
+    },
     /// A file step inside a granted folder.
     File {
         path: String,

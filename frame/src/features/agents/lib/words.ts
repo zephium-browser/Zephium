@@ -91,6 +91,7 @@ export function refusalLabel(reason: AgentRefusalV1) {
     needs_trust: m.agent_needs_trust,
     full: m.agent_full,
     provider: m.agent_provider_refused,
+    page_attachment_unsupported: m.agent_page_attachment_unsupported,
     full_access_confirmation_required: m.agent_full_access_warning,
     invalid: m.agent_invalid,
     busy: m.agent_busy,

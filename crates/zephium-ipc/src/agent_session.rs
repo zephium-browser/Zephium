@@ -387,6 +387,7 @@ pub enum AgentRefusalV1 {
     Full,
     Provider,
     FullAccessConfirmationRequired,
+    PageAttachmentUnsupported,
     Invalid,
     Busy,
     Unavailable,

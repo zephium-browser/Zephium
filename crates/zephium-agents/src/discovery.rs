@@ -52,7 +52,6 @@ impl Server {
             #[cfg(target_os = "macos")]
             group_record: None,
             attachments_dir: PathBuf::new(),
-            env_extra: vec![],
         };
         let mut link = Link::open(
             loc,

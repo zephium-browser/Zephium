@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 type Slot = OwnedSemaphorePermit;
 type RejectedAutoMode = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 enum Intent {
-    Send(Message, Option<Slot>, Vec<StagedImage>),
+    Send(Message, Option<Slot>, Vec<StagedAttachment>),
     Interrupt,
     Answer(RequestId, Answer),
     Configure(ConfigChange),
@@ -226,7 +226,7 @@ impl Runtime {
         mut spec: StartSpec,
         last_seq: u64,
         custom: Option<Located>,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<StartReceipt, StartRefusal> {
         if !valid_spec(&spec)
@@ -293,8 +293,8 @@ impl Runtime {
         let env = SessionEnv {
             log: SessionLog::new(&spec),
             custom,
-            images: Mutex::new(Vec::new()),
-            first_images: images,
+            leases: Mutex::new(Vec::new()),
+            first_attachments: leases,
             auto_refused: self.auto_refused.clone(),
             pending: Default::default(),
             finish: None,
@@ -311,7 +311,7 @@ impl Runtime {
         &self,
         id: &SessionId,
         input: TurnInput,
-        images: Vec<StagedImage>,
+        leases: Vec<StagedAttachment>,
         linked: Option<(&SessionId, &str, bool)>,
     ) -> Result<SendDisposition, SessionRefusal> {
         if !crate::attachments::valid(&input) {
@@ -380,7 +380,7 @@ impl Runtime {
         if disposition == SendDisposition::Steered {
             message.steer = Some(v.active_turn.clone().ok_or(SessionRefusal::Busy)?);
         }
-        submit(&e, Intent::Send(message.clone(), slot, images))?;
+        submit(&e, Intent::Send(message.clone(), slot, leases))?;
         if message.turn.is_some() {
             v.accepted.push_back(message)
         }
@@ -504,10 +504,6 @@ fn valid_spec(spec: &StartSpec) -> bool {
             .iter()
             .chain(&spec.effort)
             .all(|s| !s.is_empty() && s.len() <= 512 && !s.starts_with('-') && !s.contains('\0'))
-        && spec.env_extra.len() <= 1
-        && spec.env_extra.iter().all(|(k, v)| {
-            spec.provider == Provider::Claude && k == "ANTHROPIC_API_KEY" && v.len() <= 8192
-        })
         && spec.mcp.as_ref().is_none_or(|m| {
             m.program.is_absolute()
                 && m.args.len() <= 64
@@ -628,8 +624,8 @@ impl Delivery {
 }
 struct SessionEnv {
     log: SessionLog,
-    images: Mutex<Vec<(Option<TurnId>, Vec<StagedImage>)>>,
-    first_images: Vec<StagedImage>,
+    leases: Mutex<Vec<(Option<TurnId>, Vec<StagedAttachment>)>>,
+    first_attachments: Vec<StagedAttachment>,
     custom: Option<Located>,
     auto_refused: RejectedAutoMode,
     pending: Mutex<Option<HostEvent>>,
@@ -639,16 +635,21 @@ struct SessionEnv {
     focus: Arc<Mutex<Option<SessionId>>>,
 }
 impl SessionEnv {
-    fn hold_images(&self, message: &Message, images: Vec<StagedImage>, active: Option<&TurnId>) {
-        if !images.is_empty()
+    fn hold_attachments(
+        &self,
+        message: &Message,
+        leases: Vec<StagedAttachment>,
+        active: Option<&TurnId>,
+    ) {
+        if !leases.is_empty()
             && message
                 .steer
                 .as_ref()
                 .is_none_or(|turn| Some(turn) == active)
         {
-            self.images.lock().expect("turn images").push((
+            self.leases.lock().expect("turn attachment leases").push((
                 message.steer.clone().or_else(|| message.turn.clone()),
-                images,
+                leases,
             ));
         }
     }
@@ -750,7 +751,12 @@ impl SessionEnv {
                     }
                 }
                 SessionEvent::TurnStarted { turn } => {
-                    for (bound, _) in self.images.lock().expect("turn images").iter_mut() {
+                    for (bound, _) in self
+                        .leases
+                        .lock()
+                        .expect("turn attachment leases")
+                        .iter_mut()
+                    {
                         if bound.is_none() {
                             *bound = Some(turn.clone());
                         }
@@ -762,9 +768,9 @@ impl SessionEnv {
                     state = Some(State::Working { turn: turn.clone() })
                 }
                 SessionEvent::TurnEnded { turn, outcome } => {
-                    self.images
+                    self.leases
                         .lock()
-                        .expect("turn images")
+                        .expect("turn attachment leases")
                         .retain(|(bound, _)| bound.as_ref() != Some(turn));
                     ended = Some(turn.clone());
                     if let TurnOutcome::Failed(reason) = outcome {
@@ -1085,12 +1091,12 @@ async fn drive(
         };
         idle_since = None;
         match cmd {
-            Intent::Send(input, _, images) => {
+            Intent::Send(input, _, leases) => {
                 if let Some(link) = &input.link {
                     env.emit(SessionEvent::LinkedInput { link: link.clone() })
                         .await?;
                 }
-                env.hold_images(&input, images, d.turn.as_ref());
+                env.hold_attachments(&input, leases, d.turn.as_ref());
                 let steered = input.steer.is_some();
                 let events = d
                     .send(link, spec, &input.input, input.turn, input.steer)
@@ -1141,7 +1147,7 @@ async fn run(
     let mut d = Driver::new(spec);
     let mut step = SessionStep::Locate;
     let session = async {
-        let mut images = std::mem::take(&mut env.first_images);
+        let mut leases = std::mem::take(&mut env.first_attachments);
         let mut prompt = match &mut spec.launch {
             Launch::New { prompt } => prompt.take().map(|input| {
                 let message = Message::new(&spec.provider, input);
@@ -1175,7 +1181,7 @@ async fn run(
             if loc.below_floor {
                 return Err::<(), _>(Failure::BelowFloor);
             }
-            if loc.signed_in == SignedIn::No && spec.env_extra.is_empty() {
+            if loc.signed_in == SignedIn::No {
                 return Err(Failure::SignedOut);
             }
             d = Driver::new(spec);
@@ -1208,7 +1214,7 @@ async fn run(
                     env.emit(SessionEvent::LinkedInput { link: link.clone() })
                         .await?;
                 }
-                env.hold_images(&input, std::mem::take(&mut images), d.turn.as_ref());
+                env.hold_attachments(&input, std::mem::take(&mut leases), d.turn.as_ref());
                 {
                     let mut v = env.entry.view.lock().expect("view");
                     v.busy = true;
@@ -1257,7 +1263,7 @@ async fn run(
                 .await?;
             match rx.recv().await {
                 Some(Intent::Send(input, Some(permit), staged)) => {
-                    images = staged;
+                    leases = staged;
                     slot = Some(permit);
                     prompt = Some(input)
                 }
@@ -1312,8 +1318,8 @@ async fn run(
             }
         }
     }
-    env.images.lock().expect("turn images").clear();
-    env.first_images.clear();
+    env.leases.lock().expect("turn attachment leases").clear();
+    env.first_attachments.clear();
     drop(slot);
     let stderr = env.entry.view.lock().expect("view").stderr.take();
     let line = if let Some(mut stderr) = stderr {

@@ -793,37 +793,30 @@ fn human_account_attestation_keeps_isolated_storage_and_single_page_scope() {
 
 #[cfg(feature = "durable-runtime")]
 #[test]
-fn work_memory_is_isolated_from_the_profile_and_absent_for_a_private_profile() {
-    for (storage, remembered) in [
-        (ContextProfileStorageClass::Durable, true),
-        (ContextProfileStorageClass::Ephemeral, false),
-    ] {
-        let (input, _) = assemble(
-            identity(),
-            storage,
-            objective(),
-            settings(PublicReadWorkAccount::Anonymous),
-        )
-        .unwrap();
-        let input = input.with_work_website_data();
-        assert_eq!(input.uses_work_website_data(), remembered);
-        let spec = input.retained_resource_spec().unwrap();
-        assert!(spec.isolated_public);
-        assert_eq!(spec.work_website_data, remembered);
-        assert_eq!(spec.storage, storage);
-    }
-    let (input, _) = assemble(
-        identity(),
+fn native_account_storage_is_temporary_for_anonymous_reads_on_either_profile() {
+    for storage in [
         ContextProfileStorageClass::Durable,
-        objective(),
-        settings(PublicReadWorkAccount::Anonymous),
-    )
-    .unwrap();
-    let spec = input
-        .with_isolated_website_data()
-        .retained_resource_spec()
-        .unwrap();
-    assert!(spec.isolated_public && !spec.work_website_data);
+        ContextProfileStorageClass::Ephemeral,
+    ] {
+        for anonymous in [false, true] {
+            let account = if anonymous {
+                PublicReadWorkAccount::Anonymous
+            } else {
+                PublicReadWorkAccount::Identified {
+                    account: AgentAccountId::generate(),
+                    source: Box::new(Samples(Arc::new(Mutex::new(None)))),
+                }
+            };
+            let (input, _) = assemble(identity(), storage, objective(), settings(account)).unwrap();
+            let spec = input
+                .with_account_storage()
+                .retained_resource_spec()
+                .unwrap();
+            assert_eq!(spec.isolated_public, anonymous);
+            assert!(!spec.work_website_data);
+            assert_eq!(spec.storage, storage);
+        }
+    }
 }
 
 #[cfg(feature = "durable-runtime")]
@@ -1038,7 +1031,7 @@ fn a_page_in_the_persons_session_is_read_never_dismissed_or_consented() {
 }
 
 /// A page task on a site, in the person's session (after its entry
-/// question) or in Work's own website data: the shape the app compiles.
+/// question) or in a temporary store.
 #[cfg(feature = "durable-runtime")]
 fn site_task(
     objective_bytes: usize,

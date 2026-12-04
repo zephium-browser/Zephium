@@ -226,7 +226,7 @@ async fn page(
 ) -> Result<WorkBrowserOutcome, WorkError> {
     let session = probe.browser_session();
     assert!(session.is_current() && probe.deadline() > Instant::now());
-    let _admission = probe.admit_read_page(request.id).await?;
+    let _admission = probe.admit_read_page(request.id, &request.step).await?;
     loop {
         if probe.cancellation_requested().await? {
             return Ok(WorkBrowserOutcome {

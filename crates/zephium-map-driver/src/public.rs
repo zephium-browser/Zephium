@@ -12,6 +12,7 @@ use crate::io::{FetchRequest, Fetcher, Raster, RasterFetcher, RasterRequest, Rea
 pub struct PublicIo {
     session: Arc<ReadSession>,
     origin: Option<url::Origin>,
+    refused_redirect: Option<Arc<std::sync::OnceLock<url::Url>>>,
     robots: Option<Arc<crate::media::RobotsBook>>,
     /// What every request, and every hop a redirect takes, must also pass.
     only: Option<fn(&url::Url) -> bool>,
@@ -25,6 +26,7 @@ impl PublicIo {
     pub fn from_session(session: ReadSession) -> Self {
         Self {
             origin: None,
+            refused_redirect: None,
             robots: Some(Arc::default()),
             session: Arc::new(session.with_map_budget(zephium_map::session::MAX_TOTAL_BYTES)),
             only: None,
@@ -46,14 +48,41 @@ impl PublicIo {
         }
     }
 
+    pub(crate) fn for_work_document(reader: &PublicReader, url: &url::Url) -> Self {
+        Self {
+            refused_redirect: Some(Arc::default()),
+            ..Self::for_origin(reader, url)
+        }
+    }
+
+    pub(crate) fn refused_redirect(&self) -> Option<&url::Url> {
+        self.refused_redirect.as_ref()?.get()
+    }
+
     pub fn direct(reader: &PublicReader, admits: fn(&url::Url) -> bool) -> Self {
         Self {
             origin: None,
+            refused_redirect: None,
             robots: None,
             session: Arc::new(reader.direct_session(admits)),
             only: None,
         }
     }
+}
+
+fn work_hop(
+    source: &url::Url,
+    target: &url::Url,
+    robots: bool,
+    slot: &std::sync::OnceLock<url::Url>,
+) -> bool {
+    if source == target {
+        return true;
+    }
+    if !robots && crate::media::admitted(target) {
+        let _ = slot.set(target.clone());
+    }
+    false
 }
 
 fn admits_origin(origin: Option<&url::Origin>, destination: &url::Url) -> bool {
@@ -82,6 +111,7 @@ impl Fetcher for PublicIo {
     }
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
         let session = Arc::clone(&self.session);
+        let refused_redirect = self.refused_redirect.clone();
         let robots = self.robots.clone();
         let origin = self.origin.clone();
         let only = self.only;
@@ -100,12 +130,19 @@ impl Fetcher for PublicIo {
                 max_bytes: request.max_bytes as usize,
                 deadline: now.checked_add(request.timeout).unwrap_or(now),
             };
+            let requested = read.url.clone();
             let icon_host = engine_icon_host(&read.url);
             let policy_file = read.expect == PublicExpect::Text
                 && read.url.path() == "/robots.txt"
                 && read.url.query().is_none();
+            let work_policy_file = policy_file && refused_redirect.is_some();
             session
                 .read_with_redirect_policy(read, &|url| {
+                    if let Some(slot) = &refused_redirect {
+                        if !work_hop(&requested, url, policy_file, slot) {
+                            return false;
+                        }
+                    }
                     admits(origin.as_ref(), only, url)
                         && icon_host.is_none_or(|host| url.host_str() == Some(host))
                         && robots.as_ref().is_none_or(|book| {
@@ -118,7 +155,12 @@ impl Fetcher for PublicIo {
                 })
                 .await
                 .map(|body| fetch_result(body, request.expect))
-                .map_err(failure)
+                .map_err(|refusal| match refusal {
+                    ReadRefusal::Status(StatusRefusal::Denied) if work_policy_file => {
+                        Failure::Robots
+                    }
+                    other => failure(other),
+                })
         })
     }
 }
@@ -206,6 +248,24 @@ pub(crate) fn failure(refusal: ReadRefusal) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_redirect_requires_fresh_admission_before_following() {
+        let source = url::Url::parse("https://example.com/read").unwrap();
+        let target = source.join("/next").unwrap();
+        let slot = std::sync::OnceLock::new();
+        assert!(work_hop(&source, &source, false, &slot));
+        assert!(!work_hop(&source, &target, true, &slot));
+        assert!(!work_hop(
+            &source,
+            &url::Url::parse("http://127.0.0.1/").unwrap(),
+            false,
+            &slot
+        ));
+        assert!(slot.get().is_none());
+        assert!(!work_hop(&source, &target, false, &slot));
+        assert_eq!(slot.get(), Some(&target));
+    }
 
     #[test]
     fn scoped_reads_and_redirects_require_the_exact_origin() {

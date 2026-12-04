@@ -4493,15 +4493,14 @@ fn original_anonymous_read_requires_explicit_intent_and_original_account_scope_n
     ] {
         let mut original = input();
         original.context.storage = storage;
-        let mut original = original.with_work_website_data();
+        let mut original = original.with_isolated_website_data();
         original.mark_original_anonymous_read();
         assert!(original
             .retained_resource_spec()
             .unwrap()
             .anonymous_read_authority
             .is_some());
-        // An original anonymous task may use Work-memory cookies; this result
-        // proves neither cookie absence nor signed-out screenshot permission.
+        assert!(!original.retained_resource_spec().unwrap().work_website_data);
     }
 }
 

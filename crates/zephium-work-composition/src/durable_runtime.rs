@@ -326,6 +326,106 @@ impl Drop for NativeGuard {
     }
 }
 
+fn reader_outcome(status: WorkStepStatus) -> WorkBrowserOutcome {
+    WorkBrowserOutcome {
+        status,
+        usage: Some(WorkUsage::default()),
+        artifacts: vec![],
+        intervention: None,
+        note: None,
+        measurements: None,
+        helped: false,
+        held_back: false,
+        committed: vec![],
+        rerun: false,
+        search: None,
+        redirect: None,
+    }
+}
+
+async fn read_before_deadline<T>(
+    probe: &WorkAttemptProbe,
+    read: impl std::future::Future<Output = zephium_map_driver::work_page::Read<T>>,
+) -> Result<zephium_map_driver::work_page::Read<T>, WorkError> {
+    let result = tokio::select! {
+        biased;
+        _ = probe.wait_cancelled() => return Err(WorkError::Expired),
+        result = tokio::time::timeout_at(probe.deadline().into(), read) => result.map_err(|_| WorkError::Expired)?,
+    };
+    if !probe.browser_session().is_current()
+        || Instant::now() >= probe.deadline()
+        || probe.cancellation_requested().await?
+    {
+        return Err(WorkError::Expired);
+    }
+    Ok(result)
+}
+
+async fn public_article(
+    probe: &WorkAttemptProbe,
+    request: &WorkAgentBrowseRequest,
+    url: &str,
+    article: zephium_map_driver::work_page::Article,
+) -> Result<WorkBrowserOutcome, WorkError> {
+    if contains_recognized_secret(&article.title)
+        || article
+            .paragraphs
+            .iter()
+            .any(|text| contains_recognized_secret(text))
+    {
+        return Ok(reader_outcome(WorkStepStatus::Failed));
+    }
+    let source = zephium_core::work::WorkArtifactId::generate();
+    let title: String = article.title.chars().take(100).collect();
+    validate_page_title(&title)?;
+    let mut evidence = Vec::new();
+    let mut items = Vec::new();
+    for (index, claim) in article.paragraphs.into_iter().enumerate() {
+        let index = u16::try_from(index).map_err(|_| WorkError::Capacity)?;
+        evidence.push(WorkEvidenceLink {
+            extraction_id: source,
+            source_id: index + 1,
+        });
+        items.push(WorkFinding {
+            claim,
+            evidence: vec![index],
+            subject: None,
+            confidence: WorkConfidence::Supported,
+            detail: None,
+            general_knowledge: false,
+        });
+    }
+    probe
+        .record_public_page(request.id, url.to_owned(), title.clone(), source)
+        .await?;
+    Ok(WorkBrowserOutcome {
+        note: article
+            .partial
+            .then(|| "Read an excerpt of the page".into()),
+        artifacts: vec![WorkArtifactDraft {
+            output: request.output.clone(),
+            title,
+            data: WorkArtifactDataV1::Findings {
+                subjects: vec![],
+                items,
+            },
+            evidence,
+        }],
+        measurements: Some(WorkStepMeasurementsV1 {
+            outcome: Some(WorkPageOutcomeV1::Completed),
+            ..Default::default()
+        }),
+        ..reader_outcome(WorkStepStatus::Succeeded)
+    })
+}
+
+fn public_read_target(url: &str) -> Result<ContextNavigationTarget, WorkError> {
+    let target = ContextNavigationTarget::parse(url).map_err(|_| WorkError::Invalid)?;
+    AgentNavigationDiscovery::try_new_public_page(target.clone())
+        .map_err(|_| WorkError::Invalid)?;
+    Ok(target)
+}
+
 impl NativeWorkComposition {
     /// One genuine model-directed browser responsibility, with no scripted route.
     /// Only a fresh acknowledged durable attempt can enter this adapter. The
@@ -442,8 +542,7 @@ impl NativeWorkComposition {
             .await
     }
 
-    /// A browser search's results page, opened in a fresh store of its own
-    /// and read by Rust from its first look: no model call, nothing pressed.
+    /// Read the engine's first layer without a model call.
     async fn run_results_step(
         &self,
         shell: &CallbackHandle,
@@ -471,6 +570,45 @@ impl NativeWorkComposition {
                 redirect: None,
             });
         }
+        if settings.profile.profile() != probe.profile() || session_account(&request)?.is_some() {
+            return Err(WorkError::Invalid);
+        }
+        let id = request.id;
+        let admission = probe.admit_read_page(id, &request.step).await?;
+        if let Some(reader) = self.public_reader.get() {
+            use zephium_map_driver::work_page::{self, Read};
+            let WorkStepKindV1::Search { query } = &request.step else {
+                return Err(WorkError::Invalid);
+            };
+            public_read_target(page.url.as_str())?;
+            if !request.private_run {
+                use zephium_core::work::threads::{ContactKind, MomentContact};
+                if let Some(contact) = MomentContact::from_url(&page.url, ContactKind::Engine) {
+                    probe.record_moment_contact(contact);
+                }
+            }
+            match read_before_deadline(
+                probe,
+                work_page::results(reader, &page.url, page.engine, query),
+            )
+            .await?
+            {
+                Read::Ready(search) => {
+                    return Ok(WorkBrowserOutcome {
+                        search: Some(search),
+                        ..reader_outcome(WorkStepStatus::Succeeded)
+                    })
+                }
+                Read::Render => probe.reserve_render_fallback()?,
+                Read::Redirect(next) => {
+                    return Ok(WorkBrowserOutcome {
+                        redirect: Some(next.to_string()),
+                        ..reader_outcome(WorkStepStatus::Failed)
+                    })
+                }
+                Read::Refused => return Ok(reader_outcome(WorkStepStatus::Failed)),
+            }
+        }
         settings.decisions = WorkDecisionPreference::Disabled;
         settings.decision_model = None;
         let diagnostics = Diagnostics::from(&settings);
@@ -484,7 +622,6 @@ impl NativeWorkComposition {
             page.engine,
             own,
         ));
-        let id = request.id;
         request.step = WorkStepKindV1::Read {
             verbatim: None,
             url: url.clone(),
@@ -506,11 +643,6 @@ impl NativeWorkComposition {
             #[cfg(feature = "public-qualification")]
             loopback_anonymous: settings.loopback_anonymous,
         };
-        let admission = probe.admit_read_page(id).await.inspect_err(|error| {
-            zephium_app::work_trace::record(format_args!(
-                "work: phase=search page_refused=admission error={error:?}"
-            ))
-        })?;
         let invocation = compile_page_step(
             probe,
             request,
@@ -565,7 +697,7 @@ impl NativeWorkComposition {
             committed: Vec::new(),
             rerun: false,
             search,
-            redirect: None,
+            redirect: run.redirect.map(|next| next.as_url().to_string()),
         })
     }
 
@@ -682,7 +814,7 @@ impl NativeWorkComposition {
         let admission = if matches!(request.step, WorkStepKindV1::Read { .. }) {
             Some(
                 probe
-                    .admit_read_page(request.id)
+                    .admit_read_page(request.id, &request.step)
                     .await
                     .inspect_err(|error| {
                         diagnostics
@@ -693,6 +825,51 @@ impl NativeWorkComposition {
         } else {
             None
         };
+        if settings.profile.profile() != probe.profile() {
+            return Err(WorkError::ProfileUnavailable);
+        }
+        if let (
+            Some(reader),
+            WorkStepKindV1::Read {
+                url, goal: None, ..
+            },
+        ) = (self.public_reader.get(), &request.step)
+        {
+            if collection.is_none() && session_account(&request)?.is_none() {
+                #[cfg(feature = "public-qualification")]
+                let fixture = settings.loopback_anonymous;
+                #[cfg(not(feature = "public-qualification"))]
+                let fixture = false;
+                if !fixture {
+                    let target = public_read_target(url)?;
+                    if !request.private_run {
+                        use zephium_core::work::threads::{ContactKind, MomentContact};
+                        if let Some(contact) =
+                            MomentContact::from_url(target.as_url(), ContactKind::CookielessRead)
+                        {
+                            probe.record_moment_contact(contact);
+                        }
+                    }
+                    use zephium_map_driver::work_page::{self, Read};
+                    match read_before_deadline(probe, work_page::article(reader, target.as_url()))
+                        .await?
+                    {
+                        Read::Ready(article) => {
+                            return public_article(probe, &request, url, article).await
+                        }
+                        Read::Redirect(next) => {
+                            let next = public_read_target(next.as_str())?;
+                            return Ok(WorkBrowserOutcome {
+                                redirect: Some(next.as_url().to_string()),
+                                ..reader_outcome(WorkStepStatus::Failed)
+                            });
+                        }
+                        Read::Render => probe.reserve_render_fallback()?,
+                        Read::Refused => return Ok(reader_outcome(WorkStepStatus::Failed)),
+                    }
+                }
+            }
+        }
         let gate = crate::open_objective::site_work::SiteGate::new(
             match &request.step {
                 WorkStepKindV1::Read { url, .. } => {
@@ -997,7 +1174,7 @@ impl NativeWorkComposition {
             original_deadline
                 .min(Instant::now() + construction_attempt.budget() + Duration::from_secs(15)),
         );
-        let work_memory = invocation.input.uses_work_website_data();
+        let work_memory = original_spec.work_website_data;
         let view = self
             .launch_retained(shell, invocation)
             .map_err(|failure| {
@@ -3952,7 +4129,6 @@ fn compile_page_step(
     let hops = usize::from(request.hops.clamp(1, 8));
     let signed_in = session_account(&request)?;
     let task = page_task(&request);
-    let private_run = request.private_run;
     #[cfg(feature = "public-qualification")]
     let loopback = settings.loopback_anonymous && signed_in.is_none() && !task;
     #[cfg(not(feature = "public-qualification"))]
@@ -4022,12 +4198,9 @@ fn compile_page_step(
         }
         .map_err(|_| WorkError::Invalid)?
     } else if matches!(request.step, WorkStepKindV1::Read { .. }) && !site && !loopback {
-        if results.is_some() {
-            navigation.with_results_page_redirects()
-        } else {
-            navigation.with_same_document_query_updates()
-        }
-        .map_err(|_| refused(&settings, "navigation", WorkError::Invalid))?
+        navigation
+            .with_same_document_query_updates()
+            .map_err(|_| refused(&settings, "navigation", WorkError::Invalid))?
     } else {
         navigation
     };
@@ -4123,7 +4296,6 @@ fn compile_page_step(
         settings.access,
     )
     .with_persistent_result();
-    let reads_results = results.is_some();
     let invocation = if let Some(reader) = results {
         invocation.with_results_page(reader)
     } else if task {
@@ -4158,30 +4330,15 @@ fn compile_page_step(
     let request = request
         .with_construction_attempt(construction_attempt)
         .with_work_identity(probe.work());
-    // The person's session shares the profile's website data. Every other
-    // page opens in Work's own memory, so solved checks and cookie choices
-    // carry across pages and runs; private runs and loopback fixtures keep
-    // the run's own storage.
     if signed_in.is_some() {
         return Ok(request);
     }
     let mut request = request;
-    // Original anonymous read-only public views use an attempt-owned native
-    // store; Work-memory cookies are never treated as signed-out proof.
-    request.input = if loopback || private_run || (public && !task && !reads_results) {
-        request.input.with_isolated_website_data()
-    } else {
-        request.input.with_work_website_data()
-    };
+    request.input = request.input.with_isolated_website_data();
     // An anonymous public page whose first load is redirected fails naming
     // where; its owner decides whether to read that address.
     if public && !continuing && !loopback && !task {
         request = request.with_redirect(WorkBrowserRedirect::default());
-    }
-    // Without Work memory (a private run or profile, a fixture) a results page keeps
-    // nothing from the run's other pages: it opens in a fresh store.
-    if request.input.uses_work_website_data() || reads_results {
-        return Ok(request);
     }
     Ok(request.with_anonymous_session(probe.browser_session().clone()))
 }
@@ -4431,7 +4588,11 @@ fn compile_node(
     };
     invocation
         .into_request(settings.profile)
-        .map(|request| request.with_work_identity(attempt.work()))
+        .map(|request| {
+            request
+                .with_work_identity(attempt.work())
+                .with_anonymous_session(attempt.probe().browser_session())
+        })
         .map_err(|_| WorkError::Invalid)
 }
 

@@ -134,8 +134,14 @@ async fn work_parallel_reads_partition_retries_and_drain_unknown_outcomes() {
                         let peak = peak.clone();
                         let completed = completed.clone();
                         async move {
-                            assert!(probe.admit_read_page(WorkStepId::generate()).await.is_err());
-                            let _admission = probe.admit_read_page(request.id).await.unwrap();
+                            assert!(probe
+                                .admit_read_page(WorkStepId::generate(), &request.step)
+                                .await
+                                .is_err());
+                            let _admission = probe
+                                .admit_read_page(request.id, &request.step)
+                                .await
+                                .unwrap();
                             peak.fetch_max(
                                 active.fetch_add(1, Ordering::SeqCst) + 1,
                                 Ordering::SeqCst,
